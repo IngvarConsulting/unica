@@ -563,6 +563,66 @@ class KindCoverageTests(unittest.TestCase):
         self.assertEqual({row["kind"] for row in report["rows"]
                           if row["check"]["status"] == "evidenced"}, check_kinds)
 
+    def test_named_native_read_requires_the_exact_object_and_the_checked_producer(self) -> None:
+        witness = {"test_case": GENERATOR.ROOT_TEST, "level": "roundtrip", "at": "main:Alpha.One"}
+        valid = {"witness": witness}
+        candidates = [valid, *({"witness": {**witness, key: value}} for key, value in (
+            ("level", "read"), ("at", "main:Alpha"), ("at", "main:Beta.One"),
+            ("at", "main:Alpha.One.Form.Child"), ("test_case", "other_native_test"),
+        ))]
+        self.assertEqual(GENERATOR.named_root_reads("Alpha", candidates), [valid])
+
+
+class PublicationTests(unittest.TestCase):
+    def test_checked_in_matrix_covers_each_declared_kind_and_each_follow_up(self) -> None:
+        report = GENERATOR.repository_report(None)
+        table = (GENERATOR.REPO / "docs/metadata-kind-coverage.md").read_text(encoding="utf-8")
+        lines = [line.split(" | ") for line in table.splitlines() if line.startswith("| ")][1:]
+        self.assertEqual([line[0].removeprefix("| ") for line in lines], [r["kind"] for r in report["rows"]])
+        for columns, row in zip(lines, report["rows"]):
+            self.assertEqual(len(columns), 5)
+            for index, axis in ((2, "write"), (4, "check")):
+                with self.subTest(kind=row["kind"], axis=axis):
+                    cell = row[axis]
+                    if cell["status"] == "evidenced":
+                        self.assertNotIn("Пробел", columns[index])
+                        proof = cell["evidence"][0]
+                        self.assertIn(proof.get("scenario") or proof["test_file"], columns[index])
+                    else:
+                        self.assertIn(f"]({cell['issue']})", columns[index])
+
+    def test_gap_map_rejects_missing_duplicate_and_already_measured_cells(self) -> None:
+        witnessed = {"status": "evidenced", "evidence": [{"test": "example"}]}
+        row = {axis: deepcopy(witnessed) for axis in GENERATOR.COLUMNS}
+        row.update(kind="Probe", write={"status": "no_evidence", "evidence": []})
+        assign = GENERATOR.PUBLICATION["assign_gaps"]
+        with self.assertRaisesRegex(ValueError, "missing follow-up for Probe.write"):
+            assign([deepcopy(row)], complete=True, groups={})
+        with self.assertRaisesRegex(ValueError, "duplicate follow-up"):
+            assign([deepcopy(row)], complete=True, groups={("write", 1): ["Probe"], ("write", 2): ["Probe"]})
+        with self.assertRaisesRegex(ValueError, "obsolete gap"):
+            assign([deepcopy(row)], complete=True, groups={("read", 3): ["Probe"], ("write", 1): ["Probe"]})
+
+    def test_file_creation_needs_confirmed_token_and_asserted_descriptor(self) -> None:
+        scenario = "S-931-final-object-composition"
+        path, case = GENERATOR.load_scenario(GENERATOR.REPO, scenario)
+        selections = [s for s in GENERATOR.PUBLICATION["FILE_CREATIONS"] if s[0] == scenario]
+        measure = GENERATOR.PUBLICATION["published_creations"]
+        for damage in ("token", "descriptor", "kind"):
+            with self.subTest(damage=damage):
+                edited = deepcopy(case)
+                execute = edited["wire"][4]
+                if damage == "token":
+                    execute["args"]["executionToken"] = "$capture.someOtherPlan"
+                elif damage == "descriptor":
+                    execute["fileAssertions"] = [a for a in execute["fileAssertions"]
+                                                 if a["path"] != "src/InformationRegisters/CorpusRequired.xml"]
+                else:
+                    op = edited["wire"][3]["args"]["ops"][0]
+                    op["args"]["values"]["kind"] = "Catalog"
+                with self.assertRaisesRegex(ValueError, "missing (confirmed|publication)"):
+                    measure(lambda _: (path, edited), selections)
+
 
 if __name__ == "__main__":
     unittest.main()

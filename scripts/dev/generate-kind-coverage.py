@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Generate the witnessed root-kind slice (read / object.create / address / check).
+"""Generate the root-kind coverage matrix (read / creation / address / check).
 
 Example: generate-kind-coverage.py --address-report .session-temp/addresses.json
 The address input is produced by generate-address-coverage.py --native-only.
 Without that input, address cells retain no evidence. --check validates a saved
 slice against current declarations and its evidence inputs. This measures the
-selected corpus contracts, not a new execution or complete product support.
+selected corpus contracts. --markdown renders the table published in docs.
 """
 from __future__ import annotations
 
@@ -21,9 +21,10 @@ REPO = Path(__file__).resolve().parents[2]
 KIND_REGISTRY = runpy.run_path(str(REPO / "scripts/ci/check-kind-lists.py"))
 DECLARATIONS = KIND_REGISTRY["declared"]
 ADDRESS = runpy.run_path(str(REPO / "scripts/dev/generate-address-coverage.py"))
+PUBLICATION = runpy.run_path(str(REPO / "scripts/dev/kind_coverage_publication.py"))
 SCENARIOS = tuple(f"S-2994-{name}-create" for name in (
     "configurator-kinds", "declared-kinds", "descriptor-kinds", "queue",
-))
+)) + ("S-3244-external-data-source-writer",)
 READ_SELECTIONS = (
     ("S-1568-identity-metadata-facts", "CommonPicture", 8, "/data/props/Synonym"),
     ("S-1568-identity-metadata-facts", "FilterCriterion", 12, "/data/props/Type"),
@@ -43,6 +44,16 @@ CHECK_SELECTIONS = (
       "/data/diagnostics/0/field": "details.type"}),
     ("S-1663-metadata-edit-type", "InformationRegister", 31,
      "main:InformationRegister.History", "meta", "passed", {"/data/diagnosticCount": 1}),
+)
+WIRE_CHECKS = (
+    ("S-1603-turnover-standard-attributes", "AccumulationRegister", 2, "main:AccumulationRegister.Остатки", "meta"),
+    ("S339", "CommonModule", 1, "main:CommonModule.Пример", "bsl"),
+    ("S222", "Document", 2, "main:Document.АктОбУничтоженииПерсональныхДанных", "meta"),
+    ("S-1721-properties-publication", "Enum", 20, "main:Enum.LanguageAware", "meta"),
+    ("S-1413-event-source-order", "EventSubscription", 18, "main:EventSubscription.CorpusEventSubscription", "meta"),
+    ("S264", "Report", 1, "main:Report.АнализВерсийОбъектов", "meta"),
+    ("S-1860-role-local-eol", "Role", 8, "main:Role.Reader", "role"),
+    ("S-1721-xdto-agent", "XDTOPackage", 8, "main:XDTOPackage.EnterpriseData_1_17_3", "xdto"),
 )
 SCENARIO_DIR = Path("tests/fixtures/acceptance/scenarios")
 MANIFEST_DIR = Path("tests/fixtures/acceptance/scenario-manifest")
@@ -218,7 +229,7 @@ def require_result_assertions(assertions: list[dict], required: dict, label: Pat
             raise ValueError(f"check has no exact result/validator assertion: {label}:{pointer}")
 
 
-def check_evidence(repo: Path, roots: list[str], selections: tuple) -> dict:
+def check_evidence(repo: Path, roots: list[str], selections: tuple, *, wire_contract: bool = False) -> dict:
     evidence = {kind: [] for kind in roots}
     for scenario, kind, check_step, at, validator, outcome, extra_assertions in selections:
         if kind not in evidence or root_object_address(at, kind) is None:
@@ -241,10 +252,12 @@ def check_evidence(repo: Path, roots: list[str], selections: tuple) -> dict:
             asserted = any(a.get("pointer") == pointer for a in assertions)
             if asserted:
                 require_result_assertions(assertions, {pointer: expected}, path)
+            if wire_contract and metadata not in step:
+                raise ValueError(f"missing wire check {metadata}: {path}:{check_step}")
             if outcome == "warning" and metadata not in step and not asserted:
                 raise ValueError(f"unconfirmed warning {metadata}: {path}:{check_step}")
         required_assertions = dict(extra_assertions)
-        if outcome in {"passed", "failed"}:
+        if outcome in {"passed", "failed"} and not wire_contract:
             required_assertions.update({"/data/status": outcome, "/data/validators": [validator]})
         # Exact named requests bind the direct cases. A response address, when
         # asserted, must agree; Subsystem separately requires its presence.
@@ -272,7 +285,7 @@ def check_evidence(repo: Path, roots: list[str], selections: tuple) -> dict:
             if count is not None and len(observed) != count:
                 raise ValueError(f"check warning count lacks distinct diagnostic assertions: {path}:{check_step}")
         evidence[kind].append({
-            "scenario": path.as_posix(), "workspace": data["workspace"],
+            "scenario": path.as_posix(), "workspace": data.get("workspace"),
             "declared_formats": data.get("formats"), "at": at, "check_step": check_step,
             "validator": validator, "outcome": outcome, "assertions": assertions,
         })
@@ -427,6 +440,11 @@ def cell(evidence: list[dict]) -> dict:
             "evidence": sorted(evidence, key=canonical)}
 
 
+def named_root_reads(kind: str, addresses: list[dict]) -> list[dict]:
+    return [item for item in addresses if item["witness"]["test_case"] == ROOT_TEST
+            and item["witness"]["level"] == "roundtrip" and root_object_address(item["witness"]["at"], kind)]
+
+
 def generate_report(repo: Path = REPO, address_report: dict | None = None,
                     scenarios: tuple[str, ...] = SCENARIOS,
                     read_selections: tuple = READ_SELECTIONS,
@@ -457,6 +475,35 @@ def generate_report(repo: Path = REPO, address_report: dict | None = None,
     }
 
 
+def repository_report(address_report: dict | None) -> dict:
+    report = generate_report(address_report=address_report)
+    kinds = [row["kind"] for row in report["rows"]]
+    wire_checks = tuple((*selection, "passed", {}) for selection in WIRE_CHECKS)
+    checks = check_evidence(REPO, kinds, wire_checks, wire_contract=True)
+    writes = PUBLICATION["creation_tests"](REPO, kinds)
+    writes.update(PUBLICATION["published_creations"](lambda name: load_scenario(REPO, name)))
+    for row in report["rows"]:
+        kind = row["kind"]
+        named = named_root_reads(kind, row["address"]["evidence"])
+        row["read"] = cell(row["read"]["evidence"] + named)
+        row["write"] = cell(row["write"]["evidence"] + writes.get(kind, []))
+        row["check"] = cell(row["check"]["evidence"] + checks[kind])
+    report["scope"]["write_operations"] = ["object.create", "role.create", "subsystem.create"]
+    del report["scope"]["write_operation"]
+    report["scope"]["check_scenarios"] = sorted(set(report["scope"]["check_scenarios"])
+                                                | {selection[0] for selection in WIRE_CHECKS})
+    PUBLICATION["assign_gaps"](report["rows"], complete=address_report is not None)
+    del report["scope"]["complete"]
+    report["scope"]["matrix_complete"] = address_report is not None
+    report["scope"]["measurement"] = (
+        "All registered roots and four axes are inventoried with a native address report. "
+        "Each positive cell certifies the linked case only. Each remaining cell has a follow-up issue."
+        if address_report is not None else
+        "Partial inventory without native named-object reads and addresses."
+    )
+    return report
+
+
 def validate_report(report: dict, expected: dict) -> None:
     if (type(report.get("schema_version")) is not int or report["schema_version"] != 1
             or canonical(report.get("scope")) != canonical(expected["scope"])):
@@ -483,13 +530,24 @@ def validate_report(report: dict, expected: dict) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--address-report", type=Path, help="JSON from generate-address-coverage.py")
-    parser.add_argument("--check", type=Path, help="validate a saved slice against the current evidence")
+    parser.add_argument("--check", type=Path, help="validate a saved JSON or Markdown report")
+    parser.add_argument("--markdown", action="store_true", help="render the published Markdown matrix")
     args = parser.parse_args()
     try:
-        addresses = json.loads(args.address_report.read_text()) if args.address_report else None
-        expected = generate_report(address_report=addresses)
-        if args.check:
-            validate_report(json.loads(args.check.read_text()), expected)
+        markdown = args.markdown or (args.check and args.check.suffix == ".md")
+        if markdown and not args.address_report:
+            raise ValueError("the published matrix requires --address-report from the native address tests")
+        addresses = json.loads(args.address_report.read_text(encoding="utf-8")) if args.address_report else None
+        expected = repository_report(addresses)
+        if markdown:
+            table = PUBLICATION["markdown"](REPO, expected)
+            if args.check:
+                if args.check.read_text(encoding="utf-8") != table:
+                    raise ValueError(f"the saved matrix differs from the measured evidence: {args.check}")
+            else:
+                sys.stdout.write(table)
+        elif args.check:
+            validate_report(json.loads(args.check.read_text(encoding="utf-8")), expected)
         else:
             print(json.dumps(expected, ensure_ascii=False, sort_keys=True, indent=2))
     except (OSError, ValueError, KeyError, TypeError, ET.ParseError) as error:
