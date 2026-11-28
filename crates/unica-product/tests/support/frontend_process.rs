@@ -9,11 +9,20 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
+fn product_command() -> Command {
+    // Nextest provides the binary from the running archive. Cargo's embedded
+    // path also supports running the integration test executable directly.
+    Command::new(
+        std::env::var_os("CARGO_BIN_EXE_unica")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_unica").into()),
+    )
+}
+
 /// The daemon identity of the built `unica`: the binary names its own build.
 pub fn production_identity() -> &'static str {
     static IDENTITY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     IDENTITY.get_or_init(|| {
-        let output = Command::new(env!("CARGO_BIN_EXE_unica"))
+        let output = product_command()
             .arg("--print-core-identity")
             .env_remove("UNICA_RUNTIME_MANIFEST")
             .output()
@@ -52,7 +61,7 @@ pub fn spawn_owned_daemon(state: &Path) -> OwnedProcess {
 pub fn spawn_owned_daemon_with_idle_grace(state: &Path, idle_grace_ms: u64) -> OwnedProcess {
     std::fs::create_dir_all(state).unwrap();
     let process = OwnedProcess(
-        Command::new(env!("CARGO_BIN_EXE_unica"))
+        product_command()
             .args(["--daemon", "--state-root"])
             .arg(state)
             .args([
@@ -117,7 +126,7 @@ impl StdioFrontend {
 
     fn spawn_profile(state: &Path, workspace: &Path, native: bool) -> Self {
         let mut process = OwnedProcess(
-            Command::new(env!("CARGO_BIN_EXE_unica"))
+            product_command()
                 .current_dir(workspace)
                 .env("UNICA_PROVIDER_STATE_DIR", state)
                 .env("UNICA_DAEMON_IDLE_GRACE_MS", "400")
