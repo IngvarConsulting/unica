@@ -1,0 +1,831 @@
+{
+  "id": "S-2024-configuration-remove-references",
+  "issue": 2024,
+  "area": "Создание и удаление объектов",
+  "task": "Проверить владельца и свойство каждой блокирующей ссылки Configuration. Снять назначения трёх форм и удалить их. Удалить свободную роль, хранилище и дополнительный язык, сохранив назначенные объекты и язык конфигурации.",
+  "workspace": "tests/fixtures/acceptance/workspace-configuration-remove-references",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Configuration"
+      },
+      "expect": [
+        "ok"
+      ],
+      "captures": {
+        "configuration": {
+          "file": "src/Configuration.xml",
+          "kind": "sha256"
+        },
+        "DefaultRoles": {
+          "file": "src/Roles/SalesReader.xml",
+          "kind": "sha256"
+        },
+        "DefaultReportForm": {
+          "file": "src/CommonForms/MainA.xml",
+          "kind": "sha256"
+        },
+        "DefaultReportSettingsForm": {
+          "file": "src/CommonForms/SettingsA.xml",
+          "kind": "sha256"
+        },
+        "DefaultReportVariantForm": {
+          "file": "src/CommonForms/VariantA.xml",
+          "kind": "sha256"
+        },
+        "ReportsVariantsStorage": {
+          "file": "src/SettingsStorages/Probe.xml",
+          "kind": "sha256"
+        },
+        "DefaultLanguage": {
+          "file": "src/Languages/Русский.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Role.SalesReader.Can.object.remove"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/op",
+          "eq": "object.remove"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Role.SalesReader",
+        "ops": [
+          {
+            "op": "object.remove"
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "invalid_state: `main:Role.SalesReader` is referenced by other metadata: `main:Configuration` → DefaultRoles; remove these references first",
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "invalid_state"
+        },
+        {
+          "pointer": "/diagnostics/0/message",
+          "contains": "`main:Configuration` → DefaultRoles"
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Configuration.xml",
+          "eq": "$capture.configuration"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Roles/SalesReader.xml",
+          "eq": "$capture.DefaultRoles"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:CommonForm.MainA.Can.object.remove"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/op",
+          "eq": "object.remove"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:CommonForm.MainA",
+        "ops": [
+          {
+            "op": "object.remove"
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "invalid_state: `main:CommonForm.MainA` is referenced by other metadata: `main:Configuration` → DefaultReportForm; remove these references first",
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "invalid_state"
+        },
+        {
+          "pointer": "/diagnostics/0/message",
+          "contains": "`main:Configuration` → DefaultReportForm"
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Configuration.xml",
+          "eq": "$capture.configuration"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/CommonForms/MainA.xml",
+          "eq": "$capture.DefaultReportForm"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:CommonForm.SettingsA",
+        "ops": [
+          {
+            "op": "object.remove"
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "invalid_state: `main:CommonForm.SettingsA` is referenced by other metadata: `main:Configuration` → DefaultReportSettingsForm; remove these references first",
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "invalid_state"
+        },
+        {
+          "pointer": "/diagnostics/0/message",
+          "contains": "`main:Configuration` → DefaultReportSettingsForm"
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Configuration.xml",
+          "eq": "$capture.configuration"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/CommonForms/SettingsA.xml",
+          "eq": "$capture.DefaultReportSettingsForm"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:CommonForm.VariantA",
+        "ops": [
+          {
+            "op": "object.remove"
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "invalid_state: `main:CommonForm.VariantA` is referenced by other metadata: `main:Configuration` → DefaultReportVariantForm; remove these references first",
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "invalid_state"
+        },
+        {
+          "pointer": "/diagnostics/0/message",
+          "contains": "`main:Configuration` → DefaultReportVariantForm"
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Configuration.xml",
+          "eq": "$capture.configuration"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/CommonForms/VariantA.xml",
+          "eq": "$capture.DefaultReportVariantForm"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:SettingsStorage.Probe.Can.object.remove"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/op",
+          "eq": "object.remove"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:SettingsStorage.Probe",
+        "ops": [
+          {
+            "op": "object.remove"
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "invalid_state: `main:SettingsStorage.Probe` is referenced by other metadata: `main:Configuration` → ReportsVariantsStorage; remove these references first",
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "invalid_state"
+        },
+        {
+          "pointer": "/diagnostics/0/message",
+          "contains": "`main:Configuration` → ReportsVariantsStorage"
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Configuration.xml",
+          "eq": "$capture.configuration"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/SettingsStorages/Probe.xml",
+          "eq": "$capture.ReportsVariantsStorage"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Language.Русский.Can.object.remove"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/op",
+          "eq": "object.remove"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Language.Русский",
+        "ops": [
+          {
+            "op": "object.remove"
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "invalid_state: `main:Language.Русский` is referenced by other metadata: `main:Configuration` → DefaultLanguage; remove these references first",
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "invalid_state"
+        },
+        {
+          "pointer": "/diagnostics/0/message",
+          "contains": "`main:Configuration` → DefaultLanguage"
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Configuration.xml",
+          "eq": "$capture.configuration"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Languages/Русский.xml",
+          "eq": "$capture.DefaultLanguage"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Configuration",
+        "ops": [
+          {
+            "op": "form.set",
+            "args": {
+              "values": {
+                "defaultReportForm": "",
+                "defaultReportSettingsForm": "",
+                "defaultReportVariantForm": ""
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Configuration.xml",
+          "eq": "$capture.configuration"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "xml",
+          "path": "src/Configuration.xml",
+          "select": ".//{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}DefaultReportForm",
+          "eq": [
+            ""
+          ]
+        },
+        {
+          "kind": "xml",
+          "path": "src/Configuration.xml",
+          "select": ".//{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}DefaultReportSettingsForm",
+          "eq": [
+            ""
+          ]
+        },
+        {
+          "kind": "xml",
+          "path": "src/Configuration.xml",
+          "select": ".//{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}DefaultReportVariantForm",
+          "eq": [
+            ""
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:CommonForm.MainA",
+        "ops": [
+          {
+            "op": "object.remove"
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "exists",
+          "path": "src/CommonForms/MainA.xml",
+          "eq": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "exists",
+          "path": "src/CommonForms/MainA.xml",
+          "eq": false
+        },
+        {
+          "kind": "exists",
+          "path": "src/CommonForms/MainA/Ext/Form.xml",
+          "eq": false
+        },
+        {
+          "kind": "exists",
+          "path": "src/CommonForms/MainA/Ext/Form/Module.bsl",
+          "eq": false
+        },
+        {
+          "kind": "xml",
+          "path": "src/Configuration.xml",
+          "select": ".//{http://v8.1c.ru/8.3/MDClasses}ChildObjects/{http://v8.1c.ru/8.3/MDClasses}CommonForm",
+          "eq": [
+            "SettingsA",
+            "VariantA"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:CommonForm.SettingsA",
+        "ops": [
+          {
+            "op": "object.remove"
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "exists",
+          "path": "src/CommonForms/SettingsA.xml",
+          "eq": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "exists",
+          "path": "src/CommonForms/SettingsA.xml",
+          "eq": false
+        },
+        {
+          "kind": "exists",
+          "path": "src/CommonForms/SettingsA/Ext/Form.xml",
+          "eq": false
+        },
+        {
+          "kind": "exists",
+          "path": "src/CommonForms/SettingsA/Ext/Form/Module.bsl",
+          "eq": false
+        },
+        {
+          "kind": "xml",
+          "path": "src/Configuration.xml",
+          "select": ".//{http://v8.1c.ru/8.3/MDClasses}ChildObjects/{http://v8.1c.ru/8.3/MDClasses}CommonForm",
+          "eq": [
+            "VariantA"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:CommonForm.VariantA",
+        "ops": [
+          {
+            "op": "object.remove"
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "exists",
+          "path": "src/CommonForms/VariantA.xml",
+          "eq": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "exists",
+          "path": "src/CommonForms/VariantA.xml",
+          "eq": false
+        },
+        {
+          "kind": "exists",
+          "path": "src/CommonForms/VariantA/Ext/Form.xml",
+          "eq": false
+        },
+        {
+          "kind": "exists",
+          "path": "src/CommonForms/VariantA/Ext/Form/Module.bsl",
+          "eq": false
+        },
+        {
+          "kind": "xml",
+          "path": "src/Configuration.xml",
+          "select": ".//{http://v8.1c.ru/8.3/MDClasses}ChildObjects/{http://v8.1c.ru/8.3/MDClasses}CommonForm",
+          "eq": []
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Role.Reader",
+        "ops": [
+          {
+            "op": "object.remove"
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "exists",
+          "path": "src/Roles/Reader.xml",
+          "eq": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "exists",
+          "path": "src/Roles/Reader.xml",
+          "eq": false
+        },
+        {
+          "kind": "exists",
+          "path": "src/Roles/Reader/Ext/Rights.xml",
+          "eq": false
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Roles/SalesReader.xml",
+          "eq": "$capture.DefaultRoles"
+        },
+        {
+          "kind": "xml",
+          "path": "src/Configuration.xml",
+          "select": ".//{http://v8.1c.ru/8.3/MDClasses}ChildObjects/{http://v8.1c.ru/8.3/MDClasses}Role",
+          "eq": [
+            "SalesReader"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:SettingsStorage.Empty",
+        "ops": [
+          {
+            "op": "object.remove"
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "exists",
+          "path": "src/SettingsStorages/Empty.xml",
+          "eq": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "exists",
+          "path": "src/SettingsStorages/Empty.xml",
+          "eq": false
+        },
+        {
+          "kind": "xml",
+          "path": "src/Configuration.xml",
+          "select": ".//{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}ReportsVariantsStorage",
+          "eq": [
+            "SettingsStorage.Probe"
+          ]
+        },
+        {
+          "kind": "xml",
+          "path": "src/Configuration.xml",
+          "select": ".//{http://v8.1c.ru/8.3/MDClasses}ChildObjects/{http://v8.1c.ru/8.3/MDClasses}SettingsStorage",
+          "eq": [
+            "Probe"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Language.English",
+        "ops": [
+          {
+            "op": "object.remove"
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "exists",
+          "path": "src/Languages/English.xml",
+          "eq": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "exists",
+          "path": "src/Languages/English.xml",
+          "eq": false
+        },
+        {
+          "kind": "xml",
+          "path": "src/Configuration.xml",
+          "select": ".//{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}DefaultLanguage",
+          "eq": [
+            "Language.Русский"
+          ]
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Languages/Русский.xml",
+          "eq": "$capture.DefaultLanguage"
+        },
+        {
+          "kind": "xml",
+          "path": "src/Configuration.xml",
+          "select": ".//{http://v8.1c.ru/8.3/MDClasses}ChildObjects/{http://v8.1c.ru/8.3/MDClasses}Language",
+          "eq": [
+            "Русский"
+          ]
+        }
+      ]
+    }
+  ]
+}

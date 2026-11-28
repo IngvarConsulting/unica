@@ -16,7 +16,7 @@
     {
       "variant": "ObjectRemove",
       "operation": "object.remove",
-      "applicability": "MetadataOrCommonTemplate",
+      "applicability": "RemovableObject",
       "skeleton": "Target"
     },
     {

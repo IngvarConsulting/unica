@@ -2336,6 +2336,104 @@ fn add_removable_object(source: &std::path::Path, kind: &str, directory: &str, n
         .unwrap();
 }
 
+#[test]
+fn object_removal_respects_a_role_in_another_configuration_reference_list() {
+    let fixture = ApplySeamFixture::new();
+    let source = fixture.source_dir();
+    add_removable_object(&source, "Role", "Roles", "Чтение");
+    let configuration = source.join("Configuration.xml");
+    let xml = std::fs::read_to_string(&configuration).unwrap().replace(
+        "</Properties>",
+        r#"<StandaloneConfigurationRestrictionRoles xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><xr:Item xsi:type="xr:MDObjectRef">Role.чтение</xr:Item></StandaloneConfigurationRestrictionRoles></Properties>"#,
+    );
+    std::fs::write(&configuration, &xml).unwrap();
+
+    let message = refused_removal(&fixture, "main:Role.Чтение");
+    assert!(
+        message.contains("`main:Configuration` → StandaloneConfigurationRestrictionRoles"),
+        "{message}"
+    );
+    assert_eq!(std::fs::read_to_string(configuration).unwrap(), xml);
+    assert!(source.join("Roles/Чтение.xml").is_file());
+}
+
+#[test]
+fn object_removal_cleans_home_page_form_and_visibility_role_assigned_by_uuid() {
+    for (kind, directory) in [("Role", "Roles"), ("CommonForm", "CommonForms")] {
+        let fixture = ApplySeamFixture::new();
+        let source = fixture.source_dir();
+        add_removable_object(&source, kind, directory, "Probe");
+        let id = "CcCcCcCc-CcCc-4cCc-8cCc-CcCcCcCcCcCc";
+        let (form, role) = match kind {
+            "CommonForm" => (id, "Role.Other"),
+            _ => ("CommonForm.Other", id),
+        };
+        let page = source.join("Ext/HomePageWorkArea.xml");
+        std::fs::create_dir_all(page.parent().unwrap()).unwrap();
+        let visibility = format!(r#"<xr:Value name="{role}">true</xr:Value>"#);
+        let item = format!(
+            r#"<Item><Form>{form}</Form><Visibility>{visibility}<xr:Value name="Role.OtherReader">false</xr:Value></Visibility></Item>"#
+        );
+        let xml = format!(
+            r#"<HomePageWorkArea xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable"><Column>{item}<Item><Form>CommonForm.Neighbor</Form></Item></Column></HomePageWorkArea>"#
+        );
+        std::fs::write(&page, &xml).unwrap();
+        let (mut staged, effects) = plan_hidden_v13_apply(
+            &seam_request(
+                &format!("main:{kind}.Probe"),
+                "object.remove",
+                serde_json::json!({}),
+            ),
+            &fixture.binding,
+            &fixture.admission(),
+        )
+        .unwrap();
+        let expected = if kind == "CommonForm" {
+            xml.replace(&item, "")
+        } else {
+            xml.replace(&visibility, "")
+        };
+        assert_eq!(
+            staged
+                .read(std::path::Path::new("Ext/HomePageWorkArea.xml"))
+                .unwrap()
+                .unwrap(),
+            expected.as_bytes()
+        );
+        assert!(effects.warnings().iter().any(|warning|
+            warning["code"] == "composition_cleaned" && warning["entries"] == serde_json::json!([{"at":"main:Configuration","property":"HomePageWorkArea"}])
+        ));
+        assert_eq!(std::fs::read_to_string(&page).unwrap(), xml);
+        assert!(source.join(directory).join("Probe.xml").is_file());
+    }
+}
+
+#[test]
+fn object_removal_requires_a_valid_identity_to_exclude_assignments_by_uuid() {
+    let fixture = ApplySeamFixture::new();
+    let source = fixture.source_dir();
+    add_removable_object(&source, "CommonForm", "CommonForms", "Probe");
+    let path = source.join("CommonForms/Probe.xml");
+    let descriptor = std::fs::read_to_string(&path).unwrap();
+    for invalid in ["", "invalid", "00000000-0000-0000-0000-000000000000"] {
+        let damaged = descriptor.replace("cccccccc-cccc-4ccc-8ccc-cccccccccccc", invalid);
+        std::fs::write(&path, &damaged).unwrap();
+        let error = plan_hidden_v13_apply(
+            &seam_request(
+                "main:CommonForm.Probe",
+                "object.remove",
+                serde_json::json!({}),
+            ),
+            &fixture.binding,
+            &fixture.admission(),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), ApplyPlanErrorKind::InvalidSource);
+        assert!(error.to_string().contains("UUID"), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), damaged);
+    }
+}
+
 /// A data composition filter whose right value is `dcscor:DesignTimeValue`.
 fn design_time_filter(value: &str) -> String {
     format!("<dcsset:filter><dcsset:item xsi:type=\"dcsset:FilterItemComparison\"><dcsset:left xsi:type=\"dcscor:Field\">Kind</dcsset:left><dcsset:comparisonType>Equal</dcsset:comparisonType><dcsset:right xsi:type=\"dcscor:DesignTimeValue\">{value}</dcsset:right></dcsset:item></dcsset:filter>")
