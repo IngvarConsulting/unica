@@ -63,7 +63,13 @@
 
 [native]: ../crates/unica-coder/src/infrastructure/v13_read/tests/address_coverage.rs#L335
 
-Для воспроизведения передайте генератору нативный отчёт со своего дерева.
+Быстрая проверка сверяет все ячейки, ссылки и заявленные линии с исходниками.
+
+```sh
+python scripts/dev/generate-kind-coverage.py --check docs/metadata-kind-coverage.md
+```
+
+Для воспроизведения измерений передайте генератору нативный отчёт со своего дерева.
 
 ```sh
 python scripts/dev/generate-address-coverage.py --native-only > addresses.json

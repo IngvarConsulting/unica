@@ -147,12 +147,7 @@ def assign_gaps(rows: list[dict], *, complete: bool, groups=GAPS) -> None:
         raise ValueError(f"unregistered follow-up cells: {sorted(cells)}")
 
 
-def markdown(repo: Path, report: dict) -> str:
-    if not report["scope"]["matrix_complete"]:
-        raise ValueError("a published matrix needs observations for the supported platform lines")
-    root_witness = next(item for row in report["rows"] for item in row["read"]["evidence"] if "witness" in item)
-    root_test = root_witness["test_file"]
-    root_line = rust_test_line(repo / root_test, root_witness["witness"]["test_case"])
+def step_linker(repo: Path):
     scenario_lines = {}
 
     def link(item: dict, step: int) -> str:
@@ -169,23 +164,24 @@ def markdown(repo: Path, report: dict) -> str:
             scenario_lines[path] = [number for number, _ in declarations]
         return f"[{Path(path).stem}, шаг {step}](../{path}#L{scenario_lines[path][step - 1]})"
 
-    def cell_label(row: dict, axis: str) -> str:
+    return link
+
+
+def row_cells(row: dict, lines, named_lines, link) -> dict:
+    def cell_label(axis: str) -> str:
         cell = row[axis]
-        if cell["status"] == "no_evidence":
-            url = cell["issue"]
-            return f"[Пробел #{url.rsplit('/', 1)[-1]}]({url})"
         if axis == "address":
-            named_lines = {item["key"]["line"] for item in row["read"]["evidence"] if "witness" in item}
-            lines = [line if line in named_lines else f"{line} (коллекция)"
-                     for line in sorted({item["key"]["line"] for item in cell["evidence"]})]
-            return f"[{', '.join(lines)}][native]"
+            labels = [line if line in named_lines else f"{line} (коллекция)" for line in sorted(lines)]
+            return f"[{', '.join(labels)}][native]"
         if axis == "read":
-            native = any("witness" in item for item in cell["evidence"])
             details = next((item for item in cell["evidence"] if "scenario" in item), None)
-            links = ["[Адрес и вид][native]"] if native else []
+            links = ["[Адрес и вид][native]"] if named_lines else []
             if details:
                 links.append(link(details, details["view_step"]))
             return " · ".join(links)
+        if cell["status"] == "no_evidence":
+            url = cell["issue"]
+            return f"[Пробел #{url.rsplit('/', 1)[-1]}]({url})"
         item = cell["evidence"][0]
         if "test" in item:
             return f"[Проверка Rust](../{item['test_file']}#L{item['line']})"
@@ -193,6 +189,41 @@ def markdown(repo: Path, report: dict) -> str:
             item.get("file_step") or item.get("view_step") or item["execute_step"])
         return link(item, step)
 
+    return {axis: cell_label(axis) for axis in ("read", "write", "address", "check")}
+
+
+def check_inventory(repo: Path, table: str, report: dict, requirements: dict, native_file: str, native_test: str) -> None:
+    """Check the saved cells against the declarations and linked tests without re-running Rust."""
+    definition = f"[native]: ../{native_file}#L{rust_test_line(repo / native_file, native_test)}"
+    text = table.splitlines()
+    if [line for line in text if line.startswith("[native]:")] != [definition]:
+        raise ValueError("incorrect native evidence link")
+    saved = [line[2:-2].split(" | ") for line in text if line.startswith("| ") and line.endswith(" |")][1:]
+    if [row[0] for row in saved] != [row["kind"] for row in report["rows"]]:
+        raise ValueError("the published matrix has missing, duplicate or unregistered kinds")
+    lines = {row["kind"]: set() for row in report["rows"]}
+    for _, required in requirements.values():
+        if required["requirement"]["kind"] == "address":
+            lines[required["key"]["branch"]].add(required["key"]["line"])
+    link = step_linker(repo)
+    for columns, row in zip(saved, report["rows"]):
+        kind = row["kind"]
+        if len(columns) != 5:
+            raise ValueError(f"incorrect number of published cells: {kind}")
+        # The native test checks the named registrations of each admitted kind on each line.
+        expected = row_cells(row, lines[kind], lines[kind], link)
+        for actual, (axis, label) in zip(columns[1:], expected.items()):
+            if actual != label:
+                raise ValueError(f"incorrect published cell: {kind}.{axis}")
+
+
+def markdown(repo: Path, report: dict) -> str:
+    if not report["scope"]["matrix_complete"]:
+        raise ValueError("a published matrix needs observations for the supported platform lines")
+    root_witness = next(item for row in report["rows"] for item in row["read"]["evidence"] if "witness" in item)
+    root_test = root_witness["test_file"]
+    root_line = rust_test_line(repo / root_test, root_witness["witness"]["test_case"])
+    link = step_linker(repo)
     counts = {axis: sum(row[axis]["status"] == "evidenced" for row in report["rows"])
               for axis in ("read", "write", "address", "check")}
     absences = {}
@@ -225,11 +256,15 @@ def markdown(repo: Path, report: dict) -> str:
         "|---|---|---|---|---|",
     ]
     for row in report["rows"]:
-        labels = [cell_label(row, axis) for axis in ("read", "write", "address", "check")]
-        lines.append("| " + " | ".join([row['kind'], *labels]) + " |")
+        observed = {item["key"]["line"] for item in row["address"]["evidence"]}
+        names = {item["key"]["line"] for item in row["read"]["evidence"] if "witness" in item}
+        cells = row_cells(row, observed, names, link)
+        lines.append("| " + " | ".join([row["kind"], *cells.values()]) + " |")
     lines += [
         "", f"[native]: ../{root_test}#L{root_line}", "",
-        "Для воспроизведения передайте генератору нативный отчёт со своего дерева.",
+        "Быстрая проверка сверяет все ячейки, ссылки и заявленные линии с исходниками.",
+        "", "```sh", "python scripts/dev/generate-kind-coverage.py --check docs/metadata-kind-coverage.md", "```", "",
+        "Для воспроизведения измерений передайте генератору нативный отчёт со своего дерева.",
         "", "```sh", "python scripts/dev/generate-address-coverage.py --native-only > addresses.json",
         "python scripts/dev/generate-kind-coverage.py --address-report addresses.json --check docs/metadata-kind-coverage.md",
         "```", "",

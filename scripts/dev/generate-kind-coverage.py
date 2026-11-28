@@ -504,6 +504,12 @@ def repository_report(address_report: dict | None) -> dict:
     return report
 
 
+def check_published_inventory(table: str) -> None:
+    report = repository_report(None)
+    current = root_requirements(REPO, [row["kind"] for row in report["rows"]])
+    PUBLICATION["check_inventory"](REPO, table, report, current, ROOT_TEST_FILE, ROOT_TEST)
+
+
 def validate_report(report: dict, expected: dict) -> None:
     if (type(report.get("schema_version")) is not int or report["schema_version"] != 1
             or canonical(report.get("scope")) != canonical(expected["scope"])):
@@ -536,7 +542,10 @@ def main() -> int:
     try:
         markdown = args.markdown or (args.check and args.check.suffix == ".md")
         if markdown and not args.address_report:
-            raise ValueError("the published matrix requires --address-report from the native address tests")
+            if args.check:
+                check_published_inventory(args.check.read_text(encoding="utf-8"))
+                return 0
+            raise ValueError("publishing the matrix requires --address-report from the native address tests")
         addresses = json.loads(args.address_report.read_text(encoding="utf-8")) if args.address_report else None
         expected = repository_report(addresses)
         if markdown:

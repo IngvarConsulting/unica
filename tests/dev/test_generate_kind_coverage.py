@@ -575,21 +575,17 @@ class KindCoverageTests(unittest.TestCase):
 
 class PublicationTests(unittest.TestCase):
     def test_checked_in_matrix_covers_each_declared_kind_and_each_follow_up(self) -> None:
-        report = GENERATOR.repository_report(None)
         table = (GENERATOR.REPO / "docs/metadata-kind-coverage.md").read_text(encoding="utf-8")
-        lines = [line.split(" | ") for line in table.splitlines() if line.startswith("| ")][1:]
-        self.assertEqual([line[0].removeprefix("| ") for line in lines], [r["kind"] for r in report["rows"]])
-        for columns, row in zip(lines, report["rows"]):
-            self.assertEqual(len(columns), 5)
-            for index, axis in ((2, "write"), (4, "check")):
-                with self.subTest(kind=row["kind"], axis=axis):
-                    cell = row[axis]
-                    if cell["status"] == "evidenced":
-                        self.assertNotIn("Пробел", columns[index])
-                        proof = cell["evidence"][0]
-                        self.assertIn(proof.get("scenario") or proof["test_file"], columns[index])
-                    else:
-                        self.assertIn(f"]({cell['issue']})", columns[index])
+        GENERATOR.check_published_inventory(table)
+        original = next(line for line in table.splitlines() if line.startswith("| Bot | "))
+        for n, axis in enumerate(GENERATOR.COLUMNS, 1):
+            with self.subTest(axis=axis):
+                cells = original.split(" | ")
+                cells[n] = "[Полная поддержка](../missing.rs)" + (" |" if axis == "check" else "")
+                with self.assertRaisesRegex(ValueError, rf"incorrect published cell: Bot\.{axis}"):
+                    GENERATOR.check_published_inventory(table.replace(original, " | ".join(cells)))
+        with self.assertRaisesRegex(ValueError, "incorrect native evidence link"):
+            GENERATOR.check_published_inventory(table.replace("[native]: ../", "[native]: ../missing/"))
 
     def test_gap_map_rejects_missing_duplicate_and_already_measured_cells(self) -> None:
         witnessed = {"status": "evidenced", "evidence": [{"test": "example"}]}
