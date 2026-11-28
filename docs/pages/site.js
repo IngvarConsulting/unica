@@ -77,18 +77,24 @@
     // Выбор общий для главной и канала next. Явная ссылка имеет приоритет;
     // без хранилища переключение продолжает работать на радиокнопках и CSS.
     var hosts = document.querySelectorAll('input[name="host"][data-host]');
-    var asked = window.location.hash.slice(1);
-    function knownHost(value) {
-      return value === "codex" || value === "claude" || value === "zcode";
+    function selectHost(value) {
+      return Array.prototype.some.call(hosts, function (radio) {
+        if (radio.getAttribute("data-host") !== value) return false;
+        radio.checked = true;
+        return true;
+      });
     }
-    if (!knownHost(asked)) {
+    function selectLinkedHost() {
+      return selectHost(window.location.hash.slice(1));
+    }
+    if (!selectLinkedHost()) {
       try {
-        asked = window.localStorage.getItem("unica-host");
+        selectHost(window.localStorage.getItem("unica-host"));
       } catch (error) { /* хранилище недоступно */ }
     }
+    window.addEventListener("hashchange", selectLinkedHost);
     Array.prototype.forEach.call(hosts, function (radio) {
       var host = radio.getAttribute("data-host");
-      if (host === asked) radio.checked = true;
       radio.addEventListener("change", function () {
         if (!radio.checked) return;
         try {
