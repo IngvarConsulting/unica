@@ -26,7 +26,7 @@
 
 - Репозиторий: [itrous/bsl-analyzer](https://github.com/itrous/bsl-analyzer)
 - Автор: [BSL Analyzer Contributors](https://github.com/itrous/bsl-analyzer/graphs/contributors)
-- Закреплённая версия: `0.4.6`, commit `0a82ed78e597dc3ffb1bbaebc66a98974a988435`
+- Закреплённая версия: `0.4.7`, commit `c6a79df039efbcc4465ed05539ff136fae9c31db`
 - Лицензия: [MIT](third-party/licenses/bsl-analyzer/LICENSE-MIT)
 - Дополнительные условия и происхождение: [NOTICE](third-party/licenses/bsl-analyzer/NOTICE)
 
@@ -47,8 +47,8 @@ Unica поставляет LSP-бинарник `bsl-analyzer` и локальн
 - Репозиторий: [IngvarConsulting/v8-runner-rust](https://github.com/IngvarConsulting/v8-runner-rust)
 - Автор: [v8-runner contributors](https://github.com/alkoleft/v8-runner-rust/graphs/contributors)
 - Исходный проект: [alkoleft/v8-runner-rust](https://github.com/alkoleft/v8-runner-rust)
-- Закреплённая версия: `0.18.1`, source tag и asset tag `v0.18.1`,
-  commit `ef5743a3bf696f5edc215cfd9527bbed9d2352c4`
+- Закреплённая версия: `0.19.2`, source tag и asset tag `v0.19.2`,
+  commit `8437a79326f7b328f229a45947825349ce137689`
 - Лицензия: [AGPL-3.0-only](third-party/licenses/v8-runner/LICENSE)
 
 `v8-runner` запускается Unica как отдельный внутренний процесс. На его

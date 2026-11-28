@@ -148,7 +148,7 @@ List canonical runtime operations and their invocation contract, or preview/exec
 | `infobase` | string | нет | Named infobase; defaults to origin. The pinned runner adapter supports only origin. |
 | `op` | string | нет | Runner 1.0 operation name; omit to list the target dictionary and adapter support. |
 
-**Результат сейчас:** Словарь `run {}` публикует 10 исполнимых операций закреплённого адаптера 0.18.1. Ещё три операции целевого каталога — upload, apply и reset — в словарь не входят, их вызов отвечает `unsupported_operation` (разрыв #1246): закреплённый раннер умеет push --no-apply, apply и reset, но адаптер их ещё не исполняет, а upload раннера применяет конфигурацию БД; исходники идут через push, который применяет конфигурацию БД. Плановые операции требуют явный boolean dryRun: true показывает план, false исполняет без предварительного preview. run не принимает ifRev и не выдаёт rev. push перед загрузкой набора сверяет поколение базы и отказывает, если база ушла вперёд или памяти о ней нет; force:true перезаписывает базу без сверки. Изменённый набор push узнаёт по содержимому файлов, а не по времени изменения: восстановленная копия со старым временем грузится. push, которому нечего грузить, применяет загрузку, оставленную прежним push непринятой, и называет это в changed. pull требует force. infobase.create создаёт отсутствующую базу: файловую — сразу с основной конфигурацией проекта, и первый push грузит её набор, только если он изменился, а остальные наборы целиком; базу в кластере — пустой, и первый push грузит все наборы. Три исполнимые операции ограничены и публикуют поддержанную схему и отсутствующие гарантии. (отвечают типизированным `data`)
+**Результат сейчас:** Словарь `run {}` публикует исполнимые операции закреплённого адаптера. Для подготовки отладки Designer ищет строку debug-server.start с contractVersion: 2. Поддерживающий её комплект также публикует debug-server.stop для освобождения собственной аренды. У launch для тонкого клиента interactiveLogin: true оставляет выбор пользователя платформе, в том числе при отладке. Словарь включает infobase.check для проверки входа в выбранную базу, web.publish для подготовки HTTP-отладки и launch для открытия браузера. Ещё три операции целевого каталога — upload, apply и reset — в словарь не входят, их вызов отвечает `unsupported_operation` (разрыв #1246): закреплённый раннер умеет push --no-apply, apply и reset, но адаптер их ещё не исполняет, а upload раннера применяет конфигурацию БД; исходники идут через push, который применяет конфигурацию БД. Плановые операции требуют явный boolean dryRun: true показывает план, false исполняет без предварительного preview. run не принимает ifRev и не выдаёт rev. push перед загрузкой набора сверяет поколение базы и отказывает, если база ушла вперёд или памяти о ней нет; force:true перезаписывает базу без сверки. Изменённый набор push узнаёт по содержимому файлов, а не по времени изменения: восстановленная копия со старым временем грузится. push, которому нечего грузить, применяет загрузку, оставленную прежним push непринятой, и называет это в changed. pull требует force. infobase.create создаёт отсутствующую базу: файловую — сразу с основной конфигурацией проекта, и первый push грузит её набор, только если он изменился, а остальные наборы целиком; базу в кластере — пустой, и первый push грузит все наборы. Три исполнимые операции ограничены и публикуют поддержанную схему и отсутствующие гарантии. (отвечают типизированным `data`)
 
 **Целевой контракт:** Ограничены три операции разработки; upload, apply и reset вернутся, когда адаптер станет исполнять push --no-apply, apply и reset раннера (#1246). Адаптер 1.0 расширяет те же имена контролем поколений и синхронизацией; текущий dryRun не фиксирует состояние базы или исходников между вызовами.
 
@@ -201,7 +201,7 @@ Idempotently request cancellation and return the current durable Task state with
 
 **Сценарии:**
 
-- Отменить Task в сессии прежней версии протокола
+- Запросить отмену задания по квитанции в профиле без Tasks
 
 ### `unica.task.get`
 
@@ -217,7 +217,7 @@ Read the current durable Task state immediately without waiting or re-running th
 
 **Сценарии:**
 
-- Немедленно получить состояние Task в сессии прежней версии протокола
+- Прочитать состояние того же задания после переподключения без Tasks
 
 ### `unica.task.result`
 
@@ -234,20 +234,20 @@ Wait for a Task result for a bounded interval; returns the canonical result or a
 
 **Сценарии:**
 
-- Ожидать результат Task в compatibility-профиле
+- Получить сохранённый результат долгого вызова без Tasks по исходному taskId
 
 ## view
 
 ### `unica.view`
 
-Inspect the workspace with no arguments, or read one logical 1C node by address. Collection pages report data.offset and data.total. Root metadata collections keep Configuration.xml registration order. offset and from start a fresh question; cursor continues its immutable snapshot.
+Inspect the workspace with no arguments, or read one logical 1C node by address. Collection pages report data.offset and data.total. Root metadata collections keep Configuration.xml registration order. For example, main:Catalog lists catalogs. Each row gives its address (at), kind and name (title). props.synonym is the optional localized name; props.children counts explicitly declared children of all kinds. Zero means none declared; a missing count is unknown. Open the row's at, then the Form branch's returned at to list its forms. For a clipped synonym, follow the address in limits. offset and from start a fresh question; cursor continues its immutable snapshot.
 
 | Аргумент | Тип | Обяз. | Описание |
 | --- | --- | --- | --- |
 | `at` | string | нет | Qualified logical address: <sourceSet>:<Kind>[.<Name>...]. A node answer lists its operations in can; append .Can.<op> for one operation's argument contract. Omit for the workspace. |
-| `cursor` | string | нет | Continuation cursor from an earlier addressed view. |
+| `cursor` | string | нет | For the next page, repeat the same at and limit with the cursor from the result. Stop when the result has no cursor. |
 | `from` | string | нет | Start at the first registered name beginning with this prefix, ignoring Unicode case. Exclusive with offset and cursor. No match returns an empty page with data.offset equal to data.total. Names, not synonyms, are matched. |
-| `limit` | integer | нет | Maximum child items per addressed view page, from 1 to 50; valid only with at. Omit for 20. A preferred 64 KiB page size may stop earlier, but an indivisible item remains whole. |
+| `limit` | integer | нет | Maximum child items per addressed view page, from 1 to 50; valid only with at. Omit for 20. Root metadata object lists target 8 KiB per page; other collections target 64 KiB. A page may stop earlier by size. An indivisible item remains whole. |
 | `offset` | integer | нет | Start a collection page at this zero-based position, without reading prior pages. Exclusive with from and cursor. Positions beyond the end return an empty page with data.offset equal to data.total. |
 
 **Результат сейчас:** Без аргументов `data` описывает workspace, `v8project.yaml`, source sets, infobase target, readiness и только релевантный setup; infobase-only workspace получает точные preview-продолжения CF и DT; обычная адресная коллекция `view` возвращает до 20 элементов по умолчанию (максимум 50) с целевым размером страницы 64 КиБ; неделимый элемент возвращается целиком до технического предела результата; `Body` модуля и `Method.<имя>.Body` BSL — не коллекция: ответ без `structuredContent` несёт конверт JSON и исходный текст в бюджете ответа клиента (по умолчанию 16 КиБ, у известных хостов — измеренный) отдельным текстовым блоком, больший текст отказывает `result_too_large` с `next` на `Region` и `Method` модуля; `page.stoppedBy` называет `limit`, `bytes` или `complete`, курсор продолжает сохранённый снимок; ветвь графа вызовов сохраняет полученные связи для продолжения; с квалифицированным `at` узел содержит `props`/`branches`/`items` и словарь операций `can`, а адрес `<узел>.Can.<op>` отдаёт контракт аргументов одной операции (отвечают типизированным `data`)

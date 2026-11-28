@@ -24,7 +24,7 @@ use unica_work_control::cancellation::{CancellationToken, CANCELLED_PREFIX};
 use unica_workspace::paths::normalize_path_identity;
 use unica_workspace::runner_lock::{RunnerLock, RunnerLockFailure};
 
-pub(super) const VERSION: &str = "0.18.1";
+pub(super) const VERSION: &str = crate::application::v13::tool_catalog::PINNED_RUNNER.version;
 pub(super) fn check_version(version: &str) -> Result<(), String> {
     if version == VERSION {
         Ok(())
@@ -86,6 +86,19 @@ impl PinnedRunner {
         }
     }
 
+    fn run_staged_with(
+        &self,
+        command: &ProcessCommand,
+        dispatch: impl FnOnce(&ProcessCommand) -> Result<ProcessOutput, ProcessStreamFailure>,
+    ) -> Result<ProcessOutput, ProcessStreamFailure> {
+        let _lock = lock_for(command).map_err(ProcessStreamFailure::Run)?;
+        let answers = command.cancellation.interrupt_answers();
+        let mut output = dispatch(command)?;
+        self.take_answer_to_interrupt(command, answers, &mut output);
+        self.note(&output);
+        Ok(output)
+    }
+
     /// Whether the runner abandoned a command of its Designer agent.
     fn abandoned(&self) -> bool {
         self.abandoned.load(std::sync::atomic::Ordering::Acquire)
@@ -129,12 +142,18 @@ impl ProcessRunner for PinnedRunner {
     /// a failed launch of the runner: it is reported as a failure after start,
     /// never as an unstartable engine.
     fn run_staged(&self, command: &ProcessCommand) -> Result<ProcessOutput, ProcessStreamFailure> {
-        let _lock = lock_for(command).map_err(ProcessStreamFailure::Run)?;
-        let answers = command.cancellation.interrupt_answers();
-        let mut output = BreakawayProcessRunner.run_staged(command)?;
-        self.take_answer_to_interrupt(command, answers, &mut output);
-        self.note(&output);
-        Ok(output)
+        self.run_staged_with(command, |command| {
+            BreakawayProcessRunner.run_staged(command)
+        })
+    }
+
+    fn run_staged_without_windows_interrupt(
+        &self,
+        command: &ProcessCommand,
+    ) -> Result<ProcessOutput, ProcessStreamFailure> {
+        self.run_staged_with(command, |command| {
+            BreakawayProcessRunner.run_staged_without_windows_interrupt(command)
+        })
     }
 
     fn run_pending_handoff(
@@ -223,10 +242,20 @@ pub(super) fn with_bundled_runner(
     cancellation: CancellationToken,
     run: impl FnOnce(&PinnedRunner, CancellationToken) -> DomainResult,
 ) -> DomainResult {
-    let runner = PinnedRunner::default();
     let Ok(resolved) = super::v13_infobase_exports::resolve_bundled_runner(cwd) else {
-        return run(&runner, cancellation);
+        return run(&PinnedRunner::default(), cancellation);
     };
+    with_resolved_runner(root, &resolved.tool.program, at, cancellation, run)
+}
+
+pub(super) fn with_resolved_runner(
+    root: &Path,
+    program: &Path,
+    at: &str,
+    cancellation: CancellationToken,
+    run: impl FnOnce(&PinnedRunner, CancellationToken) -> DomainResult,
+) -> DomainResult {
+    let runner = PinnedRunner::default();
     let agents = super::live_agent::live_agents();
     agents.touch(root, std::time::Instant::now());
     let mut result = with_prepared_working_copy(root, at, cancellation, |cancellation| {
@@ -236,12 +265,7 @@ pub(super) fn with_bundled_runner(
     let Some(mut agent) = runner.agent() else {
         return result;
     };
-    let after = agents.after_command(
-        root,
-        &resolved.tool.program,
-        &agent,
-        std::time::Instant::now(),
-    );
+    let after = agents.after_command(root, program, &agent, std::time::Instant::now());
     // Holding and letting go take the runner lock of a working copy: they run
     // apart from the answer, which another command of that copy could hold up.
     if !after.marks.is_empty() {
@@ -1530,7 +1554,7 @@ source-set:
     #[test]
     fn unknown_runner_versions_are_not_probed_by_executing_an_operation() {
         assert!(check_version(VERSION).is_ok());
-        assert!(check_version("0.18.1").is_ok());
+        assert!(check_version("0.19.2").is_ok());
         for version in [
             "0.9.0",
             "0.11.3",
@@ -1551,7 +1575,10 @@ source-set:
             "0.17.5",
             "0.18.0-rc.1",
             "0.18.0",
+            "0.18.1",
             "0.18.2",
+            "0.19.0",
+            "0.19.1",
             "1.0.0",
             "1.0.0-rc.1",
             "",
