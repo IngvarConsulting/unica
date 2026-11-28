@@ -773,19 +773,7 @@ pub(super) enum OriginKind {
 }
 
 pub(super) fn origin_kind(root: &Path) -> Result<OriginKind, String> {
-    let mut origin: Option<Value> = None;
-    for file in [BASE_NAME, LOCAL_NAME] {
-        let Some(mut layer) = read_yaml_config(root, file)? else {
-            continue;
-        };
-        if let Some(section) = take_origin(&mut layer, file)? {
-            match origin.as_mut() {
-                Some(merged) => merge_yaml_values(merged, section),
-                None => origin = Some(section),
-            }
-        }
-    }
-    let Some(origin) = origin else {
+    let Some(origin) = origin_section(root)? else {
         return Ok(OriginKind::Undeclared);
     };
     if origin
@@ -803,6 +791,22 @@ pub(super) fn origin_kind(root: &Path) -> Result<OriginKind, String> {
     } else {
         OriginKind::Cluster
     })
+}
+
+pub(super) fn origin_section(root: &Path) -> Result<Option<Value>, String> {
+    let mut origin: Option<Value> = None;
+    for file in [BASE_NAME, LOCAL_NAME] {
+        let Some(mut layer) = read_yaml_config(root, file)? else {
+            continue;
+        };
+        if let Some(section) = take_origin(&mut layer, file)? {
+            match origin.as_mut() {
+                Some(merged) => merge_yaml_values(merged, section),
+                None => origin = Some(section),
+            }
+        }
+    }
+    Ok(origin)
 }
 
 /// The runner's reading of a declared connection (`declared_parameters`):

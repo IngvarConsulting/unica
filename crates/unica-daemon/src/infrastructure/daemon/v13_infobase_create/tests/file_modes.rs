@@ -1,0 +1,267 @@
+use super::*;
+
+#[derive(Clone, Copy)]
+enum Apply {
+    Create,
+    FailAfterCreate,
+    LostReply,
+    ChangeOrigin,
+    Race,
+    InvalidReply,
+}
+struct FileRunner {
+    target: PathBuf,
+    apply: Apply,
+    calls: Mutex<Vec<Vec<String>>>,
+}
+
+impl FileRunner {
+    fn new(root: &Path, apply: Apply) -> Self {
+        Self {
+            target: root.join("build/ib"),
+            apply,
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+    fn writers(&self) -> usize {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|args| !args.iter().any(|arg| arg == "--dry-run"))
+            .count()
+    }
+}
+
+impl ProcessRunner for FileRunner {
+    fn run(&self, command: &ProcessCommand) -> Result<ProcessOutput, String> {
+        let preview = command.args.iter().any(|arg| arg == "--dry-run");
+        self.calls.lock().unwrap().push(command.args.clone());
+        let marker = self.target.join("1Cv8.1CD");
+        if marker.exists() {
+            // Exact early refusal shape of v0.19.2: no typed reason for the existing target.
+            return Ok(process(
+                json!({"ok":false,"command":RUNNER_COMMAND,"data":{"message":"private"},
+                "error":{"kind":"validation","code":"invalid_argument","message":"private"}}),
+                false,
+            ));
+        }
+        if !preview {
+            fs::create_dir_all(&self.target).unwrap();
+            fs::write(marker, "private base").unwrap();
+            match self.apply {
+                Apply::Race => {
+                    return Ok(process(
+                        json!({
+                    "ok":false,"command":RUNNER_COMMAND,"data":{"message":"localized"},
+                    "error":{"kind":"validation","code":"invalid_argument","message":"localized"}}),
+                        false,
+                    ))
+                }
+                Apply::InvalidReply => {
+                    return Ok(process(
+                        json!({"ok":true,"command":RUNNER_COMMAND,
+                        "data":{"ok":true,"provider_dispatched":true,"steps":[
+                            {"target":"edt_workspace","action":"import","status":"ok"}
+                        ]}}),
+                        true,
+                    ))
+                }
+                Apply::FailAfterCreate => {
+                    return Ok(process(
+                        json!({"ok":false,"command":RUNNER_COMMAND,
+                    "data":{"ok":false,"provider_dispatched":true,"steps":[{"target":"infobase","action":"create","status":"failed"}]},
+                    "error":{"kind":"platform","code":"platform_failure","message":"private incomplete contents"}}),
+                        false,
+                    ))
+                }
+                Apply::LostReply => {
+                    let mut lost = process(Value::Null, false);
+                    lost.timed_out = true;
+                    return Ok(lost);
+                }
+                Apply::ChangeOrigin => fs::write(
+                    command.cwd.join(LOCAL_CONFIG_NAME),
+                    "infobases:\n  origin:\n    connection: File=other-base\n",
+                )
+                .unwrap(),
+                Apply::Create => {}
+            }
+        }
+        Ok(process(
+            json!({"ok":true,"command":RUNNER_COMMAND,"data":{"ok":true,
+            "provider_dispatched":!preview,"steps":[{"target":"infobase","action":"create",
+            "status": if preview {"planned"} else {"ok"}}]}}),
+            true,
+        ))
+    }
+}
+
+#[test]
+fn an_existing_target_that_races_apply_or_an_invalid_step_never_confirms_creation() {
+    for (apply, code, state) in [
+        (Apply::Race, "concurrent_change", "notCreated"),
+        (Apply::InvalidReply, "invalid_result", "unconfirmed"),
+    ] {
+        let root = workspace();
+        let runner = FileRunner::new(root.path(), apply);
+        let result = execute(root.path(), json!({"empty":true}), false, &runner);
+        assert!(!result.ok && result.human_choice.is_none(), "{result:?}");
+        assert_eq!(result.diagnostics[0]["code"], code);
+        let data = result.data.unwrap();
+        assert_eq!(data["state"], state);
+        assert_eq!(data["targetState"], "exists");
+        assert_eq!(runner.writers(), 1);
+    }
+}
+
+fn seeded(root: &Path, args: Value, dry: bool) -> PreparedInfobaseCreate {
+    let mut item = prepared(root, dry);
+    item.file = file::Seed::parse(args.as_object().unwrap()).unwrap();
+    item.call = json!({"op":OPERATION,"args":args,"dryRun":dry})
+        .as_object()
+        .unwrap()
+        .clone();
+    item
+}
+
+fn execute(root: &Path, args: Value, dry: bool, runner: &FileRunner) -> DomainResult {
+    execute_with_resolved_runner(
+        &seeded(root, args, dry),
+        runner,
+        CancellationToken::new(),
+        &tool(root),
+        "0.19.2",
+    )
+}
+
+// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
+#[test]
+fn each_file_creation_form_previews_its_own_request_and_confirms_one_native_writer() {
+    for (args, mode, seed_path) in [
+        (json!({"empty":true}), "empty", None),
+        (
+            json!({"input":"inputs/Моя конфигурация.CF"}),
+            "cf",
+            Some("inputs/Моя конфигурация.CF"),
+        ),
+        (
+            json!({"input":"inputs/Моя база.dt"}),
+            "dt",
+            Some("inputs/Моя база.dt"),
+        ),
+    ] {
+        let root = workspace();
+        let root = root.path();
+        if let Some(path) = seed_path {
+            fs::create_dir(root.join("inputs")).unwrap();
+            fs::write(root.join(path), b"input bytes").unwrap();
+        }
+        let runner = FileRunner::new(root, Apply::Create);
+        let planned = execute(root, args.clone(), true, &runner);
+        assert!(planned.ok, "{planned:?}");
+        assert_eq!(planned.next[0]["args"]["args"], args);
+        assert_eq!(runner.writers(), 0);
+        let result = execute(root, args.clone(), false, &runner);
+        assert!(result.ok, "{result:?}");
+        let data = result.data.unwrap();
+        assert_eq!(data["state"], "created");
+        assert_eq!(data["creationMode"], mode);
+        assert_eq!(data["input"], json!(seed_path));
+        let plan_data = planned.data.unwrap();
+        assert_eq!(data["inputSha256"], plan_data["inputSha256"]);
+        assert_eq!(data["inputBytes"], plan_data["inputBytes"]);
+        assert_eq!(data["targetState"], "exists");
+        assert_eq!(data["providerDispatched"], true);
+        assert_eq!(runner.writers(), 1);
+        for args in runner.calls.lock().unwrap().iter() {
+            assert!(!args.contains(&"--recreate".into()));
+            let selected = args.iter().position(|arg| arg == "--infobase").unwrap();
+            assert_eq!(args[selected + 1], "origin");
+            if let Some(path) = seed_path {
+                let flag = args.iter().position(|x| x == "--input").unwrap();
+                assert_eq!(Path::new(&args[flag + 1]), root.join(path));
+                assert_eq!(fs::read(root.join(path)).unwrap(), b"input bytes");
+                assert_eq!(data["inputBytes"], 11);
+            } else {
+                assert!(args.contains(&"--empty".to_owned()));
+            }
+        }
+        let existing = execute(root, args, false, &runner);
+        assert!(
+            !existing.ok && existing.human_choice.is_none(),
+            "{existing:?}"
+        );
+        assert_eq!(existing.diagnostics[0]["code"], "invalid_state");
+        assert_eq!(existing.data.unwrap()["state"], "notCreated");
+        assert_eq!(runner.writers(), 1);
+    }
+}
+
+// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
+#[test]
+fn a_partial_file_or_a_lost_reply_cannot_establish_creation_or_run_the_writer_again() {
+    for (apply, state) in [
+        (Apply::FailAfterCreate, "exists"),
+        (Apply::LostReply, "exists"),
+        (Apply::ChangeOrigin, "unknown"),
+    ] {
+        let root = workspace();
+        let runner = FileRunner::new(root.path(), apply);
+        fs::write(root.path().join("in.cf"), b"incoming").unwrap();
+        let result = execute(root.path(), json!({"input":"in.cf"}), false, &runner);
+        assert!(
+            !result.ok && result.next.is_empty() && result.human_choice.is_none(),
+            "{result:?}"
+        );
+        let data = result.data.unwrap();
+        assert_eq!(data["state"], "unconfirmed");
+        assert_eq!(data["targetState"], state);
+        assert_eq!(runner.writers(), 1);
+        assert_eq!(
+            fs::read(runner.target.join("1Cv8.1CD")).unwrap(),
+            b"private base"
+        );
+        assert_eq!(fs::read(root.path().join("in.cf")).unwrap(), b"incoming");
+        if matches!(apply, Apply::FailAfterCreate) {
+            assert_eq!(data["runnerCode"], "platform_failure");
+            assert_eq!(data["providerDispatched"], true);
+        }
+    }
+}
+
+#[test]
+fn rejects_unknown_or_crossed_modes_paths_and_non_file_origins() {
+    assert!(file::Seed::parse(json!({}).as_object().unwrap())
+        .unwrap()
+        .is_none());
+    for args in [
+        json!({"empty":false}),
+        json!({"empty":true,"input":"a.cf"}),
+        json!({"input":"/etc/a.dt"}),
+        json!({"input":"E:/a.cf"}),
+        json!({"input":"a/../b.cf"}),
+        json!({"input":"a\\..\\b.cf"}),
+        json!({"input":"a.cfe"}),
+        json!({"input":null}),
+        json!({"recreate":true}),
+        json!({"empty":true,"name":"other"}),
+    ] {
+        assert!(
+            file::Seed::parse(args.as_object().unwrap()).is_err(),
+            "{args}"
+        );
+    }
+    let root = workspace();
+    let runner = FileRunner::new(root.path(), Apply::Create);
+    let absent = execute(root.path(), json!({"input":"missing.dt"}), false, &runner);
+    assert_eq!(absent.diagnostics[0]["code"], "bad_value");
+    fs::write(
+        root.path().join(LOCAL_CONFIG_NAME),
+        "infobases:\n  origin:\n    connection: 'Srvr=host;Ref=other'\n",
+    )
+    .unwrap();
+    let cluster = execute(root.path(), json!({"empty":true}), false, &runner);
+    assert_eq!(cluster.diagnostics[0]["code"], "invalid_state");
+    assert!(runner.calls.lock().unwrap().is_empty());
+}
