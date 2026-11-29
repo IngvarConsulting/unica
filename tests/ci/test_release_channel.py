@@ -176,6 +176,58 @@ class ChannelCatalogTests(unittest.TestCase):
         self.assertEqual(channel_module.catalog_ref(*self.refs(self.channel)), "v0.13.0-rc.3")
         self.assertEqual(codex["plugins"][0]["name"], "unica")
 
+    def test_zcode_listing_uses_the_packaged_description_and_immutable_icon_without_changing_claude(self) -> None:
+        tag = "v0.17.0-rc.1"
+        write_payload(self.payload, tag)
+        package = self.payload / "plugins/unica"
+        manifest = package / ".zcode-plugin/plugin.json"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(json.dumps({"version": tag[1:], "description": "ZCode description"}), encoding="utf-8")
+        icon = package / "assets/unica-icon.svg"
+        icon.parent.mkdir()
+        icon.write_text("<svg/>", encoding="utf-8")
+
+        for ref in (tag, channel_module.anchor(tag)):
+            with self.subTest(ref=ref):
+                channel_module.write_catalogs("next", tag, self.payload, self.channel, ref)
+                zcode = json.loads((self.channel / channel_module.ZCODE_CATALOG).read_text(encoding="utf-8"))
+                _, claude = read_catalogs(self.channel)
+                listing, = zcode["plugins"]
+                self.assertEqual(zcode["name"], "unica-next")
+                self.assertEqual(zcode["metadata"]["description"], "ZCode description")
+                self.assertEqual(listing["description"], "ZCode description")
+                self.assertEqual(listing["source"], claude["plugins"][0]["source"])
+                self.assertEqual(listing["icon"], (
+                    f"https://raw.githubusercontent.com/IngvarConsulting/unica-marketplace/{ref}"
+                    "/plugins/unica/assets/unica-icon.svg"
+                ))
+                self.assertNotIn("icon", claude["plugins"][0])
+
+        icon.unlink()
+        channel_module.write_catalogs("next", tag, self.payload, self.channel)
+        zcode = json.loads((self.channel / channel_module.ZCODE_CATALOG).read_text(encoding="utf-8"))
+        self.assertNotIn("icon", zcode["plugins"][0])
+
+    def test_a_seeded_channel_reads_icon_and_description_from_the_served_tag(self) -> None:
+        tag = "v1.0.0"
+        write_payload(self.payload, tag)
+        manifest = self.payload / "plugins/unica/.zcode-plugin/plugin.json"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(json.dumps({"version": "1.0.0", "description": "Served package"}), encoding="utf-8")
+        git = ["git", "-C", str(self.payload), "-c", "user.name=test", "-c", "user.email=test@example.org",
+               "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false"]
+        for args in (("init", "-q"), ("add", "."), ("commit", "-qm", "served package"), ("tag", tag)):
+            subprocess.run([*git, *args], check=True)
+        manifest.write_text(json.dumps({"version": "1.1.0", "description": "Staged package"}), encoding="utf-8")
+        icon = self.payload / "plugins/unica/assets/unica-icon.svg"
+        icon.parent.mkdir()
+        icon.write_text("<svg/>", encoding="utf-8")
+
+        channel_module.write_catalogs("next", tag, self.payload, self.payload)
+        zcode = json.loads((self.payload / channel_module.ZCODE_CATALOG).read_text(encoding="utf-8"))
+        self.assertEqual(zcode["plugins"][0]["description"], "Served package")
+        self.assertNotIn("icon", zcode["plugins"][0])
+
     def test_a_stable_release_keeps_the_stable_name_in_both_channels(self) -> None:
         write_payload(self.payload, "v0.13.0")
         for target, name in (("stable", "unica"), ("next", "unica-next")):
@@ -213,7 +265,11 @@ class ChannelCatalogTests(unittest.TestCase):
         write_payload(self.payload, tag)
         package = self.payload / "plugins/unica/package.json"
         package.parent.mkdir(parents=True)
+        icon = package.parent / "assets" / "Unica icon.svg"
+        icon.parent.mkdir()
+        icon.write_text('<svg xmlns="http://www.w3.org/2000/svg"/>', encoding="utf-8")
         package.write_text(json.dumps({"name": "@ingvarconsulting/unica", "version": tag[1:],
+                                       "exports": {"./icon": "./assets/Unica icon.svg"},
                                        "description": "Unica", "dsh": {"bundle": {"patch": "./patch.yml"}},
                                        "engines": {"dsh": ">=0.2.0", "node": ">=22"}}))
         git("add", ".")
@@ -229,6 +285,8 @@ class ChannelCatalogTests(unittest.TestCase):
         version, = plugin["versions"]
         self.assertEqual(index["format"], 1)
         self.assertEqual(plugin["name"], "@ingvarconsulting/unica")
+        self.assertEqual(plugin["icon"], "https://raw.githubusercontent.com/IngvarConsulting/unica-marketplace/"
+                                         f"{commit}/plugins/unica/assets/Unica%20icon.svg")
         self.assertEqual(version["version"], tag[1:])
         self.assertEqual(version["publishTimestamp"], int(git("show", "-s", "--format=%ct", commit)))
         self.assertEqual(version["engines"], {"dsh": ">=0.2.0"})

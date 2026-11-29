@@ -69,9 +69,13 @@ it is added by tag.
 
 ### ZCode
 
-In **Plugin Marketplace → Add → Add Plugin Marketplace**, add a release
-marketplace containing the native ZCode manifest, or the root of a generated
-local-debug marketplace. Install Unica from **Personal** and manage it in
+In **Plugin Marketplace → Add → Add Plugin Marketplace**, add the ZCode catalog URL
+from the [installation guide](https://ingvarconsulting.github.io/unica/#zcode)
+or the [candidate channel guide](https://ingvarconsulting.github.io/unica/next.html#zcode).
+If you previously added the Claude catalog URL, add the ZCode URL for the same channel
+to update the existing marketplace and keep the installed plugin. For a local
+development build, add the root of the generated marketplace.
+Install Unica from **Personal** and manage it in
 **Settings → Plugins**. Keep only one Unica installation enabled. Refresh the
 marketplace and update the whole plugin; do not replace just the runtime binary
 or edit the installed cache.

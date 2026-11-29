@@ -248,6 +248,11 @@ class PublishChannelTests(unittest.TestCase):
         self.assertEqual(self.served("next"), ("unica-next", "v0.13.0", "v0.13.0"))
         # next carries the bytes it serves, so its tree passes the same checks as main.
         self.assertEqual(self.plugin_version("next"), "0.13.0")
+        for branch, name in (("main", "unica"), ("next", "unica-next")):
+            with self.subTest(branch=branch):
+                catalog = json.loads(self.marketplace("show", f"{branch}:.zcode-plugin/marketplace.json"))
+                self.assertEqual(catalog["name"], name)
+                self.assertEqual(catalog["plugins"][0]["source"]["ref"], "v0.13.0")
         self.assert_dsh_release("main", "v0.13.0")
         self.assert_dsh_release("next", "v0.13.0")
 

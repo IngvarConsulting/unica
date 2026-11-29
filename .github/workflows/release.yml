@@ -1533,6 +1533,7 @@ jobs:
           rules=rules/scripts/ci/release-channel.py
           codex=.agents/plugins/marketplace.json
           claude=.claude-plugin/marketplace.json
+          zcode=.zcode-plugin/marketplace.json
           gh repo clone IngvarConsulting/unica-marketplace marketplace
           git -C marketplace config user.name unica-release-bot
           git -C marketplace config user.email actions@users.noreply.github.com
@@ -1558,11 +1559,11 @@ jobs:
               git -C marketplace checkout -q -B next origin/main
               seed="$(served_ref)"
               python3 "$rules" write-catalogs next "$seed" marketplace marketplace
-              git -C marketplace add "$codex" "$claude"
+              git -C marketplace add "$codex" "$claude" "$zcode"
               git -C marketplace commit -q -m "next: start from main at ${seed}"
             fi
             git -C marketplace restore --source=origin/main --staged --worktree -- . \
-              ':(exclude)plugins/unica' ":(exclude)$codex" ":(exclude)$claude" ':(exclude)index.json'
+              ':(exclude)plugins/unica' ":(exclude)$codex" ":(exclude)$claude" ":(exclude)$zcode" ':(exclude)index.json'
             if ! git -C marketplace diff --cached --quiet; then
               git -C marketplace commit -q -m "next: follow main outside the served plugin"
             fi
@@ -1923,6 +1924,7 @@ jobs:
           rules=rules/scripts/ci/release-channel.py
           codex=.agents/plugins/marketplace.json
           claude=.claude-plugin/marketplace.json
+          zcode=.zcode-plugin/marketplace.json
           # The release both host catalogs in the working tree serve; they must
           # agree. The value is always assigned before use, so a failed read
           # stops the job instead of passing an empty ref for a first
@@ -1940,11 +1942,11 @@ jobs:
               git -C marketplace checkout -q -B next origin/main
               seed="$(served_ref)"
               python3 "$rules" write-catalogs next "$seed" marketplace marketplace
-              git -C marketplace add "$codex" "$claude"
+              git -C marketplace add "$codex" "$claude" "$zcode"
               git -C marketplace commit -q -m "next: start from main at ${seed}"
             fi
             git -C marketplace restore --source=origin/main --staged --worktree -- . \
-              ':(exclude)plugins/unica' ":(exclude)$codex" ":(exclude)$claude" ':(exclude)index.json'
+              ':(exclude)plugins/unica' ":(exclude)$codex" ":(exclude)$claude" ":(exclude)$zcode" ':(exclude)index.json'
             if ! git -C marketplace diff --cached --quiet; then
               git -C marketplace commit -q -m "next: follow main outside the served plugin"
             fi
@@ -1973,7 +1975,7 @@ jobs:
             if [ "$branch" = next ]; then target=next; fi
             python3 "$rules" write-catalogs "$target" "$RELEASE_TAG" payload marketplace
             python3 "$rules" write-dsh-index "$target" "$RELEASE_TAG" marketplace
-            git -C marketplace add "$codex" "$claude" index.json
+            git -C marketplace add "$codex" "$claude" "$zcode" index.json
             if git -C marketplace diff --cached --quiet; then
               echo "${branch} already serves ${RELEASE_TAG}"
             else
