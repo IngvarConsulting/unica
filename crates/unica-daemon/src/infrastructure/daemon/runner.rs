@@ -809,10 +809,7 @@ pub(super) fn origin_section(root: &Path) -> Result<Option<Value>, String> {
     Ok(origin)
 }
 
-/// The runner's reading of a declared connection (`declared_parameters`):
-/// non-empty `;` parts, each `key=value` with the key trimmed and compared
-/// without case; a part without `=` makes the string undeclared, and a file
-/// infobase has a non-empty `File` value. Raw argv names it with `/F`.
+/// Raw argv names a file infobase with `/F`; declared profiles identify it with `File=`.
 fn declares_a_file_infobase(connection: &str) -> bool {
     let text = connection.trim();
     if text.starts_with(['/', '-']) {
@@ -820,20 +817,55 @@ fn declares_a_file_infobase(connection: &str) -> bool {
             .split_whitespace()
             .any(|token| token.eq_ignore_ascii_case("/F"));
     }
-    let parts: Option<Vec<(String, &str)>> = text
-        .split(';')
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .map(|part| {
-            part.split_once('=')
-                .map(|(key, value)| (key.trim().to_ascii_lowercase(), value.trim()))
-        })
-        .collect();
-    parts.is_some_and(|parts| {
-        parts
-            .iter()
-            .any(|(key, value)| key == "file" && !value.is_empty())
-    })
+    declared_file_directory(text).is_some()
+}
+
+/// Read the file identity without rebuilding the connection passed to the runner.
+/// A semicolon separates properties only after a complete value.
+pub(super) fn declared_file_directory(mut rest: &str) -> Option<&str> {
+    if rest.chars().any(char::is_control) {
+        return None;
+    }
+    let mut file = None;
+    loop {
+        rest = rest.trim_start_matches(|ch: char| ch == ';' || ch.is_whitespace());
+        if rest.is_empty() {
+            return file;
+        }
+        let (key, raw) = rest.split_once('=')?;
+        let key = key.trim();
+        if key.is_empty()
+            || key.contains([';', '"', '\''])
+            || key.eq_ignore_ascii_case("Srvr")
+            || key.eq_ignore_ascii_case("Ref")
+        {
+            return None;
+        }
+        let raw = raw.trim_start();
+        let value;
+        if let Some(quote @ ('"' | '\'')) = raw.chars().next() {
+            let (quoted, tail) = raw[1..].split_once(quote)?;
+            value = quoted;
+            let tail = tail.trim_start();
+            rest = if tail.is_empty() {
+                tail
+            } else {
+                tail.strip_prefix(';')?
+            };
+        } else {
+            let (unquoted, tail) = raw.split_once(';').unwrap_or((raw, ""));
+            value = unquoted.trim_end();
+            if value.contains('"') {
+                return None;
+            }
+            rest = tail;
+        }
+        if key.eq_ignore_ascii_case("File")
+            && (value.trim().is_empty() || file.replace(value).is_some())
+        {
+            return None;
+        }
+    }
 }
 
 /// The runner's own layer merge: mappings merge key by key, anything else is

@@ -327,6 +327,70 @@ fn only_a_dispatched_dt_restore_reports_the_typed_license_refusal() {
 }
 
 #[test]
+fn file_origin_observation_uses_one_complete_declared_file_value() {
+    use crate::infrastructure::daemon::runner::{origin_kind, OriginKind};
+
+    let root = workspace();
+    let origin = root.path().join(LOCAL_CONFIG_NAME);
+    for (connection, expected) in [
+        (r#"File="db;copy""#, Some("db;copy")),
+        (r#"File="db;copy";Locale=ru;"#, Some("db;copy")),
+        (
+            r#"Locale="ru";file='db;копия';DBPageSize=8"#,
+            Some("db;копия"),
+        ),
+        (r#"File="db;copy";File=db"#, None),
+        (r#"File=;File="db;copy""#, None),
+        (r#"File="db;copy"#, None),
+        (r#"File="db;copy"x;Locale=ru"#, None),
+        (r#"File=db;Locale="ru"#, None),
+        (r#"Srvr=host;File="db;copy";Ref=other"#, None),
+    ] {
+        let yaml = format!(
+            "infobases:\n  origin:\n    connection: {}\n",
+            json!(connection)
+        );
+        fs::write(&origin, &yaml).unwrap();
+        let preview_runner = FileRunner::new(root.path(), Apply::Create);
+        let data = execute(root.path(), json!({"empty":true}), true, &preview_runner);
+        assert_eq!(data.ok, expected.is_some(), "{connection}: {data:?}");
+        assert_eq!(
+            origin_kind(root.path()).unwrap() == OriginKind::File,
+            expected.is_some(),
+            "{connection}"
+        );
+        assert_eq!(fs::read_to_string(&origin).unwrap(), yaml);
+        if let Some(path) = expected {
+            let target = root.path().join(path);
+            fs::create_dir_all(&target).unwrap();
+            fs::write(target.join("1Cv8.1CD"), b"existing database").unwrap();
+            let runner = SequenceRunner::new(vec![process(
+                json!({"ok":false,"command":RUNNER_COMMAND,
+                "data":{"message":"exists"},"error":{"kind":"validation","code":"invalid_argument"}}),
+                false,
+            )]);
+            let busy = execute_with_resolved_runner(
+                &seeded(root.path(), json!({"empty":true}), false),
+                &runner,
+                CancellationToken::new(),
+                &tool(root.path()),
+                "0.19.4",
+            );
+            assert!(!busy.ok);
+            let refused = busy.data.unwrap();
+            assert_eq!(refused["targetState"], "exists", "{connection}");
+            assert_eq!(refused["state"], "notCreated");
+            assert_eq!(refused["providerDispatched"], false);
+            assert_eq!(runner.call_count(), 1);
+            fs::remove_file(target.join("1Cv8.1CD")).unwrap();
+        } else {
+            assert_eq!(data.diagnostics[0]["code"], "invalid_state");
+            assert!(preview_runner.calls.lock().unwrap().is_empty());
+        }
+    }
+}
+
+#[test]
 fn rejects_unknown_or_crossed_modes_paths_and_non_file_origins() {
     assert!(file::Seed::parse(json!({}).as_object().unwrap())
         .unwrap()

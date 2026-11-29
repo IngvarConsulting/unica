@@ -1,5 +1,5 @@
 //! Creation from a closed workspace file or with no initial configuration.
-use super::super::runner::origin_section;
+use super::super::runner::{declared_file_directory, origin_section};
 use super::super::v13_infobase_exports::{closed_workspace_relative_path, map_runner_code};
 use super::*;
 use std::fs;
@@ -399,26 +399,7 @@ fn connection_directory(connection: &str) -> Option<String> {
         }
         return args.pop();
     }
-    let mut file = None;
-    for part in connection
-        .split(';')
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-    {
-        let (key, val) = part.split_once('=')?;
-        if key.trim().eq_ignore_ascii_case("file") {
-            if file.is_some() {
-                return None;
-            }
-            let value = val.trim();
-            let unquoted = ['"', '\'']
-                .into_iter()
-                .find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote))
-                .unwrap_or(value);
-            file = (!unquoted.is_empty()).then(|| unquoted.to_owned());
-        }
-    }
-    file
+    declared_file_directory(connection).map(str::to_owned)
 }
 
 enum Reply {
