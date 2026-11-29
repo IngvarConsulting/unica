@@ -136,7 +136,7 @@ impl Seed {
         let invoke = |dry_run: bool, cancellation: &CancellationToken| {
             let output = run_create(prepared, tool, runner, cancellation, &flags, dry_run)?;
             let envelope = read_envelope(&output)?;
-            Reply::parse(&output, envelope, dry_run)
+            Reply::parse(&output, envelope, self, dry_run)
         };
         let initial = marker(&before.target);
         let preview = invoke(true, cancellation);
@@ -238,7 +238,11 @@ impl Seed {
                     .push(json!({"infobase":true,"kind":"created"}));
                 result
             }
-            Ok(Reply::Refused { code, dispatched }) => {
+            Ok(Reply::Refused {
+                code,
+                dispatched,
+                cause,
+            }) => {
                 let before_dispatch = dispatched == Some(false) && observation != Presence::Unknown;
                 let mut result = if before_dispatch
                     && observation == Presence::Present
@@ -255,6 +259,9 @@ impl Seed {
                 };
                 let mut data = self.observation(false, state, observation, dispatched);
                 data["runnerCode"] = json!(code);
+                if let Some(cause) = cause {
+                    data["cause"] = json!(cause);
+                }
                 result.data = Some(data);
                 result
             }
@@ -420,11 +427,17 @@ enum Reply {
     Refused {
         code: String,
         dispatched: Option<bool>,
+        cause: Option<&'static str>,
     },
 }
 
 impl Reply {
-    fn parse(output: &ProcessOutput, envelope: Value, dry_run: bool) -> Result<Self, DomainResult> {
+    fn parse(
+        output: &ProcessOutput,
+        envelope: Value,
+        seed: &Seed,
+        dry_run: bool,
+    ) -> Result<Self, DomainResult> {
         let dispatch = envelope["data"]["provider_dispatched"].as_bool();
         if dry_run && dispatch == Some(true) {
             return Err(reject(
@@ -449,6 +462,12 @@ impl Reply {
                 return Ok(Self::Refused {
                     code: code.to_owned(),
                     dispatched: dispatch.or_else(|| preflight.then_some(false)),
+                    cause: match (seed, dry_run, dispatch, code) {
+                        (Seed::Dt(_), false, Some(true), "platform_failure") => {
+                            dt_restore_cause(&envelope)
+                        }
+                        _ => None,
+                    },
                 });
             }
         }
@@ -474,6 +493,24 @@ impl Reply {
             "v8-runner did not confirm the requested file creation step",
         ))
     }
+}
+
+fn dt_restore_cause(envelope: &Value) -> Option<&'static str> {
+    const LICENSE_UNAVAILABLE: &str = "platform_license_unavailable";
+    let data = &envelope["data"];
+    let [step] = data["steps"].as_array()?.as_slice() else {
+        return None;
+    };
+    (envelope["error"]["kind"] == "platform"
+        && data["ok"] == false
+        && data["provider"]["selected"] == "designer"
+        && data["source"].is_null()
+        && data["removed"].is_null()
+        && step["action"] == "create"
+        && step["target"] == INFOBASE_STEP
+        && step["status"] == "failed"
+        && data["platform_cause"] == LICENSE_UNAVAILABLE)
+        .then_some(LICENSE_UNAVAILABLE)
 }
 
 fn refusal(code: &str) -> DomainResult {

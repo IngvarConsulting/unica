@@ -231,6 +231,102 @@ fn a_partial_file_or_a_lost_reply_cannot_establish_creation_or_run_the_writer_ag
 }
 
 #[test]
+fn only_a_dispatched_dt_restore_reports_the_typed_license_refusal() {
+    let root = workspace();
+    let root = root.path();
+    for input in ["input.dt", "input.cf"] {
+        fs::write(root.join(input), b"seed").unwrap();
+    }
+    let dt = json!({"input":"input.dt"});
+    let failure = json!({
+        "ok":false, "command":"infobase create",
+        "error":{"code":"platform_failure","kind":"platform","message":"license unavailable"},
+        "data":{"ok":false, "provider_dispatched":true, "provider":{"selected":"designer"},
+            "steps":[{"action":"create","target":"infobase","status":"failed"}],
+            "platform_cause":"platform_license_unavailable"}
+    });
+    let run = |args, dry, refusal: Value| {
+        let plan = process(
+            json!({"ok":true,"command":"infobase create","data":{"ok":true,
+            "provider_dispatched":false,"steps":[{"target":"infobase","action":"create","status":"planned"}]}}),
+            true,
+        );
+        let failed = process(refusal, false);
+        let replies = if dry {
+            vec![failed]
+        } else {
+            vec![plan.clone(), failed, plan]
+        };
+        let result = execute_with_resolved_runner(
+            &seeded(root, args, dry),
+            &SequenceRunner::new(replies),
+            CancellationToken::new(),
+            &tool(root),
+            "0.19.3",
+        );
+        assert!(!result.ok, "{result:?}");
+        result.data.unwrap_or(Value::Null)
+    };
+    let data = run(dt.clone(), false, failure.clone());
+    assert_eq!(data["cause"], "platform_license_unavailable");
+    assert_eq!(data["state"], "unconfirmed");
+    assert_eq!(data["targetState"], "absent");
+    assert_eq!(data["providerDispatched"], true);
+    assert_eq!(data["runnerCode"], "platform_failure");
+
+    for (args, dry) in [
+        (json!({"input":"input.cf"}), false),
+        (json!({"empty":true}), false),
+        (dt.clone(), true),
+    ] {
+        assert!(run(args, dry, failure.clone()).get("cause").is_none());
+    }
+    for (field, replacement) in [
+        ("/data/platform_cause", Value::Null),
+        ("/data/platform_cause", json!("unknown")),
+        (
+            "/data/platform_cause",
+            json!(["platform_license_unavailable"]),
+        ),
+        ("/data/provider_dispatched", json!(false)),
+        ("/data/provider_dispatched", Value::Null),
+        ("/data/provider/selected", json!("unknown")),
+        ("/data/ok", json!(true)),
+        ("/error/code", json!("other_failure")),
+        ("/error/kind", json!("validation")),
+        ("/data/steps/0/target", json!("other")),
+        ("/data/steps/0/action", json!("update")),
+        ("/data/steps/0/status", json!("ok")),
+        ("/data/steps", json!([])),
+        ("/command", json!("infobase restore")),
+    ] {
+        let mut other = failure.clone();
+        *other.pointer_mut(field).unwrap() = replacement;
+        assert!(
+            run(dt.clone(), false, other).get("cause").is_none(),
+            "{field}"
+        );
+    }
+    for (field, foreign) in [
+        ("source", json!({"infobase":"copy","snapshot":"backup.dt"})),
+        ("removed", json!([])),
+    ] {
+        let mut other = failure.clone();
+        other["data"][field] = foreign;
+        assert!(
+            run(dt.clone(), false, other).get("cause").is_none(),
+            "{field}"
+        );
+    }
+    let mut untyped = failure;
+    untyped["data"]
+        .as_object_mut()
+        .unwrap()
+        .remove("platform_cause");
+    assert!(run(dt, false, untyped).get("cause").is_none());
+}
+
+#[test]
 fn rejects_unknown_or_crossed_modes_paths_and_non_file_origins() {
     assert!(file::Seed::parse(json!({}).as_object().unwrap())
         .unwrap()
