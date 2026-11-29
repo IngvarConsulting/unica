@@ -96,7 +96,7 @@
     <div class="wrap">
       <h2>Что понадобится</h2>
       <ul class="needs">
-        <li><b>Агент и Git.</b> <span>Codex или Claude Code 2.1.69 и новее. Нативная поддержка ZCode готовится — см. вкладку ZCode ниже. Через Git ставится плагин, на Windows подойдёт Git for Windows. Node.js и Python не нужны.</span></li>
+        <li><b>Агент и Git.</b> <span>Codex или Claude Code 2.1.69 и новее. Нативная поддержка ZCode готовится — см. вкладку ZCode ниже. Через Git ставится плагин из маркетплейса. DeepSeek Harness устанавливает Unica из распакованного ZIP. Для запуска самой Unica Node.js и Python не нужны.</span></li>
         <li><b>Система.</b> <span>Windows x64, macOS на Apple Silicon или Linux x64.</span></li>
         <li><b>Доступ к GitHub.</b> <span>Первый запуск скачивает ядро, движки докачиваются при первом вызове, которому они нужны. Сертификаты проверяет операционная система, прокси берётся из <code>HTTPS_PROXY</code> и <code>NO_PROXY</code>. Для машины без сети ядро и движки можно скачать заранее, как описано в разделе <a href="architecture.html#network">«Сеть и данные»</a>.</span></li>
         <li><b>Один плагин из двух.</b> <span><code>unica@unica</code> и <code>unica@unica-next</code> запускают MCP-сервер с одним именем <code>unica</code>, поэтому установленным держите один из них.</span></li>
@@ -109,14 +109,16 @@
   <input class="host-pick" type="radio" name="host" data-host="codex" id="pick-codex" aria-label="Команды для Codex" checked>
   <input class="host-pick" type="radio" name="host" data-host="claude" id="pick-claude" aria-label="Команды для Claude Code">
   <input class="host-pick" type="radio" name="host" data-host="zcode" id="pick-zcode" aria-label="Инструкции для ZCode">
+  <input class="host-pick" type="radio" name="host" data-host="dsh" id="pick-dsh" aria-label="Инструкции для DeepSeek Harness">
 
   <section id="install">
     <div class="wrap">
       <h2>Подключить канал</h2>
-      <div class="tabbar hostbar">
+      <div class="tabbar hostbar" id="dsh">
         <label for="pick-codex">Codex</label>
         <label for="pick-claude">Claude Code</label>
         <label for="pick-zcode">ZCode</label>
+        <label for="pick-dsh">DeepSeek Harness</label>
       </div>
       <ol class="setup for-codex">
         <li>
@@ -166,6 +168,20 @@
           <p>Или выполните в текущей <code>/reload-plugins</code>. Навыки вызываются как <code>/unica:&lt;навык&gt;</code>, например <code>/unica:meta-info</code>, а команда <code>/mcp</code> показывает сервер плагина <code>plugin:unica:unica</code>. Первый старт подождёт, пока скачается ядро.</p>
         </li>
       </ol>
+      <ol class="setup for-dsh">
+        <li>
+          <h3>Скачайте и распакуйте каталог</h3>
+          <p><a href="https://github.com/IngvarConsulting/unica-marketplace/archive/refs/heads/next.zip">Скачать ZIP канала next</a>. Внутри папки <code>unica-marketplace-next</code> найдите <code>plugins/unica</code>. В ней лежит <code>package.json</code>.</p>
+        </li>
+        <li>
+          <h3>Добавьте плагин в профиль DeepSeek Harness</h3>
+          <p>Откройте <b>Plugins → Add plugin</b> и укажите абсолютный путь к этой папке, например <code>C:\Plugins\unica-marketplace-next\plugins\unica</code>. После установки выберите <b>Enable now</b>.</p>
+        </li>
+        <li>
+          <h3>Проверьте выбранный проект</h3>
+          <p>Откройте новую сессию DSH и выберите папку проекта 1С. Попросите агента вызвать <code>unica.view {}</code>. Путь в поле <code>workspaceRoot</code> должен совпасть с выбранной папкой.</p>
+        </li>
+      </ol>
       <div class="for-zcode">
         <p><strong>Нативная поддержка готовится в <a href="https://github.com/IngvarConsulting/unica/pull/1097">PR #1097</a>.</strong> Выпуск 0.13.0-rc.3 её ещё не содержит. Следующие шаги предназначены для кандидата, в примечаниях к которому указана поддержка ZCode.</p>
         <ol class="setup">
@@ -192,11 +208,12 @@
     <div class="wrap">
       <h2>Обновление</h2>
       <p>На канале можно оставаться постоянно. Он раздаёт самую свежую опубликованную версию: следующего кандидата, а после выхода версии и её саму, поэтому переключаться обратно не нужно. Стабильный выпуск, который старше уже раздаваемого кандидата, в канал не приходит: канал остаётся на кандидате. Так бывает с патчем прошлой версии, например 0.13.1, когда в канале уже 0.14.0-rc.1.</p>
-      <p>Чтобы остаться на конкретном кандидате, добавьте маркетплейс не по ветке, а по тегу версии: <code>--ref v0.13.0-rc.6</code> у Codex, <code>#v0.13.0-rc.6</code> у Claude Code. Плагин в нём тоже называется <code>unica@unica-next</code>, а обновление каталога оставляет эту версию. Теги с v0.9.1 по v0.13.0-rc.5 указывают на каталог предыдущей версии и ставят её, поэтому эти версии ставьте по ветке <code>next</code>; начиная с v0.13.0-rc.6 тег ставит свою версию. Если маркетплейс <code>unica-next</code> уже добавлен по ветке, сначала удалите его командой <code>marketplace remove unica-next</code>.</p>
+      <p class="for-marketplace">Чтобы остаться на конкретном кандидате, добавьте маркетплейс не по ветке, а по тегу версии: <code>--ref v0.13.0-rc.6</code> у Codex, <code>#v0.13.0-rc.6</code> у Claude Code. Плагин в нём тоже называется <code>unica@unica-next</code>, а обновление каталога оставляет эту версию. Теги с v0.9.1 по v0.13.0-rc.5 указывают на каталог предыдущей версии и ставят её, поэтому эти версии ставьте по ветке <code>next</code>; начиная с v0.13.0-rc.6 тег ставит свою версию. Если маркетплейс <code>unica-next</code> уже добавлен по ветке, сначала удалите его командой <code>marketplace remove unica-next</code>.</p>
       <div class="tabbar hostbar">
         <label for="pick-codex">Codex</label>
         <label for="pick-claude">Claude Code</label>
         <label for="pick-zcode">ZCode</label>
+        <label for="pick-dsh">DeepSeek Harness</label>
       </div>
       <div class="for-codex">
         <div class="cmd"><pre><code>codex plugin marketplace upgrade unica-next</code></pre></div>
@@ -209,6 +226,10 @@
         <div class="cmd"><pre><code>claude plugin update unica@unica-next</code></pre></div>
         <p class="note">Затем начните новую сессию или выполните <code>/reload-plugins</code>. Вместо ручного обновления можно включить автообновление: <code>/plugin</code> → Marketplaces → <code>unica-next</code> → Enable auto-update. Для сторонних маркетплейсов оно по умолчанию выключено.</p>
       </div>
+      <div class="for-dsh">
+        <p>Скачайте свежий <a href="https://github.com/IngvarConsulting/unica-marketplace/archive/refs/heads/next.zip">ZIP канала next</a> и распакуйте в новую папку. В <b>Plugins</b> удалите прежнюю установку Unica, затем через <b>Add plugin</b> добавьте <code>plugins/unica</code> из новой папки по абсолютному пути. Включите плагин и проверьте <code>unica.view {}</code> в новой сессии проекта.</p>
+        <p>Чтобы сохранить конкретную версию, выберите её в <a href="https://github.com/IngvarConsulting/unica-marketplace/tags">тегах каталога</a> и скачайте ZIP этого тега. Первый совместимый тег — <code>v0.17.0-rc.1</code>.</p>
+      </div>
       <div class="for-zcode">
         <p>Когда в канале появится выпуск с нативной поддержкой ZCode, обновите источник <code>unica-next</code> в Plugin Marketplace, затем нажмите <b>Update</b> у плагина в <b>Personal</b>. Проверьте версию в карточке плагина и начните новую задачу.</p>
         <p class="note">Выпуск 0.13.0-rc.3 не содержит нативной интеграции ZCode. Подготовка поддержки — в <a href="https://github.com/IngvarConsulting/unica/pull/1097">PR #1097</a>.</p>
@@ -219,11 +240,12 @@
   <section id="stable">
     <div class="wrap">
       <h2>Вернуться на стабильную версию</h2>
-      <p>Если канал больше не нужен, верните стабильный плагин. Вы получите стабильную версию <span data-served="stable" data-text="tag">{{stable_tag}}</span>. В инструкциях Codex и Claude Code первая команда нужна, только если стабильный маркетплейс <code>unica</code> ещё не добавлен.</p>
+      <p class="for-marketplace">Если канал больше не нужен, верните стабильный плагин. Вы получите стабильную версию <span data-served="stable" data-text="tag">{{stable_tag}}</span>. В инструкциях Codex и Claude Code первая команда нужна, только если стабильный маркетплейс <code>unica</code> ещё не добавлен.</p>
       <div class="tabbar hostbar">
         <label for="pick-codex">Codex</label>
         <label for="pick-claude">Claude Code</label>
         <label for="pick-zcode">ZCode</label>
+        <label for="pick-dsh">DeepSeek Harness</label>
       </div>
       <div class="for-codex">
         <div class="cmd"><pre><code>codex plugin marketplace add IngvarConsulting/unica-marketplace --ref main</code></pre></div>
@@ -238,6 +260,9 @@
         <div class="cmd"><pre><code>claude plugin install unica@unica</code></pre></div>
         <p class="note">Затем начните новую сессию или выполните <code>/reload-plugins</code>. Если канал больше не нужен, уберите его маркетплейс: <code>claude plugin marketplace remove unica-next</code>.</p>
       </div>
+      <div class="for-dsh">
+        <p>Переходите со сборки канала, когда в <a href="{{stable_url}}" data-served="stable">стабильном выпуске</a> появится поддержка DeepSeek Harness. Скачайте ZIP соответствующего стабильного тега из <a href="https://github.com/IngvarConsulting/unica-marketplace/tags">каталога Unica</a>. Как при обновлении, замените установку в <b>Plugins</b> и проверьте проект в новой сессии.</p>
+      </div>
       <div class="for-zcode">
         <p><strong>Сначала проверьте поддержку ZCode в стабильном выпуске.</strong> Версия 0.12.3 её ещё не содержит: переход на неё не сохраняет нативную интеграцию.</p>
         <p>После выхода стабильной версии с поддержкой ZCode добавьте в Plugin Marketplace источник <code>https://github.com/IngvarConsulting/unica-marketplace.git</code>. В <b>Settings → Plugins</b> удалите установку из <code>unica-next</code>, затем в <b>Personal</b> установите Unica из каталога <code>unica</code>. Проверьте версию и начните новую задачу.</p>
@@ -249,10 +274,10 @@
     <div class="wrap">
       <h2>Если что-то не так</h2>
       <ul class="needs">
-        <li><b>Версия не та, что в карточке «Сейчас в канале».</b> <span>Обновите маркетплейс канала и плагин, как в разделе <a href="#update">«Обновление»</a>. Если версия не сменилась, <a href="https://github.com/IngvarConsulting/unica/issues/new" target="_blank" rel="noopener noreferrer">заведите issue</a>.</span></li>
+        <li><b>Версия не та, что в карточке «Сейчас в канале».</b> <span>Обновите установленную Unica, как в разделе <a href="#update">«Обновление»</a>. Если версия не сменилась, <a href="https://github.com/IngvarConsulting/unica/issues/new" target="_blank" rel="noopener noreferrer">заведите issue</a>.</span></li>
         <li><b>Первый старт падает на загрузке ядра.</b> <span>Например, с сообщением, что ОС не доверяет сертификату. Скорее всего, HTTPS перехватывает антивирус или шлюз, а его корня нет в хранилище ОС, или GitHub доступен только через прокси. Что сделать, описано в разделе <a href="architecture.html#network">«Сеть и данные»</a>.</span></li>
-        <li><b>Остался установленным стабильный плагин.</b> <span>Оба плагина запускают сервер <code>unica</code>. Удалите <code>unica@unica</code>, как во втором шаге установки.</span></li>
-        <li><b>Нашли ошибку в кандидате.</b> <span><a href="https://github.com/IngvarConsulting/unica/issues/new" target="_blank" rel="noopener noreferrer">Заведите issue</a> и укажите агента и версию плагина: из <code>plugin list</code> в Codex и Claude Code или карточки плагина в ZCode. Так мы поймём, какой кандидат проверять.</span></li>
+        <li class="for-marketplace"><b>Остался установленным стабильный плагин.</b> <span>Оба плагина запускают сервер <code>unica</code>. Удалите <code>unica@unica</code>, как во втором шаге установки.</span></li>
+        <li><b>Нашли ошибку в кандидате.</b> <span><a href="https://github.com/IngvarConsulting/unica/issues/new" target="_blank" rel="noopener noreferrer">Заведите issue</a> и укажите агента и версию плагина из <code>plugin list</code> в Codex и Claude Code, из карточки плагина в ZCode или из <code>plugins/unica/package.json</code> в архиве для DSH. Так мы поймём, какой кандидат проверять.</span></li>
       </ul>
     </div>
   </section>
