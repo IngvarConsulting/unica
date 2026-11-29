@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -152,6 +153,38 @@ def write_catalogs(target: str, tag: str, source: Path, destination: Path, ref: 
         path.write_text(json.dumps(catalog, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
+def write_dsh_index(target: str, tag: str, marketplace: Path) -> None:
+    """Publish the checked package by commit. DSH uses its Git origin and path for updates."""
+    if channel(tag) not in ("stable", target) or target not in MARKETPLACE_NAMES:
+        raise TagError(f"{tag} does not belong to the {target} channel")
+    if catalog_ref(marketplace / CODEX_CATALOG, marketplace / CLAUDE_CATALOG) != tag:
+        raise TagError(f"marketplace catalogs do not serve {tag}")
+
+    def git(*args: str) -> str:
+        return subprocess.check_output(["git", "-C", str(marketplace), *args], encoding="utf-8").strip()
+
+    commit = git("rev-parse", "--verify", f"refs/tags/{anchor(tag)}^{{commit}}")
+    path = "plugins/unica"
+    plugins = []
+    if git("ls-tree", "--name-only", commit, "--", f"{path}/package.json"):
+        package = json.loads(git("show", f"{commit}:{path}/package.json"))
+        if (package.get("name") != "@ingvarconsulting/unica" or not package.get("dsh", {}).get("bundle")
+                or tag != f"v{package.get('version')}"):
+            raise TagError(f"DSH package at {commit} does not match {tag}")
+        version = {
+            "version": package["version"],
+            "publishTimestamp": int(git("show", "-s", "--format=%ct", commit)),
+            "source": {"type": "git", "url": "https://github.com/IngvarConsulting/unica-marketplace.git",
+                       "commit": commit, "path": path},
+        }
+        if "dsh" in package.get("engines", {}):
+            version["engines"] = {"dsh": package["engines"]["dsh"]}
+        plugins.append({"name": package["name"], "title": "Unica", "description": package["description"],
+                        "versions": [version]})
+    index = {"format": 1, "title": DISPLAY_NAMES[target], "plugins": plugins}
+    (marketplace / "index.json").write_text(json.dumps(index, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Release channel and SemVer order for marketplace publication.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -171,6 +204,10 @@ def main(argv: list[str] | None = None) -> int:
     write_command.add_argument("tag")
     write_command.add_argument("source", type=Path)
     write_command.add_argument("destination", type=Path)
+    dsh_command = commands.add_parser("write-dsh-index", help="write the Discover index for a promoted channel")
+    dsh_command.add_argument("channel", choices=sorted(MARKETPLACE_NAMES))
+    dsh_command.add_argument("tag")
+    dsh_command.add_argument("marketplace", type=Path)
     args = parser.parse_args(argv)
     try:
         if args.command == "channel":
@@ -179,6 +216,8 @@ def main(argv: list[str] | None = None) -> int:
             print(catalog_ref(args.codex, args.claude))
         elif args.command == "anchor":
             print(anchor(args.tag))
+        elif args.command == "write-dsh-index":
+            write_dsh_index(args.channel, args.tag, args.marketplace)
         elif args.command == "write-catalogs":
             write_catalogs(args.channel, args.tag, args.source, args.destination, args.ref)
         elif not is_forward(args.current, args.candidate):
