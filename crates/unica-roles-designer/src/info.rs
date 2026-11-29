@@ -1,4 +1,5 @@
 //! Actual role XML projections and validation over an issued ordinary reader.
+use crate::writer::{role_text_content, ROLE_RIGHTS_NAMESPACE};
 use roxmltree::Document;
 use unica_metadata::support_state::ObjectSupportData as DomainObjectSupportData;
 use unica_roles::{info::*, nested_right_shape_is_modelled, validate_nested_right};
@@ -70,7 +71,7 @@ pub fn parse_role_info_xml(
                 "name",
                 Some("http://v8.1c.ru/8.2/roles"),
             ) {
-                obj_name = child.text().unwrap_or("").to_string();
+                obj_name = role_text_content(child);
             }
             if unica_xml_format::names::element_has_name(
                 child,
@@ -80,9 +81,11 @@ pub fn parse_role_info_xml(
                 let mut right_name = String::new();
                 let mut right_value = String::new();
                 let mut has_rls = false;
-                for rc in child.children().filter(|node| node.is_element()) {
+                for rc in child.children().filter(|node| {
+                    node.is_element() && node.tag_name().namespace() == Some(ROLE_RIGHTS_NAMESPACE)
+                }) {
                     match rc.tag_name().name() {
-                        "name" => right_name = rc.text().unwrap_or("").to_string(),
+                        "name" => right_name = role_text_content(rc),
                         "value" => right_value = rc.text().unwrap_or("").to_string(),
                         "restrictionByCondition" => has_rls = true,
                         _ => {}
@@ -365,22 +368,24 @@ pub fn validate_role_source(
     let mut rls_count = 0usize;
 
     for obj in &objects {
-        let mut obj_name = "";
-        for child in obj.children().filter(|node| node.is_element()) {
-            if unica_xml_format::names::element_has_name(child, "name", Some(RIGHTS_NS)) {
-                obj_name = child.text().unwrap_or("");
-                break;
-            }
-        }
+        let obj_name = obj
+            .children()
+            .find(|child| {
+                unica_xml_format::names::element_has_name(*child, "name", Some(RIGHTS_NS))
+            })
+            .map(role_text_content)
+            .unwrap_or_default();
+        let obj_name = obj_name.as_str();
 
         if obj_name.is_empty() {
             report.error("Object without <name>");
             continue;
         }
 
+        let owner = unica_roles::validate_role_right_owner(obj_name);
         let object_type = role_validate_object_type(obj_name);
         let is_nested = obj_name.matches('.').count() >= 2;
-        if !is_nested && role_validate_known_rights(object_type).is_empty() {
+        if owner.is_ok() && !is_nested && role_validate_known_rights(object_type).is_empty() {
             report.warn(format!("{obj_name}: unknown object type '{object_type}'"));
         }
 
@@ -389,14 +394,14 @@ pub fn validate_role_source(
                 continue;
             }
 
-            let mut right_name = "";
+            let mut right_name = String::new();
             let mut right_value = "";
             for rc in child.children().filter(|node| node.is_element()) {
                 if rc.tag_name().namespace() != Some(RIGHTS_NS) {
                     continue;
                 }
                 match rc.tag_name().name() {
-                    "name" => right_name = rc.text().unwrap_or(""),
+                    "name" => right_name = role_text_content(rc),
                     "value" => right_value = rc.text().unwrap_or(""),
                     "restrictionByCondition" => {
                         rls_count += 1;
@@ -421,6 +426,7 @@ pub fn validate_role_source(
                 }
             }
 
+            let right_name = right_name.as_str();
             if right_name.is_empty() {
                 report.error(format!("{obj_name}: <right> without <name>"));
                 continue;
@@ -433,7 +439,9 @@ pub fn validate_role_source(
             }
 
             right_count += 1;
-            if is_nested {
+            if let Err(message) = &owner {
+                report.error(format!("{message}: invalid right `{right_name}`"));
+            } else if is_nested {
                 // О раскладке вне закрытой модели наблюдение не судит:
                 // иначе легальные адреса платформы получают ложное
                 // предупреждение (см. `nested_right_shape_is_modelled`).
