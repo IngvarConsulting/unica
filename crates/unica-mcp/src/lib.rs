@@ -806,12 +806,26 @@ fn v13_tool_definition(name: &str, description: Option<&str>, schema: Value) -> 
         meta.insert(key.to_string(), Value::from(chars));
         tool.meta = Some(meta);
     }
+    if is_read_only(name) {
+        // Хост, который учитывает подсказку, выполняет несколько вызовов
+        // одного ответа модели одновременно, а не по очереди.
+        tool.annotations = Some(rmcp::model::ToolAnnotations::new().read_only(true));
+    }
     tool
 }
 
 /// Инструменты, чей ответ может нести исходный текст BSL.
 fn returns_source_text(name: &str) -> bool {
     matches!(name, "view" | "task.result")
+}
+
+/// Инструменты, которые не меняют исходники, базу и задания: `apply` и `run`
+/// меняют, `task.cancel` отменяет задание.
+fn is_read_only(name: &str) -> bool {
+    matches!(
+        name,
+        "view" | "resolve" | "search" | "check" | "diff" | "docs" | "task.get" | "task.result"
+    )
 }
 
 /// Ключ `_meta`, которым клиент без `initialize` (протокол 2026-07-28)

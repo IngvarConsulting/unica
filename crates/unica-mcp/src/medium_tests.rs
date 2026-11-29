@@ -109,6 +109,43 @@ fn every_tool_that_can_return_source_text_declares_its_result_size() {
     assert!(unica_bootstrap::MAX_RESPONSE_BUDGET as u64 <= chars);
 }
 
+#[test]
+fn only_non_mutating_tools_declare_read_only_hint() {
+    for profile in [V13TaskProfile::Native, V13TaskProfile::Compatibility] {
+        let read_only = v13_tool_definitions(profile)
+            .iter()
+            .filter(|tool| {
+                tool.annotations
+                    .as_ref()
+                    .and_then(|annotations| annotations.read_only_hint)
+                    == Some(true)
+            })
+            .map(|tool| tool.name.as_ref())
+            .collect::<Vec<_>>();
+        let expected: &[&str] = match profile {
+            V13TaskProfile::Native => &[
+                "unica.view",
+                "unica.resolve",
+                "unica.search",
+                "unica.check",
+                "unica.diff",
+                "unica.docs",
+            ],
+            V13TaskProfile::Compatibility => &[
+                "unica.view",
+                "unica.resolve",
+                "unica.search",
+                "unica.check",
+                "unica.diff",
+                "unica.docs",
+                "unica.task.get",
+                "unica.task.result",
+            ],
+        };
+        assert_eq!(read_only, expected, "{profile:?}");
+    }
+}
+
 /// rule: INV.WIRE.SOURCE-TEXT-RESPONSE-BUDGET
 #[test]
 fn client_name_comes_from_initialize_or_from_the_request_meta() {
