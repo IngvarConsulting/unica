@@ -6,6 +6,20 @@ use unica_source_contract::context::OperationSite;
 use unica_source_contract::route::RouteClass;
 use unica_source_contract::SourceSetKind;
 
+/// Kinds with a descriptor, registration and supported removal in this source set.
+pub fn supports_object_remove(kind: NodeKind, source: SourceSetKind) -> bool {
+    crate::MetadataKind::parse(kind.as_str()).is_ok()
+        || kind == NodeKind::CommonTemplate
+        || (source == SourceSetKind::Configuration
+            && matches!(
+                kind,
+                NodeKind::Role
+                    | NodeKind::CommonForm
+                    | NodeKind::SettingsStorage
+                    | NodeKind::Language
+            ))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperationApplicability {
     ExchangePlan,
@@ -24,7 +38,7 @@ pub enum OperationApplicability {
     /// A typed metadata object whose descriptor may carry `Ext/Help`.
     MetadataWithHelp,
     MetadataRelations,
-    MetadataOrCommonTemplate,
+    RemovableObject,
     MetadataAttribute,
     MetadataAttributeContainer,
     /// An attribute of a catalog tabular section in a configuration source.
@@ -107,7 +121,7 @@ impl OperationApplicability {
             Self::Metadata => "`Kind.Name`",
             Self::MetadataRelations => "`Kind.Name` of a kind with supported relations",
             Self::MetadataWithHelp => "`Kind.Name` of a kind with a help page",
-            Self::MetadataOrCommonTemplate => "`Kind.Name` or `CommonTemplate.Name`",
+            Self::RemovableObject => "a named metadata object supported by object.remove",
             Self::SupportRule => {
                 "`Configuration` of a configuration, `Kind.Name` or its node with an own support record: `.Form.F`, `.Template.T`, `.Command.C`, `.Attribute.A`, `.TabularSection.T[.Attribute.A]`, `.Dimension.D`, `.Resource.R`; external data source descendants; `Subsystem.A[.Subsystem.B…]`"
             }
@@ -186,11 +200,9 @@ impl OperationApplicability {
             Self::MetadataRelations => site
                 .metadata_object()
                 .is_some_and(|kind| !crate::metadata_relation_specs(kind).is_empty()),
-            // A common template is a top-level object the configurator
-            // removes like any other, though it has no typed metadata kind.
-            Self::MetadataOrCommonTemplate => {
-                site.metadata_object().is_some()
-                    || matches!(segments, [only] if only.kind() == NodeKind::CommonTemplate && only.name().is_some())
+            Self::RemovableObject => {
+                matches!(segments, [owner] if owner.name().is_some()
+                    && supports_object_remove(owner.kind(), site.source().kind()))
             }
             Self::MetadataOrRoleOrSubsystem => PropertiesSite::from_site(site).is_some(),
             Self::MetadataAttributeContainer => {

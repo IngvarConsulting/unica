@@ -2,7 +2,7 @@
 
 use roxmltree::{Document, Node};
 use std::collections::HashSet;
-use unica_address::address::QualifiedAddress;
+use unica_address::address::{NodeKind, QualifiedAddress};
 use unica_metadata::descriptor_operations::DescriptorProperty;
 use unica_source_designer::owner::MD_CLASSES_NS;
 use unica_xml_format::read::{
@@ -19,23 +19,32 @@ pub(crate) fn target(
     raw: &str,
     source_set: &str,
 ) -> Result<QualifiedAddress, String> {
+    named_target(
+        property.names()[0],
+        property.reference_kinds(),
+        raw,
+        source_set,
+    )
+}
+
+fn named_target(
+    name: &str,
+    kinds: &[NodeKind],
+    raw: &str,
+    source_set: &str,
+) -> Result<QualifiedAddress, String> {
     let address =
         QualifiedAddress::resolve_input(raw, &[source_set]).map_err(|error| error.to_string())?;
     if address.source_set() == source_set
         && address.line_range().is_none()
         && matches!(address.segments(), [owner] if owner.name().is_some()
-            && property.reference_kinds().contains(&owner.kind()))
+            && kinds.contains(&owner.kind()))
     {
         Ok(address)
     } else {
-        let kinds = property
-            .reference_kinds()
-            .iter()
-            .map(|kind| kind.as_str())
-            .collect::<Vec<_>>();
+        let kinds = kinds.iter().map(|kind| kind.as_str()).collect::<Vec<_>>();
         Err(format!(
-            "{} expects an object in source set `{source_set}` of kind {}",
-            property.names()[0],
+            "{name} expects an object in source set `{source_set}` of kind {}",
             kinds.join(" or ")
         ))
     }
@@ -43,9 +52,8 @@ pub(crate) fn target(
 
 fn list_node<'a, 'input>(
     properties: Node<'a, 'input>,
-    property: DescriptorProperty,
+    name: &str,
 ) -> Result<Option<Node<'a, 'input>>, String> {
-    let name = property.names()[0];
     let matches = child_elements_in_namespace(properties, name, MD_CLASSES_NS);
     match matches.as_slice() {
         [] => Ok(None),
@@ -63,15 +71,18 @@ pub(crate) fn read(
     properties: Node<'_, '_>,
     property: DescriptorProperty,
 ) -> Result<Option<Vec<String>>, String> {
-    let Some(node) = list_node(properties, property)? else {
+    read_named(properties, property.names()[0], property.reference_kinds())
+}
+
+pub(crate) fn read_named(
+    properties: Node<'_, '_>,
+    name: &str,
+    kinds: &[NodeKind],
+) -> Result<Option<Vec<String>>, String> {
+    let Some(node) = list_node(properties, name)? else {
         return Ok(None);
     };
-    let invalid = || {
-        format!(
-            "{} contains an invalid metadata reference list",
-            property.names()[0]
-        )
-    };
+    let invalid = || format!("{name} contains an invalid metadata reference list");
     if !non_nilled(node) || !direct_text(node).trim().is_empty() {
         return Err(invalid());
     }
@@ -97,7 +108,7 @@ pub(crate) fn read(
         }
         let text = direct_text(item);
         let raw = text.trim();
-        let address = target(property, raw, "source").map_err(|_| invalid())?;
+        let address = named_target(name, kinds, raw, "source").map_err(|_| invalid())?;
         if address.logical_path() != raw || !seen.insert(raw.to_string()) {
             return Err(invalid());
         }
@@ -126,7 +137,7 @@ pub(crate) fn replace(
 ) -> Result<String, String> {
     let doc = Document::parse(source).map_err(|error| error.to_string())?;
     let properties = properties(&doc)?;
-    let existing = list_node(properties, property)?;
+    let existing = list_node(properties, property.names()[0])?;
     if read(properties, property)?.as_deref() == Some(references) {
         return Ok(source.to_string());
     }

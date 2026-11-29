@@ -56,7 +56,7 @@ macro_rules! metadata_operations {
 metadata_operations!(
     ObjectBorrow => ("object.borrow", ExtensionRoot, From),
     ObjectCreate => ("object.create", Configuration, Values),
-    ObjectRemove => ("object.remove", MetadataOrCommonTemplate, Target),
+    ObjectRemove => ("object.remove", RemovableObject, Target),
     ExternalTableAdd => ("table.add", ExternalDataSourceRoot, Items),
     ExternalCubeAdd => ("cube.add", ExternalDataSourceRoot, Items),
     ExternalFunctionAdd => ("function.add", ExternalDataSourceRoot, Items),
