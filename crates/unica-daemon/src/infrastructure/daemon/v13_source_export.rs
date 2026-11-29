@@ -16,6 +16,7 @@
 //! не идут.
 
 mod choice_warnings;
+mod losses;
 
 use super::protocol::InvocationRequest;
 use super::v13_infobase_exports::{
@@ -101,6 +102,7 @@ pub(super) struct PreparedSourceExport {
     context: WorkspaceContext,
     /// The writable export format of a re-export; `None` for `pull`.
     reexport: Option<&'static str>,
+    git_before_pull: Option<losses::GitLocation>,
     /// The call as made: the question about the infobase of another copy
     /// repeats it.
     call: Map<String, Value>,
@@ -265,14 +267,17 @@ impl PreparedSourceExport {
         // задаётся до допуска: вызов, ушедший в фоновую задачу, спросить уже
         // не может. Превью и чистый набор не спрашивают. Набор, который по
         // проекту не определить, разбирает исполнение своим отказом.
-        if force && !dry_run {
-            require_replacement_consent(&context.workspace_root, &arguments, request)?;
-        }
+        let git_before_pull = if force && !dry_run {
+            require_replacement_consent(&context.workspace_root, &arguments, request)?
+        } else {
+            None
+        };
         Ok(Self {
             arguments,
             dry_run,
             context,
             reexport: None,
+            git_before_pull,
             call: request.arguments().clone(),
         })
     }
@@ -363,6 +368,7 @@ impl PreparedSourceExport {
             dry_run,
             context,
             reexport: Some(format),
+            git_before_pull: None,
             call: request.arguments().clone(),
         })
     }
@@ -724,19 +730,37 @@ fn execute_with_resolved_runner(
     if let Some(existed) = existed_before {
         plan.existed = existed;
     }
-    if prepared.dry_run {
+    let reported = &envelope["data"]["losses"];
+    let mut git = prepared.git_before_pull.clone();
+    let mut result = if prepared.dry_run {
         // Полная выгрузка заменяет весь набор: превью называет, сколько
         // несохранённых в git правок она сотрёт, или что набор не под git.
         let local = if prepared.arguments.mode == ExportMode::Full {
             // git — не раннер: его зовёт обычный процесс, без обёртки v8-runner.
-            match local_changes(&SystemProcessRunner, &plan.target_absolute, &cancellation) {
-                Ok(local) => Some(local),
+            match inspect_local_changes(&SystemProcessRunner, &plan.target_absolute, &cancellation)
+            {
+                Ok((local, location)) => {
+                    git = location;
+                    Some(local)
+                }
                 Err((code, error)) => return reject(code, error),
             }
         } else {
+            // An automatic preview can forecast a full replacement too. Resolve
+            // only its reported Git names, without counting changes again.
+            if losses::Losses::has_git_names(reported) {
+                git = source_git(
+                    &SystemProcessRunner,
+                    &plan.target_absolute,
+                    &cancellation,
+                    GIT_DISCOVERY,
+                )
+                .ok()
+                .and_then(|output| losses::GitLocation::from_git(&plan.target_absolute, &output));
+            }
             None
         };
-        preview_result(prepared, plan, &envelope, local)
+        preview_result(prepared, &plan, &envelope, local)
     } else {
         let check = prepared.arguments.extension.is_some()
             && plan.performed_mode == "full"
@@ -754,10 +778,26 @@ fn execute_with_resolved_runner(
         } else {
             Vec::new()
         };
-        let mut result = applied_result(prepared, plan, &envelope);
+        let mut result = applied_result(prepared, &plan, &envelope);
         result.warnings.extend(warnings);
         result
+    };
+    if let Some(losses) =
+        losses::Losses::reported(reported, &root, &plan.target_absolute, git.as_ref())
+    {
+        let data = result.data.as_mut().expect("successful pull has data");
+        let (payload, verb) = if prepared.dry_run {
+            (&mut data["plan"], "would discard")
+        } else {
+            (data, "discarded")
+        };
+        let noun = if losses.count == 1 { "file" } else { "files" };
+        result
+            .summary
+            .push_str(&format!(". This export {verb} {} {noun}.", losses.count));
+        payload["losses"] = json!(losses);
     }
+    result
 }
 
 fn invoke_runner(
@@ -895,12 +935,13 @@ fn require_replacement_consent(
     root: &Path,
     arguments: &ExportArguments,
     request: &InvocationRequest,
-) -> Result<(), DomainResult> {
+) -> Result<Option<losses::GitLocation>, DomainResult> {
     let Some((source_set, directory)) = selected_source_set(root, arguments) else {
-        return Ok(());
+        return Ok(None);
     };
-    let local = local_changes(&SystemProcessRunner, &directory, &CancellationToken::new())
-        .map_err(|(code, error)| reject(code, error))?;
+    let (local, git) =
+        inspect_local_changes(&SystemProcessRunner, &directory, &CancellationToken::new())
+            .map_err(|(code, error)| reject(code, error))?;
     match pull_unsaved_question(&source_set, local) {
         Some(question)
             if !HumanChoice::is_confirmed(&question, "unica.run", request.arguments()) =>
@@ -911,7 +952,7 @@ fn require_replacement_consent(
                 request.arguments(),
             ))
         }
-        _ => Ok(()),
+        _ => Ok(git),
     }
 }
 
@@ -1308,40 +1349,56 @@ const GIT_STATUS_OUTPUT_LIMIT: usize = 128 * 1024 * 1024;
 // problem: git, который не отвечает (fsmonitor, сетевой диск), держал бы превью без конца
 // on-reach: отказ deadline_exceeded «git <команда> did not answer in time»; превью не выдаёт правки за отсутствующие.
 const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+const GIT_DISCOVERY: &[&str] = &["rev-parse", "--is-inside-work-tree", "--show-toplevel"];
 
-pub(super) fn local_changes(
+fn source_git(
+    runner: &dyn ProcessRunner,
+    target: &Path,
+    cancellation: &CancellationToken,
+    args: &[&str],
+) -> Result<ProcessOutput, ProcessStreamFailure> {
+    runner.run_staged(&ProcessCommand {
+        program: PathBuf::from("git"),
+        args: args.iter().map(|arg| (*arg).to_string()).collect(),
+        cwd: target.to_path_buf(),
+        // Messages stay in English: "not a git repository" is read below.
+        env: vec![
+            ("GIT_OPTIONAL_LOCKS".into(), "0".into()),
+            ("LC_ALL".into(), "C".into()),
+            ("LANGUAGE".into(), "C".into()),
+        ],
+        env_remove: [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+        ]
+        .into_iter()
+        .map(Into::into)
+        .collect(),
+        capture_limits: Some((GIT_STATUS_OUTPUT_LIMIT, RUNNER_OUTPUT_LIMIT)),
+        timeout: Some(GIT_TIMEOUT),
+        cancellation: cancellation.clone(),
+    })
+}
+
+fn local_changes(
     runner: &dyn ProcessRunner,
     target: &Path,
     cancellation: &CancellationToken,
 ) -> Result<LocalChanges, (RefusalCode, String)> {
+    inspect_local_changes(runner, target, cancellation).map(|(changes, _)| changes)
+}
+
+fn inspect_local_changes(
+    runner: &dyn ProcessRunner,
+    target: &Path,
+    cancellation: &CancellationToken,
+) -> Result<(LocalChanges, Option<losses::GitLocation>), (RefusalCode, String)> {
     if !target.is_dir() {
-        return Ok(LocalChanges::Files(0));
+        return Ok((LocalChanges::Files(0), None));
     }
-    let git = |args: &[&str]| {
-        runner.run_staged(&ProcessCommand {
-            program: PathBuf::from("git"),
-            args: args.iter().map(|arg| (*arg).to_string()).collect(),
-            cwd: target.to_path_buf(),
-            // Messages stay in English: "not a git repository" is read below.
-            env: vec![
-                ("GIT_OPTIONAL_LOCKS".into(), "0".into()),
-                ("LC_ALL".into(), "C".into()),
-                ("LANGUAGE".into(), "C".into()),
-            ],
-            env_remove: [
-                "GIT_DIR",
-                "GIT_WORK_TREE",
-                "GIT_INDEX_FILE",
-                "GIT_COMMON_DIR",
-            ]
-            .into_iter()
-            .map(Into::into)
-            .collect(),
-            capture_limits: Some((GIT_STATUS_OUTPUT_LIMIT, RUNNER_OUTPUT_LIMIT)),
-            timeout: Some(GIT_TIMEOUT),
-            cancellation: cancellation.clone(),
-        })
-    };
+    let git = |args: &[&str]| source_git(runner, target, cancellation, args);
     let failed = |what: &str, output: &ProcessOutput| -> Option<(RefusalCode, String)> {
         if output.cancelled {
             Some((
@@ -1357,10 +1414,10 @@ pub(super) fn local_changes(
             None
         }
     };
-    let inside = match git(&["rev-parse", "--is-inside-work-tree"]) {
+    let inside = match git(GIT_DISCOVERY) {
         Ok(output) => output,
         // Нет git на машине: правки проверить нельзя, как и вне репозитория.
-        Err(ProcessStreamFailure::Spawn(_)) => return Ok(LocalChanges::NotUnderGit),
+        Err(ProcessStreamFailure::Spawn(_)) => return Ok((LocalChanges::NotUnderGit, None)),
         Err(error) => {
             return Err((
                 RefusalCode::InvalidState,
@@ -1374,8 +1431,10 @@ pub(super) fn local_changes(
     if !inside.status_success {
         // Вне репозитория правок не проверить; любой другой отказ git
         // (например, чужой владелец репозитория) — не «не под git».
-        if inside.stderr.contains("not a git repository") {
-            return Ok(LocalChanges::NotUnderGit);
+        if inside.stderr.contains("not a git repository")
+            || inside.stdout.lines().next() == Some("false")
+        {
+            return Ok((LocalChanges::NotUnderGit, None));
         }
         return Err((
             RefusalCode::InvalidState,
@@ -1385,9 +1444,10 @@ pub(super) fn local_changes(
             ),
         ));
     }
-    if inside.stdout.trim() != "true" {
-        return Ok(LocalChanges::NotUnderGit);
+    if inside.stdout.lines().next() != Some("true") {
+        return Ok((LocalChanges::NotUnderGit, None));
     }
+    let location = losses::GitLocation::from_git(target, &inside);
     // Каталог набора целиком исключён `.gitignore`: git его не хранит, и
     // «правок нет» соврало бы — набор пропадёт весь.
     let ignored = git(&["check-ignore", "-q", "."]).map_err(|error| {
@@ -1400,7 +1460,7 @@ pub(super) fn local_changes(
         return Err(refusal);
     }
     if ignored.status_success {
-        return Ok(LocalChanges::NotUnderGit);
+        return Ok((LocalChanges::NotUnderGit, location));
     }
     let status = git(&[
         "status",
@@ -1426,12 +1486,15 @@ pub(super) fn local_changes(
             "git status did not report the changes of the source set".to_string(),
         ));
     }
-    Ok(LocalChanges::Files(
-        status
-            .stdout
-            .split('\0')
-            .filter(|entry| !entry.is_empty())
-            .count(),
+    Ok((
+        LocalChanges::Files(
+            status
+                .stdout
+                .split('\0')
+                .filter(|entry| !entry.is_empty())
+                .count(),
+        ),
+        location,
     ))
 }
 
@@ -1457,7 +1520,7 @@ fn note_partial_export(prepared: &PreparedSourceExport, result: &mut DomainResul
 
 fn applied_result(
     prepared: &PreparedSourceExport,
-    plan: ExportPlan,
+    plan: &ExportPlan,
     envelope: &Value,
 ) -> DomainResult {
     let target = path_text(&plan.target);
@@ -1502,7 +1565,7 @@ fn applied_result(
 
 fn preview_result(
     prepared: &PreparedSourceExport,
-    plan: ExportPlan,
+    plan: &ExportPlan,
     envelope: &Value,
     local: Option<LocalChanges>,
 ) -> DomainResult {
@@ -1866,6 +1929,7 @@ mod medium_tests {
                 workspace_epoch: 1,
             },
             reexport: None,
+            git_before_pull: None,
             call: super::super::v13_infobase_another_copy::with_consent(&Map::new()),
         }
     }
@@ -2835,7 +2899,37 @@ mod medium_tests {
             assert!(result.ok, "{result:?}");
             let local = &result.data.as_ref().unwrap()["plan"]["localChanges"];
             assert_eq!(!local.is_null(), expected, "{mode:?}: {local}");
+            assert!(result.data.unwrap()["plan"].get("losses").is_none());
         }
+    }
+
+    #[test]
+    fn an_automatic_preview_resolves_losses_from_the_git_root_above_the_workspace() {
+        let repository = workspace();
+        git(repository.path(), &["init", "-q"]);
+        let project = repository.path().join("child");
+        // Git ignores this empty marker and finds the real worktree above the project.
+        fs::create_dir_all(project.join("main/.git")).unwrap();
+        fs::copy(
+            repository.path().join(CONFIG_NAME),
+            project.join(CONFIG_NAME),
+        )
+        .unwrap();
+        let mut forecast = envelope(&project, "main", "INCREMENTAL", None, false);
+        forecast["data"]["mode"] = json!("FULL");
+        forecast["data"]["losses"] = json!({"count": 1, "named": ["child/main/one.bsl"]});
+        let runner = SequenceRunner::new(vec![process(forecast, true)]);
+        let call = json!({"op":"pull", "args":{}, "dryRun":true});
+        let preview = PreparedSourceExport::parse(&pull_request(&project, call)).unwrap();
+        let result = run(&project, &preview, &runner);
+        assert!(result.ok, "{result:?}");
+        let data = result.data.unwrap();
+        assert_eq!(
+            data["plan"]["losses"],
+            json!({"count": 1, "named": ["main/one.bsl"]})
+        );
+        assert!(data["plan"]["localChanges"].is_null());
+        assert_eq!(runner.call_count(), 1);
     }
 
     fn pull_request(root: &Path, arguments: Value) -> InvocationRequest {
@@ -2873,6 +2967,55 @@ mod medium_tests {
             ],
         );
         root
+    }
+
+    /// rule: INV.WIRE.SOURCE-EXPORT-TARGET-STAYS-INSIDE-THE-WORKSPACE
+    /// rule: INV.RUNTIME.DESTRUCTIVE-CONFIRMATION
+    #[test]
+    fn pull_reports_the_predicted_losses_and_the_ones_confirmed_after_consent() {
+        let root = committed_workspace();
+        let config = root.path().join(CONFIG_NAME);
+        let text = fs::read_to_string(&config).unwrap();
+        fs::write(
+            config,
+            text.replace("File=build/ib", "Srvr=localhost;Ref=development"),
+        )
+        .unwrap();
+        let names: Vec<_> = (0..25).map(|i| format!("main/Архив{i:02}.bsl")).collect();
+        for name in &names {
+            fs::write(root.path().join(name), "unsaved").unwrap();
+        }
+        let predicted = json!({"count": names.len(), "named": names[..20]});
+        let discarded = json!({"count": 1, "named": ["main/final.bsl"]});
+        let mut forecast = envelope(root.path(), "main", "FULL", None, false);
+        forecast["data"]["losses"] = predicted.clone();
+        let mut receipt = envelope(root.path(), "main", "FULL", None, true);
+        receipt["data"]["losses"] = discarded.clone();
+        let runner = SequenceRunner::new(vec![process(forecast, true), process(receipt, true)]);
+        let call = json!({"op":"pull","args":{"force":true},"dryRun":true});
+        let preview = PreparedSourceExport::parse(&pull_request(root.path(), call)).unwrap();
+        let result = run(root.path(), &preview, &runner);
+        assert!(result.summary.contains("would discard 25 files"));
+        assert_eq!(result.data.as_ref().unwrap()["plan"]["losses"], predicted);
+        let call = result.next[0]["args"].clone();
+        let refused = PreparedSourceExport::parse(&pull_request(root.path(), call)).unwrap_err();
+        let choice = refused.human_choice.unwrap();
+        assert_eq!(choice.code, "source.pull_unsaved");
+        assert_eq!(
+            runner.call_count(),
+            1,
+            "no runner invocation at the question"
+        );
+        let apply = PreparedSourceExport::parse(&pull_request(
+            root.path(),
+            Value::Object(choice.options[0].arguments.clone()),
+        ))
+        .unwrap();
+        let result = run(root.path(), &apply, &runner);
+        assert!(result.ok, "{result:?}");
+        assert!(result.summary.contains("discarded 1 file"));
+        assert_eq!(result.data.as_ref().unwrap()["losses"], discarded);
+        assert_eq!(runner.call_count(), 2, "one preview and one export");
     }
 
     /// Исполняемый полный `pull` поверх несохранённых правок идёт только с
