@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createMcpToolDefinition, resolveReconnectPolicy } from '@deepseek-ai/dsh-mcp-client';
 import { serverCommand, serverEnvironment } from './launch.mjs';
+import { withUnicaRenderer } from './output.mjs';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { callInWorkspace, requireWorkspaceCapability, UnsupportedRuntime, workspaceChannel } from './workspace.mjs';
@@ -69,7 +70,7 @@ async function connect(ctx, hostSignal, onReady) {
         call: (args, execution) =>
           callInWorkspace(ctx.workingDirectory, client, tool, args, execution, signal),
       });
-      registrations.push(ctx.tools.register(definition));
+      registrations.push(ctx.tools.register({ ...definition, output: withUnicaRenderer(definition.output) }));
     }
     onReady(client.getInstructions() ?? '');
     await closed;

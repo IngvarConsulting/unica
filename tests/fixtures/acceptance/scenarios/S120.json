@@ -20,6 +20,46 @@
       },
       "expect": [
         "ok"
+      ],
+      "fileAssertions": [
+        {
+          "kind": "exists",
+          "path": "src/ExchangePlans/ОбменССайтом.xml",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "xml",
+          "path": "src/Configuration.xml",
+          "select": ".//{*}Configuration/{*}ChildObjects/{*}ExchangePlan[.='ОбменССайтом']",
+          "eq": [
+            "ОбменССайтом"
+          ]
+        },
+        {
+          "kind": "xml",
+          "path": "src/ExchangePlans/ОбменССайтом.xml",
+          "select": ".[@version='2.20']/{*}ExchangePlan/{*}Properties/{*}Name",
+          "eq": [
+            "ОбменССайтом"
+          ]
+        }
       ]
     }
   ],

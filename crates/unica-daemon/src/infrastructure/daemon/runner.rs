@@ -796,7 +796,14 @@ pub(super) enum OriginKind {
 }
 
 pub(super) fn origin_kind(root: &Path) -> Result<OriginKind, String> {
-    let Some(origin) = effective_origin(root)? else {
+    origin_kind_for_connection(root, declares_a_file_infobase)
+}
+
+pub(super) fn origin_kind_for_connection(
+    root: &Path,
+    is_file: impl FnOnce(&str) -> bool,
+) -> Result<OriginKind, String> {
+    let Some(origin) = origin_section(root)? else {
         return Ok(OriginKind::Undeclared);
     };
     if origin
@@ -808,15 +815,15 @@ pub(super) fn origin_kind(root: &Path) -> Result<OriginKind, String> {
     let file = origin
         .get("connection")
         .and_then(Value::as_str)
-        .and_then(file_infobase_path);
-    Ok(if file.is_some() {
+        .is_some_and(is_file);
+    Ok(if file {
         OriginKind::File
     } else {
         OriginKind::Cluster
     })
 }
 
-pub(super) fn effective_origin(root: &Path) -> Result<Option<Value>, String> {
+pub(super) fn origin_section(root: &Path) -> Result<Option<Value>, String> {
     let mut origin: Option<Value> = None;
     for file in [BASE_NAME, LOCAL_NAME] {
         let Some(mut layer) = read_yaml_config(root, file)? else {
@@ -832,45 +839,8 @@ pub(super) fn effective_origin(root: &Path) -> Result<Option<Value>, String> {
     Ok(origin)
 }
 
-/// The runner accepts a File parameter or a quoted path following /F or -F.
-/// Only the infobase directory is returned. Other connection fields stay private.
-pub(super) fn file_infobase_path(connection: &str) -> Option<String> {
-    let text = connection.trim();
-    if text.starts_with(['/', '-']) {
-        let mut quoted = false;
-        let mut tokens = text
-            .split(|character: char| {
-                if character == '"' {
-                    quoted = !quoted;
-                }
-                !quoted && character.is_whitespace()
-            })
-            .filter(|token| !token.trim_matches('"').is_empty());
-        tokens.find(|token| {
-            let token = token.trim_matches('"');
-            token.eq_ignore_ascii_case("/f") || token.eq_ignore_ascii_case("-f")
-        })?;
-        return tokens.next().map(|path| path.replace('"', ""));
-    }
-    let parts = text
-        .split(';')
-        .map(str::trim)
-        .filter(|part| !part.is_empty());
-    let mut file = None;
-    for part in parts {
-        let (key, value) = part.split_once('=')?;
-        if file.is_none() && key.trim().eq_ignore_ascii_case("file") {
-            let value = value.trim();
-            let unquoted = value
-                .strip_prefix('"')
-                .and_then(|v| v.strip_suffix('"'))
-                .or_else(|| value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
-                .unwrap_or(value);
-            file = Some(unquoted);
-        }
-    }
-    file.filter(|path| !path.is_empty()).map(str::to_owned)
-}
+pub(super) mod file_connection;
+use file_connection::declares_a_file_infobase;
 
 /// The runner's own layer merge: mappings merge key by key, anything else is
 /// replaced by the overlay.
@@ -1583,30 +1553,46 @@ source-set:
             ("fIlE  =  'db'", true),
             ("File=ib;", true),
             ("File=ib;junk", false),
+            ("File=db;Srvr=srv;Ref=ref", true),
+            ("Srvr=srv;Ref=ref;File=db", true),
+            ("File='O''Brien;папка';Locale=ru;", true),
+            (r#"Usr="Имя"";номер";File=db"#, true),
+            ("-F db", true),
             ("File=", false),
             ("Srvr=srv;Ref=demo", false),
             ("/F /abs/ib", true),
         ] {
+            assert_eq!(declares_a_file_infobase(connection), file, "{connection}");
             assert_eq!(
-                file_infobase_path(connection).is_some(),
+                file_connection::profile_directory(connection).is_some(),
                 file,
                 "{connection}"
             );
         }
         assert_eq!(
-            file_infobase_path(r#"/L ru -f "dir/my infobase""#).as_deref(),
+            file_connection::profile_directory(r#"/L ru -f "dir/my infobase""#).as_deref(),
             Some("dir/my infobase")
         );
         assert_eq!(
-            file_infobase_path(" File = 'dir/my infobase' ;").as_deref(),
+            file_connection::profile_directory(" File = 'dir/my infobase' ;").as_deref(),
             Some("dir/my infobase")
         );
+        assert_eq!(
+            file_connection::profile_directory("File='O''Brien;папка';Locale=ru;").as_deref(),
+            Some("O'Brien;папка")
+        );
+        assert_eq!(file_connection::profile_directory("/F"), None);
+        assert_eq!(
+            file_connection::profile_directory(r#"File=da"ta"#).as_deref(),
+            Some(r#"da"ta"#)
+        );
+        assert_eq!(file_connection::creation_directory(r#"File=da"ta"#), None);
     }
 
     #[test]
     fn unknown_runner_versions_are_not_probed_by_executing_an_operation() {
         assert!(check_version(VERSION).is_ok());
-        assert!(check_version("0.19.5").is_ok());
+        assert!(check_version("0.19.6").is_ok());
         for version in [
             "0.9.0",
             "0.11.3",
@@ -1634,6 +1620,7 @@ source-set:
             "0.19.2",
             "0.19.3",
             "0.19.4",
+            "0.19.5",
             "1.0.0",
             "1.0.0-rc.1",
             "",

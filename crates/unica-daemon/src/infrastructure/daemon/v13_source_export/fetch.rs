@@ -14,7 +14,9 @@ use std::ffi::OsStr;
 use unica_process::ProcessLineReply;
 use unica_process::STREAM_LINE_TOO_LONG_ERROR;
 use unica_workspace::path_policy::WorkspacePathPolicy;
-use unica_workspace::paths::{metadata_is_link_or_reparse_point, GENERATED_DIR_NAME};
+use unica_workspace::paths::{
+    host_directory_child_identity, metadata_is_link_or_reparse_point, GENERATED_DIR_NAME,
+};
 use unica_workspace::runner_lock::RunnerLockFailure;
 use unica_workspace::state_fs::{DirectoryCursor, StateDirectory, StateFile};
 
@@ -542,7 +544,7 @@ fn execute_with_tool(
         Ok(paths) => paths,
         Err(error) => return reject_fetch(RefusalCode::InvalidState, error),
     };
-    let excludes = runner_paths.fingerprint_excludes(&root, &directory);
+    let mut excludes = runner_paths.fingerprint_excludes(&root, &directory);
     let storage = match open_storage(&root, true, FETCH) {
         Ok(Some(storage)) => storage,
         Ok(None) => {
@@ -559,7 +561,7 @@ fn execute_with_tool(
     };
     // Если набор невозможно прочитать, прежние снимки не удаляются.
     // Отпечаток снимается до выгрузки: правка набора во время неё — уже расхождение.
-    let fingerprint = match source_fingerprint(&root, &directory, &excludes, &cancellation) {
+    let fingerprint = match source_fingerprint(&root, &directory, &mut excludes, &cancellation) {
         Ok(fingerprint) => fingerprint,
         Err(result) => return result,
     };
@@ -603,7 +605,7 @@ fn execute_with_tool(
             capabilities,
         )
     };
-    let result = if same_path(&root, &directory) {
+    let result = if runner_paths.provider_stage_overlaps(stage.path(), &directory) {
         external_stage::export(
             &root,
             &id,
@@ -1063,10 +1065,9 @@ fn remove_legacy_dump_info(stage: &StateDirectory) -> Result<(), DomainResult> {
 pub(super) fn source_fingerprint(
     root: &Path,
     directory: &Path,
-    excludes: &[PathBuf],
+    excludes: &mut Vec<PathBuf>,
     cancellation: &CancellationToken,
 ) -> Result<String, DomainResult> {
-    let cache = root.join(GENERATED_DIR_NAME);
     let excluded = excludes
         .iter()
         .map(|relative| directory.join(relative))
@@ -1103,8 +1104,17 @@ pub(super) fn source_fingerprint(
                 continue;
             }
             if metadata.is_dir() {
-                if entry.file_name() != ".git" && path != cache {
-                    pending.push(path);
+                let name = entry.file_name();
+                match fingerprint_metadata_directory(root, &current, &name)
+                    .map_err(|error| unreadable(&path, root, &error))?
+                {
+                    Some(GENERATED_DIR_NAME) if name != GENERATED_DIR_NAME => {
+                        // Clients can skip the generated directory using its on-disk spelling.
+                        excludes.push(PathBuf::from(name));
+                        excludes.sort();
+                    }
+                    Some(_) => {}
+                    None => pending.push(path),
                 }
             } else if metadata.is_file() {
                 files.push(path);
@@ -1131,6 +1141,28 @@ pub(super) fn source_fingerprint(
         digest.update(b"\n");
     }
     Ok(format!("sha256:{:x}", digest.finalize()))
+}
+
+fn fingerprint_metadata_directory(
+    root: &Path,
+    parent: &Path,
+    name: &OsStr,
+) -> std::io::Result<Option<&'static str>> {
+    let bytes = name.as_encoded_bytes();
+    let reserved = if bytes.eq_ignore_ascii_case(b".git") {
+        ".git"
+    } else if parent == root && bytes.eq_ignore_ascii_case(GENERATED_DIR_NAME.as_bytes()) {
+        GENERATED_DIR_NAME
+    } else {
+        return Ok(None);
+    };
+    if name == reserved {
+        return Ok(Some(reserved));
+    }
+    let Some(expected) = host_directory_child_identity(parent, OsStr::new(reserved))? else {
+        return Ok(None);
+    };
+    Ok((host_directory_child_identity(parent, name)? == Some(expected)).then_some(reserved))
 }
 
 /// Хеш одного файла в отпечатке набора: шестнадцатеричный sha256 его байтов.

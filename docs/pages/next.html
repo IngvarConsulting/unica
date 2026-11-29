@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Кандидаты выпуска Unica</title>
-<meta name="description" content="Следующая версия Unica до выхода: как подключить канал next в Codex и Claude Code, проверить версию и вернуться на стабильную.">
+<meta name="description" content="Как установить Unica из канала next в Codex, Claude Code, ZCode или DeepSeek Harness.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Unica">
 <meta property="og:title" content="Кандидаты выпуска Unica">
-<meta property="og:description" content="Следующая версия Unica до выхода: как подключить канал next в Codex и Claude Code, проверить версию и вернуться на стабильную.">
+<meta property="og:description" content="Как установить Unica из канала next в Codex, Claude Code, ZCode или DeepSeek Harness.">
 <meta property="og:url" content="https://ingvarconsulting.github.io/unica/next.html">
 <meta property="og:image" content="https://ingvarconsulting.github.io/unica/assets/og-next.png">
 <meta property="og:image:type" content="image/png">
@@ -72,258 +72,139 @@
   <div class="wrap hero">
     <p class="eyebrow">Кандидаты выпуска</p>
     <h1>Канал <span>next</span></h1>
-    <p class="page-lede">
-      Кандидат — сборка следующей версии, которую можно поставить до выхода и
-      проверить на своих задачах. Кандидатов раздаёт отдельный маркетплейс
-      <code>unica-next</code>. В стабильном каталоге их нет, поэтому канал
-      подключается и отключается отдельно.
-    </p>
-    <!-- Версии называют каталоги веток маркетплейса, а не список релизов:
-         релиз выходит до проверок установки, а в каталог попадает только
-         после них. Скрипт ниже освежает их из тех же каталогов. -->
-    <div class="cards channel-cards">
-      <div class="card card-version">
-        <h3>Сейчас в канале</h3>
-        <span class="metric" data-served="next" data-text="tag">{{next_tag}}</span>
-        <div class="sub">плагин <code>unica@unica-next</code></div>
-        <div class="card-foot"><a href="{{next_url}}" target="_blank" rel="noopener noreferrer" data-served="next">Заметки о выпуске <span class="vh" data-served="next" data-text="tag">{{next_tag}}</span> <span aria-hidden="true">→</span></a></div>
-      </div>
-    </div>
-    <p class="note">Канал получает кандидата вида <code>X.Y.Z-rc.N</code> после того, как тот прошёл проверки установки. Поэтому свежий пререлиз на GitHub может появиться здесь позже или не появиться вовсе.</p>
+    <p class="page-lede">Здесь можно попробовать следующую версию Unica до её выхода.</p>
+    <a href="{{next_url}}" data-served="next">Заметки о выпуске <span data-served="next" data-text="tag">{{next_tag}}</span></a>
   </div>
-
-  <section id="needs">
-    <div class="wrap">
-      <h2>Что понадобится</h2>
-      <ul class="needs">
-        <li><b>Агент и Git.</b> <span>Codex или Claude Code 2.1.69 и новее. Нативная поддержка ZCode готовится — см. вкладку ZCode ниже. Через Git ставится плагин из маркетплейса. DeepSeek Harness устанавливает Unica из распакованного ZIP. Для запуска самой Unica Node.js и Python не нужны.</span></li>
-        <li><b>Система.</b> <span>Windows x64, macOS на Apple Silicon или Linux x64.</span></li>
-        <li><b>Доступ к GitHub.</b> <span>Первый запуск скачивает ядро, движки докачиваются при первом вызове, которому они нужны. Сертификаты проверяет операционная система, прокси берётся из <code>HTTPS_PROXY</code> и <code>NO_PROXY</code>. Для машины без сети ядро и движки можно скачать заранее, как описано в разделе <a href="architecture.html#network">«Сеть и данные»</a>.</span></li>
-        <li><b>Один плагин из двух.</b> <span><code>unica@unica</code> и <code>unica@unica-next</code> запускают MCP-сервер с одним именем <code>unica</code>, поэтому установленным держите один из них.</span></li>
-      </ul>
-    </div>
-  </section>
-
-  <!-- Один выбор агента на всю страницу: кнопки стоят перед разделами с
-       командами, подписи к ним — в каждом разделе. -->
-  <input class="host-pick" type="radio" name="host" data-host="codex" id="pick-codex" aria-label="Команды для Codex" checked>
-  <input class="host-pick" type="radio" name="host" data-host="claude" id="pick-claude" aria-label="Команды для Claude Code">
-  <input class="host-pick" type="radio" name="host" data-host="zcode" id="pick-zcode" aria-label="Инструкции для ZCode">
-  <input class="host-pick" type="radio" name="host" data-host="dsh" id="pick-dsh" aria-label="Инструкции для DeepSeek Harness">
 
   <section id="install">
     <div class="wrap">
-      <h2>Подключить канал</h2>
-      <div class="tabbar hostbar" id="dsh">
-        <label for="pick-codex">Codex</label>
-        <label for="pick-claude">Claude Code</label>
-        <label for="pick-zcode">ZCode</label>
-        <label for="pick-dsh">DeepSeek Harness</label>
+      <h2>Установка из канала next</h2>
+      <div class="tabs">
+        <input type="radio" id="host-codex" name="host" data-host="codex" checked>
+        <input type="radio" id="host-claude" name="host" data-host="claude">
+        <input type="radio" id="host-zcode" name="host" data-host="zcode">
+        <input type="radio" id="host-dsh" name="host" data-host="dsh">
+        <div class="tabbar">
+          <label id="codex" for="host-codex">Codex</label>
+          <label id="claude" for="host-claude">Claude Code</label>
+          <label id="zcode" for="host-zcode">ZCode</label>
+          <label id="dsh" for="host-dsh">DSH</label>
+        </div>
+        <div class="panel panel-codex">
+          <ol class="install-steps">
+            <li>Установите <a href="https://developers.openai.com/codex/cli/">Codex CLI</a> и <a href="https://git-scm.com/install/">Git</a>.</li>
+            <li>Выполните две команды в терминале.
+              <div class="cmd"><pre><code>codex plugin marketplace add IngvarConsulting/unica-marketplace --ref next
+codex plugin add unica@unica-next</code></pre></div>
+            </li>
+          </ol>
+          <details><summary>Если переходите со стабильной версии</summary><p>Перед установкой выполните в терминале <code>codex plugin remove unica@unica</code>.</p></details>
+          <details>
+            <summary>Обновление и возврат на стабильную версию</summary>
+            <h4>Обновить Unica</h4>
+            <div class="cmd"><pre><code>codex plugin marketplace upgrade unica-next
+codex plugin remove unica@unica-next
+codex plugin add unica@unica-next</code></pre></div>
+            <p>Откройте новую задачу.</p>
+            <h4>Вернуться с next на стабильную версию</h4>
+            <p>Если стабильный каталог <code>unica</code> ещё не добавлен, подключите его.</p>
+            <div class="cmd"><pre><code>codex plugin marketplace add IngvarConsulting/unica-marketplace --ref main</code></pre></div>
+            <p>Обновите каталог и замените плагин.</p>
+            <div class="cmd"><pre><code>codex plugin marketplace upgrade unica
+codex plugin remove unica@unica-next
+codex plugin add unica@unica</code></pre></div>
+            <p>Откройте новую задачу.</p>
+          </details>
+        </div>
+        <div class="panel panel-claude">
+          <ol class="install-steps">
+            <li>Установите <a href="https://code.claude.com/docs/en/quickstart">Claude Code</a> и <a href="https://git-scm.com/install/">Git</a>.</li>
+            <li>Выполните две команды в терминале.
+              <div class="cmd"><pre><code>claude plugin marketplace add IngvarConsulting/unica-marketplace#next
+claude plugin install unica@unica-next</code></pre></div>
+            </li>
+          </ol>
+          <details><summary>Если переходите со стабильной версии</summary><p>Перед установкой выполните в терминале <code>claude plugin uninstall unica@unica</code>.</p></details>
+          <details>
+            <summary>Обновление и возврат на стабильную версию</summary>
+            <h4>Обновить Unica</h4>
+            <div class="cmd"><pre><code>claude plugin marketplace update unica-next
+claude plugin update unica@unica-next</code></pre></div>
+            <p>Выполните <code>/reload-plugins</code> или начните новую сессию.</p>
+            <h4>Вернуться с next на стабильную версию</h4>
+            <p>Если стабильный каталог <code>unica</code> ещё не добавлен, подключите его.</p>
+            <div class="cmd"><pre><code>claude plugin marketplace add IngvarConsulting/unica-marketplace</code></pre></div>
+            <p>Обновите каталог и замените плагин.</p>
+            <div class="cmd"><pre><code>claude plugin marketplace update unica
+claude plugin uninstall unica@unica-next
+claude plugin install unica@unica</code></pre></div>
+            <p>Начните новую сессию.</p>
+          </details>
+        </div>
+        <div class="panel panel-zcode">
+          <ol class="install-steps">
+            <li>Откройте папку проекта в <a href="https://zcode.z.ai/en/docs/plugin">ZCode</a>.</li>
+            <li>В <b>Plugin Marketplace → Add → Add Plugin Marketplace</b> вставьте адрес каталога, подтвердите источник и нажмите <b>Add marketplace</b>.
+              <div class="cmd"><pre><code>https://raw.githubusercontent.com/IngvarConsulting/unica-marketplace/next/.zcode-plugin/marketplace.json</code></pre></div>
+            </li>
+            <li>В разделе <b>Personal</b> найдите <b>Unica</b> в каталоге <b>unica-next</b> и нажмите <b>Install</b>.</li>
+          </ol>
+          <details><summary>Если переходите со стабильной версии</summary><p>Перед установкой удалите Unica из каталога <b>unica</b> в <b>Settings → Plugins</b>.</p></details>
+          <details>
+            <summary>Обновление и возврат на стабильную версию</summary>
+            <h4>Обновить Unica</h4>
+            <p>Если раньше добавляли адрес с <code>.claude-plugin</code>, добавьте адрес ZCode из шага 2. Установленный плагин сохранится.</p>
+            <p>В <b>Plugin Marketplace</b> нажмите <b>Refresh</b>, затем в <b>Personal → unica-next</b> нажмите <b>Update</b> на карточке Unica. Откройте новую задачу.</p>
+            <h4>Вернуться с next на стабильную версию</h4>
+            <p>В <b>Plugin Marketplace → Add → Add Plugin Marketplace</b> добавьте стабильный каталог, если его ещё нет в <b>Personal</b>.</p>
+            <div class="cmd"><pre><code>https://raw.githubusercontent.com/IngvarConsulting/unica-marketplace/main/.zcode-plugin/marketplace.json</code></pre></div>
+            <p>В <b>Settings → Plugins</b> удалите Unica из <b>unica-next</b>. В <b>Personal → unica</b> нажмите <b>Install</b> и откройте новую задачу.</p>
+          </details>
+        </div>
+        <div class="panel panel-dsh">
+          <ol class="install-steps">
+            <li>В <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a> откройте <b>Plugins → Experimental plugins</b> и включите <b>Custom plugin indexes</b>.</li>
+            <li>В <b>Discover → Add index source</b> вставьте адрес каталога.
+              <div class="cmd"><pre><code><a href="https://raw.githubusercontent.com/IngvarConsulting/unica-marketplace/refs/heads/next/index.json">https://raw.githubusercontent.com/IngvarConsulting/unica-marketplace/refs/heads/next/index.json</a></code></pre></div>
+            </li>
+            <li>На карточке <b>Unica</b> нажмите <b>Install</b>, затем <b>Enable now</b>.</li>
+          </ol>
+          <details>
+            <summary>Если установка завершилась ошибкой 404</summary>
+            <p>Под сообщением <b>No such plugin was found</b> нажмите <b>Show install details</b>. Если запрос зависимости по адресу с <code>index.json/</code> завершился ошибкой 404, установите Unica вручную.</p>
+            <ol class="install-steps">
+              <li>Скопируйте из окна ошибки полный адрес плагина, который начинается с <code>git+</code>, затем закройте окно.</li>
+              <li>Откройте <b>Plugins → Installed → Add plugin</b> и вставьте адрес в поле <b>Package name or address</b>.</li>
+              <li>В <b>Registry</b> выберите <b>Custom address</b> и введите <code>https://registry.npmjs.org/</code>.</li>
+              <li>Нажмите <b>Install</b>, затем <b>Enable now</b>.</li>
+            </ol>
+          </details>
+          <details>
+            <summary>Обновление и возврат на стабильную версию</summary>
+            <h4>Обновить Unica</h4>
+            <p>В <b>Plugins → Discover</b> выберите каталог Unica, обновите список и нажмите <b>Update</b> на карточке плагина.</p>
+            <h4>Вернуться с next на стабильную версию</h4>
+            <div class="dsh-return-{{dsh_branch}}">
+              <p class="until-stable">Сейчас Unica для DSH доступна в канале next. Обновляйте её в этом каталоге до выхода стабильного пакета.</p>
+              <div class="when-stable"><p>В <b>Discover → Add index source</b> добавьте стабильный каталог.</p>
+                <div class="cmd"><pre><code>https://raw.githubusercontent.com/IngvarConsulting/unica-marketplace/refs/heads/main/index.json</code></pre></div>
+                <p>Откройте карточку Unica в стабильном каталоге. Удалите установленную копию через <b>Plugins → Installed</b>, затем в стабильном каталоге нажмите <b>Install</b> и включите плагин.</p>
+              </div>
+            </div>
+          </details>
+        </div>
       </div>
-      <ol class="setup for-codex">
-        <li>
-          <h3>Добавьте маркетплейс канала</h3>
-          <div class="cmd"><pre><code>codex plugin marketplace add IngvarConsulting/unica-marketplace --ref next</code></pre></div>
-        </li>
-        <li>
-          <h3>Удалите стабильный плагин</h3>
-          <p>Пропустите шаг, если стабильный плагин не установлен.</p>
-          <div class="cmd"><pre><code>codex plugin remove unica@unica</code></pre></div>
-        </li>
-        <li>
-          <h3>Установите плагин канала</h3>
-          <div class="cmd"><pre><code>codex plugin add unica@unica-next</code></pre></div>
-        </li>
-        <li>
-          <h3>Проверьте версию</h3>
-          <div class="cmd"><pre><code>codex plugin list</code></pre></div>
-          <p style="margin-top:12px">В строке <code>unica@unica-next</code> в столбце <code>VERSION</code> должна стоять версия из карточки «Сейчас в канале»: <code data-served="next" data-text="version">{{next_version}}</code>.</p>
-        </li>
-        <li>
-          <h3>Откройте новую задачу</h3>
-          <p>Codex подхватывает навыки и MCP-конфигурацию при старте задачи, уже открытая задача их не увидит. Первый старт подождёт, пока скачается ядро.</p>
-        </li>
-      </ol>
-      <ol class="setup for-claude">
-        <li>
-          <h3>Добавьте маркетплейс канала</h3>
-          <div class="cmd"><pre><code>claude plugin marketplace add IngvarConsulting/unica-marketplace#next</code></pre></div>
-        </li>
-        <li>
-          <h3>Удалите стабильный плагин</h3>
-          <p>Пропустите шаг, если стабильный плагин не установлен.</p>
-          <div class="cmd"><pre><code>claude plugin uninstall unica@unica</code></pre></div>
-        </li>
-        <li>
-          <h3>Установите плагин канала</h3>
-          <div class="cmd"><pre><code>claude plugin install unica@unica-next</code></pre></div>
-        </li>
-        <li>
-          <h3>Проверьте версию</h3>
-          <div class="cmd"><pre><code>claude plugin list</code></pre></div>
-          <p style="margin-top:12px">У <code>unica@unica-next</code> должна стоять версия из карточки «Сейчас в канале»: <code data-served="next" data-text="version">{{next_version}}</code>.</p>
-        </li>
-        <li>
-          <h3>Начните новую сессию</h3>
-          <p>Или выполните в текущей <code>/reload-plugins</code>. Навыки вызываются как <code>/unica:&lt;навык&gt;</code>, например <code>/unica:meta-info</code>, а команда <code>/mcp</code> показывает сервер плагина <code>plugin:unica:unica</code>. Первый старт подождёт, пока скачается ядро.</p>
-        </li>
-      </ol>
-      <ol class="setup for-dsh">
-        <li>
-          <h3>Скачайте и распакуйте каталог</h3>
-          <p><a href="https://github.com/IngvarConsulting/unica-marketplace/archive/refs/heads/next.zip">Скачать ZIP канала next</a>. Внутри папки <code>unica-marketplace-next</code> найдите <code>plugins/unica</code>. В ней лежит <code>package.json</code>.</p>
-        </li>
-        <li>
-          <h3>Добавьте плагин в профиль DeepSeek Harness</h3>
-          <p>Откройте <b>Plugins → Add plugin</b> и укажите абсолютный путь к этой папке, например <code>C:\Plugins\unica-marketplace-next\plugins\unica</code>. После установки выберите <b>Enable now</b>.</p>
-        </li>
-        <li>
-          <h3>Проверьте выбранный проект</h3>
-          <p>Откройте новую сессию DSH и выберите папку проекта 1С. Попросите агента вызвать <code>unica.view {}</code>. Путь в поле <code>workspaceRoot</code> должен совпасть с выбранной папкой.</p>
-        </li>
-      </ol>
-      <div class="for-zcode">
-        <p><strong>Нативная поддержка готовится в <a href="https://github.com/IngvarConsulting/unica/pull/1097">PR #1097</a>.</strong> Выпуск 0.13.0-rc.3 её ещё не содержит. Следующие шаги предназначены для кандидата, в примечаниях к которому указана поддержка ZCode.</p>
-        <ol class="setup">
-          <li>
-            <h3>Добавьте общий каталог из ветки next</h3>
-            <p>В ZCode откройте <b>Plugin Marketplace → Add → Add Plugin Marketplace</b> и вставьте адрес:</p>
-            <div class="cmd"><pre><code>https://github.com/IngvarConsulting/unica-marketplace.git#next</code></pre></div>
-            <p>Появится каталог <code>unica-next</code>. Это тот же репозиторий, что у Codex и Claude Code; отдельного маркетплейса для ZCode нет.</p>
-          </li>
-          <li>
-            <h3>Оставьте одну установку Unica</h3>
-            <p>Если Unica уже установлена из стабильного каталога, удалите её в <b>Settings → Plugins</b>. Затем в <b>Personal</b> установите Unica из <code>unica-next</code>.</p>
-          </li>
-          <li>
-            <h3>Проверьте версию и начните новую задачу</h3>
-            <p>Сравните версию в карточке плагина с карточкой «Сейчас в канале». В новой задаче попросите Unica показать доступные операции без запуска 1С. Уже открытая задача может хранить прежнюю схему инструментов.</p>
-          </li>
-        </ol>
-      </div>
-    </div>
-  </section>
-
-  <section id="update">
-    <div class="wrap">
-      <h2>Обновление</h2>
-      <p>На канале можно оставаться постоянно. Он раздаёт самую свежую опубликованную версию: следующего кандидата, а после выхода версии и её саму, поэтому переключаться обратно не нужно. Стабильный выпуск, который старше уже раздаваемого кандидата, в канал не приходит: канал остаётся на кандидате. Так бывает с патчем прошлой версии, например 0.13.1, когда в канале уже 0.14.0-rc.1.</p>
-      <p class="for-marketplace">Чтобы остаться на конкретном кандидате, добавьте маркетплейс не по ветке, а по тегу версии: <code>--ref v0.13.0-rc.6</code> у Codex, <code>#v0.13.0-rc.6</code> у Claude Code. Плагин в нём тоже называется <code>unica@unica-next</code>, а обновление каталога оставляет эту версию. Теги с v0.9.1 по v0.13.0-rc.5 указывают на каталог предыдущей версии и ставят её, поэтому эти версии ставьте по ветке <code>next</code>; начиная с v0.13.0-rc.6 тег ставит свою версию. Если маркетплейс <code>unica-next</code> уже добавлен по ветке, сначала удалите его командой <code>marketplace remove unica-next</code>.</p>
-      <div class="tabbar hostbar">
-        <label for="pick-codex">Codex</label>
-        <label for="pick-claude">Claude Code</label>
-        <label for="pick-zcode">ZCode</label>
-        <label for="pick-dsh">DeepSeek Harness</label>
-      </div>
-      <div class="for-codex">
-        <div class="cmd"><pre><code>codex plugin marketplace upgrade unica-next</code></pre></div>
-        <div class="cmd"><pre><code>codex plugin remove unica@unica-next</code></pre></div>
-        <div class="cmd"><pre><code>codex plugin add unica@unica-next</code></pre></div>
-        <p class="note">Отдельной команды обновления плагина в Codex нет, поэтому плагин переустанавливается. Затем откройте новую задачу.</p>
-      </div>
-      <div class="for-claude">
-        <div class="cmd"><pre><code>claude plugin marketplace update unica-next</code></pre></div>
-        <div class="cmd"><pre><code>claude plugin update unica@unica-next</code></pre></div>
-        <p class="note">Затем начните новую сессию или выполните <code>/reload-plugins</code>. Вместо ручного обновления можно включить автообновление: <code>/plugin</code> → Marketplaces → <code>unica-next</code> → Enable auto-update. Для сторонних маркетплейсов оно по умолчанию выключено.</p>
-      </div>
-      <div class="for-dsh">
-        <p>Скачайте свежий <a href="https://github.com/IngvarConsulting/unica-marketplace/archive/refs/heads/next.zip">ZIP канала next</a> и распакуйте в новую папку. В <b>Plugins</b> удалите прежнюю установку Unica, затем через <b>Add plugin</b> добавьте <code>plugins/unica</code> из новой папки по абсолютному пути. Включите плагин и проверьте <code>unica.view {}</code> в новой сессии проекта.</p>
-        <p>Чтобы сохранить конкретную версию, выберите её в <a href="https://github.com/IngvarConsulting/unica-marketplace/tags">тегах каталога</a> и скачайте ZIP этого тега. Первый совместимый тег — <code>v0.17.0-rc.1</code>.</p>
-      </div>
-      <div class="for-zcode">
-        <p>Когда в канале появится выпуск с нативной поддержкой ZCode, обновите источник <code>unica-next</code> в Plugin Marketplace, затем нажмите <b>Update</b> у плагина в <b>Personal</b>. Проверьте версию в карточке плагина и начните новую задачу.</p>
-        <p class="note">Выпуск 0.13.0-rc.3 не содержит нативной интеграции ZCode. Подготовка поддержки — в <a href="https://github.com/IngvarConsulting/unica/pull/1097">PR #1097</a>.</p>
-      </div>
-    </div>
-  </section>
-
-  <section id="stable">
-    <div class="wrap">
-      <h2>Вернуться на стабильную версию</h2>
-      <p class="for-marketplace">Если канал больше не нужен, верните стабильный плагин. Вы получите стабильную версию <span data-served="stable" data-text="tag">{{stable_tag}}</span>. В инструкциях Codex и Claude Code первая команда нужна, только если стабильный маркетплейс <code>unica</code> ещё не добавлен.</p>
-      <div class="tabbar hostbar">
-        <label for="pick-codex">Codex</label>
-        <label for="pick-claude">Claude Code</label>
-        <label for="pick-zcode">ZCode</label>
-        <label for="pick-dsh">DeepSeek Harness</label>
-      </div>
-      <div class="for-codex">
-        <div class="cmd"><pre><code>codex plugin marketplace add IngvarConsulting/unica-marketplace --ref main</code></pre></div>
-        <div class="cmd"><pre><code>codex plugin marketplace upgrade unica</code></pre></div>
-        <div class="cmd"><pre><code>codex plugin remove unica@unica-next</code></pre></div>
-        <div class="cmd"><pre><code>codex plugin add unica@unica</code></pre></div>
-        <p class="note">Codex ставит плагин из своей копии каталога, поэтому её сначала нужно обновить. Затем откройте новую задачу. Если канал больше не нужен, уберите его маркетплейс: <code>codex plugin marketplace remove unica-next</code>.</p>
-      </div>
-      <div class="for-claude">
-        <div class="cmd"><pre><code>claude plugin marketplace add IngvarConsulting/unica-marketplace</code></pre></div>
-        <div class="cmd"><pre><code>claude plugin uninstall unica@unica-next</code></pre></div>
-        <div class="cmd"><pre><code>claude plugin install unica@unica</code></pre></div>
-        <p class="note">Затем начните новую сессию или выполните <code>/reload-plugins</code>. Если канал больше не нужен, уберите его маркетплейс: <code>claude plugin marketplace remove unica-next</code>.</p>
-      </div>
-      <div class="for-dsh">
-        <p>Переходите со сборки канала, когда в <a href="{{stable_url}}" data-served="stable">стабильном выпуске</a> появится поддержка DeepSeek Harness. Скачайте ZIP соответствующего стабильного тега из <a href="https://github.com/IngvarConsulting/unica-marketplace/tags">каталога Unica</a>. Как при обновлении, замените установку в <b>Plugins</b> и проверьте проект в новой сессии.</p>
-      </div>
-      <div class="for-zcode">
-        <p><strong>Сначала проверьте поддержку ZCode в стабильном выпуске.</strong> Версия 0.12.3 её ещё не содержит: переход на неё не сохраняет нативную интеграцию.</p>
-        <p>После выхода стабильной версии с поддержкой ZCode добавьте в Plugin Marketplace источник <code>https://github.com/IngvarConsulting/unica-marketplace.git</code>. В <b>Settings → Plugins</b> удалите установку из <code>unica-next</code>, затем в <b>Personal</b> установите Unica из каталога <code>unica</code>. Проверьте версию и начните новую задачу.</p>
-      </div>
-    </div>
-  </section>
-
-  <section id="trouble">
-    <div class="wrap">
-      <h2>Если что-то не так</h2>
-      <ul class="needs">
-        <li><b>Версия не та, что в карточке «Сейчас в канале».</b> <span>Обновите установленную Unica, как в разделе <a href="#update">«Обновление»</a>. Если версия не сменилась, <a href="https://github.com/IngvarConsulting/unica/issues/new" target="_blank" rel="noopener noreferrer">заведите issue</a>.</span></li>
-        <li><b>Первый старт падает на загрузке ядра.</b> <span>Например, с сообщением, что ОС не доверяет сертификату. Скорее всего, HTTPS перехватывает антивирус или шлюз, а его корня нет в хранилище ОС, или GitHub доступен только через прокси. Что сделать, описано в разделе <a href="architecture.html#network">«Сеть и данные»</a>.</span></li>
-        <li class="for-marketplace"><b>Остался установленным стабильный плагин.</b> <span>Оба плагина запускают сервер <code>unica</code>. Удалите <code>unica@unica</code>, как во втором шаге установки.</span></li>
-        <li><b>Нашли ошибку в кандидате.</b> <span><a href="https://github.com/IngvarConsulting/unica/issues/new" target="_blank" rel="noopener noreferrer">Заведите issue</a> и укажите агента и версию плагина из <code>plugin list</code> в Codex и Claude Code, из карточки плагина в ZCode или из <code>plugins/unica/package.json</code> в архиве для DSH. Так мы поймём, какой кандидат проверять.</span></li>
-      </ul>
+      <h3>Какую папку открыть</h3>
+      <p>Начните новую задачу в папке проекта, где лежит выгрузка конфигурации или расширения 1С. Если у вас только информационная база, откройте папку для нового проекта и попросите Unica выгрузить в неё конфигурацию. Для выгрузки понадобится установленная платформа 1С.</p>
+      <p class="note"><a href="https://github.com/IngvarConsulting/unica#поддерживаемые-версии-платформы-1с">Поддерживаемые платформы 1С</a> · <a href="architecture.html#network">Сеть, прокси и работа без интернета</a></p>
+      <p class="note"><a href="index.html#install">Установить стабильную версию</a> · <a href="index.html#first-request">Пример диалога</a></p>
     </div>
   </section>
 
 </main>
 
 <script>
-  // Кнопки копирования и свежая версия канала. Без скрипта
-  // страница цела: выбор держится на радиокнопках, команда выделяется мышью,
-  // версия напечатана при сборке.
   (function () {
-    var icons =
-      '<svg class="i-copy" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2.5"/><path d="M15 5.5V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h.5"/></svg>' +
-      '<svg class="i-done" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 12.5 9.5 17.5 19.5 6.5"/></svg>';
-    Array.prototype.forEach.call(document.querySelectorAll('.cmd'), function (box) {
-      var code = box.querySelector('code');
-      var button = document.createElement('button');
-      button.className = 'copy';
-      button.type = 'button';
-      button.title = 'Скопировать';
-      button.setAttribute('aria-label', 'Скопировать команду ' + code.textContent);
-      button.innerHTML = icons;
-      button.addEventListener('click', function () {
-        var text = code.textContent;
-        var done = function () {
-          button.classList.add('copied');
-          setTimeout(function () { button.classList.remove('copied'); }, 1600);
-        };
-        var select = function () {
-          var area = document.createElement('textarea');
-          area.value = text;
-          document.body.append(area);
-          area.select();
-          document.execCommand('copy');
-          area.remove();
-          done();
-        };
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(text).then(done, select);
-        } else {
-          select();
-        }
-      });
-      box.appendChild(button);
-    });
-
     // Сайт собирается раньше, чем конвейер переводит каталог на новый
     // выпуск, поэтому версии сборки могут отстать на день. Они освежаются из
     // тех же двух каталогов каждой ветки; разошедшиеся каталоги или отказ
@@ -337,24 +218,21 @@
       var source = plugins && plugins.length === 1 ? plugins[0].source : null;
       return source && typeof source.ref === 'string' ? source.ref : null;
     };
-    var show = function (served, tag) {
-      Array.prototype.forEach.call(document.querySelectorAll('[data-served="' + served + '"]'), function (node) {
+    var show = function (tag) {
+      Array.prototype.forEach.call(document.querySelectorAll('[data-served="next"]'), function (node) {
         var text = node.getAttribute('data-text');
         if (text === 'tag') node.textContent = tag;
-        if (text === 'version') node.textContent = tag.slice(1);
         if (node.hasAttribute('href')) node.href = releases + '/tag/' + tag;
       });
     };
     if (window.fetch && window.Promise && marketplace && releases) {
-      [['next', 'next'], ['stable', 'main']].forEach(function (pair) {
-        Promise.all(['.agents/plugins/marketplace.json', '.claude-plugin/marketplace.json'].map(function (path) {
-          return fetch('https://raw.githubusercontent.com/' + marketplace + '/' + pair[1] + '/' + path)
-            .then(function (response) { return response.ok ? response.json() : null; });
-        })).then(function (catalogs) {
-          var tag = pinned(catalogs[0]);
-          if (tag && tag === pinned(catalogs[1]) && release.test(tag)) show(pair[0], tag);
-        }).catch(function () { /* сеть промолчала — остаётся версия сборки */ });
-      });
+      Promise.all(['.agents/plugins/marketplace.json', '.claude-plugin/marketplace.json'].map(function (path) {
+        return fetch('https://raw.githubusercontent.com/' + marketplace + '/next/' + path)
+          .then(function (response) { return response.ok ? response.json() : null; });
+      })).then(function (catalogs) {
+        var tag = pinned(catalogs[0]);
+        if (tag && tag === pinned(catalogs[1]) && release.test(tag)) show(tag);
+      }).catch(function () { /* сеть промолчала — остаётся версия сборки */ });
     }
   })();
 </script>

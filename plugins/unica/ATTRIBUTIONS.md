@@ -47,8 +47,8 @@ Unica поставляет LSP-бинарник `bsl-analyzer` и локальн
 - Репозиторий: [IngvarConsulting/v8-runner-rust](https://github.com/IngvarConsulting/v8-runner-rust)
 - Автор: [v8-runner contributors](https://github.com/alkoleft/v8-runner-rust/graphs/contributors)
 - Исходный проект: [alkoleft/v8-runner-rust](https://github.com/alkoleft/v8-runner-rust)
-- Закреплённая версия: `0.19.5`, source tag и asset tag `v0.19.5`,
-  commit `4993cd3906b9d0c4e0718bd4a99e5524ab5e3f7f`
+- Закреплённая версия: `0.19.6`, source tag и asset tag `v0.19.6`,
+  commit `e187b31e15ecd2283a773a3a5b13f273e06aef06`
 - Лицензия: [AGPL-3.0-only](third-party/licenses/v8-runner/LICENSE)
 
 `v8-runner` запускается Unica как отдельный внутренний процесс. На его

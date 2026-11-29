@@ -347,7 +347,7 @@ fn fetch_returns_a_snapshot_and_leaves_the_sources_as_they_were() {
     let fingerprint = source_fingerprint(
         &normalize_path_identity(root).unwrap(),
         &root.join("main"),
-        &[],
+        &mut Vec::new(),
         &CancellationToken::new(),
     )
     .unwrap();
@@ -460,7 +460,7 @@ fn cancellation_after_the_final_runner_receipt_reclaims_the_unpublished_snapshot
 
 /// rule: INV.RUNTIME.FETCH-LEAVES-THE-WORKING-COPY
 #[test]
-fn fetch_names_the_stage_when_refusal_cleanup_fails() {
+fn medium_fetch_names_the_stage_when_refusal_cleanup_fails() {
     let workspace = workspace();
     let root = workspace.path();
     let before = tree(&root.join("main"));
@@ -676,7 +676,7 @@ fn the_fingerprint_follows_the_content_and_skips_git_and_the_cache() {
     let none = CancellationToken::new();
     let empty = format!("sha256:{:x}", Sha256::digest(b""));
     assert_eq!(
-        source_fingerprint(&root, &root.join("absent"), &[], &none).unwrap(),
+        source_fingerprint(&root, &root.join("absent"), &mut Vec::new(), &none).unwrap(),
         empty
     );
 
@@ -690,27 +690,52 @@ fn the_fingerprint_follows_the_content_and_skips_git_and_the_cache() {
         expected.update(format!("{:x}", Sha256::digest(content.as_bytes())).as_bytes());
         expected.update(b"\n");
     }
-    let first = source_fingerprint(&root, &root.join("set"), &[], &none).unwrap();
+    let first = source_fingerprint(&root, &root.join("set"), &mut Vec::new(), &none).unwrap();
     assert_eq!(first, format!("sha256:{:x}", expected.finalize()));
 
     fs::create_dir_all(root.join("set/.git")).unwrap();
     fs::write(root.join("set/.git/HEAD"), "ref").unwrap();
     assert_eq!(
-        source_fingerprint(&root, &root.join("set"), &[], &none).unwrap(),
+        source_fingerprint(&root, &root.join("set"), &mut Vec::new(), &none).unwrap(),
         first
     );
     // Набор — корень рабочего пространства: кеш Unica в отпечаток не входит.
     fs::create_dir_all(root.join(".build/unica")).unwrap();
     fs::write(root.join(".build/unica/x"), "cache").unwrap();
-    let whole = source_fingerprint(&root, &root, &[], &none).unwrap();
+    let whole = source_fingerprint(&root, &root, &mut Vec::new(), &none).unwrap();
     fs::write(root.join(".build/unica/y"), "more cache").unwrap();
-    assert_eq!(source_fingerprint(&root, &root, &[], &none).unwrap(), whole);
+    assert_eq!(
+        source_fingerprint(&root, &root, &mut Vec::new(), &none).unwrap(),
+        whole
+    );
 
     fs::write(root.join("set/a.xml"), "changed").unwrap();
     assert_ne!(
-        source_fingerprint(&root, &root.join("set"), &[], &none).unwrap(),
+        source_fingerprint(&root, &root.join("set"), &mut Vec::new(), &none).unwrap(),
         first
     );
+}
+
+/// rule: INV.RUNTIME.FETCH-LEAVES-THE-WORKING-COPY
+#[test]
+fn mixed_case_metadata_directories_follow_the_filesystems_name_lookup() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = normalize_path_identity(workspace.path()).unwrap();
+    let cancellation = CancellationToken::new();
+    for (name, reserved) in [(".BUILD", ".build"), (".GIT", ".git")] {
+        let before = source_fingerprint(&root, &root, &mut Vec::new(), &cancellation).unwrap();
+        fs::create_dir(root.join(name)).unwrap();
+        fs::write(root.join(name).join("contents"), name).unwrap();
+        let is_reserved = root.join(reserved).is_dir();
+        let mut excludes = Vec::new();
+        let after = source_fingerprint(&root, &root, &mut excludes, &cancellation).unwrap();
+        assert_eq!(before == after, is_reserved, "{name}");
+        assert_eq!(
+            excludes.contains(&PathBuf::from(".BUILD")),
+            root.join(".build").is_dir()
+        );
+        assert!(!excludes.contains(&PathBuf::from(".GIT")));
+    }
 }
 
 fn drop_request(root: &Path, args: Value, dry_run: bool) -> InvocationRequest {
@@ -1080,7 +1105,7 @@ fn a_record_in_the_public_directory_does_not_prove_snapshot_ownership() {
 
 /// rule: INV.RUNTIME.FETCH-LEAVES-THE-WORKING-COPY
 #[test]
-fn a_quarantined_snapshot_can_be_cleaned_by_repeating_drop_with_its_id() {
+fn medium_a_quarantined_snapshot_can_be_cleaned_by_repeating_drop_with_its_id() {
     let workspace = workspace();
     let root = workspace.path();
     let storage = SnapshotStorage::open(root, true).unwrap().unwrap();
@@ -1151,7 +1176,7 @@ fn an_unreadable_source_set_does_not_prune_ready_snapshots() {
 
 /// rule: INV.RUNTIME.FETCH-LEAVES-THE-WORKING-COPY
 #[test]
-fn a_rejected_fetch_keeps_the_earlier_cleanup_warning() {
+fn medium_a_rejected_fetch_keeps_the_earlier_cleanup_warning() {
     let workspace = workspace();
     let root = workspace.path();
     let external = tempfile::tempdir().unwrap();
@@ -1214,8 +1239,10 @@ fn retention_failure_before_retirement_refuses_to_reserve_a_fifth_snapshot() {
 }
 
 fn make_directory_link(target: &Path, link: &Path) {
-    unica_workspace::test_support::create_directory_link_or_junction_for_test(target, link)
-        .unwrap();
+    // mklink on Windows expects native path separators.
+    let target: PathBuf = target.components().collect();
+    let link: PathBuf = link.components().collect();
+    unica_workspace::test_support::native::create_directory_alias(&target, &link).unwrap();
 }
 
 fn store_snapshot_fixture(storage: &SnapshotStorage, id: &str) {
@@ -1276,7 +1303,7 @@ fn ready_stage_is_not_a_snapshot_and_keeps_its_lock_until_terminal() {
 
 /// rule: INV.RUNTIME.FETCH-LEAVES-THE-WORKING-COPY
 #[test]
-fn linked_snapshot_ancestor_refuses_fetch_and_drop() {
+fn medium_linked_snapshot_ancestor_refuses_fetch_and_drop() {
     let workspace = workspace();
     let root = workspace.path();
     let external = tempfile::tempdir().unwrap();
@@ -1602,6 +1629,63 @@ fn file_and_server_root_sets_publish_the_completed_external_tree_and_clean_it_up
 
 /// rule: INV.RUNTIME.FETCH-LEAVES-THE-WORKING-COPY
 #[test]
+fn a_separate_source_set_uses_an_external_stage_when_the_public_stage_overlaps_runner_state_or_the_infobase(
+) {
+    for (settings, connection) in [
+        ("workPath: .build\n", "File=ib"),
+        ("workPath: runner-work\nlocalPath: .build\n", "File=ib"),
+        ("", "File=.build"),
+    ] {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = normalize_path_identity(workspace.path()).unwrap();
+        let config = format!("format: DESIGNER\n{settings}infobase:\n  connection: '{connection}'\nsource-set:\n  - name: src\n    type: CONFIGURATION\n    path: src\n");
+        fs::write(root.join(CONFIG_NAME), &config).unwrap();
+        fs::create_dir(root.join("src")).unwrap();
+        fs::write(root.join("src/Local.bsl"), "local").unwrap();
+        let runner = ProtocolRunner::new(Script::PreparesMerge);
+        let request = prepared_with_args(&root, json!({"sourceSet": "src"}), false);
+        let result = run(&root, &request, &runner);
+        assert!(result.ok, "{settings} {connection}: {result:?}");
+        let data = result.data.unwrap();
+        let published = root.join(data["snapshot"].as_str().unwrap());
+        assert!(published.starts_with(root.join(".build/unica/fetch")));
+        assert_eq!(
+            fs::read(published.join("Configuration.xml")).unwrap(),
+            b"<base/>"
+        );
+        let stages = runner.stages.lock().unwrap();
+        assert_eq!(stages.len(), 1);
+        assert!(!stages[0].starts_with(&root));
+        assert!(!stages[0].parent().unwrap().exists());
+        assert_eq!(fs::read(root.join("src/Local.bsl")).unwrap(), b"local");
+        assert_eq!(fs::read_to_string(root.join(CONFIG_NAME)).unwrap(), config);
+    }
+}
+
+/// rule: INV.RUNTIME.FETCH-LEAVES-THE-WORKING-COPY
+#[test]
+fn a_file_switch_without_a_directory_cannot_prune_a_ready_snapshot() {
+    let workspace = workspace();
+    let root = normalize_path_identity(workspace.path()).unwrap();
+    fs::write(
+        root.join(LOCAL_CONFIG_NAME),
+        "infobases:\n  origin:\n    connection: /F\n",
+    )
+    .unwrap();
+    let storage = SnapshotStorage::open(&root, true).unwrap().unwrap();
+    for digit in ["1", "2", "3", "4"] {
+        store_snapshot_fixture(&storage, &digit.repeat(32));
+    }
+    let previous = snapshots(&root);
+    let runner = ProtocolRunner::new(Script::PreparesMerge);
+    let result = run(&root, &prepared(&root, false), &runner);
+    assert!(!result.ok, "{result:?}");
+    assert!(runner.stages.lock().unwrap().is_empty());
+    assert_eq!(snapshots(&root), previous);
+}
+
+/// rule: INV.RUNTIME.FETCH-LEAVES-THE-WORKING-COPY
+#[test]
 fn a_refused_or_cancelled_root_export_cleans_both_stages() {
     for script in [Script::RefusesBeforeReady, Script::CancelsAfterReady] {
         let workspace = tempfile::tempdir().unwrap();
@@ -1647,8 +1731,15 @@ fn the_fingerprint_skips_the_selected_runner_paths_and_the_actual_file_infobase(
     let excludes = input_paths::RunnerPaths::read(&root)
         .unwrap()
         .fingerprint_excludes(&root, &root);
-    let observed =
-        || source_fingerprint(&root, &root, &excludes, &CancellationToken::new()).unwrap();
+    let observed = || {
+        source_fingerprint(
+            &root,
+            &root,
+            &mut excludes.clone(),
+            &CancellationToken::new(),
+        )
+        .unwrap()
+    };
     let initial = observed();
     assert_eq!(initial, data["sourceFingerprint"]);
     fs::create_dir_all(root.join("generated/temp")).unwrap();
@@ -1669,11 +1760,25 @@ fn the_fingerprint_skips_the_selected_runner_paths_and_the_actual_file_infobase(
         assert_ne!(initial, observed(), "{path:?}");
         fs::write(path, original).unwrap();
     }
+
+    fs::write(
+        root.join(LOCAL_CONFIG_NAME),
+        "localPath: personal\ninfobases:\n  origin:\n    connection: \"/F 'data'\"\n",
+    )
+    .unwrap();
+    let raw = run(&root, &prepared(&root, false), &runner);
+    assert!(raw.ok, "{raw:?}");
+    let raw = raw.data.unwrap();
+    assert_eq!(
+        raw["sourceFingerprintExcludes"],
+        data["sourceFingerprintExcludes"]
+    );
+    assert_eq!(raw["sourceFingerprint"], observed());
 }
 
 /// rule: INV.RUNTIME.FETCH-LEAVES-THE-WORKING-COPY
 #[test]
-fn drop_can_recover_a_blocked_external_export_but_leaves_a_replacement_alone() {
+fn medium_drop_can_recover_a_blocked_external_export_but_leaves_a_replacement_alone() {
     let workspace = tempfile::tempdir().unwrap();
     let root = workspace.path();
     fs::write(root.join(CONFIG_NAME), "format: DESIGNER\ninfobase:\n  connection: 'File=ib'\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: .\n").unwrap();

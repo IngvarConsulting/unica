@@ -77,6 +77,76 @@ pub fn read(
     }
 }
 
+/// Root properties that point at kinds with a dedicated reader or editor.
+pub(crate) fn removal_slots(kind: NodeKind) -> &'static [&'static str] {
+    match kind {
+        NodeKind::Role => &["DefaultRoles"],
+        NodeKind::CommonForm => unica_metadata::configuration::ROOT_FORM_SLOTS,
+        NodeKind::SettingsStorage => &[
+            "CommonSettingsStorage",
+            "ReportsUserSettingsStorage",
+            "ReportsVariantsStorage",
+            "FormDataSettingsStorage",
+            "DynamicListsUserSettingsStorage",
+            "URLExternalDataStorage",
+        ],
+        NodeKind::Language => &["DefaultLanguage"],
+        _ => &[],
+    }
+}
+
+pub(crate) fn blocking_removal_slots(
+    properties: Node<'_, '_>,
+    kind: NodeKind,
+    qualified: &str,
+    uuid: &str,
+) -> Result<Vec<&'static str>, String> {
+    let mut blocking = Vec::new();
+    let folded = qualified.to_lowercase();
+    let matches = |text: &str| text.to_lowercase() == folded || text.eq_ignore_ascii_case(uuid);
+    for &name in removal_slots(kind) {
+        let mut nodes = properties
+            .children()
+            .filter(|node| node.is_element() && node.tag_name().name() == name);
+        let Some(node) = nodes.next() else {
+            if kind == NodeKind::Language {
+                return Err("Configuration.DefaultLanguage is missing".to_string());
+            }
+            continue;
+        };
+        if nodes.next().is_some() || node.tag_name().namespace() != Some(MD_CLASSES_NS) {
+            return Err(format!(
+                "Configuration.{name} is not a single platform property"
+            ));
+        }
+        if kind == NodeKind::Role {
+            let roles =
+                crate::configuration_reference_lists::read_named(properties, name, &[kind])?;
+            if roles.iter().flatten().any(|role| matches(role)) {
+                blocking.push(name);
+            }
+            continue;
+        }
+        if node.children().any(|child| child.is_element()) {
+            return Err(format!("Configuration.{name} is not a scalar reference"));
+        }
+        let value = unica_xml_format::read::direct_text(node);
+        let value = value.trim();
+        if matches(value) {
+            blocking.push(name);
+        } else if kind == NodeKind::Language {
+            let configuration = properties
+                .parent_element()
+                .ok_or("Configuration.Properties has no owner")?;
+            let (_, target) = qualified
+                .split_once('.')
+                .ok_or("expected a named Language")?;
+            crate::language_code::additional_language_registration(configuration, target)?;
+        }
+    }
+    Ok(blocking)
+}
+
 pub(crate) fn replace(
     source: &str,
     property: DescriptorProperty,
@@ -161,6 +231,67 @@ pub(crate) fn replace(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removal_finds_all_form_slots_by_name_or_uuid_but_ignores_unrelated_text() {
+        let id = "ab000000-0000-4000-8000-000000000001";
+        let xml = format!(
+            r#"<Properties xmlns="{MD_CLASSES_NS}">
+            <DefaultReportForm>CommonForm.отчёт</DefaultReportForm>
+            <AuxiliaryReportForm>{}</AuxiliaryReportForm>
+            <DefaultConstantsForm>CommonForm.ОтчётКопия</DefaultConstantsForm>
+            <Comment>CommonForm.Отчёт</Comment>
+            <ChildObjects><CommonForm>Отчёт</CommonForm></ChildObjects>
+        </Properties>"#,
+            id.to_ascii_uppercase()
+        );
+        let document = roxmltree::Document::parse(&xml).unwrap();
+        assert_eq!(
+            blocking_removal_slots(
+                document.root_element(),
+                NodeKind::CommonForm,
+                "CommonForm.Отчёт",
+                id
+            )
+            .unwrap(),
+            ["DefaultReportForm", "AuxiliaryReportForm"],
+        );
+    }
+
+    #[test]
+    fn removing_an_additional_language_requires_another_registered_default() {
+        let xml = format!(
+            r#"<Configuration xmlns="{MD_CLASSES_NS}">
+            <Properties><DefaultLanguage>Language.English</DefaultLanguage></Properties>
+            <ChildObjects><Language>Русский</Language></ChildObjects></Configuration>"#
+        );
+        let document = roxmltree::Document::parse(&xml).unwrap();
+        let properties = document.root_element().first_element_child().unwrap();
+        assert_eq!(
+            blocking_removal_slots(
+                properties,
+                NodeKind::Language,
+                "Language.Русский",
+                "cc000000-0000-4000-8000-000000000001"
+            )
+            .unwrap_err(),
+            "DefaultLanguage is not registered"
+        );
+    }
+
+    #[test]
+    fn malformed_or_duplicate_storage_properties_cannot_authorize_removal() {
+        for slot in [
+            "<ReportsVariantsStorage/><ReportsVariantsStorage/>",
+            "<ReportsVariantsStorage><Nested>SettingsStorage.One</Nested></ReportsVariantsStorage>",
+            "<ReportsVariantsStorage xmlns='urn:wrong'>SettingsStorage.One</ReportsVariantsStorage>",
+        ] {
+            let xml = format!("<Properties xmlns='{MD_CLASSES_NS}'>{slot}</Properties>");
+            let document = roxmltree::Document::parse(&xml).unwrap();
+            assert!(blocking_removal_slots(document.root_element(), NodeKind::SettingsStorage, "SettingsStorage.One", "cc000000-0000-4000-8000-000000000001")
+                .unwrap_err().contains("ReportsVariantsStorage"));
+        }
+    }
 
     #[test]
     fn ordinary_interface_assignment_and_clear_only_replace_the_platform_property() {

@@ -1,10 +1,9 @@
-//! A set at the workspace root contains the public snapshot directory. Give the
-//! provider a private, disjoint directory and copy the completed export only.
+//! When the public snapshot overlaps a protected directory, give the provider
+//! a private, disjoint stage and copy the completed export only.
 use super::storage::optional_child;
 use super::*;
 use std::io::{self, Read, Write};
 use unica_workspace::host_platform::temporary_directory_candidates;
-use unica_workspace::paths::host_path_relative_to;
 use unica_workspace::state_fs::{
     create_state_directory_child, create_state_file_child, state_file_identity,
     verify_state_owner_only,
@@ -73,7 +72,7 @@ pub(super) fn export<T>(
 fn staging_error(error: io::Error) -> DomainResult {
     reject_fetch(
         RefusalCode::InvalidState,
-        format!("fetch could not stage the root source set: {error}"),
+        format!("fetch could not stage the source set outside the workspace: {error}"),
     )
 }
 
@@ -97,10 +96,10 @@ impl Scratch {
                 continue;
             };
             let candidate = parent.join(&name);
-            if excluded.iter().any(|path| {
-                host_path_relative_to(&candidate, path).is_some()
-                    || host_path_relative_to(path, &candidate).is_some()
-            }) {
+            if excluded
+                .iter()
+                .any(|path| input_paths::paths_overlap(&candidate, path))
+            {
                 continue;
             }
             let opened = StateDirectory::open(&parent).and_then(|parent| {

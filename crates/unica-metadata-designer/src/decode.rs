@@ -67,7 +67,7 @@ pub enum MetadataPlanKind {
     },
     Remove {
         target: MetadataAddress,
-        /// The removed object's layout: a typed kind or a common template.
+        /// Physical descriptor and payload layout of the named root object.
         layout: &'static unica_source_designer::layout::MetadataLayout,
         name: String,
     },
@@ -1016,7 +1016,7 @@ pub fn parse_object_remove(
         op_index,
         binding.source_set_name(),
     )?;
-    let (address, layout) = removable_object(&target, op_index)?;
+    let (address, layout) = removable_object(&target, op_index, binding.source_kind)?;
     let name = target.segments()[0]
         .name()
         .expect("removable_object proved the segment is named")
@@ -1027,11 +1027,10 @@ pub fn parse_object_remove(
         name,
     })
 }
-/// The top-level object `object.remove` takes: one of the typed kinds or a
-/// common template, which the configurator removes the same way.
 fn removable_object(
     target: &QualifiedAddress,
     op_index: usize,
+    source_kind: unica_source_contract::SourceSetKind,
 ) -> Result<
     (
         MetadataAddress,
@@ -1039,22 +1038,26 @@ fn removable_object(
     ),
     ApplyPlanError,
 > {
+    let at = format!("ops[{op_index}].args.at");
     if let [owner] = target.segments() {
-        if owner.kind() == NodeKind::CommonTemplate {
-            if let Some(name) = owner.name() {
-                let address = MetadataAddress::parse_logical(&format!("CommonTemplate.{name}"))
-                    .map_err(|error| {
-                        ApplyPlanError::new(ApplyPlanErrorKind::BadValue, error.to_string())
-                            .at_path(format!("ops[{op_index}].args.at"))
-                    })?;
-                let layout = unica_source_designer::layout::metadata_kind("CommonTemplate")
-                    .expect("a common template has a physical layout");
-                return Ok((address, layout));
-            }
+        if owner.name().is_some()
+            && unica_metadata::applicability::supports_object_remove(owner.kind(), source_kind)
+        {
+            let address =
+                MetadataAddress::parse_logical(&target.logical_path()).map_err(|error| {
+                    ApplyPlanError::new(ApplyPlanErrorKind::BadValue, error.to_string())
+                        .at_path(&at)
+                })?;
+            let layout = unica_source_designer::layout::metadata_kind(owner.kind().as_str())
+                .expect("a removable metadata object has a descriptor layout");
+            return Ok((address, layout));
         }
     }
-    let (address, kind) = metadata_owner(target, op_index)?;
-    Ok((address, crate::layout::metadata_layout(kind)))
+    Err(ApplyPlanError::new(
+        ApplyPlanErrorKind::BadValue,
+        "object.remove expects a named, removable metadata object",
+    )
+    .at_path(at))
 }
 pub fn parse_help_create(
     args: &Map<String, Value>,

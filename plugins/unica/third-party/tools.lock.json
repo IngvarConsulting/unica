@@ -58,12 +58,12 @@
     },
     {
       "name": "v8-runner",
-      "version": "0.19.5",
+      "version": "0.19.6",
       "repository": "https://github.com/IngvarConsulting/v8-runner-rust",
-      "sourceTag": "v0.19.5",
-      "sourceCommit": "4993cd3906b9d0c4e0718bd4a99e5524ab5e3f7f",
+      "sourceTag": "v0.19.6",
+      "sourceCommit": "e187b31e15ecd2283a773a3a5b13f273e06aef06",
       "assetRepository": "https://github.com/IngvarConsulting/v8-runner-rust",
-      "assetTag": "v0.19.5",
+      "assetTag": "v0.19.6",
       "license": "AGPL-3.0-only",
       "assetStrategy": "upstream-archive-release-asset",
       "binaryName": "v8-runner",
@@ -71,26 +71,26 @@
         "darwin-arm64": {
           "assetName": "v8-runner-macos-aarch64.tar.gz",
           "archiveBinary": "v8-runner-macos-aarch64/v8-runner",
-          "sha256": "7e8549b6769dc6b701a41f337f954dad4a9facade2fabab8499f256d0316e20d",
-          "size": 5560077
+          "sha256": "7d948a10637237ee73170074ecaab50940968e670a477be1abd954dc4e80773b",
+          "size": 5560669
         },
         "linux-x64": {
           "assetName": "v8-runner-linux-x86_64-musl.tar.gz",
           "archiveBinary": "v8-runner-linux-x86_64-musl/v8-runner",
-          "sha256": "c132832ee3f858d9aeb37ce484854685ae264384d5626212787e2c0643e05531",
-          "size": 6399198
+          "sha256": "88f5f6b604a4d13a4a3227ac8c28fead256727aee1d5fa8b4b947b8d778f49b5",
+          "size": 6407279
         },
         "win-x64": {
           "assetName": "v8-runner-windows-x86_64.zip",
           "archiveBinary": "v8-runner-windows-x86_64/v8-runner.exe",
-          "sha256": "3c72d2ea23b1b1ac346c4a5c1a740a0dd7d0f42bd54f6adf542b487a543622be",
-          "size": 5071546
+          "sha256": "116d0f2a8066acc34afe892a04da9b2227b04a1f61a541d56607dfd38645c5d6",
+          "size": 5077764
         }
       }
     },
     {
       "name": "unica",
-      "version": "0.17.0",
+      "version": "0.18.0",
       "repository": "https://github.com/IngvarConsulting/unica",
       "sourceTag": "workspace",
       "sourceCommit": "workspace",

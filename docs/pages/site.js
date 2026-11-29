@@ -177,6 +177,41 @@
       });
     }
 
+    var icons =
+      '<svg class="i-copy" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2.5"/><path d="M15 5.5V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h.5"/></svg>' +
+      '<svg class="i-done" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 12.5 9.5 17.5 19.5 6.5"/></svg>';
+    Array.prototype.forEach.call(document.querySelectorAll('#install .cmd'), function (box) {
+      var code = box.querySelector('code');
+      var button = document.createElement('button');
+      button.className = 'copy';
+      button.type = 'button';
+      button.title = 'Скопировать';
+      button.setAttribute('aria-label', 'Скопировать команду ' + code.textContent);
+      button.innerHTML = icons;
+      button.addEventListener('click', function () {
+        var text = code.textContent;
+        var done = function () {
+          button.classList.add('copied');
+          setTimeout(function () { button.classList.remove('copied'); }, 1600);
+        };
+        var select = function () {
+          var area = document.createElement('textarea');
+          area.value = text;
+          document.body.append(area);
+          area.select();
+          document.execCommand('copy');
+          area.remove();
+          done();
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(done, select);
+        } else {
+          select();
+        }
+      });
+      box.appendChild(button);
+    });
+
     // Звёзды печатаются при сборке, поэтому число видно и без сети, и без
     // скрипта. Здесь оно только освежается: у публичного API нет ключа и
     // есть CORS, а отказ — просто оставленное прежним число.

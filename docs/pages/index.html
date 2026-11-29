@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Unica — плагин Codex и Claude Code для 1С</title>
+<title>Unica — плагин для разработки на 1С</title>
 <meta name="description" content="Unica помогает агенту находить нужный код, изменять объекты 1С и проверять результат.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Unica">
 <meta property="og:title" content="Unica — разработка на 1С с AI-агентом">
-<meta property="og:description" content="Плагин для Codex и Claude Code: агент находит нужный код, изменяет объекты 1С и проверяет результат. Сначала план, потом запись.">
+<meta property="og:description" content="Unica помогает агенту находить нужный код, изменять объекты 1С и проверять результат.">
 <meta property="og:url" content="https://ingvarconsulting.github.io/unica/">
 <meta property="og:image" content="https://ingvarconsulting.github.io/unica/assets/og-index.png">
 <meta property="og:image:type" content="image/png">
@@ -70,7 +70,7 @@
 
 <main id="top">
   <div class="wrap hero">
-    <p class="eyebrow">Unica · плагин для Codex и Claude Code</p>
+    <p class="eyebrow">Unica · плагин для разработки на 1С</p>
     <h1>Разработка на <span>1С</span> с AI‑агентом</h1>
     <p class="lede">
       Unica помогает агенту находить нужный код, изменять объекты 1С и проверять
@@ -87,141 +87,193 @@
       </p>
     </div>
 
-    <!-- Тесты показываются по версии, а не по ветке: стабильная, кандидат
-         канала next и последние alpha. Каждая карточка — прогон, давший этот
-         тег: проверенный коммит, исходы, пропуски по ОС, как её поставить и
-         отчёт Allure этого прогона. Версия без сохранённого отчёта говорит это
-         прямо. -->
-    <div class="cards" id="state">
-      <!-- repeat: versions -->
-      <div class="card card-line">
-        <div class="card-head"><h3>{{version_kind}}</h3><span class="line-run"><a href="{{version_commit_url}}" target="_blank" rel="noopener noreferrer">{{version_commit}}</a> от {{version_published}}</span></div>
-        <span class="metric"><a href="{{version_notes_url}}" target="_blank" rel="noopener noreferrer">{{version_tag}}</a></span>
-        <div class="sub">{{tests_total}} {{tests_total_word}}</div>
-        <div class="sub stats">
-          <span class="stat"><span class="dot dot-ok"></span>{{tests_passed}} {{tests_passed_word}}</span>
-          <span class="stat"><span class="dot dot-bad"></span>{{tests_failed}} {{tests_failed_word}}</span>
-          <span class="stat"><span class="dot dot-skip"></span>{{tests_skipped}} {{tests_skipped_word}}</span>
-        </div>
-        <div class="sub">пропуски по ОС: {{tests_skipped_hosts}}</div>
-        <div class="card-foot">
-          <a href="{{install_url}}">Как поставить <span class="vh">{{version_tag}}</span> <span aria-hidden="true">→</span></a>
-          <a href="{{report_url}}" target="_blank" rel="noopener noreferrer">{{report_label}} <span class="vh">{{version_tag}}</span> <span aria-hidden="true">→</span></a>
-        </div>
-      </div>
-      <!-- /repeat -->
-    </div>
+
   </div>
+
+  <section>
+    <div class="wrap">
+      <h2>Выпуски и отчёты</h2>
+      <!-- Тесты показываются по версии, а не по ветке: стабильная, кандидат
+           канала next и последние alpha. Каждая карточка — прогон, давший этот
+           тег: проверенный коммит, исходы, пропуски по ОС, как её поставить и
+           отчёт Allure этого прогона. Версия без сохранённого отчёта говорит это
+           прямо. -->
+      <div class="cards" id="state">
+        <!-- repeat: versions -->
+        <div class="card card-line">
+          <div class="card-head"><h3>{{version_kind}}</h3><span class="line-run"><a href="{{version_commit_url}}" target="_blank" rel="noopener noreferrer">{{version_commit}}</a> от {{version_published}}</span></div>
+          <span class="metric"><a href="{{version_notes_url}}" target="_blank" rel="noopener noreferrer">{{version_tag}}</a></span>
+          <div class="sub">{{tests_total}} {{tests_total_word}}</div>
+          <div class="sub stats">
+            <span class="stat"><span class="dot dot-ok"></span>{{tests_passed}} {{tests_passed_word}}</span>
+            <span class="stat"><span class="dot dot-bad"></span>{{tests_failed}} {{tests_failed_word}}</span>
+            <span class="stat"><span class="dot dot-skip"></span>{{tests_skipped}} {{tests_skipped_word}}</span>
+          </div>
+          <div class="sub">пропуски по ОС: {{tests_skipped_hosts}}</div>
+          <div class="card-foot">
+            <a href="{{install_url}}">Как поставить <span class="vh">{{version_tag}}</span> <span aria-hidden="true">→</span></a>
+            <a href="{{report_url}}" target="_blank" rel="noopener noreferrer">{{report_label}} <span class="vh">{{version_tag}}</span> <span aria-hidden="true">→</span></a>
+          </div>
+        </div>
+        <!-- /repeat -->
+      </div>
+    </div>
+  </section>
 
   <section id="install">
     <div class="wrap">
-      <h2>Установка</h2>
-      <ol class="setup">
-        <li>
-          <h3>Что понадобится</h3>
-          <ul class="needs">
-            <li><b>Агент.</b> <span><a href="https://openai.com/codex/" target="_blank" rel="noopener noreferrer">Codex</a> или <a href="https://code.claude.com/docs/en/overview" target="_blank" rel="noopener noreferrer">Claude Code</a> с действующей подпиской. Для DeepSeek Harness доступен плагин начиная с Unica v0.17.0-rc.1.</span></li>
-            <li><b>Git.</b> <span>Через Git ставится плагин из маркетплейса. Для DeepSeek Harness достаточно скачать ZIP.</span></li>
-            <li><b>Выгрузка конфигурации в файлы.</b> <span>Unica работает с каталогом, в который конфигуратор 8.3.27 выгрузил конфигурацию или расширение, а не с базой напрямую. Если выгрузки ещё нет, Unica сделает её сама из вашей базы: для этого нужна установленная платформа.</span></li>
-            <li><b>Платформа 1С только для запуска.</b> <span>Читать, проверять и править выгрузку можно без установленной платформы. Она нужна операциям, которые собирают базу или запускают конфигуратор.</span></li>
-          </ul>
-          <p style="margin-top:14px">Работает на Windows, macOS и Linux. Ядро и движки докачиваются при первом запуске; что именно и откуда, описано в разделе <a href="architecture.html#network">«Сеть и данные»</a>.</p>
-        </li>
-        <li>
-          <h3>Поставить плагин</h3>
-          <p>Codex и Claude Code ставятся из одного маркетплейса. Нативная поддержка ZCode готовится; её статус — на вкладке ZCode.</p>
-      <div class="tabs" id="dsh">
+      <h2>Установка Unica</h2>
+      <div class="tabs">
         <input type="radio" id="host-codex" name="host" data-host="codex" checked>
         <input type="radio" id="host-claude" name="host" data-host="claude">
         <input type="radio" id="host-zcode" name="host" data-host="zcode">
         <input type="radio" id="host-dsh" name="host" data-host="dsh">
         <div class="tabbar">
-          <label for="host-codex">Codex</label>
-          <label for="host-claude">Claude Code</label>
-          <label for="host-zcode">ZCode</label>
-          <label for="host-dsh">DeepSeek Harness</label>
+          <label id="codex" for="host-codex">Codex</label>
+          <label id="claude" for="host-claude">Claude Code</label>
+          <label id="zcode" for="host-zcode">ZCode</label>
+          <label id="dsh" for="host-dsh">DSH</label>
         </div>
         <div class="panel panel-codex">
-          <pre><code id="cmd-codex">codex plugin marketplace add IngvarConsulting/unica-marketplace --ref main
-codex plugin add unica@unica</code></pre>
-          <button class="copy" type="button" data-target="cmd-codex" aria-label="Скопировать" title="Скопировать"><svg class="i-copy" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2.5"/><path d="M15 5.5V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h.5"/></svg><svg class="i-done" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 12.5 9.5 17.5 19.5 6.5"/></svg></button>
+          <ol class="install-steps">
+            <li>Установите <a href="https://developers.openai.com/codex/cli/">Codex CLI</a> и <a href="https://git-scm.com/install/">Git</a>.</li>
+            <li>Выполните две команды в терминале.
+              <div class="cmd"><pre><code>codex plugin marketplace add IngvarConsulting/unica-marketplace --ref main
+codex plugin add unica@unica</code></pre></div>
+            </li>
+          </ol>
+          <details>
+            <summary>Обновление и возврат на стабильную версию</summary>
+            <h4>Обновить Unica</h4>
+            <div class="cmd"><pre><code>codex plugin marketplace upgrade unica
+codex plugin remove unica@unica
+codex plugin add unica@unica</code></pre></div>
+            <p>Откройте новую задачу.</p>
+            <h4>Вернуться с next на стабильную версию</h4>
+            <p>Если стабильный каталог <code>unica</code> ещё не добавлен, подключите его.</p>
+            <div class="cmd"><pre><code>codex plugin marketplace add IngvarConsulting/unica-marketplace --ref main</code></pre></div>
+            <p>Обновите каталог и замените плагин.</p>
+            <div class="cmd"><pre><code>codex plugin marketplace upgrade unica
+codex plugin remove unica@unica-next
+codex plugin add unica@unica</code></pre></div>
+            <p>Откройте новую задачу.</p>
+          </details>
         </div>
         <div class="panel panel-claude">
-          <pre><code id="cmd-claude">claude plugin marketplace add IngvarConsulting/unica-marketplace
-claude plugin install unica@unica</code></pre>
-          <button class="copy" type="button" data-target="cmd-claude" aria-label="Скопировать" title="Скопировать"><svg class="i-copy" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2.5"/><path d="M15 5.5V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h.5"/></svg><svg class="i-done" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 12.5 9.5 17.5 19.5 6.5"/></svg></button>
-        </div>
-        <div class="panel panel-dsh">
-          <p>Первая версия Unica для DeepSeek Harness — <a href="https://github.com/IngvarConsulting/unica-marketplace/archive/refs/tags/v0.17.0-rc.1.zip">v0.17.0-rc.1 (ZIP)</a>. За следующим кандидатом перейдите в <a href="next.html#dsh">канал next</a>.</p>
-          <p>Распакуйте ZIP. В DeepSeek Harness откройте <b>Plugins → Add plugin</b>, укажите абсолютный путь к папке <code>plugins/unica</code> внутри распакованного каталога и включите плагин. Откройте новую сессию в папке своего проекта. Попросите агента вызвать <code>unica.view {}</code> и сверьте <code>workspaceRoot</code> в ответе с выбранной папкой.</p>
+          <ol class="install-steps">
+            <li>Установите <a href="https://code.claude.com/docs/en/quickstart">Claude Code</a> и <a href="https://git-scm.com/install/">Git</a>.</li>
+            <li>Выполните две команды в терминале.
+              <div class="cmd"><pre><code>claude plugin marketplace add IngvarConsulting/unica-marketplace
+claude plugin install unica@unica</code></pre></div>
+            </li>
+          </ol>
+          <details>
+            <summary>Обновление и возврат на стабильную версию</summary>
+            <h4>Обновить Unica</h4>
+            <div class="cmd"><pre><code>claude plugin marketplace update unica
+claude plugin update unica@unica</code></pre></div>
+            <p>Выполните <code>/reload-plugins</code> или начните новую сессию.</p>
+            <h4>Вернуться с next на стабильную версию</h4>
+            <p>Если стабильный каталог <code>unica</code> ещё не добавлен, подключите его.</p>
+            <div class="cmd"><pre><code>claude plugin marketplace add IngvarConsulting/unica-marketplace</code></pre></div>
+            <p>Обновите каталог и замените плагин.</p>
+            <div class="cmd"><pre><code>claude plugin marketplace update unica
+claude plugin uninstall unica@unica-next
+claude plugin install unica@unica</code></pre></div>
+            <p>Начните новую сессию.</p>
+          </details>
         </div>
         <div class="panel panel-zcode">
-          <p><strong>Нативная поддержка готовится в <a href="https://github.com/IngvarConsulting/unica/pull/1097">PR #1097</a>.</strong> Выпуски 0.12.3 и 0.13.0-rc.3 её ещё не содержат. Перед установкой дождитесь выпуска, в примечаниях к которому указана поддержка ZCode.</p>
-          <p>Для ZCode будет использоваться тот же <a href="https://github.com/IngvarConsulting/unica-marketplace">каталог Unica</a>. Отдельный маркетплейс добавлять не понадобится.</p>
-          <p>После выхода такого выпуска откройте <b>Plugin Marketplace → Add → Add Plugin Marketplace</b> и добавьте <code>https://github.com/IngvarConsulting/unica-marketplace.git</code>. В разделе <b>Personal</b> найдите Unica и установите плагин. Оставьте включённой одну установку Unica и начните новую задачу.</p>
-          <p>Кандидаты выходят в <a href="next.html#zcode">канале next</a>. Его версия может отличаться от стабильной.</p>
+          <ol class="install-steps">
+            <li>Откройте папку проекта в <a href="https://zcode.z.ai/en/docs/plugin">ZCode</a>.</li>
+            <li>В <b>Plugin Marketplace → Add → Add Plugin Marketplace</b> вставьте адрес каталога, подтвердите источник и нажмите <b>Add marketplace</b>.
+              <div class="cmd"><pre><code>https://raw.githubusercontent.com/IngvarConsulting/unica-marketplace/main/.zcode-plugin/marketplace.json</code></pre></div>
+            </li>
+            <li>В разделе <b>Personal</b> найдите <b>Unica</b> в каталоге <b>unica</b> и нажмите <b>Install</b>.</li>
+          </ol>
+          <details>
+            <summary>Обновление и возврат на стабильную версию</summary>
+            <h4>Обновить Unica</h4>
+            <p>Если раньше добавляли адрес с <code>.claude-plugin</code>, добавьте адрес ZCode из шага 2. Установленный плагин сохранится.</p>
+            <p>В <b>Plugin Marketplace</b> нажмите <b>Refresh</b>, затем в <b>Personal → unica</b> нажмите <b>Update</b> на карточке Unica. Откройте новую задачу.</p>
+            <h4>Вернуться с next на стабильную версию</h4>
+            <p>В <b>Plugin Marketplace → Add → Add Plugin Marketplace</b> добавьте стабильный каталог, если его ещё нет в <b>Personal</b>.</p>
+            <div class="cmd"><pre><code>https://raw.githubusercontent.com/IngvarConsulting/unica-marketplace/main/.zcode-plugin/marketplace.json</code></pre></div>
+            <p>В <b>Settings → Plugins</b> удалите Unica из <b>unica-next</b>. В <b>Personal → unica</b> нажмите <b>Install</b> и откройте новую задачу.</p>
+          </details>
+        </div>
+        <div class="panel panel-dsh">
+          <ol class="install-steps">
+            <li>В <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a> откройте <b>Plugins → Experimental plugins</b> и включите <b>Custom plugin indexes</b>.</li>
+            <li>В <b>Discover → Add index source</b> вставьте адрес каталога.
+              <div class="cmd"><pre><code><a href="https://raw.githubusercontent.com/IngvarConsulting/unica-marketplace/refs/heads/{{dsh_branch}}/index.json">https://raw.githubusercontent.com/IngvarConsulting/unica-marketplace/refs/heads/{{dsh_branch}}/index.json</a></code></pre></div>
+            </li>
+            <li>На карточке <b>Unica</b> нажмите <b>Install</b>, затем <b>Enable now</b>.</li>
+          </ol>
+          <details>
+            <summary>Если установка завершилась ошибкой 404</summary>
+            <p>Под сообщением <b>No such plugin was found</b> нажмите <b>Show install details</b>. Если запрос зависимости по адресу с <code>index.json/</code> завершился ошибкой 404, установите Unica вручную.</p>
+            <ol class="install-steps">
+              <li>Скопируйте из окна ошибки полный адрес плагина, который начинается с <code>git+</code>, затем закройте окно.</li>
+              <li>Откройте <b>Plugins → Installed → Add plugin</b> и вставьте адрес в поле <b>Package name or address</b>.</li>
+              <li>В <b>Registry</b> выберите <b>Custom address</b> и введите <code>https://registry.npmjs.org/</code>.</li>
+              <li>Нажмите <b>Install</b>, затем <b>Enable now</b>.</li>
+            </ol>
+          </details>
+          <details>
+            <summary>Обновление и возврат на стабильную версию</summary>
+            <h4>Обновить Unica</h4>
+            <p>В <b>Plugins → Discover</b> выберите каталог Unica, обновите список и нажмите <b>Update</b> на карточке плагина.</p>
+            <h4>Вернуться с next на стабильную версию</h4>
+            <div class="dsh-return-{{dsh_branch}}">
+              <p class="until-stable">Сейчас Unica для DSH доступна в канале next. Обновляйте её в этом каталоге до выхода стабильного пакета.</p>
+              <div class="when-stable"><p>В <b>Discover → Add index source</b> добавьте стабильный каталог.</p>
+                <div class="cmd"><pre><code>https://raw.githubusercontent.com/IngvarConsulting/unica-marketplace/refs/heads/main/index.json</code></pre></div>
+                <p>Откройте карточку Unica в стабильном каталоге. Удалите установленную копию через <b>Plugins → Installed</b>, затем в стабильном каталоге нажмите <b>Install</b> и включите плагин.</p>
+              </div>
+            </div>
+          </details>
         </div>
       </div>
-          <p style="margin-top:14px">После установки в Codex откройте новую задачу. В Claude Code начните новую сессию или выполните <code>/reload-plugins</code>.</p>
-          <p>Следующую версию можно поставить до выхода: кандидатов раздаёт отдельный <a href="next.html">канал next</a>.</p>
-          <p>Команды Codex и Claude Code выше добавляют ветку <code>main</code>: обновление каталога приносит следующий стабильный выпуск. Чтобы закрепить конкретную версию, добавьте маркетплейс по её тегу: <code>--ref vX.Y.Z</code> у Codex, <code>#vX.Y.Z</code> у Claude Code. Теги с v0.9.1 по v0.13.0-rc.5 указывают на каталог предыдущей версии и ставят её, поэтому эти версии ставьте по ветке; начиная с v0.13.0-rc.6 тег ставит свою версию. Если маркетплейс <code>unica</code> уже добавлен по ветке, сначала удалите его командой <code>marketplace remove unica</code>.</p>
-        </li>
-        <li>
-          <h3>Первый запрос</h3>
-          <p>Откройте агента в каталоге проекта и попросите подключить его. Дальше разговор идёт словами разработчика, а Unica отвечает планом до каждой записи.</p>
-          <div class="dialogue" aria-label="Пример диалога">
-            <div class="msg msg-user">Подключи проект и покажи, что в нём есть</div>
-            <div class="msg msg-agent">
-              <span class="who">Агент с Unica</span>
-              <p>Нашёл выгрузку конфигуратора в каталоге <code>src</code>. Файла проекта ещё нет, план такой:</p>
-              <ul class="plan-list"><li>создать <code>v8project.yaml</code> с набором <code>main</code>, тип CONFIGURATION, путь <code>src</code></li></ul>
-              <p>Создать?</p>
-            </div>
-            <div class="msg msg-user">Да</div>
-            <div class="msg msg-agent">
-              <span class="who">Агент с Unica</span>
-              <p>Готово. Конфигурация прочитана: справочники, документы, регистры, общие модули, роли. Готовность проверена, можно работать.</p>
-            </div>
-            <div class="msg msg-user">Добавь справочнику Контрагенты реквизит ИНН, строка 12</div>
-            <div class="msg msg-agent">
-              <span class="who">Агент с Unica</span>
-              <p>План правки <code>main:Catalog.Контрагенты</code>:</p>
-              <ul class="plan-list">
-                <li>реквизит <b>ИНН</b>, Строка (12), переменная длина</li>
-                <li class="same">остальные реквизиты, формы и модули без изменений</li>
-              </ul>
-              <p>Записать в файлы?</p>
-            </div>
-            <div class="msg msg-user">Записывай</div>
-            <div class="msg msg-agent">
-              <span class="who">Агент с Unica</span>
-              <p>Записано в <code>src/Catalogs/Контрагенты.xml</code>. Проверка справочника прошла без ошибок.</p>
-            </div>
-          </div>
-        </li>
-      </ol>
+      <h3>Какую папку открыть</h3>
+      <p>Начните новую задачу в папке проекта, где лежит выгрузка конфигурации или расширения 1С. Если у вас только информационная база, откройте папку для нового проекта и попросите Unica выгрузить в неё конфигурацию. Для выгрузки понадобится установленная платформа 1С.</p>
+      <p class="note"><a href="https://github.com/IngvarConsulting/unica#поддерживаемые-версии-платформы-1с">Поддерживаемые платформы 1С</a> · <a href="architecture.html#network">Сеть, прокси и работа без интернета</a></p>
+      <p class="note"><a href="next.html#install">Попробовать следующую версию</a></p>
     </div>
   </section>
 
-  <section>
+  <section id="first-request">
     <div class="wrap">
-      <h2>Поддерживаемые версии платформы</h2>
-      <p>
-        Версия платформы задаёт формат выгрузки. Unica читает и правит наборы 8.3.27, 8.5.1 и 8.5.4,
-        каждый — в его собственном формате, и не переводит набор в другой формат без вашего выбора.
-        Старые версии не поддерживаем намеренно: каждая лишняя ветка — ещё один формат в тестах,
-        а актуальные типовые конфигурации уже вышли на 8.3.27 и выше.
-      </p>
-      <div class="table-wrap">
-      <table class="versions">
-        <thead><tr><th>Платформа</th><th>Формат выгрузки</th><th>Статус</th></tr></thead>
-        <tbody>
-          <tr><td><code>8.5.4.x</code></td><td><code>2.22</code></td><td><span class="status status-ok">Поддержали</span></td></tr>
-          <tr><td><code>8.5.1.x</code></td><td><code>2.21</code></td><td><span class="status status-ok">Поддержали</span></td></tr>
-          <tr><td><code>8.3.27.x</code></td><td><code>2.20</code></td><td><span class="status status-ok">Поддержали</span></td></tr>
-          <tr><td><code>8.3.26.x</code> и ниже</td><td><code>2.19</code> и ниже</td><td><span class="status status-no">Не планируем</span></td></tr>
-        </tbody>
-      </table>
+      <h2>Первый запрос</h2>
+      <p>Откройте агента в каталоге проекта и попросите подключить его. Дальше разговор идёт словами разработчика, а Unica отвечает планом до каждой записи.</p>
+      <div class="dialogue" aria-label="Пример диалога">
+        <div class="msg msg-user">Подключи проект и покажи, что в нём есть</div>
+        <div class="msg msg-agent">
+          <span class="who">Агент с Unica</span>
+          <p>Нашёл выгрузку конфигуратора в каталоге <code>src</code>. Файла проекта ещё нет, план такой:</p>
+          <ul class="plan-list"><li>создать <code>v8project.yaml</code> с набором <code>main</code>, тип CONFIGURATION, путь <code>src</code></li></ul>
+          <p>Создать?</p>
+        </div>
+        <div class="msg msg-user">Да</div>
+        <div class="msg msg-agent">
+          <span class="who">Агент с Unica</span>
+          <p>Готово. Конфигурация прочитана: справочники, документы, регистры, общие модули, роли. Готовность проверена, можно работать.</p>
+        </div>
+        <div class="msg msg-user">Добавь справочнику Контрагенты реквизит ИНН, строка 12</div>
+        <div class="msg msg-agent">
+          <span class="who">Агент с Unica</span>
+          <p>План правки <code>main:Catalog.Контрагенты</code>:</p>
+          <ul class="plan-list">
+            <li>реквизит <b>ИНН</b>, Строка (12), переменная длина</li>
+            <li class="same">остальные реквизиты, формы и модули без изменений</li>
+          </ul>
+          <p>Записать в файлы?</p>
+        </div>
+        <div class="msg msg-user">Записывай</div>
+        <div class="msg msg-agent">
+          <span class="who">Агент с Unica</span>
+          <p>Записано в <code>src/Catalogs/Контрагенты.xml</code>. Проверка справочника прошла без ошибок.</p>
+        </div>
       </div>
     </div>
   </section>
@@ -266,28 +318,6 @@ claude plugin install unica@unica</code></pre>
   </section>
 
 </main>
-
-<script>
-  // Кнопка копирования. Без скрипта команда остаётся видимой и выделяется
-  // мышью, поэтому его отказ ничего не ломает.
-  for (const button of document.querySelectorAll('.copy')) {
-    button.addEventListener('click', async () => {
-      const text = document.getElementById(button.dataset.target).innerText;
-      try {
-        await navigator.clipboard.writeText(text);
-      } catch {
-        const area = document.createElement('textarea');
-        area.value = text;
-        document.body.append(area);
-        area.select();
-        document.execCommand('copy');
-        area.remove();
-      }
-      button.classList.add('copied');
-      setTimeout(() => button.classList.remove('copied'), 1600);
-    });
-  }
-</script>
 
 <footer>
   <div class="wrap foot">

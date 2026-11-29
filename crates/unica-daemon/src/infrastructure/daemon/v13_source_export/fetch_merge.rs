@@ -105,7 +105,9 @@ pub(super) fn capabilities(
     cancellation: &CancellationToken,
     tool: &BundledTool,
 ) -> Result<Capabilities, DomainResult> {
-    use crate::infrastructure::daemon::runner::{origin_kind, OriginKind};
+    use crate::infrastructure::daemon::runner::{
+        file_connection::profile_directory, origin_kind_for_connection, OriginKind,
+    };
     use crate::infrastructure::daemon::v13_workspace_bootstrap::read_yaml_config;
     let unsupported = || {
         reject_at(
@@ -124,7 +126,9 @@ pub(super) fn capabilities(
     if cancellation.is_cancelled() {
         return Err(cancelled());
     }
-    let origin = origin_kind(root).map_err(|_| unsupported())?;
+    let origin =
+        origin_kind_for_connection(root, |connection| profile_directory(connection).is_some())
+            .map_err(|_| unsupported())?;
     let cluster = match origin {
         OriginKind::File => false,
         OriginKind::Cluster if operation == FETCH => true,

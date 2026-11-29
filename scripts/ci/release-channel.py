@@ -26,8 +26,10 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 TAG = re.compile(
     r"\Av(?P<major>0|[1-9]\d*)\.(?P<minor>0|[1-9]\d*)\.(?P<patch>0|[1-9]\d*)"
@@ -39,6 +41,7 @@ CANDIDATE = re.compile(r"\Arc\.(?:0|[1-9]\d*)\Z")
 ANCHOR_PREFIX = "candidate-"
 CODEX_CATALOG = Path(".agents/plugins/marketplace.json")
 CLAUDE_CATALOG = Path(".claude-plugin/marketplace.json")
+ZCODE_CATALOG = Path(".zcode-plugin/marketplace.json")
 # Claude Code опознаёт маркетплейс по имени и не держит два одноимённых сразу,
 # поэтому у канала своё имя: тестировщик добавляет его рядом с основным.
 MARKETPLACE_NAMES = {"stable": "unica", "next": "unica-next"}
@@ -123,6 +126,37 @@ def catalog_ref(codex_path: Path, claude_path: Path) -> str:
     return codex_ref
 
 
+def zcode_catalog(claude: dict, source: Path, tag: str, resolved: str) -> dict:
+    # ZCode reads the icon from its catalog. Claude Code 2.1.69 rejects this field.
+    plugin_path = "plugins/unica"
+    icon_path = f"{plugin_path}/assets/unica-icon.svg"
+    manifest_path = f"{plugin_path}/.zcode-plugin/plugin.json"
+    manifest = source / manifest_path
+    metadata = _load(manifest) if manifest.is_file() else {}
+    has_icon = (source / icon_path).is_file()
+    if metadata.get("version") != tag[1:]:
+        # Initial next creation may see a staged package while main still serves its predecessor.
+        metadata, has_icon = {}, False
+        if (source / ".git").exists():
+            ref = f"refs/tags/{tag}"
+            tagged = subprocess.run(["git", "-C", str(source), "show-ref", "--verify", "--quiet", ref])
+            if tagged.returncode == 0:
+                paths = subprocess.check_output(
+                    ["git", "-C", str(source), "ls-tree", "--name-only", ref, "--", icon_path, manifest_path],
+                    encoding="utf-8",
+                ).splitlines()
+                if manifest_path in paths:
+                    data = subprocess.check_output(["git", "-C", str(source), "show", f"{ref}:{manifest_path}"])
+                    metadata = json.loads(data)
+                has_icon = icon_path in paths
+
+    description = metadata.get("description") or "Tools and skills for 1C:Enterprise development."
+    entry = {**claude["plugins"][0], "description": description}
+    if has_icon:
+        entry["icon"] = f"https://raw.githubusercontent.com/IngvarConsulting/unica-marketplace/{resolved}/{icon_path}"
+    return {**claude, "metadata": {**claude.get("metadata", {}), "description": description}, "plugins": [entry]}
+
+
 def write_catalogs(target: str, tag: str, source: Path, destination: Path, ref: str | None = None) -> None:
     """Write the catalogs of a channel from the payload built for `tag`.
 
@@ -146,10 +180,47 @@ def write_catalogs(target: str, tag: str, source: Path, destination: Path, ref: 
     codex["name"] = MARKETPLACE_NAMES[target]
     codex.setdefault("interface", {})["displayName"] = DISPLAY_NAMES[target]
     claude["name"] = MARKETPLACE_NAMES[target]
-    for relative, catalog in ((CODEX_CATALOG, codex), (CLAUDE_CATALOG, claude)):
+    zcode = zcode_catalog(claude, source, tag, resolved)
+    for relative, catalog in ((CODEX_CATALOG, codex), (CLAUDE_CATALOG, claude), (ZCODE_CATALOG, zcode)):
         path = destination / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(catalog, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def write_dsh_index(target: str, tag: str, marketplace: Path) -> None:
+    """Publish the checked package by commit. DSH uses its Git origin and path for updates."""
+    if channel(tag) not in ("stable", target) or target not in MARKETPLACE_NAMES:
+        raise TagError(f"{tag} does not belong to the {target} channel")
+    if catalog_ref(marketplace / CODEX_CATALOG, marketplace / CLAUDE_CATALOG) != tag:
+        raise TagError(f"marketplace catalogs do not serve {tag}")
+
+    def git(*args: str) -> str:
+        return subprocess.check_output(["git", "-C", str(marketplace), *args], encoding="utf-8").strip()
+
+    commit = git("rev-parse", "--verify", f"refs/tags/{anchor(tag)}^{{commit}}")
+    path = "plugins/unica"
+    plugins = []
+    if git("ls-tree", "--name-only", commit, "--", f"{path}/package.json"):
+        package = json.loads(git("show", f"{commit}:{path}/package.json"))
+        if (package.get("name") != "@ingvarconsulting/unica" or not package.get("dsh", {}).get("bundle")
+                or tag != f"v{package.get('version')}"):
+            raise TagError(f"DSH package at {commit} does not match {tag}")
+        version = {
+            "version": package["version"],
+            "publishTimestamp": int(git("show", "-s", "--format=%ct", commit)),
+            "source": {"type": "git", "url": "https://github.com/IngvarConsulting/unica-marketplace.git",
+                       "commit": commit, "path": path},
+        }
+        if "dsh" in package.get("engines", {}):
+            version["engines"] = {"dsh": package["engines"]["dsh"]}
+        plugin = {"name": package["name"], "title": "Unica", "description": package["description"],
+                  "versions": [version]}
+        if icon := package.get("exports", {}).get("./icon"):
+            icon_path = quote(f"{path}/{icon.removeprefix('./')}")
+            plugin["icon"] = f"https://raw.githubusercontent.com/IngvarConsulting/unica-marketplace/{commit}/{icon_path}"
+        plugins.append(plugin)
+    index = {"format": 1, "title": DISPLAY_NAMES[target], "plugins": plugins}
+    (marketplace / "index.json").write_text(json.dumps(index, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -171,6 +242,10 @@ def main(argv: list[str] | None = None) -> int:
     write_command.add_argument("tag")
     write_command.add_argument("source", type=Path)
     write_command.add_argument("destination", type=Path)
+    dsh_command = commands.add_parser("write-dsh-index", help="write the Discover index for a promoted channel")
+    dsh_command.add_argument("channel", choices=sorted(MARKETPLACE_NAMES))
+    dsh_command.add_argument("tag")
+    dsh_command.add_argument("marketplace", type=Path)
     args = parser.parse_args(argv)
     try:
         if args.command == "channel":
@@ -179,6 +254,8 @@ def main(argv: list[str] | None = None) -> int:
             print(catalog_ref(args.codex, args.claude))
         elif args.command == "anchor":
             print(anchor(args.tag))
+        elif args.command == "write-dsh-index":
+            write_dsh_index(args.channel, args.tag, args.marketplace)
         elif args.command == "write-catalogs":
             write_catalogs(args.channel, args.tag, args.source, args.destination, args.ref)
         elif not is_forward(args.current, args.candidate):

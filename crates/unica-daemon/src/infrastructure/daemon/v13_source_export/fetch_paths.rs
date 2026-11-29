@@ -1,5 +1,5 @@
 //! The working directories and the physical file infobase selected by the project.
-use super::super::super::runner::{effective_origin, file_infobase_path};
+use super::super::super::runner::{file_connection::profile_directory, origin_section};
 use super::super::super::v13_workspace_bootstrap::read_yaml_config;
 use super::*;
 use unica_workspace::paths::{host_path_relative_to, same_host_path};
@@ -8,6 +8,10 @@ pub(super) struct RunnerPaths {
     state: [PathBuf; 2],
     file_infobase: Option<PathBuf>,
     sets: Vec<PathBuf>,
+}
+
+pub(super) fn paths_overlap(left: &Path, right: &Path) -> bool {
+    host_path_relative_to(left, right).is_some() || host_path_relative_to(right, left).is_some()
 }
 
 impl RunnerPaths {
@@ -27,12 +31,12 @@ impl RunnerPaths {
             configured("workPath", ".build/v8-runner")?,
             configured("localPath", ".local")?,
         ];
-        let origin = effective_origin(root)?;
+        let origin = origin_section(root)?;
         let file_infobase = origin
             .as_ref()
             .and_then(|value| value.get("connection"))
             .and_then(serde_yaml::Value::as_str)
-            .and_then(file_infobase_path)
+            .and_then(profile_directory)
             .map(|file| normalize_path_identity(&root.join(file)))
             .transpose()?;
         let sets = layers
@@ -62,6 +66,15 @@ impl RunnerPaths {
             paths.push(normalize_path_identity(set)?);
         }
         Ok(paths)
+    }
+
+    pub(super) fn provider_stage_overlaps(&self, stage: &Path, source_set: &Path) -> bool {
+        paths_overlap(stage, source_set)
+            || self
+                .state
+                .iter()
+                .chain(&self.file_infobase)
+                .any(|path| paths_overlap(stage, path))
     }
 
     /// Work and local are directories, even when not created yet. Only the

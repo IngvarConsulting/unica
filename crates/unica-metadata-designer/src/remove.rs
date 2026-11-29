@@ -233,14 +233,31 @@ pub fn remove_home_page_form_entries(
     xml_text: &str,
     qualified_form: &str,
 ) -> Result<(String, usize), String> {
-    use crate::configuration::CF_HP_NS;
+    remove_home_page_assignments(xml_text, qualified_form, None)
+}
+
+/// Home-page forms and visibility roles may use a qualified name or a UUID.
+/// Removing a role keeps the item and the settings of all other roles.
+pub(crate) fn remove_home_page_assignments(
+    xml_text: &str,
+    qualified: &str,
+    uuid: Option<&str>,
+) -> Result<(String, usize), String> {
+    use crate::configuration::{CF_HP_NS, CF_XR_NS};
     let document =
         Document::parse(xml_text).map_err(|error| format!("XML parse error: {error}"))?;
     let root = document.root_element();
     if !root.has_tag_name((CF_HP_NS, "HomePageWorkArea")) {
         return Err("HomePageWorkArea.xml has a wrong root element".to_string());
     }
-    let ranges = root
+    let folded = qualified.to_lowercase();
+    let matches = |raw: &str| {
+        let value = raw.trim();
+        value == qualified
+            || uuid
+                .is_some_and(|id| value.eq_ignore_ascii_case(id) || value.to_lowercase() == folded)
+    };
+    let items = root
         .children()
         .filter(|column| {
             column.has_tag_name((CF_HP_NS, "Column"))
@@ -248,15 +265,27 @@ pub fn remove_home_page_form_entries(
                 || column.has_tag_name((CF_HP_NS, "RightColumn"))
         })
         .flat_map(|column| column.children())
-        .filter(|item| item.has_tag_name((CF_HP_NS, "Item")))
-        .filter(|item| {
-            item.children()
-                .find(|child| child.has_tag_name((CF_HP_NS, "Form")))
-                .and_then(|form| form.text())
-                .is_some_and(|text| text.trim() == qualified_form)
-        })
-        .map(|item| item.range())
-        .collect();
+        .filter(|item| item.has_tag_name((CF_HP_NS, "Item")));
+    let mut ranges = Vec::new();
+    for item in items {
+        if qualified.starts_with("Role.") {
+            ranges.extend(
+                item.children()
+                    .filter(|visibility| visibility.has_tag_name((CF_HP_NS, "Visibility")))
+                    .flat_map(|visibility| visibility.children())
+                    .filter(|value| {
+                        value.has_tag_name((CF_XR_NS, "Value"))
+                            && value.attribute("name").is_some_and(matches)
+                    })
+                    .map(|value| value.range()),
+            );
+        } else if item
+            .children()
+            .any(|form| form.has_tag_name((CF_HP_NS, "Form")) && form.text().is_some_and(matches))
+        {
+            ranges.push(item.range());
+        }
+    }
     Ok(remove_entry_ranges(xml_text, ranges))
 }
 
