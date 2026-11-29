@@ -211,6 +211,16 @@ claude plugin install unica@unica</code></pre></div>
             <li>На карточке <b>Unica</b> нажмите <b>Install</b>, затем <b>Enable now</b>.</li>
           </ol>
           <details>
+            <summary>Если установка завершилась ошибкой 404</summary>
+            <p>Под сообщением <b>No such plugin was found</b> нажмите <b>Show install details</b>. Если запрос зависимости по адресу с <code>index.json/</code> завершился ошибкой 404, установите Unica вручную.</p>
+            <ol class="install-steps">
+              <li>Скопируйте из окна ошибки полный адрес плагина, который начинается с <code>git+</code>, затем закройте окно.</li>
+              <li>Откройте <b>Plugins → Installed → Add plugin</b> и вставьте адрес в поле <b>Package name or address</b>.</li>
+              <li>В <b>Registry</b> выберите <b>Custom address</b> и введите <code>https://registry.npmjs.org/</code>.</li>
+              <li>Нажмите <b>Install</b>, затем <b>Enable now</b>.</li>
+            </ol>
+          </details>
+          <details>
             <summary>Обновление и возврат на стабильную версию</summary>
             <h4>Обновить Unica</h4>
             <p>В <b>Plugins → Discover</b> выберите каталог Unica, обновите список и нажмите <b>Update</b> на карточке плагина.</p>
