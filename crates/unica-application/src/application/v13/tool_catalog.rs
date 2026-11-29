@@ -320,7 +320,7 @@ pub struct RunnerContract {
 pub const DEBUG_SERVER_START_CONTRACT_VERSION: u8 = 2;
 
 pub const PINNED_RUNNER: RunnerContract = RunnerContract {
-    version: "0.19.3",
+    version: "0.19.5",
     interactive_login: true,
     debug_server_start_v2: true,
     read_only_snapshots: true,
