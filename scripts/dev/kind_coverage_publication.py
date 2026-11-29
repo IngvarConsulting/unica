@@ -56,11 +56,21 @@ def creation_tests(repo: Path, roots: list[str]) -> dict:
 
 FILE_CREATIONS = (
     # scenario, kind, operation, plan step, named source set, descriptor, confirming step
+    ("S105", "Enum", "object.create", 1, "main", "src/Enums/СтатусыЗаказа.xml", 2),
+    ("S107", "CommonModule", "object.create", 1, "main", "src/CommonModules/РаботаСЗаказами.xml", 2),
+    ("S108", "Report", "object.create", 1, "main", "src/Reports/ПродажиЗаПериод.xml", 2),
+    ("S109", "DataProcessor", "object.create", 1, "main", "src/DataProcessors/ЗагрузкаПрайса.xml", 2),
+    ("S119", "ChartOfCharacteristicTypes", "object.create", 1, "main",
+     "src/ChartsOfCharacteristicTypes/СвойстваОбъектов.xml", 2),
+    ("S120", "ExchangePlan", "object.create", 1, "main", "src/ExchangePlans/ОбменССайтом.xml", 2),
+    ("S124", "DefinedType", "object.create", 1, "main", "src/DefinedTypes/ТипВладельца.xml", 2),
     ("S-1541-creation-name-scope", "Role", "role.create", 1, "main", "src/Roles/Читатель.xml", 2),
     ("S-1541-creation-name-scope", "Subsystem", "subsystem.create", 3, "other", "other/Subsystems/Показатели.xml", 4),
     ("S355", "AccumulationRegister", "object.create", 1, "main", "src/AccumulationRegisters/CorpusTurnovers.xml", 2),
     ("S-2060-command-group-surface", "CommandGroup", "object.create", 4, "main", "src/CommandGroups/Новая.xml", 5),
     ("S391", "Document", "object.create", 1, "main", "src/Documents/Реализация.xml", 4),
+    ("S391", "ChartOfCalculationTypes", "object.create", 1, "main",
+     "src/ChartsOfCalculationTypes/ВидыРасчётов.xml", 2),
     ("S391", "CalculationRegister", "object.create", 5, "main", "src/CalculationRegisters/Начисления.xml", 6),
     ("S391", "DocumentJournal", "object.create", 7, "main", "src/DocumentJournals/ЖурналПродаж.xml", 8),
     ("S-931-final-object-composition", "InformationRegister", "object.create", 4, "main",
@@ -114,8 +124,6 @@ def published_creations(load_scenario, selections=FILE_CREATIONS) -> dict:
 # The issues enumerate these exact cells. Adding a new root must leave a visible
 # discrepancy until its evidence or follow-up is recorded.
 GAPS = {
-    ("write", 3386): """AccountingRegister BusinessProcess ChartOfCalculationTypes ChartOfCharacteristicTypes
-        CommonModule DataProcessor DefinedType Enum EventSubscription ExchangePlan HTTPService Report Task""".split(),
     ("check", 3387): """AccountingRegister BusinessProcess CalculationRegister ChartOfAccounts ChartOfCalculationTypes
         ChartOfCharacteristicTypes DataProcessor DocumentNumerator ExchangePlan ExternalDataSource FilterCriterion
         Sequence Task""".split(),

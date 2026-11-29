@@ -24,7 +24,7 @@ ADDRESS = runpy.run_path(str(REPO / "scripts/dev/generate-address-coverage.py"))
 PUBLICATION = runpy.run_path(str(REPO / "scripts/dev/kind_coverage_publication.py"))
 SCENARIOS = tuple(f"S-2994-{name}-create" for name in (
     "configurator-kinds", "declared-kinds", "descriptor-kinds", "queue",
-)) + ("S-3244-external-data-source-writer",)
+)) + ("S-3244-external-data-source-writer", "S-3386-approval-objects-create")
 READ_SELECTIONS = (
     ("S-1568-identity-metadata-facts", "CommonPicture", 8, "/data/props/Synonym"),
     ("S-1568-identity-metadata-facts", "FilterCriterion", 12, "/data/props/Type"),
