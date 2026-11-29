@@ -86,10 +86,11 @@ acceptance step. The reported optional-field discrepancy is tracked in
 
 ### DeepSeek Harness
 
-Install the packaged `plugins/unica` directory from the Unica release in a DSH
-profile using **Plugins → Add plugin**. The package registers the Unica skills
-and exposes the MCP tools to agents in that profile. On first use, the native
-bootstrap downloads and verifies the runtime pinned by the package.
+In **Plugins → Experimental plugins**, enable **Custom plugin indexes**.
+Open **Discover → Add index source** and paste the marketplace index URL shown in the [installation guide](https://ingvarconsulting.github.io/unica/index.html#dsh)
+or the [next channel guide](https://ingvarconsulting.github.io/unica/next.html#dsh).
+Select **Install** on the Unica card and enable the plugin.
+For subsequent releases, refresh **Discover** and select **Update**.
 
 Choose the workspace in DSH before asking the agent to use Unica. The bridge
 sends the calling session's workspace with each tool request. Sessions sharing

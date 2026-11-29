@@ -807,28 +807,22 @@ td.catalog-count { padding: 9px 12px; font-size: 13.5px; color: var(--muted); fo
   .qa { grid-template-columns: 1fr; gap: 14px; padding: 20px 0; }
 }
 
-/* Канал кандидатов: один выбор агента на всю страницу. Радиокнопки стоят
-   первыми в <main>, а подписи к ним — в каждом разделе, поэтому агент,
-   выбранный в установке, остаётся выбранным в обновлении и в возврате.
-   Без скрипта выбор работает так же. Кнопки закреплены в окне: щелчок по
-   подписи внизу страницы иначе прокрутил бы её к кнопке наверх. */
-.host-pick { position: fixed; top: 0; left: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
-#pick-codex:checked ~ * :is(.for-claude, .for-zcode, .for-dsh),
-#pick-claude:checked ~ * :is(.for-codex, .for-zcode, .for-dsh),
-#pick-zcode:checked ~ * :is(.for-codex, .for-claude, .for-dsh),
-#pick-dsh:checked ~ * :is(.for-codex, .for-claude, .for-zcode, .for-marketplace) { display: none; }
-#pick-codex:checked ~ * .hostbar label[for="pick-codex"],
-#pick-claude:checked ~ * .hostbar label[for="pick-claude"],
-#pick-zcode:checked ~ * .hostbar label[for="pick-zcode"],
-#pick-dsh:checked ~ * .hostbar label[for="pick-dsh"] { color: var(--ink); border-bottom-color: var(--blue); }
-#pick-codex:focus-visible ~ * .hostbar label[for="pick-codex"],
-#pick-claude:focus-visible ~ * .hostbar label[for="pick-claude"],
-#pick-zcode:focus-visible ~ * .hostbar label[for="pick-zcode"],
-#pick-dsh:focus-visible ~ * .hostbar label[for="pick-dsh"] { outline: 2px solid var(--blue); outline-offset: 2px; }
-.hostbar { margin-top: 20px; }
 .channel-cards { margin-top: 26px; }
 .card-version .sub code { font-size: 12px; }
 .channel .hero .note { margin: 14px 0 0; max-width: 68ch; }
+
+/* Шаги установки на главной и в канале next. */
+.install-steps { padding-left: 1.5em; margin: 20px 0; }
+.install-steps li { margin-bottom: 12px; padding-left: 4px; }
+.install-steps li::marker { color: var(--muted); }
+.install-steps .cmd { margin-top: 8px; }
+#install .tabs { max-width: 82ch; }
+#install details { margin: 16px 0; }
+#install summary { color: var(--muted); cursor: pointer; }
+#install h3 { margin: 30px 0 6px; }
+.dsh-return-next .when-stable, .dsh-return-main .until-stable { display: none; }
+.tabbar label { scroll-margin-top: 90px; }
+
 /* Команда на блок: у каждой своя кнопка копирования. */
 .cmd { position: relative; }
 .cmd + .cmd { margin-top: 10px; }

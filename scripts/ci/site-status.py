@@ -177,6 +177,30 @@ def channels(repo: str, marketplace: str) -> dict[str, str]:
     return status
 
 
+def dsh_install_branch(marketplace: str) -> str:
+    """Offer next on the home page until the stable marketplace carries a DSH bundle."""
+    try:
+        entries = gh(marketplace, "contents?ref=main")
+        entry = next((item for item in entries if item["name"] == "index.json"), None)
+        if entry is None:
+            return "next"
+        blob = gh(marketplace, f"git/blobs/{entry['sha']}")[0]
+        index = json.loads(base64.b64decode(blob["content"]))
+        for plugin in index["plugins"]:
+            if plugin["name"] != "@ingvarconsulting/unica":
+                continue
+            for version in plugin.get("versions", []):
+                source = version["source"]
+                if (version["version"] and source["type"] == "git"
+                        and source["url"] == f"https://github.com/{marketplace}.git"
+                        and source["path"] == "plugins/unica"
+                        and re.fullmatch(r"[a-f0-9]{40}", source["commit"])):
+                    return "main"
+    except (subprocess.CalledProcessError, ValueError, KeyError, IndexError, TypeError) as error:
+        print(f"DSH stable index unavailable: {error}", file=sys.stderr)
+    return "next"
+
+
 def release_date(releases: list, tag: str) -> str:
     """Когда вышел релиз этого тега; прочерк, если такого релиза нет."""
     for release in releases:
@@ -478,6 +502,7 @@ def main() -> int:
         print("\n".join(str(release["tag_name"]) for _, release in site_versions(status, releases)))
         return 0
 
+    status["dsh_branch"] = dsh_install_branch(args.marketplace)
     status["versions"] = [
         version_card(kind, release, args.summaries, args.repo) for kind, release in site_versions(status, releases)
     ]
