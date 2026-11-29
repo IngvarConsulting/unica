@@ -20,6 +20,35 @@ pub fn unix_runtime_authority_tests_supported() -> bool {
     cfg!(unix)
 }
 
+/// Runs this exact test in a child with a smaller file descriptor limit on Unix.
+/// The child and hosts without this facility run the test body in place.
+pub fn rerun_test_with_open_file_limit(
+    test_name: &str,
+    limit: u32,
+) -> std::io::Result<Option<std::process::Output>> {
+    #[cfg(unix)]
+    {
+        const CHILD: &str = "UNICA_TEST_OPEN_FILE_LIMIT_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            return std::process::Command::new("sh")
+                .args([
+                    "-c",
+                    r#"ulimit -n "$1" && shift && exec "$@""#,
+                    "unica-fd-test",
+                ])
+                .arg(limit.to_string())
+                .arg(std::env::current_exe()?)
+                .args(["--exact", test_name, "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .map(Some);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (test_name, limit);
+    Ok(None)
+}
+
 // Unix process-authority faults. Callers skip these scenarios through
 // `unix_runtime_authority_tests_supported`; other hosts keep them inert.
 pub fn inject_unix_waitid_error_for_test() {

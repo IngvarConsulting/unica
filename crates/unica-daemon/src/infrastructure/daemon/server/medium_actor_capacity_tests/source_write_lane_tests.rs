@@ -55,12 +55,18 @@ fn dropping_a_snapshot_does_not_require_engine_delivery() {
     let runtime = bootstrap_runtime();
     for preview in [true, false] {
         let args = serde_json::json!({"snapshotId": "1".repeat(32)});
-        let bound = runtime.bind(run_request(workspace.path(), "fetch.drop", args, preview)).unwrap();
+        let bound = runtime
+            .bind(run_request(workspace.path(), "fetch.drop", args, preview))
+            .unwrap();
         assert!(matches!(
             &bound.0,
             ActorBoundCanonicalInvocationState::SourceExport { delivery: None, .. }
         ));
-        let result = bound.prepare().unwrap().execute(CancellationToken::new()).unwrap();
+        let result = bound
+            .prepare()
+            .unwrap()
+            .execute(CancellationToken::new())
+            .unwrap();
         assert!(result.ok, "{result:?}");
         let data = result.data.unwrap();
         if preview {

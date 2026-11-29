@@ -14,6 +14,17 @@ use unica_workspace::state_fs::{
 
 type SnapshotIdentity = [u8; 16];
 const IDENTITY_LEN: usize = std::mem::size_of::<SnapshotIdentity>();
+// resource-limit: run.fetch-merge-record-bytes
+// class: format
+// unit: bytes
+// scope: record
+// value: 8192
+// resource: Размер JSON-записи привязки снимка к набору исходников и поколению ИБ.
+// status: unproven
+// origin: 733a467d4 (#3195)
+// problem: Повреждённая запись на диске может оказаться больше ожидаемой. Для порога 8192 байта замеров нет.
+// on-reach: При размере до 8192 байт включительно запись можно сохранить и прочитать. При превышении запись не публикуется, а уже лежащая на диске отклоняется при чтении.
+// evidence: merge_record_accepts_the_byte_limit_and_refuses_one_more_on_write_and_read
 const MERGE_RECORD_LIMIT: usize = 8 * 1024;
 
 struct Retirement {
@@ -706,4 +717,68 @@ fn read_merge_record(file: &StateFile) -> io::Result<MergeSnapshot> {
         return Err(ownership_changed());
     }
     Ok(record)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// rule: INV.RUNTIME.RESOURCE-LIMIT-EVIDENCE
+    #[test]
+    fn merge_record_accepts_the_byte_limit_and_refuses_one_more_on_write_and_read() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = unica_workspace::paths::normalize_path_identity(workspace.path()).unwrap();
+        let storage = SnapshotStorage::open(&root, true).unwrap().unwrap();
+        let id = "1".repeat(32);
+        let stage = storage.create_stage(&id).unwrap();
+        let snapshot = |target: &str| -> MergeSnapshot {
+            serde_json::from_value(serde_json::json!({
+                "stage_identity": stage.identity().stable_bytes(),
+                "fingerprint": "a".repeat(64),
+                "binding": {
+                    "source_set": "main", "extension": null, "target": target,
+                    "config_sha256": "b".repeat(64), "local_config_sha256": null
+                },
+                "runner": {
+                    "id": "fb9824d8-6c77-4219-86b6-54f935a83c8e", "generation": "g",
+                    "provider": "ibcmd", "base_generation": null
+                }
+            }))
+            .unwrap()
+        };
+        let remaining = 8192 - serde_json::to_vec(&snapshot("src")).unwrap().len();
+        let segment = "/я";
+        let mut target = "src".to_owned();
+        target.push_str(&segment.repeat(remaining / segment.len()));
+        target.push_str(&"x".repeat(remaining % segment.len()));
+        let at_limit = snapshot(&target);
+        let at_limit_bytes = serde_json::to_vec(&at_limit).unwrap();
+        assert_eq!(at_limit_bytes.len(), 8192);
+        target.push('x');
+        let oversized = snapshot(&target);
+        let oversized_bytes = serde_json::to_vec(&oversized).unwrap();
+        assert_eq!(oversized_bytes.len(), 8193);
+
+        let name = merge_name(&id);
+        let refusal = storage.remember_merge(&id, &stage, &oversized).unwrap_err();
+        assert_eq!(
+            refusal.to_string(),
+            "fetch merge binding exceeds the record limit"
+        );
+        assert!(storage.record(&name).unwrap().is_none());
+
+        storage.remember_merge(&id, &stage, &at_limit).unwrap();
+        let stored = storage.record(&name).unwrap().unwrap();
+        let decoded = read_merge_record(&stored).unwrap();
+        assert_eq!(serde_json::to_vec(&decoded).unwrap(), at_limit_bytes);
+
+        let oversized_name = merge_name(&"2".repeat(32));
+        let records = storage.require_records().unwrap();
+        std::fs::write(records.path().join(&oversized_name), oversized_bytes).unwrap();
+        let oversized_file = storage.record(&oversized_name).unwrap().unwrap();
+        assert_eq!(
+            read_merge_record(&oversized_file).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
 }

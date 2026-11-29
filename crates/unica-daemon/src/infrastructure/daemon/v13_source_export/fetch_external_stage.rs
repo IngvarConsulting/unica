@@ -3,6 +3,7 @@
 use super::storage::optional_child;
 use super::*;
 use std::io::{self, Read, Write};
+use unica_workspace::host_platform::temporary_directory_candidates;
 use unica_workspace::paths::host_path_relative_to;
 use unica_workspace::state_fs::{
     create_state_directory_child, create_state_file_child, state_file_identity,
@@ -88,19 +89,10 @@ impl Scratch {
             .protected_directories(root)
             .map_err(io::Error::other)?;
         let name = format!("unica-fetch-{id}");
-        let mut parents = vec![std::env::temp_dir()];
-        for variable in ["TMPDIR", "TMP", "TEMP"] {
-            parents.extend(std::env::var_os(variable).map(PathBuf::from));
-        }
-        #[cfg(windows)]
-        parents
-            .extend(std::env::var_os("LOCALAPPDATA").map(|path| PathBuf::from(path).join("Temp")));
-        #[cfg(unix)]
-        parents.push(PathBuf::from("/var/tmp"));
         let mut reason = io::Error::other(
             "no writable temporary directory outside the sources, runner state and file infobase",
         );
-        for parent in parents {
+        for parent in temporary_directory_candidates() {
             let Ok(parent) = normalize_path_identity(&parent) else {
                 continue;
             };
@@ -349,16 +341,10 @@ mod medium_tests {
     /// rule: INV.RUNTIME.FETCH-LEAVES-THE-WORKING-COPY
     #[test]
     fn copies_a_wide_directory_with_bounded_open_handles() {
-        #[cfg(unix)]
-        if std::env::var_os("UNICA_FETCH_WIDE_CHILD").is_none() {
-            let test = "infrastructure::daemon::v13_source_export::fetch::external_stage::medium_tests::copies_a_wide_directory_with_bounded_open_handles";
-            let output = std::process::Command::new("sh")
-                .args(["-c", r#"ulimit -n 64 && exec "$@""#, "fetch-test"])
-                .arg(std::env::current_exe().unwrap())
-                .args(["--exact", test, "--nocapture"])
-                .env("UNICA_FETCH_WIDE_CHILD", "1")
-                .output()
-                .unwrap();
+        let test = "infrastructure::daemon::v13_source_export::fetch::external_stage::medium_tests::copies_a_wide_directory_with_bounded_open_handles";
+        if let Some(output) =
+            unica_process::test_support::rerun_test_with_open_file_limit(test, 64).unwrap()
+        {
             assert!(output.status.success(), "{output:?}");
             assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
             return;
