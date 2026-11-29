@@ -141,7 +141,7 @@ fn execute(root: &Path, args: Value, dry: bool, runner: &FileRunner) -> DomainRe
 
 /// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
 #[test]
-fn seed_previews_use_the_physical_project_under_a_host_directory_alias() {
+fn medium_seed_previews_use_the_physical_project_under_a_host_directory_alias() {
     let parent = workspace();
     let project = workspace_in(parent.path());
     let links = tempfile::tempdir().unwrap();
@@ -177,7 +177,7 @@ fn seed_previews_use_the_physical_project_under_a_host_directory_alias() {
 
 /// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
 #[test]
-fn a_directory_link_inside_the_seed_path_is_refused_before_calling_the_runner() {
+fn medium_a_directory_link_inside_the_seed_path_is_refused_before_calling_the_runner() {
     let project = workspace();
     let inputs = project.path().join("inputs");
     fs::create_dir(&inputs).unwrap();
