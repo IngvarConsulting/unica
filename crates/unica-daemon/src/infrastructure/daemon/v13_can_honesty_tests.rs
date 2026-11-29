@@ -2080,10 +2080,20 @@ fn enum_right_is_refused_in_a_batch_and_reported_until_its_explicit_removal() {
         "{checked}"
     );
 
+    let entry = "main:Role.SalesReader.Right.Enum_LanguageAware";
+    let restricted = call(
+        ToolIdentity::Apply,
+        json!({"at":entry,"ops":[{"op":"right.set","args":{"values":{"right":"View","value":false,"rls":"WHERE true"}}}]}),
+    );
+    assert!(!restricted.ok, "{restricted:?}");
+    assert!(restricted.diagnostics[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("Enum.LanguageAware"));
     let revoke = call(
         ToolIdentity::Apply,
         json!({
-            "at":"main:Role.SalesReader.Right.Enum_LanguageAware",
+            "at":entry,
             "ops":[{"op":"right.set","args":{"values":{"right":"View","value":false}}}]
         }),
     );

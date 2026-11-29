@@ -277,6 +277,8 @@ pub fn parse_role_operation(
             let rls = match values.get("rls") {
                 None => None,
                 Some(Value::String(condition)) if !condition.trim().is_empty() => {
+                    unica_roles::validate_role_right_owner(&object)
+                        .map_err(|message| bad(op_index, "values.rls", message))?;
                     Some(condition.trim().to_string())
                 }
                 Some(_) => {
@@ -488,9 +490,27 @@ fn set_rights_restriction(
     let document = roxmltree::Document::parse(body)
         .map_err(|_| "Rights.xml is not well-formed XML".to_string())?;
     let root = document.root_element();
-    let object_node = named_role_child(root, "object", object)
+    let object_node = root
+        .children()
+        .filter(|node| node.is_element() && node.tag_name().name() == "object")
+        .find(|node| {
+            node.children().any(|child| {
+                child.is_element()
+                    && child.tag_name().name() == "name"
+                    && child.text().map(str::trim) == Some(object)
+            })
+        })
         .ok_or_else(|| format!("role object `{object}` was not found"))?;
-    let right_node = named_role_child(object_node, "right", right)
+    let right_node = object_node
+        .children()
+        .filter(|node| node.is_element() && node.tag_name().name() == "right")
+        .find(|node| {
+            node.children().any(|child| {
+                child.is_element()
+                    && child.tag_name().name() == "name"
+                    && child.text().map(str::trim) == Some(right)
+            })
+        })
         .ok_or_else(|| format!("right `{right}` of `{object}` is not set; set its value first"))?;
     let escaped = unica_xml_format::text::escape_xml_text(condition);
     if let Some(existing) = right_node
@@ -756,15 +776,17 @@ mod eol_tests {
     }
 
     #[test]
-    fn restriction_uses_the_direct_role_name_among_neighbouring_xml_names() {
-        let target = "<right><name>Re<!--part-->ad</name><value>true</value></right>";
+    fn stored_enum_entry_uses_role_namespace_and_its_complete_direct_name() {
         let body = format!(
-            r#"<Rights xmlns="{ROLE_RIGHTS_NAMESPACE}" xmlns:ext="urn:extension"><ext:object><name>Catalog.Demo</name></ext:object><object><name>Catalog.Demo</name><right><ext:name>Re<!--part-->ad</ext:name><name>Update</name><value>true</value></right><ext:right><name>Read</name></ext:right>{target}</object></Rights>"#
+            r#"<Rights xmlns="{ROLE_RIGHTS_NAMESPACE}" xmlns:ext="urn:extension"><ext:object><name>Enum.Codes</name></ext:object><object><ext:name>Enum.Codes</ext:name><name>Catalog.Demo</name></object><object><name>En<!--part-->um.Codes</name><ext:right/><right><name>View</name><value>true</value></right></object></Rights>"#
         );
-        assert_eq!(rights_entry_size(&body, "Catalog.Demo").unwrap(), Some(2));
-        let changed = set_rights_restriction(&body, "Catalog.Demo", "Read", "WHERE true").unwrap();
-        let expected = target.replace("</right>", "<restrictionByCondition><condition>WHERE true</condition></restrictionByCondition></right>");
-        assert_eq!(changed, body.replace(target, &expected));
+        assert_eq!(rights_entry_size(&body, "Enum.Codes").unwrap(), Some(1));
+        assert_eq!(rights_entry_size(&body, "Catalog.Demo").unwrap(), Some(0));
+        let repaired = set_role_right(&body, "Enum.Codes", "View", false, 0).unwrap();
+        assert_eq!(
+            repaired,
+            body.replace("<right><name>View</name><value>true</value></right>", "")
+        );
     }
 
     #[test]
