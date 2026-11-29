@@ -1,4 +1,5 @@
 use super::*;
+use crate::infrastructure::daemon::runner::VERSION;
 
 #[derive(Clone, Copy)]
 enum Apply {
@@ -97,6 +98,7 @@ impl ProcessRunner for FileRunner {
     }
 }
 
+/// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
 #[test]
 fn an_existing_target_that_races_apply_or_an_invalid_step_never_confirms_creation() {
     for (apply, code, state) in [
@@ -131,11 +133,11 @@ fn execute(root: &Path, args: Value, dry: bool, runner: &FileRunner) -> DomainRe
         runner,
         CancellationToken::new(),
         &tool(root),
-        "0.19.2",
+        VERSION,
     )
 }
 
-// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
+/// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
 #[test]
 fn each_file_creation_form_previews_its_own_request_and_confirms_one_native_writer() {
     for (args, mode, seed_path) in [
@@ -198,7 +200,7 @@ fn each_file_creation_form_previews_its_own_request_and_confirms_one_native_writ
     }
 }
 
-// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
+/// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
 #[test]
 fn a_partial_file_or_a_lost_reply_cannot_establish_creation_or_run_the_writer_again() {
     for (apply, state) in [
@@ -262,7 +264,7 @@ fn only_a_dispatched_dt_restore_reports_the_typed_license_refusal() {
             &SequenceRunner::new(replies),
             CancellationToken::new(),
             &tool(root),
-            "0.19.3",
+            VERSION,
         );
         assert!(!result.ok, "{result:?}");
         result.data.unwrap_or(Value::Null)
@@ -326,6 +328,7 @@ fn only_a_dispatched_dt_restore_reports_the_typed_license_refusal() {
     assert!(run(dt, false, untyped).get("cause").is_none());
 }
 
+/// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
 #[test]
 fn file_origin_observation_uses_one_complete_declared_file_value() {
     use crate::infrastructure::daemon::runner::{origin_kind, OriginKind};
@@ -374,7 +377,7 @@ fn file_origin_observation_uses_one_complete_declared_file_value() {
                 &runner,
                 CancellationToken::new(),
                 &tool(root.path()),
-                "0.19.4",
+                VERSION,
             );
             assert!(!busy.ok);
             let refused = busy.data.unwrap();
@@ -390,6 +393,7 @@ fn file_origin_observation_uses_one_complete_declared_file_value() {
     }
 }
 
+/// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
 #[test]
 fn rejects_unknown_or_crossed_modes_paths_and_non_file_origins() {
     assert!(file::Seed::parse(json!({}).as_object().unwrap())
