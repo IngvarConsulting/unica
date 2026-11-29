@@ -2013,6 +2013,92 @@ fn every_role_family_contract_builds_a_preview_without_source_writes() {
     }
 }
 
+#[test]
+fn enum_right_is_refused_in_a_batch_and_reported_until_its_explicit_removal() {
+    let fixture = fixture("workspace");
+    let workspace = &fixture.workspace;
+    let rights = workspace.join("src/Roles/SalesReader/Ext/Rights.xml");
+    let original = std::fs::read_to_string(&rights).unwrap();
+    let damaged = original.replace(
+        "</Rights>",
+        "\t<object><name>En<!--kind-->um.LanguageAware</name><right><name>Vi<!--right-->ew</name><value>true</value></right></object>\n</Rights>",
+    );
+    assert_ne!(original, damaged);
+    std::fs::write(&rights, &damaged).unwrap();
+    let before = tree_digest(workspace);
+    let runtime = V5CanonicalInvocationRuntime::new(
+        Arc::new(CanonicalV13ReadService::default()),
+        Arc::new(TokioClock),
+    );
+    let call = |tool, args| invoke_on(&runtime, workspace, tool, args);
+    let preview = |items| {
+        call(
+            ToolIdentity::Apply,
+            json!({"at":"main:Configuration","ops":[
+                {"op":"role.create","args":{"values":{"name":"EnumProbe"}}},
+                {"op":"right.add","args":{"at":"main:Role.EnumProbe","items":items}}
+            ]}),
+        )
+    };
+    let catalog = json!({"object":"Catalog.Валюты","rights":{"View":true}});
+    let valid = preview(json!([catalog]));
+    assert!(valid.ok && valid.data.unwrap()["executionToken"].is_string());
+    let failed = preview(json!([catalog, {"object":"Enum.LanguageAware","rights":{"View":true}}]));
+    assert!(!failed.ok, "{failed:?}");
+    assert!(failed
+        .data
+        .as_ref()
+        .and_then(|d| d.get("executionToken"))
+        .is_none());
+    assert!(
+        failed.diagnostics[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Enum.LanguageAware"),
+        "{failed:?}"
+    );
+
+    let check = || {
+        call(ToolIdentity::Check, json!({"at":"main:Role.SalesReader"}))
+            .data
+            .unwrap()
+    };
+    let checked = check();
+    assert_eq!(checked["status"], "failed", "{checked}");
+    assert_eq!(checked["validators"], json!(["role"]));
+    assert!(
+        checked["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| {
+                let message = row["message"].as_str().unwrap();
+                row["severity"] == "error"
+                    && message.contains("Enum.LanguageAware")
+                    && message.contains("View")
+            }),
+        "{checked}"
+    );
+
+    let revoke = call(
+        ToolIdentity::Apply,
+        json!({
+            "at":"main:Role.SalesReader.Right.Enum_LanguageAware",
+            "ops":[{"op":"right.set","args":{"values":{"right":"View","value":false}}}]
+        }),
+    );
+    assert!(revoke.ok, "{revoke:?}");
+    assert_eq!(tree_digest(workspace), before);
+    let token = revoke.data.unwrap()["executionToken"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let published = call(ToolIdentity::Apply, json!({"executionToken":token}));
+    assert!(published.ok, "{published:?}");
+    assert_eq!(std::fs::read_to_string(&rights).unwrap(), original);
+    assert_eq!(check()["status"], "passed");
+}
+
 /// The advertised Support operations publish a copyable contract and its
 /// example builds a preview on the addressed node without source writes.
 /// rule: INV.WIRE.V13-CAN-DICTIONARY

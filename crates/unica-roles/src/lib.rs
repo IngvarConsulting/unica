@@ -617,6 +617,16 @@ const KNOWN_ROLE_OBJECT_TYPES: &[&str] = &[
     "ExternalDataSource",
 ];
 
+/// Отсутствие вида в каталоге известных прав ещё не означает запрета.
+/// У самого перечисления платформа не предоставляет ни одного права роли.
+pub fn validate_role_right_owner(object: &str) -> Result<(), String> {
+    if matches!(object.split_once('.'), Some(("Enum", name)) if !name.is_empty() && !name.contains('.'))
+    {
+        return Err(format!("metadata object `{object}` has no role rights"));
+    }
+    Ok(())
+}
+
 pub fn known_role_rights(object_type: &str) -> &'static [&'static str] {
     match object_type {
         "Configuration" => &[

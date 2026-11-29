@@ -1,4 +1,5 @@
 //! Role operation decoding and planning over an existing source proposal.
+use crate::writer::role_text_content;
 use serde_json::{Map, Value};
 use std::path::PathBuf;
 use unica_address::address::{member_address, NodeKind, QualifiedAddress};
@@ -148,6 +149,8 @@ pub fn parse_role_operation(
                         ))
                     }
                 }
+                unica_roles::validate_role_right_owner(&object)
+                    .map_err(|message| bad(op_index, &format!("{location}.object"), message))?;
                 // Вложенный объект роли — закрытый набор раскладок, которые
                 // платформа пишет в Rights.xml: команда, реквизит, стандартный
                 // реквизит, табличная часть и её реквизиты, измерение, ресурс,
@@ -411,7 +414,7 @@ fn rights_entry_size(body: &str, object: &str) -> Result<Option<usize>, ApplyPla
         .filter(|node| named(node, "object"))
         .find(|node| {
             node.children()
-                .any(|child| named(&child, "name") && child.text().map(str::trim) == Some(object))
+                .any(|child| named(&child, "name") && role_text_content(child).trim() == object)
         })
         .map(|node| {
             node.children()
@@ -442,7 +445,7 @@ fn ensure_rights_object(body: &str, object: &str) -> Result<String, String> {
             node.children().any(|child| {
                 child.is_element()
                     && child.tag_name().name() == "name"
-                    && child.text().map(str::trim) == Some(object)
+                    && role_text_content(child).trim() == object
             })
         });
     if exists {
@@ -502,7 +505,7 @@ fn set_rights_restriction(
             node.children().any(|child| {
                 child.is_element()
                     && child.tag_name().name() == "name"
-                    && child.text().map(str::trim) == Some(object)
+                    && role_text_content(child).trim() == object
             })
         })
         .ok_or_else(|| format!("role object `{object}` was not found"))?;
@@ -513,7 +516,7 @@ fn set_rights_restriction(
             node.children().any(|child| {
                 child.is_element()
                     && child.tag_name().name() == "name"
-                    && child.text().map(str::trim) == Some(right)
+                    && role_text_content(child).trim() == right
             })
         })
         .ok_or_else(|| format!("right `{right}` of `{object}` is not set; set its value first"))?;

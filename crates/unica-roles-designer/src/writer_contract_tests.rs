@@ -467,6 +467,29 @@ fn default_valued_right_is_stored_as_absence_like_the_platform_export() {
     assert!(!second.changed);
     assert_eq!(second.before, None);
 }
+
+#[test]
+fn revoking_an_invalid_enum_right_preserves_its_neighbours_for_both_role_defaults() {
+    for default in [true, false] {
+        for stored in [true, false] {
+            let original = rights_xml("\r\n", "<value>true</value>").replacen(
+                "<setForNewObjects>false</setForNewObjects>",
+                &format!("<setForNewObjects>{default}</setForNewObjects>"),
+                1,
+            );
+            let damaged = original.replace("</Rights>", &format!(
+                "\t<object><name>Enum.Codes</name><right><name>View</name><value>{stored}</value></right></object>\r\n</Rights>"
+            ));
+            let grant = operation("Enum.Codes", "View", true);
+            assert!(apply_role_edit_operation(&damaged, &grant, 0).is_err());
+            let (repaired, effect) =
+                apply_role_edit_operation(&damaged, &operation("Enum.Codes", "View", false), 0)
+                    .unwrap();
+            assert!(effect.changed);
+            assert_eq!(repaired, original);
+        }
+    }
+}
 /// rule: INV.SOURCE.ROLE-RIGHT-DEFAULT-STORAGE
 #[test]
 fn removing_the_last_stored_right_drops_the_emptied_object_block() {
