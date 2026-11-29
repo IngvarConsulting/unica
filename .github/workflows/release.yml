@@ -1561,18 +1561,8 @@ jobs:
               git -C marketplace add "$codex" "$claude"
               git -C marketplace commit -q -m "next: start from main at ${seed}"
             fi
-            kept="$(mktemp -d)"
-            cp -R marketplace/plugins/unica "$kept/unica"
-            cp "marketplace/$codex" "$kept/codex.json"
-            cp "marketplace/$claude" "$kept/claude.json"
-            git -C marketplace rm -r -q .
-            git -C marketplace checkout -q origin/main -- .
-            rm -rf marketplace/plugins/unica
-            mkdir -p marketplace/plugins "marketplace/$(dirname "$codex")" "marketplace/$(dirname "$claude")"
-            cp -R "$kept/unica" marketplace/plugins/unica
-            cp "$kept/codex.json" "marketplace/$codex"
-            cp "$kept/claude.json" "marketplace/$claude"
-            git -C marketplace add -A
+            git -C marketplace restore --source=origin/main --staged --worktree -- . \
+              ':(exclude)plugins/unica' ":(exclude)$codex" ":(exclude)$claude" ':(exclude)index.json'
             if ! git -C marketplace diff --cached --quiet; then
               git -C marketplace commit -q -m "next: follow main outside the served plugin"
             fi
@@ -1953,18 +1943,8 @@ jobs:
               git -C marketplace add "$codex" "$claude"
               git -C marketplace commit -q -m "next: start from main at ${seed}"
             fi
-            kept="$(mktemp -d)"
-            cp -R marketplace/plugins/unica "$kept/unica"
-            cp "marketplace/$codex" "$kept/codex.json"
-            cp "marketplace/$claude" "$kept/claude.json"
-            git -C marketplace rm -r -q .
-            git -C marketplace checkout -q origin/main -- .
-            rm -rf marketplace/plugins/unica
-            mkdir -p marketplace/plugins "marketplace/$(dirname "$codex")" "marketplace/$(dirname "$claude")"
-            cp -R "$kept/unica" marketplace/plugins/unica
-            cp "$kept/codex.json" "marketplace/$codex"
-            cp "$kept/claude.json" "marketplace/$claude"
-            git -C marketplace add -A
+            git -C marketplace restore --source=origin/main --staged --worktree -- . \
+              ':(exclude)plugins/unica' ":(exclude)$codex" ":(exclude)$claude" ':(exclude)index.json'
             if ! git -C marketplace diff --cached --quiet; then
               git -C marketplace commit -q -m "next: follow main outside the served plugin"
             fi
@@ -1992,7 +1972,8 @@ jobs:
             target=stable
             if [ "$branch" = next ]; then target=next; fi
             python3 "$rules" write-catalogs "$target" "$RELEASE_TAG" payload marketplace
-            git -C marketplace add "$codex" "$claude"
+            python3 "$rules" write-dsh-index "$target" "$RELEASE_TAG" marketplace
+            git -C marketplace add "$codex" "$claude" index.json
             if git -C marketplace diff --cached --quiet; then
               echo "${branch} already serves ${RELEASE_TAG}"
             else

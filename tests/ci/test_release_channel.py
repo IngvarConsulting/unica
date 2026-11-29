@@ -4,6 +4,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -189,6 +190,52 @@ class ChannelCatalogTests(unittest.TestCase):
         with self.assertRaises(channel_module.TagError):
             channel_module.write_catalogs("stable", "v0.13.0-rc.3", self.payload, self.channel)
         self.assertFalse(self.channel.exists())
+
+    def test_dsh_updates_pin_the_verified_package_even_after_the_branch_moves(self) -> None:
+        def git(*args: str) -> str:
+            return subprocess.check_output(
+                ["git", "-C", str(self.payload), "-c", "user.email=test@example.org", "-c", "user.name=Test",
+                 "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", *args],
+                encoding="utf-8",
+            ).strip()
+
+        legacy = "v1.0.0"
+        write_payload(self.payload, legacy)
+        git("init", "-q")
+        git("add", ".")
+        git("commit", "-qm", "release before the DSH bundle")
+        git("tag", channel_module.anchor(legacy))
+        index_path = self.payload / "index.json"
+        self.assertEqual(run("write-dsh-index", "stable", legacy, str(self.payload))[0], 0)
+        self.assertEqual(json.loads(index_path.read_text(encoding="utf-8"))["plugins"], [])
+
+        tag = "v1.1.0-rc.1"
+        write_payload(self.payload, tag)
+        package = self.payload / "plugins/unica/package.json"
+        package.parent.mkdir(parents=True)
+        package.write_text(json.dumps({"name": "@ingvarconsulting/unica", "version": tag[1:],
+                                       "description": "Unica", "dsh": {"bundle": {"patch": "./patch.yml"}},
+                                       "engines": {"dsh": ">=0.2.0", "node": ">=22"}}))
+        git("add", ".")
+        git("commit", "-qm", "staged package")
+        commit = git("rev-parse", "HEAD")
+        git("tag", channel_module.anchor(tag))
+        package.write_text('{"version":"9.9.9"}')
+        git("commit", "-qam", "later payload")
+
+        self.assertEqual(run("write-dsh-index", "next", tag, str(self.payload))[0], 0)
+        index = json.loads(index_path.read_text(encoding="utf-8"))
+        plugin, = index["plugins"]
+        version, = plugin["versions"]
+        self.assertEqual(index["format"], 1)
+        self.assertEqual(plugin["name"], "@ingvarconsulting/unica")
+        self.assertEqual(version["version"], tag[1:])
+        self.assertEqual(version["publishTimestamp"], int(git("show", "-s", "--format=%ct", commit)))
+        self.assertEqual(version["engines"], {"dsh": ">=0.2.0"})
+        self.assertEqual(version["source"], {"type": "git", "url": MARKETPLACE,
+                                             "commit": commit, "path": "plugins/unica"})
+        self.assertNotEqual(commit, git("rev-parse", "HEAD"))
+        self.assertNotEqual(run("write-dsh-index", "stable", tag, str(self.payload))[0], 0)
 
     def test_install_check_catalogs_resolve_the_candidate_anchor(self) -> None:
         # Тег vX появляется вместе с каталогом, который его называет, — после
