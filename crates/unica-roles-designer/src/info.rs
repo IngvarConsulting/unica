@@ -1,5 +1,5 @@
 //! Actual role XML projections and validation over an issued ordinary reader.
-use crate::writer::role_text_content;
+use crate::writer::{role_text_content, ROLE_RIGHTS_NAMESPACE};
 use roxmltree::Document;
 use unica_metadata::support_state::ObjectSupportData as DomainObjectSupportData;
 use unica_roles::{info::*, nested_right_shape_is_modelled, validate_nested_right};
@@ -81,7 +81,9 @@ pub fn parse_role_info_xml(
                 let mut right_name = String::new();
                 let mut right_value = String::new();
                 let mut has_rls = false;
-                for rc in child.children().filter(|node| node.is_element()) {
+                for rc in child.children().filter(|node| {
+                    node.is_element() && node.tag_name().namespace() == Some(ROLE_RIGHTS_NAMESPACE)
+                }) {
                     match rc.tag_name().name() {
                         "name" => right_name = role_text_content(rc),
                         "value" => right_value = rc.text().unwrap_or("").to_string(),

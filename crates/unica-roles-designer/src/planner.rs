@@ -1,5 +1,5 @@
 //! Role operation decoding and planning over an existing source proposal.
-use crate::writer::role_text_content;
+use crate::writer::{role_name_matches, ROLE_RIGHTS_NAMESPACE};
 use serde_json::{Map, Value};
 use std::path::PathBuf;
 use unica_address::address::{member_address, NodeKind, QualifiedAddress};
@@ -397,6 +397,15 @@ pub fn staged_rights_entry_exists(bytes: &[u8], object: &str) -> Option<bool> {
 fn rights_object_exists(body: &str, object: &str) -> Result<bool, ApplyPlanError> {
     Ok(rights_entry_size(body, object)?.is_some())
 }
+fn named_role_child<'a, 'input>(
+    parent: roxmltree::Node<'a, 'input>,
+    tag: &str,
+    name: &str,
+) -> Option<roxmltree::Node<'a, 'input>> {
+    parent.children().find(|child| {
+        child.has_tag_name((ROLE_RIGHTS_NAMESPACE, tag)) && role_name_matches(*child, name)
+    })
+}
 /// Число прав в записи роли на объект; `None` — записи нет.
 fn rights_entry_size(body: &str, object: &str) -> Result<Option<usize>, ApplyPlanError> {
     let document = roxmltree::Document::parse(body).map_err(|_| {
@@ -405,22 +414,13 @@ fn rights_entry_size(body: &str, object: &str) -> Result<Option<usize>, ApplyPla
             "Rights.xml is not well-formed XML",
         )
     })?;
-    let named = |node: &roxmltree::Node<'_, '_>, tag: &str| {
-        node.is_element() && node.tag_name().name() == tag
-    };
-    Ok(document
-        .root_element()
-        .children()
-        .filter(|node| named(node, "object"))
-        .find(|node| {
+    Ok(
+        named_role_child(document.root_element(), "object", object).map(|node| {
             node.children()
-                .any(|child| named(&child, "name") && role_text_content(child).trim() == object)
-        })
-        .map(|node| {
-            node.children()
-                .filter(|child| named(child, "right"))
+                .filter(|child| child.has_tag_name((ROLE_RIGHTS_NAMESPACE, "right")))
                 .count()
-        }))
+        }),
+    )
 }
 // Only whitespace between a preceding newline and this XML node is layout.
 fn structural_line_start(body: &str, offset: usize) -> Option<usize> {
@@ -438,23 +438,13 @@ fn ensure_rights_object(body: &str, object: &str) -> Result<String, String> {
     let document = roxmltree::Document::parse(body)
         .map_err(|_| "Rights.xml is not well-formed XML".to_string())?;
     let root = document.root_element();
-    let exists = root
-        .children()
-        .filter(|node| node.is_element() && node.tag_name().name() == "object")
-        .any(|node| {
-            node.children().any(|child| {
-                child.is_element()
-                    && child.tag_name().name() == "name"
-                    && role_text_content(child).trim() == object
-            })
-        });
-    if exists {
+    if named_role_child(root, "object", object).is_some() {
         return Ok(body.to_string());
     }
     // Insert before the first restriction template, else before the root close.
     let insert_at = root
         .children()
-        .find(|node| node.is_element() && node.tag_name().name() == "restrictionTemplate")
+        .find(|node| node.has_tag_name((ROLE_RIGHTS_NAMESPACE, "restrictionTemplate")))
         .map(|node| node.range().start)
         .or_else(|| body.rfind("</Rights>"))
         .ok_or_else(|| "Rights.xml has no closing root element".to_string())?;
@@ -498,27 +488,9 @@ fn set_rights_restriction(
     let document = roxmltree::Document::parse(body)
         .map_err(|_| "Rights.xml is not well-formed XML".to_string())?;
     let root = document.root_element();
-    let object_node = root
-        .children()
-        .filter(|node| node.is_element() && node.tag_name().name() == "object")
-        .find(|node| {
-            node.children().any(|child| {
-                child.is_element()
-                    && child.tag_name().name() == "name"
-                    && role_text_content(child).trim() == object
-            })
-        })
+    let object_node = named_role_child(root, "object", object)
         .ok_or_else(|| format!("role object `{object}` was not found"))?;
-    let right_node = object_node
-        .children()
-        .filter(|node| node.is_element() && node.tag_name().name() == "right")
-        .find(|node| {
-            node.children().any(|child| {
-                child.is_element()
-                    && child.tag_name().name() == "name"
-                    && role_text_content(child).trim() == right
-            })
-        })
+    let right_node = named_role_child(object_node, "right", right)
         .ok_or_else(|| format!("right `{right}` of `{object}` is not set; set its value first"))?;
     let escaped = unica_xml_format::text::escape_xml_text(condition);
     if let Some(existing) = right_node
@@ -781,6 +753,18 @@ mod eol_tests {
             "<name>Catalog.New</name><right><name>Read</name><value>true</value></right></object>"
         ));
         assert!(granted.contains("WHERE\nfalse\r\nAND true"));
+    }
+
+    #[test]
+    fn restriction_uses_the_direct_role_name_among_neighbouring_xml_names() {
+        let target = "<right><name>Re<!--part-->ad</name><value>true</value></right>";
+        let body = format!(
+            r#"<Rights xmlns="{ROLE_RIGHTS_NAMESPACE}" xmlns:ext="urn:extension"><ext:object><name>Catalog.Demo</name></ext:object><object><name>Catalog.Demo</name><right><ext:name>Re<!--part-->ad</ext:name><name>Update</name><value>true</value></right><ext:right><name>Read</name></ext:right>{target}</object></Rights>"#
+        );
+        assert_eq!(rights_entry_size(&body, "Catalog.Demo").unwrap(), Some(2));
+        let changed = set_rights_restriction(&body, "Catalog.Demo", "Read", "WHERE true").unwrap();
+        let expected = target.replace("</right>", "<restrictionByCondition><condition>WHERE true</condition></restrictionByCondition></right>");
+        assert_eq!(changed, body.replace(target, &expected));
     }
 
     #[test]

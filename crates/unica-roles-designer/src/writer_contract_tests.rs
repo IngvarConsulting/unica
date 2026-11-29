@@ -490,6 +490,28 @@ fn revoking_an_invalid_enum_right_preserves_its_neighbours_for_both_role_default
         }
     }
 }
+
+/// rule: INV.SOURCE.ROLE-RIGHT-LOCAL-CHANGE
+#[test]
+fn revoking_an_invalid_right_keeps_unknown_content_in_its_object() {
+    let base = rights_xml("\n", "<value>true</value>");
+    let right = "<right><name>View</name><value>false</value></right>";
+    for keep in ["<!--keep-->", "<?keep instruction?>", "opaque text"] {
+        let repaired = base.replace(
+            "</Rights>",
+            &format!("<object><name>Enum.Codes</name>{keep}</object></Rights>"),
+        );
+        let damaged = repaired.replace(
+            &format!("{keep}</object>"),
+            &format!("{keep}{right}</object>"),
+        );
+        let (actual, effect) =
+            apply_role_edit_operation(&damaged, &operation("Enum.Codes", "View", false), 0)
+                .unwrap();
+        assert!(effect.changed);
+        assert_eq!(actual, repaired);
+    }
+}
 /// rule: INV.SOURCE.ROLE-RIGHT-DEFAULT-STORAGE
 #[test]
 fn removing_the_last_stored_right_drops_the_emptied_object_block() {
