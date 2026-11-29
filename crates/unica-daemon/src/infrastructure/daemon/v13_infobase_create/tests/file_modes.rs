@@ -331,8 +331,6 @@ fn only_a_dispatched_dt_restore_reports_the_typed_license_refusal() {
 /// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
 #[test]
 fn file_origin_observation_uses_one_complete_declared_file_value() {
-    use crate::infrastructure::daemon::runner::{origin_kind, OriginKind};
-
     let root = workspace();
     let origin = root.path().join(LOCAL_CONFIG_NAME);
     for (connection, expected) in [
@@ -342,6 +340,14 @@ fn file_origin_observation_uses_one_complete_declared_file_value() {
             r#"Locale="ru";file='db;копия';DBPageSize=8"#,
             Some("db;копия"),
         ),
+        (r#"File='O''Brien;папка';Locale=ru;"#, Some("O'Brien;папка")),
+        (r#"Usr="Имя"";номер";File=db"#, Some("db")),
+        (r#"/F "db;copy" /N "test name" /P sample"#, Some("db;copy")),
+        (r#"-N test /F "db;copy" /Lru /WA-"#, Some("db;copy")),
+        (r#"/F db /S server\name"#, None),
+        (r#"/F db /F other"#, None),
+        (r#"/F db /Out unrelated"#, None),
+        (r#"/F db /P"#, None),
         (r#"File="db;copy";File=db"#, None),
         (r#"File=;File="db;copy""#, None),
         (r#"File="db;copy"#, None),
@@ -357,11 +363,6 @@ fn file_origin_observation_uses_one_complete_declared_file_value() {
         let preview_runner = FileRunner::new(root.path(), Apply::Create);
         let data = execute(root.path(), json!({"empty":true}), true, &preview_runner);
         assert_eq!(data.ok, expected.is_some(), "{connection}: {data:?}");
-        assert_eq!(
-            origin_kind(root.path()).unwrap() == OriginKind::File,
-            expected.is_some(),
-            "{connection}"
-        );
         assert_eq!(fs::read_to_string(&origin).unwrap(), yaml);
         if let Some(path) = expected {
             let target = root.path().join(path);

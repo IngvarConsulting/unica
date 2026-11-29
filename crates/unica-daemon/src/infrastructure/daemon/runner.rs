@@ -809,64 +809,8 @@ pub(super) fn origin_section(root: &Path) -> Result<Option<Value>, String> {
     Ok(origin)
 }
 
-/// Raw argv names a file infobase with `/F`; declared profiles identify it with `File=`.
-fn declares_a_file_infobase(connection: &str) -> bool {
-    let text = connection.trim();
-    if text.starts_with(['/', '-']) {
-        return text
-            .split_whitespace()
-            .any(|token| token.eq_ignore_ascii_case("/F"));
-    }
-    declared_file_directory(text).is_some()
-}
-
-/// Read the file identity without rebuilding the connection passed to the runner.
-/// A semicolon separates properties only after a complete value.
-pub(super) fn declared_file_directory(mut rest: &str) -> Option<&str> {
-    if rest.chars().any(char::is_control) {
-        return None;
-    }
-    let mut file = None;
-    loop {
-        rest = rest.trim_start_matches(|ch: char| ch == ';' || ch.is_whitespace());
-        if rest.is_empty() {
-            return file;
-        }
-        let (key, raw) = rest.split_once('=')?;
-        let key = key.trim();
-        if key.is_empty()
-            || key.contains([';', '"', '\''])
-            || key.eq_ignore_ascii_case("Srvr")
-            || key.eq_ignore_ascii_case("Ref")
-        {
-            return None;
-        }
-        let raw = raw.trim_start();
-        let value;
-        if let Some(quote @ ('"' | '\'')) = raw.chars().next() {
-            let (quoted, tail) = raw[1..].split_once(quote)?;
-            value = quoted;
-            let tail = tail.trim_start();
-            rest = if tail.is_empty() {
-                tail
-            } else {
-                tail.strip_prefix(';')?
-            };
-        } else {
-            let (unquoted, tail) = raw.split_once(';').unwrap_or((raw, ""));
-            value = unquoted.trim_end();
-            if value.contains('"') {
-                return None;
-            }
-            rest = tail;
-        }
-        if key.eq_ignore_ascii_case("File")
-            && (value.trim().is_empty() || file.replace(value).is_some())
-        {
-            return None;
-        }
-    }
-}
+pub(super) mod file_connection;
+use file_connection::declares_a_file_infobase;
 
 /// The runner's own layer merge: mappings merge key by key, anything else is
 /// replaced by the overlay.
@@ -1579,6 +1523,11 @@ source-set:
             ("fIlE  =  'db'", true),
             ("File=ib;", true),
             ("File=ib;junk", false),
+            ("File=db;Srvr=srv;Ref=ref", true),
+            ("Srvr=srv;Ref=ref;File=db", true),
+            ("File='O''Brien;папка';Locale=ru;", true),
+            (r#"Usr="Имя"";номер";File=db"#, true),
+            ("-F db", true),
             ("File=", false),
             ("Srvr=srv;Ref=demo", false),
             ("/F /abs/ib", true),

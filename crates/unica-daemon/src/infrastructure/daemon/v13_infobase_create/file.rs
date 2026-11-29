@@ -1,5 +1,5 @@
 //! Creation from a closed workspace file or with no initial configuration.
-use super::super::runner::{declared_file_directory, origin_section};
+use super::super::runner::{file_connection::creation_directory, origin_section};
 use super::super::v13_infobase_exports::{closed_workspace_relative_path, map_runner_code};
 use super::*;
 use std::fs;
@@ -353,7 +353,7 @@ fn origin_directory(root: &Path) -> Result<PathBuf, DomainResult> {
         .and_then(|origin| origin.get("connection"))
         .and_then(|value| value.as_str())
         .map(str::trim);
-    let directory = connection.and_then(connection_directory).ok_or_else(|| {
+    let directory = connection.and_then(creation_directory).ok_or_else(|| {
         reject(
             RefusalCode::InvalidState,
             "this form of infobase.create requires a configured file origin",
@@ -365,41 +365,6 @@ fn origin_directory(root: &Path) -> Result<PathBuf, DomainResult> {
             "the directory of the selected file infobase cannot be resolved",
         )
     })
-}
-
-/// The runner resolves the declared File value or the /F argument relative to the config directory.
-/// The address and credentials are private. Refuse an ambiguous value before a provider launch.
-fn connection_directory(connection: &str) -> Option<String> {
-    if connection.chars().any(char::is_control) {
-        return None;
-    }
-    if connection.starts_with(['/', '-']) {
-        let mut args = Vec::new();
-        let mut part = String::new();
-        let mut quoted = false;
-        for ch in connection.chars() {
-            if ch == '"' {
-                quoted = !quoted;
-            } else if ch.is_whitespace() && !quoted {
-                if !part.is_empty() {
-                    args.push(std::mem::take(&mut part));
-                }
-            } else {
-                part.push(ch);
-            }
-        }
-        if !part.is_empty() {
-            args.push(part);
-        }
-        if quoted
-            || args.len() != 2
-            || !(args[0].eq_ignore_ascii_case("/F") || args[0].eq_ignore_ascii_case("-F"))
-        {
-            return None;
-        }
-        return args.pop();
-    }
-    declared_file_directory(connection).map(str::to_owned)
 }
 
 enum Reply {
