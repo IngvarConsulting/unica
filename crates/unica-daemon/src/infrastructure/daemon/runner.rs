@@ -1606,7 +1606,7 @@ source-set:
     #[test]
     fn unknown_runner_versions_are_not_probed_by_executing_an_operation() {
         assert!(check_version(VERSION).is_ok());
-        assert!(check_version("0.19.2").is_ok());
+        assert!(check_version("0.19.3").is_ok());
         for version in [
             "0.9.0",
             "0.11.3",
@@ -1631,6 +1631,7 @@ source-set:
             "0.18.2",
             "0.19.0",
             "0.19.1",
+            "0.19.2",
             "1.0.0",
             "1.0.0-rc.1",
             "",
