@@ -176,6 +176,18 @@ impl ProcessRunner for PinnedRunner {
         self.note(&output);
         Ok((output, handoff))
     }
+
+    /// The runner's line protocol (`--publication-stdio`) under the same lock
+    /// as its other commands; waiting for the lock is not a failed launch.
+    fn run_controlled_streaming_staged(
+        &self,
+        command: &ProcessCommand,
+        max_line_bytes: usize,
+        on_line: &mut dyn FnMut(usize, &[u8]) -> unica_process::ProcessLineReply,
+    ) -> Result<unica_process::runner::ProcessStreamOutput, ProcessStreamFailure> {
+        let _lock = lock_for(command).map_err(ProcessStreamFailure::Run)?;
+        BreakawayProcessRunner.run_controlled_streaming_staged(command, max_line_bytes, on_line)
+    }
 }
 
 /// `data.agent` from the runner's answer: whether the command took a live
@@ -255,12 +267,23 @@ pub(super) fn with_resolved_runner(
     cancellation: CancellationToken,
     run: impl FnOnce(&PinnedRunner, CancellationToken) -> DomainResult,
 ) -> DomainResult {
+    with_runner_receipt(root, program, |runner| {
+        with_prepared_working_copy(root, at, cancellation, |cancellation| {
+            run(runner, cancellation)
+        })
+    })
+}
+
+/// Records the runner's agent and warnings for operations with their own preparation.
+pub(super) fn with_runner_receipt(
+    root: &Path,
+    program: &Path,
+    run: impl FnOnce(&PinnedRunner) -> DomainResult,
+) -> DomainResult {
     let runner = PinnedRunner::default();
     let agents = super::live_agent::live_agents();
     agents.touch(root, std::time::Instant::now());
-    let mut result = with_prepared_working_copy(root, at, cancellation, |cancellation| {
-        run(&runner, cancellation)
-    });
+    let mut result = run(&runner);
     result.warnings.extend(abandoned_warning(root, &runner));
     let Some(mut agent) = runner.agent() else {
         return result;
@@ -773,6 +796,13 @@ pub(super) enum OriginKind {
 }
 
 pub(super) fn origin_kind(root: &Path) -> Result<OriginKind, String> {
+    origin_kind_for_connection(root, declares_a_file_infobase)
+}
+
+pub(super) fn origin_kind_for_connection(
+    root: &Path,
+    is_file: impl FnOnce(&str) -> bool,
+) -> Result<OriginKind, String> {
     let Some(origin) = origin_section(root)? else {
         return Ok(OriginKind::Undeclared);
     };
@@ -785,7 +815,7 @@ pub(super) fn origin_kind(root: &Path) -> Result<OriginKind, String> {
     let file = origin
         .get("connection")
         .and_then(Value::as_str)
-        .is_some_and(declares_a_file_infobase);
+        .is_some_and(is_file);
     Ok(if file {
         OriginKind::File
     } else {
@@ -1533,7 +1563,30 @@ source-set:
             ("/F /abs/ib", true),
         ] {
             assert_eq!(declares_a_file_infobase(connection), file, "{connection}");
+            assert_eq!(
+                file_connection::profile_directory(connection).is_some(),
+                file,
+                "{connection}"
+            );
         }
+        assert_eq!(
+            file_connection::profile_directory(r#"/L ru -f "dir/my infobase""#).as_deref(),
+            Some("dir/my infobase")
+        );
+        assert_eq!(
+            file_connection::profile_directory(" File = 'dir/my infobase' ;").as_deref(),
+            Some("dir/my infobase")
+        );
+        assert_eq!(
+            file_connection::profile_directory("File='O''Brien;папка';Locale=ru;").as_deref(),
+            Some("O'Brien;папка")
+        );
+        assert_eq!(file_connection::profile_directory("/F"), None);
+        assert_eq!(
+            file_connection::profile_directory(r#"File=da"ta"#).as_deref(),
+            Some(r#"da"ta"#)
+        );
+        assert_eq!(file_connection::creation_directory(r#"File=da"ta"#), None);
     }
 
     #[test]

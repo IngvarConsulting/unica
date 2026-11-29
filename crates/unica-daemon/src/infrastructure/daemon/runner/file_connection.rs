@@ -3,14 +3,37 @@
 pub(super) fn declares_a_file_infobase(connection: &str) -> bool {
     let text = connection.trim();
     if text.starts_with(['/', '-']) {
-        return raw_arguments(text).is_some_and(|args| {
-            args.iter().any(|arg| {
-                arg.strip_prefix(['/', '-'])
-                    .is_some_and(|key| key.eq_ignore_ascii_case("f"))
-            })
-        });
+        return raw_arguments(text).is_some_and(|args| args.iter().any(|arg| is_file_switch(arg)));
     }
     declared_directory(text, Selection::Profile).is_some()
+}
+
+fn is_file_switch(arg: &str) -> bool {
+    arg.eq_ignore_ascii_case("/f") || arg.eq_ignore_ascii_case("-f")
+}
+
+/// The runner resolves the first File parameter or the argument following /F.
+pub(crate) fn profile_directory(connection: &str) -> Option<String> {
+    if connection.chars().any(char::is_control) {
+        return None;
+    }
+    let text = connection.trim();
+    if text.starts_with(['/', '-']) {
+        let mut args = raw_arguments(text)?.into_iter();
+        args.find(|arg| is_file_switch(arg))?;
+        let value = args.next()?;
+        // The runner's config loader trims /F and unwraps a pair of single quotes
+        // after tokenization has already removed the double quotes.
+        let value = value.trim();
+        return Some(
+            value
+                .strip_prefix('\'')
+                .and_then(|inner| inner.strip_suffix('\''))
+                .unwrap_or(value)
+                .to_owned(),
+        );
+    }
+    declared_directory(text, Selection::Snapshot)
 }
 
 pub(crate) fn creation_directory(connection: &str) -> Option<String> {
@@ -28,6 +51,8 @@ pub(crate) fn creation_directory(connection: &str) -> Option<String> {
 enum Selection {
     // The source-set route follows the runner's priority of File over Srvr/Ref.
     Profile,
+    // Resolve the physical File value using the pinned runner's profile grammar.
+    Snapshot,
     // The wizard observes and publishes one unambiguous target.
     Creation,
 }
@@ -50,6 +75,9 @@ fn declared_directory(mut rest: &str, selection: Selection) -> Option<String> {
             return None;
         }
         let (value, quote, tail) = declared_value(raw.trim_start())?;
+        if selection != Selection::Snapshot && quote.is_none() && value.contains('"') {
+            return None;
+        }
         if key.eq_ignore_ascii_case("File") {
             if selection == Selection::Creation && (file.is_some() || value.trim().is_empty()) {
                 return None;
@@ -69,7 +97,7 @@ fn declared_directory(mut rest: &str, selection: Selection) -> Option<String> {
 fn declared_value(raw: &str) -> Option<(&str, Option<char>, &str)> {
     let Some(quote @ ('"' | '\'')) = raw.chars().next() else {
         let (value, tail) = raw.split_once(';').unwrap_or((raw, ""));
-        return (!value.contains('"')).then_some((value.trim_end(), None, tail));
+        return Some((value.trim_end(), None, tail));
     };
     let mut marks = raw[1..].match_indices(quote).peekable();
     loop {

@@ -121,9 +121,11 @@ pub mod test_support {
 
 pub mod runner_lock;
 
-/// The host branch classes used by v8 filename and installation policy.
+/// Host-specific file and directory policies.
 pub mod host_platform {
-    pub use crate::platform::host::{create_new_like, current_host_platform, HostPlatform};
+    pub use crate::platform::host::{
+        create_new_like, current_host_platform, temporary_directory_candidates, HostPlatform,
+    };
 }
 
 pub mod discovery;
