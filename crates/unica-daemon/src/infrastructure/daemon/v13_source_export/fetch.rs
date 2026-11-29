@@ -177,6 +177,7 @@ impl PreparedSourceExport {
             fetch: true,
             drop: None,
             accept: None,
+            git_before_pull: None,
             call: request.arguments().clone(),
         })
     }
@@ -240,6 +241,7 @@ impl PreparedSourceExport {
             fetch: true,
             drop: (operation == FETCH_DROP).then(|| id.clone()),
             accept: (operation == FETCH_ACCEPT).then_some(id),
+            git_before_pull: None,
             call: request.arguments().clone(),
         })
     }
