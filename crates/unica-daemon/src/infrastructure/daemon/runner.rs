@@ -773,19 +773,7 @@ pub(super) enum OriginKind {
 }
 
 pub(super) fn origin_kind(root: &Path) -> Result<OriginKind, String> {
-    let mut origin: Option<Value> = None;
-    for file in [BASE_NAME, LOCAL_NAME] {
-        let Some(mut layer) = read_yaml_config(root, file)? else {
-            continue;
-        };
-        if let Some(section) = take_origin(&mut layer, file)? {
-            match origin.as_mut() {
-                Some(merged) => merge_yaml_values(merged, section),
-                None => origin = Some(section),
-            }
-        }
-    }
-    let Some(origin) = origin else {
+    let Some(origin) = origin_section(root)? else {
         return Ok(OriginKind::Undeclared);
     };
     if origin
@@ -805,32 +793,24 @@ pub(super) fn origin_kind(root: &Path) -> Result<OriginKind, String> {
     })
 }
 
-/// The runner's reading of a declared connection (`declared_parameters`):
-/// non-empty `;` parts, each `key=value` with the key trimmed and compared
-/// without case; a part without `=` makes the string undeclared, and a file
-/// infobase has a non-empty `File` value. Raw argv names it with `/F`.
-fn declares_a_file_infobase(connection: &str) -> bool {
-    let text = connection.trim();
-    if text.starts_with(['/', '-']) {
-        return text
-            .split_whitespace()
-            .any(|token| token.eq_ignore_ascii_case("/F"));
+pub(super) fn origin_section(root: &Path) -> Result<Option<Value>, String> {
+    let mut origin: Option<Value> = None;
+    for file in [BASE_NAME, LOCAL_NAME] {
+        let Some(mut layer) = read_yaml_config(root, file)? else {
+            continue;
+        };
+        if let Some(section) = take_origin(&mut layer, file)? {
+            match origin.as_mut() {
+                Some(merged) => merge_yaml_values(merged, section),
+                None => origin = Some(section),
+            }
+        }
     }
-    let parts: Option<Vec<(String, &str)>> = text
-        .split(';')
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .map(|part| {
-            part.split_once('=')
-                .map(|(key, value)| (key.trim().to_ascii_lowercase(), value.trim()))
-        })
-        .collect();
-    parts.is_some_and(|parts| {
-        parts
-            .iter()
-            .any(|(key, value)| key == "file" && !value.is_empty())
-    })
+    Ok(origin)
 }
+
+pub(super) mod file_connection;
+use file_connection::declares_a_file_infobase;
 
 /// The runner's own layer merge: mappings merge key by key, anything else is
 /// replaced by the overlay.
@@ -1543,6 +1523,11 @@ source-set:
             ("fIlE  =  'db'", true),
             ("File=ib;", true),
             ("File=ib;junk", false),
+            ("File=db;Srvr=srv;Ref=ref", true),
+            ("Srvr=srv;Ref=ref;File=db", true),
+            ("File='O''Brien;папка';Locale=ru;", true),
+            (r#"Usr="Имя"";номер";File=db"#, true),
+            ("-F db", true),
             ("File=", false),
             ("Srvr=srv;Ref=demo", false),
             ("/F /abs/ib", true),
@@ -1554,7 +1539,7 @@ source-set:
     #[test]
     fn unknown_runner_versions_are_not_probed_by_executing_an_operation() {
         assert!(check_version(VERSION).is_ok());
-        assert!(check_version("0.19.2").is_ok());
+        assert!(check_version("0.19.6").is_ok());
         for version in [
             "0.9.0",
             "0.11.3",
@@ -1579,6 +1564,10 @@ source-set:
             "0.18.2",
             "0.19.0",
             "0.19.1",
+            "0.19.2",
+            "0.19.3",
+            "0.19.4",
+            "0.19.5",
             "1.0.0",
             "1.0.0-rc.1",
             "",

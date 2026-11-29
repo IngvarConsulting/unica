@@ -101,7 +101,7 @@ impl RunOperation {
         match self.intent {
             RunIntent::InfobaseCheck => "Check login to the configured origin infobase without exporting sources. Success gives platformVersion of the 1C client used for login.",
             RunIntent::InfobaseCreate => {
-                "Create an absent infobase. A file infobase is created with the main configuration of the project (its CONFIGURATION source set) and the runner remembers that set, so the first push loads it only if it changed and loads the other sets in full; a cluster infobase is created empty and the first push loads every set in full."
+                "Create origin. With no arguments a file infobase is initialized from the project's CONFIGURATION source set and a cluster infobase is created empty. For a new file infobase use empty:true or input with a workspace-relative .cf (applied configuration) or .dt (configuration and data). These two forms require no source set and refuse an existing infobase."
             }
             RunIntent::SourceImport => {
                 "Push source sets and apply the database configuration, or delete an installed extension. Before loading a set the runner checks the infobase generation and refuses if the infobase moved ahead or this working copy has no memory of it; force:true overwrites the infobase instead. noApply is unavailable."
@@ -148,7 +148,7 @@ impl RunOperation {
             }
             RunIntent::SourceImport => Some("source push applies the database configuration; the generation check covers only the sets the runner loads, force:true overwrites the infobase without it, and noApply:true is unavailable"),
             RunIntent::SourceExport => Some("pull exports one source set with the runner; without force the runner chooses a partial or full export by its memory of earlier exchanges, force:true exports in full and replaces uncommitted and untracked files; Unica keeps no copy of the previous sources, and a failed export may leave a partial target"),
-            RunIntent::InfobaseCreate => Some("creates an absent infobase; a file infobase gets the main configuration of the project from its sources, a cluster infobase is created empty; the answer names whether sources were loaded (initializesSources)"),
+            RunIntent::InfobaseCreate => Some("origin only; empty:true and input are file-only creation modes. The answer identifies the chosen mode and input. With no arguments initializesSources reports whether the project's source set was loaded."),
             _ => None,
         }
     }
@@ -218,8 +218,12 @@ impl RunOperation {
             RunIntent::InfobaseCreate => Some(json!({
                 "type": "object",
                 "additionalProperties": false,
-                "properties": {},
-                "required": []
+                "properties": {
+                    "empty": {"type":"boolean", "const":true, "description":"Create an empty file infobase."},
+                    "input": {"type":"string", "minLength":1, "pattern":"\\.([cC][fF]|[dD][tT])$", "description":"A workspace-relative, readable .cf or .dt for initial creation of a file infobase."}
+                },
+                "required": [],
+                "not": {"required":["empty","input"]}
             })),
             RunIntent::ArtifactBuild => Some(json!({
                 "type": "object",
@@ -290,7 +294,7 @@ pub struct RunnerContract {
 pub const DEBUG_SERVER_START_CONTRACT_VERSION: u8 = 2;
 
 pub const PINNED_RUNNER: RunnerContract = RunnerContract {
-    version: "0.19.2",
+    version: "0.19.6",
     interactive_login: true,
     debug_server_start_v2: true,
 };
@@ -1457,7 +1461,7 @@ mod tests {
     }
 
     #[test]
-    fn v13_infobase_create_is_implemented_without_arguments() {
+    fn v13_infobase_create_publishes_mutually_exclusive_initial_contents() {
         let catalog =
             catalog_for(SurfaceRelease::V13).expect("v0.13 catalog must be test-loadable");
         let create = catalog
@@ -1472,11 +1476,13 @@ mod tests {
             .args_schema()
             .expect("infobase.create publishes its args");
         assert_eq!(schema["additionalProperties"], false);
-        assert_eq!(schema["properties"], json!({}));
+        assert_eq!(schema["properties"]["empty"]["const"], true);
+        assert_eq!(schema["properties"]["input"]["type"], "string");
+        assert_eq!(schema["not"]["required"], json!(["empty", "input"]));
         assert_eq!(
             schema["required"],
             json!([]),
-            "соединение задаёт проектный файл, аргументов у создания базы нет"
+            "the original source-based call takes an empty argument object"
         );
     }
 
