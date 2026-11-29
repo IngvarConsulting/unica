@@ -220,7 +220,8 @@ cargo update --workspace --offline
 
 The version lives in several files because each is read by a different consumer:
 Cargo compiles it into the binaries, the three host manifests ship it to Codex,
-Claude Code and ZCode, and the tools lock pins it beside the third-party tools.
+Claude Code and ZCode, the bundle manifest ships it to DeepSeek Harness, and
+the tools lock pins it beside the third-party tools.
 They are separate artifacts, so it cannot live in one file — but it is written
 by one command and enforced by one check, `scripts/ci/check-version-contract.py`,
 which fails the build if any of them drift apart.
@@ -407,7 +408,7 @@ Consumers choose what they follow when they add the marketplace:
   version and stays on it. The catalog inside a candidate's tag is the `next`
   one, named `unica-next`, so its plugin is `unica@unica-next`. Tags
   `v0.9.1` through `v0.13.0-rc.5` carry the previous version's catalog and
-  install it, not their own: install those versions by branch. A marketplace
+  install that previous release. A marketplace
   of the same name already added by branch is removed first
   (`marketplace remove`), then added by tag.
 
@@ -619,7 +620,7 @@ tag by hand.
 | Publish run failed at the install checks | The candidate does not install as a consumer | Fix forward; the version is burnt, the catalog never moved |
 | `stage` fails with `vX.Y.Z-rc.N is older than vA.B.C` | A newer release or candidate is already served | The candidate is stale; tag the next `-rc.N` of a newer version |
 | `anchor` or `promote` fails comparing an existing `vX` or `candidate-vX` | The version was already published with different bytes | Never move the tag; release the next patch |
-| `--ref vX` installs the previous version | `vX` is one of `v0.9.1` through `v0.13.0-rc.5`: those tags name the staging commit, whose catalog still named the previous release | Expected for those tags; add the marketplace by branch |
+| `--ref vX` installs the previous version | `vX` is one of `v0.9.1` through `v0.13.0-rc.5`: those tags name the staging commit, whose catalog still named the previous release | Expected for these immutable tags. The `main` and `next` branches track the current release in each channel. |
 | Packaging fails with `release tag vX.Y.Z != vA.B.C` | The tagged commit does not declare X.Y.Z: the button's version commit and its tag disagree | A defect in the button script; that version is burnt — fix the script and take the next number |
 | `Verify marketplace` red after the catalog moved, at `previous-stable-upgrade` with `git clone marketplace source timed out after 30s` | Codex re-clones the whole marketplace on `plugin marketplace upgrade`; a clone that misses its own 30s budget leaves the stale local catalog, which then installs the previous version | Transient. `gh run rerun <run-id> --failed`. Consumers are unaffected: the catalog is already correct and the pipeline's own upgrade checks passed before promote |
 | Consumers still report the old version | The publish run did not finish | Check its failed stage and rerun |
