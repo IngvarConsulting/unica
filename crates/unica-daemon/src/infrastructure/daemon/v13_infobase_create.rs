@@ -103,13 +103,26 @@ impl PreparedInfobaseCreate {
                     "infobase.create requires dryRun: true to preview or dryRun: false to execute",
                 )
             })?;
-        let context =
-            discover_workspace(Some(PathBuf::from(request.workspace_hint()))).map_err(|error| {
+        let mut context = discover_workspace(Some(PathBuf::from(request.workspace_hint())))
+            .map_err(|error| {
                 reject(
                     RefusalCode::ProviderUnavailable,
                     format!("workspace discovery failed: {error}"),
                 )
             })?;
+        if file.is_some() {
+            // The host may name the workspace through an alias. Bind the runner and
+            // the no-follow input reads to the same physical root.
+            context.workspace_root = unica_workspace::paths::normalize_path_identity(
+                &context.workspace_root,
+            )
+            .map_err(|_| {
+                reject(
+                    RefusalCode::InvalidState,
+                    "the selected workspace directory cannot be resolved",
+                )
+            })?;
+        }
         Ok(Self {
             dry_run,
             context,
@@ -969,7 +982,13 @@ mod tests {
     }
 
     fn workspace() -> tempfile::TempDir {
-        let root = tempfile::tempdir().unwrap();
+        let parent =
+            unica_workspace::paths::normalize_path_identity(&std::env::temp_dir()).unwrap();
+        workspace_in(&parent)
+    }
+
+    fn workspace_in(parent: &Path) -> tempfile::TempDir {
+        let root = tempfile::tempdir_in(parent).unwrap();
         fs::write(
             root.path().join(CONFIG_NAME),
             "format: DESIGNER\ninfobase:\n  connection: 'File=build/ib'\n",

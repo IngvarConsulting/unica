@@ -1,5 +1,6 @@
 use super::*;
 use crate::infrastructure::daemon::runner::VERSION;
+use unica_workspace::test_support::native::create_directory_alias;
 
 #[derive(Clone, Copy)]
 enum Apply {
@@ -118,13 +119,14 @@ fn an_existing_target_that_races_apply_or_an_invalid_step_never_confirms_creatio
 }
 
 fn seeded(root: &Path, args: Value, dry: bool) -> PreparedInfobaseCreate {
-    let mut item = prepared(root, dry);
-    item.file = file::Seed::parse(args.as_object().unwrap()).unwrap();
-    item.call = json!({"op":OPERATION,"args":args,"dryRun":dry})
-        .as_object()
-        .unwrap()
-        .clone();
-    item
+    let request = InvocationRequest::new(
+        ToolIdentity::Run,
+        json!({"op": OPERATION, "args": args, "dryRun": dry}),
+        root.display().to_string(),
+        5_000,
+    )
+    .unwrap();
+    PreparedInfobaseCreate::parse(&request).unwrap()
 }
 
 fn execute(root: &Path, args: Value, dry: bool, runner: &FileRunner) -> DomainResult {
@@ -135,6 +137,63 @@ fn execute(root: &Path, args: Value, dry: bool, runner: &FileRunner) -> DomainRe
         &tool(root),
         VERSION,
     )
+}
+
+/// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
+#[test]
+fn medium_seed_previews_use_the_physical_project_under_a_host_directory_alias() {
+    let parent = workspace();
+    let project = workspace_in(parent.path());
+    let links = tempfile::tempdir().unwrap();
+    let alias = links.path().join("host-temp");
+    create_directory_alias(parent.path(), &alias).unwrap();
+    let hint = alias.join(project.path().file_name().unwrap());
+    let runner = FileRunner::new(project.path(), Apply::Create);
+
+    for input in ["seed.cf", "seed.dt"] {
+        fs::write(project.path().join(input), b"input bytes").unwrap();
+        let preview = execute(&hint, json!({"input": input}), true, &runner);
+        assert!(preview.ok, "{preview:?}");
+        let data = preview.data.unwrap();
+        assert_eq!(data["state"], "planned");
+        assert_eq!(data["input"], input);
+        assert_eq!(data["inputBytes"], 11);
+        let calls = runner.calls.lock().unwrap();
+        let args = calls.last().unwrap();
+        for (flag, expected) in [
+            ("--config", project.path().join(CONFIG_NAME)),
+            ("--input", project.path().join(input)),
+        ] {
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair[0] == flag && Path::new(&pair[1]) == expected),
+                "{args:?}"
+            );
+        }
+    }
+    assert_eq!(runner.writers(), 0);
+    assert_eq!(runner.calls.lock().unwrap().len(), 2);
+}
+
+/// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
+#[test]
+fn medium_a_directory_link_inside_the_seed_path_is_refused_before_calling_the_runner() {
+    let project = workspace();
+    let inputs = project.path().join("inputs");
+    fs::create_dir(&inputs).unwrap();
+    fs::write(inputs.join("seed.cf"), b"input bytes").unwrap();
+    create_directory_alias(&inputs, &project.path().join("linked-inputs")).unwrap();
+
+    let runner = FileRunner::new(project.path(), Apply::Create);
+    let refusal = execute(
+        project.path(),
+        json!({"input": "linked-inputs/seed.cf"}),
+        true,
+        &runner,
+    );
+    assert!(!refusal.ok, "{refusal:?}");
+    assert_eq!(refusal.diagnostics[0]["code"], "bad_value");
+    assert!(runner.calls.lock().unwrap().is_empty());
 }
 
 /// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
