@@ -671,6 +671,7 @@ operation_descriptors!(
     (InterfaceOperation::HomePageSet),
     (CodeOperation::Insert),
     (CodeOperation::Replace),
+    (CodeOperation::Delete),
     (EventOperation::Implement),
 );
 
@@ -1577,6 +1578,7 @@ mod tests {
             "homePage.set",
             "code.insert",
             "code.replace",
+            "code.delete",
             "event.implement",
         ];
         let registry = crate::apply::operation_registry();
