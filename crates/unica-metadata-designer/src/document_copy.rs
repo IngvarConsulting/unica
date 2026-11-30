@@ -5,12 +5,15 @@ use roxmltree::{Document, Node};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
+use unica_address::kinds::NodeKind;
 use unica_metadata::identifier::is_1c_identifier;
 use unica_metadata::validation_subject::{MetadataChildProfile, MetadataTemplateType};
 use unica_source_designer::format_profile::is_writable_root_version;
 use unica_source_designer::registration::seeded_uuid;
 use unica_source_designer::roots::root_version_literal;
 use uuid::Uuid;
+
+mod ordinary;
 
 const CFG: &str = "http://v8.1c.ru/8.1/data/enterprise/current-config";
 const FORM: &str = "http://v8.1c.ru/8.3/xcf/logform";
@@ -45,7 +48,7 @@ fn xml_role<'a>(path: &'a Path, source_name: &'a str) -> Result<Option<XmlRole<'
             ("Template", file.trim_end_matches(".xml"))
         }
         ["Documents", owner, "Forms", _, "Ext", "Form.xml"] if *owner == source_name => {
-            return Ok(Some(XmlRole::ManagedForm))
+            return Ok(Some(XmlRole::ManagedForm));
         }
         ["Documents", owner, tail @ ..]
             if *owner == source_name
@@ -55,14 +58,14 @@ fn xml_role<'a>(path: &'a Path, source_name: &'a str) -> Result<Option<XmlRole<'
             return Err(format!(
                 "unsupported document child descriptor {}",
                 path.display()
-            ))
+            ));
         }
         ["Documents", owner, _, ..] if *owner == source_name => return Ok(None),
         _ => {
             return Err(format!(
                 "file is outside document {source_name}: {}",
                 path.display()
-            ))
+            ));
         }
     };
     Ok(Some(XmlRole::Metadata { kind, name }))
@@ -114,6 +117,7 @@ struct Children {
     registered_descriptors: BTreeSet<PathBuf>,
     observed_descriptors: BTreeSet<PathBuf>,
     forms: BTreeSet<PathBuf>,
+    ordinary_forms: BTreeSet<PathBuf>,
     templates: BTreeMap<PathBuf, String>,
     commands: BTreeSet<PathBuf>,
 }
@@ -128,9 +132,7 @@ impl Children {
                         self.forms.insert(path.with_extension(""));
                     }
                     MetadataChildProfile::OrdinaryForm => {
-                        return Err(
-                            "copying a document with an ordinary Form.bin is unsupported".into(),
-                        )
+                        self.ordinary_forms.insert(path.with_extension(""));
                     }
                     _ => return Err("expected a form profile".into()),
                 }
@@ -199,7 +201,12 @@ impl Children {
         admitted.insert(root.join("Ext/ObjectModule.bsl"));
         admitted.insert(root.join("Ext/ManagerModule.bsl"));
         let mut assets = BTreeSet::new();
-        for owner in std::iter::once(root).chain(self.forms.iter().map(PathBuf::as_path)) {
+        for owner in std::iter::once(root).chain(
+            self.forms
+                .iter()
+                .chain(&self.ordinary_forms)
+                .map(PathBuf::as_path),
+        ) {
             let help = owner.join("Ext/Help.xml");
             if let Some(bytes) = files.get(&help) {
                 for page in crate::validation::html_template_page_names(bytes)? {
@@ -221,6 +228,13 @@ impl Children {
             admitted.insert(body);
             admitted.insert(form.join(crate::edit::TYPED_FORM_MODULE_PATH));
             assets.insert(form.join("Ext/Form/Items"));
+        }
+        for form in &self.ordinary_forms {
+            let body = form.join(crate::edit::TYPED_ORDINARY_FORM_CONTENT_PATH);
+            if !files.contains_key(&body) {
+                return Err(format!("missing ordinary Form.bin at {}", body.display()));
+            }
+            admitted.insert(body);
         }
         for command in &self.commands {
             admitted.insert(command.join(crate::edit::TYPED_COMMAND_MODULE_PATH));
@@ -477,7 +491,9 @@ fn declarations(
             let category = n
                 .attribute("category")
                 .ok_or("generated type without category")?;
-            if !crate::template_catalog::metadata_generated_types_8_3_27("Document")
+            if !NodeKind::Document
+                .declaration()
+                .generated_types
                 .is_some_and(|types| types.contains(&(prefix, category)))
             {
                 return Err(format!(
@@ -559,12 +575,13 @@ fn generated_reference(
     let Some(target) = symbols.generated_names.get(&name.to_lowercase()) else {
         let mut parts = name.split('.');
         let prefix = parts.next().unwrap_or_default();
-        let document_type =
-            matches!(
-                prefix,
-                "DocumentTabularSection" | "DocumentTabularSectionRow"
-            ) || crate::template_catalog::metadata_generated_types_8_3_27("Document")
-                .is_some_and(|types| types.iter().any(|(known, _)| *known == prefix));
+        let document_type = matches!(
+            prefix,
+            "DocumentTabularSection" | "DocumentTabularSectionRow"
+        ) || NodeKind::Document
+            .declaration()
+            .generated_types
+            .is_some_and(|types| types.iter().any(|(known, _)| *known == prefix));
         if document_type
             && parts
                 .next()
@@ -792,7 +809,7 @@ pub fn copy_files(
                 .map_err(|e| format!("{}: {e}", path.display()))?;
             }
             XmlRole::ManagedForm if !root.has_tag_name((FORM, "Form")) => {
-                return Err(format!("expected a managed form in {}", path.display()))
+                return Err(format!("expected a managed form in {}", path.display()));
             }
             XmlRole::ManagedForm => {}
         }
@@ -806,6 +823,11 @@ pub fn copy_files(
             return Err("copied document UUID collision".into());
         }
     }
+    let ordinary_bodies: BTreeSet<_> = children
+        .ordinary_forms
+        .iter()
+        .map(|form| form.join(crate::edit::TYPED_ORDINARY_FORM_CONTENT_PATH))
+        .collect();
     let mut output = BTreeMap::new();
     for (path, bytes) in files {
         let copied = if let Some(mut edits) = changes.remove(&path) {
@@ -833,6 +855,14 @@ pub fn copy_files(
             }
             updated.push_str(&xml[cursor..]);
             updated.into_bytes()
+        } else if ordinary_bodies.contains(&path) {
+            ordinary::copy(
+                bytes,
+                &symbols,
+                seed,
+                path.to_str().ok_or("non-UTF-8 form path")?,
+            )
+            .map_err(|error| format!("{}: {error}", path.display()))?
         } else {
             bytes
         };

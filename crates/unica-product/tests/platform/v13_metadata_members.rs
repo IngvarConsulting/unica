@@ -596,3 +596,6 @@ fn public_document_copy_assigns_fresh_ids_when_the_previous_copy_was_renamed() {
     }
     mcp.finish();
 }
+
+#[path = "document_copy_ordinary.rs"]
+mod ordinary;

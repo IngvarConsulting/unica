@@ -556,7 +556,7 @@ pub fn metadata_object_copy() -> OperationContract {
         ),
         target: "The Document collection of an ordinary configuration: <source-set>:Document.",
         effect: "Copy the document and its owned resources, and register it under the new name.",
-        notes: "Use a registered document in the addressed source set and an unused 1C identifier. Documents may contain managed forms. Ordinary binary forms are unsupported.",
+        notes: "Use a registered document in the addressed source set and an unused 1C identifier. Managed forms and supported ordinary form layouts are copied with the document.",
         example_args: json!({"values":{"from":"main:Document.Source","name":"Copy"}}),
         help: METADATA_HELP,
         format_validators: &[],

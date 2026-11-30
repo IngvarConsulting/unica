@@ -55,6 +55,16 @@ impl RevisionArtifactPolicy {
             SourceSetKind::Configuration | SourceSetKind::Extension
         );
 
+        // Ordinary document forms are a platform-owned named binary body.
+        // Mutation planning separately proves registration, form type and bytes.
+        if source_kind == SourceSetKind::Configuration
+            && matches_exact(
+                &components,
+                &["Documents", "*", "Forms", "*", "Ext", "Form.bin"],
+            )
+        {
+            return RevisionArtifactDisposition::Content;
+        }
         if owns_configuration_collections
             && (matches_exact(&components, &["Ext", "ParentConfigurations.bin"])
                 || matches_exact(&components, &["XDTOPackages", "*", "Ext", "Package.bin"]))
@@ -224,6 +234,7 @@ pub(crate) mod tests {
             "Ext/Help/ru.html",
             "Ext/ParentConfigurations.bin",
             "XDTOPackages/Sample/Ext/Package.bin",
+            "Documents/Orders/Forms/Ordinary/Ext/Form.bin",
             "Catalogs/Items/Templates/Binary/Ext/Template.bin",
             "Catalogs/Items/Templates/Text/Ext/Template.txt",
             "Catalogs/Items/Templates/Html/Ext/Template/page.html",
@@ -257,6 +268,9 @@ pub(crate) mod tests {
             "CommonForms/Main/Ext/Template.bin",
             "CommonTemplates/Logo/Ext/Form/Items/asset.bin",
             "CommonTemplates/Logo/Ext/Help/ru.html",
+            "Loose/Documents/Orders/Forms/Fake/Ext/Form.bin",
+            "Documents/Orders/Templates/Fake/Ext/Form.bin",
+            "Documents/Orders/Forms/Fake/Ext/Other.bin",
             "Roles/Seller/Templates/Fake/Ext/Template.bin",
             "Roles/Seller/Forms/Fake/Ext/Form/Items/icon.png",
             "Roles/Seller/Ext/Help/ru.html",

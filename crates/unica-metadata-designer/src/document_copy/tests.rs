@@ -399,14 +399,14 @@ fn registrations_and_managed_form_bodies_must_agree_with_the_disk_image() {
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
-struct NativeFacts {
-    owned_ids: BTreeMap<String, Uuid>,
+pub(super) struct NativeFacts {
+    pub(super) owned_ids: BTreeMap<String, Uuid>,
     types: Vec<String>,
     references: Vec<String>,
     form_ids: Vec<(String, String, String)>,
 }
 
-fn native_facts(bytes: &[u8]) -> NativeFacts {
+pub(super) fn native_facts(bytes: &[u8]) -> NativeFacts {
     let doc = Document::parse(std::str::from_utf8(bytes).unwrap()).unwrap();
     let mut facts = NativeFacts::default();
     for node in doc.descendants().filter(Node::is_element) {
