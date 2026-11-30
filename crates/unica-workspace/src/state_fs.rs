@@ -574,8 +574,13 @@ pub fn flush_directory(directory: &StateDirectory) -> io::Result<()> {
 
 /// These operations are restricted to durable publication of retained history.
 /// The execution-store prototype keeps its own platform admission.
-pub fn verify_history_publication_directory(directory: &StateDirectory) -> io::Result<()> {
-    physical::verify_history_publication_directory(&directory.retained)
+#[cfg(windows)]
+pub fn verify_history_namespace_parent(directory: &StateDirectory) -> io::Result<()> {
+    directory.validate_named_identity()?;
+    filesystem::windows_history::verify_namespace_parent(
+        &directory.retained.try_clone_directory()?,
+    )?;
+    directory.validate_named_identity()
 }
 
 pub fn create_history_directory(

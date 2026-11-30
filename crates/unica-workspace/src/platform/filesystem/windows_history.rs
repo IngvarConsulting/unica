@@ -7,21 +7,23 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr;
-use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{GENERIC_ALL, GENERIC_WRITE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Security::Authorization::{
     GetSecurityInfo, SetSecurityInfo, SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    EqualSid, GetAce, GetSecurityDescriptorControl, GetSecurityDescriptorDacl, ACE_HEADER, ACL,
-    DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
+    EqualSid, GetAce, GetSecurityDescriptorControl, GetSecurityDescriptorDacl, IsWellKnownSid,
+    WinBuiltinAdministratorsSid, WinLocalSystemSid, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
+    DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FlushFileBuffers, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, ReOpenFile,
-    FILE_ADD_FILE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_FLAG_WRITE_THROUGH, FILE_LIST_DIRECTORY, FILE_NAME_OPENED, FILE_READ_ATTRIBUTES,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, READ_CONTROL,
-    SYNCHRONIZE, VOLUME_NAME_GUID, WRITE_DAC,
+    FlushFileBuffers, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, ReOpenFile, DELETE,
+    FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_WRITE_THROUGH, FILE_LIST_DIRECTORY, FILE_NAME_OPENED,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_WRITE_ATTRIBUTES, FILE_WRITE_EA, READ_CONTROL, SYNCHRONIZE, VOLUME_NAME_GUID, WRITE_DAC,
+    WRITE_OWNER,
 };
 
 const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
@@ -135,25 +137,98 @@ fn open_directory(parent: &File, name: &OsStr, access: u32, share: u32) -> io::R
     Ok(handle)
 }
 
-fn protected_acl(descriptor: PSECURITY_DESCRIPTOR) -> io::Result<*mut ACL> {
-    let mut control = 0;
-    let mut revision = 0;
+fn dacl(descriptor: PSECURITY_DESCRIPTOR) -> io::Result<*mut ACL> {
     let mut present = 0;
     let mut defaulted = 0;
     let mut acl = ptr::null_mut();
-    // SAFETY: descriptor is live and the requested results have writable storage.
-    if unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) } == 0
-        || unsafe { GetSecurityDescriptorDacl(descriptor, &mut present, &mut acl, &mut defaulted) }
-            == 0
+    // SAFETY: descriptor is live and the requested outputs are writable.
+    if unsafe { GetSecurityDescriptorDacl(descriptor, &mut present, &mut acl, &mut defaulted) } == 0
     {
         return Err(io::Error::last_os_error());
     }
-    if present == 0 || acl.is_null() || control & SE_DACL_PROTECTED == 0 {
-        return Err(invalid(
-            "legacy directory has an unprotected or missing DACL",
-        ));
+    if present == 0 || acl.is_null() {
+        return Err(invalid("history directory has no restrictive DACL"));
     }
     Ok(acl)
+}
+
+fn protected_acl(descriptor: PSECURITY_DESCRIPTOR) -> io::Result<*mut ACL> {
+    let mut control = 0;
+    let mut revision = 0;
+    // SAFETY: descriptor is live and the requested outputs are writable.
+    if unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if control & SE_DACL_PROTECTED == 0 {
+        return Err(invalid("legacy directory has an unprotected DACL"));
+    }
+    dacl(descriptor)
+}
+
+fn read_ace(acl: *mut ACL, ordinal: u32) -> io::Result<*const ACE_HEADER> {
+    let mut ace = ptr::null_mut();
+    // SAFETY: the index is within the live Windows ACL.
+    if unsafe { GetAce(acl, ordinal, &mut ace) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(ace.cast())
+}
+
+/// The old provider and the user archive parent can inherit ordinary profile
+/// rights. Read and traversal by another principal cannot replace a child
+/// name. Only the user and the OS principals that administer their files may
+/// alter this namespace.
+pub(crate) fn verify_namespace_parent(directory: &File) -> io::Result<()> {
+    const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+    const ACCESS_DENIED_ACE_TYPE: u8 = 1;
+    const NAME_MUTATION: u32 = FILE_ADD_FILE
+        | FILE_ADD_SUBDIRECTORY
+        | FILE_DELETE_CHILD
+        | FILE_WRITE_ATTRIBUTES
+        | FILE_WRITE_EA
+        | DELETE
+        | WRITE_DAC
+        | WRITE_OWNER
+        | GENERIC_WRITE
+        | GENERIC_ALL;
+    verify_local_ntfs(directory)?;
+    let token = super::ProcessToken::current_user()?;
+    let user = token.user_sid();
+    let descriptor = security(directory, user)?;
+    let acl = dacl(descriptor.0)?;
+    // SAFETY: ACL points to the live security descriptor.
+    let count = unsafe { (*acl).AceCount };
+    for ordinal in 0..u32::from(count) {
+        let ace = read_ace(acl, ordinal)?;
+        // SAFETY: read_ace returned the header for the given index.
+        let header = unsafe { &*ace };
+        if u32::from(header.AceFlags) & INHERIT_ONLY_ACE != 0
+            || header.AceType == ACCESS_DENIED_ACE_TYPE
+        {
+            continue;
+        }
+        let private_names = if header.AceType == ACCESS_ALLOWED_ACE_TYPE {
+            // SAFETY: the header identifies an ACCESS_ALLOWED_ACE and the
+            // operating system returned its validated SID in the same ACL.
+            let allowed = unsafe { &*ace.cast::<ACCESS_ALLOWED_ACE>() };
+            let sid: PSID = (&raw const allowed.SidStart).cast_mut().cast();
+            allowed.Mask & NAME_MUTATION == 0
+                || unsafe {
+                    EqualSid(sid, user) != 0
+                        || IsWellKnownSid(sid, WinLocalSystemSid) != 0
+                        || IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0
+                }
+        } else {
+            false
+        };
+        if !private_names {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "a different principal may alter the history namespace",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn security(handle: &impl AsRawHandle, user: PSID) -> io::Result<super::LocalSecurityDescriptor> {
@@ -203,16 +278,8 @@ fn same_acl(actual: *mut ACL, expected: *mut ACL) -> io::Result<bool> {
         return Ok(false);
     }
     for ordinal in 0..u32::from(count) {
-        let read = |acl| -> io::Result<*const ACE_HEADER> {
-            let mut ace = ptr::null_mut();
-            // SAFETY: the index is within both validated ACLs.
-            if unsafe { GetAce(acl, ordinal, &mut ace) } == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(ace.cast())
-        };
-        let left = read(actual)?;
-        let right = read(expected)?;
+        let left = read_ace(actual, ordinal)?;
+        let right = read_ace(expected, ordinal)?;
         // SAFETY: GetAce returned allocated ACEs. AceSize includes the complete
         // type, flags, access mask and SID of each entry.
         let matches = unsafe {
@@ -321,7 +388,44 @@ mod tests {
         create_owner_only_directory_child, open_absolute_directory_path_nofollow,
         open_directory_child_nofollow, rename_no_replace,
     };
-    use windows_sys::Win32::Storage::FileSystem::DELETE;
+
+    /// rule: INV.PKG.RETAINED-HISTORY-READER
+    #[test]
+    fn only_trusted_principals_can_replace_an_archive_or_origin_name() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap();
+        let parent = open_absolute_directory_path_nofollow(&root).unwrap();
+        let name = OsStr::new("profile-like");
+        drop(create_owner_only_directory_child(&parent, name).unwrap());
+        let handle = open_directory(
+            &parent,
+            name,
+            METADATA_ACCESS | WRITE_DAC | SYNCHRONIZE,
+            SHARE_ALL,
+        )
+        .map(File::from)
+        .unwrap();
+
+        let profile =
+            |sid: &str| format!("D:P(A;;FA;;;{sid})(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x00100020;;;WD)");
+        let profile_acl = OwnerOnlySecurityAttributes::for_current_user(profile).unwrap();
+        apply_protected_acl(&handle, &profile_acl).unwrap();
+        let allowed = verify_namespace_parent(&handle);
+        let shared_acl = OwnerOnlySecurityAttributes::for_current_user(|sid| {
+            format!("{}(A;;0x00000040;;;WD)", profile(sid))
+        })
+        .unwrap();
+        apply_protected_acl(&handle, &shared_acl).unwrap();
+        let denied = verify_namespace_parent(&handle);
+        apply_protected_acl(
+            &handle,
+            &OwnerOnlySecurityAttributes::current_user().unwrap(),
+        )
+        .unwrap();
+
+        allowed.unwrap();
+        assert_eq!(denied.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
 
     /// rule: INV.PKG.RETAINED-HISTORY-READER
     #[test]

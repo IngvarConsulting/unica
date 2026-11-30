@@ -290,6 +290,8 @@ fn publish(
     publisher: Option<refusal::Publisher<'_>>,
 ) -> io::Result<()> {
     check_time(cutoff)?;
+    #[cfg(windows)]
+    state_fs::verify_history_namespace_parent(provider)?;
     vault.verify_owner_only()?;
     let handle = state_fs::open_state_ownership_lock(
         &vault.open_retained_handle()?,

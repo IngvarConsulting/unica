@@ -104,13 +104,6 @@ impl PublicationDomain {
     }
 }
 
-pub(crate) fn verify_history_publication_directory(
-    directory: &RetainedDirectoryCapability,
-) -> io::Result<()> {
-    directory.validate_named_identity()?;
-    PublicationDomain::RetainedHistory.check(directory)
-}
-
 pub(crate) fn verify_owner_only_directory(
     directory: &RetainedDirectoryCapability,
 ) -> io::Result<()> {

@@ -68,13 +68,19 @@ fn open_vault(
         let base = open_child(&home, OsStr::new(".unica"), create)?;
         #[cfg(not(windows))]
         state_fs::verify_directory_file_exchange_parent(&base)?;
-        #[cfg(windows)]
-        state_fs::verify_history_publication_directory(&base)?;
         base
     } else {
         StateDirectory::open(base)?
     };
+    #[cfg(windows)]
+    if create {
+        state_fs::verify_history_namespace_parent(&base)?;
+    }
     let root = private_child(&base, name, create)?;
+    #[cfg(windows)]
+    if !create {
+        state_fs::verify_history_namespace_parent(&base)?;
+    }
     let id = u128::from_be_bytes(provider.identity().stable_bytes());
     let bound = private_child(&root, OsStr::new(&format!("{id:032x}")), create)?;
     for observed in &before {

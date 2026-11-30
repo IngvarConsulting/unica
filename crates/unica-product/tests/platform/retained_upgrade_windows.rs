@@ -3,10 +3,11 @@ use super::frontend_process::{
     OwnedProcess, StdioFrontend,
 };
 use super::frontend_restart::spawn_task_daemon_command;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 use unica_artifact_delivery::HostTarget;
@@ -56,18 +57,74 @@ fn previous_result(
 ) -> (uuid::Uuid, Value) {
     fs::create_dir(control).unwrap();
     let mut command = Command::new(std::env::current_exe().unwrap());
-    command.env("UNICA_TASK_RESTART_IDLE_MS", "1000");
+    command.env("UNICA_TASK_RESTART_IDLE_MS", "4000");
     let mut previous = spawn_task_daemon_command(command, state, control, core.as_str());
-    let record =
-        parse_v5_endpoint_record(&fs::read(endpoint_path(state, core.as_str())).unwrap()).unwrap();
-    let mut owner =
-        V5DaemonProcessOwner::connect_before(record, Instant::now() + Duration::from_secs(5))
-            .unwrap();
     let legacy = DaemonStateDirectory::open(state, core).unwrap();
     drop(legacy.try_spawn_lock().unwrap().unwrap());
     drop(legacy);
     let task = uuid::Uuid::new_v4();
-    let task_id = task.to_string().parse().unwrap();
+    let task_probe = Peer {
+        state: state.to_owned(),
+        control: control.to_owned(),
+        workspace: workspace.to_owned(),
+        core: core.clone(),
+        daemon_pid: previous.0.id(),
+        task,
+    };
+    let mut peer = OwnedProcess(
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "retained_upgrade_windows::old_client_fixture",
+                "--ignored",
+            ])
+            .env(
+                "UNICA_WINDOWS_HISTORY_FIXTURE",
+                serde_json::to_string(&task_probe).unwrap(),
+            )
+            .spawn()
+            .unwrap(),
+    );
+    wait_until(
+        Duration::from_secs(15),
+        || peer.0.try_wait().unwrap().is_some(),
+        "client of the original build exited",
+    );
+    assert!(peer.0.wait().unwrap().success());
+    let result = serde_json::from_slice(&fs::read(control.join("terminal.json")).unwrap()).unwrap();
+    wait_until(
+        Duration::from_secs(10),
+        || previous.0.try_wait().unwrap().is_some(),
+        "old process idle exit",
+    );
+    assert!(previous.0.wait().unwrap().success());
+    (task, result)
+}
+
+#[derive(Deserialize, Serialize)]
+struct Peer {
+    state: PathBuf,
+    control: PathBuf,
+    workspace: PathBuf,
+    core: CoreIdentity,
+    daemon_pid: u32,
+    task: uuid::Uuid,
+}
+
+#[test]
+#[ignore = "helper process: an isolated client installs the old build identity"]
+fn old_client_fixture() {
+    let peer: Peer =
+        serde_json::from_str(&std::env::var("UNICA_WINDOWS_HISTORY_FIXTURE").unwrap()).unwrap();
+    let core = CoreIdentity::install(peer.core).unwrap();
+    let record =
+        parse_v5_endpoint_record(&fs::read(endpoint_path(&peer.state, core.as_str())).unwrap())
+            .unwrap();
+    assert_eq!(record.pid(), peer.daemon_pid);
+    let mut owner =
+        V5DaemonProcessOwner::connect_before(record, Instant::now() + Duration::from_secs(5))
+            .unwrap();
+    let task_id = peer.task.to_string().parse().unwrap();
     let request = V5InvocationRequest::new(
         uuid::Uuid::new_v4().to_string().parse().unwrap(),
         task_id,
@@ -76,7 +133,7 @@ fn previous_result(
             .as_object()
             .unwrap()
             .clone(),
-        unica_bootstrap::ResolvedWorkspace::launch_cwd(workspace.to_str().unwrap()),
+        unica_bootstrap::ResolvedWorkspace::launch_cwd(peer.workspace.to_str().unwrap()),
         7000,
     )
     .unwrap();
@@ -87,19 +144,12 @@ fn previous_result(
         panic!("old daemon did not hand off a durable Task");
     };
     assert_eq!(snapshot.task_id(), task_id);
-    fs::write(control.join("release"), b"done").unwrap();
+    fs::write(peer.control.join("release"), b"done").unwrap();
     let result = owner
         .wait_task_before(task_id, 5000, Instant::now() + Duration::from_secs(6))
         .unwrap();
-    let result = serde_json::to_value(result.completed_result().unwrap()).unwrap();
-    drop(owner);
-    wait_until(
-        Duration::from_secs(10),
-        || previous.0.try_wait().unwrap().is_some(),
-        "old process idle exit",
-    );
-    assert!(previous.0.wait().unwrap().success());
-    (task, result)
+    let result = serde_json::to_vec(result.completed_result().unwrap()).unwrap();
+    fs::write(peer.control.join("terminal.json"), result).unwrap();
 }
 
 fn read_task(mcp: &mut StdioFrontend, id: u64, task: uuid::Uuid) -> Value {

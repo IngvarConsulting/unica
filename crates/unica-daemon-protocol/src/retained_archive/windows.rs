@@ -113,6 +113,7 @@ fn prepare_generation(
     cutoff: Instant,
 ) -> io::Result<Manifest> {
     if let Some(previous) = open_generation(vault, &origin)? {
+        let mut can_remove = false;
         if let Some((seal, id)) = prior::<PreparedSeal>(&previous, INTENT, cutoff)? {
             // A Busy gate or a process exit can leave a complete copy behind.
             // It is usable only if it matches the freshly admitted live source.
@@ -129,6 +130,9 @@ fn prepare_generation(
                 sync_intent(&previous, INTENT, id)?;
                 return Ok(manifest);
             }
+            // The older generation is disposable only if its entire closure
+            // still matches the successful preparation.
+            can_remove = verify_prepared(&previous, &origin, &seal, cutoff).is_ok();
         }
 
         // The previous uncommitted generation can contain a partial copy or
@@ -144,10 +148,14 @@ fn prepare_generation(
             },
         )?;
         sync_intent(vault, &owner_intent, id)?;
-        let name = generation_name(&origin);
-        vault
-            .remove_retained_directory_tree_child(OsStr::new(&name), &previous)
-            .map_err(io::Error::other)?;
+        if can_remove {
+            let name = generation_name(&origin);
+            if let Err(error) =
+                vault.remove_retained_directory_tree_child(OsStr::new(&name), &previous)
+            {
+                eprintln!("unica daemon: obsolete Windows archive stage preserved ({error})");
+            }
+        }
     }
 
     let (generation, identity, digest) = write_archive(vault, source, &manifest, cutoff)?;
@@ -229,6 +237,7 @@ pub(super) fn verify_committed_seal(
     digest: &ArtifactSha256,
     cutoff: Instant,
 ) -> io::Result<FileIdentity> {
+    state_fs::verify_history_namespace_parent(provider)?;
     let live = format!("daemon-p5-{}", origin.core);
     if origin.provider != provider.identity().stable_bytes() {
         return Err(invalid("Windows archive belongs to a different provider"));
