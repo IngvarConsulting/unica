@@ -6,6 +6,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::Path;
 
+pub use crate::platform::filesystem::history::HistoryNamespaceFence;
 pub use crate::platform::filesystem::namespace_exchange::check_directory_file_exchange_support;
 pub use crate::platform::filesystem::retained_tree_removal::StateTreeRemovalError;
 pub use crate::platform::filesystem::FileIdentity;
@@ -572,6 +573,80 @@ pub fn flush_directory(directory: &StateDirectory) -> io::Result<()> {
     physical::flush_directory(&directory.retained)
 }
 
+/// These operations are restricted to durable publication of retained history.
+/// The execution-store prototype keeps its own platform admission.
+pub fn history_namespace_fence() -> io::Result<HistoryNamespaceFence> {
+    filesystem::history::namespace_fence()
+}
+
+pub fn verify_in_place_history_parent(directory: &StateDirectory) -> io::Result<()> {
+    directory.validate_named_identity()?;
+    filesystem::history::verify_namespace_parent(&directory.retained.try_clone_directory()?)?;
+    directory.validate_named_identity()
+}
+
+pub fn create_history_directory(
+    parent: &StateDirectory,
+    name: &OsStr,
+) -> io::Result<StateDirectory> {
+    physical::create_history_directory(&parent.retained, name)
+        .map(|retained| StateDirectory { retained })
+}
+
+pub fn flush_history_directory(directory: &StateDirectory) -> io::Result<()> {
+    physical::flush_history_directory(&directory.retained)
+}
+
+pub fn flush_history_file(file: &StateFile) -> io::Result<()> {
+    file.validate_named_identity()?;
+    filesystem::history::flush_regular(&file.retained.try_clone_file()?)?;
+    file.validate_named_identity()
+}
+
+pub fn open_existing_history_lock(parent: &StateHandle, name: &OsStr) -> io::Result<StateHandle> {
+    filesystem::history::open_existing_lock(&parent.file, name).map(|file| StateHandle { file })
+}
+
+pub fn observe_in_place_history_origin(
+    parent: &StateDirectory,
+    name: &OsStr,
+) -> io::Result<(FileIdentity, bool)> {
+    parent.validate_named_identity()?;
+    let origin = filesystem::history::observe(&parent.retained.try_clone_directory()?, name)?;
+    parent.validate_named_identity()?;
+    Ok(origin)
+}
+
+pub fn seal_in_place_history_origin(
+    parent: &StateDirectory,
+    name: &OsStr,
+    expected: FileIdentity,
+) -> io::Result<()> {
+    parent.validate_named_identity()?;
+    filesystem::history::seal(&parent.retained.try_clone_directory()?, name, expected)?;
+    parent.validate_named_identity()
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn restore_in_place_history_fixture(
+    parent: &StateDirectory,
+    name: &OsStr,
+    expected: FileIdentity,
+) -> io::Result<()> {
+    parent.validate_named_identity()?;
+    filesystem::history::restore_fixture(&parent.retained.try_clone_directory()?, name, expected)
+}
+
+pub fn resume_in_place_history_seal(
+    parent: &StateDirectory,
+    name: &OsStr,
+    expected: FileIdentity,
+) -> io::Result<()> {
+    parent.validate_named_identity()?;
+    filesystem::history::resume(&parent.retained.try_clone_directory()?, name, expected)?;
+    parent.validate_named_identity()
+}
+
 pub fn verify_directory_file_exchange_parent(parent: &StateDirectory) -> io::Result<()> {
     parent.validate_named_identity()?;
     filesystem::namespace_exchange::verify_parent(&parent.retained.try_clone_directory()?)
@@ -623,6 +698,10 @@ pub struct Stage(physical::Stage);
 impl Stage {
     pub fn create(parent: &StateDirectory, name: &OsStr) -> io::Result<Self> {
         physical::Stage::create(&parent.retained, name).map(Self)
+    }
+
+    pub fn create_history(parent: &StateDirectory, name: &OsStr) -> io::Result<Self> {
+        physical::Stage::create_history(&parent.retained, name).map(Self)
     }
 
     pub fn seal(self) -> io::Result<SealedStage> {
@@ -686,8 +765,8 @@ impl DirectoryCursor {
 }
 
 pub use filesystem::{
-    is_file_lock_contended, replace_file_atomically, short_private_runtime_dir,
-    sync_parent_directory,
+    is_file_lock_contended, is_file_sharing_violation, replace_file_atomically,
+    short_private_runtime_dir, sync_parent_directory,
 };
 
 /// Existing physical-publication fault fixtures for execution integration tests.

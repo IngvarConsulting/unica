@@ -5,6 +5,7 @@ mod closure;
 mod location;
 mod refusal;
 mod startup;
+mod windows;
 #[cfg(any(test, feature = "test-support"))]
 pub use startup::official_predecessor_for_test;
 pub use startup::prepare_official_predecessor;
@@ -16,7 +17,8 @@ mod tests;
 
 use crate::client_v5::{TaskObservationStage, TaskObservationTimer, V5TaskExchangeError};
 use crate::identity::CoreIdentity;
-use crate::legacy_fence::{self, LegacyFenceRequest};
+use crate::legacy_fence;
+use crate::legacy_fence::LegacyFenceRequest;
 use crate::protocol_v5::V5DaemonErrorCode as Code;
 use closure::Closure;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -34,7 +36,9 @@ use unica_execution::retained_history::{
     V5_RETAINED_TASK_CODEC,
 };
 use unica_execution_contract::invocation::TaskId;
-use unica_workspace::state_fs::{self, FileIdentity, PublishMode, Stage, StateDirectory};
+use unica_workspace::state_fs::{
+    self, FileIdentity, HistoryNamespaceFence, PublishMode, Stage, StateDirectory,
+};
 use uuid::Uuid;
 type CapacityCheck = fn(&state_fs::StateHandle) -> io::Result<bool>;
 
@@ -58,7 +62,7 @@ fn sync_publication_parent(parent: &StateDirectory) -> io::Result<()> {
     if FAIL_SYNC.with(|fault| fault.get() == Some(parent.identity())) {
         return Err(io::Error::other("injected archive parent sync failure"));
     }
-    state_fs::flush_directory(parent)
+    state_fs::flush_history_directory(parent)
 }
 
 #[cfg(test)]
@@ -99,11 +103,16 @@ struct Manifest {
 }
 
 impl Manifest {
-    fn inspect(source: &StateDirectory, origin: &Origin, cutoff: Instant) -> io::Result<Self> {
+    fn inspect(
+        source: &StateDirectory,
+        origin: &Origin,
+        cutoff: Instant,
+        released_endpoint: Option<&CoreIdentity>,
+    ) -> io::Result<Self> {
         let tasks = inspect_v5_archive_origin(source, origin.core.digest(), cutoff)
             .map_err(|_| invalid("unsupported or incomplete v5 Task history"))?;
         Ok(Self {
-            raw: Closure::scan(source, cutoff)?,
+            raw: Closure::scan(source, cutoff, released_endpoint)?,
             tasks,
             origin: origin.clone(),
             protocol: 5,
@@ -206,7 +215,7 @@ fn publish_json<T: Serialize>(
     value: &T,
     mode: PublishMode,
 ) -> io::Result<FileIdentity> {
-    let mut stage = Stage::create(root, OsStr::new(&format!(".stage.{}", Uuid::new_v4())))?;
+    let mut stage = Stage::create_history(root, OsStr::new(&format!(".stage.{}", Uuid::new_v4())))?;
     {
         let mut buffered = io::BufWriter::new(&mut stage);
         serde_json::to_writer(&mut buffered, value).map_err(io::Error::other)?;
@@ -216,7 +225,7 @@ fn publish_json<T: Serialize>(
         .seal()?
         .publish(OsStr::new(name), mode)
         .map_err(io::Error::other)?;
-    state_fs::flush_directory(root)?;
+    state_fs::flush_history_directory(root)?;
     Ok(published.identity())
 }
 
@@ -286,6 +295,10 @@ fn publish(
     publisher: Option<refusal::Publisher<'_>>,
 ) -> io::Result<()> {
     check_time(cutoff)?;
+    let fence = state_fs::history_namespace_fence()?;
+    if fence == HistoryNamespaceFence::InPlaceAcl {
+        state_fs::verify_in_place_history_parent(provider)?;
+    }
     vault.verify_owner_only()?;
     let handle = state_fs::open_state_ownership_lock(
         &vault.open_retained_handle()?,
@@ -309,10 +322,12 @@ fn publish(
         .iter()
         .find(|entry| &entry.origin.core == core)
     {
-        legacy_fence::verify_committed_marker(
+        verify_committed_seal(
             provider,
-            &selection.origin.fence_request(),
+            vault,
+            &selection.origin,
             &selection.digest,
+            cutoff,
         )?;
         sync_publication_parent(vault)?;
         return Ok(());
@@ -341,18 +356,12 @@ fn publish(
     };
     // A previous process can leave a readable file before its directory sync.
     // Both the exact intent and the directory entry must survive the exchange.
-    let confirmed = vault.retain_regular_child(OsStr::new(&intent))?;
-    if confirmed.identity() != expected {
-        return Err(invalid("legacy intent was replaced"));
-    }
-    confirmed.open_retained_handle()?.sync_all()?;
-    sync_publication_parent(vault)?;
-    confirmed.validate_named_identity()?;
-    let request = origin.fence_request();
-    let mut admitted = None;
-    let fenced = legacy_fence::seal_or_resume_retained(provider, &request, |_, source| {
-        refusal::qualify(publisher, provider, vault, &origin, source, cutoff, || {
-            let manifest = Manifest::inspect(source, &origin, cutoff)?;
+    sync_intent(vault, &intent, expected)?;
+    let admit = |origin: &Origin, source: &StateDirectory| {
+        refusal::qualify(publisher, provider, vault, origin, source, cutoff, || {
+            let released_endpoint =
+                (fence == HistoryNamespaceFence::InPlaceAcl).then_some(&origin.core);
+            let manifest = Manifest::inspect(source, origin, cutoff, released_endpoint)?;
             let digest = manifest.digest()?;
             // A conflicting UUID cannot be made a readable legacy route.
             let mut ambiguous = false;
@@ -388,45 +397,21 @@ fn publish(
             {
                 return Err(refusal::unsupported_authority());
             }
-            admitted = Some(manifest);
-            Ok(digest)
+            Ok(manifest)
         })
-    })
-    .map_err(|failure| match failure {
-        legacy_fence::FenceError::Busy => io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "previous daemon still owns its history",
-        ),
-        legacy_fence::FenceError::Admission(error) | legacy_fence::FenceError::Io(error) => error,
-        legacy_fence::FenceError::IdentityMismatch => invalid("legacy fence identity changed"),
-    })?;
-    let manifest = admitted.ok_or_else(|| invalid("archive was not admitted"))?;
-    let generation =
-        closure::directory(vault, OsStr::new(&format!("archive-{}", origin.generation)))?;
-    let raw = closure::directory(&generation, OsStr::new("raw"))?;
-    manifest
-        .raw
-        .copy_to(fenced.retained_source(), &raw, cutoff)?;
-    if Manifest::inspect(&raw, &origin, cutoff)? != manifest {
-        return Err(invalid("archived v5 records disagree with their origin"));
-    }
-    if prior::<Manifest>(&generation, "manifest.json", cutoff)?.is_none() {
-        publish_json(
-            &generation,
-            "manifest.json",
-            &manifest,
-            PublishMode::CreateNew,
-        )?;
-    }
-    let (written, _, bytes_digest) = load::<Manifest>(&generation, "manifest.json", cutoff)?;
-    if written != manifest || bytes_digest != *fenced.closure_digest() {
-        return Err(invalid(
-            "published manifest does not match the sealed origin",
-        ));
-    }
-    let digest = bytes_digest;
-    legacy_fence::verify_committed_marker(provider, &request, &digest)
-        .map_err(|_| invalid("legacy marker is not committed"))?;
+    };
+    let manifest = match fence {
+        HistoryNamespaceFence::ExchangeNames => {
+            prepare_exchanged_archive(provider, vault, &origin, cutoff, admit)?
+        }
+        HistoryNamespaceFence::InPlaceAcl => {
+            windows::prepare_archive(provider, vault, origin, expected, cutoff, admit)?
+        }
+    };
+    let origin = manifest.origin.clone();
+    let digest = manifest.digest()?;
+    verify_committed_seal(provider, vault, &origin, &digest, cutoff)
+        .map_err(|_| invalid("legacy seal is not committed"))?;
     index
         .routes
         .extend(manifest.tasks.iter().map(|entry| Route {
@@ -439,6 +424,104 @@ fn publish(
     index.validate(provider)?;
     check_time(cutoff)?;
     publish_json(vault, "index-v1.json", &index, mode).map(|_| ())
+}
+
+fn sync_intent(vault: &StateDirectory, name: &str, expected: FileIdentity) -> io::Result<()> {
+    let confirmed = vault.retain_regular_child(OsStr::new(name))?;
+    if confirmed.identity() != expected {
+        return Err(invalid("legacy intent was replaced"));
+    }
+    state_fs::flush_history_file(&confirmed)?;
+    sync_publication_parent(vault)?;
+    confirmed.validate_named_identity()
+}
+
+fn generation_name(origin: &Origin) -> String {
+    format!("archive-{}", origin.generation)
+}
+
+fn write_archive(
+    vault: &StateDirectory,
+    source: &StateDirectory,
+    manifest: &Manifest,
+    cutoff: Instant,
+    released_endpoint: Option<&CoreIdentity>,
+) -> io::Result<(StateDirectory, FileIdentity, ArtifactSha256)> {
+    let generation = closure::directory(vault, OsStr::new(&generation_name(&manifest.origin)))?;
+    let raw = closure::directory(&generation, OsStr::new("raw"))?;
+    manifest
+        .raw
+        .copy_to(source, &raw, cutoff, released_endpoint)?;
+    if Manifest::inspect(&raw, &manifest.origin, cutoff, None)? != *manifest {
+        return Err(invalid("archived v5 records disagree with their origin"));
+    }
+    if prior::<Manifest>(&generation, "manifest.json", cutoff)?.is_none() {
+        publish_json(
+            &generation,
+            "manifest.json",
+            manifest,
+            PublishMode::CreateNew,
+        )?;
+    }
+    let (written, identity, bytes_digest) = load::<Manifest>(&generation, "manifest.json", cutoff)?;
+    if written != *manifest || bytes_digest != manifest.digest()? {
+        return Err(invalid(
+            "published manifest does not match the admitted origin",
+        ));
+    }
+    Ok((generation, identity, bytes_digest))
+}
+
+fn prepare_exchanged_archive(
+    provider: &StateDirectory,
+    vault: &StateDirectory,
+    origin: &Origin,
+    cutoff: Instant,
+    admit: impl FnOnce(&Origin, &StateDirectory) -> io::Result<Manifest>,
+) -> io::Result<Manifest> {
+    let mut manifest = None;
+    let fenced =
+        legacy_fence::seal_or_resume_retained(provider, &origin.fence_request(), |_, source| {
+            let admitted = admit(origin, source)?;
+            let digest = admitted.digest()?;
+            manifest = Some(admitted);
+            Ok(digest)
+        })
+        .map_err(|failure| match failure {
+            legacy_fence::FenceError::Busy => io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "previous daemon still owns its history",
+            ),
+            legacy_fence::FenceError::Admission(error) | legacy_fence::FenceError::Io(error) => {
+                error
+            }
+            legacy_fence::FenceError::IdentityMismatch => invalid("legacy fence identity changed"),
+        })?;
+    let manifest = manifest.ok_or_else(|| invalid("archive was not admitted"))?;
+    let (_, _, digest) = write_archive(vault, fenced.retained_source(), &manifest, cutoff, None)?;
+    if digest != *fenced.closure_digest() {
+        return Err(invalid(
+            "published manifest does not match the sealed origin",
+        ));
+    }
+    Ok(manifest)
+}
+
+fn verify_committed_seal(
+    provider: &StateDirectory,
+    vault: &StateDirectory,
+    origin: &Origin,
+    digest: &ArtifactSha256,
+    cutoff: Instant,
+) -> io::Result<FileIdentity> {
+    match state_fs::history_namespace_fence()? {
+        HistoryNamespaceFence::ExchangeNames => {
+            legacy_fence::verify_committed_marker(provider, &origin.fence_request(), digest)
+        }
+        HistoryNamespaceFence::InPlaceAcl => {
+            windows::verify_committed_seal(provider, vault, origin, digest, cutoff)
+        }
+    }
 }
 
 enum Lookup {
@@ -487,20 +570,21 @@ fn read_current_result(
             else {
                 return Ok(Lookup::AwaitPredecessor);
             };
-            legacy_fence::verify_committed_marker(
-                provider,
-                &previous.origin.fence_request(),
-                &previous.digest,
-            )
-            .map_err(|_| InvalidHistory)?;
+            verify_committed_seal(provider, vault, &previous.origin, &previous.digest, cutoff)
+                .map_err(|_| InvalidHistory)?;
         }
     }
     let Some(selection) = selection else {
         return Ok(Lookup::Missing);
     };
-    let request = selection.origin.fence_request();
-    let marker = legacy_fence::verify_committed_marker(provider, &request, &selection.digest)
-        .map_err(|_| InvalidHistory)?;
+    let marker = verify_committed_seal(
+        provider,
+        vault,
+        &selection.origin,
+        &selection.digest,
+        cutoff,
+    )
+    .map_err(|_| InvalidHistory)?;
     let archive = vault
         .retain_directory_child(OsStr::new(&format!(
             "archive-{}",
@@ -556,8 +640,14 @@ fn read_current_result(
             cutoff,
         },
     )?;
-    if legacy_fence::verify_committed_marker(provider, &request, &selection.digest)
-        .map_err(|_| InvalidHistory)?
+    if verify_committed_seal(
+        provider,
+        vault,
+        &selection.origin,
+        &selection.digest,
+        cutoff,
+    )
+    .map_err(|_| InvalidHistory)?
         != marker
     {
         return Err(InvalidHistory);
@@ -613,7 +703,7 @@ pub(crate) fn task_result(
     };
     let result = (|| {
         // No archive can have a committed writer fence on an unsupported host.
-        if let Err(error) = state_fs::check_directory_file_exchange_support() {
+        if let Err(error) = state_fs::history_namespace_fence() {
             return Err(if error.kind() == io::ErrorKind::Unsupported {
                 V5ArchiveReadError::NotFound
             } else {
