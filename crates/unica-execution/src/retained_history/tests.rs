@@ -20,6 +20,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use unica_execution_contract::invocation::{DomainResult, InvocationId, NormalizedArgumentsHash};
+use unica_work_control::provider_deadline::ProviderDeadline;
 use unica_workspace::state_fs::create_state_directory_child;
 
 const CREATED: u64 = 1_000;
@@ -510,6 +511,38 @@ fn unreadable_receipt_blocks_sealing_until_its_original_expiry() {
         result.completed_result().unwrap().summary,
         "retained in the original ledger"
     );
+}
+
+/// rule: INV.RUNTIME.TIMERS-PRESERVE-WORK
+#[test]
+fn expired_observation_leaves_the_stored_result_available_to_the_next_reader() {
+    let fixture = Fixture::materialized(16, "retained after observer timeout");
+    let before = directory_bytes(fixture.root.path());
+    let mut request = fixture.request();
+    request.cutoff = Instant::now();
+    assert_eq!(
+        inspect_v5_archive_origin(
+            &fixture.root,
+            fixture.key.core_identity_digest(),
+            request.cutoff
+        ),
+        Err(V5ArchiveReadError::DeadlineExceeded),
+    );
+    assert!(matches!(
+        read_sealed_v5_task(&fixture.archive(), &fixture.handle(), request),
+        Err(V5ArchiveReadError::DeadlineExceeded),
+    ));
+
+    let entries = fixture.inspect_origin().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].key, fixture.key);
+    let observed =
+        read_sealed_v5_task(&fixture.archive(), &fixture.handle(), fixture.request()).unwrap();
+    assert_eq!(
+        observed.completed_result().unwrap().summary,
+        "retained after observer timeout"
+    );
+    assert_eq!(directory_bytes(fixture.root.path()), before);
 }
 
 #[test]

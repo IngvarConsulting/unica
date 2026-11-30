@@ -15,7 +15,7 @@ use std::io::{self, Read, Write};
 #[cfg(test)]
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use unica_execution_contract::invocation::TaskId;
 use unica_work_control::provider_deadline::ProviderDeadline;
 use unica_workspace::state_fs::StateHandle as File;
@@ -358,14 +358,14 @@ impl FileInvocationStoreV5 {
     /// store's lock and abandoned staging files are never result sources.
     pub(crate) fn archived_task_ids(
         root: &StateDirectory,
-        deadline: ProviderDeadline,
+        cutoff: Instant,
     ) -> Result<HashSet<TaskId>, V5TaskStoreError> {
-        check_deadline(deadline)?;
+        check_archive_cutoff(cutoff)?;
         root.verify_owner_only()
             .map_err(|error| storage_error("verify archived Task directory", error))?;
         let mut ids = HashSet::new();
         root.visit_immediate_names(|name| -> Result<(), V5TaskStoreError> {
-            check_deadline(deadline)?;
+            check_archive_cutoff(cutoff)?;
             let file_name = name.to_str().ok_or(V5TaskStoreError::Corrupt(
                 "task root entry name is not UTF-8",
             ))?;
@@ -378,7 +378,7 @@ impl FileInvocationStoreV5 {
         })?;
         root.validate_named_identity()
             .map_err(|error| storage_error("validate archived Task directory", error))?;
-        check_deadline(deadline)?;
+        check_archive_cutoff(cutoff)?;
         Ok(ids)
     }
 
@@ -386,9 +386,9 @@ impl FileInvocationStoreV5 {
     pub(crate) fn read_archived_record(
         root: &StateDirectory,
         task_id: TaskId,
-        deadline: ProviderDeadline,
+        cutoff: Instant,
     ) -> Result<Option<(V5StoredInvocationRecord, ArtifactSha256)>, V5TaskStoreError> {
-        check_deadline(deadline)?;
+        check_archive_cutoff(cutoff)?;
         root.validate_named_identity()
             .map_err(|error| storage_error("validate named archived Task directory", error))?;
         let file = root
@@ -402,7 +402,7 @@ impl FileInvocationStoreV5 {
                 let record = Self::decode_committed_record(&bytes, task_id)?;
                 Ok((record, digest))
             });
-        check_deadline(deadline)?;
+        check_archive_cutoff(cutoff)?;
         root.validate_named_identity()
             .map_err(|error| storage_error("validate named archived Task directory", error))?;
         match result {
@@ -1166,6 +1166,14 @@ fn committed_task_id(file_name: &str) -> Result<TaskId, V5TaskStoreError> {
         ))?
         .parse()
         .map_err(|_| V5TaskStoreError::Corrupt("task file name is not a TaskId"))
+}
+
+fn check_archive_cutoff(cutoff: Instant) -> Result<(), V5TaskStoreError> {
+    if Instant::now() >= cutoff {
+        Err(V5TaskStoreError::DeadlineExceeded)
+    } else {
+        Ok(())
+    }
 }
 
 fn check_deadline(deadline: ProviderDeadline) -> Result<(), V5TaskStoreError> {
