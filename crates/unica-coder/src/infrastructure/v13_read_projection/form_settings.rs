@@ -231,7 +231,8 @@ pub(super) fn project(
             ))
         });
         return Ok(collection(
-            NodeView::new(address.to_string(), "Setting", "Setting", Map::new()),
+            NodeView::new(address.to_string(), "Setting", "Setting", Map::new())
+                .with_limits(read_limits(&payload["commandComposition"])),
             appearance.into_iter().chain(settings),
         ));
     };

@@ -1,3 +1,4 @@
+use super::xml_trim;
 use crate::root::FORM_LOGFORM_NS as FORM;
 use roxmltree::Node;
 use unica_forms::facts::command_composition::{
@@ -40,7 +41,7 @@ fn command_name(node: Node<'_, '_>) -> Read<String> {
 }
 
 fn boolean(value: &str) -> Read<bool> {
-    match value.trim() {
+    match xml_trim(value) {
         "true" | "1" => Ok(true),
         "false" | "0" => Ok(false),
         _ => Err("invalid boolean"),
@@ -48,18 +49,20 @@ fn boolean(value: &str) -> Read<bool> {
 }
 
 fn integer(node: Node<'_, '_>) -> Read<i32> {
-    text(node, None)?
-        .trim()
+    xml_trim(&text(node, None)?)
         .parse()
         .map_err(|_| "invalid integer")
 }
 
+fn nil_or_invalid(node: Node<'_, '_>) -> bool {
+    node.attribute((XSI, "nil"))
+        .is_some_and(|value| boolean(value) != Ok(false))
+}
+
 fn read_container(node: Node<'_, '_>, limits: &mut Vec<String>) -> bool {
-    if let Some(nil) = node.attribute((XSI, "nil")) {
-        if !matches!(nil.trim(), "false" | "0") {
-            limits.push("nil or invalid xsi:nil in a container; children were not read".into());
-            return false;
-        }
+    if nil_or_invalid(node) {
+        limits.push("nil or invalid xsi:nil in a container; children were not read".into());
+        return false;
     }
     if node
         .attributes()
@@ -69,7 +72,7 @@ fn read_container(node: Node<'_, '_>, limits: &mut Vec<String>) -> bool {
     }
     if node
         .children()
-        .any(|child| child.is_text() && child.text().is_some_and(|s| !s.trim().is_empty()))
+        .any(|child| child.is_text() && child.text().is_some_and(|s| !xml_trim(s).is_empty()))
     {
         limits.push("unexpected text in the container".into());
     }
@@ -177,7 +180,7 @@ fn command_override(node: Node<'_, '_>, limits: &mut Vec<String>) -> FormCommand
     FormCommandOverride {
         command: field(node, (FORM, "Command"), true, limits, command_name),
         kind: field(node, (FORM, "Type"), false, limits, |node| {
-            match text(node, None)?.trim() {
+            match xml_trim(&text(node, None)?) {
                 "Auto" => Ok(FormCommandOverrideKind::Auto),
                 "Added" => Ok(FormCommandOverrideKind::Added),
                 _ => Err("unsupported command override type"),
@@ -201,6 +204,32 @@ fn excluded_command(node: Node<'_, '_>, limits: &mut Vec<String>) -> FormExclude
     }
 }
 
+// XDTO uses xs:decimal; the public checkState profile contains signed i32 values.
+fn check_state(node: Node<'_, '_>) -> Read<i32> {
+    const UNSUPPORTED: &str = "unsupported decimal outside the signed integer profile";
+    let raw = text(node, None)?;
+    let value = xml_trim(&raw);
+    let (signed_whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    let whole = signed_whole
+        .strip_prefix(['-', '+'])
+        .unwrap_or(signed_whole);
+    if (whole.is_empty() && fraction.is_empty())
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return Err("invalid decimal");
+    }
+    if fraction.bytes().any(|b| b != b'0') {
+        return Err(UNSUPPORTED);
+    }
+    if whole.is_empty() {
+        return Ok(0);
+    }
+    signed_whole.parse().map_err(|_| UNSUPPORTED)
+}
+
 fn mobile_command(node: Node<'_, '_>, limits: &mut Vec<String>) -> FormMobileCommand {
     if !read_container(node, limits) {
         return FormMobileCommand::default();
@@ -208,12 +237,9 @@ fn mobile_command(node: Node<'_, '_>, limits: &mut Vec<String>) -> FormMobileCom
     unexpected_fields(node, XR, &["Presentation", "CheckState", "Value"], limits);
     FormMobileCommand {
         presentation: field(node, (XR, "Presentation"), false, limits, |n| text(n, None)),
-        check_state: field(node, (XR, "CheckState"), false, limits, integer),
+        check_state: field(node, (XR, "CheckState"), false, limits, check_state),
         value: field(node, (XR, "Value"), true, limits, |node| {
-            let raw = node
-                .attribute((XSI, "type"))
-                .ok_or("xsi:type is absent")?
-                .trim();
+            let raw = xml_trim(node.attribute((XSI, "type")).ok_or("xsi:type is absent")?);
             let (prefix, name) = raw
                 .split_once(':')
                 .map_or((None, raw), |(p, n)| (Some(p), n));
@@ -313,7 +339,14 @@ fn setting<T>(
 }
 
 pub(super) fn read(root: Node<'_, '_>) -> FormCommandComposition {
+    if nil_or_invalid(root) {
+        return FormCommandComposition {
+            limits: vec!["nil or invalid xsi:nil on Form; command settings were not read".into()],
+            ..Default::default()
+        };
+    }
     FormCommandComposition {
+        limits: Vec::new(),
         command_interface: setting(root, "CommandInterface", panels),
         command_set: setting(root, "CommandSet", |node| {
             rows(node, (FORM, "ExcludedCommand"), excluded_command)

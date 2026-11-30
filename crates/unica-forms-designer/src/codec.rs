@@ -28,6 +28,10 @@ mod conditional_appearance;
 mod description_keys;
 mod dynamic_list;
 
+fn xml_trim(value: &str) -> &str {
+    value.trim_matches([' ', '\t', '\r', '\n'])
+}
+
 pub const FORM_V8_NS: &str = "http://v8.1c.ru/8.1/data/core";
 
 pub struct FormValidationReporter {

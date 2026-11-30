@@ -116,6 +116,9 @@ pub(super) fn project_form(
         let mut limits = dropped_by_size(payload, &props, address, |probe| {
             selected_scalar_props(probe, FORM_ROOT_SCALAR_KEYS)
         });
+        limits.extend(super::form_settings::read_limits(
+            &payload["commandComposition"],
+        ));
         localized_properties(address, payload, &mut props, &mut limits);
         if let Some(properties) = root_properties(payload) {
             props.insert("properties".to_string(), properties);

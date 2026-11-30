@@ -397,3 +397,129 @@ fn form_command_composition_withholds_empty_command_names_and_nil_container_cont
         json!(["nil or invalid xsi:nil in a container; children were not read"])
     );
 }
+
+#[test]
+fn form_command_composition_requires_a_non_nil_form() {
+    let original = LIST
+        .replace("xmlns:xsi=", "xmlns:instance=")
+        .replace("xsi:type=", "instance:type=")
+        .replace("<CommandInterface>", "<CommandSet/><CommandInterface>");
+    for nil in ["true", "1", "invalid", "&#160;0"] {
+        let xml = original.replace("<Form ", &format!(r#"<Form instance:nil="{nil}" "#));
+        let fixture = install(&xml);
+        let owner = read(&fixture, FORM);
+        assert!(
+            owner["limits"].as_array().unwrap().iter().any(|limit| {
+                limit
+                    .as_str()
+                    .is_some_and(|s| s.contains("Form") && s.contains("xsi:nil"))
+            }),
+            "{owner}"
+        );
+        assert!(!owner["branches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|branch| branch["at"] == format!("{FORM}.Setting")));
+        for suffix in [
+            "Setting",
+            "Setting.CommandInterface",
+            "Setting.CommandSet",
+            "Setting.MobileDeviceCommandBarContent",
+            "Setting.CommandInterface.Item.NavigationPanel.Item.Entry1",
+        ] {
+            no_node(&fixture, &format!("{FORM}.{suffix}"));
+        }
+        assert_eq!(
+            read(&fixture, &format!("{FORM}.Metadata"))["kind"],
+            "Metadata"
+        );
+    }
+    for attrs in [
+        r#"instance:nil=" &#9;false&#13;""#,
+        r#"instance:nil="0""#,
+        r#"xmlns:other="urn:other" other:nil="true""#,
+    ] {
+        let fixture = install(&original.replace("<Form ", &format!("<Form {attrs} ")));
+        let settings = read(&fixture, &format!("{FORM}.Setting"));
+        assert_eq!(settings["items"].as_array().unwrap().len(), 3);
+        assert!(read(&fixture, FORM).get("limits").is_none());
+    }
+}
+
+#[test]
+fn form_command_composition_reads_only_xml_whitespace_around_typed_values() {
+    let xml = LIST
+        .replace("<Index>1", "<Index>&#160;1")
+        .replace("<DefaultVisible>false", "<DefaultVisible>false&#160;")
+        .replace("<Index>0", "<Index>&#13; -2&#9;")
+        .replace("<xr:Common>false", "<xr:Common> &#10;0&#9;");
+    let fixture = install(&xml);
+    let panel = format!("{FORM}.Setting.CommandInterface.Item.NavigationPanel.Item");
+    let bad = read(&fixture, &format!("{panel}.Entry1"));
+    assert_eq!(
+        bad["limits"],
+        json!(["Index: invalid integer", "DefaultVisible: invalid boolean"])
+    );
+    assert!(bad["props"].get("index").is_none());
+    assert!(bad["props"].get("defaultVisible").is_none());
+    assert_eq!(bad["props"]["visible"], json!({"common":false}));
+    let good = read(&fixture, &format!("{panel}.Entry2"));
+    assert_eq!(good["props"]["index"], -2);
+    assert!(good.get("limits").is_none());
+}
+
+#[test]
+fn form_command_composition_preserves_exact_integral_mobile_check_states() {
+    let cases = [
+        ("0.0", Ok(0)),
+        ("&#13;+0001.00 ", Ok(1)),
+        ("-.00", Ok(0)),
+        ("-2147483648.000", Ok(i32::MIN)),
+        ("2147483647.", Ok(i32::MAX)),
+        (
+            "2147483648",
+            Err("unsupported decimal outside the signed integer profile"),
+        ),
+        (
+            "0.0000000000000000000000000000000000000000000001",
+            Err("unsupported decimal outside the signed integer profile"),
+        ),
+        ("1e0", Err("invalid decimal")),
+        (".", Err("invalid decimal")),
+        ("--0", Err("invalid decimal")),
+        ("&#160;0", Err("invalid decimal")),
+    ];
+    let rows = cases.iter().map(|(raw, _)| format!(
+        r#"<xr:Item><xr:CheckState>{raw}</xr:CheckState><xr:Value xsi:type="xs:string">Mobile</xr:Value></xr:Item>"#
+    )).collect::<String>();
+    let (prefix, rest) = LIST.split_once("<xr:Item>").unwrap();
+    let (_, suffix) = rest.split_once("</xr:Item>").unwrap();
+    let fixture = install(&format!("{prefix}{rows}{suffix}"));
+    let collection = read(
+        &fixture,
+        &format!("{FORM}.Setting.MobileDeviceCommandBarContent.Item"),
+    );
+    let items = collection["items"].as_array().unwrap();
+    assert_eq!(items.len(), cases.len());
+    for ((raw, expected), item) in cases.into_iter().zip(items) {
+        assert_eq!(
+            item["props"]["value"],
+            json!({"type":"string","value":"Mobile"})
+        );
+        match expected {
+            Ok(value) => {
+                assert_eq!(item["props"]["checkState"], value, "{raw}");
+                assert!(item.get("limits").is_none(), "{raw}");
+            }
+            Err(reason) => {
+                assert!(item["props"].get("checkState").is_none(), "{raw}");
+                assert_eq!(
+                    item["limits"],
+                    json!([format!("CheckState: {reason}")]),
+                    "{raw}"
+                );
+            }
+        }
+    }
+}

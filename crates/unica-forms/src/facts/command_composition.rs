@@ -4,6 +4,8 @@ use serde::Serialize;
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FormCommandComposition {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub limits: Vec<String>,
     pub command_interface: Option<FormCommandCollection<FormCommandPanel>>,
     pub command_set: Option<FormCommandCollection<FormCommandRow<FormExcludedCommand>>>,
     pub mobile_device_command_bar_content:
@@ -12,7 +14,8 @@ pub struct FormCommandComposition {
 
 impl FormCommandComposition {
     pub fn is_empty(&self) -> bool {
-        self.command_interface.is_none()
+        self.limits.is_empty()
+            && self.command_interface.is_none()
             && self.command_set.is_none()
             && self.mobile_device_command_bar_content.is_none()
     }
