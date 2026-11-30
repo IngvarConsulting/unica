@@ -1520,6 +1520,68 @@ impl TaskLifecycleLinkStoreV5 {
         check_deadline(deadline)?;
         let file = open_state_regular_child(&self.root_file, OsStr::new(STORE_SNAPSHOT_FILE))
             .map_err(|error| storage_error("open Task lifecycle-link snapshot", error))?;
+        let catalog = Self::decode_catalog_file(file, self.limits, deadline)?;
+        self.verify_root_authority()?;
+        Ok(catalog)
+    }
+
+    pub(crate) fn read_archived_entries(
+        root: &StateDirectory,
+        deadline: ProviderDeadline,
+    ) -> Result<Vec<TaskLifecycleLinkCatalogEntry>, TaskLifecycleLinkStoreError> {
+        check_deadline(deadline)?;
+        root.validate_named_identity().map_err(|error| {
+            storage_error(
+                "validate named archived Task lifecycle-link directory",
+                error,
+            )
+        })?;
+        let directory = root.open_retained_handle().map_err(|error| {
+            storage_error("clone archived Task lifecycle-link directory", error)
+        })?;
+        verify_state_owner_only(&directory).map_err(|error| {
+            storage_error(
+                "verify archived Task lifecycle-link directory ownership",
+                error,
+            )
+        })?;
+        let result = match open_state_regular_child(&directory, OsStr::new(STORE_SNAPSHOT_FILE)) {
+            Ok(file) => {
+                Self::decode_catalog_file(file, StoreLimits::production(), deadline).map(Some)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(storage_error(
+                "open archived Task lifecycle-link snapshot",
+                error,
+            )),
+        };
+        check_deadline(deadline)?;
+        root.validate_named_identity().map_err(|error| {
+            storage_error(
+                "validate named archived Task lifecycle-link directory",
+                error,
+            )
+        })?;
+        let Some(catalog) = result? else {
+            return Ok(Vec::new());
+        };
+        Ok(catalog
+            .entries
+            .into_values()
+            .map(|entry| match entry {
+                CatalogEntry::Reservation(record) => {
+                    TaskLifecycleLinkCatalogEntry::Reservation(record)
+                }
+                CatalogEntry::Link(record) => TaskLifecycleLinkCatalogEntry::Record(record),
+            })
+            .collect())
+    }
+
+    fn decode_catalog_file(
+        file: File,
+        limits: StoreLimits,
+        deadline: ProviderDeadline,
+    ) -> Result<StoreCatalog, TaskLifecycleLinkStoreError> {
         verify_state_owner_only(&file).map_err(|error| {
             storage_error("verify Task lifecycle-link snapshot ownership", error)
         })?;
@@ -1530,7 +1592,7 @@ impl TaskLifecycleLinkStoreV5 {
         }));
         let mut failure = None;
         let result = CatalogReadSeed {
-            limits: self.limits,
+            limits,
             failure: &mut failure,
         }
         .deserialize(&mut decoder);
@@ -1545,7 +1607,6 @@ impl TaskLifecycleLinkStoreV5 {
         };
         decoder.end().map_err(snapshot_decode_error)?;
         check_deadline(deadline)?;
-        self.verify_root_authority()?;
         Ok(catalog)
     }
 

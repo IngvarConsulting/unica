@@ -2508,7 +2508,7 @@ fn task_bound_matches_record(
     Ok(exact_projection || one_step_successor)
 }
 
-fn task_terminal_bound_matches_record(
+pub(crate) fn task_terminal_bound_matches_record(
     expected: &TaskTerminalBoundReceipt,
     record: &V5StoredInvocationRecord,
 ) -> Result<bool, V5TaskProjectionFailure> {
@@ -2528,7 +2528,7 @@ fn task_terminal_bound_matches_record(
         ))
 }
 
-fn task_retirement_pending_matches_record(
+pub(crate) fn task_retirement_pending_matches_record(
     expected: &TaskRetirementPendingReceipt,
     record: &V5StoredInvocationRecord,
 ) -> Result<bool, V5TaskProjectionFailure> {
@@ -7253,7 +7253,7 @@ fn queued_receipt_task_snapshot(
     }
 }
 
-fn receipt_state_task_snapshot(
+pub(crate) fn receipt_state_task_snapshot(
     state: ReceiptState,
 ) -> Result<response::V5DaemonTaskSnapshot, ReceiptLedgerError> {
     let receipt = match state {
@@ -7351,7 +7351,9 @@ fn receipt_state_task_snapshot(
     })
 }
 
-fn task_store_snapshot(record: &V5StoredInvocationRecord) -> response::V5DaemonTaskSnapshot {
+pub(crate) fn task_store_snapshot(
+    record: &V5StoredInvocationRecord,
+) -> response::V5DaemonTaskSnapshot {
     let common = (
         record.task_id,
         record.invocation_id,
