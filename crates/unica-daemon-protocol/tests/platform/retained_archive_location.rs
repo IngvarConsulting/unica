@@ -1,6 +1,41 @@
 use super::*;
 use std::fs;
 
+/// rule: INV.PKG.RETAINED-HISTORY-READER
+#[cfg(windows)]
+#[test]
+fn an_unknown_task_on_a_host_without_archival_keeps_its_refusal_and_budget() {
+    use crate::client_v5::V5TaskExchangeError;
+    use crate::identity::CoreIdentity;
+    use crate::protocol_v5::V5DaemonErrorCode;
+    use crate::retained_archive::task_result;
+    use std::time::{Duration, Instant};
+    use unica_execution_contract::invocation::TaskId;
+    let location = Location::new();
+    let now = Instant::now();
+    let lookup = |until| {
+        task_result(
+            location.provider.path(),
+            &CoreIdentity::abi_v5(),
+            TaskId::new(),
+            "workspace",
+            until,
+        )
+    };
+    assert!(matches!(
+        lookup(now + Duration::from_secs(1)),
+        Err(V5TaskExchangeError::Protocol(
+            V5DaemonErrorCode::TaskNotFound
+        ))
+    ));
+    assert!(matches!(
+        lookup(now),
+        Err(V5TaskExchangeError::Transport(_))
+    ));
+    assert!(!location.vault_parent.exists());
+    location.assert_origin_untouched();
+}
+
 struct Location {
     _temp: tempfile::TempDir,
     home: PathBuf,
@@ -126,16 +161,27 @@ fn retained_vault_refuses_links_and_public_permissions_without_adopting_or_repai
     assert_eq!(fs::read_dir(&foreign).unwrap().count(), 0);
     fs::remove_file(&unica).unwrap();
     fs::create_dir(&unica).unwrap();
-    fs::set_permissions(&unica, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&unica, fs::Permissions::from_mode(0o775)).unwrap();
     assert_eq!(
         location.open(true).unwrap_err().kind(),
         io::ErrorKind::PermissionDenied
     );
     assert_eq!(fs::read_dir(&unica).unwrap().count(), 0);
-    fs::set_permissions(&unica, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&unica, fs::Permissions::from_mode(0o755)).unwrap();
     symlink(&foreign, &location.vault_parent).unwrap();
     assert!(location.open(true).is_err());
     assert_eq!(fs::read_dir(&foreign).unwrap().count(), 0);
+    fs::remove_file(&location.vault_parent).unwrap();
+    let archive = location.open(true).unwrap();
+    archive.verify_owner_only().unwrap();
+    StateDirectory::open(&location.vault_parent)
+        .unwrap()
+        .verify_owner_only()
+        .unwrap();
+    assert_eq!(
+        fs::metadata(&unica).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
     location.assert_origin_untouched();
 }
 

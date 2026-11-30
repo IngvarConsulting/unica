@@ -63,7 +63,11 @@ fn open_vault(
     // The home and any caller-supplied test parent must already exist.
     let base = if base.file_name() == Some(OsStr::new(".unica")) {
         let home = StateDirectory::open(base.parent().ok_or_else(unsafe_location)?)?;
-        private_child(&home, OsStr::new(".unica"), create)?
+        // The old direct frontend creates ~/.unica under the user's umask.
+        // It can be traversable while only its owner can replace child names.
+        let base = open_child(&home, OsStr::new(".unica"), create)?;
+        state_fs::verify_directory_file_exchange_parent(&base)?;
+        base
     } else {
         StateDirectory::open(base)?
     };
@@ -87,23 +91,27 @@ fn private_child(
     name: &OsStr,
     create: bool,
 ) -> io::Result<StateDirectory> {
-    let child = match parent.retain_directory_child(name) {
+    let child = open_child(parent, name, create)?;
+    child.verify_owner_only()?;
+    Ok(child)
+}
+
+fn open_child(parent: &StateDirectory, name: &OsStr, create: bool) -> io::Result<StateDirectory> {
+    match parent.retain_directory_child(name) {
         Err(error) if create && error.kind() == io::ErrorKind::NotFound => {
             match state_fs::create_owner_only_directory(parent, name) {
                 Ok(child) => {
                     state_fs::flush_directory(parent)?;
-                    child
+                    Ok(child)
                 }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    parent.retain_directory_child(name)?
+                    parent.retain_directory_child(name)
                 }
-                Err(error) => return Err(error),
+                Err(error) => Err(error),
             }
         }
-        result => result?,
-    };
-    child.verify_owner_only()?;
-    Ok(child)
+        result => result,
+    }
 }
 
 struct Boundary {

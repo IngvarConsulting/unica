@@ -480,6 +480,14 @@ pub(crate) fn task_result(
         }
     };
     let result = (|| {
+        // No archive can have a committed writer fence on an unsupported host.
+        if let Err(error) = state_fs::check_directory_file_exchange_support() {
+            return Err(if error.kind() == io::ErrorKind::Unsupported {
+                V5ArchiveReadError::NotFound
+            } else {
+                V5ArchiveReadError::InvalidHistory
+            });
+        }
         let provider = StateDirectory::open(provider).map_err(access)?;
         let lookup = || match location::vault(&provider, false) {
             Ok(vault) => read_current_result(&provider, &vault, task, workspace_hint, cutoff),
