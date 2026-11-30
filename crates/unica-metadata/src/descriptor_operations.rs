@@ -7,7 +7,8 @@ use unica_address::address::{NodeKind, QualifiedAddress};
 use unica_operation_contract::OperationSkeleton;
 use unica_operation_contract::{object, OperationContract};
 use unica_source_contract::format_identity::{
-    configuration_root_additions_after, member_property_exists, member_property_since, PlatformLine,
+    configuration_root_additions_after, member_property_exists, member_property_since,
+    PlatformLine, EXPORT_FORMAT_PLATFORM_LINES,
 };
 use unica_source_contract::SourceSetKind;
 
@@ -156,8 +157,10 @@ pub fn later_line_reason(
 
 /// The Designer export format platform `line` writes.
 pub fn line_format(line: PlatformLine) -> &'static str {
-    unica_source_contract::SourceProfile::platform_xml_of_line(line)
-        .and_then(unica_source_contract::SourceProfile::serialization_format)
+    let line = line.to_string();
+    EXPORT_FORMAT_PLATFORM_LINES
+        .iter()
+        .find_map(|&(format, measured)| (line == measured).then_some(format))
         .unwrap_or("unknown")
 }
 
@@ -286,6 +289,7 @@ descriptor_properties!(
     DefaultExtensionPropertyCheckAction => ("DefaultExtensionPropertyCheckAction", "defaultExtensionPropertyCheckAction", Enum, false, false, false, true),
     TypeReductionByConfigurationExtensionMode => ("TypeReductionByConfigurationExtensionMode", "typeReductionByConfigurationExtensionMode", Enum, false, false, false, true),
     ActionOnExtendedConfigurationObjectsMissing => ("ActionOnExtendedConfigurationObjectsMissing", "actionOnExtendedConfigurationObjectsMissing", Parts, false, false, false, true),
+    UsedMobileApplicationFunctionalities => ("UsedMobileApplicationFunctionalities", "usedMobileApplicationFunctionalities", List, false, false, true, false),
     DefaultStyle => ("DefaultStyle", "defaultStyle", Reference, false, false, true, false),
     DefaultInterface => ("DefaultInterface", "defaultInterface", Reference, false, false, true, false),
     DefaultReportAppearanceTemplate => ("DefaultReportAppearanceTemplate", "defaultReportAppearanceTemplate", Reference, false, false, true, false),
@@ -386,6 +390,9 @@ impl DescriptorProperty {
             Self::TypeReductionByConfigurationExtensionMode => {
                 &["TransformValues", "DeleteData", "Deny"]
             }
+            Self::UsedMobileApplicationFunctionalities => {
+                crate::configuration::MOBILE_FUNCTIONALITIES
+            }
             // `ApplicationUsePurpose` and `UseInInterfaceCompatibilityMode`
             // of the platform XDTO.
             Self::UsePurposes => &["PlatformApplication", "MobilePlatformApplication"],
@@ -418,6 +425,9 @@ impl DescriptorProperty {
 
     /// The values of an enumerated property in a set of platform `line`.
     pub fn allowed_values_in(self, line: Option<PlatformLine>) -> Vec<&'static str> {
+        if self == Self::UsedMobileApplicationFunctionalities {
+            return crate::configuration::mobile_functionalities_in(line);
+        }
         let mut values = self.allowed_values().to_vec();
         let property = self.names()[0];
         values.extend(
@@ -770,7 +780,13 @@ impl PropertiesSite {
                             })
                         }
                     };
-                    let schema = if field == DescriptorProperty::Location {
+                    let schema = if field
+                        == DescriptorProperty::UsedMobileApplicationFunctionalities
+                    {
+                        let mut schema = schema;
+                        schema["description"] = json!("Complete set of enabled mobile capabilities. Omitted codes are disabled. An empty array disables all capabilities. Existing permission messages are preserved.");
+                        schema
+                    } else if field == DescriptorProperty::Location {
                         let mut schema = schema;
                         schema["description"] = json!("Existing Constant.Name, Kind.Name.Attribute.Name, Kind.Name.Resource.Name or Kind.Name.TabularSection.Name.Attribute.Name in this source set, where the owner supports that collection. Empty storage is invalid.");
                         schema
@@ -895,7 +911,13 @@ impl PropertiesSite {
             let canonical = field.names()[0];
             let missing = later.iter().find(|item| {
                 item.property == canonical
-                    && item.value.is_none_or(|later| value.as_str() == Some(later))
+                    && item.value.is_none_or(|later| {
+                        value.as_str() == Some(later)
+                            || (field.kind() == DescriptorPropertyKind::List
+                                && value.as_array().is_some_and(|values| {
+                                    values.iter().any(|value| value.as_str() == Some(later))
+                                }))
+                    })
             });
             if let Some(item) = missing {
                 return Some((name.clone(), item.reason(source_set, line)));
@@ -1170,6 +1192,61 @@ mod tests {
                     Some("Version8_5_4")
                 ),
             ]
+        );
+    }
+
+    /// rule: INV.SOURCE.PROFILE-CAPABILITIES
+    #[test]
+    fn mobile_functionality_contract_and_refusal_use_the_same_line() {
+        let older = PropertiesSite::root_of(
+            SourceSetKind::Configuration,
+            Some(PlatformLine::new(8, 3, 24)),
+        )
+        .unwrap();
+        let newer = PropertiesSite::root_of(
+            SourceSetKind::Configuration,
+            Some(PlatformLine::new(8, 3, 25)),
+        )
+        .unwrap();
+        let values = json!({"UsedMobileApplicationFunctionalities":["TextToSpeech"]});
+        let args = json!({"values":values});
+        let older_contract = PropertiesOperation::Set.contract(older);
+        let newer_contract = PropertiesOperation::Set.contract(newer);
+        let older_validator = jsonschema::validator_for(&older_contract.schema).unwrap();
+        let newer_validator = jsonschema::validator_for(&newer_contract.schema).unwrap();
+        assert!(!older_validator.is_valid(&args));
+        assert!(newer_validator.is_valid(&args));
+        for name in DescriptorProperty::UsedMobileApplicationFunctionalities.names() {
+            assert!(older_validator.is_valid(&json!({"values":{(*name):[]}})));
+            assert!(newer_validator.is_valid(&json!({"values":{(*name):["Camera","Biometrics"]}})));
+            for invalid in [
+                json!(["Camera", "Camera"]),
+                json!(["UnknownCapability"]),
+                json!([{"functionality":"Camera","use":true}]),
+            ] {
+                assert!(!newer_validator.is_valid(&json!({"values":{(*name):invalid}})));
+            }
+        }
+        let extension =
+            PropertiesSite::root_of(SourceSetKind::Extension, Some(PlatformLine::new(8, 3, 25)))
+                .unwrap();
+        let extension_contract = PropertiesOperation::Set.contract(extension);
+        assert!(!jsonschema::validator_for(&extension_contract.schema)
+            .unwrap()
+            .is_valid(&args));
+        let refusal = older
+            .later_line_refusal("main", values.as_object().unwrap())
+            .unwrap();
+        assert_eq!(refusal.1, "Value `TextToSpeech` of `UsedMobileApplicationFunctionalities` exists from platform 8.3.25 (format 2.18); source set `main` is in format 2.17 (platform 8.3.24).");
+        let later = &older_contract.schema["properties"]["values"]["x-unica-later-lines"];
+        assert_eq!(later["format"], "2.17");
+        assert!(later["items"].as_array().unwrap().contains(&json!({
+            "property":"UsedMobileApplicationFunctionalities","value":"TextToSpeech",
+            "since":"8.3.25","format":"2.18"
+        })));
+        assert_eq!(
+            newer.later_line_refusal("main", values.as_object().unwrap()),
+            None
         );
     }
 

@@ -269,6 +269,13 @@ pub(crate) fn platform_xml_profile_of_line(line: PlatformLine) -> Option<crate::
 /// (`tests/fixtures/formats/platform_xml/<format>/xdto/`); a property or value
 /// absent here exists in every described line (INV.SOURCE.PROFILE-CAPABILITIES).
 const CONFIGURATION_ROOT_LINE_ADDITIONS: &[(&str, Option<&str>, PlatformLine)] = &[
+    // The flag is in the native 2.18 configuration export, but the
+    // managed-application XDTO export omits it.
+    (
+        "UsedMobileApplicationFunctionalities",
+        Some("TextToSpeech"),
+        PlatformLine::new(8, 3, 25),
+    ),
     ("Caption", None, PlatformLine::new(8, 5, 1)),
     ("ShortCaption", None, PlatformLine::new(8, 5, 1)),
     (
@@ -462,6 +469,17 @@ pub fn metadata_kind_since(kind: &str) -> Option<PlatformLine> {
 pub fn metadata_kind_exists(line: Option<PlatformLine>, kind: &str) -> bool {
     metadata_kind_since(kind).is_none_or(|since| line.is_some_and(|line| line >= since))
 }
+
+/// Which platform line writes each measured Designer export format
+/// (INV.RUNTIME.PLATFORM-LINE). A measured export need not be writable.
+pub const EXPORT_FORMAT_PLATFORM_LINES: &[(&str, &str)] = &[
+    ("2.17", "8.3.24"),
+    ("2.18", "8.3.25"),
+    ("2.19", "8.3.26"),
+    ("2.20", "8.3.27"),
+    ("2.21", "8.5.1"),
+    ("2.22", "8.5.4"),
+];
 
 /// The platform line of the Designer export format a root records: 8.3.27
 /// for 2.20, the release's line for a later format, `None` for any other.

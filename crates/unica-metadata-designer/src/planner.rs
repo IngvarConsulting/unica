@@ -12,6 +12,7 @@ use sha2::Digest;
 use std::path::{Path, PathBuf};
 use unica_address::address::NodeKind;
 use unica_address::source_target::MetadataAddress;
+use unica_metadata::descriptor_operations::DescriptorProperty;
 use unica_metadata::property_input::DescriptorPropertyValue;
 use unica_metadata::{
     MetaCollection, MetaDiagnosticCode, MetaEditOperation, MetadataKind, MetadataType,
@@ -2018,6 +2019,13 @@ fn prove_registered_root_reference(
     Ok(descriptor)
 }
 
+fn edits_mobile_xml_in_place(
+    (property, value): &(DescriptorProperty, DescriptorPropertyValue),
+) -> bool {
+    matches!(value, DescriptorPropertyValue::Mobile(_))
+        || *property == DescriptorProperty::UsedMobileApplicationFunctionalities
+}
+
 fn stage_descriptor_properties(
     staged: &mut ApplyProposal<'_>,
     authority: &dyn ApplySourceAuthority,
@@ -2050,6 +2058,8 @@ fn stage_descriptor_properties(
         )
         .at_path(at_path.clone())
     })?;
+    let contains_mobile_list = matches!(changes, DescriptorPropertyChanges::Configuration(configuration)
+        if configuration.changes.iter().any(edits_mobile_xml_in_place));
     let (kind, postimage_text) = match changes {
         DescriptorPropertyChanges::LanguageCode { code, comment } => {
             let invalid = |message: String| {
@@ -2613,10 +2623,8 @@ fn stage_descriptor_properties(
                 )
                 .at_path(at_path.clone())
             };
-            let contains_mobile_list = changes
-                .iter()
-                .any(|(_, value)| matches!(value, DescriptorPropertyValue::Mobile(_)));
-            for (property, value) in changes {
+            for change in changes {
+                let (property, value) = change;
                 let tag = property.names()[0];
                 let updated = match value {
                     DescriptorPropertyValue::Languages(items) => {
@@ -2633,6 +2641,18 @@ fn stage_descriptor_properties(
                         set_plain_property(&text, tag, &value.to_string())
                     }
                     DescriptorPropertyValue::Parts(parts) => set_property_parts(&text, tag, parts),
+                    DescriptorPropertyValue::List(items)
+                        if *property
+                            == DescriptorProperty::UsedMobileApplicationFunctionalities =>
+                    {
+                        Some(
+                            crate::configuration::set_mobile_functionalities(&text, items)
+                                .map_err(|message| {
+                                    ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
+                                        .at_path(at_path.clone())
+                                })?,
+                        )
+                    }
                     DescriptorPropertyValue::List(_) => return Err(missing(tag)),
                     DescriptorPropertyValue::Reference(target) => {
                         let path = format!("ops[{op_index}].args.values.{tag}");
@@ -2714,9 +2734,7 @@ fn stage_descriptor_properties(
                     }
                 }
                 .ok_or_else(|| missing(tag))?;
-                text = if contains_mobile_list
-                    && !matches!(value, DescriptorPropertyValue::Mobile(_))
-                {
+                text = if contains_mobile_list && !edits_mobile_xml_in_place(change) {
                     unica_xml_format::text::preserve_inserted_line_endings(&text, &updated)
                 } else {
                     updated
@@ -2735,9 +2753,9 @@ fn stage_descriptor_properties(
             | DescriptorPropertyChanges::Queue(_)
             | DescriptorPropertyChanges::WSReference(_)
     ) || matches!(changes, DescriptorPropertyChanges::FunctionalOption(values) if values.comment.is_some())
+        || contains_mobile_list
         || matches!(changes, DescriptorPropertyChanges::Configuration(configuration)
-            if configuration.changes.iter().any(|(_, value)| matches!(value, DescriptorPropertyValue::Mobile(_)))
-                || configuration.changes.iter().all(|(_, value)| matches!(value, DescriptorPropertyValue::References(_) | DescriptorPropertyValue::Reference(_))))
+            if configuration.changes.iter().all(|(_, value)| matches!(value, DescriptorPropertyValue::References(_) | DescriptorPropertyValue::Reference(_))))
     {
         let mut image = preimage[..preimage.len() - source.len()].to_vec();
         image.extend_from_slice(postimage_text.as_bytes());

@@ -3,7 +3,7 @@
   "issue": 3093,
   "area": "Свойства конфигурации",
   "workspace": "tests/fixtures/acceptance/workspace-configuration-purpose",
-  "task": "Прочитать назначения использования, роли по умолчанию, мобильные функциональности и включение справки корня Configuration: порядок списков, логические ссылки и false сохраняются без изменения XML.",
+  "task": "Прочитать свойства назначения Configuration. Через Can проверить схему полного набора включённых мобильных возможностей, отклонить неизвестное значение, включить только Camera и затем выключить все возможности. Проверить исходный порядок записей view и сохранность сообщений разрешений на обоих языках.",
   "wire": [
     {
       "tool": "unica.view",
@@ -44,6 +44,381 @@
         {
           "pointer": "/data/props/properties/includeHelpInContents",
           "eq": false
+        }
+      ],
+      "captures": {
+        "before": {
+          "kind": "sha256",
+          "file": "src/Configuration.xml"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Configuration.Can.props.set"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/UsedMobileApplicationFunctionalities/type",
+          "eq": "array"
+        },
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/UsedMobileApplicationFunctionalities/uniqueItems",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/UsedMobileApplicationFunctionalities/items/type",
+          "eq": "string"
+        },
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/UsedMobileApplicationFunctionalities/items/enum",
+          "contains": "TextToSpeech"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Configuration",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "usedMobileApplicationFunctionalities": [
+                  "UnknownCapability"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: `UnknownCapability` is not a value of `UsedMobileApplicationFunctionalities`; expected one of: Biometrics, Location, BackgroundLocation, BluetoothPrinters, WiFi",
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Configuration.xml",
+          "eq": "$capture.before"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Configuration",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "usedMobileApplicationFunctionalities": [
+                  "Camera"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "awaitTask": true,
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Configuration.xml",
+          "eq": "$capture.before"
+        }
+      ],
+      "captures": {
+        "firstToken": {
+          "pointer": "/data/executionToken"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.firstToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "awaitTask": true,
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Configuration"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/properties/usedMobileApplicationFunctionalities",
+          "eq": [
+            {
+              "functionality": "Location",
+              "use": false
+            },
+            {
+              "functionality": "Biometrics",
+              "use": false
+            },
+            {
+              "functionality": "Camera",
+              "use": true
+            },
+            {
+              "functionality": "OSBackup",
+              "use": false
+            }
+          ]
+        }
+      ],
+      "captures": {
+        "camera": {
+          "kind": "sha256",
+          "file": "src/Configuration.xml"
+        }
+      },
+      "fileAssertions": [
+        {
+          "kind": "xml",
+          "path": "src/Configuration.xml",
+          "select": ".//{*}UsedMobileApplicationFunctionalities/{*}permissionMessage/{*}permission",
+          "eq": [
+            "Location",
+            "Camera"
+          ]
+        },
+        {
+          "kind": "xml",
+          "path": "src/Configuration.xml",
+          "select": ".//{*}UsedMobileApplicationFunctionalities/{*}permissionMessage/{*}description/{*}item/{*}lang",
+          "eq": [
+            "ru",
+            "en",
+            "ru",
+            "en"
+          ]
+        },
+        {
+          "kind": "xml",
+          "path": "src/Configuration.xml",
+          "select": ".//{*}UsedMobileApplicationFunctionalities/{*}permissionMessage/{*}description/{*}item/{*}content",
+          "eq": [
+            "Геопозиция",
+            "Location",
+            "Камера",
+            "Camera"
+          ]
+        },
+        {
+          "kind": "xmlTags",
+          "path": "src/Configuration.xml",
+          "select": ".//{*}RequiredMobileApplicationPermissions",
+          "eq": [
+            "RequiredMobileApplicationPermissions"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Configuration",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "usedMobileApplicationFunctionalities": []
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "awaitTask": true,
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "captures": {
+        "clearToken": {
+          "pointer": "/data/executionToken"
+        }
+      },
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Configuration.xml",
+          "eq": "$capture.camera"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.clearToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "awaitTask": true,
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Configuration"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/properties/usedMobileApplicationFunctionalities",
+          "eq": [
+            {
+              "functionality": "Location",
+              "use": false
+            },
+            {
+              "functionality": "Biometrics",
+              "use": false
+            },
+            {
+              "functionality": "Camera",
+              "use": false
+            },
+            {
+              "functionality": "OSBackup",
+              "use": false
+            }
+          ]
+        }
+      ],
+      "captures": {
+        "cleared": {
+          "kind": "sha256",
+          "file": "src/Configuration.xml"
+        }
+      },
+      "fileAssertions": [
+        {
+          "kind": "xml",
+          "path": "src/Configuration.xml",
+          "select": ".//{*}UsedMobileApplicationFunctionalities/{*}permissionMessage/{*}permission",
+          "eq": [
+            "Location",
+            "Camera"
+          ]
+        },
+        {
+          "kind": "xml",
+          "path": "src/Configuration.xml",
+          "select": ".//{*}UsedMobileApplicationFunctionalities/{*}permissionMessage/{*}description/{*}item/{*}lang",
+          "eq": [
+            "ru",
+            "en",
+            "ru",
+            "en"
+          ]
+        },
+        {
+          "kind": "xml",
+          "path": "src/Configuration.xml",
+          "select": ".//{*}UsedMobileApplicationFunctionalities/{*}permissionMessage/{*}description/{*}item/{*}content",
+          "eq": [
+            "Геопозиция",
+            "Location",
+            "Камера",
+            "Camera"
+          ]
+        },
+        {
+          "kind": "xmlTags",
+          "path": "src/Configuration.xml",
+          "select": ".//{*}RequiredMobileApplicationPermissions",
+          "eq": [
+            "RequiredMobileApplicationPermissions"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Configuration",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "usedMobileApplicationFunctionalities": []
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "awaitTask": true,
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 0
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Configuration.xml",
+          "eq": "$capture.cleared"
         }
       ]
     }
