@@ -1,9 +1,9 @@
 //! Copy normalization in the ordinary input field and bound table column.
 //! The embedded editor is another v9 input field with a length-prefixed
 //! UTF-8 body in a raw DEFLATE envelope.
-use super::{Remap, Value, apply_edits, syntax};
-use base64::{Engine, engine::general_purpose::STANDARD};
-use flate2::{Compression, bufread::DeflateDecoder, write::DeflateEncoder};
+use super::{apply_edits, syntax, Remap, Value};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use flate2::{bufread::DeflateDecoder, write::DeflateEncoder, Compression};
 use std::io::{Read, Write};
 
 pub(super) const INPUT_FIELD: &str = "381ed624-9217-4e63-85db-c4c3cb87daae";
