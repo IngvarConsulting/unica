@@ -25,6 +25,7 @@ pub enum OperationApplicability {
     ExchangePlan,
     Configuration,
     ConfigurationRoot,
+    DocumentCollection,
     Event,
     ExtensionRoot,
     ExternalDataSourceRoot,
@@ -112,6 +113,7 @@ impl OperationApplicability {
             Self::ExchangePlan => "`ExchangePlan.Name`",
             Self::Configuration => "`Configuration`",
             Self::ConfigurationRoot => "`Configuration` of a configuration, not of an extension",
+            Self::DocumentCollection => "`Document` collection of an ordinary configuration",
             Self::ExtensionRoot => "`Configuration` of an extension",
             Self::ExternalDataSourceRoot => "`ExternalDataSource.Name` of an ordinary configuration",
             Self::ExternalDataCube => "`ExternalDataSource.S.Cube.C` of an ordinary configuration",
@@ -185,6 +187,11 @@ impl OperationApplicability {
                 matches!(segments, [only] if only.kind() == NodeKind::ExchangePlan && only.name().is_some())
             }
             Self::Configuration => site.route() == RouteClass::Configuration,
+            Self::DocumentCollection => {
+                site.source().kind() == SourceSetKind::Configuration
+                    && site.route() == RouteClass::Metadata
+                    && matches!(segments, [root] if root.kind() == NodeKind::Document && root.name().is_none())
+            }
             Self::ConfigurationRoot => {
                 site.route() == RouteClass::Configuration
                     && site.source().kind() == SourceSetKind::Configuration

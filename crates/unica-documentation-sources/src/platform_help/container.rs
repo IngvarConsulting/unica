@@ -20,55 +20,13 @@
 
 use std::collections::BTreeMap;
 
-const BLOCK_HEADER: usize = 31;
-/// Смещение первого блока: за шестнадцатибайтовым заголовком файла.
-const FILE_HEADER: usize = 16;
-const TERMINATOR: u32 = 0x7FFF_FFFF;
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum ContainerError {
-    TruncatedBlock,
-    BadBlockHeader,
-}
+pub use unica_source_designer::v8_container::ContainerError;
+use unica_source_designer::v8_container::{
+    read_block_header, BLOCK_HEADER, FILE_HEADER, TERMINATOR,
+};
 
 pub struct V8Container {
     entries: BTreeMap<String, Vec<u8>>,
-}
-
-struct BlockHeader {
-    data_size: usize,
-    page_size: usize,
-    next_page: u32,
-}
-
-fn read_block_header(bytes: &[u8], offset: usize) -> Result<BlockHeader, ContainerError> {
-    let end = offset
-        .checked_add(BLOCK_HEADER)
-        .ok_or(ContainerError::TruncatedBlock)?;
-    let raw = bytes
-        .get(offset..end)
-        .ok_or(ContainerError::TruncatedBlock)?;
-    // Обе рамки, а не только открывающая: заголовок блока — единственный
-    // структурный признак формата (сигнатуры у него нет), и чем он у́же, тем
-    // меньше чужих файлов проходит за контейнер.
-    if &raw[..2] != b"\r\n" || &raw[BLOCK_HEADER - 2..] != b"\r\n" {
-        return Err(ContainerError::BadBlockHeader);
-    }
-    let text = std::str::from_utf8(&raw[2..BLOCK_HEADER - 2])
-        .map_err(|_| ContainerError::BadBlockHeader)?;
-    let mut parts = text.split(' ');
-    let mut next_hex = || -> Result<u32, ContainerError> {
-        let field = parts.next().ok_or(ContainerError::BadBlockHeader)?;
-        u32::from_str_radix(field, 16).map_err(|_| ContainerError::BadBlockHeader)
-    };
-    let data_size = next_hex()? as usize;
-    let page_size = next_hex()? as usize;
-    let next_page = next_hex()?;
-    Ok(BlockHeader {
-        data_size,
-        page_size,
-        next_page,
-    })
 }
 
 /// Читает блок, следуя цепочке страниц: одна запись может не поместиться в

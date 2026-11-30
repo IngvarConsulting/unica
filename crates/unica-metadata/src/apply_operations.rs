@@ -56,6 +56,7 @@ macro_rules! metadata_operations {
 metadata_operations!(
     ObjectBorrow => ("object.borrow", ExtensionRoot, From),
     ObjectCreate => ("object.create", Configuration, Values),
+    ObjectCopy => ("object.copy", DocumentCollection, Values),
     ObjectRemove => ("object.remove", RemovableObject, Target),
     ExternalTableAdd => ("table.add", ExternalDataSourceRoot, Items),
     ExternalCubeAdd => ("cube.add", ExternalDataSourceRoot, Items),
@@ -156,6 +157,7 @@ impl MetadataOperation {
             | Self::ExternalFieldAdd
             | Self::ObjectBorrow
             | Self::ObjectCreate
+            | Self::ObjectCopy
             | Self::ObjectRemove
             | Self::RelationAdd
             | Self::RelationRemove
@@ -214,6 +216,7 @@ impl MetadataOperation {
             Self::AttributeCopy => crate::contracts::metadata_attribute_copy(),
             Self::ObjectBorrow => crate::contracts::metadata_object_borrow(),
             Self::ObjectCreate => crate::contracts::metadata_object_create(),
+            Self::ObjectCopy => crate::contracts::metadata_object_copy(),
             Self::ExternalTableAdd
             | Self::ExternalCubeAdd
             | Self::ExternalFunctionAdd
@@ -284,6 +287,10 @@ impl unica_operations::FamilyOperation for MetadataOperation {
             .any(|segment| segment.kind() == unica_address::address::NodeKind::TabularSection);
         let mut contract = self
             .contract_at(owner.map(|owner| crate::contracts::MetadataSite { owner, in_section }));
+        if self == Self::ObjectCopy {
+            contract.example_args["values"]["from"] =
+                serde_json::json!(format!("{}:Document.Source", site.at().source_set()));
+        }
         if self == Self::AttributeSet
             && !OperationApplicability::CatalogTabularAttribute.matches(site)
         {
@@ -389,6 +396,53 @@ mod tests {
     use super::*;
     use crate::MetadataKind;
     use serde_json::json;
+
+    /// rule: INV.WIRE.V13-CAN-DICTIONARY
+    #[test]
+    fn document_copy_is_offered_only_on_the_configuration_document_collection() {
+        use unica_address::address::QualifiedAddress;
+        use unica_operations::FamilyOperation;
+        use unica_source_contract::context::{OperationSite, SourceSetTraits};
+        use unica_source_contract::route::RouteClass;
+        use unica_source_contract::{SourceProfile, SourceSetKind};
+        let op = MetadataOperation::ObjectCopy;
+        let profile = SourceProfile::platform_xml_8_3_27_format_2_20();
+        for (at, kind, expected) in [
+            ("data:Document", SourceSetKind::Configuration, true),
+            ("data:Document.Source", SourceSetKind::Configuration, false),
+            ("data:Catalog", SourceSetKind::Configuration, false),
+            (
+                "data:Document.Source.Attribute",
+                SourceSetKind::Configuration,
+                false,
+            ),
+            ("data:Document", SourceSetKind::Extension, false),
+            ("data:Document", SourceSetKind::ExternalProcessor, false),
+        ] {
+            let at = QualifiedAddress::parse(at).unwrap();
+            let source = SourceSetTraits::from_profiles(kind, Some(profile), profile);
+            let site = OperationSite::from_route(&at, source, RouteClass::Metadata);
+            assert_eq!(op.applicability().matches(&site), expected, "{at} {kind:?}");
+            if expected {
+                let contract = FamilyOperation::contract_at(op, &site).unwrap();
+                assert_eq!(
+                    contract.example_args["values"]["from"],
+                    "data:Document.Source"
+                );
+                let validator = jsonschema::validator_for(&contract.schema).unwrap();
+                assert!(validator.is_valid(&contract.example_args));
+                for args in [
+                    serde_json::json!({"from":"data:Document.Source","name":"Copy"}),
+                    serde_json::json!({"values":{"from":"data:Document.Source"}}),
+                    serde_json::json!({"values":{"from":"data:Catalog.Source","name":"Copy"}}),
+                    serde_json::json!({"values":{"from":"data:Document.Source","name":"Bad.Name"}}),
+                    serde_json::json!({"values":{"from":"data:Document.Source","name":"Copy","force":true}}),
+                ] {
+                    assert!(!validator.is_valid(&args), "{args}");
+                }
+            }
+        }
+    }
 
     /// #2243: a relation operation has at least one owner-specific value.
     /// rule: INV.WIRE.V13-CAN-DICTIONARY

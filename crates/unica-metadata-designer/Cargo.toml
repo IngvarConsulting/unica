@@ -14,6 +14,8 @@ unica-operation-contract = { path = "../unica-operation-contract" }
 unica-execution-contract = { path = "../unica-execution-contract" }
 unica-work-control = { path = "../unica-work-control" }
 sha2.workspace = true
+base64.workspace = true
+flate2.workspace = true
 unica-operations = { path = "../unica-operations" }
 uuid.workspace = true
 serde_json.workspace = true
@@ -37,6 +39,7 @@ inputs = [
     "tests/fixtures/formats/platform_xml/2.21/all_kinds",
     "tests/fixtures/formats/platform_xml/2.22/all_kinds",
     "tests/fixtures/formats/platform_xml/2.22/cfe_borrow",
+    "tests/fixtures/formats/platform_xml/2.22/document_copy",
     "tests/fixtures/acceptance/workspace-information-register-dimension-flags",
     "tests/fixtures/acceptance/workspace-metadata-edit-type",
     "tests/fixtures/acceptance/workspace-register-dimensions",

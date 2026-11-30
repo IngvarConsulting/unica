@@ -301,3 +301,301 @@ fn public_metadata_member_saved_plan_preserves_a_concurrent_owner_edit() {
         mcp.finish();
     }
 }
+
+fn document_copy_fixture() -> tempfile::TempDir {
+    let seed = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/formats/platform_xml/2.22/document_copy");
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("src");
+    copy_tree(&seed.join("src"), &source);
+    std::fs::copy(
+        seed.join("v8project.yaml"),
+        root.path().join("v8project.yaml"),
+    )
+    .unwrap();
+    root
+}
+
+fn plan_document_copy(mcp: &mut McpProcess, id: u64) -> Value {
+    mcp.completed_tool_call(call_tool(
+        id,
+        "unica.apply",
+        json!({
+            "at":"main:Document", "ops":[{"op":"object.copy","args":{"values":{
+                "from":"main:Document.Orders","name":"OrdersCopy"
+            }}}]
+        }),
+    ))
+}
+
+/// rule: INV.APP.APPLY-CHANGE-RESULT
+#[test]
+fn public_document_copy_revalidates_the_source_tree_and_publishes_its_whole_native_payload() {
+    let root = document_copy_fixture();
+    let source = root.path().join("src");
+    let before = snapshot(&source);
+    let mut mcp = McpProcess::start(root.path());
+    initialize_body_mcp(&mut mcp);
+
+    // All three mutations happen after a successful preview. The failed
+    // commit must retain the independent writer's bytes and every original.
+    for (i, path) in [
+        "Documents/Orders/Templates/Blob/Ext/Template.bin",
+        "Documents/Orders/Ext/NewFile.bsl",
+        "Documents/OrdersCopy",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = 2 + 2 * i as u64;
+        let preview = plan_document_copy(&mut mcp, id);
+        assert_eq!(preview["ok"], true, "{preview:#}");
+        assert_eq!(snapshot(&source), before);
+        let target = source.join(path);
+        let original = std::fs::read(&target).ok();
+        if path == "Documents/OrdersCopy" {
+            std::fs::create_dir(&target).unwrap();
+        } else {
+            std::fs::write(&target, b"independent edit").unwrap();
+        }
+        let concurrent = snapshot(&source);
+        let refused = execute(&mut mcp, id + 1, &preview);
+        assert_eq!(refused["ok"], false, "{path}: {refused:#}");
+        assert_eq!(
+            refused["diagnostics"][0]["code"], "stale_revision",
+            "{path}: {refused:#}"
+        );
+        assert_eq!(snapshot(&source), concurrent);
+        if let Some(bytes) = original {
+            std::fs::write(target, bytes).unwrap();
+        } else if target.is_dir() {
+            std::fs::remove_dir(target).unwrap();
+        } else {
+            std::fs::remove_file(target).unwrap();
+        }
+    }
+
+    let preview = plan_document_copy(&mut mcp, 8);
+    assert_eq!(snapshot(&source), before);
+    let applied = execute(&mut mcp, 9, &preview);
+    assert_metadata_event(&applied);
+    let after = snapshot(&source);
+    for (path, contents) in &before {
+        if path != Path::new("Configuration.xml") {
+            assert_eq!(after.get(path), Some(contents), "{path:?}");
+        }
+    }
+    let src_doc = snapshot(&source.join("Documents/Orders"));
+    let dst_doc = snapshot(&source.join("Documents/OrdersCopy"));
+    assert!(src_doc.keys().eq(dst_doc.keys()));
+    for (path, contents) in &src_doc {
+        if path
+            .extension()
+            .is_some_and(|ext| ext == "bsl" || ext == "bin")
+        {
+            assert_eq!(dst_doc[path], *contents, "{path:?}");
+        }
+    }
+    for (i, at) in [
+        "main:Document.Orders",
+        "main:Document.OrdersCopy",
+        "main:Document.OrdersCopy.Form.AddressProbeDocumentForm",
+        "main:Document.OrdersCopy.Template.Blob",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let view =
+            mcp.completed_tool_call(call_tool(10 + i as u64, "unica.view", json!({"at": at})));
+        assert_eq!(view["ok"], true, "{view:#}");
+        assert_eq!(view["data"]["at"], at, "{view:#}");
+    }
+    mcp.finish();
+}
+
+/// rule: INV.SOURCE.WRITABLE-PROFILE
+#[test]
+fn public_document_copy_rejects_a_mixed_descriptor_or_form_body_before_writing() {
+    for relative in [
+        "Documents/Orders.xml",
+        "Documents/Orders/Forms/AddressProbeDocumentForm/Ext/Form.xml",
+        "Documents/Orders/Ext/Help.xml",
+    ] {
+        let root = document_copy_fixture();
+        let source = root.path().join("src");
+        let path = source.join(relative);
+        if relative.ends_with("/Help.xml") {
+            std::fs::write(
+                &path,
+                r#"<Help xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" version="2.22"/>"#,
+            )
+            .unwrap();
+        }
+        let original = std::fs::read_to_string(&path).unwrap();
+        let mixed = original.replacen("version=\"2.22\"", "version=\"2.20\"", 1);
+        assert_ne!(mixed, original, "{relative}");
+        std::fs::write(&path, mixed).unwrap();
+        let before = snapshot(&source);
+        let mut mcp = McpProcess::start(root.path());
+        initialize_body_mcp(&mut mcp);
+
+        let refused = plan_document_copy(&mut mcp, 2);
+        assert_eq!(refused["ok"], false, "{relative}: {refused:#}");
+        let diagnostic = &refused["diagnostics"][0];
+        assert_eq!(diagnostic["code"], "invalid_source", "{refused:#}");
+        let message = diagnostic["message"].as_str().unwrap();
+        for expected in [relative, "2.20", "2.22"] {
+            assert!(message.contains(expected), "{expected}: {refused:#}");
+        }
+        assert!(refused["data"]["executionToken"].is_null(), "{refused:#}");
+        assert_eq!(snapshot(&source), before, "{relative}");
+        mcp.finish();
+    }
+}
+
+#[test]
+fn public_document_copy_refuses_a_physical_extension_declared_as_configuration() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("src");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/formats/platform_xml/2.20");
+    copy_tree(&fixtures.join("empty_extension/ext"), &source);
+    std::fs::write(
+        root.path().join("v8project.yaml"),
+        "format: DESIGNER\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src\n",
+    )
+    .unwrap();
+    let descriptor = source.join("Configuration.xml");
+    let xml = std::fs::read_to_string(&descriptor).unwrap();
+    assert!(xml.contains("<ConfigurationExtensionPurpose>"));
+    std::fs::write(
+        &descriptor,
+        xml.replace(
+            "</ChildObjects>",
+            "<Document>Orders</Document></ChildObjects>",
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(source.join("Documents")).unwrap();
+    std::fs::copy(
+        fixtures.join("cfe_borrow_kinds/Documents/Orders.xml"),
+        source.join("Documents/Orders.xml"),
+    )
+    .unwrap();
+    let before = snapshot(&source);
+    let mut mcp = McpProcess::start(root.path());
+    initialize_body_mcp(&mut mcp);
+    let refused = plan_document_copy(&mut mcp, 2);
+    assert_eq!(refused["ok"], false, "{refused:#}");
+    assert_eq!(
+        refused["diagnostics"][0]["code"], "invalid_source",
+        "{refused:#}"
+    );
+    assert!(
+        refused["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("ordinary configuration descriptor"),
+        "{refused:#}"
+    );
+    assert!(refused["data"]["executionToken"].is_null(), "{refused:#}");
+    assert_eq!(snapshot(&source), before);
+    mcp.finish();
+}
+
+/// The native fixture declares object and child UUIDs in the document, form
+/// and template descriptors. Generated TypeId and ValueId are declarations too.
+fn owned_document_ids(source: &Path, name: &str) -> std::collections::BTreeSet<uuid::Uuid> {
+    let mut ids = std::collections::BTreeSet::new();
+    let document = source.join("Documents").join(name);
+    for descriptor in [
+        document.with_extension("xml"),
+        document.join("Forms/AddressProbeDocumentForm.xml"),
+        document.join("Templates/Blob.xml"),
+    ] {
+        let xml = std::fs::read_to_string(&descriptor).unwrap();
+        let doc = roxmltree::Document::parse(xml.trim_start_matches('\u{feff}')).unwrap();
+        let before = ids.len();
+        for node in doc.descendants().filter(|node| node.is_element()) {
+            let id = node.attribute("uuid").or_else(|| {
+                let owner = node.parent_element()?;
+                if owner.tag_name().name() == "GeneratedType"
+                    && matches!(node.tag_name().name(), "TypeId" | "ValueId")
+                {
+                    return node.text();
+                }
+                None
+            });
+            if let Some(id) = id {
+                let id = uuid::Uuid::parse_str(id.trim()).unwrap();
+                assert!(
+                    ids.insert(id),
+                    "duplicate owned UUID {id} at {descriptor:?}"
+                );
+            }
+        }
+        assert!(ids.len() > before, "no owned IDs in {descriptor:?}");
+    }
+    ids
+}
+
+#[test]
+fn public_document_copy_assigns_fresh_ids_when_the_previous_copy_was_renamed() {
+    let root = document_copy_fixture();
+    let source = root.path().join("src");
+    let original = owned_document_ids(&source, "Orders");
+    let mut mcp = McpProcess::start(root.path());
+    initialize_body_mcp(&mut mcp);
+    let first = plan_document_copy(&mut mcp, 2);
+    assert_metadata_event(&execute(&mut mcp, 3, &first));
+    let first_ids = owned_document_ids(&source, "OrdersCopy");
+    assert_eq!(first_ids.len(), original.len());
+    assert!(first_ids.is_disjoint(&original));
+
+    // Rename the published copy as an external editor would, including
+    // its registration and self references, while keeping its UUIDs.
+    let old = source.join("Documents/OrdersCopy");
+    let renamed = source.join("Documents/PreviousCopy");
+    std::fs::rename(&old, &renamed).unwrap();
+    std::fs::rename(old.with_extension("xml"), renamed.with_extension("xml")).unwrap();
+    let mut xml_files = vec![
+        source.join("Configuration.xml"),
+        renamed.with_extension("xml"),
+    ];
+    xml_files.extend(snapshot(&renamed).into_iter().filter_map(|(path, bytes)| {
+        (bytes.is_some() && path.extension().is_some_and(|ext| ext == "xml"))
+            .then(|| renamed.join(path))
+    }));
+    for path in xml_files {
+        let xml = std::fs::read_to_string(&path).unwrap();
+        if xml.contains("OrdersCopy") {
+            std::fs::write(path, xml.replace("OrdersCopy", "PreviousCopy")).unwrap();
+        }
+    }
+    assert_eq!(owned_document_ids(&source, "PreviousCopy"), first_ids);
+    let before = snapshot(&source);
+
+    let second = plan_document_copy(&mut mcp, 4);
+    assert_eq!(snapshot(&source), before);
+    assert_metadata_event(&execute(&mut mcp, 5, &second));
+    let second_ids = owned_document_ids(&source, "OrdersCopy");
+    assert_eq!(second_ids.len(), original.len());
+    assert!(second_ids.is_disjoint(&first_ids));
+    assert!(second_ids.is_disjoint(&original));
+    let after = snapshot(&source);
+    for (path, contents) in &before {
+        if path != Path::new("Configuration.xml") {
+            assert_eq!(after.get(path), Some(contents), "{path:?}");
+        }
+    }
+    for (id, name) in [(6, "PreviousCopy"), (7, "OrdersCopy")] {
+        let at = format!("main:Document.{name}");
+        let view = mcp.completed_tool_call(call_tool(id, "unica.view", json!({"at":at})));
+        assert_eq!(view["ok"], true, "{view:#}");
+        assert_eq!(view["data"]["at"], at, "{view:#}");
+    }
+    mcp.finish();
+}
+
+#[path = "document_copy_ordinary.rs"]
+mod ordinary;

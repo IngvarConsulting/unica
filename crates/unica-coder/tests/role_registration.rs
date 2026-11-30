@@ -132,7 +132,7 @@ fn compile_registration_with_declarations(entry: &str, metadata: &str, form: &st
         }}
         enum OperationApplicability {{
             Configuration, ExtensionRoot, Metadata, MetadataWithHelp, MetadataRelations, RemovableObject, Role, RoleRight, SupportRule, MetadataAttributeContainer,
-            CatalogTabularAttribute,
+            CatalogTabularAttribute, DocumentCollection,
             ExternalDataSourceRoot, ExternalDataCube, ExternalDataTable,
             MetadataDimensionsOrExternalCube, MetadataResourcesOrExternalCube,
             MetadataAttribute, MetadataCommands, MetadataCommand, MetadataForms, FormSlots,

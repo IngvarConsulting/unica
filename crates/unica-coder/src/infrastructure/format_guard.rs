@@ -579,6 +579,39 @@ pub(crate) fn classify_staged_platform_xml_root_in_set(
     bytes: &[u8],
     set_format: Option<&str>,
 ) -> Option<StagedRootFormatFinding> {
+    classify_root_for_publication(relative, bytes, set_format, |namespace, name| {
+        matches!(
+            (namespace, name),
+            (MD_CLASSES_NS_GATE, "MetaDataObject")
+                | (LOGFORM_NS, "Form")
+                | (ROLES_NS, "Rights")
+                | (EXTRNPROPS_NS, "CommandInterface")
+                | (SCHEME_NS, "GraphicalSchema")
+        )
+    })
+}
+
+/// A whole-object copy also publishes the owner's subordinate resources.
+pub(crate) fn classify_copied_xml_root_in_set(
+    relative: &Path,
+    bytes: &[u8],
+    set_format: Option<&str>,
+) -> Option<StagedRootFormatFinding> {
+    use unica_source_designer::roots::{
+        platform_xml_publication_policy, PlatformXmlPublicationPolicy,
+    };
+    classify_root_for_publication(relative, bytes, set_format, |namespace, name| {
+        platform_xml_publication_policy(namespace, name)
+            == Some(PlatformXmlPublicationPolicy::ExactRootVersion)
+    })
+}
+
+fn classify_root_for_publication(
+    relative: &Path,
+    bytes: &[u8],
+    set_format: Option<&str>,
+    versioned: impl FnOnce(&str, &str) -> bool,
+) -> Option<StagedRootFormatFinding> {
     let text = std::str::from_utf8(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)).ok()?;
     let document = Document::parse(text).ok()?;
     let root = document.root_element();
@@ -586,14 +619,6 @@ pub(crate) fn classify_staged_platform_xml_root_in_set(
     let name = root.tag_name().name();
     let version = root_version_literal(text, root);
     let relative = relative.portable();
-    let versioned = matches!(
-        (namespace, name),
-        (MD_CLASSES_NS_GATE, "MetaDataObject")
-            | (LOGFORM_NS, "Form")
-            | (ROLES_NS, "Rights")
-            | (EXTRNPROPS_NS, "CommandInterface")
-            | (SCHEME_NS, "GraphicalSchema")
-    );
     if matches!(
         (namespace, name),
         (SPREADSHEET_NS, "document") | (DCS_SCHEMA_NS, "DataCompositionSchema")
@@ -612,7 +637,7 @@ pub(crate) fn classify_staged_platform_xml_root_in_set(
             actual: Some(actual),
         });
     }
-    if !versioned {
+    if !versioned(namespace, name) {
         return None;
     }
     if let Some(refusal) = writable_profile_refusal(&relative, version.as_deref()) {

@@ -216,6 +216,56 @@ fn child_object_insertion_orders_bot_and_rejects_unknown_kinds() {
     assert_eq!(xml, before_unknown);
 }
 
+/// rule: INV.SOURCE.CHILD-OBJECTS-PLATFORM-ORDER
+#[test]
+fn a_copied_document_follows_the_last_document_and_keeps_the_owner_bytes() {
+    let owner = concat!(
+        "\u{feff}<m:MetaDataObject xmlns:m=\"http://v8.1c.ru/8.3/MDClasses\">\r\n",
+        "<m:Configuration>\r\n",
+        "<ChildObjects xmlns=\"urn:vendor\"><Document>Foreign</Document></ChildObjects>\r\n",
+        "<m:ChildObjects xmlns=\"urn:vendor\">\r\n",
+        "  <m:Document>Zulu</m:Document>\r\n",
+        "  <!-- keep the original registration order -->\r\n",
+        "  <m:Document>Beta</m:Document>\r\n",
+        "  <Document>Alpha</Document>\r\n",
+        "  <m:DocumentJournal>Journal</m:DocumentJournal>\r\n",
+        "</m:ChildObjects></m:Configuration></m:MetaDataObject>",
+    );
+    let image =
+        crate::registration::copied_document_registration_image(owner.as_bytes(), "Alpha", 0)
+            .unwrap()
+            .unwrap();
+    let expected = owner.replace(
+        "  <Document>Alpha</Document>",
+        "  <m:Document>Alpha</m:Document>\r\n  <Document>Alpha</Document>",
+    );
+    assert_eq!(image, expected.as_bytes());
+    let evidence = crate::owner::prove_already_read_source_set_owner(
+        std::path::Path::new("Configuration.xml"),
+        &image,
+        unica_source_contract::SourceSetKind::Configuration,
+    )
+    .unwrap();
+    let registered: Vec<_> = evidence.registrations().collect();
+    assert_eq!(
+        registered,
+        [
+            ("Document", "Zulu"),
+            ("Document", "Beta"),
+            ("Document", "Alpha"),
+            ("DocumentJournal", "Journal")
+        ]
+    );
+
+    let ambiguous = owner.replace("</m:Configuration>", "<m:ChildObjects/></m:Configuration>");
+    assert!(crate::registration::copied_document_registration_image(
+        ambiguous.as_bytes(),
+        "Alpha",
+        0
+    )
+    .is_err());
+}
+
 #[test]
 fn child_object_insertion_preserves_crlf_for_existing_and_self_closing_lists() {
     let mut populated = concat!(

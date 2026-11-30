@@ -3300,6 +3300,7 @@ dependencies = [
  "unica-documentation",
  "unica-metadata",
  "unica-network",
+ "unica-source-designer",
  "unica-work-control",
  "zip",
 ]
@@ -3502,7 +3503,9 @@ dependencies = [
 name = "unica-metadata-designer"
 version = "0.18.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
+ "flate2",
  "memchr",
  "roxmltree",
  "serde_json",

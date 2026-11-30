@@ -81,40 +81,47 @@ fn refuse_targets_outside_writable_profile(
         else {
             continue;
         };
-        if let Some(finding) =
-            crate::infrastructure::format_guard::classify_staged_platform_xml_root_in_set(
-                &relative,
-                &bytes,
-                binding.source_profile().serialization_format(),
-            )
-        {
-            let set_format = binding.source_profile().serialization_format();
-            // An older or mixed export the person may re-export in a writable
-            // format (INV.SOURCE.WRITABLE-PROFILE); other findings have no way out.
-            let reexport = match (finding.code, finding.actual.clone(), set_format) {
-                ("formatMigrationAvailable", Some(actual), _) => {
-                    Some(unica_source_contract::proposal::FormatReexportKind::Old { actual })
-                }
-                ("formatVersionMixed", Some(other), Some(set_format)) => {
-                    Some(unica_source_contract::proposal::FormatReexportKind::Mixed {
-                        set_format: set_format.to_string(),
-                        other,
-                    })
-                }
-                _ => None,
-            };
-            let error =
-                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, finding.message).at_path(at);
-            return Err(match reexport {
-                Some(kind) => {
-                    error.with_format_reexport(unica_source_contract::proposal::FormatReexport {
-                        source_set: binding.source_set_name().to_string(),
-                        kind,
-                    })
-                }
-                None => error,
-            });
-        }
+        let set_format = binding.source_profile().serialization_format();
+        let finding = crate::infrastructure::format_guard::classify_staged_platform_xml_root_in_set(
+            &relative, &bytes, set_format,
+        );
+        require_writable_root(finding, binding.source_set_name(), set_format, &at)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn require_writable_root(
+    finding: Option<crate::infrastructure::format_guard::StagedRootFormatFinding>,
+    source_set: &str,
+    set_format: Option<&str>,
+    at: &str,
+) -> Result<(), ApplyPlanError> {
+    if let Some(finding) = finding {
+        // An older or mixed export the person may re-export in a writable
+        // format (INV.SOURCE.WRITABLE-PROFILE); other findings have no way out.
+        let reexport = match (finding.code, finding.actual.clone(), set_format) {
+            ("formatMigrationAvailable", Some(actual), _) => {
+                Some(unica_source_contract::proposal::FormatReexportKind::Old { actual })
+            }
+            ("formatVersionMixed", Some(other), Some(set_format)) => {
+                Some(unica_source_contract::proposal::FormatReexportKind::Mixed {
+                    set_format: set_format.to_string(),
+                    other,
+                })
+            }
+            _ => None,
+        };
+        let error =
+            ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, finding.message).at_path(at);
+        return Err(match reexport {
+            Some(kind) => {
+                error.with_format_reexport(unica_source_contract::proposal::FormatReexport {
+                    source_set: source_set.to_string(),
+                    kind,
+                })
+            }
+            None => error,
+        });
     }
     Ok(())
 }
@@ -1158,7 +1165,15 @@ pub(crate) fn support_owner_relative(
         source_kind,
         SourceSetKind::Configuration | SourceSetKind::Extension
     );
-    if owner.kind() == NodeKind::Configuration || !owner.kind().is_metadata_kind() {
+    // A copy into the Document collection writes the configuration's
+    // registration. It only reads the individually addressed source document.
+    let document_collection = source_kind == SourceSetKind::Configuration
+        && owner.kind() == NodeKind::Document
+        && owner.name().is_none();
+    if document_collection
+        || owner.kind() == NodeKind::Configuration
+        || !owner.kind().is_metadata_kind()
+    {
         return root_owned.then(|| {
             (
                 "Configuration".to_string(),

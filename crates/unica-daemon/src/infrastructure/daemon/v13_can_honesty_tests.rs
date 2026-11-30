@@ -626,6 +626,10 @@ fn node_args(
                 })
                 .unwrap_or_else(|| sample_args(descriptor))
         }
+        "object.copy" => crate::domain::apply::operation_site(at, traits)
+            .and_then(|site| descriptor.argument_contract_at(&site))
+            .map(|contract| contract.example_args)
+            .unwrap_or_else(|| sample_args(descriptor)),
         "item.remove" => json!({"at": ""}),
         // Место вставки у метода — до или после него (#1354).
         "code.insert" if method_address => {
