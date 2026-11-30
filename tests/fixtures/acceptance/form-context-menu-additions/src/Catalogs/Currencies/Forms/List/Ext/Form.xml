@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform"
+      xmlns:v8="http://v8.1c.ru/8.1/data/core"
+      xmlns:xs="http://www.w3.org/2001/XMLSchema"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.20">
+  <ChildItems>
+    <SearchStringAddition name="Find" id="4">
+      <AdditionSource><Item>Currencies</Item><Type>SearchStringRepresentation</Type></AdditionSource>
+      <ContextMenu name="FindMenu" id="104"/>
+      <ExtendedTooltip name="FindTooltip" id="124"/>
+    </SearchStringAddition>
+    <Table name="Currencies" id="2">
+      <ContextMenu name="CurrenciesMenu" id="3"/>
+      <SearchStringAddition name="CurrenciesSearch" id="11">
+        <AdditionSource><Item>Currencies</Item><Type>SearchStringRepresentation</Type></AdditionSource>
+        <ContextMenu name="CurrenciesSearchMenu" id="111"/>
+        <ExtendedTooltip name="CurrenciesSearchTooltip" id="131"/>
+      </SearchStringAddition>
+      <ViewStatusAddition name="CurrenciesStatus" id="12">
+        <AdditionSource><Item>Currencies</Item><Type>ViewStatusRepresentation</Type></AdditionSource>
+        <HorizontalLocation>Left</HorizontalLocation>
+        <ContextMenu name="CurrenciesStatusMenu" id="112"/>
+        <ExtendedTooltip name="CurrenciesStatusTooltip" id="132"/>
+      </ViewStatusAddition>
+      <SearchControlAddition name="CurrenciesControl" id="13">
+        <AdditionSource><Item>Currencies</Item><Type>SearchControl</Type></AdditionSource>
+        <ContextMenu name="CurrenciesControlMenu" id="113"/>
+        <ExtendedTooltip name="CurrenciesControlTooltip" id="133"/>
+      </SearchControlAddition>
+      <ChildItems><InputField name="Column" id="20"><DataPath>Object.Code</DataPath></InputField></ChildItems>
+    </Table>
+    <SearchControlAddition name="SearchOptions" id="5">
+      <AdditionSource><Item>Currencies</Item><Type>SearchControl</Type></AdditionSource>
+      <ContextMenu name="SearchOptionsMenu" id="105"/>
+      <ExtendedTooltip name="SearchOptionsTooltip" id="125"/>
+    </SearchControlAddition>
+  </ChildItems>
+  <Attributes><Attribute name="Status" id="1"><Type><v8:Type>xs:string</v8:Type></Type></Attribute></Attributes>
+</Form>

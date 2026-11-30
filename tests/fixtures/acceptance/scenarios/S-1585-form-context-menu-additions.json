@@ -1,0 +1,1218 @@
+{
+  "id": "S-1585-form-context-menu-additions",
+  "issue": 1585,
+  "area": "Управляемые формы",
+  "task": "Прочитать все явные команды непустого контекстного меню и одиннадцать служебных дополнений трёх форм. Сверить группы, порядок, локализованные значения, источники, горизонтальное расположение, выданный адрес команды и неизменность XML.",
+  "workspace": "tests/fixtures/acceptance/form-context-menu-additions",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Configuration"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Configuration"
+        }
+      ],
+      "captures": {
+        "input0": {
+          "file": "src/Catalogs/Currencies.xml",
+          "kind": "sha256"
+        },
+        "input1": {
+          "file": "src/Catalogs/Currencies/Forms/List.xml",
+          "kind": "sha256"
+        },
+        "input2": {
+          "file": "src/Catalogs/Currencies/Forms/List/Ext/Form.xml",
+          "kind": "sha256"
+        },
+        "input3": {
+          "file": "src/CommonForms/ExtraSettings.xml",
+          "kind": "sha256"
+        },
+        "input4": {
+          "file": "src/CommonForms/ExtraSettings/Ext/Form.xml",
+          "kind": "sha256"
+        },
+        "input5": {
+          "file": "src/Configuration.xml",
+          "kind": "sha256"
+        },
+        "input6": {
+          "file": "src/Documents/Order.xml",
+          "kind": "sha256"
+        },
+        "input7": {
+          "file": "src/Documents/Order/Forms/Main.xml",
+          "kind": "sha256"
+        },
+        "input8": {
+          "file": "src/Documents/Order/Forms/Main/Ext/Form.xml",
+          "kind": "sha256"
+        },
+        "input9": {
+          "file": "v8project.yaml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Currencies.Form.List"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "main:Catalog.Currencies.Form.List.Item"
+        },
+        {
+          "pointer": "/data/branches/1/at",
+          "eq": "main:Catalog.Currencies.Form.List.Attribute"
+        },
+        {
+          "pointer": "/data/branches/3",
+          "eq": {
+            "at": "main:Catalog.Currencies.Form.List.Setting.Companions.Item",
+            "count": 2
+          }
+        }
+      ],
+      "captures": {
+        "catalogItems": {
+          "pointer": "/data/branches/0/at"
+        },
+        "rootAdditions": {
+          "pointer": "/data/branches/3/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.rootAdditions"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Catalog.Currencies.Form.List.Setting.Companions.Item.Find"
+        },
+        {
+          "pointer": "/data/items/0/props",
+          "eq": {
+            "tag": "SearchStringAddition",
+            "AdditionSource": {
+              "Item": "Currencies",
+              "Type": "SearchStringRepresentation"
+            }
+          }
+        },
+        {
+          "pointer": "/data/items/0/limits",
+          "absent": true
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "main:Catalog.Currencies.Form.List.Setting.Companions.Item.SearchOptions"
+        },
+        {
+          "pointer": "/data/items/1/props",
+          "eq": {
+            "tag": "SearchControlAddition",
+            "AdditionSource": {
+              "Item": "Currencies",
+              "Type": "SearchControl"
+            }
+          }
+        },
+        {
+          "pointer": "/data/items/1/limits",
+          "absent": true
+        },
+        {
+          "pointer": "/data/items/2",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.catalogItems"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Catalog.Currencies.Form.List.Item.Currencies"
+        },
+        {
+          "pointer": "/data/items/1",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "catalogFirst": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.catalogFirst"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Catalog.Currencies.Form.List.Item.Currencies"
+        },
+        {
+          "pointer": "/data/branches/0",
+          "eq": {
+            "at": "main:Catalog.Currencies.Form.List.Item.Currencies.Item",
+            "count": 1
+          }
+        },
+        {
+          "pointer": "/data/branches/2",
+          "eq": {
+            "at": "main:Catalog.Currencies.Form.List.Item.Currencies.Setting.Companions.Item",
+            "count": 3
+          }
+        }
+      ],
+      "captures": {
+        "catalogCompanions": {
+          "pointer": "/data/branches/2/at"
+        },
+        "catalogTableItems": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.catalogCompanions"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Catalog.Currencies.Form.List.Item.Currencies.Setting.Companions.Item.CurrenciesSearch"
+        },
+        {
+          "pointer": "/data/items/0/props",
+          "eq": {
+            "tag": "SearchStringAddition",
+            "AdditionSource": {
+              "Item": "Currencies",
+              "Type": "SearchStringRepresentation"
+            }
+          }
+        },
+        {
+          "pointer": "/data/items/0/limits",
+          "absent": true
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "main:Catalog.Currencies.Form.List.Item.Currencies.Setting.Companions.Item.CurrenciesStatus"
+        },
+        {
+          "pointer": "/data/items/1/props",
+          "eq": {
+            "tag": "ViewStatusAddition",
+            "AdditionSource": {
+              "Item": "Currencies",
+              "Type": "ViewStatusRepresentation"
+            },
+            "HorizontalLocation": "Left"
+          }
+        },
+        {
+          "pointer": "/data/items/1/limits",
+          "absent": true
+        },
+        {
+          "pointer": "/data/items/2/at",
+          "eq": "main:Catalog.Currencies.Form.List.Item.Currencies.Setting.Companions.Item.CurrenciesControl"
+        },
+        {
+          "pointer": "/data/items/2/props",
+          "eq": {
+            "tag": "SearchControlAddition",
+            "AdditionSource": {
+              "Item": "Currencies",
+              "Type": "SearchControl"
+            }
+          }
+        },
+        {
+          "pointer": "/data/items/2/limits",
+          "absent": true
+        },
+        {
+          "pointer": "/data/items/3",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "catalogStatus": {
+          "pointer": "/data/items/1/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.catalogStatus"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props",
+          "eq": {
+            "tag": "ViewStatusAddition",
+            "AdditionSource": {
+              "Item": "Currencies",
+              "Type": "ViewStatusRepresentation"
+            },
+            "HorizontalLocation": "Left"
+          }
+        },
+        {
+          "pointer": "/data/can",
+          "eq": []
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.catalogTableItems"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Catalog.Currencies.Form.List.Item.Currencies.Item.Column"
+        },
+        {
+          "pointer": "/data/items/1",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Order.Form.Main"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "main:Document.Order.Form.Main.Item"
+        },
+        {
+          "pointer": "/data/branches/1/at",
+          "eq": "main:Document.Order.Form.Main.Attribute"
+        },
+        {
+          "pointer": "/data/branches/2",
+          "eq": {
+            "at": "main:Document.Order.Form.Main.Command",
+            "count": 11
+          }
+        }
+      ],
+      "captures": {
+        "documentItems": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.documentItems"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Document.Order.Form.Main.Item.MainSection"
+        },
+        {
+          "pointer": "/data/items/1",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "documentFirst": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.documentFirst"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "main:Document.Order.Form.Main.Item.MainSection.Item"
+        }
+      ],
+      "captures": {
+        "section": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.section"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Document.Order.Form.Main.Item.MainSection.Item.RowsPage"
+        }
+      ],
+      "captures": {
+        "rowsPage": {
+          "pointer": "/data/items/0/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.rowsPage"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Document.Order.Form.Main.Item.MainSection.Item.RowsPage.Item.Products"
+        }
+      ],
+      "captures": {
+        "documentTable": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.documentTable"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Document.Order.Form.Main.Item.MainSection.Item.RowsPage.Item.Products"
+        },
+        {
+          "pointer": "/data/branches/0",
+          "eq": {
+            "at": "main:Document.Order.Form.Main.Item.MainSection.Item.RowsPage.Item.Products.Item",
+            "count": 1
+          }
+        },
+        {
+          "pointer": "/data/branches/2",
+          "eq": {
+            "at": "main:Document.Order.Form.Main.Item.MainSection.Item.RowsPage.Item.Products.Setting.Companions.Item",
+            "count": 4
+          }
+        }
+      ],
+      "captures": {
+        "documentCompanions": {
+          "pointer": "/data/branches/2/at"
+        },
+        "documentTableItems": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.documentCompanions"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Document.Order.Form.Main.Item.MainSection.Item.RowsPage.Item.Products.Setting.Companions.Item.ProductsMenu"
+        },
+        {
+          "pointer": "/data/items/0/props",
+          "eq": {
+            "tag": "ContextMenu"
+          }
+        },
+        {
+          "pointer": "/data/items/0/branches/0",
+          "eq": {
+            "at": "main:Document.Order.Form.Main.Item.MainSection.Item.RowsPage.Item.Products.Setting.Companions.Item.ProductsMenu.Item",
+            "count": 7
+          }
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "main:Document.Order.Form.Main.Item.MainSection.Item.RowsPage.Item.Products.Setting.Companions.Item.ProductsSearch"
+        },
+        {
+          "pointer": "/data/items/1/props",
+          "eq": {
+            "tag": "SearchStringAddition",
+            "AdditionSource": {
+              "Item": "Products",
+              "Type": "SearchStringRepresentation"
+            }
+          }
+        },
+        {
+          "pointer": "/data/items/1/limits",
+          "absent": true
+        },
+        {
+          "pointer": "/data/items/2/at",
+          "eq": "main:Document.Order.Form.Main.Item.MainSection.Item.RowsPage.Item.Products.Setting.Companions.Item.ProductsStatus"
+        },
+        {
+          "pointer": "/data/items/2/props",
+          "eq": {
+            "tag": "ViewStatusAddition",
+            "AdditionSource": {
+              "Item": "Products",
+              "Type": "ViewStatusRepresentation"
+            },
+            "HorizontalLocation": "Left"
+          }
+        },
+        {
+          "pointer": "/data/items/2/limits",
+          "absent": true
+        },
+        {
+          "pointer": "/data/items/3/at",
+          "eq": "main:Document.Order.Form.Main.Item.MainSection.Item.RowsPage.Item.Products.Setting.Companions.Item.ProductsControl"
+        },
+        {
+          "pointer": "/data/items/3/props",
+          "eq": {
+            "tag": "SearchControlAddition",
+            "AdditionSource": {
+              "Item": "Products",
+              "Type": "SearchControl"
+            }
+          }
+        },
+        {
+          "pointer": "/data/items/3/limits",
+          "absent": true
+        },
+        {
+          "pointer": "/data/items/4",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "documentStatus": {
+          "pointer": "/data/items/2/at"
+        },
+        "menu": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.documentStatus"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props",
+          "eq": {
+            "tag": "ViewStatusAddition",
+            "AdditionSource": {
+              "Item": "Products",
+              "Type": "ViewStatusRepresentation"
+            },
+            "HorizontalLocation": "Left"
+          }
+        },
+        {
+          "pointer": "/data/can",
+          "eq": []
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.documentTableItems"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Document.Order.Form.Main.Item.MainSection.Item.RowsPage.Item.Products.Item.Column"
+        },
+        {
+          "pointer": "/data/items/1",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.menu"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Document.Order.Form.Main.Item.MainSection.Item.RowsPage.Item.Products.Setting.Companions.Item.ProductsMenu"
+        },
+        {
+          "pointer": "/data/branches/0",
+          "eq": {
+            "at": "main:Document.Order.Form.Main.Item.MainSection.Item.RowsPage.Item.Products.Setting.Companions.Item.ProductsMenu.Item",
+            "count": 7
+          }
+        }
+      ],
+      "captures": {
+        "menuItems": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.menuItems",
+        "limit": 5
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Document.Order.Form.Main.Item.MainSection.Item.RowsPage.Item.Products.Setting.Companions.Item.ProductsMenu.Item.MenuCopyRows"
+        },
+        {
+          "pointer": "/data/items/0/props",
+          "eq": {
+            "tag": "Button",
+            "Type": "CommandBarButton",
+            "CommandName": "Form.Command.CopyRows",
+            "commandAt": "main:Document.Order.Form.Main.Command.CopyRows"
+          }
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "main:Document.Order.Form.Main.Item.MainSection.Item.RowsPage.Item.Products.Setting.Companions.Item.ProductsMenu.Item.MenuPasteRows"
+        },
+        {
+          "pointer": "/data/items/1/props",
+          "eq": {
+            "tag": "Button",
+            "Type": "CommandBarButton",
+            "CommandName": "Form.Command.PasteRows",
+            "commandAt": "main:Document.Order.Form.Main.Command.PasteRows"
+          }
+        },
+        {
+          "pointer": "/data/items/2/at",
+          "eq": "main:Document.Order.Form.Main.Item.MainSection.Item.RowsPage.Item.Products.Setting.Companions.Item.ProductsMenu.Item.MenuSplitRow"
+        },
+        {
+          "pointer": "/data/items/2/props",
+          "eq": {
+            "tag": "Button",
+            "Type": "CommandBarButton",
+            "CommandName": "Form.Command.SplitRow",
+            "commandAt": "main:Document.Order.Form.Main.Command.SplitRow"
+          }
+        },
+        {
+          "pointer": "/data/items/3/at",
+          "eq": "main:Document.Order.Form.Main.Item.MainSection.Item.RowsPage.Item.Products.Setting.Companions.Item.ProductsMenu.Item.MenuOpenDiscounts"
+        },
+        {
+          "pointer": "/data/items/3/props",
+          "eq": {
+            "tag": "Button",
+            "Type": "CommandBarButton",
+            "CommandName": "Form.Command.OpenDiscounts",
+            "commandAt": "main:Document.Order.Form.Main.Command.OpenDiscounts"
+          }
+        },
+        {
+          "pointer": "/data/items/4/at",
+          "eq": "main:Document.Order.Form.Main.Item.MainSection.Item.RowsPage.Item.Products.Setting.Companions.Item.ProductsMenu.Item.MenuBundleContents"
+        },
+        {
+          "pointer": "/data/items/4/props",
+          "eq": {
+            "tag": "Button",
+            "Type": "CommandBarButton",
+            "CommandName": "Form.Command.BundleContents",
+            "commandAt": "main:Document.Order.Form.Main.Command.BundleContents"
+          }
+        },
+        {
+          "pointer": "/page/stoppedBy",
+          "eq": "limit"
+        },
+        {
+          "pointer": "/data/items/5",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "menuCursor": {
+          "pointer": "/cursor"
+        },
+        "button": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.menuItems",
+        "limit": 5,
+        "cursor": "$capture.menuCursor"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Document.Order.Form.Main.Item.MainSection.Item.RowsPage.Item.Products.Setting.Companions.Item.ProductsMenu.Item.SupplyGroup"
+        },
+        {
+          "pointer": "/data/items/0/props",
+          "eq": {
+            "tag": "ButtonGroup",
+            "EnableContentChange": true,
+            "title": "ru = 'Обеспечение товаров'; en = 'Supply'",
+            "tooltip": "en = 'Order''s supply'; ru = 'Обеспечение заказа'"
+          }
+        },
+        {
+          "pointer": "/data/items/0/branches/0",
+          "eq": {
+            "at": "main:Document.Order.Form.Main.Item.MainSection.Item.RowsPage.Item.Products.Setting.Companions.Item.ProductsMenu.Item.SupplyGroup.Item",
+            "count": 5
+          }
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "main:Document.Order.Form.Main.Item.MainSection.Item.RowsPage.Item.Products.Setting.Companions.Item.ProductsMenu.Item.MenuShowPartnerItem"
+        },
+        {
+          "pointer": "/data/items/1/props",
+          "eq": {
+            "tag": "Button",
+            "Type": "CommandBarButton",
+            "CommandName": "Form.Command.ShowPartnerItem",
+            "commandAt": "main:Document.Order.Form.Main.Command.ShowPartnerItem"
+          }
+        },
+        {
+          "pointer": "/data/items/2",
+          "absent": true
+        },
+        {
+          "pointer": "/page/stoppedBy",
+          "eq": "complete"
+        }
+      ],
+      "captures": {
+        "group": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.group"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props",
+          "eq": {
+            "tag": "ButtonGroup",
+            "EnableContentChange": true,
+            "title": "ru = 'Обеспечение товаров'; en = 'Supply'",
+            "tooltip": "en = 'Order''s supply'; ru = 'Обеспечение заказа'"
+          }
+        },
+        {
+          "pointer": "/data/branches/0",
+          "eq": {
+            "at": "main:Document.Order.Form.Main.Item.MainSection.Item.RowsPage.Item.Products.Setting.Companions.Item.ProductsMenu.Item.SupplyGroup.Item",
+            "count": 5
+          }
+        }
+      ],
+      "captures": {
+        "groupItems": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.groupItems"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Document.Order.Form.Main.Item.MainSection.Item.RowsPage.Item.Products.Setting.Companions.Item.ProductsMenu.Item.SupplyGroup.Item.MenuShip"
+        },
+        {
+          "pointer": "/data/items/0/props",
+          "eq": {
+            "tag": "Button",
+            "Type": "CommandBarButton",
+            "CommandName": "Form.Command.Ship",
+            "commandAt": "main:Document.Order.Form.Main.Command.Ship"
+          }
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "main:Document.Order.Form.Main.Item.MainSection.Item.RowsPage.Item.Products.Setting.Companions.Item.ProductsMenu.Item.SupplyGroup.Item.MenuReserve"
+        },
+        {
+          "pointer": "/data/items/1/props",
+          "eq": {
+            "tag": "Button",
+            "Type": "CommandBarButton",
+            "CommandName": "Form.Command.Reserve",
+            "commandAt": "main:Document.Order.Form.Main.Command.Reserve"
+          }
+        },
+        {
+          "pointer": "/data/items/2/at",
+          "eq": "main:Document.Order.Form.Main.Item.MainSection.Item.RowsPage.Item.Products.Setting.Companions.Item.ProductsMenu.Item.SupplyGroup.Item.MenuReserveOnReceipt"
+        },
+        {
+          "pointer": "/data/items/2/props",
+          "eq": {
+            "tag": "Button",
+            "Type": "CommandBarButton",
+            "CommandName": "Form.Command.ReserveOnReceipt",
+            "commandAt": "main:Document.Order.Form.Main.Command.ReserveOnReceipt"
+          }
+        },
+        {
+          "pointer": "/data/items/3/at",
+          "eq": "main:Document.Order.Form.Main.Item.MainSection.Item.RowsPage.Item.Products.Setting.Companions.Item.ProductsMenu.Item.SupplyGroup.Item.MenuToSupply"
+        },
+        {
+          "pointer": "/data/items/3/props",
+          "eq": {
+            "tag": "Button",
+            "Type": "CommandBarButton",
+            "CommandName": "Form.Command.ToSupply",
+            "commandAt": "main:Document.Order.Form.Main.Command.ToSupply"
+          }
+        },
+        {
+          "pointer": "/data/items/4/at",
+          "eq": "main:Document.Order.Form.Main.Item.MainSection.Item.RowsPage.Item.Products.Setting.Companions.Item.ProductsMenu.Item.SupplyGroup.Item.MenuDoNotSupply"
+        },
+        {
+          "pointer": "/data/items/4/props",
+          "eq": {
+            "tag": "Button",
+            "Type": "CommandBarButton",
+            "CommandName": "Form.Command.DoNotSupply",
+            "commandAt": "main:Document.Order.Form.Main.Command.DoNotSupply"
+          }
+        },
+        {
+          "pointer": "/data/items/5",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.button"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props",
+          "eq": {
+            "tag": "Button",
+            "Type": "CommandBarButton",
+            "CommandName": "Form.Command.CopyRows",
+            "commandAt": "main:Document.Order.Form.Main.Command.CopyRows"
+          }
+        },
+        {
+          "pointer": "/data/can",
+          "eq": []
+        }
+      ],
+      "captures": {
+        "localCommand": {
+          "pointer": "/data/props/commandAt"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.localCommand"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Document.Order.Form.Main.Command.CopyRows"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Command"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:CommonForm.ExtraSettings"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "main:CommonForm.ExtraSettings.Item"
+        },
+        {
+          "pointer": "/data/branches/1/at",
+          "eq": "main:CommonForm.ExtraSettings.Attribute"
+        }
+      ],
+      "captures": {
+        "commonItems": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.commonItems"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:CommonForm.ExtraSettings.Item.ExtraAttributes"
+        },
+        {
+          "pointer": "/data/items/1",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "commonFirst": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.commonFirst"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:CommonForm.ExtraSettings.Item.ExtraAttributes"
+        },
+        {
+          "pointer": "/data/branches/0",
+          "eq": {
+            "at": "main:CommonForm.ExtraSettings.Item.ExtraAttributes.Item",
+            "count": 1
+          }
+        },
+        {
+          "pointer": "/data/branches/2",
+          "eq": {
+            "at": "main:CommonForm.ExtraSettings.Item.ExtraAttributes.Setting.Companions.Item",
+            "count": 3
+          }
+        }
+      ],
+      "captures": {
+        "commonCompanions": {
+          "pointer": "/data/branches/2/at"
+        },
+        "commonTableItems": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.commonCompanions"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:CommonForm.ExtraSettings.Item.ExtraAttributes.Setting.Companions.Item.ExtraSearch"
+        },
+        {
+          "pointer": "/data/items/0/props",
+          "eq": {
+            "tag": "SearchStringAddition",
+            "AdditionSource": {
+              "Item": "ExtraAttributes",
+              "Type": "SearchStringRepresentation"
+            }
+          }
+        },
+        {
+          "pointer": "/data/items/0/limits",
+          "absent": true
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "main:CommonForm.ExtraSettings.Item.ExtraAttributes.Setting.Companions.Item.ExtraStatus"
+        },
+        {
+          "pointer": "/data/items/1/props",
+          "eq": {
+            "tag": "ViewStatusAddition",
+            "AdditionSource": {
+              "Item": "ExtraAttributes",
+              "Type": "ViewStatusRepresentation"
+            }
+          }
+        },
+        {
+          "pointer": "/data/items/1/limits",
+          "absent": true
+        },
+        {
+          "pointer": "/data/items/2/at",
+          "eq": "main:CommonForm.ExtraSettings.Item.ExtraAttributes.Setting.Companions.Item.ExtraControl"
+        },
+        {
+          "pointer": "/data/items/2/props",
+          "eq": {
+            "tag": "SearchControlAddition",
+            "AdditionSource": {
+              "Item": "ExtraAttributes",
+              "Type": "SearchControl"
+            }
+          }
+        },
+        {
+          "pointer": "/data/items/2/limits",
+          "absent": true
+        },
+        {
+          "pointer": "/data/items/3",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "commonStatus": {
+          "pointer": "/data/items/1/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.commonStatus"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props",
+          "eq": {
+            "tag": "ViewStatusAddition",
+            "AdditionSource": {
+              "Item": "ExtraAttributes",
+              "Type": "ViewStatusRepresentation"
+            }
+          }
+        },
+        {
+          "pointer": "/data/can",
+          "eq": []
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.commonTableItems"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:CommonForm.ExtraSettings.Item.ExtraAttributes.Item.Column"
+        },
+        {
+          "pointer": "/data/items/1",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Catalogs/Currencies.xml",
+          "kind": "sha256",
+          "eq": "$capture.input0"
+        },
+        {
+          "path": "src/Catalogs/Currencies/Forms/List.xml",
+          "kind": "sha256",
+          "eq": "$capture.input1"
+        },
+        {
+          "path": "src/Catalogs/Currencies/Forms/List/Ext/Form.xml",
+          "kind": "sha256",
+          "eq": "$capture.input2"
+        },
+        {
+          "path": "src/CommonForms/ExtraSettings.xml",
+          "kind": "sha256",
+          "eq": "$capture.input3"
+        },
+        {
+          "path": "src/CommonForms/ExtraSettings/Ext/Form.xml",
+          "kind": "sha256",
+          "eq": "$capture.input4"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.input5"
+        },
+        {
+          "path": "src/Documents/Order.xml",
+          "kind": "sha256",
+          "eq": "$capture.input6"
+        },
+        {
+          "path": "src/Documents/Order/Forms/Main.xml",
+          "kind": "sha256",
+          "eq": "$capture.input7"
+        },
+        {
+          "path": "src/Documents/Order/Forms/Main/Ext/Form.xml",
+          "kind": "sha256",
+          "eq": "$capture.input8"
+        },
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.input9"
+        }
+      ]
+    }
+  ]
+}

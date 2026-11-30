@@ -6,13 +6,40 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use unica_address::address::NodeKind;
 use unica_address::source_target::MetadataAddress;
-use unica_forms::facts::{FormInfoData, FormSupportDetails, FormSupportRuleReason};
+use unica_forms::facts::{
+    FormInfoData, FormInfoElement, FormSupportDetails, FormSupportRuleReason,
+};
 use unica_forms_designer::codec::parse_form_info_xml;
 use unica_metadata::support_state::ObjectSupportState;
 use unica_metadata::support_state::SupportState;
 use unica_metadata::validation_subject::MetadataChildProfile;
 use unica_refusal::{RefusalCode, RefusalDetail};
 use unica_source_contract::SourceSetKind;
+
+pub(crate) fn form_view_payload(data: &FormInfoData) -> serde_json::Result<Value> {
+    let mut payload = serde_json::to_value(data)?;
+    if let Some(companions) = &data.companions {
+        payload["companions"] = serde_json::to_value(companions)?;
+    }
+    if !data.companion_commands.is_empty() {
+        payload["companionCommands"] = serde_json::to_value(&data.companion_commands)?;
+    }
+    attach_element_companions(&mut payload["elements"], &data.elements)?;
+    Ok(payload)
+}
+
+fn attach_element_companions(
+    values: &mut Value,
+    elements: &[FormInfoElement],
+) -> serde_json::Result<()> {
+    for (value, element) in values.as_array_mut().into_iter().flatten().zip(elements) {
+        if let Some(companions) = &element.companions {
+            value["companions"] = serde_json::to_value(companions)?;
+        }
+        attach_element_companions(&mut value["children"], &element.children)?;
+    }
+    Ok(())
+}
 
 impl ProviderReadAuthority {
     pub(crate) fn form_metadata_payload(
@@ -44,7 +71,7 @@ impl ProviderReadAuthority {
         platform_line: Option<unica_source_contract::format_identity::PlatformLine>,
         checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
     ) -> Result<Value, ViewError> {
-        serde_json::to_value(self.form_data(target, platform_line, checkpoint)?)
+        form_view_payload(&self.form_data(target, platform_line, checkpoint)?)
             .map_err(|error| ViewError::new(RefusalCode::ProviderUnavailable, error.to_string()))
     }
 

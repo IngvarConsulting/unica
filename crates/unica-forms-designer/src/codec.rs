@@ -23,6 +23,7 @@ use unica_xml_format::text::{form_edit_line_indent, form_edit_line_indent_at};
 
 pub(crate) mod attribute_remove;
 mod command_properties;
+mod companions;
 mod conditional_appearance;
 mod description_keys;
 mod dynamic_list;
@@ -1403,6 +1404,7 @@ fn form_info_element(child: roxmltree::Node<'_, '_>) -> FormInfoElement {
             .map(form_info_events_section)
             .unwrap_or_default(),
         children: form_info_children(child),
+        companions: companions::read(child),
     }
 }
 
@@ -1589,6 +1591,8 @@ pub fn parse_form_info_xml(
             .unwrap_or_default(),
         commands: event_evidence.commands,
         conditional_appearance: conditional_appearance::read(root),
+        companions: companions::read(root),
+        companion_commands: companions::command_names(root),
         event_context: event_evidence.context,
     })
 }
