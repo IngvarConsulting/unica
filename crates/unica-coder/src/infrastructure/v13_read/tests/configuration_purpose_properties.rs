@@ -97,6 +97,28 @@ fn medium_large_configuration_preserves_purpose_values() {
     assert_eq!(streamed, ordinary);
 }
 
+/// rule: INV.SOURCE.LOCALIZED-STRING-NSTR
+/// rule: INV.SOURCE.LARGE-CONFIGURATION-ROOT-VIEW
+#[test]
+fn medium_mobile_permission_messages_preserve_character_references_in_both_readers() {
+    let line = unica_source_contract::format_identity::PlatformLine::new(8, 3, 27);
+    let source = purpose_configuration_xml().replace(
+        ">Камера</v8:content>",
+        ">Фото&#13;1\r\nФото &amp; 2</v8:content>",
+    );
+    for padding in [0, 8 * 1024 * 1024] {
+        let xml = source.replace(
+            "</MetaDataObject>",
+            &format!("<!--{}--></MetaDataObject>", "x".repeat(padding)),
+        );
+        let data = view_purpose_configuration(&xml, line);
+        assert_eq!(
+            data["props"]["properties"]["mobileApplicationPermissionMessages"][1]["description"],
+            "ru = 'Фото\r1\nФото & 2'; en = 'Camera'"
+        );
+    }
+}
+
 /// Empty lists are known empty; missing properties remain explicitly unknown.
 /// rule: INV.SOURCE.METADATA-OBJECT-FACTS
 #[test]
