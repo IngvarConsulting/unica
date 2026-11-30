@@ -25,7 +25,6 @@ use std::ffi::OsStr;
 use std::sync::Arc;
 use std::time::Instant;
 use unica_execution_contract::invocation::{InvocationId, SafeIdentityHash, TaskId};
-use unica_work_control::provider_deadline::ProviderDeadline;
 use unica_workspace::state_fs::StateDirectory;
 
 pub const V5_RETAINED_TASK_CODEC: &str = "v5-task-history-1";
@@ -150,10 +149,7 @@ pub fn read_sealed_v5_task(
     handle: &V5LegacyTaskHandle<'_>,
     request: V5ArchiveReadRequest<'_>,
 ) -> Result<V5DaemonTaskSnapshot, V5ArchiveReadError> {
-    let deadline = ProviderDeadline::new(request.cutoff);
-    if deadline.is_elapsed() {
-        return Err(V5ArchiveReadError::DeadlineExceeded);
-    }
+    check_archive_cutoff(request.cutoff)?;
     if archive.identity.codec != V5_RETAINED_TASK_CODEC
         || handle.archive.codec != V5_RETAINED_TASK_CODEC
     {
@@ -180,9 +176,7 @@ pub fn read_sealed_v5_task(
     let root = archive.root;
     root.validate_named_identity().map_err(|_| InvalidHistory)?;
     root.verify_owner_only().map_err(|_| InvalidHistory)?;
-    if deadline.is_elapsed() {
-        return Err(V5ArchiveReadError::DeadlineExceeded);
-    }
+    check_archive_cutoff(request.cutoff)?;
     // The sealed receipt witness establishes expiry without reading its body.
     if matches!(storage, ReceiptLedger { .. }) && !storage.has_live_payload_at(request.now_epoch_ms)
     {
@@ -207,10 +201,13 @@ pub fn read_sealed_v5_task(
             let tasks = root
                 .retain_directory_child(OsStr::new("tasks"))
                 .map_err(|_| InvalidHistory)?;
-            let (record, observed_sha256) =
-                FileInvocationStoreV5::read_archived_record(&tasks, request.task_id, deadline)
-                    .map_err(|_| InvalidHistory)?
-                    .ok_or(V5ArchiveReadError::IncompleteHistory)?;
+            let (record, observed_sha256) = FileInvocationStoreV5::read_archived_record(
+                &tasks,
+                request.task_id,
+                request.cutoff,
+            )
+            .map_err(|_| InvalidHistory)?
+            .ok_or(V5ArchiveReadError::IncompleteHistory)?;
             if &observed_sha256 != file_sha256
                 || record.invocation_id != handle.key.invocation_id()
                 || record.receipt_key_digest != receipt_key_digest(handle.key)
@@ -255,9 +252,7 @@ pub fn read_sealed_v5_task(
         }
     })();
     root.validate_named_identity().map_err(|_| InvalidHistory)?;
-    if deadline.is_elapsed() {
-        return Err(V5ArchiveReadError::DeadlineExceeded);
-    }
+    check_archive_cutoff(request.cutoff)?;
     result
 }
 
@@ -269,22 +264,24 @@ pub fn inspect_v5_archive_origin(
     origin: &CoreIdentityDigest,
     cutoff: Instant,
 ) -> Result<Vec<V5ArchivedTaskEntry>, V5ArchiveReadError> {
-    let deadline = ProviderDeadline::new(cutoff);
-    if deadline.is_elapsed() {
-        return Err(V5ArchiveReadError::DeadlineExceeded);
-    }
-    let result = inspect_origin(source, origin, cutoff, deadline);
-    if deadline.is_elapsed() {
-        return Err(V5ArchiveReadError::DeadlineExceeded);
-    }
+    check_archive_cutoff(cutoff)?;
+    let result = inspect_origin(source, origin, cutoff);
+    check_archive_cutoff(cutoff)?;
     result
+}
+
+fn check_archive_cutoff(cutoff: Instant) -> Result<(), V5ArchiveReadError> {
+    if Instant::now() >= cutoff {
+        Err(V5ArchiveReadError::DeadlineExceeded)
+    } else {
+        Ok(())
+    }
 }
 
 fn inspect_origin(
     source: &StateDirectory,
     origin: &CoreIdentityDigest,
     cutoff: Instant,
-    deadline: ProviderDeadline,
 ) -> Result<Vec<V5ArchivedTaskEntry>, V5ArchiveReadError> {
     use TaskLifecycleLinkCatalogEntry::Record;
     use TaskLifecycleLinkRecord::{TaskBound, TaskRetirementPending, TaskTerminalBound};
@@ -302,14 +299,15 @@ fn inspect_origin(
         .map_err(|_| InvalidHistory)?;
     let receipt_entries = ReceiptLedgerStore::read_archived_receipts(&receipts, cutoff)
         .map_err(|_| InvalidHistory)?;
-    let links = TaskLifecycleLinkStoreV5::read_archived_entries(&link_root, deadline)
+    let links = TaskLifecycleLinkStoreV5::read_archived_entries(&link_root, cutoff)
         .map_err(|_| InvalidHistory)?;
     let mut task_files =
-        FileInvocationStoreV5::archived_task_ids(&tasks, deadline).map_err(|_| InvalidHistory)?;
+        FileInvocationStoreV5::archived_task_ids(&tasks, cutoff).map_err(|_| InvalidHistory)?;
     let mut seen_tasks = HashSet::new();
     let mut seen_invocations = HashSet::new();
     let mut index = Vec::new();
     for ArchivedLedgerReceipt { key, state } in receipt_entries {
+        check_archive_cutoff(cutoff)?;
         see_source_key(&key, origin, &mut seen_tasks, &mut seen_invocations)?;
         let witness = match state {
             ArchivedLedgerState::NoTask => continue,
@@ -337,6 +335,7 @@ fn inspect_origin(
         index.push(V5ArchivedTaskEntry { key, witness });
     }
     for link in links {
+        check_archive_cutoff(cutoff)?;
         let Record(link) = link else {
             return Err(IncompleteHistory);
         };
@@ -351,7 +350,7 @@ fn inspect_origin(
                     return Err(IncompleteHistory);
                 }
                 let (record, file_sha256) =
-                    FileInvocationStoreV5::read_archived_record(&tasks, task_id, deadline)
+                    FileInvocationStoreV5::read_archived_record(&tasks, task_id, cutoff)
                         .map_err(|_| InvalidHistory)?
                         .ok_or(IncompleteHistory)?;
                 if !task_terminal_bound_matches_record(&bound, &record)
@@ -373,7 +372,7 @@ fn inspect_origin(
             TaskRetirementPending(pending) => {
                 if record_is_present {
                     let (record, _) =
-                        FileInvocationStoreV5::read_archived_record(&tasks, task_id, deadline)
+                        FileInvocationStoreV5::read_archived_record(&tasks, task_id, cutoff)
                             .map_err(|_| InvalidHistory)?
                             .ok_or(IncompleteHistory)?;
                     if !task_retirement_pending_matches_record(&pending, &record)
