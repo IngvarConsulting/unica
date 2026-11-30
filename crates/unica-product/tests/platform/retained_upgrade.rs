@@ -18,7 +18,8 @@ use unica_daemon_protocol::retained_archive::{
     official_predecessor_for_test, publish_predecessor_for_test,
 };
 use unica_workspace::state_fs::{
-    create_state_directory_child, open_state_directory_nofollow, StateDirectory,
+    create_state_directory_child, open_state_directory_nofollow, open_state_ownership_lock,
+    StateDirectory,
 };
 
 #[path = "retained_upgrade_peer.rs"]
@@ -484,12 +485,11 @@ fn duplicate_task_id_from_two_origins_denies_only_the_conflicting_result() {
 
     // Hold the existing publisher lock just across A's orderly exit so the
     // baseline includes its final bytes and excludes B's publication attempt.
-    let lock = StateDirectory::open(&archive)
-        .unwrap()
-        .retain_regular_child(OsStr::new(".publisher.lock"))
-        .unwrap()
-        .open_retained_handle()
-        .unwrap();
+    let lock = {
+        let directory = StateDirectory::open(&archive).unwrap();
+        let parent = directory.open_retained_handle().unwrap();
+        open_state_ownership_lock(&parent, OsStr::new(".publisher.lock")).unwrap()
+    };
     wait_until(
         Duration::from_secs(3),
         || lock.try_lock_exclusive().is_ok(),
