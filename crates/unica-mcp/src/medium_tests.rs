@@ -319,7 +319,7 @@ fn surface_release_structurally_gates_v12_legacy_dispatch_from_v13_daemon_dispat
         CancellationToken::new(),
         Arc::new(NoopProgressSink),
         deadline,
-        false,
+        TaskDelivery::Receipt,
     )
     .unwrap();
     let SurfaceToolOutcome::Legacy(result) = result else {
@@ -349,7 +349,7 @@ fn surface_release_structurally_gates_v12_legacy_dispatch_from_v13_daemon_dispat
         CancellationToken::new(),
         Arc::new(NoopProgressSink),
         deadline,
-        true,
+        TaskDelivery::Native,
     )
     .unwrap();
     let SurfaceToolOutcome::Direct(result) = result else {
@@ -1073,12 +1073,12 @@ async fn compatibility_ready_result_at_wait_zero_survives_a_slow_connect() {
         fake.owner(),
         "/workspace".to_string(),
     ));
+    mcp.initialize().await;
     mcp.send(json!({
         "jsonrpc":"2.0", "id":1, "method":"tools/call",
         "params":{
             "name":"unica.task.result",
             "arguments":{"taskId":task_id.to_string(), "waitMs":0},
-            "_meta":modern_meta()
         }
     }))
     .await;
@@ -1122,7 +1122,7 @@ fn compatibility_immediate_task_deadline_case(
         CancellationToken::new(),
         Arc::new(NoopProgressSink),
         FrontendInvocationDeadline::new(received, Some(host_budget)),
-        false,
+        TaskDelivery::Receipt,
     )
     .unwrap();
     let result = match outcome {
@@ -1249,8 +1249,9 @@ async fn compatibility_task_get_and_result_preserve_each_closed_failure_reason()
         let (mut client, _) = spawn_unica_server(UnicaServer::with_canonical_v13_task_handlers(
             call, get, wait, cancel,
         ));
+        client.initialize().await;
         for (id, name) in [(1, "unica.task.get"), (2, "unica.task.result")] {
-            client.send(json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":{"taskId":task_id.to_string()},"_meta":modern_meta()}})).await;
+            client.send(json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":{"taskId":task_id.to_string()}}})).await;
             let response = client.receive().await;
             let result = &response["result"]["structuredContent"];
             assert_eq!(result["ok"], false, "{response}");
@@ -1299,6 +1300,7 @@ async fn task_read_codes(
         owner(),
         "/workspace".to_string(),
     ));
+    compat.initialize().await;
     for (id, name, arguments) in [
         (1, "unica.task.get", json!({"taskId": task_id.to_string()})),
         (
@@ -1315,7 +1317,7 @@ async fn task_read_codes(
         compat
             .send(json!({
                 "jsonrpc":"2.0", "id":id, "method":"tools/call",
-                "params":{"name":name, "arguments":arguments, "_meta":modern_meta()}
+                "params":{"name":name, "arguments":arguments}
             }))
             .await;
         let response = compat.receive().await;
@@ -1538,12 +1540,12 @@ async fn tasks_direct_first_capability_case() {
         Arc::new(move |_, _| Ok(canonical_snapshot(task_id, InvocationStatus::Working, None)));
     let server = UnicaServer::with_canonical_v13_tasks(call, Arc::clone(&get), get);
     let (mut client, _) = spawn_unica_server(server);
+    client.initialize().await;
     client
         .send(json!({
             "jsonrpc": "2.0", "id": 2, "method": "tools/call",
             "params": {
                 "name": "unica.check", "arguments": {},
-                "_meta": modern_meta()
             }
         }))
         .await;
@@ -2167,16 +2169,20 @@ async fn a_lost_submit_is_a_task_for_native_clients_and_a_task_receipt_for_other
             )))
         })
     };
-    for (meta, native) in [(modern_tasks_meta(), true), (modern_meta(), false)] {
+    // A session before 2026-07-28 reads the Task by `unica.task.*`.
+    for native in [true, false] {
         let get: Arc<CanonicalTaskHandler> =
             Arc::new(move |_, _| Ok(canonical_snapshot(task_id, InvocationStatus::Queued, None)));
         let server = UnicaServer::with_canonical_v13_tasks(lost_call(), Arc::clone(&get), get);
         let (mut client, _) = spawn_unica_server(server);
+        let mut params = json!({"name": "unica.search", "arguments": {}});
+        if native {
+            params["_meta"] = modern_tasks_meta();
+        } else {
+            client.initialize().await;
+        }
         client
-            .send(json!({
-                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                "params": {"name": "unica.search", "arguments": {}, "_meta": meta}
-            }))
+            .send(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}))
             .await;
         let answer = client.receive().await;
         assert!(answer.get("error").is_none(), "{answer}");
@@ -2201,6 +2207,85 @@ async fn a_lost_submit_is_a_task_for_native_clients_and_a_task_receipt_for_other
         }
         client.shutdown().await;
     }
+}
+
+/// A lost observation can be retried by UUID without repeating the call.
+/// rule: CTR.WIRE.CANONICAL-TOOL-PROFILES
+/// rule: INV.WIRE.NATIVE-TASK-CAPABILITY
+#[tokio::test]
+async fn a_modern_receipt_survives_lost_reads_and_only_an_explicit_cancel_stops_work() {
+    use unica_execution_contract::invocation::{InvocationStatus, TaskId};
+    let id = TaskId::new();
+    let submits = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&submits);
+    let call: Arc<CanonicalCallHandler> = Arc::new(move |_, _, _, _, _| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Ok(CanonicalCallOutcome::Task(canonical_snapshot(
+            id,
+            InvocationStatus::Working,
+            None,
+        )))
+    });
+    let cancelled = Arc::new(AtomicUsize::new(0));
+    let cancels = Arc::clone(&cancelled);
+    let cancel: Arc<CanonicalTaskHandler> = Arc::new(move |task_id, _| {
+        assert_eq!(task_id, id);
+        cancels.fetch_add(1, Ordering::SeqCst);
+        Ok(canonical_snapshot(id, InvocationStatus::Cancelled, None))
+    });
+    let reads = Arc::new(AtomicUsize::new(0));
+    let waits = Arc::clone(&reads);
+    let wait: Arc<CanonicalTaskWaitHandler> = Arc::new(move |task_id, _, _, _| {
+        assert_eq!(task_id, id);
+        match waits.fetch_add(1, Ordering::SeqCst) {
+            0 => Err(V5TaskExchangeError::Transport(
+                TaskObservationTimer::start(Instant::now()).failed(
+                    TaskObservationStage::AcquirePeer,
+                    Instant::now(),
+                    None,
+                ),
+            )),
+            _ => Ok(canonical_snapshot(id, InvocationStatus::Working, None)),
+        }
+    });
+    let get: Arc<CanonicalTaskHandler> =
+        Arc::new(move |_, _| Ok(canonical_snapshot(id, InvocationStatus::Working, None)));
+    let server = UnicaServer::with_canonical_v13_task_handlers(call, get, wait, cancel);
+    let (mut client, _) = spawn_unica_server(server);
+    let mut meta = modern_meta();
+    meta["progressToken"] = json!("original-call");
+    client.send(json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"unica.run","arguments":{"op":"push","dryRun":true},"_meta":meta}})).await;
+    let receipt = client.receive().await;
+    assert_eq!(
+        receipt["result"]["structuredContent"]["data"]["task"]["taskId"],
+        id.to_string(),
+        "{receipt}"
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    client.send(json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7,"reason":"original caller disconnected"}})).await;
+    for number in [8, 9] {
+        client.send(json!({"jsonrpc":"2.0","id":number,"method":"tools/call","params":{"name":"unica.task.result","arguments":{"taskId":id,"waitMs":0},"_meta":modern_meta()}})).await;
+        let answer = client.receive().await;
+        let result = &answer["result"]["structuredContent"];
+        if number == 8 {
+            assert_eq!(
+                result["diagnostics"][0]["code"], "task_transport_failed",
+                "{answer}"
+            );
+        } else {
+            assert_eq!(result["data"]["task"]["status"], "working", "{answer}");
+        }
+    }
+    assert_eq!(cancelled.load(Ordering::SeqCst), 0);
+    client.send(json!({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"unica.task.cancel","arguments":{"taskId":id.to_string()},"_meta":modern_meta()}})).await;
+    let answer = client.receive().await;
+    assert_eq!(
+        answer["result"]["structuredContent"]["data"]["task"]["status"], "cancelled",
+        "{answer}"
+    );
+    assert_eq!(cancelled.load(Ordering::SeqCst), 1);
+    assert_eq!(submits.load(Ordering::SeqCst), 1);
+    client.shutdown().await;
 }
 
 #[tokio::test]
@@ -3535,6 +3620,7 @@ fn compatibility_result_keeps_original_cutoff_after_frontend_admission_delay() {
         ))
     });
     let router = CanonicalDaemonRouter {
+        choice_scope: Arc::new(|_, _| false),
         call: Arc::new(|_, _, _, _, _| panic!("observation must not submit")),
         get: Arc::new(|_, _| panic!("result must use wait")),
         wait,
@@ -3553,6 +3639,7 @@ fn compatibility_result_keeps_original_cutoff_after_frontend_admission_delay() {
         request,
         deadline,
         CanonicalCancellation::default(),
+        None,
     );
     assert!(result.result().ok, "{:?}", result.result());
     assert_eq!(*observed.lock().unwrap(), Some(received + Duration::from_millis(7125)), "admission time must shrink daemon wait without shortening the original transport cutoff twice");
@@ -3648,6 +3735,7 @@ fn compatibility_final_projection_preserves_exchange_failure_stage_and_generatio
         Some(&record),
     );
     let router = CanonicalDaemonRouter {
+        choice_scope: Arc::new(|_, _| false),
         call: Arc::new(|_, _, _, _, _| panic!("observation must not submit")),
         get: Arc::new(|_, _| panic!("result uses wait")),
         wait: Arc::new(move |_, _, _, _| Err(V5TaskExchangeError::Transport(observation))),
@@ -3665,6 +3753,7 @@ fn compatibility_final_projection_preserves_exchange_failure_stage_and_generatio
         request,
         FrontendInvocationDeadline::new(start, None),
         CanonicalCancellation::default(),
+        None,
     );
     let logged = LOGGED_TASK_OBSERVATIONS.with(|logged| logged.borrow().clone());
     assert_eq!(
@@ -3741,10 +3830,11 @@ async fn compatibility_recovers_same_task_after_partial_malformed_and_late_frame
             fake.owner(),
             "/workspace".into(),
         ));
+        client.initialize().await;
         for (id, wait_ms) in [(1, 100), (2, 2000)] {
             // The recovery read gets room enough not to race the scripted
             // listener under load.
-            client.send(json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"unica.task.result","arguments":{"taskId":task_id.to_string(),"waitMs":wait_ms},"_meta":modern_meta()}})).await;
+            client.send(json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"unica.task.result","arguments":{"taskId":task_id.to_string(),"waitMs":wait_ms}}})).await;
             let response = client.receive().await;
             let value = &response["result"]["structuredContent"];
             if id == 1 {

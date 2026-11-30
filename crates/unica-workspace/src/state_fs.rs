@@ -6,6 +6,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::Path;
 
+pub use crate::platform::filesystem::retained_tree_removal::StateTreeRemovalError;
 pub use crate::platform::filesystem::FileIdentity;
 pub use physical::{PublicationCertainty, PublicationFailure, PublishMode};
 
@@ -56,6 +57,49 @@ impl StateDirectory {
             .map(|retained| Self { retained })
     }
 
+    /// Removes a retained child through owner-only quarantine. A failure
+    /// reports a surviving path only when that directory's identity is verified.
+    pub fn remove_retained_directory_tree_child(
+        &self,
+        name: &OsStr,
+        expected: &Self,
+    ) -> Result<(), StateTreeRemovalError> {
+        filesystem::retained_tree_removal::remove(&self.retained, name, &expected.retained)
+    }
+
+    pub fn retain_cleanup_area(&self, create: bool) -> io::Result<Self> {
+        let retained = if create {
+            filesystem::retained_tree_removal::open_quarantine(&self.retained)?
+        } else {
+            filesystem::retained_tree_removal::retain_quarantine(&self.retained)?
+        };
+        Ok(Self { retained })
+    }
+
+    pub fn remove_quarantined_directory_child(
+        &self,
+        name: &OsStr,
+        expected: &Self,
+    ) -> Result<(), StateTreeRemovalError> {
+        filesystem::retained_tree_removal::resume(&self.retained, name, &expected.retained)
+    }
+
+    /// Remove an already quarantined child, restricted to the entries the
+    /// state owner inspected and approved. Later entries remain in place.
+    pub fn remove_inspected_child(
+        &self,
+        name: &OsStr,
+        expected: &Self,
+        inventory: StateRemovalInventory,
+    ) -> io::Result<()> {
+        filesystem::retained_tree_removal::remove_inspected(
+            &self.retained,
+            name,
+            &expected.retained,
+            inventory.0,
+        )
+    }
+
     pub fn retain_regular_child(&self, name: &OsStr) -> io::Result<StateFile> {
         self.retained
             .retain_regular_child(name)
@@ -101,6 +145,27 @@ impl StateDirectory {
     }
 }
 
+/// The exact children observed by an owner's vacancy check, retained until removal.
+#[derive(Debug, Default)]
+pub struct StateRemovalInventory(filesystem::retained_tree_removal::InspectedChildren);
+
+impl StateRemovalInventory {
+    /// Semantic name claimed by a canonical cleanup stage. Observation still
+    /// has to match the stage's encoded identity to its actual child handle.
+    pub fn original_name(name: &OsStr) -> Option<&str> {
+        filesystem::retained_tree_removal::original_name(name)
+    }
+
+    pub fn observe(
+        &mut self,
+        parent: &StateHandle,
+        name: &OsStr,
+        child: &StateHandle,
+    ) -> io::Result<()> {
+        self.0.observe(&parent.file, name, &child.file)
+    }
+}
+
 /// Opaque retained stream for the existing execution state stores. No raw
 /// descriptor or conversion to a source proposal is exposed.
 #[derive(Debug)]
@@ -111,6 +176,13 @@ pub struct StateHandle {
 impl StateHandle {
     pub fn metadata(&self) -> io::Result<std::fs::Metadata> {
         self.file.metadata()
+    }
+    /// Enumerates this open directory without looking up its name again.
+    pub fn visit_immediate_names<E: From<io::Error>>(
+        &self,
+        visitor: impl FnMut(OsString) -> Result<(), E>,
+    ) -> Result<(), E> {
+        filesystem::visit_directory_names(&self.file, visitor)
     }
     pub fn sync_all(&self) -> io::Result<()> {
         self.file.sync_all()
@@ -249,6 +321,25 @@ pub fn remove_state_directory_tree_child(parent: &StateHandle, name: &OsStr) -> 
 }
 pub fn rename_state_no_replace(source: &Path, target: &Path) -> io::Result<()> {
     filesystem::rename_no_replace(source, target)
+}
+
+/// On Windows the ownership lock files have to close before their directory
+/// can move. Recheck the same owner-only directory with new daemon opens
+/// excluded, then move it through the inspecting handle without replacement.
+/// A changed identity or a negative decision leaves the original in place.
+pub fn rename_released_state_directory_if(
+    parent: &StateHandle,
+    name: &OsStr,
+    expected: FileIdentity,
+    target_name: &OsStr,
+    is_vacant: impl FnOnce(&StateHandle) -> io::Result<bool>,
+) -> io::Result<bool> {
+    filesystem::rename_released_directory_if(&parent.file, name, expected, target_name, |file| {
+        // The inspection borrows the same open directory object as the rename.
+        is_vacant(&StateHandle {
+            file: file.try_clone()?,
+        })
+    })
 }
 
 /// Physical identity of a state stream already owned by the caller. This
@@ -419,6 +510,12 @@ pub struct RetainedPublicationFailure {
     error: filesystem::RetainedPublicationError,
 }
 
+pub enum RetainedPublicationObservation {
+    NoArtifact,
+    Expected(StateFile),
+    Unexpected,
+}
+
 impl RetainedPublicationFailure {
     pub fn into_parts(self) -> (io::Error, Option<StateFile>) {
         let (error, published) = self.error.into_parts();
@@ -427,6 +524,18 @@ impl RetainedPublicationFailure {
 
     pub fn io_error(&self) -> &io::Error {
         self.error.io_error()
+    }
+
+    pub fn into_observation(self) -> (io::Error, RetainedPublicationObservation) {
+        let (error, artifact, unexpected) = self.error.into_observation();
+        let observation = match (artifact, unexpected) {
+            (_, true) => RetainedPublicationObservation::Unexpected,
+            (Some(retained), false) => {
+                RetainedPublicationObservation::Expected(StateFile { retained })
+            }
+            (None, false) => RetainedPublicationObservation::NoArtifact,
+        };
+        (error, observation)
     }
 }
 

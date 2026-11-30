@@ -104,6 +104,7 @@ enum SurfaceToolOutcome {
     Legacy(Box<OperationResult>),
     /// A compatibility Task tool answered with a canonical result to project.
     Canonical(unica_execution_contract::invocation::DomainResult),
+    TaskReceipt(unica_execution_contract::invocation::DomainResult),
     CompatibilityTask {
         result: CompatibilityTaskResult,
         timing: TaskObservationTimer,
@@ -144,6 +145,9 @@ pub fn run_stdio(connect: fn() -> Result<V5DaemonClient, String>) {
         Ok(runtime) => runtime,
         Err(error) => {
             eprintln!("failed to start unica mcp runtime: {error}");
+            unica_error_reporting::capture_internal(
+                unica_error_reporting::InternalError::McpRuntimeStart,
+            );
             return;
         }
     };
@@ -277,6 +281,7 @@ impl UnicaServer {
     ) -> Self {
         Self {
             router: SurfaceToolRouter::CanonicalV13(CanonicalDaemonRouter {
+                choice_scope: Arc::new(|_, _| false),
                 call,
                 get,
                 wait,
@@ -355,13 +360,14 @@ impl UnicaServer {
                 }
                 other => other,
             };
+            let pending = matches!(&outcome, Ok(SurfaceToolOutcome::TaskReceipt(_)));
             match project_surface_outcome(self, tool, outcome, response_budget, started)? {
                 CallToolResponse::Complete(result) => {
-                    let step = human_choice::StepReport::of(tool, arguments, &result);
+                    let step = human_choice::StepReport::of(tool, arguments, &result, pending);
                     let refused = step.refused;
                     steps.push(step);
                     last = Some(result);
-                    if refused {
+                    if refused || pending {
                         break;
                     }
                 }
@@ -444,7 +450,7 @@ fn execute_surface_tool(
     cancellation: impl Into<CanonicalCancellation>,
     progress: Arc<dyn ProgressSink>,
     deadline: FrontendInvocationDeadline,
-    client_supports_tasks: bool,
+    delivery: TaskDelivery,
 ) -> Result<SurfaceToolOutcome, ErrorData> {
     let cancellation = cancellation.into();
     let SurfaceToolCall {
@@ -452,6 +458,7 @@ fn execute_surface_tool(
         arguments,
         host,
     } = call;
+    let modern_choice_host = (delivery == TaskDelivery::ModernReceipt).then_some(host);
     match router {
         SurfaceToolRouter::LegacyV12(handler) => {
             handler(name, arguments, cancellation.token(), progress)
@@ -463,15 +470,20 @@ fn execute_surface_tool(
             if let Some(request) =
                 crate::application::v13::task_tools::parse_task_tool_call(name, arguments)
             {
-                if client_supports_tasks {
+                if delivery == TaskDelivery::Native {
                     return Err(ErrorData::invalid_params(
-                        "compatibility task tools are unavailable when native Tasks is active",
+                        "use native task methods when the request declares Tasks",
                         None,
                     ));
                 }
                 let cutoff = request.as_ref().ok().map(|_| deadline.transport_cutoff());
-                let result =
-                    execute_compatibility_task_tool(router, request, deadline, cancellation);
+                let result = execute_compatibility_task_tool(
+                    router,
+                    request,
+                    deadline,
+                    cancellation,
+                    modern_choice_host,
+                );
                 return Ok(match cutoff {
                     Some(cutoff) => SurfaceToolOutcome::CompatibilityTask {
                         result,
@@ -488,12 +500,19 @@ fn execute_surface_tool(
                 CanonicalCallOutcome::Choice { refusal, choice } => {
                     Ok(SurfaceToolOutcome::Choice { refusal, choice })
                 }
-                CanonicalCallOutcome::Task(snapshot) if client_supports_tasks => {
-                    Ok(SurfaceToolOutcome::Task(snapshot))
-                }
-                CanonicalCallOutcome::Task(snapshot) => Ok(SurfaceToolOutcome::Canonical(
-                    project_compatibility_snapshot(&snapshot, CompatibilityProjection::State),
-                )),
+                CanonicalCallOutcome::Task(snapshot) => match delivery {
+                    TaskDelivery::Native => Ok(SurfaceToolOutcome::Task(snapshot)),
+                    TaskDelivery::Receipt | TaskDelivery::ModernReceipt => Ok(
+                        SurfaceToolOutcome::TaskReceipt(project_compatibility_snapshot(
+                            &snapshot,
+                            if delivery == TaskDelivery::ModernReceipt {
+                                CompatibilityProjection::Handoff
+                            } else {
+                                CompatibilityProjection::State
+                            },
+                        )),
+                    ),
+                },
             }
         }
     }
@@ -525,6 +544,7 @@ fn execute_compatibility_task_tool(
     request: Result<crate::application::v13::task_tools::TaskToolRequest, TaskToolError>,
     deadline: FrontendInvocationDeadline,
     cancellation: CanonicalCancellation,
+    host: Option<&unica_bootstrap::HostRequest>,
 ) -> CompatibilityTaskResult {
     let request = match request {
         Ok(request) => request,
@@ -565,7 +585,13 @@ fn execute_compatibility_task_tool(
         TaskToolAction::Result { .. } => CompatibilityProjection::TerminalResult,
         TaskToolAction::Get | TaskToolAction::Cancel => CompatibilityProjection::State,
     };
-    CompatibilityTaskResult::Snapshot(project_compatibility_snapshot(&snapshot, projection))
+    let mut result = project_compatibility_snapshot(&snapshot, projection);
+    if result.human_choice.is_some()
+        && host.is_some_and(|host| !(router.choice_scope)(host, &snapshot))
+    {
+        result.human_choice = None;
+    }
+    CompatibilityTaskResult::Snapshot(result)
 }
 
 /// The host-facing CallToolResult is built before the last cutoff check.
@@ -1018,7 +1044,8 @@ impl ServerHandler for UnicaServer {
         // daemon work, so a transport closing during this exchange cannot
         // strand accepted work.
         let roots = if matches!(self.router, SurfaceToolRouter::CanonicalV13(_))
-            && V5ToolIdentity::from_wire_name(&request.name).is_some()
+            && (V5ToolIdentity::from_wire_name(&request.name).is_some()
+                || (modern_protocol_authority(&context) && request.name == "unica.task.result"))
         {
             client_roots(&context, &metadata).await
         } else {
@@ -1047,7 +1074,17 @@ impl ServerHandler for UnicaServer {
             ));
         }
         let input_responses = request.input_responses;
-        let request_state = request.request_state;
+        let receipt_id = if name == "unica.task.result" && modern_protocol_authority(&context) {
+            request
+                .arguments
+                .as_ref()
+                .and_then(|args| args.get("taskId"))
+                .and_then(Value::as_str)
+                .and_then(|id| id.parse().ok())
+        } else {
+            None
+        };
+        let request_state = request.request_state.as_deref();
         let outcome = invoke_surface_tool(
             self,
             SurfaceInvocation {
@@ -1073,14 +1110,24 @@ impl ServerHandler for UnicaServer {
                 // Only a person answers a question of a Task: a client that
                 // cannot ask gets the stored refusal, nothing runs unasked.
                 choice.proceeds_unasked = false;
+                let mut observed_at = Instant::now();
                 let refusal = compatibility_result_before(
                     &CompatibilityTaskResult::Snapshot(result),
                     response_budget,
                     received_at,
                     timing,
-                    Instant::now,
+                    || {
+                        observed_at = Instant::now();
+                        observed_at
+                    },
                 )
                 .map_err(crate::task_projection::projection_error)?;
+                if timing
+                    .failed(TaskObservationStage::ProjectResult, observed_at, None)
+                    .cutoff_expired
+                {
+                    return Ok(CallToolResponse::from(refusal));
+                }
                 (refusal, choice)
             }
             outcome => {
@@ -1095,7 +1142,7 @@ impl ServerHandler for UnicaServer {
             context.client_capabilities().as_ref(),
             modern_peer(&context),
         );
-        let retried = human_choice::RetriedChain::parse(request_state.as_deref());
+        let retried = human_choice::RetriedChain::parse(request_state);
         let mut answered: Vec<(
             Box<unica_execution_contract::invocation::HumanChoice>,
             rmcp::model::ElicitResult,
@@ -1110,16 +1157,16 @@ impl ServerHandler for UnicaServer {
                 human_choice::ChoiceChannel::None => None,
                 human_choice::ChoiceChannel::Request => elicit_choice(&context, &choice).await,
                 human_choice::ChoiceChannel::InputRequired => {
-                    match retried.answer(index, &choice, input_responses.as_ref()) {
+                    match retried.answer(index, &choice, input_responses.as_ref(), receipt_id) {
                         Some(answer) => Some(answer),
                         None => {
                             let before = answered
                                 .iter()
                                 .map(|(question, answer)| (question.as_ref(), answer))
                                 .collect::<Vec<_>>();
-                            return Ok(CallToolResponse::from(human_choice::input_required_after(
-                                &choice, &before,
-                            )));
+                            let question =
+                                human_choice::input_required_after(&choice, &before, receipt_id);
+                            return Ok(CallToolResponse::from(question));
                         }
                     }
                 }
@@ -1366,6 +1413,26 @@ async fn client_roots(
     }
 }
 
+/// How a call that became a Task reaches its client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TaskDelivery {
+    /// 2026-07-28 with Tasks declared in this request: a native Task.
+    Native,
+    /// A request without native Tasks reads the accepted work by receipt.
+    Receipt,
+    ModernReceipt,
+}
+
+fn task_delivery(context: &RequestContext<RoleServer>) -> TaskDelivery {
+    if native_task_capability(context) {
+        TaskDelivery::Native
+    } else if modern_protocol_authority(context) {
+        TaskDelivery::ModernReceipt
+    } else {
+        TaskDelivery::Receipt
+    }
+}
+
 fn native_task_capability(context: &RequestContext<RoleServer>) -> bool {
     // Request metadata is allowed to shape one response, but it cannot replace
     // the protocol authority established by initialize. A direct-first request
@@ -1510,7 +1577,7 @@ async fn invoke_surface_tool(
         progress_token,
         received_at,
     } = invocation;
-    let client_supports_tasks = native_task_capability(context);
+    let delivery = task_delivery(context);
     let admission = server
         .in_flight
         .admit()
@@ -1590,7 +1657,7 @@ async fn invoke_surface_tool(
             cancellation,
             progress,
             deadline,
-            client_supports_tasks,
+            delivery,
         )
     })
     .await;
@@ -1630,7 +1697,7 @@ fn project_surface_outcome(
                 .map(CallToolResponse::from)
                 .map_err(crate::task_projection::projection_error)
         }
-        SurfaceToolOutcome::Canonical(result) => {
+        SurfaceToolOutcome::Canonical(result) | SurfaceToolOutcome::TaskReceipt(result) => {
             crate::task_projection::call_tool_result(&result, response_budget)
                 .map(CallToolResponse::from)
                 .map_err(crate::task_projection::projection_error)
@@ -1710,8 +1777,12 @@ fn progress_notification(
     meta.0
         .insert(event.meta_key.to_string(), event.payload.clone());
     let mut notification = ProgressNotificationParam::new(progress_token, event.progress)
-        .with_total(event.total)
         .with_message(event.message.clone());
+    // A zero total is no total: a wait knows how long it has waited, not
+    // how long the operation takes.
+    if event.total > 0.0 {
+        notification = notification.with_total(event.total);
+    }
     notification.meta = Some(meta);
     notification
 }
@@ -1760,3 +1831,6 @@ fn call_tool_result(
 mod human_choice_tests;
 #[cfg(test)]
 mod medium_tests;
+
+#[cfg(test)]
+mod medium_receipt_routing_tests;

@@ -112,7 +112,8 @@ impl NodeView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BranchRef {
     at: String,
-    count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     bytes: Option<u64>,
 }
@@ -121,7 +122,15 @@ impl BranchRef {
     pub fn new(at: impl Into<String>, count: usize) -> Self {
         Self {
             at: at.into(),
-            count,
+            count: Some(count),
+            bytes: None,
+        }
+    }
+
+    pub fn uncounted(at: impl Into<String>) -> Self {
+        Self {
+            at: at.into(),
+            count: None,
             bytes: None,
         }
     }
@@ -150,6 +159,12 @@ pub struct CollectionView {
 impl CollectionView {
     pub fn new(node: NodeView, items: Vec<Value>) -> Self {
         Self { node, items }
+    }
+
+    /// Moves the node and its already serialized rows to the response owner.
+    pub fn into_parts(self) -> (NodeView, Vec<Value>) {
+        let Self { node, items } = self;
+        (node, items)
     }
 
     pub fn try_map_items<E>(

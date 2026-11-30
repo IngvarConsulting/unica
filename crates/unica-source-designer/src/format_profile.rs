@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
 use std::fmt;
+pub use unica_source_contract::format_identity::EXPORT_FORMAT_PLATFORM_LINES;
 use unica_source_contract::format_identity::{
     FormatFamily, FormatFamilyId, FormatIdentity, FormatKey, PlatformLine,
 };
@@ -34,19 +35,6 @@ pub fn newest_writable_profile() -> FormatProfile {
 pub fn writable_export_formats_text() -> String {
     WRITABLE_EXPORT_FORMATS.join(", ")
 }
-
-/// Which platform line writes each version of the Designer export format
-/// (INV.RUNTIME.PLATFORM-LINE). A line writes exactly one version, so the
-/// line follows from the version of the dump. Every row is a measured export
-/// of its line: 8.3.24, 8.3.25, 8.3.26, 8.3.27, 8.5.1 and 8.5.4.
-pub const EXPORT_FORMAT_PLATFORM_LINES: &[(&str, &str)] = &[
-    ("2.17", "8.3.24"),
-    ("2.18", "8.3.25"),
-    ("2.19", "8.3.26"),
-    ("2.20", "8.3.27"),
-    ("2.21", "8.5.1"),
-    ("2.22", "8.5.4"),
-];
 
 /// The platform line that writes `export_format`, or `None` for a version
 /// outside the table.
@@ -432,7 +420,7 @@ mod tests {
         build_in_platform_line, classify_root_version, compare_platform_xml,
         platform_line_for_export_format, platform_xml_identity, platform_xml_line,
         ExportFormatVersion, FormatCompatibility, ACTIVE_FORMAT_PROFILE,
-        EXPORT_FORMAT_PLATFORM_LINES, PLATFORM_XML,
+        EXPORT_FORMAT_PLATFORM_LINES, PLATFORM_XML, WRITABLE_EXPORT_FORMATS,
     };
     use std::cmp::Ordering;
     use unica_source_contract::format_identity::{
@@ -548,6 +536,10 @@ mod tests {
         }
         assert_eq!(platform_line_for_export_format("2.22"), Some("8.5.4"));
         assert_eq!(platform_line_for_export_format("2.16"), None);
+        for (format, expected) in [("2.17", "8.3.24"), ("2.18", "8.3.25"), ("2.19", "8.3.26")] {
+            assert_eq!(platform_line_for_export_format(format), Some(expected));
+            assert!(!WRITABLE_EXPORT_FORMATS.contains(&format));
+        }
     }
 
     #[test]

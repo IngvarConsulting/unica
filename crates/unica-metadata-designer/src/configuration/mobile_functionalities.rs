@@ -1,8 +1,8 @@
-use super::{CF_CAI_NS, CF_MD_NS};
+use super::{boolean, children, raw_scalar, scalar, CF_CAI_NS, CF_MD_NS, CF_V8_NS};
 use roxmltree::{Document, Node};
 use std::collections::BTreeMap;
 use unica_metadata::configuration::{
-    mobile_functionalities_in, mobile_functionality_default, MOBILE_FUNCTIONALITIES,
+    mobile_functionalities_in, mobile_functionality_default, CfMobileFunctionality,
 };
 use unica_source_contract::format_identity::PlatformLine;
 use unica_source_designer::format_profile::platform_line_for_export_format;
@@ -12,101 +12,124 @@ const PROPERTY: &str = "UsedMobileApplicationFunctionalities";
 
 type Flags<'a, 'input> = BTreeMap<String, (bool, Node<'a, 'input>)>;
 
-pub(super) fn export_line(version: &str) -> Option<PlatformLine> {
-    PlatformLine::parse(platform_line_for_export_format(version)?)
+pub(super) fn read(section: Node<'_, '_>) -> Result<Vec<CfMobileFunctionality>, String> {
+    let mut rows = Vec::new();
+    visit_flags(section, |flag, _| {
+        rows.push(flag);
+        Ok(())
+    })?;
+    Ok(rows)
 }
 
-pub(super) fn enabled(
-    section: Option<Node<'_, '_>>,
-    line: Option<PlatformLine>,
-) -> Result<Option<Vec<String>>, String> {
-    if section.is_none() && line.is_none() {
-        return Ok(None);
-    }
-    let flags = section
-        .map(|node| read_flags(node, line))
-        .transpose()?
-        .unwrap_or_default();
-    let names = known_flags(line);
-    Ok(Some(
-        names
-            .iter()
-            .copied()
-            .filter(|name| {
-                flags
-                    .get(*name)
-                    .map_or_else(|| mobile_functionality_default(name), |(value, _)| *value)
-            })
-            .map(str::to_string)
-            .collect(),
-    ))
-}
-
-fn known_flags(line: Option<PlatformLine>) -> Vec<&'static str> {
-    // For an unclassified export, a present section can still name a known
-    // flag. The writer only receives source sets admitted for editing.
-    line.map_or_else(
-        || MOBILE_FUNCTIONALITIES.to_vec(),
-        |line| mobile_functionalities_in(Some(line)),
-    )
-}
-
-fn elements<'a, 'input>(
-    node: Node<'a, 'input>,
-) -> Result<impl Iterator<Item = Node<'a, 'input>>, String> {
-    if node
-        .children()
-        .any(|child| child.is_text() && !child.text().unwrap_or_default().trim().is_empty())
-    {
-        return Err(format!(
-            "{} has unexpected scalar text",
-            node.tag_name().name()
-        ));
-    }
-    Ok(node.children().filter(|child| child.is_element()))
-}
-
-fn read_flags<'a, 'input>(
+fn visit_flags<'a, 'input>(
     section: Node<'a, 'input>,
-    line: Option<PlatformLine>,
-) -> Result<Flags<'a, 'input>, String> {
-    let mut flags = BTreeMap::new();
-    let allowed = known_flags(line);
-    for item in elements(section)? {
-        // Permission descriptions are independent of the enabled capabilities.
-        if element_has_name(item, "permissionMessage", Some(CF_CAI_NS)) {
+    mut visit: impl FnMut(CfMobileFunctionality, Node<'a, 'input>) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut reading_messages = false;
+    for item in children(section, &["functionality", "permissionMessage"], CF_CAI_NS)? {
+        if item.tag_name().name() == "permissionMessage" {
+            validate_permission_message(item)?;
+            reading_messages = true;
             continue;
         }
-        if !element_has_name(item, "functionality", Some(CF_CAI_NS)) {
-            return Err(format!(
-                "{PROPERTY} has an unexpected list member {}",
-                item.tag_name().name()
-            ));
+        if reading_messages {
+            return Err("mobile functionality follows a permission message".into());
         }
-        let mut name = None;
-        let mut value = None;
-        for child in elements(item)? {
-            if element_has_name(child, "functionality", Some(CF_CAI_NS)) && name.is_none() {
-                name = Some(child);
-            } else if element_has_name(child, "use", Some(CF_CAI_NS)) && value.is_none() {
-                value = Some(child);
-            } else {
-                return Err("mobile functionality has an unexpected or duplicate member".into());
+        if item
+            .children()
+            .any(|child| child.is_text() && !child.text().unwrap_or_default().trim().is_empty())
+        {
+            return Err("mobile functionality has unexpected scalar text".to_string());
+        }
+        let mut functionality = None;
+        let mut use_flag = None;
+        for child in item.children().filter(|child| child.is_element()) {
+            if child.tag_name().namespace() != Some(CF_CAI_NS) {
+                return Err("mobile functionality has a foreign member".to_string());
+            }
+            match child.tag_name().name() {
+                "functionality" if functionality.is_none() => functionality = Some(scalar(child)?),
+                "use" if use_flag.is_none() => use_flag = Some((boolean(child)?, child)),
+                _ => {
+                    return Err(
+                        "mobile functionality has an unexpected or duplicate member".to_string()
+                    );
+                }
             }
         }
-        let (Some(name), Some(value)) = (name, value) else {
-            return Err("mobile functionality must contain a name and use flag".into());
-        };
-        let name = super::cf_scalar_text(name)?;
-        if !allowed.contains(&name.as_str()) {
-            return Err(format!("unknown mobile functionality {name}"));
-        }
-        let flag = super::cf_boolean(value)?;
-        if flags.insert(name.clone(), (flag, value)).is_some() {
-            return Err(format!("duplicate mobile functionality {name}"));
-        }
+        let functionality = functionality
+            .filter(|value| !value.is_empty())
+            .ok_or("mobile functionality has no name")?;
+        let (enabled, use_node) = use_flag.ok_or("mobile functionality has no use flag")?;
+        visit(
+            CfMobileFunctionality {
+                functionality,
+                r#use: enabled,
+            },
+            use_node,
+        )?;
     }
-    Ok(flags)
+    Ok(())
+}
+
+fn pair<'a, 'input>(
+    node: roxmltree::Node<'a, 'input>,
+    names: [&str; 2],
+    namespace: &str,
+) -> Result<[roxmltree::Node<'a, 'input>; 2], String> {
+    let elements = children(node, &names, namespace)?;
+    match elements.as_slice() {
+        [first, second] if [first.tag_name().name(), second.tag_name().name()] == names => {
+            Ok([*first, *second])
+        }
+        _ => Err(format!(
+            "{} must contain {} and {}",
+            node.tag_name().name(),
+            names[0],
+            names[1]
+        )),
+    }
+}
+
+fn validate_permission_message(item: roxmltree::Node<'_, '_>) -> Result<(), String> {
+    let [permission, description] = pair(item, ["permission", "description"], CF_CAI_NS)?;
+    // RequiredMobileApplicationPermissionMessages in the supported XDTO profiles.
+    if !matches!(
+        raw_scalar(permission)?.as_str(),
+        "Biometrics"
+            | "Location"
+            | "BackgroundLocation"
+            | "BluetoothPrinters"
+            | "Contacts"
+            | "Calendars"
+            | "NumberDialing"
+            | "CallProcessing"
+            | "CallLog"
+            | "AutoSendSMS"
+            | "ReceiveSMS"
+            | "SMSLog"
+            | "Camera"
+            | "Microphone"
+            | "MusicLibrary"
+            | "PictureAndVideoLibraries"
+            | "AudioPlaybackAndVibration"
+            | "PermissionGroupPhone"
+            | "PermissionGroupCallLog"
+            | "PermissionGroupSMS"
+            | "PostNotifications"
+    ) {
+        return Err("mobile permission message has an invalid permission".into());
+    }
+    for translation in children(description, &["item"], CF_V8_NS)? {
+        let [lang, content] = pair(translation, ["lang", "content"], CF_V8_NS)?;
+        if !unica_xml_format::names::xml_nmtoken_is_valid(
+            raw_scalar(lang)?.trim_matches([' ', '\t', '\r', '\n']),
+        ) {
+            return Err("mobile permission message has an invalid language".into());
+        }
+        raw_scalar(content)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn set_enabled(source: &str, wanted: &[String]) -> Result<String, String> {
@@ -116,18 +139,31 @@ pub(crate) fn set_enabled(source: &str, wanted: &[String]) -> Result<String, Str
         .ok_or("the configuration root has no Configuration element")?;
     let properties = sole_element(configuration, "Properties")?
         .ok_or("the configuration root has no Properties element")?;
-    let line = root.attribute("version").and_then(export_line);
-    let names = known_flags(line);
+    let line = root
+        .attribute("version")
+        .and_then(platform_line_for_export_format)
+        .and_then(PlatformLine::parse)
+        .ok_or("unsupported export format for mobile functionalities")?;
+    let names = mobile_functionalities_in(Some(line));
     if let Some(name) = wanted.iter().find(|name| !names.contains(&name.as_str())) {
         return Err(format!(
             "unsupported mobile functionality {name} in this export format"
         ));
     }
     let section = sole_element(properties, PROPERTY)?;
-    let flags = section
-        .map(|node| read_flags(node, line))
-        .transpose()?
-        .unwrap_or_default();
+    let mut flags = Flags::new();
+    if let Some(node) = section {
+        visit_flags(node, |flag, use_node| {
+            let name = flag.functionality;
+            if !names.contains(&name.as_str()) {
+                return Err(format!("unknown mobile functionality {name}"));
+            }
+            if flags.insert(name.clone(), (flag.r#use, use_node)).is_some() {
+                return Err(format!("duplicate mobile functionality {name}"));
+            }
+            Ok(())
+        })?;
+    }
     let mut edits = Vec::new();
     let mut insertions = Vec::new();
     for name in names {
@@ -229,9 +265,13 @@ fn qualified_name<'s>(source: &'s str, node: Node<'_, '_>) -> &'s str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{json, Value};
 
-    const MESSAGE: &str = r#"<mobile:permissionMessage><mobile:permission>Camera</mobile:permission><mobile:description><v8:item><v8:lang>ru</v8:lang><v8:content>Камера</v8:content></v8:item><v8:item><v8:lang>en</v8:lang><v8:content>Camera</v8:content></v8:item></mobile:description></mobile:permissionMessage>"#;
+    const MESSAGES: &str = r#"<mobile:permissionMessage><mobile:permission>Camera</mobile:permission><mobile:description><v8:item><v8:lang>ru</v8:lang><v8:content>Камера</v8:content></v8:item><v8:item><v8:lang>en</v8:lang><v8:content>Camera</v8:content></v8:item></mobile:description></mobile:permissionMessage>
+<!-- Не менять порядок и пробелы описаний. -->
+<mobile:permissionMessage><mobile:permission>Location</mobile:permission><mobile:description><v8:item><v8:lang>ru</v8:lang><v8:content>Где я?</v8:content></v8:item><v8:item><v8:lang>en</v8:lang><v8:content>Position &amp; map</v8:content></v8:item></mobile:description></mobile:permissionMessage>"#;
     const LEGACY: &str = r#"<md:RequiredMobileApplicationPermissions><mobile:permission/></md:RequiredMobileApplicationPermissions>"#;
+    const CAMERA: &str = "<mobile:functionality><mobile:functionality>Camera</mobile:functionality><mobile:use>tr<!--keep-->ue</mobile:use></mobile:functionality>";
 
     fn descriptor(mobile: &str, version: &str) -> String {
         format!(
@@ -239,7 +279,7 @@ mod tests {
         )
     }
 
-    fn read(source: &str) -> Vec<String> {
+    fn read_rows(source: &str) -> Result<Value, String> {
         let doc = Document::parse(source).unwrap();
         let root = doc.root_element();
         let properties = sole_element(
@@ -248,49 +288,76 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        enabled(
-            sole_element(properties, PROPERTY).unwrap(),
-            root.attribute("version").and_then(export_line),
+        let props = super::super::read_cf_purpose_properties(properties)?;
+        Ok(serde_json::to_value(props.used_mobile_application_functionalities).unwrap())
+    }
+
+    fn rows(flags: &[(&str, bool)]) -> Value {
+        Value::Array(
+            flags
+                .iter()
+                .map(|(name, value)| json!({"functionality":name,"use":value}))
+                .collect(),
         )
-        .unwrap()
-        .unwrap()
     }
 
     #[test]
     fn complete_flag_value_can_disable_platform_defaults_without_removing_messages() {
         let source = descriptor(
             &format!(
-                r#"<md:{PROPERTY} xmlns:app="urn:foreign"><mobile:functionality><mobile:functionality>Camera</mobile:functionality><mobile:use>true</mobile:use></mobile:functionality>{MESSAGE}</md:{PROPERTY}>"#
+                r#"<md:{PROPERTY} xmlns:app="urn:foreign">{CAMERA}{MESSAGES}</md:{PROPERTY}>"#
             ),
             "2.20",
         );
-        assert_eq!(read(&source), ["Biometrics", "Camera", "OSBackup"]);
+        assert_eq!(read_rows(&source).unwrap(), rows(&[("Camera", true)]));
         let changed = set_enabled(&source, &["Location".into()]).unwrap();
-        assert_eq!(read(&changed), ["Location"]);
-        assert!(changed.contains(MESSAGE));
-        assert!(changed.contains(LEGACY));
+        assert_eq!(
+            read_rows(&changed).unwrap(),
+            rows(&[
+                ("Camera", false),
+                ("Biometrics", false),
+                ("Location", true),
+                ("OSBackup", false)
+            ])
+        );
         assert_eq!(
             set_enabled(&changed, &["Location".into()]).unwrap(),
             changed
         );
         let cleared = set_enabled(&changed, &[]).unwrap();
-        assert!(read(&cleared).is_empty());
-        assert!(cleared.contains(MESSAGE));
-        assert!(cleared.contains(LEGACY));
+        assert_eq!(
+            read_rows(&cleared).unwrap(),
+            rows(&[
+                ("Camera", false),
+                ("Biometrics", false),
+                ("Location", false),
+                ("OSBackup", false)
+            ])
+        );
+        for output in [&changed, &cleared] {
+            assert_eq!(output.matches(MESSAGES).count(), 1);
+            assert_eq!(output.matches(LEGACY).count(), 1);
+            assert_eq!(output.matches("<!--keep-->").count(), 1);
+            assert!(output.contains(r#"xmlns:app="urn:foreign""#));
+        }
+        assert_eq!(set_enabled(&cleared, &[]).unwrap(), cleared);
     }
 
     #[test]
     fn absent_and_empty_flags_follow_native_defaults() {
-        for content in [
-            String::new(),
-            format!(r#"<md:{PROPERTY} mode="preserve"/>"#),
+        for (content, observed) in [
+            (String::new(), Value::Null),
+            (format!(r#"<md:{PROPERTY} mode="preserve"/>"#), json!([])),
         ] {
             let source = descriptor(&content, "2.20");
             let defaults = vec!["Biometrics".into(), "OSBackup".into()];
-            assert_eq!(read(&source), defaults);
+            assert_eq!(read_rows(&source).unwrap(), observed);
             assert_eq!(set_enabled(&source, &defaults).unwrap(), source);
             let cleared = set_enabled(&source, &[]).unwrap();
-            assert!(read(&cleared).is_empty());
+            assert_eq!(
+                read_rows(&cleared).unwrap(),
+                rows(&[("Biometrics", false), ("OSBackup", false)])
+            );
             assert!(cleared.contains(LEGACY));
             if !content.is_empty() {
                 assert!(cleared.contains(r#"mode="preserve""#));
@@ -303,9 +370,66 @@ mod tests {
         let wanted = ["TextToSpeech".into()];
         assert!(set_enabled(&descriptor("", "2.17"), &wanted).is_err());
         assert_eq!(
-            read(&set_enabled(&descriptor("", "2.18"), &wanted).unwrap()),
-            wanted
+            read_rows(&set_enabled(&descriptor("", "2.18"), &wanted).unwrap()).unwrap(),
+            rows(&[
+                ("Biometrics", false),
+                ("OSBackup", false),
+                ("TextToSpeech", true)
+            ])
         );
         assert!(set_enabled(&descriptor("", "2.20"), &["UnknownCapability".into()]).is_err());
+    }
+
+    #[test]
+    fn a_noop_cannot_hide_invalid_permission_messages_or_foreign_flag_members() {
+        let xml = descriptor(
+            &format!("<md:{PROPERTY}>{CAMERA}{MESSAGES}</md:{PROPERTY}>"),
+            "2.20",
+        );
+        let noop = ["Biometrics".into(), "Camera".into(), "OSBackup".into()];
+        assert_eq!(set_enabled(&xml, &noop).unwrap(), xml);
+        for (before, after) in [
+            ("<mobile:use>", r#"<mobile:use xmlns:mobile="urn:foreign">"#),
+            (
+                "<mobile:permissionMessage>",
+                r#"<mobile:permissionMessage xmlns:mobile="urn:foreign">"#,
+            ),
+            ("<mobile:permission>Camera", "<mobile:permission>Unknown"),
+            ("<v8:lang>en</v8:lang>", "<v8:lang>en us</v8:lang>"),
+            (
+                "<mobile:functionality>",
+                "<mobile:functionality>unexpected text",
+            ),
+        ] {
+            let malformed = xml.replacen(before, after, 1);
+            let reason = read_rows(&malformed).unwrap_err();
+            assert_eq!(
+                set_enabled(&malformed, &noop).unwrap_err(),
+                reason,
+                "{before}"
+            );
+        }
+    }
+
+    #[test]
+    fn reading_existing_unknown_and_repeated_codes_preserves_rows_while_editing_refuses() {
+        let duplicate = format!("{CAMERA}{CAMERA}");
+        let unknown = CAMERA.replace("Camera", "UnrecognizedFlag");
+        for (body, expected, reason) in [
+            (
+                duplicate,
+                rows(&[("Camera", true), ("Camera", true)]),
+                "duplicate mobile functionality Camera",
+            ),
+            (
+                unknown,
+                rows(&[("UnrecognizedFlag", true)]),
+                "unknown mobile functionality UnrecognizedFlag",
+            ),
+        ] {
+            let source = descriptor(&format!("<md:{PROPERTY}>{body}</md:{PROPERTY}>"), "2.20");
+            assert_eq!(read_rows(&source).unwrap(), expected);
+            assert_eq!(set_enabled(&source, &[]).unwrap_err(), reason);
+        }
     }
 }

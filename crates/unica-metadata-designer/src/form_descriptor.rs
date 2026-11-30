@@ -258,7 +258,11 @@ fn verify(
                 expected.sort();
                 observed == expected
             }),
-            DescriptorPropertyValue::Parts(_) | DescriptorPropertyValue::Languages(_) => false,
+            DescriptorPropertyValue::Parts(_)
+            | DescriptorPropertyValue::Languages(_)
+            | DescriptorPropertyValue::Mobile(_)
+            | DescriptorPropertyValue::References(_)
+            | DescriptorPropertyValue::Reference(_) => false,
         };
         if !matches {
             return Err(format!(

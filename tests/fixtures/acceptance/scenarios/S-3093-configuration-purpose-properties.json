@@ -3,7 +3,7 @@
   "issue": 3093,
   "area": "Свойства конфигурации",
   "workspace": "tests/fixtures/acceptance/workspace-configuration-purpose",
-  "task": "Прочитать свойства назначения Configuration, затем изменить полный набор мобильных возможностей и очистить его. Проверить схему значений, неизменность XML до исполнения, результаты view и сохранение сообщений для разрешений.",
+  "task": "Прочитать свойства назначения Configuration. Через Can проверить схему полного набора включённых мобильных возможностей, отклонить неизвестное значение, включить только Camera и затем выключить все возможности. Проверить исходный порядок записей view и сохранность сообщений разрешений на обоих языках.",
   "wire": [
     {
       "tool": "unica.view",
@@ -31,8 +31,14 @@
         {
           "pointer": "/data/props/properties/usedMobileApplicationFunctionalities",
           "eq": [
-            "Biometrics",
-            "OSBackup"
+            {
+              "functionality": "Location",
+              "use": false
+            },
+            {
+              "functionality": "Biometrics",
+              "use": true
+            }
           ]
         },
         {
@@ -61,12 +67,45 @@
           "eq": "array"
         },
         {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/UsedMobileApplicationFunctionalities/uniqueItems",
+          "eq": true
+        },
+        {
           "pointer": "/data/props/contract/argsSchema/properties/values/properties/UsedMobileApplicationFunctionalities/items/type",
           "eq": "string"
         },
         {
           "pointer": "/data/props/contract/argsSchema/properties/values/properties/UsedMobileApplicationFunctionalities/items/enum",
           "contains": "TextToSpeech"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Configuration",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "usedMobileApplicationFunctionalities": [
+                  "UnknownCapability"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: value is not one of the supported alternatives; allowed: [\"Biometrics\", \"Location\", \"BackgroundLocation\", \"BluetoothPrinters\", \"WiFiPrinters\", \"Contacts\", \"Cale",
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Configuration.xml",
+          "eq": "$capture.before"
         }
       ]
     },
@@ -142,7 +181,69 @@
         {
           "pointer": "/data/props/properties/usedMobileApplicationFunctionalities",
           "eq": [
+            {
+              "functionality": "Location",
+              "use": false
+            },
+            {
+              "functionality": "Biometrics",
+              "use": false
+            },
+            {
+              "functionality": "Camera",
+              "use": true
+            },
+            {
+              "functionality": "OSBackup",
+              "use": false
+            }
+          ]
+        }
+      ],
+      "captures": {
+        "camera": {
+          "kind": "sha256",
+          "file": "src/Configuration.xml"
+        }
+      },
+      "fileAssertions": [
+        {
+          "kind": "xml",
+          "path": "src/Configuration.xml",
+          "select": ".//{*}UsedMobileApplicationFunctionalities/{*}permissionMessage/{*}permission",
+          "eq": [
+            "Location",
             "Camera"
+          ]
+        },
+        {
+          "kind": "xml",
+          "path": "src/Configuration.xml",
+          "select": ".//{*}UsedMobileApplicationFunctionalities/{*}permissionMessage/{*}description/{*}item/{*}lang",
+          "eq": [
+            "ru",
+            "en",
+            "ru",
+            "en"
+          ]
+        },
+        {
+          "kind": "xml",
+          "path": "src/Configuration.xml",
+          "select": ".//{*}UsedMobileApplicationFunctionalities/{*}permissionMessage/{*}description/{*}item/{*}content",
+          "eq": [
+            "Геопозиция",
+            "Location",
+            "Камера",
+            "Camera"
+          ]
+        },
+        {
+          "kind": "xmlTags",
+          "path": "src/Configuration.xml",
+          "select": ".//{*}RequiredMobileApplicationPermissions",
+          "eq": [
+            "RequiredMobileApplicationPermissions"
           ]
         }
       ]
@@ -180,7 +281,14 @@
         "clearToken": {
           "pointer": "/data/executionToken"
         }
-      }
+      },
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Configuration.xml",
+          "eq": "$capture.camera"
+        }
+      ]
     },
     {
       "tool": "unica.apply",
@@ -209,7 +317,24 @@
       "assertions": [
         {
           "pointer": "/data/props/properties/usedMobileApplicationFunctionalities",
-          "eq": []
+          "eq": [
+            {
+              "functionality": "Location",
+              "use": false
+            },
+            {
+              "functionality": "Biometrics",
+              "use": false
+            },
+            {
+              "functionality": "Camera",
+              "use": false
+            },
+            {
+              "functionality": "OSBackup",
+              "use": false
+            }
+          ]
         }
       ],
       "captures": {
@@ -224,7 +349,19 @@
           "path": "src/Configuration.xml",
           "select": ".//{*}UsedMobileApplicationFunctionalities/{*}permissionMessage/{*}permission",
           "eq": [
+            "Location",
             "Camera"
+          ]
+        },
+        {
+          "kind": "xml",
+          "path": "src/Configuration.xml",
+          "select": ".//{*}UsedMobileApplicationFunctionalities/{*}permissionMessage/{*}description/{*}item/{*}lang",
+          "eq": [
+            "ru",
+            "en",
+            "ru",
+            "en"
           ]
         },
         {
@@ -232,6 +369,8 @@
           "path": "src/Configuration.xml",
           "select": ".//{*}UsedMobileApplicationFunctionalities/{*}permissionMessage/{*}description/{*}item/{*}content",
           "eq": [
+            "Геопозиция",
+            "Location",
             "Камера",
             "Camera"
           ]

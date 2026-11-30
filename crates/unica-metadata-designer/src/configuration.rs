@@ -203,7 +203,9 @@ pub fn parse_cf_info_xml(
             .filter(|(_, key)| !matches!(*key, "synonym" | "caption" | "shortCaption"))
             .filter_map(|(tag, key)| localized(tag).map(|value| (key.to_string(), value.into())))
             .collect();
-    let purpose = read_cf_purpose_properties(props, version, extension_purpose.is_some())?;
+    let purpose = read_cf_purpose_properties(props)?;
+    property_limits.extend(purpose.mobile_list_limits.iter().cloned());
+    property_limits.extend(purpose.reference_list_limits.iter().cloned());
     let data = CfInfoData {
         format: version.to_string(),
         name: cf_prop_text(props, "Name"),
@@ -303,17 +305,13 @@ pub fn parse_cf_info_xml(
 }
 
 /// The four purpose properties share the same strict reader in DOM and streamed roots.
-pub fn read_cf_purpose_properties_xml(
-    xml: &str,
-    version: &str,
-    extension: bool,
-) -> Result<CfPurposeProperties, String> {
+pub fn read_cf_purpose_properties_xml(xml: &str) -> Result<CfPurposeProperties, String> {
     let doc =
         Document::parse(xml).map_err(|error| format!("Configuration properties XML: {error}"))?;
-    read_cf_purpose_properties(doc.root_element(), version, extension)
+    read_cf_purpose_properties(doc.root_element())
 }
 
-fn cf_scalar_text(node: roxmltree::Node<'_, '_>) -> Result<String, String> {
+fn raw_scalar(node: roxmltree::Node<'_, '_>) -> Result<String, String> {
     if node.children().any(|child| child.is_element()) {
         return Err(format!(
             "{} must contain scalar text",
@@ -324,12 +322,15 @@ fn cf_scalar_text(node: roxmltree::Node<'_, '_>) -> Result<String, String> {
         .children()
         .filter(|child| child.is_text())
         .filter_map(|child| child.text())
-        .collect::<String>()
-        .trim()
-        .to_string())
+        .collect())
 }
-fn cf_boolean(node: roxmltree::Node<'_, '_>) -> Result<bool, String> {
-    match cf_scalar_text(node)?.as_str() {
+
+fn scalar(node: roxmltree::Node<'_, '_>) -> Result<String, String> {
+    Ok(raw_scalar(node)?.trim().to_string())
+}
+
+fn boolean(node: roxmltree::Node<'_, '_>) -> Result<bool, String> {
+    match scalar(node)?.as_str() {
         "true" | "1" => Ok(true),
         "false" | "0" => Ok(false),
         _ => Err(format!(
@@ -339,42 +340,41 @@ fn cf_boolean(node: roxmltree::Node<'_, '_>) -> Result<bool, String> {
     }
 }
 
+fn children<'a, 'input>(
+    node: roxmltree::Node<'a, 'input>,
+    names: &[&str],
+    namespace: &str,
+) -> Result<Vec<roxmltree::Node<'a, 'input>>, String> {
+    if node
+        .children()
+        .any(|child| child.is_text() && !child.text().unwrap_or_default().trim().is_empty())
+    {
+        return Err(format!(
+            "{} has unexpected scalar text",
+            node.tag_name().name()
+        ));
+    }
+    node.children()
+        .filter(|child| child.is_element())
+        .map(|child| {
+            if names.contains(&child.tag_name().name())
+                && child.tag_name().namespace() == Some(namespace)
+            {
+                Ok(child)
+            } else {
+                Err(format!(
+                    "{} has an unexpected list member {}",
+                    node.tag_name().name(),
+                    child.tag_name().name()
+                ))
+            }
+        })
+        .collect()
+}
+
 fn read_cf_purpose_properties(
     props: roxmltree::Node<'_, '_>,
-    version: &str,
-    extension: bool,
 ) -> Result<CfPurposeProperties, String> {
-    fn children<'a, 'input>(
-        node: roxmltree::Node<'a, 'input>,
-        name: &str,
-        namespace: &str,
-    ) -> Result<Vec<roxmltree::Node<'a, 'input>>, String> {
-        if node
-            .children()
-            .any(|child| child.is_text() && !child.text().unwrap_or_default().trim().is_empty())
-        {
-            return Err(format!(
-                "{} has unexpected scalar text",
-                node.tag_name().name()
-            ));
-        }
-        node.children()
-            .filter(|child| child.is_element())
-            .map(|child| {
-                if child.tag_name().name() == name
-                    && child.tag_name().namespace() == Some(namespace)
-                {
-                    Ok(child)
-                } else {
-                    Err(format!(
-                        "{} has an unexpected list member {}",
-                        node.tag_name().name(),
-                        child.tag_name().name()
-                    ))
-                }
-            })
-            .collect()
-    }
     let section = |name: &str| -> Result<Option<roxmltree::Node<'_, '_>>, String> {
         let mut matches = props.children().filter(|node| {
             node.is_element()
@@ -389,10 +389,10 @@ fn read_cf_purpose_properties(
     };
     let use_purposes = section("UsePurposes")?
         .map(|node| {
-            children(node, "Value", CF_V8_NS)?
+            children(node, &["Value"], CF_V8_NS)?
                 .into_iter()
                 .map(|child| {
-                    let value = cf_scalar_text(child)?;
+                    let value = scalar(child)?;
                     match value.as_str() {
                         "PlatformApplication" | "MobilePlatformApplication" => Ok(value),
                         _ => Err(format!("unknown ApplicationUsePurpose {value}")),
@@ -403,10 +403,10 @@ fn read_cf_purpose_properties(
         .transpose()?;
     let default_roles = section("DefaultRoles")?
         .map(|node| {
-            children(node, "Item", CF_XR_NS)?
+            children(node, &["Item"], CF_XR_NS)?
                 .into_iter()
                 .map(|child| {
-                    let value = cf_scalar_text(child)?;
+                    let value = scalar(child)?;
                     if value.strip_prefix("Role.").is_some_and(|name| {
                         !name.is_empty() && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
                     }) {
@@ -418,20 +418,73 @@ fn read_cf_purpose_properties(
                 .collect::<Result<Vec<_>, String>>()
         })
         .transpose()?;
-    let section_mobile = section("UsedMobileApplicationFunctionalities")?;
-    let line = mobile_functionalities::export_line(version);
-    let used_mobile_application_functionalities = if extension && section_mobile.is_none() {
-        None
-    } else {
-        mobile_functionalities::enabled(section_mobile, line)?
+    let used_mobile_application_functionalities = section("UsedMobileApplicationFunctionalities")?
+        .map(mobile_functionalities::read)
+        .transpose()?;
+    use unica_metadata::configuration::ConfigurationMobileList;
+    use unica_metadata::descriptor_operations::DescriptorProperty;
+    let mut mobile_list_limits = Vec::new();
+    let mut read_list = |property| match crate::configuration_mobile_lists::read(props, property) {
+        Ok(value) => value,
+        Err(error) => {
+            mobile_list_limits.push(format!("source_unreadable: {error}"));
+            None
+        }
     };
+    let mobile_application_urls = match read_list(DescriptorProperty::MobileApplicationUrls) {
+        Some(ConfigurationMobileList::Urls(items)) => Some(items),
+        _ => None,
+    };
+    let allowed_incoming_share_request_types =
+        match read_list(DescriptorProperty::AllowedIncomingShareRequestTypes) {
+            Some(ConfigurationMobileList::ShareTypes(items)) => Some(items),
+            _ => None,
+        };
+    let mut reference_list_limits = Vec::new();
+    let mut read_reference_list =
+        |property| match crate::configuration_reference_lists::read(props, property) {
+            Ok(value) => value,
+            Err(error) => {
+                reference_list_limits.push(format!("source_unreadable: {error}"));
+                None
+            }
+        };
+    let additional_full_text_search_dictionaries =
+        read_reference_list(DescriptorProperty::AdditionalFullTextSearchDictionaries);
+    let standalone_configuration_restriction_roles =
+        read_reference_list(DescriptorProperty::StandaloneConfigurationRestrictionRoles);
+    let mut reference_targets = std::collections::BTreeMap::new();
+    let mut reference_limits = Vec::new();
+    for &property in unica_metadata::descriptor_operations::CONFIGURATION_REFERENCES {
+        let [tag, key] = property.names() else {
+            unreachable!()
+        };
+        match crate::configuration_references::read(props, property) {
+            Ok(Some(target)) => {
+                reference_targets.insert((*key).to_owned(), target);
+            }
+            Ok(None) => {}
+            Err(crate::configuration_references::ConfigurationReferenceError::Malformed) => {
+                reference_limits.push(format!("source_unreadable: malformed {tag}"))
+            }
+            Err(crate::configuration_references::ConfigurationReferenceError::UnsupportedKind) => {
+                reference_limits.push(format!("unsupported reference kind in {tag}"))
+            }
+        }
+    }
     Ok(CfPurposeProperties {
+        reference_targets,
+        reference_limits,
         use_purposes,
         default_roles,
+        additional_full_text_search_dictionaries,
+        standalone_configuration_restriction_roles,
+        reference_list_limits,
+        mobile_application_urls,
+        allowed_incoming_share_request_types,
+        mobile_list_limits,
         used_mobile_application_functionalities,
-        include_help_in_contents: section("IncludeHelpInContents")?
-            .map(cf_boolean)
-            .transpose()?,
+        include_help_in_contents: section("IncludeHelpInContents")?.map(boolean).transpose()?,
     })
 }
 
@@ -1906,41 +1959,6 @@ pub fn cf_edit_i64_value(value: &Value) -> Option<i64> {
         .or_else(|| value.as_str().and_then(|value| value.parse::<i64>().ok()))
 }
 
-pub fn cf_init_post_validation_dependency_paths(planned: &CfInitPlannedXml) -> Vec<PathBuf> {
-    vec![planned.output_dir.join("Ext/HomePageWorkArea.xml")]
-}
-
-pub fn mobile_functionality_xml() -> String {
-    let mut xml = String::new();
-    for name in MOBILE_FUNCTIONALITIES {
-        let enabled = mobile_functionality_default(name);
-        xml.push_str(&format!(
-            "\r\n\t\t\t\t<app:functionality>\r\n\t\t\t\t\t<app:functionality>{name}</app:functionality>\r\n\t\t\t\t\t<app:use>{enabled}</app:use>\r\n\t\t\t\t</app:functionality>"
-        ));
-    }
-    xml
-}
-
-pub fn contained_objects_xml(object_ids: &[String]) -> String {
-    const CLASS_IDS: &[&str] = &[
-        "9cd510cd-abfc-11d4-9434-004095e12fc7",
-        "9fcd25a0-4822-11d4-9414-008048da11f9",
-        "e3687481-0a87-462c-a166-9f34594f9bba",
-        "9de14907-ec23-4a07-96f0-85521cb6b53b",
-        "51f2d5d8-ea4d-4064-8892-82951750031e",
-        "e68182ea-4237-4383-967f-90c1e3370bc7",
-        "fb282519-d103-4dd3-bc12-cb271d631dfc",
-    ];
-
-    let mut xml = String::new();
-    for (class_id, object_id) in CLASS_IDS.iter().zip(object_ids) {
-        xml.push_str(&format!(
-            "\t\t\t<xr:ContainedObject>\n\t\t\t\t<xr:ClassId>{class_id}</xr:ClassId>\n\t\t\t\t<xr:ObjectId>{object_id}</xr:ObjectId>\n\t\t\t</xr:ContainedObject>\n"
-        ));
-    }
-    xml
-}
-
 pub struct CfValidationReporter {
     pub errors: usize,
     pub warnings: usize,
@@ -1988,14 +2006,6 @@ pub struct CfHomePageLayout {
 pub struct CfEditExternalFilePlan {
     pub path: PathBuf,
     pub bytes: Vec<u8>,
-}
-
-#[derive(Debug, Clone)]
-pub struct CfInitPlannedXml {
-    pub output_dir: PathBuf,
-    pub configuration: PathBuf,
-    pub language: PathBuf,
-    pub client_application_interface: PathBuf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2070,6 +2080,43 @@ impl CfValidationReporter {
     }
 }
 
+/// A property the platform requires before it loads an object of the kind,
+/// although the Configurator creates the object without it.
+struct CfValidateRequiredProperty {
+    kind: &'static str,
+    directory: &'static str,
+    property: &'static str,
+    /// The platform's refusal when it loads the object without the property.
+    platform: &'static str,
+}
+
+const CF_VALIDATE_REQUIRED_PROPERTIES: &[CfValidateRequiredProperty] = &[
+    CfValidateRequiredProperty {
+        kind: "FunctionalOption",
+        directory: "FunctionalOptions",
+        property: "Location",
+        platform: "Не установлено Хранение функциональной опции",
+    },
+    CfValidateRequiredProperty {
+        kind: "FunctionalOptionsParameter",
+        directory: "FunctionalOptionsParameters",
+        property: "Use",
+        platform: "Не установлено Использование параметра функциональной опции",
+    },
+    CfValidateRequiredProperty {
+        kind: "Sequence",
+        directory: "Sequences",
+        property: "Documents",
+        platform: "Не один документ не участвует в последовательности",
+    },
+    CfValidateRequiredProperty {
+        kind: "CommonCommand",
+        directory: "CommonCommands",
+        property: "Group",
+        platform: "Не указана группа, в которую входит команда по умолчанию",
+    },
+];
+
 pub fn validate_cf_source(
     reader: &dyn ProjectDiscoveryRead,
     args: &Map<String, Value>,
@@ -2082,6 +2129,7 @@ pub fn validate_cf_source(
     const HP_NS: &str = "http://v8.1c.ru/8.3/xcf/extrnprops";
 
     let config_dir = resolved_path.parent().unwrap_or(cwd);
+    let mut required_to_check = Vec::<(&CfValidateRequiredProperty, String)>::new();
     let detailed = unica_operation_contract::input::bool_arg(args, &["detailed", "Detailed"]);
     let owner_shape_only = scope == CfValidationScope::OwnerShape;
     let max_errors = unica_operation_contract::input::int_arg(args, &["maxErrors", "MaxErrors"])
@@ -2468,6 +2516,14 @@ pub fn validate_cf_source(
             if type_name == "Language" {
                 continue;
             }
+            if let Some(required) = CF_VALIDATE_REQUIRED_PROPERTIES
+                .iter()
+                .find(|required| required.kind == type_name)
+            {
+                if let Some(name) = child.text().map(str::trim).filter(|name| !name.is_empty()) {
+                    required_to_check.push((required, name.to_string()));
+                }
+            }
             if let Some(dir_name) = cf_validate_child_type_dir(type_name) {
                 if let Some((_, count)) = dirs_to_check
                     .iter_mut()
@@ -2568,6 +2624,58 @@ pub fn validate_cf_source(
     } else {
         for error in form_ref_errors {
             report.error(format!("9. {error}"));
+        }
+    }
+
+    if !owner_shape_only {
+        let mut unset = 0usize;
+        for (required, name) in &required_to_check {
+            let path = config_dir
+                .join(required.directory)
+                .join(format!("{name}.xml"));
+            let mut unreadable = |reason: String| {
+                unset += 1;
+                report.error(format!(
+                    "10. {}.{name}: {} cannot be checked: {reason}",
+                    required.kind, required.property
+                ));
+            };
+            let text = match read_utf8_sig(reader, &path) {
+                Ok(text) => text,
+                Err(error) => {
+                    unreadable(error);
+                    continue;
+                }
+            };
+            let document = match Document::parse(&text) {
+                Ok(document) => document,
+                Err(error) => {
+                    unreadable(format!("{} is not XML: {error}", path.display()));
+                    continue;
+                }
+            };
+            let properties = document
+                .descendants()
+                .find(|node| node.is_element() && node.tag_name().name() == "Properties");
+            let property = properties
+                .and_then(|node| unica_xml_format::read::child_element(node, required.property));
+            let set = property.is_some_and(|node| {
+                node.children().any(|child| child.is_element())
+                    || unica_xml_format::read::direct_text(node).trim() != ""
+            });
+            if !set {
+                unset += 1;
+                report.error(format!(
+                    "10. {}.{name}: {} is not set; the platform refuses to load it: «{}»",
+                    required.kind, required.property, required.platform
+                ));
+            }
+        }
+        if unset == 0 {
+            report.ok(format!(
+                "10. Required properties: {} objects checked",
+                required_to_check.len()
+            ));
         }
     }
 
@@ -2824,159 +2932,6 @@ pub fn cf_edit_plan_image(
         external_files,
         config_changed,
     })
-}
-
-pub struct CfInitImages {
-    pub configuration: String,
-    pub language: String,
-    pub client_application_interface: String,
-}
-pub fn cf_init_images(
-    args: &Map<String, Value>,
-    name: &str,
-    synonym: &str,
-    compatibility: &str,
-    fresh_uuid: fn() -> String,
-) -> CfInitImages {
-    let uuid_cfg = fresh_uuid();
-    let uuid_lang = unica_xml_format::names::stable_uuid(1);
-    let contained_object_ids = (2..9)
-        .map(unica_xml_format::names::stable_uuid)
-        .collect::<Vec<_>>();
-    let open_panel_inst = unica_xml_format::names::stable_uuid(9);
-    let sections_panel_inst = unica_xml_format::names::stable_uuid(10);
-    let compatibility_xml = unica_xml_format::text::escape_xml(compatibility);
-    let vendor_xml = unica_operation_contract::input::string_arg(args, &["vendor", "Vendor"])
-        .map(unica_xml_format::text::escape_xml)
-        .unwrap_or_default();
-    let version_xml = unica_operation_contract::input::string_arg(args, &["version", "Version"])
-        .map(unica_xml_format::text::escape_xml)
-        .unwrap_or_default();
-    let synonym_xml = format!(
-            "\r\n\t\t\t\t<v8:item>\r\n\t\t\t\t\t<v8:lang>ru</v8:lang>\r\n\t\t\t\t\t<v8:content>{}</v8:content>\r\n\t\t\t\t</v8:item>\r\n\t\t\t",
-            unica_xml_format::text::escape_xml(synonym)
-        );
-    let mobile_xml = mobile_functionality_xml();
-    let contained_objects = contained_objects_xml(&contained_object_ids);
-    let format_version = root_version::writable();
-
-    let config_xml = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:app="http://v8.1c.ru/8.2/managed-application/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:cmi="http://v8.1c.ru/8.2/managed-application/cmi" xmlns:ent="http://v8.1c.ru/8.1/data/enterprise" xmlns:lf="http://v8.1c.ru/8.2/managed-application/logform" xmlns:style="http://v8.1c.ru/8.1/data/ui/style" xmlns:sys="http://v8.1c.ru/8.1/data/ui/fonts/system" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:v8ui="http://v8.1c.ru/8.1/data/ui" xmlns:web="http://v8.1c.ru/8.1/data/ui/colors/web" xmlns:win="http://v8.1c.ru/8.1/data/ui/colors/windows" xmlns:xen="http://v8.1c.ru/8.3/xcf/enums" xmlns:xpr="http://v8.1c.ru/8.3/xcf/predef" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="{format_version}">
-	<Configuration uuid="{uuid_cfg}">
-		<InternalInfo>
-{contained_objects}		</InternalInfo>
-		<Properties>
-			<Name>{name}</Name>
-			<Synonym>{synonym_xml}</Synonym>
-			<Comment/>
-			<NamePrefix/>
-			<ConfigurationExtensionCompatibilityMode>{compatibility_xml}</ConfigurationExtensionCompatibilityMode>
-			<DefaultRunMode>ManagedApplication</DefaultRunMode>
-			<UsePurposes>
-				<v8:Value xsi:type="app:ApplicationUsePurpose">PlatformApplication</v8:Value>
-			</UsePurposes>
-			<ScriptVariant>Russian</ScriptVariant>
-			<DefaultRoles/>
-			<Vendor>{vendor_xml}</Vendor>
-			<Version>{version_xml}</Version>
-			<UpdateCatalogAddress/>
-			<IncludeHelpInContents>false</IncludeHelpInContents>
-			<UseManagedFormInOrdinaryApplication>false</UseManagedFormInOrdinaryApplication>
-			<UseOrdinaryFormInManagedApplication>false</UseOrdinaryFormInManagedApplication>
-			<AdditionalFullTextSearchDictionaries/>
-			<CommonSettingsStorage/>
-			<ReportsUserSettingsStorage/>
-			<ReportsVariantsStorage/>
-			<FormDataSettingsStorage/>
-			<DynamicListsUserSettingsStorage/>
-			<URLExternalDataStorage/>
-			<Content/>
-			<DefaultReportForm/>
-			<DefaultReportVariantForm/>
-			<DefaultReportSettingsForm/>
-			<DefaultReportAppearanceTemplate/>
-			<DefaultDynamicListSettingsForm/>
-			<DefaultSearchForm/>
-			<DefaultDataHistoryChangeHistoryForm/>
-			<DefaultDataHistoryVersionDataForm/>
-			<DefaultDataHistoryVersionDifferencesForm/>
-			<DefaultCollaborationSystemUsersChoiceForm/>
-			<RequiredMobileApplicationPermissions/>
-			<UsedMobileApplicationFunctionalities>{mobile_xml}
-			</UsedMobileApplicationFunctionalities>
-			<StandaloneConfigurationRestrictionRoles/>
-			<MobileApplicationURLs/>
-			<AllowedIncomingShareRequestTypes/>
-			<MainClientApplicationWindowMode>Normal</MainClientApplicationWindowMode>
-			<DefaultInterface/>
-			<DefaultStyle/>
-			<DefaultLanguage>Language.Русский</DefaultLanguage>
-			<BriefInformation/>
-			<DetailedInformation/>
-			<Copyright/>
-			<VendorInformationAddress/>
-			<ConfigurationInformationAddress/>
-			<DataLockControlMode>Managed</DataLockControlMode>
-			<ObjectAutonumerationMode>NotAutoFree</ObjectAutonumerationMode>
-			<ModalityUseMode>DontUse</ModalityUseMode>
-			<SynchronousPlatformExtensionAndAddInCallUseMode>DontUse</SynchronousPlatformExtensionAndAddInCallUseMode>
-			<InterfaceCompatibilityMode>TaxiEnableVersion8_2</InterfaceCompatibilityMode>
-			<DatabaseTablespacesUseMode>DontUse</DatabaseTablespacesUseMode>
-			<CompatibilityMode>{compatibility_xml}</CompatibilityMode>
-			<DefaultConstantsForm/>
-		</Properties>
-		<ChildObjects>
-			<Language>Русский</Language>
-		</ChildObjects>
-	</Configuration>
-</MetaDataObject>"#,
-        name = unica_xml_format::text::escape_xml(name),
-    );
-    let language_xml = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:app="http://v8.1c.ru/8.2/managed-application/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:cmi="http://v8.1c.ru/8.2/managed-application/cmi" xmlns:ent="http://v8.1c.ru/8.1/data/enterprise" xmlns:lf="http://v8.1c.ru/8.2/managed-application/logform" xmlns:style="http://v8.1c.ru/8.1/data/ui/style" xmlns:sys="http://v8.1c.ru/8.1/data/ui/fonts/system" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:v8ui="http://v8.1c.ru/8.1/data/ui" xmlns:web="http://v8.1c.ru/8.1/data/ui/colors/web" xmlns:win="http://v8.1c.ru/8.1/data/ui/colors/windows" xmlns:xen="http://v8.1c.ru/8.3/xcf/enums" xmlns:xpr="http://v8.1c.ru/8.3/xcf/predef" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="{format_version}">
-	<Language uuid="{uuid_lang}">
-		<Properties>
-			<Name>Русский</Name>
-			<Synonym>
-				<v8:item>
-					<v8:lang>ru</v8:lang>
-					<v8:content>Русский</v8:content>
-				</v8:item>
-			</Synonym>
-			<Comment/>
-			<LanguageCode>ru</LanguageCode>
-		</Properties>
-	</Language>
-</MetaDataObject>"#
-    );
-    let cai_xml = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<ClientApplicationInterface xmlns="http://v8.1c.ru/8.2/managed-application/core" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="InterfaceLayouter">
-	<top>
-		<panel id="{open_panel_inst}">
-			<uuid>cbab57f2-a0f3-4f0a-89ea-4cb19570ab75</uuid>
-		</panel>
-	</top>
-	<left>
-		<panel id="{sections_panel_inst}">
-			<uuid>b553047f-c9aa-4157-978d-448ecad24248</uuid>
-		</panel>
-	</left>
-	<panelDef id="b553047f-c9aa-4157-978d-448ecad24248"/>
-	<panelDef id="13322b22-3960-4d68-93a6-fe2dd7f28ca3"/>
-	<panelDef id="c933ac92-92cd-459d-81cc-e0c8a83ced99"/>
-	<panelDef id="cbab57f2-a0f3-4f0a-89ea-4cb19570ab75"/>
-	<panelDef id="b2735bd3-d822-4430-ba59-c9e869693b24"/>
-</ClientApplicationInterface>"#
-    );
-
-    CfInitImages {
-        configuration: config_xml,
-        language: language_xml,
-        client_application_interface: cai_xml,
-    }
 }
 
 #[cfg(test)]

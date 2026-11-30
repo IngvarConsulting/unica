@@ -61,7 +61,14 @@ class VersionContractTests(unittest.TestCase):
         # Independent locations catch a host omitted by the production reader.
         self.assertEqual(
             sorted(values),
-            ["claude-plugin", "plugin", "tools-lock-unica", "workspace", "zcode-plugin"],
+            [
+                "claude-plugin",
+                "dsh-bundle",
+                "plugin",
+                "tools-lock-unica",
+                "workspace",
+                "zcode-plugin",
+            ],
         )
         self.assertEqual(len(set(values.values())), 1, values)
         self.assertRegex(next(iter(values.values())), load_module().RELEASE_VERSION)
@@ -74,6 +81,7 @@ class VersionContractTests(unittest.TestCase):
                 "Cargo.toml",
                 "plugins/unica/.codex-plugin/plugin.json",
                 "plugins/unica/.claude-plugin/plugin.json",
+                "plugins/unica/package.json",
                 "plugins/unica/third-party/tools.lock.json",
             ):
                 target = root / relative
@@ -90,7 +98,7 @@ class VersionContractTests(unittest.TestCase):
                 [f"zcode-plugin version 0.0.1 != expected {values['workspace']}"],
             )
 
-    def test_meta_surface_delivery_is_versioned_across_the_015_line(self) -> None:
+    def test_meta_surface_delivery_is_versioned_across_the_018_line(self) -> None:
         module = load_module()
         values = module.read_version_contract(REPO_ROOT)
         lock = (REPO_ROOT / "Cargo.lock").read_text(encoding="utf-8")
@@ -108,7 +116,7 @@ class VersionContractTests(unittest.TestCase):
         self.assertEqual(len(delivered), 1, values)
         version = next(iter(delivered))
         # Пин держит линию поставки; суффикс предвыпуска ей не противоречит.
-        self.assertRegex(version, r"^0\.15\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$")
+        self.assertRegex(version, r"^0\.18\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$")
         self.assertEqual(
             workspace_packages,
             {"unica-bootstrap": version, "unica-coder": version},

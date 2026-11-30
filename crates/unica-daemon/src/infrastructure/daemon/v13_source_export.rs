@@ -15,6 +15,10 @@
 //! уходит относительным путём. Путь к платформе и командная строка наружу
 //! не идут.
 
+mod choice_warnings;
+mod fetch;
+mod losses;
+
 use super::protocol::InvocationRequest;
 use super::v13_infobase_exports::{
     digest_optional_workspace_file, digest_required_workspace_file, missing_runner_rejection,
@@ -22,7 +26,10 @@ use super::v13_infobase_exports::{
     runner_start_rejection, valid_1c_identifier, CONFIG_NAME, LOCAL_CONFIG_NAME,
     RUNNER_OUTPUT_LIMIT,
 };
-use super::v13_source_set_name::{source_set_name_guidance, valid_source_set_name};
+use super::v13_source_set_name::{
+    exchange_source_set_name_guidance, source_set_name_guidance, valid_source_set_name,
+    valid_source_set_name_spelling,
+};
 use unica_artifact_delivery::engine::BundledTool;
 use unica_execution::invocation_store::ToolIdentity;
 use unica_process::runner::{
@@ -47,6 +54,14 @@ pub(super) const OPERATION: &str = "pull";
 /// Перевыгрузка набора в записываемом формате через временную файловую базу
 /// (INV.SOURCE.WRITABLE-PROFILE).
 pub(super) const REEXPORT: &str = "source.reexport";
+/// Снимок рабочей конфигурации базы в отдельный каталог рабочего
+/// пространства: исходники, память раннера и база не меняются
+/// (INV.RUNTIME.FETCH-LEAVES-THE-WORKING-COPY).
+pub(super) const FETCH: &str = "fetch";
+/// Удаление одного снимка `fetch` по его идентификатору.
+pub(super) const FETCH_DROP: &str = "fetch.drop";
+/// Adopt the provider-attested raw snapshot as the runner exchange base.
+pub(super) const FETCH_ACCEPT: &str = "fetch.accept";
 /// Имя команды раннера и в командной строке, и в конверте: с 0.12 раннер
 /// называет её словом словаря.
 const RUNNER_COMMAND: &str = "pull";
@@ -96,6 +111,13 @@ pub(super) struct PreparedSourceExport {
     context: WorkspaceContext,
     /// The writable export format of a re-export; `None` for `pull`.
     reexport: Option<&'static str>,
+    /// `fetch`: the full export goes into a snapshot directory, not the set.
+    fetch: bool,
+    /// `fetch.drop`: the snapshot to delete; no runner is started.
+    drop: Option<String>,
+    /// `fetch.accept`: the snapshot to check or adopt as the exchange base.
+    accept: Option<String>,
+    git_before_pull: Option<losses::GitLocation>,
     /// The call as made: the question about the infobase of another copy
     /// repeats it.
     call: Map<String, Value>,
@@ -114,6 +136,9 @@ pub(super) fn prepare(request: &InvocationRequest) -> Preparation {
     let parsed = match request.arguments().get("op").and_then(Value::as_str) {
         Some(OPERATION) => PreparedSourceExport::parse(request),
         Some(REEXPORT) => PreparedSourceExport::parse_reexport(request),
+        Some(FETCH) => PreparedSourceExport::parse_fetch(request),
+        Some(FETCH_DROP) => PreparedSourceExport::parse_fetch_drop(request),
+        Some(FETCH_ACCEPT) => PreparedSourceExport::parse_fetch_accept(request),
         _ => return Preparation::NotApplicable,
     };
     match parsed {
@@ -260,14 +285,20 @@ impl PreparedSourceExport {
         // задаётся до допуска: вызов, ушедший в фоновую задачу, спросить уже
         // не может. Превью и чистый набор не спрашивают. Набор, который по
         // проекту не определить, разбирает исполнение своим отказом.
-        if force && !dry_run {
-            require_replacement_consent(&context.workspace_root, &arguments, request)?;
-        }
+        let git_before_pull = if force && !dry_run {
+            require_replacement_consent(&context.workspace_root, &arguments, request)?
+        } else {
+            None
+        };
         Ok(Self {
             arguments,
             dry_run,
             context,
             reexport: None,
+            fetch: false,
+            drop: None,
+            accept: None,
+            git_before_pull,
             call: request.arguments().clone(),
         })
     }
@@ -358,6 +389,10 @@ impl PreparedSourceExport {
             dry_run,
             context,
             reexport: Some(format),
+            fetch: false,
+            drop: None,
+            accept: None,
+            git_before_pull: None,
             call: request.arguments().clone(),
         })
     }
@@ -367,9 +402,30 @@ impl PreparedSourceExport {
         &self.context.workspace_root
     }
 
-    /// A preview neither writes nor loads sources, so it takes no lane.
-    pub(super) fn is_preview(&self) -> bool {
-        self.dry_run
+    /// Whether the execution excludes source edits of the workspace: a
+    /// preview writes nothing, and `fetch` writes only its snapshot
+    /// (INV.RUNTIME.SOURCE-SET-WRITE-EXCLUSION).
+    pub(super) fn holds_source_writes(&self) -> bool {
+        !self.dry_run && !self.fetch
+    }
+
+    pub(super) fn requires_runner(&self) -> bool {
+        self.drop.is_none()
+    }
+
+    /// The public name of the operation: refusals name it.
+    fn operation(&self) -> &'static str {
+        if self.drop.is_some() {
+            FETCH_DROP
+        } else if self.accept.is_some() {
+            FETCH_ACCEPT
+        } else if self.fetch {
+            FETCH
+        } else if self.reexport.is_some() {
+            REEXPORT
+        } else {
+            OPERATION
+        }
     }
     pub(super) fn workspace_identity_hash(&self) -> SafeIdentityHash {
         let mut hasher = Sha256::new();
@@ -379,6 +435,18 @@ impl PreparedSourceExport {
     }
 
     pub(super) fn execute(&self, cancellation: CancellationToken) -> DomainResult {
+        if let Some(id) = &self.drop {
+            return fetch::drop_snapshot(self, id, cancellation);
+        }
+        if self.fetch {
+            let operation = self.operation();
+            if let Err(mut result) = fetch::validate_snapshot_storage(&self.context.workspace_root)
+            {
+                result.at = Some(operation.to_string());
+                return result;
+            }
+            return fetch::execute(self, cancellation);
+        }
         // A re-export runs on a config of its own: the working copy is not
         // prepared, its files stay as they are.
         if self.reexport.is_some() {
@@ -438,11 +506,11 @@ fn parse_export_arguments(args: &Map<String, Value>) -> Result<ExportArguments, 
         })?;
     let source_set = match args.get("sourceSet") {
         None => None,
-        Some(Value::String(value)) if valid_source_set_name(value) => Some(value.clone()),
+        Some(Value::String(value)) if valid_source_set_name_spelling(value) => Some(value.clone()),
         Some(_) => {
             return Err(reject(
                 RefusalCode::BadValue,
-                source_set_name_guidance(OPERATION),
+                exchange_source_set_name_guidance(OPERATION),
             ))
         }
     };
@@ -491,10 +559,12 @@ fn capture_inputs(prepared: &PreparedSourceExport) -> Result<StableInputs, Domai
     let declared = declared_source_sets(&root.join(CONFIG_NAME))?;
     if let Some(source_set) = &prepared.arguments.source_set {
         if !declared.contains(source_set) {
-            return Err(reject(
+            return Err(reject_at(
+                prepared.operation(),
                 RefusalCode::BadValue,
                 format!(
-                    "pull sourceSet `{source_set}` is not declared in v8project.yaml; declared source sets: {}",
+                    "{} sourceSet `{source_set}` is not declared in v8project.yaml; declared source sets: {}",
+                    prepared.operation(),
                     declared.join(", ")
                 ),
             ));
@@ -507,9 +577,13 @@ fn capture_inputs(prepared: &PreparedSourceExport) -> Result<StableInputs, Domai
         None => false,
     };
     if extension_set != prepared.arguments.extension.is_some() {
-        return Err(reject(
+        return Err(reject_at(
+            prepared.operation(),
             RefusalCode::BadValue,
-            "pull requires one Configuration source set or an Extension source set with an explicit extension argument",
+            format!(
+                "{} requires one Configuration source set or an Extension source set with an explicit extension argument",
+                prepared.operation()
+            ),
         ));
     }
     Ok(StableInputs {
@@ -683,7 +757,7 @@ fn execute_with_resolved_runner(
             &prepared.call,
         )
     {
-        if let Ok(preview) = invoke_runner(prepared, tool, runner, &cancellation, true) {
+        if let Ok(preview) = invoke_runner(prepared, tool, runner, &cancellation, true, &[]) {
             if let Some(refusal) =
                 super::v13_infobase_another_copy::refusal_for(OPERATION, &preview, &prepared.call)
             {
@@ -691,9 +765,19 @@ fn execute_with_resolved_runner(
             }
         }
     }
+    let choice_snapshot = (!prepared.dry_run && prepared.arguments.extension.is_some())
+        .then(|| {
+            let (_, directory) = selected_source_set(&root, &prepared.arguments)?;
+            let target = unica_workspace::paths::host_path_relative_to(&directory, &root)
+                .filter(|path| !path.as_os_str().is_empty())?;
+            let snapshot = choice_warnings::ChoiceSnapshot::capture(&root, &target, &cancellation);
+            Some((target, snapshot))
+        })
+        .flatten();
     // Исполнение вызывает раннер один раз; цель пишет сам раннер, а правки
     // набора через Unica на это время исключены блокировкой рабочей области.
-    let envelope = match invoke_runner(prepared, tool, runner, &cancellation, prepared.dry_run) {
+    let envelope = match invoke_runner(prepared, tool, runner, &cancellation, prepared.dry_run, &[])
+    {
         Ok(envelope) => envelope,
         Err(result) => return result,
     };
@@ -710,22 +794,74 @@ fn execute_with_resolved_runner(
     if let Some(existed) = existed_before {
         plan.existed = existed;
     }
-    if prepared.dry_run {
+    let reported = &envelope["data"]["losses"];
+    let mut git = prepared.git_before_pull.clone();
+    let mut result = if prepared.dry_run {
         // Полная выгрузка заменяет весь набор: превью называет, сколько
         // несохранённых в git правок она сотрёт, или что набор не под git.
         let local = if prepared.arguments.mode == ExportMode::Full {
             // git — не раннер: его зовёт обычный процесс, без обёртки v8-runner.
-            match local_changes(&SystemProcessRunner, &plan.target_absolute, &cancellation) {
-                Ok(local) => Some(local),
+            match inspect_local_changes(&SystemProcessRunner, &plan.target_absolute, &cancellation)
+            {
+                Ok((local, location)) => {
+                    git = location;
+                    Some(local)
+                }
                 Err((code, error)) => return reject(code, error),
             }
         } else {
+            // An automatic preview can forecast a full replacement too. Resolve
+            // only its reported Git names, without counting changes again.
+            if losses::Losses::has_git_names(reported) {
+                git = source_git(
+                    &SystemProcessRunner,
+                    &plan.target_absolute,
+                    &cancellation,
+                    GIT_DISCOVERY,
+                )
+                .ok()
+                .and_then(|output| losses::GitLocation::from_git(&plan.target_absolute, &output));
+            }
             None
         };
-        preview_result(prepared, plan, &envelope, local)
+        preview_result(prepared, &plan, &envelope, local)
     } else {
-        applied_result(prepared, plan, &envelope)
+        let check = prepared.arguments.extension.is_some()
+            && plan.performed_mode == "full"
+            && envelope["data"]["up_to_date"] != true
+            && plan.existed;
+        let warnings = if check {
+            match choice_snapshot {
+                Some((target, before)) if target == plan.target => {
+                    let after =
+                        choice_warnings::ChoiceSnapshot::capture(&root, &target, &cancellation);
+                    before.warnings(after)
+                }
+                _ => vec![choice_warnings::incomplete_warning()],
+            }
+        } else {
+            Vec::new()
+        };
+        let mut result = applied_result(prepared, &plan, &envelope);
+        result.warnings.extend(warnings);
+        result
+    };
+    if let Some(losses) =
+        losses::Losses::reported(reported, &root, &plan.target_absolute, git.as_ref())
+    {
+        let data = result.data.as_mut().expect("successful pull has data");
+        let (payload, verb) = if prepared.dry_run {
+            (&mut data["plan"], "would discard")
+        } else {
+            (data, "discarded")
+        };
+        let noun = if losses.count == 1 { "file" } else { "files" };
+        result
+            .summary
+            .push_str(&format!(". This export {verb} {} {noun}.", losses.count));
+        payload["losses"] = json!(losses);
     }
+    result
 }
 
 fn invoke_runner(
@@ -734,6 +870,7 @@ fn invoke_runner(
     runner: &dyn ProcessRunner,
     cancellation: &CancellationToken,
     dry_run: bool,
+    extra: &[&str],
 ) -> Result<Value, DomainResult> {
     if cancellation.is_cancelled() {
         return Err(reject(
@@ -749,9 +886,11 @@ fn invoke_runner(
             .join(CONFIG_NAME)
             .display()
             .to_string(),
-        "--json-message".to_string(),
-        RUNNER_COMMAND.to_string(),
     ];
+    if prepared.fetch {
+        args.extend(["--infobase".to_string(), "origin".to_string()]);
+    }
+    args.extend(["--json-message".to_string(), RUNNER_COMMAND.to_string()]);
     if let Some(source_set) = &prepared.arguments.source_set {
         args.push(source_set.clone());
     }
@@ -765,6 +904,7 @@ fn invoke_runner(
     if dry_run {
         args.push("--dry-run".to_string());
     }
+    args.extend(extra.iter().map(ToString::to_string));
     let output = runner
         .run_staged(&ProcessCommand {
             program: tool.program.clone(),
@@ -863,12 +1003,13 @@ fn require_replacement_consent(
     root: &Path,
     arguments: &ExportArguments,
     request: &InvocationRequest,
-) -> Result<(), DomainResult> {
+) -> Result<Option<losses::GitLocation>, DomainResult> {
     let Some((source_set, directory)) = selected_source_set(root, arguments) else {
-        return Ok(());
+        return Ok(None);
     };
-    let local = local_changes(&SystemProcessRunner, &directory, &CancellationToken::new())
-        .map_err(|(code, error)| reject(code, error))?;
+    let (local, git) =
+        inspect_local_changes(&SystemProcessRunner, &directory, &CancellationToken::new())
+            .map_err(|(code, error)| reject(code, error))?;
     match pull_unsaved_question(&source_set, local) {
         Some(question)
             if !HumanChoice::is_confirmed(&question, "unica.run", request.arguments()) =>
@@ -879,7 +1020,7 @@ fn require_replacement_consent(
                 request.arguments(),
             ))
         }
-        _ => Ok(()),
+        _ => Ok(git),
     }
 }
 
@@ -1276,40 +1417,56 @@ const GIT_STATUS_OUTPUT_LIMIT: usize = 128 * 1024 * 1024;
 // problem: git, который не отвечает (fsmonitor, сетевой диск), держал бы превью без конца
 // on-reach: отказ deadline_exceeded «git <команда> did not answer in time»; превью не выдаёт правки за отсутствующие.
 const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+const GIT_DISCOVERY: &[&str] = &["rev-parse", "--is-inside-work-tree", "--show-toplevel"];
 
-pub(super) fn local_changes(
+fn source_git(
+    runner: &dyn ProcessRunner,
+    target: &Path,
+    cancellation: &CancellationToken,
+    args: &[&str],
+) -> Result<ProcessOutput, ProcessStreamFailure> {
+    runner.run_staged(&ProcessCommand {
+        program: PathBuf::from("git"),
+        args: args.iter().map(|arg| (*arg).to_string()).collect(),
+        cwd: target.to_path_buf(),
+        // Messages stay in English: "not a git repository" is read below.
+        env: vec![
+            ("GIT_OPTIONAL_LOCKS".into(), "0".into()),
+            ("LC_ALL".into(), "C".into()),
+            ("LANGUAGE".into(), "C".into()),
+        ],
+        env_remove: [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+        ]
+        .into_iter()
+        .map(Into::into)
+        .collect(),
+        capture_limits: Some((GIT_STATUS_OUTPUT_LIMIT, RUNNER_OUTPUT_LIMIT)),
+        timeout: Some(GIT_TIMEOUT),
+        cancellation: cancellation.clone(),
+    })
+}
+
+fn local_changes(
     runner: &dyn ProcessRunner,
     target: &Path,
     cancellation: &CancellationToken,
 ) -> Result<LocalChanges, (RefusalCode, String)> {
+    inspect_local_changes(runner, target, cancellation).map(|(changes, _)| changes)
+}
+
+fn inspect_local_changes(
+    runner: &dyn ProcessRunner,
+    target: &Path,
+    cancellation: &CancellationToken,
+) -> Result<(LocalChanges, Option<losses::GitLocation>), (RefusalCode, String)> {
     if !target.is_dir() {
-        return Ok(LocalChanges::Files(0));
+        return Ok((LocalChanges::Files(0), None));
     }
-    let git = |args: &[&str]| {
-        runner.run_staged(&ProcessCommand {
-            program: PathBuf::from("git"),
-            args: args.iter().map(|arg| (*arg).to_string()).collect(),
-            cwd: target.to_path_buf(),
-            // Messages stay in English: "not a git repository" is read below.
-            env: vec![
-                ("GIT_OPTIONAL_LOCKS".into(), "0".into()),
-                ("LC_ALL".into(), "C".into()),
-                ("LANGUAGE".into(), "C".into()),
-            ],
-            env_remove: [
-                "GIT_DIR",
-                "GIT_WORK_TREE",
-                "GIT_INDEX_FILE",
-                "GIT_COMMON_DIR",
-            ]
-            .into_iter()
-            .map(Into::into)
-            .collect(),
-            capture_limits: Some((GIT_STATUS_OUTPUT_LIMIT, RUNNER_OUTPUT_LIMIT)),
-            timeout: Some(GIT_TIMEOUT),
-            cancellation: cancellation.clone(),
-        })
-    };
+    let git = |args: &[&str]| source_git(runner, target, cancellation, args);
     let failed = |what: &str, output: &ProcessOutput| -> Option<(RefusalCode, String)> {
         if output.cancelled {
             Some((
@@ -1325,10 +1482,10 @@ pub(super) fn local_changes(
             None
         }
     };
-    let inside = match git(&["rev-parse", "--is-inside-work-tree"]) {
+    let inside = match git(GIT_DISCOVERY) {
         Ok(output) => output,
         // Нет git на машине: правки проверить нельзя, как и вне репозитория.
-        Err(ProcessStreamFailure::Spawn(_)) => return Ok(LocalChanges::NotUnderGit),
+        Err(ProcessStreamFailure::Spawn(_)) => return Ok((LocalChanges::NotUnderGit, None)),
         Err(error) => {
             return Err((
                 RefusalCode::InvalidState,
@@ -1342,8 +1499,10 @@ pub(super) fn local_changes(
     if !inside.status_success {
         // Вне репозитория правок не проверить; любой другой отказ git
         // (например, чужой владелец репозитория) — не «не под git».
-        if inside.stderr.contains("not a git repository") {
-            return Ok(LocalChanges::NotUnderGit);
+        if inside.stderr.contains("not a git repository")
+            || inside.stdout.lines().next() == Some("false")
+        {
+            return Ok((LocalChanges::NotUnderGit, None));
         }
         return Err((
             RefusalCode::InvalidState,
@@ -1353,9 +1512,10 @@ pub(super) fn local_changes(
             ),
         ));
     }
-    if inside.stdout.trim() != "true" {
-        return Ok(LocalChanges::NotUnderGit);
+    if inside.stdout.lines().next() != Some("true") {
+        return Ok((LocalChanges::NotUnderGit, None));
     }
+    let location = losses::GitLocation::from_git(target, &inside);
     // Каталог набора целиком исключён `.gitignore`: git его не хранит, и
     // «правок нет» соврало бы — набор пропадёт весь.
     let ignored = git(&["check-ignore", "-q", "."]).map_err(|error| {
@@ -1368,7 +1528,7 @@ pub(super) fn local_changes(
         return Err(refusal);
     }
     if ignored.status_success {
-        return Ok(LocalChanges::NotUnderGit);
+        return Ok((LocalChanges::NotUnderGit, location));
     }
     let status = git(&[
         "status",
@@ -1394,12 +1554,15 @@ pub(super) fn local_changes(
             "git status did not report the changes of the source set".to_string(),
         ));
     }
-    Ok(LocalChanges::Files(
-        status
-            .stdout
-            .split('\0')
-            .filter(|entry| !entry.is_empty())
-            .count(),
+    Ok((
+        LocalChanges::Files(
+            status
+                .stdout
+                .split('\0')
+                .filter(|entry| !entry.is_empty())
+                .count(),
+        ),
+        location,
     ))
 }
 
@@ -1425,7 +1588,7 @@ fn note_partial_export(prepared: &PreparedSourceExport, result: &mut DomainResul
 
 fn applied_result(
     prepared: &PreparedSourceExport,
-    plan: ExportPlan,
+    plan: &ExportPlan,
     envelope: &Value,
 ) -> DomainResult {
     let target = path_text(&plan.target);
@@ -1470,7 +1633,7 @@ fn applied_result(
 
 fn preview_result(
     prepared: &PreparedSourceExport,
-    plan: ExportPlan,
+    plan: &ExportPlan,
     envelope: &Value,
     local: Option<LocalChanges>,
 ) -> DomainResult {
@@ -1576,7 +1739,7 @@ fn validate_envelope(
         )
     })?;
     let target = unica_workspace::paths::host_path_relative_to(&target_absolute, root_identity)
-        .filter(|relative| !relative.as_os_str().is_empty())
+        .filter(|relative| !relative.as_os_str().is_empty() || prepared.fetch)
         .ok_or_else(|| {
             reject(
                 RefusalCode::InvalidResult,
@@ -1597,7 +1760,11 @@ fn validate_envelope(
     })?;
     Ok(ExportPlan {
         source_set,
-        target,
+        target: if target.as_os_str().is_empty() {
+            PathBuf::from(".")
+        } else {
+            target
+        },
         existed: target_absolute.is_dir(),
         target_absolute,
         performed_mode,
@@ -1655,13 +1822,18 @@ fn path_text(path: &Path) -> String {
 }
 
 fn reject(code: RefusalCode, message: impl Into<String>) -> DomainResult {
-    DomainResult::canonical_rejection(Some(OPERATION.to_string()), code, message)
+    reject_at(OPERATION, code, message)
+}
+
+fn reject_at(operation: &str, code: RefusalCode, message: impl Into<String>) -> DomainResult {
+    DomainResult::canonical_rejection(Some(operation.to_string()), code, message)
 }
 
 /// Поставляемого раннера нет: маршрут один на все операции `run`, уточнение
 /// `provider_absent` назначает общий помощник.
 #[cfg(test)]
 mod medium_tests {
+    use super::super::runner::VERSION;
     use super::super::v13_infobase_exports::map_runner_code;
     use super::*;
     use std::fs;
@@ -1709,6 +1881,89 @@ mod medium_tests {
         }
     }
 
+    #[test]
+    fn full_extension_pull_warns_about_choice_settings_that_disappear() {
+        const FORM_BEFORE: &str = r#"<Form xmlns="http://v8.1c.ru/8.3/xcf/logform"
+            xmlns:xr="http://v8.1c.ru/8.3/xcf/readable"><Attributes>
+            <Attribute name="Severity" id="1"><ListChoiceMode>true</ListChoiceMode>
+            <ChoiceList><xr:Item><xr:Value>Enum.Level.EnumValue.Error</xr:Value></xr:Item></ChoiceList></Attribute>
+            </Attributes><ChildItems><InputField name="Field" id="2"><ChoiceList>
+            <xr:Item><xr:Value>Enum.Level.EnumValue.Error</xr:Value></xr:Item>
+            </ChoiceList></InputField></ChildItems></Form>"#;
+        const FORM_AFTER: &str = r#"<f:Form xmlns:f="http://v8.1c.ru/8.3/xcf/logform"
+            xmlns:r="http://v8.1c.ru/8.3/xcf/readable"><f:ChildItems><f:InputField name="Field" id="4">
+            <f:ChoiceList><r:Item><r:Value>357df8f0-58b2-4d74-98ab-7a86108978d0</r:Value></r:Item>
+            </f:ChoiceList></f:InputField></f:ChildItems>
+            <f:Attributes><f:Attribute name="Severity" id="3"/></f:Attributes></f:Form>"#;
+        const DOCUMENT_BEFORE: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"
+            xmlns:xr="http://v8.1c.ru/8.3/xcf/readable"><Document><Properties><Name>Orders</Name></Properties>
+            <ChildObjects><TabularSection><Properties><Name>Goods</Name></Properties><ChildObjects>
+            <Attribute><Properties><Name>Currency</Name><ChoiceParameterLinks><xr:Link>
+            <xr:DataPath>Document.Orders.TabularSection.Goods</xr:DataPath>
+            </xr:Link></ChoiceParameterLinks></Properties></Attribute></ChildObjects></TabularSection>
+            </ChildObjects></Document></MetaDataObject>"#;
+
+        let workspace = workspace();
+        let root = workspace.path();
+        let form = root.join("Sales/Documents/Orders/Forms/Item/Ext/Form.xml");
+        let document = root.join("Sales/Documents/Orders.xml");
+        fs::create_dir_all(form.parent().unwrap()).unwrap();
+        fs::write(&form, FORM_BEFORE).unwrap();
+        fs::write(&document, DOCUMENT_BEFORE).unwrap();
+        let document_after = DOCUMENT_BEFORE.replace(
+            "<ChoiceParameterLinks><xr:Link>
+            <xr:DataPath>Document.Orders.TabularSection.Goods</xr:DataPath>
+            </xr:Link></ChoiceParameterLinks>",
+            "<ChoiceParameterLinks/>",
+        );
+        struct TestRunner<'a> {
+            output: ProcessOutput,
+            form: &'a Path,
+            document: &'a Path,
+            document_after: &'a str,
+        }
+        impl ProcessRunner for TestRunner<'_> {
+            fn run(&self, _: &ProcessCommand) -> Result<ProcessOutput, String> {
+                fs::write(self.form, FORM_AFTER).unwrap();
+                fs::write(self.document, self.document_after).unwrap();
+                Ok(self.output.clone())
+            }
+        }
+        let runner = TestRunner {
+            output: process(envelope(root, "Sales", "FULL", Some("Sales"), true), true),
+            form: &form,
+            document: &document,
+            document_after: &document_after,
+        };
+        let arguments = prepared(root, ExportMode::Full, Some("Sales"), Some("Sales"), false);
+        let pull = || {
+            execute_with_resolved_runner(
+                &arguments,
+                &runner,
+                CancellationToken::new(),
+                &tool(root),
+                VERSION,
+            )
+        };
+        let result = pull();
+        assert!(result.ok, "{result:?}");
+        assert_eq!(fs::read_to_string(&form).unwrap(), FORM_AFTER);
+        assert_eq!(result.warnings.len(), 1, "{result:?}");
+        let warning = &result.warnings[0];
+        assert_eq!(warning["code"], "pull_choice_settings_disappeared");
+        assert_eq!(warning["count"], 3);
+        assert_eq!(
+            warning["examples"],
+            json!([
+                {"path":"Sales/Documents/Orders.xml", "owner":"Document.Orders.TabularSection.Goods.Attribute.Currency", "property":"ChoiceParameterLinks"},
+                {"path":"Sales/Documents/Orders/Forms/Item/Ext/Form.xml", "owner":"Attribute.Severity", "property":"ListChoiceMode"},
+                {"path":"Sales/Documents/Orders/Forms/Item/Ext/Form.xml", "owner":"Attribute.Severity", "property":"ChoiceList"},
+            ])
+        );
+        let repeated = pull();
+        assert!(repeated.ok && repeated.warnings.is_empty(), "{repeated:?}");
+    }
+
     fn run(root: &Path, prepared: &PreparedSourceExport, runner: &SequenceRunner) -> DomainResult {
         execute_with_resolved_runner(
             prepared,
@@ -1750,6 +2005,10 @@ mod medium_tests {
                 workspace_epoch: 1,
             },
             reexport: None,
+            fetch: false,
+            drop: None,
+            accept: None,
+            git_before_pull: None,
             call: super::super::v13_infobase_another_copy::with_consent(&Map::new()),
         }
     }
@@ -2290,41 +2549,41 @@ mod medium_tests {
     }
     #[test]
     fn preview_accepts_cyrillic_extension_source_set_from_public_run_request() {
-        let root = workspace();
-        let config = root.path().join(CONFIG_NAME);
-        let yaml = fs::read_to_string(&config)
-            .unwrap()
-            .replace("Sales", "Доработки");
-        fs::write(config, yaml).unwrap();
-        let request = InvocationRequest::new(
-            ToolIdentity::Run,
-            json!({
-                "op": "pull",
-                "args": {"sourceSet": "Доработки", "extension": "Доработки", "force": true},
-                "dryRun": true
-            }),
-            root.path().display().to_string(),
-            7000,
-        )
-        .unwrap();
-        let prepared = PreparedSourceExport::parse(&request).expect("Cyrillic source set");
-        let runner = SequenceRunner::new(vec![process(
-            envelope(root.path(), "Доработки", "FULL", Some("Доработки"), false),
-            true,
-        )]);
-        let result = run(root.path(), &prepared, &runner);
-        assert!(result.ok, "{result:?}");
-        assert_eq!(
-            result.data.as_ref().unwrap()["plan"]["sourceSet"],
-            "Доработки"
-        );
-        assert_eq!(result.data.as_ref().unwrap()["plan"]["target"], "Доработки");
-        assert!(runner.joined_args(0).contains("pull Доработки --force"));
-        assert!(runner
-            .joined_args(0)
-            .ends_with("--extension Доработки --dry-run"));
-        assert!(result.changed.is_empty());
-        assert!(!root.path().join("Доработки").exists());
+        for name in ["Доработки", "ДемонстрационноеРасширениеПримера1"]
+        {
+            let root = workspace();
+            let config = root.path().join(CONFIG_NAME);
+            let yaml = fs::read_to_string(&config).unwrap().replace("Sales", name);
+            fs::write(config, yaml).unwrap();
+            let request = InvocationRequest::new(
+                ToolIdentity::Run,
+                json!({
+                    "op": "pull",
+                    "args": {"sourceSet": name, "extension": name, "force": true},
+                    "dryRun": true
+                }),
+                root.path().display().to_string(),
+                7000,
+            )
+            .unwrap();
+            let prepared = PreparedSourceExport::parse(&request).expect("Cyrillic source set");
+            let runner = SequenceRunner::new(vec![process(
+                envelope(root.path(), name, "FULL", Some(name), false),
+                true,
+            )]);
+            let result = run(root.path(), &prepared, &runner);
+            assert!(result.ok, "{result:?}");
+            assert_eq!(result.data.as_ref().unwrap()["plan"]["sourceSet"], name);
+            assert_eq!(result.data.as_ref().unwrap()["plan"]["target"], name);
+            assert!(runner
+                .joined_args(0)
+                .contains(&format!("pull {name} --force")));
+            assert!(runner
+                .joined_args(0)
+                .ends_with(&format!("--extension {name} --dry-run")));
+            assert!(result.changed.is_empty());
+            assert!(!root.path().join(name).exists());
+        }
     }
     #[test]
     fn an_extension_set_requires_its_explicit_extension_before_runner_start() {
@@ -2719,7 +2978,37 @@ mod medium_tests {
             assert!(result.ok, "{result:?}");
             let local = &result.data.as_ref().unwrap()["plan"]["localChanges"];
             assert_eq!(!local.is_null(), expected, "{mode:?}: {local}");
+            assert!(result.data.unwrap()["plan"].get("losses").is_none());
         }
+    }
+
+    #[test]
+    fn an_automatic_preview_resolves_losses_from_the_git_root_above_the_workspace() {
+        let repository = workspace();
+        git(repository.path(), &["init", "-q"]);
+        let project = repository.path().join("child");
+        // Git ignores this empty marker and finds the real worktree above the project.
+        fs::create_dir_all(project.join("main/.git")).unwrap();
+        fs::copy(
+            repository.path().join(CONFIG_NAME),
+            project.join(CONFIG_NAME),
+        )
+        .unwrap();
+        let mut forecast = envelope(&project, "main", "INCREMENTAL", None, false);
+        forecast["data"]["mode"] = json!("FULL");
+        forecast["data"]["losses"] = json!({"count": 1, "named": ["child/main/one.bsl"]});
+        let runner = SequenceRunner::new(vec![process(forecast, true)]);
+        let call = json!({"op":"pull", "args":{}, "dryRun":true});
+        let preview = PreparedSourceExport::parse(&pull_request(&project, call)).unwrap();
+        let result = run(&project, &preview, &runner);
+        assert!(result.ok, "{result:?}");
+        let data = result.data.unwrap();
+        assert_eq!(
+            data["plan"]["losses"],
+            json!({"count": 1, "named": ["main/one.bsl"]})
+        );
+        assert!(data["plan"]["localChanges"].is_null());
+        assert_eq!(runner.call_count(), 1);
     }
 
     fn pull_request(root: &Path, arguments: Value) -> InvocationRequest {
@@ -2757,6 +3046,55 @@ mod medium_tests {
             ],
         );
         root
+    }
+
+    /// rule: INV.WIRE.SOURCE-EXPORT-TARGET-STAYS-INSIDE-THE-WORKSPACE
+    /// rule: INV.RUNTIME.DESTRUCTIVE-CONFIRMATION
+    #[test]
+    fn pull_reports_the_predicted_losses_and_the_ones_confirmed_after_consent() {
+        let root = committed_workspace();
+        let config = root.path().join(CONFIG_NAME);
+        let text = fs::read_to_string(&config).unwrap();
+        fs::write(
+            config,
+            text.replace("File=build/ib", "Srvr=localhost;Ref=development"),
+        )
+        .unwrap();
+        let names: Vec<_> = (0..25).map(|i| format!("main/Архив{i:02}.bsl")).collect();
+        for name in &names {
+            fs::write(root.path().join(name), "unsaved").unwrap();
+        }
+        let predicted = json!({"count": names.len(), "named": names[..20]});
+        let discarded = json!({"count": 1, "named": ["main/final.bsl"]});
+        let mut forecast = envelope(root.path(), "main", "FULL", None, false);
+        forecast["data"]["losses"] = predicted.clone();
+        let mut receipt = envelope(root.path(), "main", "FULL", None, true);
+        receipt["data"]["losses"] = discarded.clone();
+        let runner = SequenceRunner::new(vec![process(forecast, true), process(receipt, true)]);
+        let call = json!({"op":"pull","args":{"force":true},"dryRun":true});
+        let preview = PreparedSourceExport::parse(&pull_request(root.path(), call)).unwrap();
+        let result = run(root.path(), &preview, &runner);
+        assert!(result.summary.contains("would discard 25 files"));
+        assert_eq!(result.data.as_ref().unwrap()["plan"]["losses"], predicted);
+        let call = result.next[0]["args"].clone();
+        let refused = PreparedSourceExport::parse(&pull_request(root.path(), call)).unwrap_err();
+        let choice = refused.human_choice.unwrap();
+        assert_eq!(choice.code, "source.pull_unsaved");
+        assert_eq!(
+            runner.call_count(),
+            1,
+            "no runner invocation at the question"
+        );
+        let apply = PreparedSourceExport::parse(&pull_request(
+            root.path(),
+            Value::Object(choice.options[0].arguments.clone()),
+        ))
+        .unwrap();
+        let result = run(root.path(), &apply, &runner);
+        assert!(result.ok, "{result:?}");
+        assert!(result.summary.contains("discarded 1 file"));
+        assert_eq!(result.data.as_ref().unwrap()["losses"], discarded);
+        assert_eq!(runner.call_count(), 2, "one preview and one export");
     }
 
     /// Исполняемый полный `pull` поверх несохранённых правок идёт только с
@@ -3066,7 +3404,7 @@ mod medium_tests {
         else {
             panic!("the offered re-export asks nothing more");
         };
-        assert!(!reexport.is_preview());
+        assert!(reexport.holds_source_writes());
         assert_eq!(edit.tool(), ToolIdentity::Apply);
         assert!(!edit.arguments().contains_key(HUMAN_REEXPORT_KEY));
         assert_eq!(edit.arguments()["at"], "main:Catalog.Products");

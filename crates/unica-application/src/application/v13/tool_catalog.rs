@@ -41,16 +41,23 @@ pub(crate) struct CatalogSemantics {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunIntent {
+    InfobaseCheck,
     InfobaseCreate,
     SourceImport,
     SourceExport,
     SourceReexport,
+    SourceFetch,
+    SourceFetchDrop,
+    SourceFetchAccept,
     ArtifactBuild,
     CfExport,
     CfImport,
     InfobaseExport,
     InfobaseImport,
     ClientRun,
+    WebPublish,
+    DebugServerStart,
+    DebugServerStop,
     ExtensionList,
     ExtensionActivate,
     ConfigurationApply,
@@ -72,16 +79,23 @@ pub struct RunOperation {
 impl RunOperation {
     pub const fn name(&self) -> &'static str {
         match self.intent {
+            RunIntent::InfobaseCheck => "infobase.check",
             RunIntent::InfobaseCreate => "infobase.create",
             RunIntent::SourceImport => "push",
             RunIntent::SourceExport => "pull",
             RunIntent::SourceReexport => "source.reexport",
+            RunIntent::SourceFetch => "fetch",
+            RunIntent::SourceFetchDrop => "fetch.drop",
+            RunIntent::SourceFetchAccept => "fetch.accept",
             RunIntent::ArtifactBuild => "make",
             RunIntent::CfExport => "download",
             RunIntent::CfImport => "upload",
             RunIntent::InfobaseExport => "infobase.dump",
             RunIntent::InfobaseImport => "infobase.restore",
             RunIntent::ClientRun => "launch",
+            RunIntent::WebPublish => "web.publish",
+            RunIntent::DebugServerStart => "debug-server.start",
+            RunIntent::DebugServerStop => "debug-server.stop",
             RunIntent::ExtensionList => "extensions.list",
             RunIntent::ExtensionActivate => "extensions.set",
             RunIntent::ConfigurationApply => "apply",
@@ -91,8 +105,9 @@ impl RunOperation {
 
     pub const fn description(&self) -> &'static str {
         match self.intent {
+            RunIntent::InfobaseCheck => "Check login to the configured origin infobase without exporting sources. Success gives platformVersion of the 1C client used for login.",
             RunIntent::InfobaseCreate => {
-                "Create an absent infobase. A file infobase is created with the main configuration of the project (its CONFIGURATION source set) and the runner remembers that set, so the first push loads it only if it changed and loads the other sets in full; a cluster infobase is created empty and the first push loads every set in full."
+                "Create origin. With no arguments a file infobase is initialized from the project's CONFIGURATION source set and a cluster infobase is created empty. For a new file infobase use empty:true or input with a workspace-relative .cf (applied configuration) or .dt (configuration and data). These two forms require no source set and refuse an existing infobase."
             }
             RunIntent::SourceImport => {
                 "Push source sets and apply the database configuration, or delete an installed extension. Before loading a set the runner checks the infobase generation and refuses if the infobase moved ahead or this working copy has no memory of it; force:true overwrites the infobase instead. noApply is unavailable."
@@ -102,6 +117,15 @@ impl RunOperation {
             }
             RunIntent::SourceReexport => {
                 "Re-export a source set in a writable export format through a temporary file infobase: the set is loaded into it with the platform line of the format and exported back in full, replacing the files of the set. The project infobase and files stay unchanged."
+            }
+            RunIntent::SourceFetch => {
+                "Fetch the working configuration of the infobase into a new snapshot directory of the workspace without touching the sources, the runner's memory of exchanges or the infobase: the snapshot is the comparison base for incoming changes. The answer names the snapshot, its directory, the fingerprint of the source set at the moment of the fetch and the infobase generation when the runner confirms it."
+            }
+            RunIntent::SourceFetchAccept => {
+                "Check a fetch snapshot against the current infobase generation, or adopt its raw state as the exchange baseline after a local merge. It does not change source files or the infobase."
+            }
+            RunIntent::SourceFetchDrop => {
+                "Delete one snapshot of fetch by its snapshotId. It removes neither sources nor the current accepted comparison base. An absent snapshot is already deleted."
             }
             RunIntent::ArtifactBuild => {
                 "Build a CF, CFE, EPF or ERF artifact from attached sources. External artifacts require a singleton Designer sourceSet and a declared main configuration."
@@ -123,25 +147,37 @@ impl RunOperation {
             RunIntent::ConfigurationApply => "Apply the working configuration to the database configuration; unlike unica.apply this changes the infobase.",
             RunIntent::ConfigurationReset => "Discard pending configuration changes in the infobase, restoring its database configuration.",
             RunIntent::ClientRun => "Launch an interactive 1C client session.",
+            RunIntent::WebPublish => "Prepare or verify a web publication for HTTP debugging before launching the browser.",
+            RunIntent::DebugServerStart => "Get the debugger URL, infobase alias and confirmed debugging scope for origin. The owner identifies who provides the server: runner, cluster, standalone or external. Use the returned release operation for a lease in this session.",
+            RunIntent::DebugServerStop => "Release the lease returned by debug-server.start for this working copy.",
         }
     }
 
     pub const fn support_reason(&self) -> Option<&'static str> {
         match self.intent {
+            RunIntent::DebugServerStart | RunIntent::DebugServerStop if !self.implemented => {
+                Some("debug-server.start and debug-server.stop require a v8-runner that supports debug-server.start contract version 2")
+            }
+            RunIntent::SourceFetch | RunIntent::SourceFetchAccept if !self.implemented => {
+                Some("fetch and fetch.accept require the bundled v8-runner with read-only snapshot support")
+            }
             RunIntent::CfImport | RunIntent::ConfigurationApply | RunIntent::ConfigurationReset => {
                 Some(RUNNER_LOAD_GAP)
             }
             RunIntent::SourceImport => Some("source push applies the database configuration; the generation check covers only the sets the runner loads, force:true overwrites the infobase without it, and noApply:true is unavailable"),
             RunIntent::SourceExport => Some("pull exports one source set with the runner; without force the runner chooses a partial or full export by its memory of earlier exchanges, force:true exports in full and replaces uncommitted and untracked files; Unica keeps no copy of the previous sources, and a failed export may leave a partial target"),
-            RunIntent::InfobaseCreate => Some("creates an absent infobase; a file infobase gets the main configuration of the project from its sources, a cluster infobase is created empty; the answer names whether sources were loaded (initializesSources)"),
+            RunIntent::SourceFetch => Some("fetch exports one source set in full into a snapshot directory under .build/unica/fetch; generation is null when the runner cannot confirm it"),
+            RunIntent::SourceFetchAccept => Some("fetch.accept requires a snapshot with a provider-confirmed generation"),
+            RunIntent::InfobaseCreate => Some("origin only; empty:true and input are file-only creation modes. The answer identifies the chosen mode and input. With no arguments initializesSources reports whether the project's source set was loaded."),
             _ => None,
         }
     }
 
     pub const fn execution(&self) -> &'static str {
-        match self.intent {
-            RunIntent::ClientRun => "terminal",
-            _ => "previewApply",
+        if self.terminal {
+            "terminal"
+        } else {
+            "previewApply"
         }
     }
 
@@ -152,12 +188,17 @@ impl RunOperation {
                 &["infobaseRead", "workspaceFiles"]
             }
             RunIntent::SourceReexport => &["workspaceFiles"],
+            RunIntent::SourceFetch => &["infobaseRead", "workspaceFiles"],
+            RunIntent::SourceFetchDrop => &["workspaceFiles"],
+            RunIntent::SourceFetchAccept => &["infobaseRead", "workspaceFiles"],
             RunIntent::InfobaseCreate
             | RunIntent::SourceImport
             | RunIntent::CfImport
             | RunIntent::InfobaseImport => &["infobase"],
             RunIntent::ClientRun => &["clientSession"],
-            RunIntent::ExtensionList => &["infobaseRead"],
+            RunIntent::WebPublish => &["webPublication"],
+            RunIntent::DebugServerStart | RunIntent::DebugServerStop => &["debugServerSession"],
+            RunIntent::InfobaseCheck | RunIntent::ExtensionList => &["infobaseRead"],
             RunIntent::ExtensionActivate
             | RunIntent::ConfigurationApply
             | RunIntent::ConfigurationReset => &["infobase"],
@@ -166,7 +207,7 @@ impl RunOperation {
 
     pub fn args_schema(&self) -> Option<Value> {
         match self.intent {
-            RunIntent::ExtensionList => {
+            RunIntent::InfobaseCheck | RunIntent::ExtensionList => {
                 Some(json!({"type":"object","additionalProperties":false,"properties":{}}))
             }
             RunIntent::ExtensionActivate => Some(
@@ -200,8 +241,12 @@ impl RunOperation {
             RunIntent::InfobaseCreate => Some(json!({
                 "type": "object",
                 "additionalProperties": false,
-                "properties": {},
-                "required": []
+                "properties": {
+                    "empty": {"type":"boolean", "const":true, "description":"Create an empty file infobase."},
+                    "input": {"type":"string", "minLength":1, "pattern":"\\.([cC][fF]|[dD][tT])$", "description":"A workspace-relative, readable .cf or .dt for initial creation of a file infobase."}
+                },
+                "required": [],
+                "not": {"required":["empty","input"]}
             })),
             RunIntent::ArtifactBuild => Some(json!({
                 "type": "object",
@@ -215,6 +260,12 @@ impl RunOperation {
             })),
             RunIntent::SourceReexport => Some(
                 json!({"type":"object","additionalProperties":false,"required":["sourceSet","format"],"properties":{"sourceSet":{"type":"string","description":"Declared source set to re-export."},"format":{"type":"string","description":"Writable export format: 2.20 is written by 1C 8.3.27, 2.21 by 8.5.1, 2.22 by 8.5.4; that platform line must be installed. Another value is refused with the list of writable formats."}}}),
+            ),
+            RunIntent::SourceFetch => Some(
+                json!({"type":"object","additionalProperties":false,"properties":{"sourceSet":{"type":"string","description":"Declared source set to fetch from the infobase; omit for the main configuration."},"extension":{"type":"string","description":"1C extension name; required for an extension source set and must match it."}}}),
+            ),
+            RunIntent::SourceFetchDrop | RunIntent::SourceFetchAccept => Some(
+                json!({"type":"object","additionalProperties":false,"required":["snapshotId"],"properties":{"snapshotId":{"type":"string","pattern":"^[0-9a-f]{32}$","description":"snapshotId from the answer of fetch."}}}),
             ),
             RunIntent::SourceExport => Some(
                 json!({"type":"object","additionalProperties":false,"properties":{"sourceSet":{"type":"string","description":"Declared source set to export from the infobase; omit for the main configuration."},"extension":{"type":"string","description":"1C extension name; required for an extension source set and must match it."},"force":{"type":"boolean","description":"true exports the whole set and replaces it, including uncommitted and untracked files. Omit to let the runner choose a partial or full export by its memory of earlier exchanges."}}}),
@@ -244,24 +295,87 @@ impl RunOperation {
                 },
                 "required": ["input", "mode"]
             })),
-            RunIntent::ClientRun => Some(json!({
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "clientMode": {"type": "string", "enum": ["designer", "thin", "thick", "ordinary"], "description": "1C client to launch."},
-                    "execute": {"type": "string", "description": "Workspace-relative .epf or .erf external processor to run with /Execute; enterprise clients only."},
-                    "applicationParameter": {"type": "string", "description": "Exact /C value for an enterprise client; empty is distinct from omitted, NUL and designer are rejected. May accompany execute."},
-                    "waitForExit": {"type": "boolean", "default": false, "description": "Wait for thin-client completion; requires execute (.epf) or applicationParameter, and waitTimeoutMs."},
-                    "waitTimeoutMs": {"type": "integer", "minimum": 1, "maximum": 86400000, "description": "Bound for waitForExit in milliseconds."}
-                },
-                "required": ["clientMode"],
-                "allOf": [{
-                    "if": {"required": ["applicationParameter"]},
-                    "then": {"properties": {"clientMode": {"enum": ["thin", "thick", "ordinary"]}}}
-                }]
+            RunIntent::WebPublish => Some(json!({
+                "type":"object","additionalProperties":false,"required":["prepareDebug"],
+                "properties":{"prepareDebug":{"type":"string","pattern":"^http://(?:127[.]0[.]0[.]1|localhost):[0-9]+/?$","description":"IDE HTTP debugger endpoint with an explicit port. The receipt separately names the address for the web client."}}
             })),
+            RunIntent::DebugServerStart => Some(json!({
+                "type":"object","additionalProperties":false,"required":["ownerPid"],
+                "properties":{"ownerPid":{"type":"integer","minimum":1,"maximum":u32::MAX,
+                    "description":"Process ID of the long-lived IDE that owns any local debug server created for this session."}}
+            })),
+            RunIntent::DebugServerStop => Some(json!({
+                "type":"object","additionalProperties":false,"required":["session"],
+                "properties":{"session":{"type":"string","pattern":"^[0-9a-f]{32}$","description":"Lease token from the release operation returned by debug-server.start."}}
+            })),
+            RunIntent::ClientRun => Some(client_run_args_schema(PINNED_RUNNER.interactive_login)),
         }
     }
+}
+
+/// Capabilities of the exact provider version verified by the Unica adapter.
+pub struct RunnerContract {
+    pub version: &'static str,
+    pub interactive_login: bool,
+    pub debug_server_start_v2: bool,
+    pub read_only_snapshots: bool,
+}
+
+pub const DEBUG_SERVER_START_CONTRACT_VERSION: u8 = 2;
+
+pub const PINNED_RUNNER: RunnerContract = RunnerContract {
+    version: "0.19.6",
+    interactive_login: true,
+    debug_server_start_v2: true,
+    read_only_snapshots: true,
+};
+
+fn client_run_args_schema(supports_interactive_login: bool) -> Value {
+    let mut schema = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "clientMode": {"type": "string", "enum": ["designer", "thin", "thick", "ordinary", "web"], "description": "1C client to launch."},
+            "webDebugUrl": {"type":"string","description":"HTTP debugger address confirmed for the web client by web.publish."},
+            "debugUrl": {"type": "string", "format": "uri", "pattern": r"^http://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:[.][a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*|\[[0-9a-f:.]+\]):(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])(?![\s\S])", "description": "Exact HTTP address of the running dbgs chosen for DAP attach. Supply a canonical DNS name, IPv4 or bracketed IPv6 and an explicit port. Thin clients only."},
+            "execute": {"type": "string", "description": "Workspace-relative .epf or .erf external processor to run with /Execute; enterprise clients only."},
+            "applicationParameter": {"type": "string", "description": "Exact /C value for an enterprise client; empty is distinct from omitted, NUL and designer are rejected. May accompany execute."},
+            "waitForExit": {"type": "boolean", "default": false, "description": "Wait for thin-client completion; requires execute (.epf) or applicationParameter, and waitTimeoutMs."},
+            "waitTimeoutMs": {"type": "integer", "minimum": 1, "maximum": 86400000, "description": "Bound for waitForExit in milliseconds."}
+        },
+        "required": ["clientMode"],
+        "allOf": [{
+            "if":{"required":["webDebugUrl"]}, "then":{"properties":{"clientMode":{"const":"web"}}}
+        }, {
+            "if":{"properties":{"clientMode":{"const":"web"}}},
+            "then":{"not":{"anyOf":[{"required":["execute"]},{"required":["applicationParameter"]},{"required":["waitForExit"]},{"required":["waitTimeoutMs"]}]}}
+        }, {
+            "if": {"required": ["applicationParameter"]},
+            "then": {"properties": {"clientMode": {"enum": ["thin", "thick", "ordinary"]}}}
+        }, {
+            "if": {"required": ["debugUrl"]},
+            "then": {"properties": {"clientMode": {"const": "thin"}}}
+        }, {
+            "if": {"required": ["interactiveLogin"]},
+            "then": {"properties": {"clientMode": {"const": "thin"}}}
+        }]
+    });
+    if supports_interactive_login {
+        schema["properties"]["interactiveLogin"] = json!({
+            "type": "boolean",
+            "description": "Use the native 1C login for this thin client, omitting project credentials. Supports debugUrl. True requires launching without waiting for exit."
+        });
+        let conditions = schema["allOf"].as_array_mut().expect("launch conditions");
+        conditions.push(json!({
+            "if": {"required": ["interactiveLogin"], "properties": {"interactiveLogin": {"const": true}}},
+            "then": {"properties": {"waitForExit": {"const": false}}, "not": {"required": ["waitTimeoutMs"]}}
+        }));
+    } else {
+        // An explicit false is an ordinary thin launch. Only named properties advertise
+        // capabilities to Designer, so a provider without native login must not list it.
+        schema["patternProperties"] = json!({r"^interactiveLogin(?![\s\S])": {"const": false}});
+    }
+    schema
 }
 
 #[derive(Debug)]
@@ -282,15 +396,17 @@ pub fn catalog_for(release: SurfaceRelease) -> Option<V13Catalog> {
             tools: vec![
                 V13ToolContract {
                     name: "view",
-                    description: "Inspect the workspace with no arguments, or read one logical 1C node by address.",
+                    description: "Inspect the workspace with no arguments, or read one logical 1C node by address. Collection pages report data.offset and data.total. Root metadata collections keep Configuration.xml registration order. For example, main:Catalog lists catalogs. Each row gives its address (at), kind and name (title). props.synonym is the optional localized name; props.children counts explicitly declared children of all kinds. Zero means none declared; a missing count is unknown. Open the row's at, then the Form branch's returned at to list its forms. For a clipped synonym, follow the address in limits. offset and from start a fresh question; cursor continues its immutable snapshot.",
                     input_schema: schema(
                         json!({
                             "at": logical_address_with("Qualified logical address: <sourceSet>:<Kind>[.<Name>...]. A node answer lists its operations in can; append .Can.<op> for one operation's argument contract. Omit for the workspace."),
                             // No schema `default` (#1210): form clients send it, and
                             // limit without at is refused.
                             "limit": {"type": "integer", "minimum": 1, "maximum": 50,
-                                "description": "Maximum child items per addressed view page, from 1 to 50; valid only with at. Omit for 20. A preferred 64 KiB page size may stop earlier, but an indivisible item remains whole."},
-                            "cursor": cursor("Continuation cursor from an earlier addressed view."),
+                                "description": "Maximum child items per addressed view page, from 1 to 50; valid only with at. Omit for 20. Root metadata object lists target 8 KiB per page; other collections target 64 KiB. A page may stop earlier by size. An indivisible item remains whole."},
+                            "cursor": cursor("For the next page, repeat the same at and limit with the cursor from the result. Stop when the result has no cursor."),
+                            "offset": {"type":"integer", "minimum":0, "description":"Start a collection page at this zero-based position, without reading prior pages. Exclusive with from and cursor. Positions beyond the end return an empty page with data.offset equal to data.total."},
+                            "from": {"type":"string", "description":"Start at the first registered name beginning with this prefix, ignoring Unicode case. Exclusive with offset and cursor. No match returns an empty page with data.offset equal to data.total. Names, not synonyms, are matched."},
                         }),
                         json!([]),
                     ),
@@ -416,7 +532,7 @@ pub fn catalog_for(release: SurfaceRelease) -> Option<V13Catalog> {
                 run_dictionary_is_data_not_command_lines: true,
                 empty_optional_result_slots_are_omitted: true,
             },
-            run_dictionary: run_dictionary(),
+            run_dictionary: run_dictionary(Some(&PINNED_RUNNER)),
             result_envelope_schema: result_envelope_schema(),
         }),
     }
@@ -504,35 +620,53 @@ fn cursor(description: &'static str) -> Value {
     json!({"type": "string", "description": description})
 }
 
-fn run_dictionary() -> Vec<RunOperation> {
+pub fn run_dictionary(runner: Option<&RunnerContract>) -> Vec<RunOperation> {
     [
+        RunIntent::InfobaseCheck,
         RunIntent::InfobaseCreate,
         RunIntent::SourceImport,
         RunIntent::SourceExport,
         RunIntent::SourceReexport,
+        RunIntent::SourceFetch,
+        RunIntent::SourceFetchDrop,
+        RunIntent::SourceFetchAccept,
         RunIntent::ArtifactBuild,
         RunIntent::CfExport,
         RunIntent::CfImport,
         RunIntent::InfobaseExport,
         RunIntent::InfobaseImport,
         RunIntent::ClientRun,
+        RunIntent::WebPublish,
+        RunIntent::DebugServerStart,
+        RunIntent::DebugServerStop,
         RunIntent::ExtensionList,
         RunIntent::ExtensionActivate,
         RunIntent::ConfigurationApply,
         RunIntent::ConfigurationReset,
     ]
     .into_iter()
-    .map(|intent| RunOperation {
-        intent,
-        terminal: intent == RunIntent::ClientRun,
-        rejects_sessions: intent == RunIntent::ClientRun,
-        // The pinned runner has push --no-apply, apply and reset, but its upload still applies
-        // the database configuration and the adapter does not run apply or reset yet
-        // (#1246): these are not listed, and their call is refused with that reason.
-        implemented: !matches!(
+    .map(|intent| {
+        let terminal = matches!(
             intent,
-            RunIntent::CfImport | RunIntent::ConfigurationApply | RunIntent::ConfigurationReset
-        ),
+            RunIntent::ClientRun | RunIntent::DebugServerStart | RunIntent::DebugServerStop
+        );
+        RunOperation {
+            intent,
+            terminal,
+            rejects_sessions: terminal,
+            implemented: match intent {
+                RunIntent::DebugServerStart | RunIntent::DebugServerStop => {
+                    runner.is_some_and(|runner| runner.debug_server_start_v2)
+                }
+                RunIntent::SourceFetch | RunIntent::SourceFetchAccept => {
+                    runner.is_some_and(|runner| runner.read_only_snapshots)
+                }
+                RunIntent::CfImport
+                | RunIntent::ConfigurationApply
+                | RunIntent::ConfigurationReset => false,
+                _ => true,
+            },
+        }
     })
     .collect()
 }
@@ -612,16 +746,23 @@ mod tests {
         assert_eq!(
             names,
             [
+                "infobase.check",
                 "infobase.create",
                 "push",
                 "pull",
                 "source.reexport",
+                "fetch",
+                "fetch.drop",
+                "fetch.accept",
                 "make",
                 "download",
                 "upload",
                 "infobase.dump",
                 "infobase.restore",
                 "launch",
+                "web.publish",
+                "debug-server.start",
+                "debug-server.stop",
                 "extensions.list",
                 "extensions.set",
                 "apply",
@@ -764,6 +905,35 @@ mod tests {
         }
     }
 
+    /// rule: INV.RUNTIME.RUNNER-ONE-CAPABILITIES
+    #[test]
+    fn debug_server_start_v2_accepts_only_the_session_owner() {
+        let catalog = catalog_for(SurfaceRelease::V13).unwrap();
+        let op = catalog
+            .run_dictionary
+            .iter()
+            .find(|op| op.intent == RunIntent::DebugServerStart)
+            .unwrap();
+        assert_eq!(op.execution(), "terminal");
+        assert_eq!(op.effects(), &["debugServerSession"]);
+        let schema = op.args_schema().unwrap();
+        let validator = jsonschema::validator_for(&schema).unwrap();
+        for owner in [1, u32::MAX] {
+            assert!(validator.is_valid(&json!({"ownerPid": owner})));
+        }
+        for args in [
+            json!({}),
+            json!({"ownerPid": 0}),
+            json!({"ownerPid": u64::from(u32::MAX) + 1}),
+            json!({"ownerPid": "1"}),
+            json!({"ownerPid": 1, "mode": "client"}),
+            json!({"ownerPid": 1, "debugServerUrl": "http://localhost:1550"}),
+            json!({"ownerPid": 1, "port": 1550}),
+        ] {
+            assert!(!validator.is_valid(&args), "{args}");
+        }
+    }
+
     /// rule: INV.WIRE.SEARCH-PROVIDER-ROLES
     #[test]
     fn search_publishes_two_provider_roles_and_stays_literal_without_one() {
@@ -818,7 +988,7 @@ mod tests {
             &catalog.tools,
             "view",
             json!([]),
-            &["at", "limit", "cursor"],
+            &["at", "limit", "cursor", "offset", "from"],
         );
         assert_schema(
             &catalog.tools,
@@ -1042,16 +1212,23 @@ mod tests {
                 .map(|operation| operation.intent)
                 .collect::<Vec<_>>(),
             [
+                RunIntent::InfobaseCheck,
                 RunIntent::InfobaseCreate,
                 RunIntent::SourceImport,
                 RunIntent::SourceExport,
                 RunIntent::SourceReexport,
+                RunIntent::SourceFetch,
+                RunIntent::SourceFetchDrop,
+                RunIntent::SourceFetchAccept,
                 RunIntent::ArtifactBuild,
                 RunIntent::CfExport,
                 RunIntent::CfImport,
                 RunIntent::InfobaseExport,
                 RunIntent::InfobaseImport,
                 RunIntent::ClientRun,
+                RunIntent::WebPublish,
+                RunIntent::DebugServerStart,
+                RunIntent::DebugServerStop,
                 RunIntent::ExtensionList,
                 RunIntent::ExtensionActivate,
                 RunIntent::ConfigurationApply,
@@ -1077,15 +1254,22 @@ mod tests {
                 .map(|operation| operation.name())
                 .collect::<Vec<_>>(),
             [
+                "infobase.check",
                 "infobase.create",
                 "push",
                 "pull",
                 "source.reexport",
+                "fetch",
+                "fetch.drop",
+                "fetch.accept",
                 "make",
                 "download",
                 "infobase.dump",
                 "infobase.restore",
                 "launch",
+                "web.publish",
+                "debug-server.start",
+                "debug-server.stop",
                 "extensions.list",
                 "extensions.set",
             ],
@@ -1197,18 +1381,25 @@ mod tests {
         assert_eq!(
             names,
             [
+                "infobase.check",
                 "infobase.create",
                 "push",
                 "pull",
                 "source.reexport",
+                "fetch",
+                "fetch.drop",
+                "fetch.accept",
                 "make",
                 "download",
                 "upload",
                 "infobase.dump",
                 "infobase.restore",
                 "launch",
+                "web.publish",
+                "debug-server.start",
+                "debug-server.stop",
                 "extensions.list",
-                            "extensions.set",
+                "extensions.set",
                 "apply",
                 "reset",
             ],
@@ -1236,15 +1427,22 @@ mod tests {
                 .map(|operation| operation.name())
                 .collect::<Vec<_>>(),
             [
+                "infobase.check",
                 "infobase.create",
                 "push",
                 "pull",
                 "source.reexport",
+                "fetch",
+                "fetch.drop",
+                "fetch.accept",
                 "make",
                 "download",
                 "infobase.dump",
                 "infobase.restore",
                 "launch",
+                "web.publish",
+                "debug-server.start",
+                "debug-server.stop",
                 "extensions.list",
                 "extensions.set",
             ],
@@ -1273,9 +1471,36 @@ mod tests {
                 .iter()
                 .filter(|operation| operation.implemented)
                 .count()
-                == 11,
-            "only the proven runner 0.14 subset is implemented"
+                == 18,
+            "the implemented dictionary includes all snapshot and runtime operations"
         );
+    }
+
+    /// rule: INV.RUNTIME.FETCH-LEAVES-THE-WORKING-COPY
+    #[test]
+    fn v13_fetch_takes_a_set_and_an_extension_and_reads_the_infobase_into_the_workspace() {
+        let catalog = catalog_for(SurfaceRelease::V13).unwrap();
+        let op = catalog
+            .run_dictionary
+            .iter()
+            .find(|op| op.name() == "fetch")
+            .unwrap();
+        assert!(op.implemented);
+        assert_eq!(op.execution(), "previewApply");
+        assert_eq!(op.effects(), &["infobaseRead", "workspaceFiles"]);
+        let schema = op.args_schema().unwrap();
+        assert_eq!(schema["additionalProperties"], false);
+        assert!(schema.get("required").is_none());
+        assert_eq!(
+            schema["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect::<std::collections::BTreeSet<_>>(),
+            ["extension", "sourceSet"].into_iter().collect()
+        );
+        assert!(op.support_reason().unwrap().contains("generation is null"));
     }
 
     #[test]
@@ -1317,7 +1542,7 @@ mod tests {
     }
 
     #[test]
-    fn v13_infobase_create_is_implemented_without_arguments() {
+    fn v13_infobase_create_publishes_mutually_exclusive_initial_contents() {
         let catalog =
             catalog_for(SurfaceRelease::V13).expect("v0.13 catalog must be test-loadable");
         let create = catalog
@@ -1332,11 +1557,13 @@ mod tests {
             .args_schema()
             .expect("infobase.create publishes its args");
         assert_eq!(schema["additionalProperties"], false);
-        assert_eq!(schema["properties"], json!({}));
+        assert_eq!(schema["properties"]["empty"]["const"], true);
+        assert_eq!(schema["properties"]["input"]["type"], "string");
+        assert_eq!(schema["not"]["required"], json!(["empty", "input"]));
         assert_eq!(
             schema["required"],
             json!([]),
-            "соединение задаёт проектный файл, аргументов у создания базы нет"
+            "the original source-based call takes an empty argument object"
         );
     }
 
@@ -1445,6 +1672,35 @@ mod tests {
 
     /// rule: INV.WIRE.TERMINAL-RUN-HAS-NO-FENCE
     #[test]
+    fn interactive_login_is_discoverable_only_for_the_supported_thin_client() {
+        for supported in [false, true] {
+            let schema = super::client_run_args_schema(supported);
+            let validate = jsonschema::validator_for(&schema).unwrap();
+            assert_eq!(
+                schema["properties"].get("interactiveLogin").is_some(),
+                supported
+            );
+            assert!(validate.is_valid(&json!({"clientMode":"thin"})));
+            for value in [false, true] {
+                let args = json!({"clientMode":"thin","debugUrl":"http://127.0.0.1:1561","interactiveLogin":value});
+                assert_eq!(validate.is_valid(&args), !value || supported, "{args}");
+            }
+            for mode in ["designer", "thick", "ordinary", "web"] {
+                assert!(!validate.is_valid(&json!({"clientMode":mode,"interactiveLogin":true})));
+            }
+            for arguments in [
+                json!({"clientMode":"thin","interactiveLogin":"true"}),
+                json!({"clientMode":"thin","interactiveLogin\n":false}),
+                json!({"clientMode":"thin","interactiveLogin":true,"applicationParameter":"","waitForExit":true,"waitTimeoutMs":2000}),
+                json!({"clientMode":"thin","interactiveLogin":true,"waitTimeoutMs":2000}),
+            ] {
+                assert!(!validate.is_valid(&arguments), "{arguments}");
+            }
+        }
+    }
+
+    /// rule: INV.WIRE.TERMINAL-RUN-HAS-NO-FENCE
+    #[test]
     fn v13_client_run_is_implemented_as_a_terminal_operation_with_closed_arguments() {
         let catalog = catalog_for(SurfaceRelease::V13).expect("canonical catalog exists");
         let client_run = catalog
@@ -1460,6 +1716,20 @@ mod tests {
             .expect("implemented operations publish argsSchema");
         assert_eq!(schema["additionalProperties"], false);
         assert_eq!(schema["required"], json!(["clientMode"]));
+        let mut expected_args = [
+            "applicationParameter",
+            "clientMode",
+            "debugUrl",
+            "execute",
+            "waitForExit",
+            "waitTimeoutMs",
+            "webDebugUrl",
+        ]
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>();
+        if super::PINNED_RUNNER.interactive_login {
+            expected_args.insert("interactiveLogin");
+        }
         assert_eq!(
             schema["properties"]
                 .as_object()
@@ -1467,22 +1737,36 @@ mod tests {
                 .keys()
                 .map(String::as_str)
                 .collect::<std::collections::BTreeSet<_>>(),
-            [
-                "applicationParameter",
-                "clientMode",
-                "execute",
-                "waitForExit",
-                "waitTimeoutMs"
-            ]
-            .into_iter()
-            .collect::<std::collections::BTreeSet<_>>()
+            expected_args
         );
         assert_eq!(
             schema["properties"]["clientMode"]["enum"],
-            json!(["designer", "thin", "thick", "ordinary"])
+            json!(["designer", "thin", "thick", "ordinary", "web"])
         );
         let validator = jsonschema::validator_for(&schema).expect("valid launch args schema");
-        for mode in ["designer", "thin", "thick", "ordinary"] {
+        for url in [
+            "http://127.0.0.1:1",
+            "http://127.0.0.1:65535",
+            "http://dbgs.example.test:80",
+            "http://192.0.2.5:1561",
+            "http://[2001:db8::1]:1561",
+        ] {
+            assert!(validator.is_valid(&json!({"clientMode": "thin", "debugUrl": url})));
+        }
+        for url in [
+            "http://127.0.0.1:65536",
+            "http://127.0.0.1:1\n",
+            "http://dbgs.example.test",
+            "http://dbgs.example.test:1/path",
+            "http://dbgs.example.test:1#fragment",
+            "http://user@dbgs.example.test:1",
+        ] {
+            assert!(
+                !validator.is_valid(&json!({"clientMode": "thin", "debugUrl": url})),
+                "{url:?}"
+            );
+        }
+        for mode in ["designer", "thin", "thick", "ordinary", "web"] {
             assert!(validator.is_valid(&json!({"clientMode": mode})));
         }
         for mode in ["thin", "thick", "ordinary"] {
@@ -1493,6 +1777,10 @@ mod tests {
             }
         }
         for arguments in [
+            json!({"clientMode":"web","execute":"x.epf"}),
+            json!({"clientMode":"web","debugUrl":"http://127.0.0.1:1561"}),
+            json!({"clientMode":"thin","webDebugUrl":"http://host:1561"}),
+            json!({"clientMode":"web","applicationParameter":""}),
             json!({"clientMode": "designer", "applicationParameter": ""}),
             json!({"clientMode": "designer", "applicationParameter": "update"}),
             json!({"clientMode": "thin", "applicationParameter": null}),

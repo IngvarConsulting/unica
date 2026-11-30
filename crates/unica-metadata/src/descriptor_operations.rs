@@ -7,7 +7,8 @@ use unica_address::address::{NodeKind, QualifiedAddress};
 use unica_operation_contract::OperationSkeleton;
 use unica_operation_contract::{object, OperationContract};
 use unica_source_contract::format_identity::{
-    configuration_root_additions_after, member_property_exists, member_property_since, PlatformLine,
+    configuration_root_additions_after, member_property_exists, member_property_since,
+    PlatformLine, EXPORT_FORMAT_PLATFORM_LINES,
 };
 use unica_source_contract::SourceSetKind;
 
@@ -53,8 +54,11 @@ pub enum PropertiesSite {
         source_kind: SourceSetKind,
     },
     CommentOnly(NodeKind),
+    ExternalDataSource(NodeKind),
+    CatalogOwner,
     DocumentNumerator,
     FunctionalOption,
+    CommonCommand,
     Role,
     WSReference,
     Subsystem,
@@ -153,8 +157,10 @@ pub fn later_line_reason(
 
 /// The Designer export format platform `line` writes.
 pub fn line_format(line: PlatformLine) -> &'static str {
-    unica_source_contract::SourceProfile::platform_xml_of_line(line)
-        .and_then(unica_source_contract::SourceProfile::serialization_format)
+    let line = line.to_string();
+    EXPORT_FORMAT_PLATFORM_LINES
+        .iter()
+        .find_map(|&(format, measured)| (line == measured).then_some(format))
         .unwrap_or("unknown")
 }
 
@@ -170,6 +176,11 @@ pub enum DescriptorPropertyKind {
     Parts,
     /// A set of distinct values of the property's closed enumeration.
     List,
+    MobileList,
+    /// Ordered references to registered objects of the property's target kinds.
+    ReferenceList,
+    /// A single reference to a registered configuration object.
+    Reference,
 }
 
 macro_rules! descriptor_properties {
@@ -211,7 +222,7 @@ macro_rules! descriptor_properties {
                     PropertiesSite::Configuration { extension, line } => {
                         self.on_root(extension) && !line_lacks(line, self.names()[0], None)
                     }
-                    PropertiesSite::Metadata { .. } => false,
+                    PropertiesSite::Metadata { .. } | PropertiesSite::CatalogOwner | PropertiesSite::ExternalDataSource(_) => false,
                     PropertiesSite::FormDescriptor { common, extension, line } => {
                         if extension {
                             self == Self::Comment
@@ -222,7 +233,7 @@ macro_rules! descriptor_properties {
                         }
                     }
                     PropertiesSite::DocumentNumerator => self == Self::Comment,
-                    PropertiesSite::CommentOnly(_) | PropertiesSite::Language => self == Self::Comment,
+                    PropertiesSite::CommentOnly(_) | PropertiesSite::Language | PropertiesSite::CommonCommand => self == Self::Comment,
                     PropertiesSite::FunctionalOption => matches!(self, Self::Location | Self::PrivilegedGetMode | Self::Comment),
                     PropertiesSite::StyleItem | PropertiesSite::PaletteColor | PropertiesSite::Queue => self == Self::Comment,
                     PropertiesSite::WSReference => matches!(self, Self::LocationUrl | Self::Comment),
@@ -279,10 +290,28 @@ descriptor_properties!(
     TypeReductionByConfigurationExtensionMode => ("TypeReductionByConfigurationExtensionMode", "typeReductionByConfigurationExtensionMode", Enum, false, false, false, true),
     ActionOnExtendedConfigurationObjectsMissing => ("ActionOnExtendedConfigurationObjectsMissing", "actionOnExtendedConfigurationObjectsMissing", Parts, false, false, false, true),
     UsedMobileApplicationFunctionalities => ("UsedMobileApplicationFunctionalities", "usedMobileApplicationFunctionalities", List, false, false, true, false),
+    DefaultStyle => ("DefaultStyle", "defaultStyle", Reference, false, false, true, false),
+    DefaultInterface => ("DefaultInterface", "defaultInterface", Reference, false, false, true, false),
+    DefaultReportAppearanceTemplate => ("DefaultReportAppearanceTemplate", "defaultReportAppearanceTemplate", Reference, false, false, true, false),
+    MobileApplicationUrls => ("MobileApplicationURLs", "mobileApplicationURLs", MobileList, false, false, true, false),
+    AllowedIncomingShareRequestTypes => ("AllowedIncomingShareRequestTypes", "allowedIncomingShareRequestTypes", MobileList, false, false, true, false),
+    AdditionalFullTextSearchDictionaries => ("AdditionalFullTextSearchDictionaries", "additionalFullTextSearchDictionaries", ReferenceList, false, false, true, false),
+    StandaloneConfigurationRestrictionRoles => ("StandaloneConfigurationRestrictionRoles", "standaloneConfigurationRestrictionRoles", ReferenceList, false, false, true, false),
     // Form descriptor properties (`PropertiesSite::FormDescriptor`).
     UsePurposes => ("UsePurposes", "usePurposes", List, false, false, false, false),
     UseInInterfaceCompatibilityMode => ("UseInInterfaceCompatibilityMode", "useInInterfaceCompatibilityMode", Enum, false, false, false, false),
 );
+
+pub const CONFIGURATION_REFERENCES: &[DescriptorProperty] = &[
+    DescriptorProperty::DefaultStyle,
+    DescriptorProperty::DefaultInterface,
+    DescriptorProperty::DefaultReportAppearanceTemplate,
+];
+
+pub const CONFIGURATION_REFERENCE_LISTS: &[DescriptorProperty] = &[
+    DescriptorProperty::AdditionalFullTextSearchDictionaries,
+    DescriptorProperty::StandaloneConfigurationRestrictionRoles,
+];
 
 /// The member kind of a form descriptor in the line tables.
 const fn form_member(common: bool) -> &'static str {
@@ -309,6 +338,19 @@ pub const CONFIGURATION_LOCALIZED_PROPERTIES: &[(&str, &str)] = &[
 ];
 
 impl DescriptorProperty {
+    pub const fn reference_kinds(self) -> &'static [NodeKind] {
+        match self {
+            Self::AdditionalFullTextSearchDictionaries => {
+                &[NodeKind::CommonTemplate, NodeKind::Constant]
+            }
+            Self::StandaloneConfigurationRestrictionRoles => &[NodeKind::Role],
+            Self::DefaultStyle => &[NodeKind::Style],
+            Self::DefaultInterface => &[NodeKind::OrdinaryInterface],
+            Self::DefaultReportAppearanceTemplate => &[NodeKind::CommonTemplate],
+            _ => &[],
+        }
+    }
+
     /// Localized properties keep one value per language; the others are
     /// plain element text.
     pub const fn localized(self) -> bool {
@@ -348,11 +390,11 @@ impl DescriptorProperty {
             Self::TypeReductionByConfigurationExtensionMode => {
                 &["TransformValues", "DeleteData", "Deny"]
             }
-            // `ApplicationUsePurpose` and `UseInInterfaceCompatibilityMode`
-            // of the platform XDTO.
             Self::UsedMobileApplicationFunctionalities => {
                 crate::configuration::MOBILE_FUNCTIONALITIES
             }
+            // `ApplicationUsePurpose` and `UseInInterfaceCompatibilityMode`
+            // of the platform XDTO.
             Self::UsePurposes => &["PlatformApplication", "MobilePlatformApplication"],
             Self::UseInInterfaceCompatibilityMode => &["Any", "Taxi", "Version85"],
             _ => crate::configuration::cf_validate_enum_allowed(self.names()[0]),
@@ -487,6 +529,10 @@ impl PropertiesSite {
     /// the owner's write profile; a nested subsystem owns a descriptor of its
     /// own and the subsystem profile with it.
     pub fn from_address(at: &QualifiedAddress, source_kind: SourceSetKind) -> Option<Self> {
+        if let Some(kind) = crate::external_data_source::kind(at.segments()) {
+            return (source_kind == SourceSetKind::Configuration)
+                .then_some(Self::ExternalDataSource(kind));
+        }
         if let Some(owner) = at.form_metadata_owner() {
             // The workspace plans no metadata write in an external processor
             // or report, so their forms offer no property edit.
@@ -510,6 +556,13 @@ impl PropertiesSite {
         {
             return Some(Self::Subsystem);
         }
+        // The standard Owner attribute of a configuration's catalog.
+        if matches!(at.segments(), [owner, member]
+            if owner.kind() == NodeKind::Catalog && owner.name().is_some()
+            && member.kind() == NodeKind::StandardAttribute && member.name() == Some("Owner"))
+        {
+            return (source_kind == SourceSetKind::Configuration).then_some(Self::CatalogOwner);
+        }
         let [owner] = at.segments() else {
             return None;
         };
@@ -520,6 +573,9 @@ impl PropertiesSite {
             NodeKind::PaletteColor => Some(Self::PaletteColor),
             NodeKind::Queue => Some(Self::Queue),
             NodeKind::FunctionalOption => Some(Self::FunctionalOption),
+            NodeKind::CommonCommand if source_kind == SourceSetKind::Configuration => {
+                Some(Self::CommonCommand)
+            }
             NodeKind::Role => Some(Self::Role),
             NodeKind::Language => Some(Self::Language),
             NodeKind::WsReference => Some(Self::WSReference),
@@ -530,7 +586,6 @@ impl PropertiesSite {
             | NodeKind::FilterCriterion
             | NodeKind::SettingsStorage
             | NodeKind::CommonCommand
-            | NodeKind::CommandGroup
             | NodeKind::CommonTemplate
             | NodeKind::CommonPicture
             | NodeKind::IntegrationService
@@ -592,7 +647,23 @@ impl PropertiesSite {
                 json!({"type":"integer", "minimum":1}),
             );
         }
+        if self == Self::CommonCommand {
+            properties.insert(
+                "Group".into(),
+                json!({
+                    "type":"string",
+                    "anyOf":[
+                        {"enum":crate::member_read_profile::STANDARD_COMMAND_GROUPS},
+                        {"pattern":r"^CommandGroup\.[^.]+$"}
+                    ],
+                    "description":"A standard command group or the logical address of a registered CommandGroup in this configuration."
+                }),
+            );
+        }
         match self {
+            Self::ExternalDataSource(kind) => {
+                return crate::external_data_source::values_schema(kind)
+            }
             Self::DocumentNumerator => {
                 // The numerator's closed scalar profile plus the descriptor
                 // Comment that the Designer property palette also edits.
@@ -604,6 +675,9 @@ impl PropertiesSite {
                 values["not"] = json!({"anyOf":[{"required":names}]});
                 values["x-unica-alias-groups"] = json!([names]);
                 return values;
+            }
+            Self::CatalogOwner => {
+                properties.insert("FillFromFillingValue".into(), json!({"type":"boolean"}));
             }
             Self::Metadata { kind, source_kind } => {
                 properties = metadata_property_schemas(Some(kind));
@@ -625,6 +699,7 @@ impl PropertiesSite {
             | Self::Queue
             | Self::WSReference
             | Self::FunctionalOption
+            | Self::CommonCommand
             | Self::Language
             | Self::Role
             | Self::Subsystem
@@ -664,6 +739,46 @@ impl PropertiesSite {
                         }
                         DescriptorPropertyKind::List => json!({"type":"array", "uniqueItems":true,
                             "items":{"type":"string", "enum":self.enum_values(field)}}),
+                        DescriptorPropertyKind::Reference => json!({
+                            "type":"string",
+                            "description": format!(
+                                "Address of a named {} in this source set. An empty string clears the reference.",
+                                field.reference_kinds()[0].as_str()
+                            ),
+                        }),
+                        DescriptorPropertyKind::MobileList => {
+                            let item = match field {
+                                DescriptorProperty::MobileApplicationUrls => {
+                                    json!({"type":"string"})
+                                }
+                                _ => json!({
+                                    "type": "object",
+                                    "properties": {
+                                        "mime": {"type":"string"},
+                                        "uti": {"type":"string"},
+                                        "ext": {"type":"string"},
+                                        "processingVariant": {"type":"integer", "enum":[0, 1]},
+                                        "isCustom": {"type":"boolean"},
+                                    },
+                                    "required": ["mime", "uti", "ext", "processingVariant", "isCustom"],
+                                    "additionalProperties": false,
+                                }),
+                            };
+                            json!({"type":"array", "items":item, "description":"Ordered list. An empty array clears the property."})
+                        }
+                        DescriptorPropertyKind::ReferenceList => {
+                            let kinds = field
+                                .reference_kinds()
+                                .iter()
+                                .map(|kind| kind.as_str())
+                                .collect::<Vec<_>>();
+                            json!({
+                                "type":"array",
+                                "uniqueItems":true,
+                                "items":{"type":"string", "minLength":1},
+                                "description": format!("Ordered addresses in this source set. Allowed kinds: {}. An empty array clears the list.", kinds.join(", ")),
+                            })
+                        }
                     };
                     let schema = if field
                         == DescriptorProperty::UsedMobileApplicationFunctionalities
@@ -828,7 +943,10 @@ impl PropertiesOperation {
                     PropertiesSite::FormDescriptor { extension: true, .. } => "The existing descriptor of a form in an extension: `<set>:CommonForm.Name.Metadata` or `<set>:Kind.Name.Form.Name.Metadata`. An extension changes only Comment of its forms.",
                     PropertiesSite::FormDescriptor { common: true, .. } => "The existing common form descriptor at `<set>:CommonForm.Name.Metadata`.",
                     PropertiesSite::FormDescriptor { .. } => "The existing descriptor of a form of a metadata object at `<set>:Kind.Name.Form.Name.Metadata`.",
+                    PropertiesSite::CatalogOwner => "The standard Owner attribute at `<set>:Catalog.Name.StandardAttribute.Owner` in a configuration source.",
+                    PropertiesSite::ExternalDataSource(_) => "The registered external data source object or member at its full logical address in an ordinary configuration.",
                     PropertiesSite::CommentOnly(_) => "The existing named root metadata descriptor at `<set>:Kind.Name`. This profile changes only Comment.",
+                    PropertiesSite::CommonCommand => "The named CommonCommand registered in a configuration source set. It may be created by an earlier operation in the same apply.",
                     _ => "The existing named top-level metadata object, role or subsystem, or a nested subsystem, at its full address. The address selects the property profile.",
                 },
                 effect: "Change the supplied descriptor properties, preserving identity, other properties, translations and companion files.",
@@ -840,12 +958,15 @@ impl PropertiesOperation {
                     PropertiesSite::StyleItem => "Color Value and optional string Comment/comment are accepted: #RRGGBB or an enumerated web/builtin style color. Empty Value, null and arbitrary XML are refused; empty Comment clears the comment, and simultaneous Comment/comment aliases are refused. Type, identity and bytes outside supplied Value/Comment stay. Font/Border, missing/damaged Value and unmodelled colors have no color write capability. The same semantic color is a byte-preserving no-op, including prefix aliases and RGB case. Arguments are checked before descriptor state. Preview writes nothing; execute only its saved executionToken.",
                     PropertiesSite::FormDescriptor { extension: false, .. } => "values is a nonempty object of Comment, IncludeHelpInContents, UsePurposes and, from platform 8.5.1, UseInInterfaceCompatibilityMode; use one spelling of each. Comment is an exact string, an empty one clears it. IncludeHelpInContents is a JSON boolean. UsePurposes is the whole set of distinct application purposes; an empty array clears it. FormType is read only: a form's type changes together with its content. An absent property is written in the place the platform writes it. The same value is a byte-preserving no-op. Name, synonym, identity, content and module stay. Preview writes nothing; execute only its saved executionToken.",
                     PropertiesSite::FormDescriptor { extension: true, .. } => "Comment/comment is an exact string; an empty string clears it. An extension changes no other property of its forms. Preview writes nothing; execute only its saved executionToken.",
+                    PropertiesSite::CommonCommand => "Group is a standard group or a reference written CommandGroup.Name, registered in this configuration. An empty Group is invalid. Comment/comment uses one spelling and an empty string clears it. Preview writes nothing; execute only its saved executionToken.",
                     _ => "values is a nonempty object. Use JSON booleans for flags. An empty string clears text where the property allows it; Location requires a nonempty storage reference. null is not omission. Use one spelling of each property, never both aliases. Argument errors are checked before descriptor state; valid arguments still require an existing readable descriptor. Preview writes nothing; execute only the saved execution token.",
                 },
                 example_args: match site {
+                    PropertiesSite::CatalogOwner => json!({"values":{"FillFromFillingValue":true}}),
                     PropertiesSite::DocumentNumerator => json!({"values":{"NumberLength":12,"CheckUnique":true}}),
                     PropertiesSite::WSReference => json!({"values":{"LocationURL":"https://example.invalid/service?wsdl"}}),
                     PropertiesSite::FunctionalOption => json!({"values":{"Location":"Constant.UseGoods","PrivilegedGetMode":true}}),
+                    PropertiesSite::CommonCommand => json!({"values":{"Group":"NavigationPanelOrdinary"}}),
                     PropertiesSite::Configuration { .. } => json!({"values":{"Version":"1.0.0.2"}}),
                     PropertiesSite::StyleItem => json!({"values":{"Value":"#F0F0F0"}}),
                     PropertiesSite::PaletteColor => json!({"values":{"Color":"#1A2B3C"}}),
@@ -855,7 +976,7 @@ impl PropertiesOperation {
                     _ => json!({"values":{"Comment":"Updated comment"}}),
                 },
                 help: match site {
-                    PropertiesSite::WSReference | PropertiesSite::Metadata { .. } | PropertiesSite::DocumentNumerator | PropertiesSite::CommentOnly(_) | PropertiesSite::FormDescriptor { .. } | PropertiesSite::FunctionalOption | PropertiesSite::StyleItem | PropertiesSite::PaletteColor | PropertiesSite::Queue | PropertiesSite::Language => "skills/meta-edit/SKILL.md",
+                    PropertiesSite::ExternalDataSource(_) | PropertiesSite::WSReference | PropertiesSite::Metadata { .. } | PropertiesSite::DocumentNumerator | PropertiesSite::CommentOnly(_) | PropertiesSite::FormDescriptor { .. } | PropertiesSite::FunctionalOption | PropertiesSite::CommonCommand | PropertiesSite::StyleItem | PropertiesSite::PaletteColor | PropertiesSite::Queue | PropertiesSite::Language | PropertiesSite::CatalogOwner => "skills/meta-edit/SKILL.md",
                     PropertiesSite::Role => "skills/role-edit/SKILL.md",
                     PropertiesSite::Subsystem => "skills/subsystem-edit/SKILL.md",
                     PropertiesSite::Configuration { .. } => "skills/cf-edit/SKILL.md",
@@ -1091,18 +1212,38 @@ mod tests {
         let args = json!({"values":values});
         let older_contract = PropertiesOperation::Set.contract(older);
         let newer_contract = PropertiesOperation::Set.contract(newer);
-        assert!(!jsonschema::validator_for(&older_contract.schema)
-            .unwrap()
-            .is_valid(&args));
-        assert!(jsonschema::validator_for(&newer_contract.schema)
+        let older_validator = jsonschema::validator_for(&older_contract.schema).unwrap();
+        let newer_validator = jsonschema::validator_for(&newer_contract.schema).unwrap();
+        assert!(!older_validator.is_valid(&args));
+        assert!(newer_validator.is_valid(&args));
+        for name in DescriptorProperty::UsedMobileApplicationFunctionalities.names() {
+            assert!(older_validator.is_valid(&json!({"values":{(*name):[]}})));
+            assert!(newer_validator.is_valid(&json!({"values":{(*name):["Camera","Biometrics"]}})));
+            for invalid in [
+                json!(["Camera", "Camera"]),
+                json!(["UnknownCapability"]),
+                json!([{"functionality":"Camera","use":true}]),
+            ] {
+                assert!(!newer_validator.is_valid(&json!({"values":{(*name):invalid}})));
+            }
+        }
+        let extension =
+            PropertiesSite::root_of(SourceSetKind::Extension, Some(PlatformLine::new(8, 3, 25)))
+                .unwrap();
+        let extension_contract = PropertiesOperation::Set.contract(extension);
+        assert!(!jsonschema::validator_for(&extension_contract.schema)
             .unwrap()
             .is_valid(&args));
         let refusal = older
             .later_line_refusal("main", values.as_object().unwrap())
             .unwrap();
-        assert!(refusal.1.contains("TextToSpeech"));
-        assert!(refusal.1.contains("platform 8.3.25"));
-        assert!(refusal.1.contains("platform 8.3.24"));
+        assert_eq!(refusal.1, "Value `TextToSpeech` of `UsedMobileApplicationFunctionalities` exists from platform 8.3.25 (format 2.18); source set `main` is in format 2.17 (platform 8.3.24).");
+        let later = &older_contract.schema["properties"]["values"]["x-unica-later-lines"];
+        assert_eq!(later["format"], "2.17");
+        assert!(later["items"].as_array().unwrap().contains(&json!({
+            "property":"UsedMobileApplicationFunctionalities","value":"TextToSpeech",
+            "since":"8.3.25","format":"2.18"
+        })));
         assert_eq!(
             newer.later_line_refusal("main", values.as_object().unwrap()),
             None
@@ -1213,6 +1354,43 @@ mod tests {
             assert_eq!(
                 oracle.is_valid(&json!({"values":{"EditType":"InList"}})),
                 source_kind == SourceSetKind::Configuration
+            );
+        }
+    }
+
+    #[test]
+    fn catalog_owner_exposes_only_the_filling_flag() {
+        use super::*;
+        let at = QualifiedAddress::parse("main:Catalog.Items.StandardAttribute.Owner").unwrap();
+        let site = PropertiesSite::from_address(&at, SourceSetKind::Configuration)
+            .expect("Owner is writable");
+        let contract = PropertiesOperation::Set.contract(site);
+        let oracle = jsonschema::validator_for(&contract.schema).unwrap();
+        for enabled in [false, true] {
+            assert!(oracle.is_valid(&json!({"values":{"FillFromFillingValue":enabled}})));
+        }
+        for values in [
+            json!({}),
+            json!({"FillFromFillingValue":"true"}),
+            json!({"FillFromFillingValue":true,"FillChecking":"ShowError"}),
+        ] {
+            assert!(!oracle.is_valid(&json!({"values":values})));
+        }
+        assert!(PropertiesSite::from_address(&at, SourceSetKind::Extension).is_none());
+        for other in [
+            "main:Catalog.Items.StandardAttribute.Code",
+            "main:Catalog.Items.StandardAttribute",
+            "main:Document.Order.StandardAttribute.Owner",
+            "main:Catalog.Items.Attribute.Owner",
+            "main:Catalog.Items.TabularSection.Lines.StandardAttribute.Owner",
+        ] {
+            assert!(
+                PropertiesSite::from_address(
+                    &QualifiedAddress::parse(other).unwrap(),
+                    SourceSetKind::Configuration
+                )
+                .is_none(),
+                "{other}"
             );
         }
     }
@@ -1542,7 +1720,6 @@ mod tests {
             "FilterCriterion",
             "SettingsStorage",
             "CommonCommand",
-            "CommandGroup",
             "CommonForm",
             "CommonTemplate",
             "CommonPicture",
@@ -1557,9 +1734,8 @@ mod tests {
             } else {
                 format!("main:{kind}.Probe")
             };
-            // A form of an extension writes only its Comment; a
-            // configuration's form has a profile of its own.
-            let source = if kind == "CommonForm" {
+            // A form or common command of an extension keeps the Comment-only profile.
+            let source = if matches!(kind, "CommonForm" | "CommonCommand") {
                 SourceSetKind::Extension
             } else {
                 SourceSetKind::Configuration
@@ -1613,7 +1789,6 @@ mod tests {
             }
         }
         for at in [
-            "main:ExternalDataSource.Probe",
             "main:Interface.Probe",
             "main:CommonForm.Probe",
             "main:CommonForm.Probe.Metadata.Body",

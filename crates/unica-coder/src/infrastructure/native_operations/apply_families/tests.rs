@@ -2336,6 +2336,104 @@ fn add_removable_object(source: &std::path::Path, kind: &str, directory: &str, n
         .unwrap();
 }
 
+#[test]
+fn object_removal_respects_a_role_in_another_configuration_reference_list() {
+    let fixture = ApplySeamFixture::new();
+    let source = fixture.source_dir();
+    add_removable_object(&source, "Role", "Roles", "Чтение");
+    let configuration = source.join("Configuration.xml");
+    let xml = std::fs::read_to_string(&configuration).unwrap().replace(
+        "</Properties>",
+        r#"<StandaloneConfigurationRestrictionRoles xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><xr:Item xsi:type="xr:MDObjectRef">Role.чтение</xr:Item></StandaloneConfigurationRestrictionRoles></Properties>"#,
+    );
+    std::fs::write(&configuration, &xml).unwrap();
+
+    let message = refused_removal(&fixture, "main:Role.Чтение");
+    assert!(
+        message.contains("`main:Configuration` → StandaloneConfigurationRestrictionRoles"),
+        "{message}"
+    );
+    assert_eq!(std::fs::read_to_string(configuration).unwrap(), xml);
+    assert!(source.join("Roles/Чтение.xml").is_file());
+}
+
+#[test]
+fn object_removal_cleans_home_page_form_and_visibility_role_assigned_by_uuid() {
+    for (kind, directory) in [("Role", "Roles"), ("CommonForm", "CommonForms")] {
+        let fixture = ApplySeamFixture::new();
+        let source = fixture.source_dir();
+        add_removable_object(&source, kind, directory, "Probe");
+        let id = "CcCcCcCc-CcCc-4cCc-8cCc-CcCcCcCcCcCc";
+        let (form, role) = match kind {
+            "CommonForm" => (id, "Role.Other"),
+            _ => ("CommonForm.Other", id),
+        };
+        let page = source.join("Ext/HomePageWorkArea.xml");
+        std::fs::create_dir_all(page.parent().unwrap()).unwrap();
+        let visibility = format!(r#"<xr:Value name="{role}">true</xr:Value>"#);
+        let item = format!(
+            r#"<Item><Form>{form}</Form><Visibility>{visibility}<xr:Value name="Role.OtherReader">false</xr:Value></Visibility></Item>"#
+        );
+        let xml = format!(
+            r#"<HomePageWorkArea xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable"><Column>{item}<Item><Form>CommonForm.Neighbor</Form></Item></Column></HomePageWorkArea>"#
+        );
+        std::fs::write(&page, &xml).unwrap();
+        let (mut staged, effects) = plan_hidden_v13_apply(
+            &seam_request(
+                &format!("main:{kind}.Probe"),
+                "object.remove",
+                serde_json::json!({}),
+            ),
+            &fixture.binding,
+            &fixture.admission(),
+        )
+        .unwrap();
+        let expected = if kind == "CommonForm" {
+            xml.replace(&item, "")
+        } else {
+            xml.replace(&visibility, "")
+        };
+        assert_eq!(
+            staged
+                .read(std::path::Path::new("Ext/HomePageWorkArea.xml"))
+                .unwrap()
+                .unwrap(),
+            expected.as_bytes()
+        );
+        assert!(effects.warnings().iter().any(|warning|
+            warning["code"] == "composition_cleaned" && warning["entries"] == serde_json::json!([{"at":"main:Configuration","property":"HomePageWorkArea"}])
+        ));
+        assert_eq!(std::fs::read_to_string(&page).unwrap(), xml);
+        assert!(source.join(directory).join("Probe.xml").is_file());
+    }
+}
+
+#[test]
+fn object_removal_requires_a_valid_identity_to_exclude_assignments_by_uuid() {
+    let fixture = ApplySeamFixture::new();
+    let source = fixture.source_dir();
+    add_removable_object(&source, "CommonForm", "CommonForms", "Probe");
+    let path = source.join("CommonForms/Probe.xml");
+    let descriptor = std::fs::read_to_string(&path).unwrap();
+    for invalid in ["", "invalid", "00000000-0000-0000-0000-000000000000"] {
+        let damaged = descriptor.replace("cccccccc-cccc-4ccc-8ccc-cccccccccccc", invalid);
+        std::fs::write(&path, &damaged).unwrap();
+        let error = plan_hidden_v13_apply(
+            &seam_request(
+                "main:CommonForm.Probe",
+                "object.remove",
+                serde_json::json!({}),
+            ),
+            &fixture.binding,
+            &fixture.admission(),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), ApplyPlanErrorKind::InvalidSource);
+        assert!(error.to_string().contains("UUID"), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), damaged);
+    }
+}
+
 /// A data composition filter whose right value is `dcscor:DesignTimeValue`.
 fn design_time_filter(value: &str) -> String {
     format!("<dcsset:filter><dcsset:item xsi:type=\"dcsset:FilterItemComparison\"><dcsset:left xsi:type=\"dcscor:Field\">Kind</dcsset:left><dcsset:comparisonType>Equal</dcsset:comparisonType><dcsset:right xsi:type=\"dcscor:DesignTimeValue\">{value}</dcsset:right></dcsset:item></dcsset:filter>")
@@ -2726,4 +2824,116 @@ fn request_level_reconciliation_drops_cancelled_effect_before_deduplication() {
             )
         ]
     );
+}
+
+/// rule: INV.APP.APPLY-OPERATION-INDEX
+#[test]
+fn mixed_event_batch_refusal_names_the_original_operation() {
+    let fixture = ApplySeamFixture::new();
+    let descriptor = fixture.source_dir().join("Documents/First.xml");
+    let before = std::fs::read(&descriptor).unwrap();
+    let input = serde_json::json!({
+        "at": "main:Document.First",
+        "ops": [
+            {"op": "props.set", "args": {"values": {"Comment": "staged only"}}},
+            {"op": "event.implement", "args": {"at": "main:Document.First.Module.Object.Event.BeforeWrite"}},
+            {"op": "event.implement", "args": {"at": "main:Document.First.Module.Object.Event.OnWrite", "callType": "After"}}
+        ],
+        "dryRun": true
+    });
+    let request = ApplyRequest::parse(input.as_object().unwrap(), &["main"]).unwrap();
+    let admission = fixture.admission();
+    let error = plan_hidden_v13_apply(&request, &fixture.binding, &admission).unwrap_err();
+    assert_eq!(error.kind(), ApplyPlanErrorKind::BadValue);
+    assert_eq!(error.path(), Some("ops[2].args"));
+    assert_eq!(std::fs::read(descriptor).unwrap(), before);
+    assert!(!fixture
+        .source_dir()
+        .join("Documents/First/Ext/ObjectModule.bsl")
+        .exists());
+}
+
+/// rule: INV.SAFETY.APPLY-SUPPORT-GATE
+#[test]
+fn external_source_vendor_gate_binds_ancestor_and_inline_support_to_proved_uuids() {
+    use std::path::{Path, PathBuf};
+    use unica_address::address::QualifiedAddress;
+    use unica_source_contract::SourceSetKind;
+
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/formats/platform_xml/2.20/all_kinds/src");
+    let root = "ExternalDataSource.AllKindsExternalSource";
+    let root_path = PathBuf::from("ExternalDataSources/AllKindsExternalSource.xml");
+    let table_path = PathBuf::from("ExternalDataSources/AllKindsExternalSource/Tables/Items.xml");
+    let table_uuid = "072b8ab6-8343-5f19-8b69-7c1ef655b09b";
+    let field_uuid = "9ff1e2c8-e0b1-51c5-b64d-68b6b4c8f866";
+    let item = format!("main:{root}.Table.Items.Field.Code");
+    let neighbor = format!("main:{root}.Cube.Sales.Resource.Amount");
+
+    let gate = |target: &str, uuid: &str, damage: Option<(&Path, &str, &str)>| {
+        let path = QualifiedAddress::parse(target).unwrap();
+        let marker = format!(
+            "\u{feff}{{6,0,1,dddddddd-dddd-4ddd-8ddd-dddddddddddd,0,{uuid},\"1.0\",\"Vendor\",\"VendorConf\",3,1,0,44444444-4444-4444-8444-444444444444,44444444-4444-4444-8444-444444444444,0,-1,{uuid},{uuid}}}",
+        ).into_bytes();
+        let mut read = |relative: &Path| -> Result<Option<Vec<u8>>, std::io::Error> {
+            if relative == Path::new("Ext/ParentConfigurations.bin") {
+                return Ok(Some(marker.clone()));
+            }
+            let bytes = std::fs::read(src.join(relative))?;
+            if let Some((damaged, old, new)) = damage.filter(|(path, _, _)| *path == relative) {
+                let contents = String::from_utf8(bytes).unwrap();
+                assert_eq!(contents.matches(old).count(), 1, "{}", damaged.display());
+                return Ok(Some(contents.replace(old, new).into_bytes()));
+            }
+            Ok(Some(bytes))
+        };
+        super::support_gate_facts(
+            &path,
+            SourceSetKind::Configuration,
+            false,
+            &mut read,
+            &mut |_| Ok(Vec::new()),
+        )
+        .unwrap()
+    };
+    let ancestor = gate(&item, table_uuid, None);
+    assert_eq!(ancestor.lock.unwrap().owner, format!("{root}.Table.Items"));
+    let own = gate(&item, field_uuid, None);
+    assert_eq!(own.node_rule, Some(0));
+    assert_eq!(
+        own.lock.unwrap().owner,
+        format!("{root}.Table.Items.Field.Code")
+    );
+    let allowed = gate(&neighbor, field_uuid, None);
+    assert!(allowed.lock.is_none() && allowed.unreadable.is_none());
+    let missing_uuid = gate(
+        &item,
+        field_uuid,
+        Some((
+            &table_path,
+            r#" uuid="9ff1e2c8-e0b1-51c5-b64d-68b6b4c8f866""#,
+            "",
+        )),
+    );
+    assert!(missing_uuid.lock.is_none());
+    assert!(missing_uuid
+        .unreadable
+        .unwrap()
+        .reason
+        .contains("no valid UUID"));
+    let duplicate = gate(
+        &item,
+        field_uuid,
+        Some((
+            &root_path,
+            "<Table>Items</Table>",
+            "<Table>Items</Table><Table>Items</Table>",
+        )),
+    );
+    assert!(duplicate.lock.is_none());
+    assert!(duplicate
+        .unreadable
+        .unwrap()
+        .reason
+        .contains("ambiguous Table"));
 }

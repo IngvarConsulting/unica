@@ -13,6 +13,8 @@
 //! - файлы, которые меняет план принятой операции: они принадлежат узлу
 //!   `at` и его ресурсам, а не другому узлу.
 
+mod address_coverage;
+
 use super::server::V5CanonicalInvocationRuntime;
 use super::v13_service::{preflight_apply_operations, CanonicalV13ReadService};
 use crate::domain::apply::ApplyRequest;
@@ -295,6 +297,15 @@ fn source_sets(workspace: &Path) -> Vec<(String, SourceSetKind, PathBuf)> {
 }
 
 fn fixture(name: &str) -> Fixture {
+    fixture_with_profile(name, |_, _| {
+        SourceProfile::platform_xml_8_3_27_format_2_20()
+    })
+}
+
+fn fixture_with_profile(
+    name: &str,
+    source_profile: impl Fn(SourceSetKind, &Path) -> SourceProfile,
+) -> Fixture {
     let root = tempfile::tempdir().unwrap();
     let workspace = std::fs::canonicalize(root.path()).unwrap().join("ws");
     copy_tree(&acceptance_fixtures().join(name), &workspace);
@@ -313,7 +324,7 @@ fn fixture(name: &str) -> Fixture {
                 path,
                 *kind,
                 SourceFormat::PlatformXml,
-                SourceProfile::platform_xml_8_3_27_format_2_20(),
+                source_profile(*kind, path),
             )
         })
         .collect::<Vec<_>>();
@@ -355,9 +366,16 @@ fn invoke_on(
     tool: ToolIdentity,
     arguments: Value,
 ) -> DomainResult {
-    runtime
-        .bind(InvocationRequest::new(tool, arguments, workspace.to_string_lossy(), 7_000).unwrap())
-        .unwrap()
+    let request =
+        InvocationRequest::new(tool, arguments, workspace.to_string_lossy(), 7_000).unwrap();
+    let bound = match runtime.bind(request) {
+        Ok(bound) => bound,
+        Err(unica_execution::receipt_runtime::ports::V5CanonicalPrepareError::Rejected(result)) => {
+            return *result
+        }
+        Err(error) => panic!("binding failed: {error:?}"),
+    };
+    bound
         .prepare()
         .unwrap()
         .execute(CancellationToken::new())
@@ -420,7 +438,16 @@ fn walk(workspace: &Path, root: &str) -> Walk {
         // адрес, который сервер сам выдал (#1467). Отказ поставщика или
         // отсутствие движка — другой исход.
         let checked = invoke(workspace, ToolIdentity::Check, json!({"at": at}));
-        if !checked.ok
+        if address.is_configuration_relation() {
+            // This computed branch has a view-only address. Its targets are
+            // still visited below and checked as ordinary source-backed nodes.
+            assert!(!checked.ok, "{at}: {checked:?}");
+            assert_eq!(refusal_field(&checked, "code"), Some("bad_value"));
+            assert!(checked
+                .next
+                .iter()
+                .any(|next| next["tool"] == "unica.view" && next["args"]["at"] == at));
+        } else if !checked.ok
             && (refusal_field(&checked, "code") == Some("bad_value")
                 || refusal_field(&checked, "outcome") == Some("fixCall"))
         {
@@ -1059,6 +1086,12 @@ fn check_node(checked: &Checked<'_>, at: &str, plan_writes: bool, mismatches: &m
         let schema = &detailed.data.as_ref().unwrap()["props"]["contract"]["argsSchema"];
         assert!(schema.is_object(), "{at}.{op}: {schema}");
         assert_eq!(schema["additionalProperties"], false, "{at}.{op}: {schema}");
+        let example = &detailed.data.as_ref().unwrap()["props"]["contract"]["exampleArgs"];
+        let validator = jsonschema::validator_for(schema).unwrap();
+        assert!(
+            validator.is_valid(example),
+            "{at}.{op} has no schema-valid argument witness: {example}; schema: {schema}"
+        );
     }
     let can = data["can"]
         .as_array()
@@ -1978,6 +2011,102 @@ fn every_role_family_contract_builds_a_preview_without_source_writes() {
             "sales:Configuration.Can.role.create"
         );
     }
+}
+
+#[test]
+fn enum_right_is_refused_in_a_batch_and_reported_until_its_explicit_removal() {
+    let fixture = fixture("workspace");
+    let workspace = &fixture.workspace;
+    let rights = workspace.join("src/Roles/SalesReader/Ext/Rights.xml");
+    let original = std::fs::read_to_string(&rights).unwrap();
+    let damaged = original.replace(
+        "</Rights>",
+        "\t<object><name>En<!--kind-->um.LanguageAware</name><right><name>Vi<!--right-->ew</name><value>true</value></right></object>\n</Rights>",
+    );
+    assert_ne!(original, damaged);
+    std::fs::write(&rights, &damaged).unwrap();
+    let before = tree_digest(workspace);
+    let runtime = V5CanonicalInvocationRuntime::new(
+        Arc::new(CanonicalV13ReadService::default()),
+        Arc::new(TokioClock),
+    );
+    let call = |tool, args| invoke_on(&runtime, workspace, tool, args);
+    let preview = |items| {
+        call(
+            ToolIdentity::Apply,
+            json!({"at":"main:Configuration","ops":[
+                {"op":"role.create","args":{"values":{"name":"EnumProbe"}}},
+                {"op":"right.add","args":{"at":"main:Role.EnumProbe","items":items}}
+            ]}),
+        )
+    };
+    let catalog = json!({"object":"Catalog.Валюты","rights":{"View":true}});
+    let valid = preview(json!([catalog]));
+    assert!(valid.ok && valid.data.unwrap()["executionToken"].is_string());
+    let failed = preview(json!([catalog, {"object":"Enum.LanguageAware","rights":{"View":true}}]));
+    assert!(!failed.ok, "{failed:?}");
+    assert!(failed
+        .data
+        .as_ref()
+        .and_then(|d| d.get("executionToken"))
+        .is_none());
+    assert!(
+        failed.diagnostics[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Enum.LanguageAware"),
+        "{failed:?}"
+    );
+
+    let check = || {
+        call(ToolIdentity::Check, json!({"at":"main:Role.SalesReader"}))
+            .data
+            .unwrap()
+    };
+    let checked = check();
+    assert_eq!(checked["status"], "failed", "{checked}");
+    assert_eq!(checked["validators"], json!(["role"]));
+    assert!(
+        checked["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| {
+                let message = row["message"].as_str().unwrap();
+                row["severity"] == "error"
+                    && message.contains("Enum.LanguageAware")
+                    && message.contains("View")
+            }),
+        "{checked}"
+    );
+
+    let entry = "main:Role.SalesReader.Right.Enum_LanguageAware";
+    let restricted = call(
+        ToolIdentity::Apply,
+        json!({"at":entry,"ops":[{"op":"right.set","args":{"values":{"right":"View","value":false,"rls":"WHERE true"}}}]}),
+    );
+    assert!(!restricted.ok, "{restricted:?}");
+    assert!(restricted.diagnostics[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("Enum.LanguageAware"));
+    let revoke = call(
+        ToolIdentity::Apply,
+        json!({
+            "at":entry,
+            "ops":[{"op":"right.set","args":{"values":{"right":"View","value":false}}}]
+        }),
+    );
+    assert!(revoke.ok, "{revoke:?}");
+    assert_eq!(tree_digest(workspace), before);
+    let token = revoke.data.unwrap()["executionToken"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let published = call(ToolIdentity::Apply, json!({"executionToken":token}));
+    assert!(published.ok, "{published:?}");
+    assert_eq!(std::fs::read_to_string(&rights).unwrap(), original);
+    assert_eq!(check()["status"], "passed");
 }
 
 /// The advertised Support operations publish a copyable contract and its

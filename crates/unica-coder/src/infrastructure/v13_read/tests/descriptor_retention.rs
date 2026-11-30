@@ -3,6 +3,30 @@ use crate::infrastructure::v13_large_configuration::RegistrationCache;
 
 const MODULE: &str = "main:CommonModule.РеактивныйСервер";
 
+/// A filtered batch is an optimization, never proof of an absent file.
+/// rule: INV.SOURCE.CONFIGURATION-ROOT-CACHE-REUSE
+#[test]
+fn a_name_outside_the_descriptor_batch_keeps_the_per_file_fallback() {
+    let fixture = RealReaderFixture::new();
+    let artifacts = Arc::new(RegistrationCache::default());
+    let read = operation(&fixture, &artifacts);
+    read.stamp_descriptors_by_directory();
+    assert!(read
+        .descriptor_stamp(std::path::Path::new("Catalogs/Items.xml"))
+        .is_some());
+    let relative = std::path::Path::new("Catalogs/Fallback.XML");
+    write(
+        &fixture.source.join(relative),
+        "late file outside the filtered batch",
+    );
+    let root = unica_workspace::read::open_source_directory(&fixture.source).unwrap();
+    assert_eq!(
+        read.descriptor_stamp(relative),
+        root.relative_file_stamp(relative).unwrap()
+    );
+    assert!(read.descriptor_stamp(relative).is_some());
+}
+
 /// One operation of the actor: a read authority over the fixture sharing the
 /// actor's retained artifacts.
 fn operation(
@@ -38,7 +62,7 @@ fn synonym_of(
     artifacts: &Arc<RegistrationCache>,
 ) -> Option<serde_json::Value> {
     operation(fixture, artifacts)
-        .common_module_synonym(&QualifiedAddress::parse(MODULE).unwrap())
+        .object_synonym(&QualifiedAddress::parse(MODULE).unwrap())
         .unwrap()
         .0
 }
@@ -130,7 +154,7 @@ fn common_module_synonym_is_retained_until_its_descriptor_changes() {
     let descriptor = fixture.source.join("CommonModules/РеактивныйСервер.xml");
     let reads = |artifacts: &Arc<RegistrationCache>| {
         let read = operation(&fixture, artifacts);
-        read.common_module_synonym(&QualifiedAddress::parse(MODULE).unwrap())
+        read.object_synonym(&QualifiedAddress::parse(MODULE).unwrap())
             .unwrap();
         read.metadata_descriptor_read_count("CommonModule.РеактивныйСервер")
     };
@@ -182,7 +206,7 @@ fn background_warmup_retains_top_level_descriptors_for_the_next_operation() {
         };
         if synonym {
             artifacts
-                .retained_common_module_synonym(relative, &stamp)
+                .retained_object_synonym(relative, &stamp)
                 .is_some()
         } else {
             artifacts
@@ -236,22 +260,16 @@ fn a_retained_long_synonym_is_still_read_whole() {
     .unwrap();
     let at = QualifiedAddress::parse(MODULE).unwrap();
 
-    let (compact, limits) = operation(&fixture, &artifacts)
-        .common_module_synonym(&at)
-        .unwrap();
+    let (compact, limits) = operation(&fixture, &artifacts).object_synonym(&at).unwrap();
     assert_eq!(compact, None);
     assert_eq!(limits.len(), 1, "{limits:?}");
 
     let whole = crate::infrastructure::v13_read_projection::with_whole_prop("synonym", || {
-        operation(&fixture, &artifacts)
-            .common_module_synonym(&at)
-            .unwrap()
+        operation(&fixture, &artifacts).object_synonym(&at).unwrap()
     });
     let fresh = Arc::new(RegistrationCache::default());
     let expected = crate::infrastructure::v13_read_projection::with_whole_prop("synonym", || {
-        operation(&fixture, &fresh)
-            .common_module_synonym(&at)
-            .unwrap()
+        operation(&fixture, &fresh).object_synonym(&at).unwrap()
     });
     assert!(
         expected

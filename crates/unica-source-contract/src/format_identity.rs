@@ -453,22 +453,15 @@ pub fn member_property_exists(line: Option<PlatformLine>, member: &str, property
         .is_none_or(|since| line.is_some_and(|line| line >= since))
 }
 
-/// Root metadata kinds a later line than the first described one adds, with
-/// the line they exist from, by the all_kinds export of each line
-/// (INV.SOURCE.PROFILE-CAPABILITIES). A kind absent here exists in every
-/// described line.
-const METADATA_KIND_LINE_ADDITIONS: &[(&str, PlatformLine)] = &[
-    ("PaletteColor", PlatformLine::new(8, 5, 1)),
-    ("Queue", PlatformLine::new(8, 5, 4)),
-];
-
 /// The line a root metadata `kind` exists from, when a later line than the
-/// first described one adds it.
+/// first described one adds it: its declaration in `unica_address::kinds`
+/// says, by the all_kinds export of each line
+/// (INV.SOURCE.PROFILE-CAPABILITIES). A kind without it exists in every
+/// described line.
 pub fn metadata_kind_since(kind: &str) -> Option<PlatformLine> {
-    METADATA_KIND_LINE_ADDITIONS
-        .iter()
-        .find(|(name, _)| *name == kind)
-        .map(|(_, since)| *since)
+    unica_address::kinds::declared(kind)
+        .and_then(|(_, declaration)| declaration.since)
+        .map(|[major, minor, release]| PlatformLine::new(major, minor, release))
 }
 
 /// Whether a set of platform `line` has the root metadata `kind`; a set
@@ -476,6 +469,17 @@ pub fn metadata_kind_since(kind: &str) -> Option<PlatformLine> {
 pub fn metadata_kind_exists(line: Option<PlatformLine>, kind: &str) -> bool {
     metadata_kind_since(kind).is_none_or(|since| line.is_some_and(|line| line >= since))
 }
+
+/// Which platform line writes each measured Designer export format
+/// (INV.RUNTIME.PLATFORM-LINE). A measured export need not be writable.
+pub const EXPORT_FORMAT_PLATFORM_LINES: &[(&str, &str)] = &[
+    ("2.17", "8.3.24"),
+    ("2.18", "8.3.25"),
+    ("2.19", "8.3.26"),
+    ("2.20", "8.3.27"),
+    ("2.21", "8.5.1"),
+    ("2.22", "8.5.4"),
+];
 
 /// The platform line of the Designer export format a root records: 8.3.27
 /// for 2.20, the release's line for a later format, `None` for any other.

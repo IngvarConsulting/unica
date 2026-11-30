@@ -123,6 +123,10 @@ mod medium_tests {
     use unica_analysis_services::provider_host::ProviderHostKey;
     use unica_source_contract::workspace::WorkspaceContext;
 
+    mod readiness_before_preparation {
+        include!("../workspace_service_support/readiness_before_preparation.rs");
+    }
+
     #[test]
     fn legacy_workspace_service_runtime_is_owned_by_the_workspace_actor_adapter() {
         let context = test_context("legacy-runtime-actor-owner");
@@ -521,7 +525,7 @@ mod medium_tests {
     }
 
     type WorkspaceControlTestServer = (
-        WorkspaceContext,
+        ServiceTestContext,
         WorkspaceServiceRecord,
         Arc<WorkspaceServiceRuntime>,
         Arc<BlockingWorkspaceExecutor>,
@@ -581,7 +585,7 @@ mod medium_tests {
         executor: Arc<dyn GenericWorkspaceServiceOperationExecutor<BslWorkspaceBackend>>,
         shutdown_grace: Duration,
     ) -> (
-        WorkspaceContext,
+        ServiceTestContext,
         WorkspaceServiceRecord,
         Arc<WorkspaceServiceRuntime>,
         thread::JoinHandle<Result<(), String>>,
@@ -2000,6 +2004,34 @@ fn main() {
         }
     }
 
+    struct ProbeSpawner {
+        record: WorkspaceServiceRecord,
+        calls: AtomicUsize,
+    }
+    impl ServiceSpawner for ProbeSpawner {
+        fn spawn(
+            &self,
+            _: &WorkspaceServiceIdentity,
+            _: WorkspaceServiceConfig,
+            _: &str,
+            _: &CancellationToken,
+            _: Duration,
+        ) -> Result<WorkspaceServiceRecord, String> {
+            panic!("typed startup required");
+        }
+        fn spawn_operation_before(
+            &self,
+            _: &WorkspaceServiceIdentity,
+            _: WorkspaceServiceConfig,
+            _: &str,
+            _: &CancellationToken,
+            _: ProviderDeadline,
+        ) -> Result<WorkspaceServiceRecord, String> {
+            self.calls.fetch_add(1, Ordering::AcqRel);
+            Ok(self.record.clone())
+        }
+    }
+
     #[test]
     fn prepared_bsl_ping_step_timeout_preserves_the_live_service_and_accepted_neighbor() {
         struct SilentIo {
@@ -2121,33 +2153,6 @@ fn main() {
                 }
             }
         }
-        struct Spawner {
-            record: WorkspaceServiceRecord,
-            calls: AtomicUsize,
-        }
-        impl ServiceSpawner for Spawner {
-            fn spawn(
-                &self,
-                _: &WorkspaceServiceIdentity,
-                _: WorkspaceServiceConfig,
-                _: &str,
-                _: &CancellationToken,
-                _: Duration,
-            ) -> Result<WorkspaceServiceRecord, String> {
-                panic!("typed startup required");
-            }
-            fn spawn_operation_before(
-                &self,
-                _: &WorkspaceServiceIdentity,
-                _: WorkspaceServiceConfig,
-                _: &str,
-                _: &CancellationToken,
-                _: ProviderDeadline,
-            ) -> Result<WorkspaceServiceRecord, String> {
-                self.calls.fetch_add(1, Ordering::AcqRel);
-                Ok(self.record.clone())
-            }
-        }
         let mut server = WorkspaceAdmissionTestServer::start("prepared-probe-neighbor");
         let mut neighbor_reader = server.work("held-probe-neighbor");
         server.executor.wait_started(1);
@@ -2159,7 +2164,7 @@ fn main() {
             shutdowns: AtomicUsize::new(0),
             begins: AtomicUsize::new(0),
         };
-        let spawner = Spawner {
+        let spawner = ProbeSpawner {
             record: server.record.clone(),
             calls: AtomicUsize::new(0),
         };
@@ -2237,6 +2242,138 @@ fn main() {
             neighbor.is_cancelled(),
             "explicit exact cancellation still owns the retained operation"
         );
+    }
+
+    /// rule: INV.RUNTIME.SERVICE-OPERATION-CANCELLATION
+    #[test]
+    fn early_ping_eof_preserves_accepted_work_and_the_service_record() {
+        assert_inconclusive_ping_preserves_work(
+            b"",
+            "workspace service disconnected before responding",
+        );
+    }
+
+    /// rule: INV.RUNTIME.SERVICE-OPERATION-CANCELLATION
+    #[test]
+    fn invalid_ping_replies_preserve_accepted_work_and_the_service_record() {
+        for reply in [
+            b"not-json".as_slice(),
+            br#"{"ok":true}"#,
+            br#"{"ok":true,"status":"unknown"}"#,
+            br#"{"ok":true,"status":"alive","shutdown":true}"#,
+            br#"{"ok":true,"status":"shutting-down","error":"unconfirmed"}"#,
+            br#"{"ok":false}"#,
+        ] {
+            assert_inconclusive_ping_preserves_work(reply, "invalid workspace service response");
+        }
+        assert_inconclusive_ping_preserves_work(
+            br#"{"ok":false,"error":"invalid workspace service token"}"#,
+            "invalid workspace service token",
+        );
+    }
+
+    fn assert_inconclusive_ping_preserves_work(reply: &'static [u8], expected_error: &str) {
+        let mut server = WorkspaceAdmissionTestServer::start("inconclusive-ping");
+        let held_id = "held-across-ping";
+        let mut held = server.work(held_id);
+        server.executor.wait_started(1);
+        let held_token = server.token(held_id);
+        let (wire, observed) = mpsc::channel();
+        let pings = AtomicUsize::new(0);
+        server
+            .runtime
+            .test_set_authenticated_request_hook(Some(Arc::new(move |mut stream, kind| {
+                wire.send(kind.clone()).unwrap();
+                if matches!(kind, ServiceRequestKind::Ping)
+                    && pings.fetch_add(1, Ordering::AcqRel) == 0
+                {
+                    if !reply.is_empty() {
+                        stream.write_all(reply).unwrap();
+                        stream.write_all(b"\n").unwrap();
+                    }
+                    // Close only this authenticated reply. The listener still accepts all requests.
+                    stream.shutdown(std::net::Shutdown::Write).unwrap();
+                }
+            })));
+        let source_root = server.context.workspace_root.join("src");
+        let identity = WorkspaceServiceIdentity::new(&server.context, &source_root).unwrap();
+        let spawner = ProbeSpawner {
+            record: server.record.clone(),
+            calls: AtomicUsize::new(0),
+        };
+        let manager = WorkspaceServiceManager::with_io(
+            &SYSTEM_SERVICE_CONNECTOR,
+            &spawner,
+            analysis_composition::service_environment(),
+        );
+        let cancellation = CancellationToken::new();
+        let deadline = ProviderDeadline::new(Instant::now() + Duration::from_secs(30));
+        let result = manager.call_bsl_mcp_before(
+            &server.context,
+            &source_root,
+            PreparedBslCall {
+                tool_name: "symbol_info".into(),
+                tool_args: json!({}),
+                yields: false,
+            },
+            &cancellation,
+            deadline,
+        );
+        assert!(
+            !held_token.is_cancelled(),
+            "an inconclusive Ping must not send Shutdown and cancel accepted work"
+        );
+        assert!(!deadline.is_elapsed());
+        assert!(!server.runtime.test_shutting_down().load(Ordering::Acquire));
+        let error = result.unwrap_err();
+        assert!(error.starts_with(expected_error), "{error}");
+        assert!(matches!(
+            observed.try_iter().collect::<Vec<_>>().as_slice(),
+            [ServiceRequestKind::Ping]
+        ));
+        assert_eq!(spawner.calls.load(Ordering::Acquire), 0);
+        assert!(server
+            .runtime
+            .test_owns_record(&read_record(&identity).unwrap()));
+        assert_eq!(server.runtime.test_operation_ids(), [held_id]);
+
+        let reused = manager
+            .ensure_service(&server.context, &source_root)
+            .unwrap();
+        assert!(server.runtime.test_owns_record(&reused));
+        assert_eq!(spawner.calls.load(Ordering::Acquire), 0);
+        let completed = SYSTEM_SERVICE_CONNECTOR
+            .send_operation_before(
+                &reused,
+                ServiceRequest {
+                    token: reused.token.clone(),
+                    kind: prepared_begin("success-after-ping"),
+                },
+                &cancellation,
+                ProviderDeadline::no_deadline(),
+            )
+            .unwrap();
+        assert!(completed.ok, "{completed:?}");
+        assert_eq!(completed.status.as_deref(), Some("success-after-ping"));
+        assert!(matches!(
+            observed.try_iter().collect::<Vec<_>>().as_slice(),
+            [
+                ServiceRequestKind::Ping,
+                ServiceRequestKind::BslMcpBegin { .. }
+            ]
+        ));
+        assert!(!held_token.is_cancelled());
+        assert!(
+            send_test_request(
+                &reused,
+                ServiceRequestKind::Cancel {
+                    operation_id: held_id.into()
+                }
+            )
+            .ok
+        );
+        assert!(!read_test_response(&mut held).ok);
+        assert!(held_token.is_cancelled());
     }
 
     #[test]
@@ -2906,13 +3043,13 @@ fn main() {
     }
 
     struct WorkspaceAdmissionTestServer {
-        context: WorkspaceContext,
         record: WorkspaceServiceRecord,
         runtime: Arc<WorkspaceServiceRuntime>,
         executor: Arc<AdmissionTestExecutor>,
         server: Option<thread::JoinHandle<Result<(), String>>>,
         streams: Vec<TcpStream>,
         gates: Vec<AdmissionTestGate>,
+        context: ServiceTestContext,
     }
 
     impl WorkspaceAdmissionTestServer {
@@ -2929,6 +3066,50 @@ fn main() {
                 streams: Vec::new(),
                 gates: Vec::new(),
             }
+        }
+
+        fn send_until_shutdown(
+            &mut self,
+            request: ServiceRequest,
+            cancellation: &CancellationToken,
+            budget: Duration,
+        ) -> Result<ServiceResponse, String> {
+            let id = request.kind.operation_id().unwrap().to_owned();
+            let record = self.record.clone();
+            self.runtime
+                .test_set_authenticated_request_hook(Some(Arc::new(|stream, kind| {
+                    if matches!(kind, ServiceRequestKind::BslMcp { .. }) {
+                        stream.shutdown(std::net::Shutdown::Write).unwrap();
+                    }
+                })));
+            // A separate controller stops the helper after the worker has actually started.
+            // Release the transport error to the manager only after the owner has exited.
+            let outcome = thread::scope(|scope| {
+                scope.spawn(|| {
+                    self.executor.wait_started(1);
+                    let accepted = self.token(&id);
+                    assert!(!accepted.is_cancelled());
+                    assert!(send_test_request(&self.record, ServiceRequestKind::Shutdown).ok);
+                    self.server.take().unwrap().join().unwrap().unwrap();
+                    assert!(accepted.is_cancelled());
+                    assert!(self.runtime.test_operation_ids().is_empty());
+                    let identity = WorkspaceServiceIdentity::new(
+                        &self.context,
+                        &self.context.workspace_root.join("src"),
+                    )
+                    .unwrap();
+                    assert!(
+                        !identity.test_record_path().exists(),
+                        "the helper removes its own record before returning"
+                    );
+                });
+                SYSTEM_SERVICE_CONNECTOR.send(&record, request, cancellation, budget)
+            });
+            assert_eq!(
+                outcome.as_ref().unwrap_err(),
+                "workspace service disconnected before responding"
+            );
+            outcome
         }
 
         fn retain(&mut self, stream: &TcpStream) {
@@ -3002,6 +3183,147 @@ fn main() {
             timeout_nanos: 0,
             yields: false,
         }
+    }
+
+    /// rule: INV.RUNTIME.SERVICE-OPERATION-CANCELLATION
+    #[test]
+    fn workspace_service_cancel_before_admission_never_dispatches_late_data() {
+        let mut server = WorkspaceAdmissionTestServer::start("cancel-before-admission");
+        // The executor would immediately succeed if the service dispatched it.
+        let target = format!("success-{}", uuid::Uuid::new_v4());
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        server.gates.push(gate.clone());
+        let (entered, observed) = mpsc::channel();
+        server.runtime.test_set_authenticated_request_hook(Some(Arc::new({
+            let target = target.clone();
+            let gate = gate.clone();
+            move |_, kind| {
+                if matches!(kind, ServiceRequestKind::BslMcp { operation_id, .. } if operation_id == &target) {
+                    let _ = entered.send(());
+                    wait_admission_test_gate(&gate);
+                }
+            }
+        })));
+        let mut late = server.work(&target);
+        observed
+            .recv_timeout(Duration::from_secs(3))
+            .expect("authenticated data waits before registration");
+        assert!(server.runtime.test_operation_ids().is_empty());
+        for _ in 0..2 {
+            let cancel = send_test_request(
+                &server.record,
+                ServiceRequestKind::Cancel {
+                    operation_id: target.clone(),
+                },
+            );
+            assert!(cancel.ok);
+            assert_eq!(cancel.status.as_deref(), Some("cancel-requested"));
+        }
+        // A different UUID is admitted while the exact cancelled request is held.
+        let neighbor = uuid::Uuid::new_v4().to_string();
+        let mut other = server.work(&neighbor);
+        server.executor.wait_started(1);
+        let other_token = server.token(&neighbor);
+        assert!(!other_token.is_cancelled());
+        {
+            let (released, changed) = &*gate;
+            *released.lock().unwrap() = true;
+            changed.notify_all();
+        }
+        let response = read_test_response(&mut late);
+        assert!(!response.ok);
+        assert!(
+            response
+                .error
+                .as_deref()
+                .is_some_and(|error| error.starts_with("cancelled:")),
+            "late data must observe explicit cancellation"
+        );
+        assert_eq!(
+            *server.executor.started.lock().unwrap(),
+            vec![neighbor.clone()],
+            "cancelled data must not enter the executor"
+        );
+        assert!(!other_token.is_cancelled());
+        assert!(
+            send_test_request(
+                &server.record,
+                ServiceRequestKind::Cancel {
+                    operation_id: neighbor
+                }
+            )
+            .ok
+        );
+        assert!(!read_test_response(&mut other).ok);
+        let mut fresh = server.work("success-fresh-after-early-cancel");
+        assert!(read_test_response(&mut fresh).ok);
+    }
+
+    /// rule: INV.RUNTIME.SERVICE-OPERATION-CANCELLATION
+    #[test]
+    fn workspace_service_cancel_before_prepared_admission_preserves_framing() {
+        let mut server = WorkspaceAdmissionTestServer::start("cancel-before-prepared");
+        let id = uuid::Uuid::new_v4().to_string();
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        server.gates.push(gate.clone());
+        let (entered, observed) = mpsc::channel();
+        server
+            .runtime
+            .test_set_authenticated_request_hook(Some(Arc::new({
+                let gate = gate.clone();
+                move |_, kind| {
+                    if matches!(kind, ServiceRequestKind::BslMcpBegin { .. }) {
+                        let _ = entered.send(());
+                        wait_admission_test_gate(&gate);
+                    }
+                }
+            })));
+        let mut work = open_test_request(&server.record, prepared_begin(&id));
+        server.retain(work.get_ref());
+        observed.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(
+            send_test_request(
+                &server.record,
+                ServiceRequestKind::Cancel {
+                    operation_id: id.clone()
+                }
+            )
+            .ok
+        );
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
+        assert!(
+            matches!(read_prepared_reply(&mut work), PreparedBslReply::Admitted { operation_id } if operation_id == id)
+        );
+        let PreparedBslReply::Finished { response } = read_prepared_reply(&mut work) else {
+            panic!("cancelled admission must finish without Start");
+        };
+        assert!(!response.ok);
+        assert!(response.error.unwrap().starts_with("cancelled:"));
+        assert!(server.executor.started.lock().unwrap().is_empty());
+    }
+
+    /// rule: INV.RUNTIME.SERVICE-OPERATION-CANCELLATION
+    #[test]
+    fn workspace_service_pending_cancel_without_data_does_not_hold_shutdown() {
+        let mut server = WorkspaceAdmissionTestServer::start("pending-cancel-shutdown");
+        assert!(
+            send_test_request(
+                &server.record,
+                ServiceRequestKind::Cancel {
+                    operation_id: uuid::Uuid::new_v4().to_string()
+                }
+            )
+            .ok
+        );
+        assert!(
+            server.runtime.test_operation_ids().is_empty(),
+            "an intent is not active work"
+        );
+        assert!(send_test_request(&server.record, ServiceRequestKind::Ping).ok);
+        assert!(send_test_request(&server.record, ServiceRequestKind::Shutdown).ok);
+        server.server.take().unwrap().join().unwrap().unwrap();
+        assert!(server.executor.started.lock().unwrap().is_empty());
     }
 
     /// rule: INV.RUNTIME.SERVICE-CONTROL-CAPACITY
@@ -3091,7 +3413,8 @@ fn main() {
         let selected = held_ports.clone();
         let (entered, observed) = mpsc::channel();
         let (cancel_entered, cancel_observed) = mpsc::channel();
-        server.runtime.test_set_authenticated_request_hook(Some(Arc::new(move |port, kind| {
+        server.runtime.test_set_authenticated_request_hook(Some(Arc::new(move |stream, kind| {
+            let port = stream.peer_addr().unwrap().port();
             if matches!(kind, ServiceRequestKind::Cancel { operation_id } if operation_id == "control-target")
             {
                 let _ = cancel_entered.send(());
@@ -3457,10 +3780,10 @@ fn main() {
             }
         }
         struct Cleanup {
-            context: WorkspaceContext,
             runtime: Arc<WorkspaceServiceRuntime>,
             server: Option<thread::JoinHandle<Result<(), String>>>,
             release: mpsc::Sender<()>,
+            context: ServiceTestContext,
         }
         impl Drop for Cleanup {
             fn drop(&mut self) {
@@ -4132,7 +4455,12 @@ fn main() {
 
     fn stalling_runtime(
         name: &str,
-    ) -> (WorkspaceContext, WorkspaceServiceRuntime, PathBuf, PathBuf) {
+    ) -> (
+        ServiceTestContext,
+        WorkspaceServiceRuntime,
+        PathBuf,
+        PathBuf,
+    ) {
         let context = test_context(&format!("{name}-{}", Uuid::new_v4()));
         let fixture = compile_stall_first_call_fixture(&context);
         let pid_file = context.cache_root.join("stall-session-pids.txt");
@@ -6576,7 +6904,7 @@ fn main() {
     }
 
     #[test]
-    fn manager_spawns_when_record_is_unreachable_or_version_mismatched() {
+    fn manager_replaces_a_mismatched_record_and_keeps_an_unreachable_matching_one() {
         let context = test_context("spawn");
         let source_root = context.workspace_root.join("src");
         let identity = WorkspaceServiceIdentity::new(&context, &source_root).unwrap();
@@ -6593,6 +6921,22 @@ fn main() {
 
         assert_eq!(record.port, 45678);
         assert_eq!(*connector.pings.borrow(), 0);
+        assert_eq!(*spawner.spawns.borrow(), 1);
+
+        write_record(
+            &identity,
+            test_record(&identity, 34567, CoreIdentity::production().as_str()),
+        );
+        let saved = fs::read(identity.test_record_path()).unwrap();
+        assert_eq!(
+            manager.ensure_service(&context, &source_root).unwrap_err(),
+            "connection refused"
+        );
+        assert_eq!(fs::read(identity.test_record_path()).unwrap(), saved);
+        assert!(matches!(
+            connector.requests.borrow().as_slice(),
+            [ServiceRequestKind::Shutdown, ServiceRequestKind::Ping]
+        ));
         assert_eq!(*spawner.spawns.borrow(), 1);
         cleanup(&context);
     }
@@ -7022,19 +7366,11 @@ fn main() {
     /// rule: INV.RUNTIME.SERVICE-READ-RETRY
     #[test]
     fn manager_passes_remaining_budget_and_fresh_token_to_retry_spawn() {
-        let context = test_context("bsl-retry-spawn-budget-token");
-        let source_root = context.workspace_root.join("src");
-        let identity = WorkspaceServiceIdentity::new(&context, &source_root).unwrap();
-        write_record(
-            &identity,
-            test_record(&identity, 34567, CoreIdentity::production().as_str()),
+        let (context, connector) = ResetBslConnector::with_departing_helper(
+            "bsl-retry-spawn-budget-token",
+            Duration::from_millis(250),
         );
-        let connector = ResetBslConnector {
-            recover: true,
-            restart_after_reset: true,
-            first_bsl_delay: Duration::from_millis(250),
-            ..ResetBslConnector::default()
-        };
+        let source_root = context.workspace_root.join("src");
         let spawner = RecordingSpawner::default();
         let manager = WorkspaceServiceManager::with_io(
             &connector,
@@ -7060,31 +7396,31 @@ fn main() {
         assert_eq!(*spawner.spawns.borrow(), 1);
         let spawn_budgets = spawner.budgets.borrow();
         assert_eq!(spawn_budgets.len(), 1);
-        assert!(spawn_budgets[0] < Duration::from_secs(1));
+        let first_budget = connector.bsl_budgets.borrow()[0];
+        assert!(first_budget <= Duration::from_secs(1));
+        assert!(spawn_budgets[0] <= first_budget.saturating_sub(connector.first_bsl_delay));
         let spawned_tokens = spawner.tokens.borrow();
         let bsl_record_tokens = connector.bsl_record_tokens.borrow();
         let bsl_request_tokens = connector.bsl_request_tokens.borrow();
         assert_eq!(bsl_record_tokens.len(), 2);
         assert_eq!(bsl_record_tokens[0], "secret");
+        assert_ne!(spawned_tokens[0], bsl_record_tokens[0]);
         assert_eq!(bsl_record_tokens[1], spawned_tokens[0]);
         assert_eq!(*bsl_request_tokens, *bsl_record_tokens);
-        cleanup(&context);
+        assert_eq!(
+            *connector.pings.borrow(),
+            1,
+            "the departed helper removed its record before retry"
+        );
     }
 
     #[test]
     fn manager_bounds_delayed_retry_spawn_by_remaining_deadline() {
-        let context = test_context("bsl-retry-delayed-spawn-budget");
-        let source_root = context.workspace_root.join("src");
-        let identity = WorkspaceServiceIdentity::new(&context, &source_root).unwrap();
-        write_record(
-            &identity,
-            test_record(&identity, 34567, CoreIdentity::production().as_str()),
+        let (context, connector) = ResetBslConnector::with_departing_helper(
+            "bsl-retry-delayed-spawn-budget",
+            Duration::from_millis(100),
         );
-        let connector = ResetBslConnector {
-            restart_after_reset: true,
-            first_bsl_delay: Duration::from_millis(100),
-            ..ResetBslConnector::default()
-        };
+        let source_root = context.workspace_root.join("src");
         let spawner = RecordingSpawner {
             delay: Duration::from_secs(2),
             ..RecordingSpawner::default()
@@ -7113,8 +7449,12 @@ fn main() {
         assert!(error.starts_with("timeout:"), "{error}");
         assert!(started.elapsed() < Duration::from_millis(1_500));
         assert_eq!(*spawner.spawns.borrow(), 1);
-        assert!(spawner.budgets.borrow()[0] < Duration::from_secs(1));
-        cleanup(&context);
+        let first_budget = connector.bsl_budgets.borrow()[0];
+        assert!(first_budget <= Duration::from_secs(1));
+        assert!(
+            spawner.budgets.borrow()[0] <= first_budget.saturating_sub(connector.first_bsl_delay)
+        );
+        assert_eq!(*connector.pings.borrow(), 1);
     }
 
     #[test]
@@ -7127,7 +7467,6 @@ fn main() {
             test_record(&identity, 34567, CoreIdentity::production().as_str()),
         );
         let connector = ResetBslConnector {
-            restart_after_reset: true,
             cancel_on_shutdown: true,
             ..ResetBslConnector::default()
         };
@@ -7372,19 +7711,66 @@ fn main() {
         ));
     }
 
-    pub(super) fn test_context(name: &str) -> WorkspaceContext {
-        let root = std::env::temp_dir().join(format!(
-            "unica-workspace-service-{name}-{}",
-            std::process::id()
-        ));
+    pub(super) struct ServiceTestContext {
+        context: WorkspaceContext,
+        _directory: tempfile::TempDir,
+    }
+
+    impl std::ops::Deref for ServiceTestContext {
+        type Target = WorkspaceContext;
+
+        fn deref(&self) -> &Self::Target {
+            &self.context
+        }
+    }
+
+    impl std::ops::DerefMut for ServiceTestContext {
+        fn deref_mut(&mut self) -> &mut Self::Target {
+            &mut self.context
+        }
+    }
+
+    pub(super) fn test_context(name: &str) -> ServiceTestContext {
+        let directory = tempfile::Builder::new()
+            .prefix(&format!("unica-workspace-service-{name}-"))
+            .tempdir()
+            .expect("workspace service test directory");
+        let root = directory.path();
         let workspace = root.join("workspace");
         fs::create_dir_all(workspace.join("src/CommonModules")).unwrap();
         fs::create_dir_all(workspace.join("extension/CommonModules")).unwrap();
-        WorkspaceContext {
-            cwd: workspace.clone(),
-            workspace_root: workspace.clone(),
-            cache_root: root.join("cache"),
-            workspace_epoch: 1,
+        ServiceTestContext {
+            context: WorkspaceContext {
+                cwd: workspace.clone(),
+                workspace_root: workspace,
+                cache_root: root.join("cache"),
+                workspace_epoch: 1,
+            },
+            _directory: directory,
+        }
+    }
+
+    #[test]
+    fn service_test_context_removes_directory_after_return_and_unwind() {
+        for should_panic in [false, true] {
+            let mut observed_root = None;
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let context = test_context("cleanup");
+                let root = context.cache_root.parent().unwrap().to_path_buf();
+                assert!(root.is_dir());
+                observed_root = Some(root);
+                fs::write(context.workspace_root.join("src/Module.bsl"), "// fixture").unwrap();
+                if should_panic {
+                    panic!("controlled service fixture panic");
+                }
+            }));
+            assert_eq!(outcome.is_err(), should_panic);
+            let root = observed_root.expect("the fixture was created before the panic");
+            assert!(
+                !root.exists(),
+                "service fixture directory remains: {}",
+                root.display()
+            );
         }
     }
 
@@ -7407,7 +7793,7 @@ fn main() {
     #[derive(Default)]
     struct ResetBslConnector {
         recover: bool,
-        restart_after_reset: bool,
+        departing_helper: Option<std::cell::RefCell<WorkspaceAdmissionTestServer>>,
         cancel_on_shutdown: bool,
         first_bsl_delay: Duration,
         pings: std::cell::RefCell<u32>,
@@ -7418,6 +7804,25 @@ fn main() {
         bsl_timeouts: std::cell::RefCell<Vec<Duration>>,
         bsl_record_tokens: std::cell::RefCell<Vec<String>>,
         bsl_request_tokens: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl ResetBslConnector {
+        fn with_departing_helper(
+            name: &str,
+            first_bsl_delay: Duration,
+        ) -> (WorkspaceContext, Self) {
+            let helper = WorkspaceAdmissionTestServer::start(name);
+            let context = (*helper.context).clone();
+            (
+                context,
+                Self {
+                    recover: true,
+                    first_bsl_delay,
+                    departing_helper: Some(std::cell::RefCell::new(helper)),
+                    ..Self::default()
+                },
+            )
+        }
     }
 
     impl ServiceConnector for ResetBslConnector {
@@ -7438,19 +7843,28 @@ fn main() {
             cancellation: &CancellationToken,
             budget: Duration,
         ) -> Result<ServiceResponse, String> {
-            let request_token = request.token;
-            match request.kind {
+            match &request.kind {
                 ServiceRequestKind::Ping => {
                     *self.pings.borrow_mut() += 1;
                     self.ping_budgets.borrow_mut().push(budget);
-                    if self.restart_after_reset && *self.bsl_calls.borrow() > 0 {
-                        return Err(
-                            "failed to connect workspace service: connection refused".to_string()
+                    if self.departing_helper.is_some() {
+                        return SYSTEM_SERVICE_CONNECTOR.send(
+                            record,
+                            request,
+                            cancellation,
+                            budget,
                         );
                     }
                     Ok(ServiceResponse {
                         ok: true,
-                        status: Some("alive".to_string()),
+                        status: Some(
+                            if self.cancel_on_shutdown && *self.bsl_calls.borrow() > 0 {
+                                "shutting-down"
+                            } else {
+                                "alive"
+                            }
+                            .into(),
+                        ),
                         ..ServiceResponse::default()
                     })
                 }
@@ -7460,19 +7874,30 @@ fn main() {
                     timeout_nanos,
                     ..
                 } => {
-                    self.operation_ids.borrow_mut().push(operation_id);
+                    self.operation_ids.borrow_mut().push(operation_id.clone());
                     self.bsl_budgets.borrow_mut().push(budget);
                     self.bsl_timeouts
                         .borrow_mut()
-                        .push(Duration::new(timeout_seconds, timeout_nanos));
+                        .push(Duration::new(*timeout_seconds, *timeout_nanos));
                     self.bsl_record_tokens
                         .borrow_mut()
                         .push(record.token.clone());
-                    self.bsl_request_tokens.borrow_mut().push(request_token);
+                    self.bsl_request_tokens
+                        .borrow_mut()
+                        .push(request.token.clone());
                     let mut calls = self.bsl_calls.borrow_mut();
                     *calls += 1;
                     if *calls == 1 && !self.first_bsl_delay.is_zero() {
                         thread::sleep(self.first_bsl_delay);
+                    }
+                    if *calls == 1 {
+                        if let Some(helper) = &self.departing_helper {
+                            return helper.borrow_mut().send_until_shutdown(
+                                request,
+                                cancellation,
+                                budget,
+                            );
+                        }
                     }
                     if *calls > 1 && self.recover {
                         Ok(ServiceResponse {

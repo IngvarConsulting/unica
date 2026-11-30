@@ -1,5 +1,11 @@
 fn main() {
+    let _reporting = unica_error_reporting::init(unica_error_reporting::Component::Core);
     unica_daemon::run_platform_main(run);
+}
+
+fn exit(code: i32) -> ! {
+    unica_error_reporting::flush_before_exit();
+    std::process::exit(code);
 }
 
 fn run() {
@@ -9,27 +15,31 @@ fn run() {
     // starting MCP, whose silence a client would only notice by its timeout.
     // `unica mcp` names the default explicitly; tooling starts it that way.
     match args.get(1).map(String::as_str) {
-        Some("lsp") => std::process::exit(unica_lsp::run_stdio(
+        Some("lsp") => exit(unica_lsp::run_stdio(
             unica_daemon::interfaces::daemon::connect_user_daemon,
+        )),
+        Some("dap") => exit(unica_dap::run_stdio(
+            unica_daemon::interfaces::workspace_debug_resolver,
+            &args[2..],
         )),
         Some("mcp") => {}
         Some(command) if !command.starts_with('-') => {
-            eprintln!("unica: unknown command `{command}`; supported commands: mcp, lsp");
-            std::process::exit(2);
+            eprintln!("unica: unknown command `{command}`; supported commands: mcp, lsp, dap");
+            exit(2);
         }
         _ => {}
     }
     if args.iter().any(|arg| arg == "--daemon") {
         if let Err(error) = unica_daemon::interfaces::daemon::run_from_args(&args) {
             eprintln!("{error}");
-            std::process::exit(1);
+            exit(1);
         }
         return;
     }
     if args.iter().any(|arg| arg == "--print-core-identity") {
         if let Err(error) = unica_daemon::interfaces::daemon::print_core_identity() {
             eprintln!("{error}");
-            std::process::exit(1);
+            exit(1);
         }
         return;
     }
@@ -37,21 +47,21 @@ fn run() {
         if let Err(error) = unica_daemon::interfaces::daemon::print_capacity_report_from_args(&args)
         {
             eprintln!("{error}");
-            std::process::exit(1);
+            exit(1);
         }
         return;
     }
     if args.iter().any(|arg| arg == "--workspace-service") {
         if let Err(error) = unica_daemon::interfaces::workspace_service::run_from_args(&args) {
             eprintln!("{error}");
-            std::process::exit(1);
+            exit(1);
         }
         return;
     }
     if args.iter().any(|arg| arg == "--runtime-job-worker") {
         if let Err(error) = unica_daemon::interfaces::runtime_job_worker::run_from_args(&args) {
             eprintln!("{error}");
-            std::process::exit(1);
+            exit(1);
         }
         return;
     }
@@ -62,6 +72,7 @@ fn run() {
         println!("Supported MCP methods: initialize, tools/list, tools/call");
         println!("Agent MCP over stdio: unica [mcp]");
         println!("Editor LSP over stdio: unica lsp");
+        println!("Debugger DAP over stdio: unica dap [--debug-server-url http://<host>:<port>]");
         println!("Local capacity observations: --capacity-report");
         return;
     }

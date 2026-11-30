@@ -30,6 +30,7 @@ impl<'a> LogicalViewReadAuthority<'a> {
             |segment: &AddressSegment, kind| segment.kind() == kind && segment.name().is_none();
         let module_body = matches!(suffix, [body] if is_branch(body, NodeKind::Body));
         let method = matches!(suffix, [method] if is_named(method, NodeKind::Method));
+        let variable = matches!(suffix, [variable] if is_named(variable, NodeKind::Variable));
         let method_body = matches!(
             suffix,
             [method, body] if is_named(method, NodeKind::Method) && is_branch(body, NodeKind::Body)
@@ -38,7 +39,7 @@ impl<'a> LogicalViewReadAuthority<'a> {
             && suffix
                 .iter()
                 .all(|segment| is_named(segment, NodeKind::Region));
-        if !(module_body || method || method_body || region) {
+        if !(module_body || method || method_body || region || variable) {
             let projected = self.read_exact(at, admitted)?;
             return Ok((projected.kind().to_string(), ResolvedLines::NotLineBased));
         }
@@ -52,12 +53,6 @@ impl<'a> LogicalViewReadAuthority<'a> {
             ));
         }
         self.verify_module_owner(&module_at, capability, admitted)?;
-        if capability.role() == ModuleRole::WebSocketClient {
-            return Err(ViewError::detailed(
-                RefusalDetail::ProviderAbsent,
-                "WebSocketClient source layout is not specified for platform profile 8.3.27",
-            ));
-        }
         if module_body {
             let target = module_source_address(&module_at, capability)?;
             let count = self
@@ -75,7 +70,13 @@ impl<'a> LogicalViewReadAuthority<'a> {
             ));
         }
         let projections = self.module_projection(&module_at, capability, admitted)?;
-        let (kind, lines) = if region {
+        let (kind, lines) = if variable {
+            let variable = find_variable(&projections, suffix[0].name().unwrap_or_default())?;
+            (
+                NodeKind::Variable,
+                line_range(variable.from_line, variable.to_line),
+            )
+        } else if region {
             let region = projections
                 .region(&at.to_string())
                 .map_err(|error| ViewError::new(RefusalCode::NotFound, error.to_string()))?;
@@ -326,12 +327,6 @@ impl<'a> LogicalViewReadAuthority<'a> {
         };
         let (module_at, prefix_len) = module_prefix(route.at(), self.profile, capability)?;
         self.verify_module_owner(&module_at, capability, admitted)?;
-        if capability.role() == ModuleRole::WebSocketClient {
-            return Err(ViewError::detailed(
-                RefusalDetail::ProviderAbsent,
-                "WebSocketClient source layout is not specified for platform profile 8.3.27",
-            ));
-        }
         if self.read.source_set_kind() == SourceSetKind::Configuration
             && route.at().segments().last().is_some_and(|segment| {
                 segment.kind() == NodeKind::Event && segment.name().is_some()
@@ -356,7 +351,8 @@ impl<'a> LogicalViewReadAuthority<'a> {
             return Ok(NodeViewData::Node(event_node(&event)));
         }
         let projections = self.module_projection(&module_at, capability, admitted)?;
-        let binding_items = match &route.at().segments()[prefix_len..] {
+        let suffix = &route.at().segments()[prefix_len..];
+        let mut binding_items = match suffix {
             [method, rest @ ..]
                 if capability.role() == ModuleRole::Form
                     && method.kind() == NodeKind::Method
@@ -371,9 +367,23 @@ impl<'a> LogicalViewReadAuthority<'a> {
             }
             _ => BTreeMap::new(),
         };
+        if let [method, binding] = suffix {
+            if method.kind() == NodeKind::Method && binding.kind() == NodeKind::Binding {
+                let method = find_method(&projections, method.name().unwrap_or_default())?;
+                let declarative = binding_items.remove(&method.at).unwrap_or_default();
+                return self.method_binding_view(
+                    route.at(),
+                    &module_at,
+                    &projections,
+                    method,
+                    declarative,
+                    admitted,
+                );
+            }
+        }
         let mut view = module_projection_view(route.at(), prefix_len, &projections, binding_items)?;
         if capability.role() == ModuleRole::Common && route.at() == &module_at {
-            let (synonym, limits) = self.common_module_synonym(&module_at)?;
+            let (synonym, limits) = self.object_synonym(&module_at)?;
             if let Some(synonym) = synonym {
                 view = view.with_prop("synonym", synonym);
             }
@@ -425,12 +435,12 @@ impl<'a> LogicalViewReadAuthority<'a> {
         Ok(view)
     }
 
-    pub(super) fn common_module_synonym(
+    pub(super) fn object_synonym(
         &self,
         at: &QualifiedAddress,
     ) -> Result<(Option<Value>, Vec<String>), ViewError> {
         self.read_checkpoint()?;
-        self.read.common_module_synonym(at)
+        self.read.object_synonym(at)
     }
 
     pub(super) fn module_projection(
@@ -496,7 +506,7 @@ impl<'a> LogicalViewReadAuthority<'a> {
                     _ => PlatformEventWriteCapability::Proven,
                 },
             })
-            .map_err(|error| ViewError::new(RefusalCode::ProviderUnavailable, error))?,
+            .map_err(|error| self.module_projection_failure(module_at, source.as_deref(), error))?,
         );
         cache.insert(key, Arc::clone(&projection));
         Ok(projection)
@@ -519,22 +529,7 @@ impl<'a> LogicalViewReadAuthority<'a> {
                 "external source sets have no configuration runtime module branch",
             ));
         }
-        if let Some(owner) = branch
-            .segments()
-            .first()
-            .filter(|owner| owner.kind() == NodeKind::WebSocketClient)
-        {
-            self.ensure_owner_registered_parts(
-                NodeKind::WebSocketClient.as_str(),
-                owner.name().ok_or_else(|| {
-                    ViewError::new(
-                        RefusalCode::NotFound,
-                        "WebSocketClient owner name is absent",
-                    )
-                })?,
-                admitted,
-            )?;
-        } else if let Some(owner) = module_branch_owner(branch)? {
+        if let Some(owner) = module_branch_owner(branch)? {
             self.verify_registered_module_owner(&owner, admitted)?;
         }
         project_module_branch(branch, self.profile)
@@ -560,21 +555,6 @@ impl<'a> LogicalViewReadAuthority<'a> {
                     ))
                 }
             };
-        }
-        if capability.role() == ModuleRole::WebSocketClient {
-            let owner = module_at.segments().first().ok_or_else(|| {
-                ViewError::new(RefusalCode::NotFound, "WebSocketClient owner is absent")
-            })?;
-            return self.ensure_owner_registered_parts(
-                NodeKind::WebSocketClient.as_str(),
-                owner.name().ok_or_else(|| {
-                    ViewError::new(
-                        RefusalCode::NotFound,
-                        "WebSocketClient owner name is absent",
-                    )
-                })?,
-                admitted,
-            );
         }
         let owner = module_owner_address(module_at, capability)?;
         self.verify_registered_module_owner(&owner, admitted)

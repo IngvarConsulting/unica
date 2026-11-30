@@ -265,6 +265,23 @@ pub trait SourceDirectoryReadPort: Debug + Send + Sync {
     ) -> io::Result<Option<Vec<(OsString, FileStamp)>>> {
         Ok(None)
     }
+    /// Like the full batch, restricted to names whose extension exactly
+    /// equals `extension` (without the dot, for example `xml`). A missing
+    /// entry still requires the caller's ordinary per-file lookup.
+    fn relative_directory_file_stamps_with_extension(
+        &self,
+        relative: &Path,
+        extension: &OsStr,
+    ) -> io::Result<Option<Vec<(OsString, FileStamp)>>> {
+        self.relative_directory_file_stamps(relative).map(|batch| {
+            batch.map(|entries| {
+                entries
+                    .into_iter()
+                    .filter(|(name, _)| Path::new(name).extension() == Some(extension))
+                    .collect()
+            })
+        })
+    }
     fn open_relative_regular_nofollow(&self, relative: &Path) -> io::Result<ReadFile>;
     fn read_immediate_names_with_limit(
         &self,
@@ -340,6 +357,14 @@ impl SourceDirectory {
         relative: &Path,
     ) -> io::Result<Option<Vec<(OsString, FileStamp)>>> {
         self.0.relative_directory_file_stamps(relative)
+    }
+    pub fn relative_directory_file_stamps_with_extension(
+        &self,
+        relative: &Path,
+        extension: &OsStr,
+    ) -> io::Result<Option<Vec<(OsString, FileStamp)>>> {
+        self.0
+            .relative_directory_file_stamps_with_extension(relative, extension)
     }
     pub fn open_relative_regular_nofollow(&self, relative: &Path) -> io::Result<ReadFile> {
         self.0.open_relative_regular_nofollow(relative)
@@ -488,6 +513,18 @@ pub trait SourceArtifactClassifier: Send + Sync {
         source_profile: crate::SourceProfile,
     ) -> Result<Arc<dyn BoundSourceArtifactPolicy>, String>;
 }
+
+// resource-limit: apply.namespace-depth
+// class: format
+// unit: depth
+// scope: traversal
+// value: 256
+// resource: Бюджет глубины каталогов при перечислении пространства имён apply и при удержанном чтении зарегистрированной топологии.
+// status: unproven
+// origin: #1772
+// problem: неизвестно
+// on-reach: Отказ обхода с причиной превышения глубины.
+pub const SOURCE_TREE_TRAVERSAL_MAX_DEPTH: usize = 256;
 
 /// How deep a secure tree read may descend. The number of entries, files
 /// and bytes is not limited; file bytes are held one file at a time (#1119).

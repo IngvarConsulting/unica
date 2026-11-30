@@ -48,6 +48,8 @@ permissions:
 
 # Профиль исполнителя: кнопка и ночь передают свой, тег — `release`.
 env:
+  # Synthetic failures in tests must not reach the production error project.
+  UNICA_ERROR_REPORTING: "0"
   GATE_PROFILE: ${{ inputs.profile || 'release' }}
 
 # Два выпуска не должны перемежать записи каталога, поэтому прогоны тегов идут по
@@ -160,21 +162,16 @@ jobs:
       - if: ${{ !cancelled() }}
         run: python -m pip install -r tests/ci/requirements.txt
       - if: ${{ !cancelled() }}
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: stable
-          components: rustfmt, clippy
+        uses: ./.github/actions/rust-toolchain
       - id: guards-fmt
         if: ${{ !cancelled() }}
-        run: |
-          cargo fmt --all -- --check
-          python scripts/ci/check-discovered-modules-format.py
+        run: python scripts/ci/check-discovered-modules-format.py
       # Линтер workflow. Версия закреплена; находки гейт не красят — они
       # уходят в Code Scanning, где видны по правилу и строке, и разбираются
       # отдельно. Токен нужен сетевым проверкам: подменённые коммиты, известные
       # уязвимости действий.
       - if: ${{ !cancelled() }}
-        uses: taiki-e/install-action@68a389c788b2cd04016ce8c80ee23b80d2ab3d68 # v2.88.1
+        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         timeout-minutes: 5
         with:
           tool: zizmor@1.30.0
@@ -188,7 +185,7 @@ jobs:
       # Сбой загрузки не красит гейт: это отчёт, не проверка.
       - if: ${{ !cancelled() && hashFiles('.build/zizmor.sarif') != '' }}
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
+        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:
           sarif_file: .build/zizmor.sarif
           category: zizmor
@@ -198,7 +195,7 @@ jobs:
         uses: ./.github/actions/install-nextest
         timeout-minutes: 5
       - if: ${{ !cancelled() && steps.classify.outputs.rust_required == 'true' }}
-        uses: taiki-e/install-action@68a389c788b2cd04016ce8c80ee23b80d2ab3d68 # v2.88.1
+        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         timeout-minutes: 5
         with:
           tool: clippy-sarif@0.8.0,sarif-fmt@0.8.0
@@ -268,7 +265,7 @@ jobs:
       # потерять историю оповещений.
       - if: always() && hashFiles('.build/clippy.sarif') != ''
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
+        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:
           sarif_file: .build/clippy.sarif
           category: clippy-ubuntu-latest
@@ -454,10 +451,7 @@ jobs:
                      "classification": values}, open(sys.argv[1], "w", encoding="utf-8"), indent=2)
           PY
       - if: steps.classify.outputs.rust_required == 'true'
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: stable
-          components: clippy
+        uses: ./.github/actions/rust-toolchain
       # Версия — из `.config/nextest.toml`; готовый nextest не ставится заново.
       - if: steps.classify.outputs.rust_required == 'true'
         uses: ./.github/actions/install-nextest
@@ -549,10 +543,7 @@ jobs:
           echo "::error::классификатор Windows не требует Rust"
           exit 1
       - if: steps.classify.outputs.rust_required == 'true'
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: stable
-          components: clippy
+        uses: ./.github/actions/rust-toolchain
       # Только чтение: ключ Windows (ОС входит в ключ rust-cache) пишет ночной
       # `large` джобой `Rust (windows-latest)`.
       - name: Кэш зависимостей Rust # zizmor: ignore[cache-poisoning] restore-only; кнопка читает область main, джоба ничего не публикует
@@ -655,9 +646,7 @@ jobs:
           npm install --global @openai/codex@0.145.0-alpha.18
           test "$(codex --version)" = "codex-cli 0.145.0-alpha.18"
       - id: rust-toolchain
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: stable
+        uses: ./.github/actions/rust-toolchain
       # Номер alpha есть в Cargo.lock: без этой строки каждая ночь промахивалась бы
       # мимо кэша и писала новую запись на несколько гигабайт.
       - id: lock
@@ -690,6 +679,14 @@ jobs:
           --out-dir ".build/tool-bundles/${{ matrix.target }}"
           --work-dir .build/tool-work
           --metrics-file ".build/cargo-metrics/${{ matrix.target }}.json"
+      # Компилятор образа сам выбирает набор инструкций C-кода; без проверки
+      # AVX2 доехал до выпуска и ронял загрузчик на старых CPU (#3190).
+      - name: Check linux-x64 binaries need only baseline x86-64
+        if: matrix.target == 'linux-x64'
+        run: >
+          python scripts/ci/check-linux-x64-baseline.py
+          .build/tool-bundles/linux-x64/bin/linux-x64/unica
+          .build/tool-bundles/linux-x64/bootstrap/bin/linux-x64/unica-bootstrap
       - name: Build, install, and verify local development on Windows
         if: matrix.target == 'win-x64'
         shell: bash
@@ -816,7 +813,7 @@ jobs:
             --plugin-root "$runtime_root" \
             --total-timeout-seconds 120
       - id: wire-native
-        name: Probe native package wire profile
+        name: Probe modern package wire profiles with and without Tasks
         shell: bash
         env:
           UNICA_PROVIDER_STATE_DIR: ${{ runner.temp }}/unica-p0-${{ matrix.target }}
@@ -825,13 +822,17 @@ jobs:
           set -euo pipefail
           executable=".build/tool-bundles/$TARGET/bin/$TARGET/unica"
           if [ "$TARGET" = "win-x64" ]; then executable="${executable}.exe"; fi
-          python scripts/ci/probe-unica-wire.py \
-            --binary "$executable" \
-            --protocol-version 2026-07-28 \
-            --tasks-capability on \
-            --profile native \
-            --target "$TARGET" \
-            --output ".build/p0-wire/native-$TARGET.json"
+          for profile in native direct; do
+            tasks=off
+            if [ "$profile" = native ]; then tasks=on; fi
+            python scripts/ci/probe-unica-wire.py \
+              --binary "$executable" \
+              --protocol-version 2026-07-28 \
+              --tasks-capability "$tasks" \
+              --profile "$profile" \
+              --target "$TARGET" \
+              --output ".build/p0-wire/$profile-$TARGET.json"
+          done
       - id: wire-compat
         name: Probe compatibility package wire profile
         shell: bash
@@ -1232,7 +1233,7 @@ jobs:
       # Джоба идёт только на теге и при перезапуске дописывает ассеты к уже
       # созданному релизу; переход на `gh release` — вместе с репетицией релиза.
       - name: Publish the release assets # zizmor: ignore[superfluous-actions] замена на gh release требует репетиции на теге
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           generate_release_notes: true
@@ -1532,6 +1533,7 @@ jobs:
           rules=rules/scripts/ci/release-channel.py
           codex=.agents/plugins/marketplace.json
           claude=.claude-plugin/marketplace.json
+          zcode=.zcode-plugin/marketplace.json
           gh repo clone IngvarConsulting/unica-marketplace marketplace
           git -C marketplace config user.name unica-release-bot
           git -C marketplace config user.email actions@users.noreply.github.com
@@ -1557,21 +1559,11 @@ jobs:
               git -C marketplace checkout -q -B next origin/main
               seed="$(served_ref)"
               python3 "$rules" write-catalogs next "$seed" marketplace marketplace
-              git -C marketplace add "$codex" "$claude"
+              git -C marketplace add "$codex" "$claude" "$zcode"
               git -C marketplace commit -q -m "next: start from main at ${seed}"
             fi
-            kept="$(mktemp -d)"
-            cp -R marketplace/plugins/unica "$kept/unica"
-            cp "marketplace/$codex" "$kept/codex.json"
-            cp "marketplace/$claude" "$kept/claude.json"
-            git -C marketplace rm -r -q .
-            git -C marketplace checkout -q origin/main -- .
-            rm -rf marketplace/plugins/unica
-            mkdir -p marketplace/plugins "marketplace/$(dirname "$codex")" "marketplace/$(dirname "$claude")"
-            cp -R "$kept/unica" marketplace/plugins/unica
-            cp "$kept/codex.json" "marketplace/$codex"
-            cp "$kept/claude.json" "marketplace/$claude"
-            git -C marketplace add -A
+            git -C marketplace restore --source=origin/main --staged --worktree -- . \
+              ':(exclude)plugins/unica' ":(exclude)$codex" ":(exclude)$claude" ":(exclude)$zcode" ':(exclude)index.json'
             if ! git -C marketplace diff --cached --quiet; then
               git -C marketplace commit -q -m "next: follow main outside the served plugin"
             fi
@@ -1932,6 +1924,7 @@ jobs:
           rules=rules/scripts/ci/release-channel.py
           codex=.agents/plugins/marketplace.json
           claude=.claude-plugin/marketplace.json
+          zcode=.zcode-plugin/marketplace.json
           # The release both host catalogs in the working tree serve; they must
           # agree. The value is always assigned before use, so a failed read
           # stops the job instead of passing an empty ref for a first
@@ -1949,21 +1942,11 @@ jobs:
               git -C marketplace checkout -q -B next origin/main
               seed="$(served_ref)"
               python3 "$rules" write-catalogs next "$seed" marketplace marketplace
-              git -C marketplace add "$codex" "$claude"
+              git -C marketplace add "$codex" "$claude" "$zcode"
               git -C marketplace commit -q -m "next: start from main at ${seed}"
             fi
-            kept="$(mktemp -d)"
-            cp -R marketplace/plugins/unica "$kept/unica"
-            cp "marketplace/$codex" "$kept/codex.json"
-            cp "marketplace/$claude" "$kept/claude.json"
-            git -C marketplace rm -r -q .
-            git -C marketplace checkout -q origin/main -- .
-            rm -rf marketplace/plugins/unica
-            mkdir -p marketplace/plugins "marketplace/$(dirname "$codex")" "marketplace/$(dirname "$claude")"
-            cp -R "$kept/unica" marketplace/plugins/unica
-            cp "$kept/codex.json" "marketplace/$codex"
-            cp "$kept/claude.json" "marketplace/$claude"
-            git -C marketplace add -A
+            git -C marketplace restore --source=origin/main --staged --worktree -- . \
+              ':(exclude)plugins/unica' ":(exclude)$codex" ":(exclude)$claude" ":(exclude)$zcode" ':(exclude)index.json'
             if ! git -C marketplace diff --cached --quiet; then
               git -C marketplace commit -q -m "next: follow main outside the served plugin"
             fi
@@ -1991,7 +1974,8 @@ jobs:
             target=stable
             if [ "$branch" = next ]; then target=next; fi
             python3 "$rules" write-catalogs "$target" "$RELEASE_TAG" payload marketplace
-            git -C marketplace add "$codex" "$claude"
+            python3 "$rules" write-dsh-index "$target" "$RELEASE_TAG" marketplace
+            git -C marketplace add "$codex" "$claude" "$zcode" index.json
             if git -C marketplace diff --cached --quiet; then
               echo "${branch} already serves ${RELEASE_TAG}"
             else

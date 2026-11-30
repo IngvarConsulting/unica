@@ -5,19 +5,21 @@ exclude = ["crates/unica-research"]
 resolver = "2"
 
 [workspace.package]
-version = "0.15.0-rc.1"
+version = "0.18.0"
 edition = "2021"
 license = "LGPL-3.0-or-later"
 repository = "https://github.com/IngvarConsulting/unica"
 
 [workspace.dependencies]
+sentry = { version = "=0.49.6", default-features = false, features = ["panic", "backtrace"] }
 base64 = "0.22.1"
 # Keep these revisions aligned with the bundled analyzer in tools.lock.json.
-bsl-parser = { package = "parser", git = "https://github.com/itrous/bsl-analyzer", rev = "0a82ed78e597dc3ffb1bbaebc66a98974a988435" }
-bsl-syntax = { package = "syntax", git = "https://github.com/itrous/bsl-analyzer", rev = "0a82ed78e597dc3ffb1bbaebc66a98974a988435" }
+bsl-parser = { package = "parser", git = "https://github.com/itrous/bsl-analyzer", rev = "c6a79df039efbcc4465ed05539ff136fae9c31db" }
+bsl-syntax = { package = "syntax", git = "https://github.com/itrous/bsl-analyzer", rev = "c6a79df039efbcc4465ed05539ff136fae9c31db" }
 diffy = "0.5.0"
 fs2 = "0.4"
 jsonschema = { version = "0.30", default-features = false }
+fluent-uri = "=0.3.2"
 flate2 = "1"
 libc = "0.2"
 # MCP transport is owned by the official Rust SDK (ADR-0013); macros stay off
@@ -61,11 +63,11 @@ regex = "1"
 # строит искатель заново на каждый вызов. Уже в графе через regex/aho-corasick.
 memchr = "2.8"
 regex-syntax = "0.8"
-ureq = { version = "2.12", features = ["json"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "gzip"] }
+bytes = "1"
 rustls = { version = "0.23.27", default-features = false, features = ["std", "ring", "tls12", "logging"] }
 rustls-platform-verifier = "0.7"
-# Запас, когда в хранилище ОС нет ни одного корня; тот же набор, что был
-# у ureq по умолчанию.
+# Запас, когда в хранилище ОС нет ни одного корня.
 webpki-roots = "1"
 # Только для стендов TLS в тестах: корень и сертификат сервера на лету.
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
@@ -116,7 +118,3 @@ opt-level = 1
 
 [profile.dev.package.sha2]
 opt-level = 3
-
-[patch.crates-io]
-# Preserve completed HTTP responses when connection reuse preparation fails.
-ureq = { path = "vendor/ureq" }

@@ -106,6 +106,8 @@ pub enum ModuleRouteKind {
     CommonCommand,
     NestedForm,
     NestedCommand,
+    /// A module of a nested object that declares its place in its owner.
+    NestedObject,
     Service,
     Bot,
     WebSocketClient,
@@ -191,6 +193,7 @@ pub fn has_direct_module_route(owner_kind: NodeKind, role: ModuleRole) -> bool {
                 | NodeKind::AccumulationRegister
                 | NodeKind::AccountingRegister
                 | NodeKind::CalculationRegister
+                | NodeKind::Sequence
         ),
         ModuleRole::ValueManager => owner_kind == NodeKind::Constant,
         _ => false,
@@ -198,6 +201,19 @@ pub fn has_direct_module_route(owner_kind: NodeKind, role: ModuleRole) -> bool {
 }
 
 pub fn has_nested_module_route(owner_kind: NodeKind) -> bool {
+    has_nested_module_role(owner_kind, ModuleRole::Form)
+        || has_nested_module_role(owner_kind, ModuleRole::Command)
+}
+
+/// Nested roles share their owner matrix with physical source layouts.
+/// Settings storage has forms, but does not declare nested commands.
+pub fn has_nested_module_role(owner_kind: NodeKind, role: ModuleRole) -> bool {
+    if owner_kind == NodeKind::SettingsStorage {
+        return role == ModuleRole::Form;
+    }
+    if !matches!(role, ModuleRole::Form | ModuleRole::Command) {
+        return false;
+    }
     matches!(
         owner_kind,
         NodeKind::Document
@@ -230,7 +246,7 @@ fn module_projection_suffix_is_valid(suffix: &[AddressSegment], role: ModuleRole
         [branch]
             if matches!(
                 branch.kind(),
-                NodeKind::Method | NodeKind::Interface | NodeKind::Event
+                NodeKind::Method | NodeKind::Interface | NodeKind::Event | NodeKind::Variable
             ) =>
         {
             true
@@ -239,7 +255,8 @@ fn module_projection_suffix_is_valid(suffix: &[AddressSegment], role: ModuleRole
             if method.kind() == NodeKind::Method
                 && method.name().is_some()
                 && (projection.kind() == NodeKind::Body
-                    || (projection.kind() == NodeKind::Binding && role == ModuleRole::Form))
+                    || (projection.kind() == NodeKind::Binding
+                        && matches!(role, ModuleRole::Form | ModuleRole::Common)))
                 && projection.name().is_none() =>
         {
             true
@@ -257,6 +274,9 @@ fn module_projection_suffix_is_valid(suffix: &[AddressSegment], role: ModuleRole
 }
 
 pub(crate) fn module_route_for_segments(segments: &[AddressSegment]) -> Option<ModuleRoute> {
+    if let Some(route) = nested_object_module(segments) {
+        return Some(route);
+    }
     match segments {
         [owner] if owner.name().is_some() && owner.kind() == NodeKind::CommonModule => Some(route(
             NodeKind::CommonModule,
@@ -318,11 +338,43 @@ fn direct_or_named_module(owner: NodeKind, raw_role: &str) -> Option<ModuleRoute
     }
 }
 
-fn nested_module(owner: NodeKind, child: NodeKind, raw_role: &str) -> Option<ModuleRoute> {
-    if !has_nested_module_route(owner) {
+/// `<Владелец>.<Имя>{.<Вид>.<Имя>}.Module.<Роль>` where every nested link is
+/// a kind that declares its place in the previous one and the role is one of
+/// the modules the last kind declares.
+fn nested_object_module(segments: &[AddressSegment]) -> Option<ModuleRoute> {
+    let [chain @ .., module] = segments else {
+        return None;
+    };
+    if chain.len() < 2 || module.kind() != NodeKind::Module {
         return None;
     }
-    match (child, ModuleRole::from_semantic_name(raw_role)?) {
+    if chain.iter().any(|segment| segment.name().is_none()) {
+        return None;
+    }
+    let mut place = None;
+    for pair in chain.windows(2) {
+        place = Some(crate::kinds::nested_place(
+            pair[0].kind().as_str(),
+            pair[1].kind().as_str(),
+        )?);
+    }
+    let role = ModuleRole::from_semantic_name(module.name()?)?;
+    let terminal = format!("{}Module", role.as_str());
+    place?.modules.contains(&terminal.as_str()).then(|| {
+        route(
+            chain[chain.len() - 1].kind(),
+            role,
+            ModuleRouteKind::NestedObject,
+        )
+    })
+}
+
+fn nested_module(owner: NodeKind, child: NodeKind, raw_role: &str) -> Option<ModuleRoute> {
+    let role = ModuleRole::from_semantic_name(raw_role)?;
+    if !has_nested_module_role(owner, role) {
+        return None;
+    }
+    match (child, role) {
         (NodeKind::Form, ModuleRole::Form) => {
             Some(route(owner, ModuleRole::Form, ModuleRouteKind::NestedForm))
         }
@@ -366,7 +418,6 @@ mod tests {
             "main:CommonForm.Main.Module.Form.Binding",
             "main:CommonForm.Main.Module.Form.Method.Handler.Binding.Name",
             "main:CommonForm.Main.Module.Form.Method.Handler.Binding.Event.OnOpen",
-            "main:CommonModule.Main.Method.Handler.Binding",
             "main:Catalog.Main.Module.Object.Method.Handler.Binding",
         ] {
             let module = QualifiedAddress::parse(at)
@@ -375,6 +426,17 @@ mod tests {
                 .and_then(module_prefix_route);
             assert_eq!(module, None, "{at}");
         }
+    }
+
+    /// rule: CTR.SOURCE.QUALIFIED-LOGICAL-ADDRESS
+    #[test]
+    fn binding_is_addressable_on_a_common_module_method() {
+        let address =
+            QualifiedAddress::parse("main:CommonModule.Main.Method.Handler.Binding").unwrap();
+        assert_eq!(
+            module_prefix_route(&address).unwrap().role(),
+            ModuleRole::Common
+        );
     }
 
     /// Очередь держит один прямой модуль — менеджера. Модуля объекта у неё
@@ -400,6 +462,45 @@ mod tests {
         }
     }
 
+    /// Модули вложенных объектов внешнего источника адресуются на полной
+    /// глубине; владелец маршрута — сам вложенный объект.
+    #[test]
+    fn external_data_source_nested_objects_route_their_declared_modules() {
+        use crate::address::NodeKind;
+        for (raw, owner, role) in [
+            (
+                "main:ExternalDataSource.S.Table.T.Module.RecordSet",
+                NodeKind::Table,
+                ModuleRole::RecordSet,
+            ),
+            (
+                "main:ВнешнийИсточникДанных.S.Куб.C.Module.Manager",
+                NodeKind::Cube,
+                ModuleRole::Manager,
+            ),
+            (
+                "main:ExternalDataSource.S.Cube.C.DimensionTable.D.Module.Object",
+                NodeKind::DimensionTable,
+                ModuleRole::Object,
+            ),
+        ] {
+            let route = module_route(&QualifiedAddress::parse(raw).unwrap()).unwrap();
+            assert_eq!((route.owner_kind(), route.role()), (owner, role), "{raw}");
+        }
+        for absent in [
+            "main:ExternalDataSource.S.Cube.C.Module.Object",
+            "main:ExternalDataSource.S.Function.F.Module.Object",
+            "main:ExternalDataSource.S.Cube.C.DimensionTable.D.Module.RecordSet",
+            "main:Catalog.S.Table.T.Module.Object",
+        ] {
+            let at = QualifiedAddress::parse(absent);
+            assert!(
+                at.map_or(true, |at| module_route(&at).is_none()),
+                "{absent}"
+            );
+        }
+    }
+
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Oracle {
@@ -412,6 +513,27 @@ mod tests {
         at: String,
         exists: bool,
         role: Option<String>,
+    }
+
+    #[test]
+    fn settings_storage_routes_only_the_form_role_of_nested_forms() {
+        for (raw, expected) in [
+            ("main:SettingsStorage.User.Form.Save.Module.Form", true),
+            ("main:SettingsStorage.User.Module.Manager", true),
+            (
+                "main:SettingsStorage.User.Command.Open.Module.Command",
+                false,
+            ),
+            ("main:SettingsStorage.User.Form.Save.Module.Command", false),
+            ("main:SettingsStorage.User.Form.Save.Module.Object", false),
+            (
+                "main:SettingsStorage.User.Template.Layout.Module.Form",
+                false,
+            ),
+        ] {
+            let at = QualifiedAddress::parse(raw).unwrap();
+            assert_eq!(module_route(&at).is_some(), expected, "{raw}");
+        }
     }
 
     #[test]

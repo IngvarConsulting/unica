@@ -49,7 +49,10 @@ fn assert_purpose_values(data: &serde_json::Value) {
     );
     assert_eq!(
         properties["usedMobileApplicationFunctionalities"],
-        json!(["Biometrics", "OSBackup"])
+        json!([
+            {"functionality": "Location", "use": false},
+            {"functionality": "Biometrics", "use": true}
+        ])
     );
     assert_eq!(properties["includeHelpInContents"], false);
 }
@@ -87,7 +90,7 @@ fn medium_large_configuration_preserves_purpose_values() {
     assert_eq!(streamed, ordinary);
 }
 
-/// Only mobile capabilities have platform defaults for absent values.
+/// Empty lists are known empty; missing properties remain explicitly unknown.
 /// rule: INV.SOURCE.METADATA-OBJECT-FACTS
 #[test]
 fn configuration_purpose_properties_distinguish_empty_and_absent_values() {
@@ -95,9 +98,9 @@ fn configuration_purpose_properties_distinguish_empty_and_absent_values() {
     for (values, expected) in [
         (
             "<UsePurposes/><DefaultRoles/><UsedMobileApplicationFunctionalities/><IncludeHelpInContents>true</IncludeHelpInContents>",
-            json!([[], [], ["Biometrics", "OSBackup"], true]),
+            json!([[], [], [], true]),
         ),
-        ("", json!([null, null, ["Biometrics", "OSBackup"], null])),
+        ("", json!([null, null, null, null])),
     ] {
         let xml = format!(
             r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="30930000-0000-4000-8000-000000000001"><Properties><Name>EmptyPurpose</Name>{values}</Properties><ChildObjects/></Configuration></MetaDataObject>"#
@@ -137,6 +140,24 @@ fn medium_configuration_purpose_damage_is_visible_in_both_readers() {
             "<app:functionality><app:functionality>Location",
             "<app:functionality>unexpected<app:functionality>Location",
         ),
+        (
+            "</UsedMobileApplicationFunctionalities>",
+            "<app:unknownListMember/></UsedMobileApplicationFunctionalities>",
+        ),
+        (
+            "<app:permissionMessage>",
+            "<app:permissionMessage xmlns:app=\"urn:foreign\">",
+        ),
+        (
+            "</app:permissionMessage>",
+            "</app:permissionMessage><app:functionality><app:functionality>Location</app:functionality><app:use>true</app:use></app:functionality>",
+        ),
+        ("<app:permission>Location</app:permission>", ""),
+        ("<app:permission>Location</app:permission>", "<app:permission>Unknown</app:permission>"),
+        ("<app:permission>Location</app:permission>", "<app:permission> Location </app:permission>"),
+        ("<v8:lang>en</v8:lang>", "<v8:lang>en us</v8:lang>"),
+        ("<v8:lang>en</v8:lang>", "<v8:lang>&#160;en</v8:lang>"),
+        ("<v8:lang>en</v8:lang>", "<v8:unknown/>"),
         ("Role.Operator", "Catalog.Operator"),
         ("<UsePurposes>", "<UsePurposes/><UsePurposes>"),
         (

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from scripts.ci.prepared_binary import binary_path, ensure_binary
+from scripts.ci.temp_tree import temp_tree
 
 import collections
 import importlib.util
@@ -10,7 +11,6 @@ import json
 import re
 import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 
@@ -228,7 +228,7 @@ class ToolSurfaceLedgerTests(unittest.TestCase):
     def test_canonical_subject_schemas_have_only_logical_inputs(self) -> None:
         tools = {tool["name"]: tool for tool in self.tools}
         expected_properties = {
-            "unica.view": {"at", "limit", "cursor"},
+            "unica.view": {"at", "limit", "cursor", "offset", "from"},
             "unica.apply": {"at", "ops", "executionToken"},
             # Единственный инструмент, которому путь на входе разрешён:
             # аварийный мост затем и заведён, чтобы путь не просачивался
@@ -292,7 +292,7 @@ class ToolSurfaceLedgerTests(unittest.TestCase):
         self.assertEqual(failures, [])
         self.assertTrue(examples, "no published runtime JSON examples were checked")
 
-        with tempfile.TemporaryDirectory() as temporary:
+        with temp_tree("unica-run-dictionary-") as temporary:
             root = Path(temporary).resolve()
             workspace = root / "workspace"
             state = root / "state"
@@ -303,18 +303,25 @@ class ToolSurfaceLedgerTests(unittest.TestCase):
                 response = server.call("unica.run", {})
             finally:
                 server.close()
-                server.reader.join(timeout=10)
-                server.process.stdout.close()
 
         self.assertIsNotNone(response)
         result = response["result"]["structuredContent"]
         self.assertTrue(result["ok"], result)
         self.assertNotIn("rev", result)
         operations = {operation["op"]: operation for operation in result["data"]["operations"]}
+        self.assertIn("launch", operations)
+        self.assertEqual("debug-server.start" in operations, "debug-server.stop" in operations)
+        self.assertNotIn("debug-server.prepare", operations)
+        if "debug-server.start" in operations:
+            start = operations["debug-server.start"]
+            self.assertEqual(start["contractVersion"], 2)
+            self.assertEqual(set(start["argsSchema"]["properties"]), {"ownerPid"})
+        terminal_operations = {"launch", "debug-server.start", "debug-server.stop"}
         for name, contract in operations.items():
             with self.subTest(operation=name, contract="execution mode"):
+                self.assertEqual(contract["execution"], "terminal" if name in terminal_operations else "previewApply")
                 self.assertIs(contract["previewRequired"], False)
-                self.assertIs(contract["dryRunRequired"], name != "launch")
+                self.assertIs(contract["dryRunRequired"], name not in terminal_operations)
                 self.assertNotIn("ifRevRequiredOnApply", contract)
         for document, arguments in examples:
             operation = arguments.get("op")
@@ -371,6 +378,18 @@ class SurfaceCopiesAgreeTests(unittest.TestCase):
             sorted(ledger),
             f"{BOOTSTRAP_VERIFICATION} расходится с {LEDGER}",
         )
+
+    def test_bootstrap_task_helpers_match_the_catalog_without_native_tasks(self) -> None:
+        # rule: CTR.WIRE.CANONICAL-TOOL-PROFILES
+        # Именно эти имена отличают каталог без Tasks от восьми основных.
+        source = BOOTSTRAP_VERIFICATION.read_text(encoding="utf-8")
+        block = re.search(
+            r"COMPATIBILITY_TASK_TOOLS: \[&str; (\d+)\] =\s*\[(.*?)\];", source, re.S
+        )
+        self.assertIsNotNone(block, f"нет COMPATIBILITY_TASK_TOOLS в {BOOTSTRAP_VERIFICATION}")
+        names = re.findall(r'"(unica\.[a-z0-9.]+)"', block.group(2))
+        self.assertEqual(int(block.group(1)), len(names))
+        self.assertEqual(sorted(names), sorted(TASK_COMPATIBILITY), str(BOOTSTRAP_VERIFICATION))
 
 
 # Имя инструмента в тексте: `unica.view`, `unica.task.get`. Перед ним не стоит

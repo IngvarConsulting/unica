@@ -8,7 +8,7 @@
 - `cargo test -p <крейт> --tests --no-fail-fast`: библиотеку, интеграционные
   цели и бинари, сначала у затронутых крейтов, затем у зависимых;
 - Clippy всего workspace, как ворота PR, когда затронут хоть один крейт;
-- `cargo fmt --all --check` и `scripts/ci/check-discovered-modules-format.py`;
+- `scripts/ci/check-discovered-modules-format.py` для всех Rust-файлов крейтов;
 - `scripts/ci/check-version-contract.py`;
 - `scripts/ci/open_marks.py pr`: пометки незакрытого называют открытые задачи
   (нужен `gh`); с `--description-file` — и не те, что закрывает этот PR;
@@ -64,7 +64,7 @@ from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
+from typing import Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -102,7 +102,7 @@ class Check:
     """Одна проверка. `key` одинаков на ветке и на базе."""
 
     key: str
-    kind: str  # test | clippy | fmt | modules-fmt | version-contract | open-marks | removed-tests | python
+    kind: str  # test | clippy | fmt | version-contract | open-marks | removed-tests | python
     target: str = ""  # пакет, каталог крейта, набор Python или файл описания PR
     base: str = ""  # для `removed-tests`: от какой ревизии считать исчезнувшее
 
@@ -122,8 +122,6 @@ class Check:
         if self.kind == "removed-tests":
             return [python, "scripts/ci/removed_tests.py", "--base", self.base, "--description-file", self.target]
         if self.kind == "fmt":
-            return ["cargo", "fmt", "--all", "--check"]
-        if self.kind == "modules-fmt":
             return [python, "scripts/ci/check-discovered-modules-format.py"]
         if self.kind == "python":
             return [python, "-m", "unittest", "discover", "-s", self.target, "-v"]
@@ -319,7 +317,7 @@ def parse(check: Check, output: str, returncode: int, root: Path) -> Result:
         return parse_libtest(output, returncode)
     if check.kind == "clippy":
         return parse_clippy(output, returncode, root)
-    if check.kind in ("fmt", "modules-fmt"):
+    if check.kind == "fmt":
         return parse_fmt(output, returncode, root)
     if check.kind in ("version-contract", "open-marks"):
         return parse_script(output, returncode)
@@ -978,7 +976,6 @@ def plan(crates: Sequence[str], packages: Dict[str, Package], base: str = "",
     if touched:
         checks.append(Check("clippy", "clippy"))
     checks.append(Check("fmt", "fmt"))
-    checks.append(Check("modules-fmt", "modules-fmt"))
     checks.append(Check("version-contract", "version-contract"))
     checks.append(Check("open-marks", "open-marks", description or ""))
     if description is not None:
@@ -1269,6 +1266,16 @@ def crash_report(unverified: Dict[str, List[str]], crash_logs: Dict[str, Path], 
     return lines
 
 
+def check_env(environ: Mapping[str, str]) -> Dict[str, str]:
+    """Окружение шагов гейта. Cargo собирает без инкремента, как CI
+    (`dtolnay/rust-toolchain` выставляет `CARGO_INCREMENTAL=0`): иначе `debug/incremental`
+    в каталоге исполнителя растёт с каждым прогоном, а ни гейт, ни CI его не читают.
+    Явно заданное значение остаётся."""
+    env = {**environ, "PYTHONUTF8": "1"}
+    env.setdefault("CARGO_INCREMENTAL", "0")
+    return env
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--base", default="origin/main", help="ветка базы, по умолчанию origin/main")
@@ -1281,7 +1288,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print("pre-ready-check: задайте CARGO_TARGET_DIR — свой каталог сборки исполнителя", file=sys.stderr)
         return 2
     cache_dir = cargo_target_dir(REPO_ROOT).resolve() / CACHE_DIR_NAME
-    env = {**os.environ, "PYTHONUTF8": "1"}
+    env = check_env(os.environ)
     try:
         claim_target(cache_dir.parent, REPO_ROOT)
         base = git(REPO_ROOT, "merge-base", args.base, "HEAD").strip()

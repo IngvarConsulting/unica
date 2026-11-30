@@ -752,14 +752,15 @@ pub fn typed_operations_write_multilingual_text(operations: &[MetaEditOperation]
         // Every language of a full multilingual value is named by the caller.
         MetaEditOperation::SetProperties { values } => {
             values.entries().iter().any(|(key, value)| {
-                *key == MetaPropertyKey::Synonym && matches!(value, MetaPropertyValue::String(_))
+                key.is_localized() && matches!(value, MetaPropertyValue::String(_))
             })
         }
         MetaEditOperation::Add { .. } => true,
         // A listed synonym names all its languages itself.
         MetaEditOperation::Update { .. } => false,
         // A copy carries the source's own translations, never new text.
-        MetaEditOperation::Remove { .. }
+        MetaEditOperation::SetOwnerFillingValue { .. }
+        | MetaEditOperation::Remove { .. }
         | MetaEditOperation::Copy { .. }
         | MetaEditOperation::EditRelations { .. }
         | MetaEditOperation::AddHelp { .. }
@@ -957,7 +958,8 @@ pub fn validate_typed_event_source_final_state(
 }
 pub fn typed_operation_name(operation: &MetaEditOperation) -> &'static str {
     match operation {
-        MetaEditOperation::SetProperties { .. } => "setProperties",
+        MetaEditOperation::SetProperties { .. }
+        | MetaEditOperation::SetOwnerFillingValue { .. } => "setProperties",
         MetaEditOperation::Add { .. } => "add",
         MetaEditOperation::Update { .. } => "update",
         MetaEditOperation::Remove { .. } => "remove",
@@ -983,6 +985,7 @@ pub fn typed_operation_target(
     let base = format!("{kind}.{name}");
     Ok(match operation {
         MetaEditOperation::SetProperties { .. } => format!("{base}.properties"),
+        MetaEditOperation::SetOwnerFillingValue { .. } => format!("{base}.StandardAttribute.Owner"),
         MetaEditOperation::Add {
             collection, scope, ..
         }
@@ -1063,6 +1066,9 @@ pub fn typed_operation_effect_value(
     })?;
     let properties = unica_xml_format::read::child_element(object, "Properties");
     let value = match operation {
+        MetaEditOperation::SetOwnerFillingValue { .. } => serde_json::json!({
+            "FillFromFillingValue": crate::owner_filling::observe(xml)?.0
+        }),
         MetaEditOperation::AddHelp { lang } => serde_json::json!({"lang": lang}),
         MetaEditOperation::SetProperties { values } => {
             let observed = super::info::typed_properties(properties, kind);
@@ -1100,14 +1106,14 @@ pub fn typed_operation_effect_value(
                     );
                     continue;
                 }
-                if *key == MetaPropertyKey::Synonym {
+                if key.is_localized() {
                     let properties = properties.ok_or_else(|| {
-                        synonym_update_error("metadata Synonym has no Properties".to_string())
+                        synonym_update_error(format!("metadata {public_key} has no Properties"))
                     })?;
                     let value = super::info_projection::localized_property_as_nstr(
                         properties,
                         kind.as_str(),
-                        "Synonym",
+                        &public_key,
                     )
                     .map_err(synonym_update_error)?
                     .unwrap_or_default();
@@ -1401,6 +1407,10 @@ where
         // post-image.
         MetaEditOperation::AddHelp { .. } => {
             counts.added += 1;
+        }
+        MetaEditOperation::SetOwnerFillingValue { enabled } => {
+            crate::owner_filling::apply(xml_text, *enabled)?;
+            counts.modified += 1;
         }
         MetaEditOperation::SetProperties { values } => {
             apply_typed_properties(xml_text, values, lang)?;
@@ -1869,7 +1879,7 @@ pub fn apply_typed_properties(
                     Some("values.Type"),
                 ))
             }
-            (MetaPropertyKey::Synonym, MetaPropertyValue::String(value)) => {
+            (key, MetaPropertyValue::String(value)) if key.is_localized() => {
                 unica_xml_format::localized::replace_language_value(
                     parsed_body,
                     property,
@@ -1887,7 +1897,7 @@ pub fn apply_typed_properties(
                     format!("{indent}{opening}>{escaped}</{qname}>")
                 }
             }
-            (MetaPropertyKey::Synonym, MetaPropertyValue::Localized(items)) => {
+            (key, MetaPropertyValue::Localized(items)) if key.is_localized() => {
                 let values = items
                     .iter()
                     .map(|item| (item.language.clone(), item.content.clone()))
@@ -1908,6 +1918,14 @@ pub fn apply_typed_properties(
             }
             (MetaPropertyKey::Comment, MetaPropertyValue::String(value)) if value.is_empty() => {
                 format!("{indent}{opening}/>")
+            }
+            // Чтение XML нормализует литеральный CR; ссылка сохраняет
+            // переводы строк комментария такими, какими их передали.
+            (MetaPropertyKey::Comment, MetaPropertyValue::String(value)) => {
+                format!(
+                    "{indent}{opening}>{}</{qname}>",
+                    unica_xml_format::text::escape_xml(value).replace('\r', "&#13;")
+                )
             }
             (_, MetaPropertyValue::String(value)) => {
                 format!(
@@ -3208,7 +3226,6 @@ pub fn narrow_observed_metadata_type(
     observed: unica_metadata::ObservedMetadataType,
 ) -> Result<MetadataType, MetaDiagnostic> {
     MetadataType::try_from(observed).map_err(|mut diagnostic| {
-        diagnostic.code = MetaDiagnosticCode::ValidationFailed;
         diagnostic.message =
             "existing metadata type is outside the public mutation algebra".to_string();
         diagnostic.field = Some("type".to_string());
@@ -3270,6 +3287,32 @@ where
         .descendants()
         .find(|node| node.is_element() && node.range().start == source_range.start)
         .expect("the found member is an element of the same text");
+    let ambiguous_name = |parent: roxmltree::Node<'_, '_>, tag: &str, name: &str| {
+        unica_xml_format::read::child_elements(parent, tag)
+            .into_iter()
+            .filter(|node| {
+                meta_edit_child_object_name(*node)
+                    .is_some_and(|candidate| metadata_name_eq(&candidate, name))
+            })
+            .take(2)
+            .count()
+            > 1
+    };
+    let parent = source.parent().expect("a member has its collection");
+    if ambiguous_name(parent, tag, &source_name) {
+        return Err(unsupported("the source member name is ambiguous"));
+    }
+    if let Some(section_name) = scope {
+        let section = parent
+            .parent()
+            .expect("a scoped member has its tabular section");
+        if section
+            .parent()
+            .is_some_and(|owner| ambiguous_name(owner, "TabularSection", section_name))
+        {
+            return Err(unsupported("the source tabular section name is ambiguous"));
+        }
+    }
     let elements = source
         .children()
         .filter(|child| child.is_element())
@@ -3288,7 +3331,7 @@ where
     if source
         .attributes()
         .any(|attribute| attribute.name() != "uuid")
-        || properties.descendants().skip(1).any(|node| {
+        || properties.descendants().any(|node| {
             node.is_element()
                 && node
                     .attributes()
@@ -3323,9 +3366,11 @@ where
             format!("{object_kind}.{object_name}.TabularSection.{section}.{tag}.{source_name}")
         }
         None => format!("{object_kind}.{object_name}.{tag}.{source_name}"),
-    };
+    }
+    .to_lowercase();
     // A longer name such as `…Attribute.СвойствоДоп` is a neighbour.
     let names_itself = |value: &str| {
+        let value = value.to_lowercase();
         value.match_indices(own_path.as_str()).any(|(at, _)| {
             !value[at + own_path.len()..]
                 .chars()
@@ -3368,7 +3413,6 @@ where
     copy.push_str(&text[name_range.end..]);
     // The copy follows the last member of the collection with the layout
     // observed in front of it.
-    let parent = source.parent().expect("a member has its collection");
     let last = unica_xml_format::read::child_elements(parent, tag)
         .into_iter()
         .last()
@@ -4784,9 +4828,10 @@ mod export_format_tests {
                 event_handler: None,
                 dependencies: Vec::new(),
                 language: "ru".to_owned(),
+                new_language_code: None,
             };
             let (catalog, _) = crate::template_catalog::minimal_metadata_xml(
-                MetadataKind::Catalog,
+                unica_metadata::CreatableKind::Typed(MetadataKind::Catalog),
                 "New",
                 version,
                 &context,
@@ -4831,9 +4876,10 @@ mod export_format_tests {
                 event_handler: None,
                 dependencies: Vec::new(),
                 language: "ru".to_owned(),
+                new_language_code: None,
             };
             let (report, _) = crate::template_catalog::minimal_metadata_xml(
-                MetadataKind::Report,
+                unica_metadata::CreatableKind::Typed(MetadataKind::Report),
                 "New",
                 version,
                 &context,

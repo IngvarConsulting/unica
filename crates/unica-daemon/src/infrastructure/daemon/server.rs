@@ -277,7 +277,9 @@ fn operation_address_outside_view(request: &InvocationRequest) -> Option<DomainR
     let address = candidates.into_iter().find_map(|(location, raw)| {
         let raw = raw?;
         let parsed = unica_address::address::QualifiedAddress::parse(&raw).ok()?;
-        let what = if parsed.operation_query().is_some() {
+        let what = if parsed.is_configuration_relation() {
+            "a configuration-relation"
+        } else if parsed.operation_query().is_some() {
             "an operation-dictionary"
         } else if parsed.property_query().is_some() {
             // Свойство узла (#2088) — не узел исходников: проверять, менять
@@ -297,7 +299,9 @@ fn operation_address_outside_view(request: &InvocationRequest) -> Option<DomainR
     result.next.push(serde_json::json!({
         "tool": "unica.view",
         "args": {"at": address},
-        "reason": if what == "a node-property" {
+        "reason": if what == "a configuration-relation" {
+            "ссылки конфигурации читает view"
+        } else if what == "a node-property" {
             "свойство узла читает view"
         } else {
             "контракт операции читает view"
@@ -754,7 +758,12 @@ enum ActorBoundCanonicalInvocationState {
     /// Терминальный запуск клиента: как выгрузка, готовится до admission
     /// PlatformXml и известен длинным по внешнему процессу.
     ClientRun {
-        launch: Arc<super::v13_client_run::PreparedClientRun>,
+        launch: Arc<super::v13_client_run::PreparedTerminalRun>,
+        workspace_identity_hash: unica_execution_contract::invocation::SafeIdentityHash,
+        delivery: RunEngineDelivery,
+    },
+    InfobaseCheck {
+        check: Arc<super::v13_infobase_check::PreparedInfobaseCheck>,
         workspace_identity_hash: unica_execution_contract::invocation::SafeIdentityHash,
         delivery: RunEngineDelivery,
     },
@@ -779,7 +788,7 @@ enum ActorBoundCanonicalInvocationState {
         export: Arc<super::v13_source_export::PreparedSourceExport>,
         source_writes: SourceWriteLane,
         workspace_identity_hash: unica_execution_contract::invocation::SafeIdentityHash,
-        delivery: RunEngineDelivery,
+        delivery: Option<RunEngineDelivery>,
     },
     /// Сборка CF/CFE из исходников: previewApply с забором, известна длинной
     /// по внешнему процессу.
@@ -826,7 +835,11 @@ enum PreparedCanonicalInvocationState {
         delivery: RunEngineDelivery,
     },
     ClientRun {
-        launch: Arc<super::v13_client_run::PreparedClientRun>,
+        launch: Arc<super::v13_client_run::PreparedTerminalRun>,
+        delivery: RunEngineDelivery,
+    },
+    InfobaseCheck {
+        check: Arc<super::v13_infobase_check::PreparedInfobaseCheck>,
         delivery: RunEngineDelivery,
     },
     InfobaseCreate {
@@ -841,7 +854,7 @@ enum PreparedCanonicalInvocationState {
     SourceExport {
         export: Arc<super::v13_source_export::PreparedSourceExport>,
         source_writes: SourceWriteLane,
-        delivery: RunEngineDelivery,
+        delivery: Option<RunEngineDelivery>,
     },
     ArtifactBuild {
         build: Arc<super::v13_artifact_build::PreparedArtifactBuild>,
@@ -1179,6 +1192,20 @@ impl V5CanonicalInvocationRuntime {
                 ));
             }
         }
+        if let Some(check) = super::v13_infobase_check::prepare(&request) {
+            let check = check.map_err(V5CanonicalPrepareError::Rejected)?;
+            if check.dry_run {
+                return Err(V5CanonicalPrepareError::Direct(Box::new(check.preview())));
+            }
+            let workspace_identity_hash = check.workspace_identity_hash();
+            return Ok(V5ActorBoundCanonicalInvocation(
+                ActorBoundCanonicalInvocationState::InfobaseCheck {
+                    check,
+                    workspace_identity_hash,
+                    delivery: run_delivery.clone(),
+                },
+            ));
+        }
         match super::v13_infobase_create::prepare(&request) {
             super::v13_infobase_create::Preparation::NotApplicable => {}
             super::v13_infobase_create::Preparation::Rejected(result) => {
@@ -1240,12 +1267,13 @@ impl V5CanonicalInvocationRuntime {
             super::v13_source_export::Preparation::Ready(export) => {
                 let workspace_identity_hash = export.workspace_identity_hash();
                 let source_writes = self.source_write_lane(export.workspace_root())?;
+                let delivery = export.requires_runner().then_some(run_delivery);
                 return Ok(V5ActorBoundCanonicalInvocation(
                     ActorBoundCanonicalInvocationState::SourceExport {
                         export,
                         source_writes,
                         workspace_identity_hash,
-                        delivery: run_delivery.clone(),
+                        delivery,
                     },
                 ));
             }
@@ -1325,6 +1353,7 @@ impl V5ActorBoundCanonicalInvocation {
             ActorBoundCanonicalInvocationState::Extensions { .. }
             | ActorBoundCanonicalInvocationState::InfobaseExport { .. }
             | ActorBoundCanonicalInvocationState::ClientRun { .. }
+            | ActorBoundCanonicalInvocationState::InfobaseCheck { .. }
             | ActorBoundCanonicalInvocationState::InfobaseCreate { .. }
             | ActorBoundCanonicalInvocationState::SourceImport { .. }
             | ActorBoundCanonicalInvocationState::SourceExport { .. }
@@ -1358,6 +1387,10 @@ impl V5ActorBoundCanonicalInvocation {
                 ..
             }
             | ActorBoundCanonicalInvocationState::ClientRun {
+                workspace_identity_hash,
+                ..
+            }
+            | ActorBoundCanonicalInvocationState::InfobaseCheck {
                 workspace_identity_hash,
                 ..
             }
@@ -1427,6 +1460,11 @@ impl V5ActorBoundCanonicalInvocation {
                 launch, delivery, ..
             } => Ok(V5PreparedCanonicalInvocation(
                 PreparedCanonicalInvocationState::ClientRun { launch, delivery },
+            )),
+            ActorBoundCanonicalInvocationState::InfobaseCheck {
+                check, delivery, ..
+            } => Ok(V5PreparedCanonicalInvocation(
+                PreparedCanonicalInvocationState::InfobaseCheck { check, delivery },
             )),
             ActorBoundCanonicalInvocationState::InfobaseCreate {
                 create, delivery, ..
@@ -1546,6 +1584,7 @@ impl V5PreparedCanonicalInvocation {
             PreparedCanonicalInvocationState::Extensions { .. }
             | PreparedCanonicalInvocationState::InfobaseExport { .. }
             | PreparedCanonicalInvocationState::ClientRun { .. }
+            | PreparedCanonicalInvocationState::InfobaseCheck { .. }
             | PreparedCanonicalInvocationState::InfobaseCreate { .. }
             | PreparedCanonicalInvocationState::SourceImport { .. }
             | PreparedCanonicalInvocationState::SourceExport { .. }
@@ -1591,6 +1630,9 @@ impl V5PreparedCanonicalInvocation {
             PreparedCanonicalInvocationState::ClientRun { launch, delivery } => {
                 Ok(delivery.execute(cancellation, |cancellation| launch.execute(cancellation)))
             }
+            PreparedCanonicalInvocationState::InfobaseCheck { check, delivery } => {
+                Ok(delivery.execute(cancellation, |token| check.execute(token)))
+            }
             PreparedCanonicalInvocationState::InfobaseCreate { create, delivery } => {
                 Ok(delivery.execute(cancellation, |cancellation| create.execute(cancellation)))
             }
@@ -1611,15 +1653,20 @@ impl V5PreparedCanonicalInvocation {
                 export,
                 delivery,
                 source_writes,
-            } => Ok(delivery.execute(cancellation, |cancellation| {
-                exclude_source_writes(
-                    &source_writes,
-                    "pull",
-                    export.is_preview(),
-                    cancellation,
-                    |cancellation| export.execute(cancellation),
-                )
-            })),
+            } => {
+                let Some(delivery) = delivery else {
+                    return Ok(export.execute(cancellation));
+                };
+                Ok(delivery.execute(cancellation, |cancellation| {
+                    exclude_source_writes(
+                        &source_writes,
+                        "pull",
+                        !export.holds_source_writes(),
+                        cancellation,
+                        |cancellation| export.execute(cancellation),
+                    )
+                }))
+            }
             PreparedCanonicalInvocationState::ArtifactBuild {
                 build,
                 delivery,

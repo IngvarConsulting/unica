@@ -202,8 +202,12 @@ def helper_invalidation_step(step):
             and isinstance(operation["args"]["text"], str))
 
 
+DBGS_PROFILE = "research-dbgs"
+WEB_DEBUG_PROFILE = "research-web-debug"
+
+
 def select_profile(corpus, profile):
-    if profile not in {"source", "delivery", "agent-evaluation", "fault-injection"}:
+    if profile not in {"source", "delivery", "agent-evaluation", "fault-injection", DBGS_PROFILE, WEB_DEBUG_PROFILE}:
         raise ValueError(f"profile {profile!r} has no executable driver")
     selected = []
     for scenario in corpus["scenarios"]:
@@ -266,6 +270,26 @@ def select_profile(corpus, profile):
                 raise ValueError(f"{scenario['id']}: invalid agent driver, evaluation or fixture")
             if any(step["tool"] not in {"unica.view", "unica.check"} for step in scenario["wire"]):
                 raise ValueError(f"{scenario['id']}: agent post-image wire must be read-only")
+        elif current == WEB_DEBUG_PROFILE:
+            if (scenario["id"] != "S-3252-web-debug" or driver != "external-web-debug-route"
+                    or workspace != "tests/fixtures/acceptance/workspace-xdto-rename"
+                    or any(step["tool"] != "unica.run" for step in scenario["wire"])):
+                raise ValueError(f"{scenario['id']}: invalid web debug publication case")
+        elif current == DBGS_PROFILE:
+            expected = [
+                {},
+                {"op": "debug-server.start", "args": {"ownerPid": "$dbgsOwnerPid"}, "dryRun": True},
+                {"op": "debug-server.start", "args": {"ownerPid": "$dbgsOwnerPid"}, "dryRun": False},
+            ]
+            if (
+                scenario["id"] != "S-3250-debug-server" or driver != "native-windows-dbgs"
+                or workspace != "tests/fixtures/acceptance/workspace-xdto-rename"
+                or "evaluation" in scenario or "formats" in scenario
+                or any(step["tool"] != "unica.run" for step in scenario["wire"])
+                or [step["args"] for step in scenario["wire"]] != expected
+                or [step["expect"] for step in scenario["wire"]] != [["ok"], ["ok"], ["ok"]]
+            ):
+                raise ValueError(f"{scenario['id']}: invalid native Windows DBGS case")
         else:
             raise ValueError(f"{scenario['id']}: profile {current!r} has no executable driver")
         if current == profile:
@@ -298,29 +322,53 @@ def host_target(lock, system, machine):
 
 def stage_analyzer(plugin, *, builder=None, system=None, machine=None):
     """Provision the exact published analyzer, without changing an installed plugin."""
+    return stage_tools(plugin, ("bsl-analyzer",), builder=builder, system=system, machine=machine)
+
+
+def stage_tools(plugin, names, *, builder=None, system=None, machine=None):
+    """Provision the exact published engines named, without changing an installed plugin.
+
+    A bare asset lands under its binary name; a publisher's archive is unpacked
+    whole, the way the packaged plugin carries it.
+    """
     builder = builder or tools_builder()
     lock_path = REPO / "plugins/unica/third-party/tools.lock.json"
     lock = builder.load_lock(lock_path)
     target = host_target(lock, system or platform.system(), machine or platform.machine())
     config = lock["targets"][target]
-    tool = next(tool for tool in lock["tools"] if tool["name"] == "bsl-analyzer")
-    asset = tool["assets"][target]
-    binary = plugin / "bin" / target / (tool["binaryName"] + config["exe"])
-    # Три попытки по 25 с укладываются в 90 с, которые приёмка даёт подготовке.
-    builder.fetch_verified_asset(builder.release_asset_url(tool, asset), binary, asset,
-                                 tool_name=tool["name"], target=target, timeout=25)
-    builder.set_file_mode(binary, executable=True)
-    entry = builder.tool_entry(
-        target=target, target_triple=config["targetTriple"], name=tool["name"],
-        version=tool["version"], repository=tool["repository"], tag=tool["sourceTag"],
-        commit=tool["sourceCommit"], license_id=tool["license"], binary=binary,
-        relative_binary=binary.relative_to(plugin).as_posix(),
-        delivered_binary=binary.relative_to(plugin).as_posix(), artifact="bsl-analyzer",
-    )
+    entries = []
+    for name in names:
+        tool = next(tool for tool in lock["tools"] if tool["name"] == name)
+        asset = tool["assets"][target]
+        # Три попытки по 25 с укладываются в 90 с, которые приёмка даёт подготовке.
+        if tool["assetStrategy"] == "upstream-archive-release-asset":
+            archive = plugin.parent / f"{plugin.name}-downloads" / asset["assetName"]
+            builder.fetch_verified_asset(builder.release_asset_url(tool, asset), archive, asset,
+                                         tool_name=name, target=target, timeout=25)
+            members = builder.read_upstream_archive(archive, asset_name=asset["assetName"],
+                                                    binary=asset["archiveBinary"])
+            for member, payload, executable in members:
+                destination = plugin.joinpath("bin", target, *member.split("/"))
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(payload)
+                builder.set_file_mode(destination, executable=executable)
+            binary = plugin.joinpath("bin", target, *asset["archiveBinary"].split("/"))
+        else:
+            binary = plugin / "bin" / target / (tool["binaryName"] + config["exe"])
+            builder.fetch_verified_asset(builder.release_asset_url(tool, asset), binary, asset,
+                                         tool_name=name, target=target, timeout=25)
+            builder.set_file_mode(binary, executable=True)
+        entries.append(builder.tool_entry(
+            target=target, target_triple=config["targetTriple"], name=name,
+            version=tool["version"], repository=tool["repository"], tag=tool["sourceTag"],
+            commit=tool["sourceCommit"], license_id=tool["license"], binary=binary,
+            relative_binary=binary.relative_to(plugin).as_posix(),
+            delivered_binary=binary.relative_to(plugin).as_posix(), artifact=name,
+        ))
     (plugin / "third-party").mkdir(parents=True)
     shutil.copyfile(lock_path, plugin / "third-party/tools.lock.json")
     (plugin / "third-party/manifest.json").write_text(json.dumps({
-        "tools": [entry], "targetTriple": config["targetTriple"],
+        "tools": entries, "targetTriple": config["targetTriple"],
     }), encoding="utf-8")
     return plugin
 

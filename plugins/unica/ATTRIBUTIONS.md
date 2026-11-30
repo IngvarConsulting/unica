@@ -18,25 +18,6 @@
 объединяет их через один типизированный MCP-сервер `unica`; это объединение не
 заменяет и не отменяет лицензии отдельных компонентов.
 
-## Библиотеки с локальными исправлениями
-
-### ureq
-
-<!-- unica-attribution: library ureq -->
-
-- Репозиторий: [algesten/ureq](https://github.com/algesten/ureq)
-- Автор: [Martin Algesten и участники ureq](https://github.com/algesten/ureq/graphs/contributors)
-- Исходная версия: `2.12.1`, commit `ba4555d54fd72e16fc737f7e8fcc812efb131260`
-- Лицензия: [MIT OR Apache-2.0](third-party/licenses/ureq/LICENSE-MIT);
-  [Apache-2.0](third-party/licenses/ureq/LICENSE-APACHE)
-- Отдельные лицензии декодера chunked:
-  [MIT](third-party/licenses/ureq/src/chunked/LICENSE-MIT),
-  [Apache-2.0](third-party/licenses/ureq/src/chunked/LICENSE-APACHE)
-
-Библиотека входит в бинарники Unica. Локальное исправление сохраняет полностью
-полученный ответ при ошибке подготовки соединения к повторному использованию.
-Исходники и сведения об исправлении доступны в `vendor/ureq` репозитория Unica.
-
 ## Встроенные инструменты
 
 ### BSL Analyzer
@@ -45,7 +26,7 @@
 
 - Репозиторий: [itrous/bsl-analyzer](https://github.com/itrous/bsl-analyzer)
 - Автор: [BSL Analyzer Contributors](https://github.com/itrous/bsl-analyzer/graphs/contributors)
-- Закреплённая версия: `0.4.6`, commit `0a82ed78e597dc3ffb1bbaebc66a98974a988435`
+- Закреплённая версия: `0.4.7`, commit `c6a79df039efbcc4465ed05539ff136fae9c31db`
 - Лицензия: [MIT](third-party/licenses/bsl-analyzer/LICENSE-MIT)
 - Дополнительные условия и происхождение: [NOTICE](third-party/licenses/bsl-analyzer/NOTICE)
 
@@ -66,8 +47,8 @@ Unica поставляет LSP-бинарник `bsl-analyzer` и локальн
 - Репозиторий: [IngvarConsulting/v8-runner-rust](https://github.com/IngvarConsulting/v8-runner-rust)
 - Автор: [v8-runner contributors](https://github.com/alkoleft/v8-runner-rust/graphs/contributors)
 - Исходный проект: [alkoleft/v8-runner-rust](https://github.com/alkoleft/v8-runner-rust)
-- Закреплённая версия: `0.17.4`, source tag и asset tag `v0.17.4`,
-  commit `0781c9b125a72231e4b17ce24253c29901750f63`
+- Закреплённая версия: `0.19.6`, source tag и asset tag `v0.19.6`,
+  commit `e187b31e15ecd2283a773a3a5b13f273e06aef06`
 - Лицензия: [AGPL-3.0-only](third-party/licenses/v8-runner/LICENSE)
 
 `v8-runner` запускается Unica как отдельный внутренний процесс. На его
