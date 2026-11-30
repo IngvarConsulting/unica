@@ -3,6 +3,7 @@ use crate::events::*;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::ops::Range;
+use unica_address::address::NodeKind;
 use unica_execution_contract::mutation::MutationData;
 use unica_metadata::support_state::ObjectSupportData as DomainObjectSupportData;
 /// Typed answer of `unica.form.info` (ADR-0023). The report sliced a form into
@@ -27,6 +28,8 @@ pub struct FormInfoData {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub support_details: Option<FormSupportDetails>,
     pub properties: Vec<FormInfoProperty>,
+    #[serde(skip)]
+    pub known_empty_branches: Option<Vec<NodeKind>>,
     pub events: Vec<FormInfoEvent>,
     /// Items of the form's own command bar; empty when it has none or when
     /// `CommandBarLocation` is `None`.
@@ -132,6 +135,8 @@ pub struct FormInfoElement {
     pub visible: bool,
     pub enabled: bool,
     pub read_only: bool,
+    #[serde(skip)]
+    pub known_empty_branches: Vec<NodeKind>,
     pub events: Vec<FormInfoEvent>,
     pub children: Vec<FormInfoElement>,
 }
@@ -158,6 +163,8 @@ pub struct FormInfoAttribute {
     /// Observed settings, present only for DynamicList attributes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dynamic_list: Option<FormInfoDynamicList>,
+    #[serde(skip)]
+    pub known_empty_branches: Vec<NodeKind>,
     /// Columns of a value table or tree; empty for every other type.
     pub columns: Vec<FormInfoColumn>,
 }

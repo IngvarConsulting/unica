@@ -1,0 +1,505 @@
+{
+  "id": "S-2222-managed-form-empty-branches",
+  "issue": 2222,
+  "area": "Формы",
+  "workspace": "tests/fixtures/acceptance/workspace-managed-form-empty-branches",
+  "task": "Пустые ветви управляемой формы и её членов доступны по объявленным адресам. Неприменимый, повреждённый или унаследованный состав не получает выдуманного нуля. Хеши исходников сохраняются.",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Goods.Form.Empty"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches",
+          "contains": {
+            "at": "main:Catalog.Goods.Form.Empty.Item",
+            "count": 0
+          }
+        },
+        {
+          "pointer": "/data/branches",
+          "contains": {
+            "at": "main:Catalog.Goods.Form.Empty.Attribute",
+            "count": 0
+          }
+        },
+        {
+          "pointer": "/data/branches",
+          "contains": {
+            "at": "main:Catalog.Goods.Form.Empty.Parameter",
+            "count": 0
+          }
+        },
+        {
+          "pointer": "/data/branches",
+          "contains": {
+            "at": "main:Catalog.Goods.Form.Empty.Command",
+            "count": 0
+          }
+        }
+      ],
+      "captures": {
+        "empty": {
+          "kind": "sha256",
+          "file": "src/Catalogs/Goods/Forms/Empty/Ext/Form.xml"
+        },
+        "nested": {
+          "kind": "sha256",
+          "file": "src/Catalogs/Goods/Forms/Nested/Ext/Form.xml"
+        },
+        "malformed": {
+          "kind": "sha256",
+          "file": "src/Catalogs/Goods/Forms/Malformed/Ext/Form.xml"
+        },
+        "overlay": {
+          "kind": "sha256",
+          "file": "src/Catalogs/Goods/Forms/Overlay/Ext/Form.xml"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Goods.Form.Empty.Item"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": []
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Goods.Form.Empty.Attribute"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": []
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Goods.Form.Empty.Parameter"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": []
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Goods.Form.Empty.Command"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": []
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Goods.Form.Nested"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches",
+          "contains": {
+            "at": "main:Catalog.Goods.Form.Nested.Item",
+            "count": 5
+          }
+        },
+        {
+          "pointer": "/data/branches",
+          "contains": {
+            "at": "main:Catalog.Goods.Form.Nested.Attribute",
+            "count": 5
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Goods.Form.Nested.Item.EmptyGroup"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches",
+          "contains": {
+            "at": "main:Catalog.Goods.Form.Nested.Item.EmptyGroup.Item",
+            "count": 0
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Goods.Form.Nested.Item.EmptyGroup.Item"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": []
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Goods.Form.Nested.Item.FullTable"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches",
+          "contains": {
+            "at": "main:Catalog.Goods.Form.Nested.Item.FullTable.Item",
+            "count": 1
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Goods.Form.Nested.Item.FullTable.Item"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Catalog.Goods.Form.Nested.Item.FullTable.Item.Inner"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Goods.Form.Nested.Item.Leaf"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches",
+          "noneMatches": {
+            "at": "main:Catalog.Goods.Form.Nested.Item.Leaf.Item"
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Goods.Form.Nested.Item.MalformedTable"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches",
+          "noneMatches": {
+            "at": "main:Catalog.Goods.Form.Nested.Item.MalformedTable.Item"
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Goods.Form.Nested.Item.ForeignItems"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Goods.Form.Nested.Attribute.Rows"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches",
+          "contains": {
+            "at": "main:Catalog.Goods.Form.Nested.Attribute.Rows.Column",
+            "count": 0
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Goods.Form.Nested.Attribute.Rows.Column"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": []
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Goods.Form.Nested.Attribute.Tree"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches",
+          "contains": {
+            "at": "main:Catalog.Goods.Form.Nested.Attribute.Tree.Column",
+            "count": 0
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Goods.Form.Nested.Attribute.Tree.Column"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": []
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Goods.Form.Nested.Attribute.Text"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Goods.Form.Nested.Attribute.ForeignType"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Goods.Form.Nested.Attribute.MalformedColumns"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Goods.Form.Malformed"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches",
+          "noneMatches": {
+            "at": "main:Catalog.Goods.Form.Malformed.Item"
+          }
+        },
+        {
+          "pointer": "/data/branches",
+          "contains": {
+            "at": "main:Catalog.Goods.Form.Malformed.Attribute",
+            "count": 1
+          }
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "Attribute declarations without a valid logical address: 1"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Goods.Form.Malformed.Attribute"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Catalog.Goods.Form.Malformed.Attribute.Rows"
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "Attribute declarations without a valid logical address: 1"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Goods.Form.Malformed.Attribute.Rows"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches",
+          "absent": true
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "Column declarations without a valid logical address: 1"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Goods.Form.Malformed.Attribute.Rows.Column"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 0
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "Column declarations without a valid logical address: 1"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Goods.Form.Overlay"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches",
+          "noneMatches": {
+            "at": "main:Catalog.Goods.Form.Overlay.Item"
+          }
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Goods/Forms/Empty/Ext/Form.xml",
+          "eq": "$capture.empty"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Goods/Forms/Nested/Ext/Form.xml",
+          "eq": "$capture.nested"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Goods/Forms/Malformed/Ext/Form.xml",
+          "eq": "$capture.malformed"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Goods/Forms/Overlay/Ext/Form.xml",
+          "eq": "$capture.overlay"
+        }
+      ]
+    }
+  ]
+}

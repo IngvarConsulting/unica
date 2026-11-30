@@ -19,11 +19,11 @@
           "eq": "line20:CommonForm.MainA"
         },
         {
-          "pointer": "/data/branches/1/at",
+          "pointer": "/data/branches/2/at",
           "eq": "line20:CommonForm.MainA.Parameter"
         },
         {
-          "pointer": "/data/branches/1/count",
+          "pointer": "/data/branches/2/count",
           "eq": 1
         }
       ]
@@ -108,11 +108,11 @@
           "eq": "line21:CommonForm.MainA"
         },
         {
-          "pointer": "/data/branches/1/at",
+          "pointer": "/data/branches/2/at",
           "eq": "line21:CommonForm.MainA.Parameter"
         },
         {
-          "pointer": "/data/branches/1/count",
+          "pointer": "/data/branches/2/count",
           "eq": 1
         }
       ]
@@ -197,11 +197,11 @@
           "eq": "line22:CommonForm.MainA"
         },
         {
-          "pointer": "/data/branches/1/at",
+          "pointer": "/data/branches/2/at",
           "eq": "line22:CommonForm.MainA.Parameter"
         },
         {
-          "pointer": "/data/branches/1/count",
+          "pointer": "/data/branches/2/count",
           "eq": 1
         }
       ]
