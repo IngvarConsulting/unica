@@ -8,8 +8,8 @@ use crate::invocation_store_v5::{
 use crate::lifecycle_link_store::TaskLifecycleLinkStoreV5;
 use crate::receipt_ledger::{
     receipt_key_digest, request_scope_hash, AttemptPhase, ClosedTerminalStatus,
-    OriginalCutoffDescriptor, ReceiptTaskProjection, RequestIdentity, TaskCancellationReceipt,
-    TaskLinkReference, V5ToolIdentity,
+    OriginalCutoffDescriptor, ReceiptLedgerPort, ReceiptTaskProjection, RequestIdentity,
+    TaskCancellationReceipt, TaskLinkReference, V5ToolIdentity,
 };
 use crate::receipt_store::ReceiptLedgerStore;
 use crate::task_store::FileInvocationStoreV5;
@@ -478,6 +478,38 @@ fn a_receipt_backed_terminal_requires_the_original_actor_from_sealed_history() {
         "receipt-backed result"
     );
     assert_eq!(directory_bytes(fixture.root.path()), before);
+}
+
+#[test]
+fn unreadable_receipt_blocks_sealing_until_its_original_expiry() {
+    let fixture = Fixture::receipt_backed(23, "retained in the original ledger");
+    let handle = fixture.handle();
+    let mut request = fixture.request();
+    request.now_epoch_ms = TERMINAL + TTL;
+    assert!(handle
+        .witness
+        .promises_unreadable_payload_at(request.now_epoch_ms - 1));
+    assert!(!handle
+        .witness
+        .promises_unreadable_payload_at(request.now_epoch_ms));
+    assert!(matches!(
+        read_sealed_v5_task(&fixture.archive(), &handle, request),
+        Err(V5ArchiveReadError::Expired)
+    ));
+
+    let mut ledger = ReceiptLedgerStore::open(fixture.root.path().join("receipts")).unwrap();
+    let live = ledger
+        .resolve_task(
+            fixture.key.reserved_task_id(),
+            fixture.request().cutoff.into(),
+        )
+        .unwrap();
+    let result = receipt_state_task_snapshot(live).unwrap();
+    assert_eq!(result.task_id(), fixture.key.reserved_task_id());
+    assert_eq!(
+        result.completed_result().unwrap().summary,
+        "retained in the original ledger"
+    );
 }
 
 #[test]

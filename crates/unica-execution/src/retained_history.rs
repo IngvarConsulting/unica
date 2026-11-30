@@ -97,6 +97,30 @@ pub enum V5ArchivedTaskStorage {
     Retired,
 }
 
+impl V5ArchivedTaskWitness {
+    /// Requires preserving the original namespace while a live result lacks
+    /// archived proof of the historical actor.
+    pub fn promises_unreadable_payload_at(&self, now_epoch_ms: u64) -> bool {
+        self.source_actor.is_none() && self.storage.has_live_payload_at(now_epoch_ms)
+    }
+}
+
+impl V5ArchivedTaskStorage {
+    fn has_live_payload_at(&self, now_epoch_ms: u64) -> bool {
+        match self {
+            Self::TaskStore {
+                expires_at_epoch_ms,
+                ..
+            }
+            | Self::ReceiptLedger {
+                expires_at_epoch_ms,
+                ..
+            } => now_epoch_ms < *expires_at_epoch_ms,
+            Self::Acknowledged | Self::Retired => false,
+        }
+    }
+}
+
 pub struct V5ArchiveReadRequest<'a> {
     pub task_id: TaskId,
     /// The authenticated observer's independently resolved scope.
@@ -148,9 +172,23 @@ pub fn read_sealed_v5_task(
     }
     use V5ArchiveReadError::{Expired, InvalidHistory, NotFound};
     use V5ArchivedTaskStorage::{Acknowledged, ReceiptLedger, Retired, TaskStore};
-    if handle.witness.storage == Acknowledged {
+    let storage = &handle.witness.storage;
+    if storage == &Acknowledged {
         return Err(NotFound);
     }
+
+    let root = archive.root;
+    root.validate_named_identity().map_err(|_| InvalidHistory)?;
+    root.verify_owner_only().map_err(|_| InvalidHistory)?;
+    if deadline.is_elapsed() {
+        return Err(V5ArchiveReadError::DeadlineExceeded);
+    }
+    // The sealed receipt witness establishes expiry without reading its body.
+    if matches!(storage, ReceiptLedger { .. }) && !storage.has_live_payload_at(request.now_epoch_ms)
+    {
+        return Err(Expired);
+    }
+
     // A result request has no original invocation arguments. Its scope is
     // checked above. The actor is historical evidence for the selected frame.
     let source_actor = handle
@@ -159,10 +197,7 @@ pub fn read_sealed_v5_task(
         .as_ref()
         .ok_or(V5ArchiveReadError::UnsupportedAuthority)?;
 
-    let root = archive.root;
-    root.validate_named_identity().map_err(|_| InvalidHistory)?;
-    root.verify_owner_only().map_err(|_| InvalidHistory)?;
-    let result = (|| match &handle.witness.storage {
+    let result = (|| match storage {
         Acknowledged => Err(NotFound),
         Retired => Err(Expired),
         TaskStore {
@@ -187,7 +222,7 @@ pub fn read_sealed_v5_task(
             {
                 return Err(InvalidHistory);
             }
-            if request.now_epoch_ms >= *expires_at_epoch_ms {
+            if !storage.has_live_payload_at(request.now_epoch_ms) {
                 return Err(Expired);
             }
             Ok(task_store_snapshot(&record))
@@ -215,9 +250,6 @@ pub fn read_sealed_v5_task(
                 || receipt.expires_at_epoch_ms() != *expires_at_epoch_ms
             {
                 return Err(InvalidHistory);
-            }
-            if request.now_epoch_ms >= *expires_at_epoch_ms {
-                return Err(Expired);
             }
             receipt_state_task_snapshot(state).map_err(|_| InvalidHistory)
         }
