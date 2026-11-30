@@ -6,6 +6,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::Path;
 
+pub use crate::platform::filesystem::namespace_exchange::check_directory_file_exchange_support;
 pub use crate::platform::filesystem::retained_tree_removal::StateTreeRemovalError;
 pub use crate::platform::filesystem::FileIdentity;
 pub use physical::{PublicationCertainty, PublicationFailure, PublishMode};
@@ -506,6 +507,47 @@ pub fn create_owner_only_directory(
 
 pub fn flush_directory(directory: &StateDirectory) -> io::Result<()> {
     physical::flush_directory(&directory.retained)
+}
+
+pub fn verify_directory_file_exchange_parent(parent: &StateDirectory) -> io::Result<()> {
+    parent.validate_named_identity()?;
+    filesystem::namespace_exchange::verify_parent(&parent.retained.try_clone_directory()?)
+}
+
+/// Exchanges an existing directory and regular file in the same private
+/// parent. The caller must flush the parent to make the exchange durable.
+/// A failure after the syscall may leave the new names in place. Recovery
+/// must inspect both identities before taking any further action.
+pub fn exchange_state_directory_and_file(
+    parent: &StateDirectory,
+    directory_name: &OsStr,
+    directory_id: FileIdentity,
+    file_name: &OsStr,
+    file_id: FileIdentity,
+) -> io::Result<()> {
+    check_directory_file_exchange_support()?;
+    verify_directory_file_exchange_parent(parent)?;
+    let verify = |dir_name: &OsStr, regular_name: &OsStr| {
+        let directory = parent.retain_directory_child(dir_name)?;
+        let file = parent.retain_regular_child(regular_name)?;
+        if directory.identity() != directory_id
+            || file.identity() != file_id
+            || file.hard_link_count()? != 1
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "directory/file exchange identities changed",
+            ));
+        }
+        Ok(())
+    };
+    verify(directory_name, file_name)?;
+    filesystem::namespace_exchange::exchange(
+        &parent.retained.try_clone_directory()?,
+        directory_name,
+        file_name,
+    )?;
+    verify(file_name, directory_name)
 }
 
 #[derive(Debug)]
