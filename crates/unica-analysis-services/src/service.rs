@@ -744,17 +744,18 @@ impl<'a> WorkspaceServiceManager<'a> {
         };
         let result = deadline.send(self.connector, record, request, cancellation);
         deadline.check(cancellation)?;
-        match result {
-            // A timed-out probe cannot authorize shutting down an unobserved
-            // service: it may still own accepted operations of other callers.
-            Err(error)
-                if error == workspace_service_request_timeout_error(SERVICE_REQUEST_TIMEOUT) =>
-            {
-                Err(error)
-            }
-            result => Ok(result
-                .map(|response| service_response_is_alive(&response))
-                .unwrap_or(false)),
+        let response = result?;
+        // Only the helper's explicit shutting-down reply permits replacing a matching record.
+        match (
+            response.ok,
+            response.shutdown,
+            response.status.as_deref(),
+            response.error,
+        ) {
+            (true, false, Some("alive"), None) => Ok(true),
+            (true, false, Some("shutting-down"), None) => Ok(false),
+            (false, _, _, Some(error)) if !error.is_empty() => Err(error),
+            _ => Err("invalid workspace service response: expected a Ping status".into()),
         }
     }
 
@@ -2144,7 +2145,7 @@ pub struct WorkspaceServicesState<B: BslBackend> {
 pub struct WorkspaceServicesProjection<'a, B: BslBackend>(&'a WorkspaceServicesState<B>);
 
 #[cfg(any(test, feature = "test-support"))]
-pub type AuthenticatedWorkspaceRequestHook = dyn Fn(u16, &ServiceRequestKind) + Send + Sync;
+pub type AuthenticatedWorkspaceRequestHook = dyn Fn(&TcpStream, &ServiceRequestKind) + Send + Sync;
 
 #[cfg(any(test, feature = "test-support"))]
 pub type BslSessionDeadlineHook = dyn Fn(Option<Duration>, bool) + Send + Sync;
@@ -2361,8 +2362,8 @@ impl<B: BslBackend> WorkspaceServices<B> {
             .lock()
             .unwrap()
             .clone();
-        if let (Some(hook), Ok(peer)) = (hook, stream.peer_addr()) {
-            hook(peer.port(), kind);
+        if let Some(hook) = hook {
+            hook(stream, kind);
         }
     }
 
