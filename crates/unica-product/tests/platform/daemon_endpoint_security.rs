@@ -1,5 +1,47 @@
 use std::path::{Path, PathBuf};
 
+/// rule: INV.PKG.RETAINED-HISTORY-READER
+#[cfg(unix)]
+#[test]
+fn stock_v0170_public_task_result_survives_update_and_rejects_rollback() {
+    use super::frontend_process::product_command;
+    use serde_json::Value;
+    use std::{fs, process::Command};
+
+    let root = tempfile::tempdir().expect("isolated stock upgrade probe");
+    let probe = root.path().join("stock_upgrade.py");
+    fs::write(&probe, include_str!("stock_upgrade.py")).expect("extract stock upgrade probe");
+    let built = product_command();
+    let output = Command::new("python3")
+        .arg("-B")
+        .arg(&probe)
+        .arg("--work-parent")
+        .arg(root.path())
+        .arg("--successor")
+        .arg(built.get_program())
+        .arg("--brief")
+        .output()
+        .expect("run stock upgrade probe");
+    assert!(
+        output.status.success(),
+        "stock upgrade probe failed: {}\n{}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let receipt: Value = serde_json::from_slice(&output.stdout).expect("stock upgrade receipt");
+    assert_eq!(receipt["simulatedAgeDays"], 8, "{receipt}");
+    for expected in [
+        "persistedAfterExit",
+        "canonicalResultMatched",
+        "rollbackRefused",
+        "archiveBytesPreserved",
+    ] {
+        assert_eq!(receipt[expected], true, "{receipt}");
+    }
+    println!("{receipt}");
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct FileIdentity(u64, u64);
 
