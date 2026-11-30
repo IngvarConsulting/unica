@@ -87,13 +87,14 @@ fn a_closed_windows_origin_resumes_from_its_durable_intent_without_reopening() {
         .unwrap();
     let endpoint = crate::identity::ENDPOINT_FILE_NAME;
     let endpoint_path = legacy.path().join(endpoint);
-    let file = legacy
-        .create_regular_child_atomically(
-            OsStr::new(".stage.endpoint-fixture"),
-            OsStr::new(endpoint),
-            &canonical_endpoint,
-        )
-        .unwrap();
+    let mut file = state_fs::create_state_file_child(
+        &legacy.open_retained_handle().unwrap(),
+        OsStr::new(endpoint),
+    )
+    .unwrap();
+    state_fs::verify_state_owner_only(&file).unwrap();
+    std::io::Write::write_all(&mut file, &canonical_endpoint).unwrap();
+    file.sync_all().unwrap();
     drop((file, legacy));
 
     let intent = format!("origin-{core}.json");
