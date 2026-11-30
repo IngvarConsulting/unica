@@ -100,7 +100,7 @@
       "expect": [
         "refused"
       ],
-      "refusal": "bad_value: value is not one of the supported alternatives; allowed: [\"Biometrics\", \"Location\", \"BackgroundLocation\", \"BluetoothPrinters\", \"WiFiPrinters\", \"Contacts\", \"Cale",
+      "refusal": "bad_value: `UnknownCapability` is not a value of `UsedMobileApplicationFunctionalities`; expected one of: Biometrics, Location, BackgroundLocation, BluetoothPrinters, WiFi",
       "fileAssertions": [
         {
           "kind": "sha256",
