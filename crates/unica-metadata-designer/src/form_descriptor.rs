@@ -261,6 +261,7 @@ fn verify(
             DescriptorPropertyValue::Parts(_)
             | DescriptorPropertyValue::Languages(_)
             | DescriptorPropertyValue::Mobile(_)
+            | DescriptorPropertyValue::PermissionMessages(_)
             | DescriptorPropertyValue::References(_)
             | DescriptorPropertyValue::Reference(_) => false,
         };

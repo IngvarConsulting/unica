@@ -1185,6 +1185,8 @@ fn project_configuration_state(
         json!(purpose.allowed_incoming_share_request_types);
     payload["properties"]["usedMobileApplicationFunctionalities"] =
         json!(purpose.used_mobile_application_functionalities);
+    payload["properties"]["mobileApplicationPermissionMessages"] =
+        json!(purpose.mobile_application_permission_messages);
     if !property_limits.is_empty() {
         payload["propertyLimits"] = json!(property_limits);
     }

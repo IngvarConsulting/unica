@@ -55,6 +55,13 @@ fn assert_purpose_values(data: &serde_json::Value) {
         ])
     );
     assert_eq!(properties["includeHelpInContents"], false);
+    assert_eq!(
+        properties["mobileApplicationPermissionMessages"],
+        json!([
+            {"permission": "Location", "description": "ru = 'Геопозиция'; en = 'Location'"},
+            {"permission": "Camera", "description": "ru = 'Камера'; en = 'Camera'"}
+        ])
+    );
 }
 
 /// XML values survive the codec, typed model and public root projection.
@@ -98,9 +105,9 @@ fn configuration_purpose_properties_distinguish_empty_and_absent_values() {
     for (values, expected) in [
         (
             "<UsePurposes/><DefaultRoles/><UsedMobileApplicationFunctionalities/><IncludeHelpInContents>true</IncludeHelpInContents>",
-            json!([[], [], [], true]),
+            json!([[], [], [], true, []]),
         ),
-        ("", json!([null, null, null, null])),
+        ("", json!([null, null, null, null, null])),
     ] {
         let xml = format!(
             r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="30930000-0000-4000-8000-000000000001"><Properties><Name>EmptyPurpose</Name>{values}</Properties><ChildObjects/></Configuration></MetaDataObject>"#
@@ -114,6 +121,7 @@ fn configuration_purpose_properties_distinguish_empty_and_absent_values() {
             "defaultRoles",
             "usedMobileApplicationFunctionalities",
             "includeHelpInContents",
+            "mobileApplicationPermissionMessages",
         ]
         .iter()
         .enumerate()
@@ -122,6 +130,57 @@ fn configuration_purpose_properties_distinguish_empty_and_absent_values() {
         }
         }
     }
+}
+
+/// A duplicate permission has no single writable description. Older readers
+/// can still observe the independent flag list in either parsing mode.
+/// rule: INV.SOURCE.LARGE-CONFIGURATION-ROOT-VIEW
+#[test]
+fn medium_ambiguous_mobile_permission_messages_keep_flags_and_a_visible_limit() {
+    let line = unica_source_contract::format_identity::PlatformLine::new(8, 3, 27);
+    let source = purpose_configuration_xml().replace(
+        "<app:permission>Camera</app:permission>",
+        "<app:permission>Location</app:permission>",
+    );
+    for padding in [0, 8 * 1024 * 1024] {
+        let xml = source.replace(
+            "</MetaDataObject>",
+            &format!("<!--{}--></MetaDataObject>", "x".repeat(padding)),
+        );
+        let data = view_purpose_configuration(&xml, line);
+        assert_eq!(
+            data["props"]["properties"]["usedMobileApplicationFunctionalities"][0],
+            json!({"functionality":"Location", "use":false})
+        );
+        assert!(data["props"]["properties"]["mobileApplicationPermissionMessages"].is_null());
+        assert!(data["limits"].as_array().unwrap().iter().any(|value| value
+            .as_str()
+            .unwrap()
+            .contains("duplicate mobile permission message Location")));
+    }
+}
+
+/// rule: INV.SOURCE.METADATA-NODE-PROPERTIES
+#[test]
+fn medium_mobile_permission_messages_above_overview_budget_are_available_by_property_address() {
+    let key = "mobileApplicationPermissionMessages";
+    let line = unica_source_contract::format_identity::PlatformLine::new(8, 3, 27);
+    let content = "Камера".repeat(600);
+    let xml = purpose_configuration_xml()
+        .replace(">Камера</v8:content>", &format!(">{content}</v8:content>"));
+    let data = view_purpose_configuration(&xml, line);
+    assert!(data["props"]["properties"].get(key).is_none());
+    assert!(data["limits"].as_array().unwrap().iter().any(|value| value
+        .as_str()
+        .unwrap()
+        .contains(&format!("main:Configuration.Props.{key}"))));
+    let full = crate::infrastructure::v13_read_projection::with_whole_prop(key, || {
+        view_purpose_configuration(&xml, line)
+    });
+    assert_eq!(
+        full["props"][key][1]["description"],
+        format!("ru = '{content}'; en = 'Camera'")
+    );
 }
 
 /// A damaged fact must not become a successful false flag or empty list.

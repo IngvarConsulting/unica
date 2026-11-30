@@ -86,6 +86,7 @@ pub struct CfPurposeProperties {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub reference_limits: Vec<String>,
     pub used_mobile_application_functionalities: Option<Vec<CfMobileFunctionality>>,
+    pub mobile_application_permission_messages: Option<Vec<MobilePermissionMessage>>,
     pub include_help_in_contents: Option<bool>,
     #[serde(rename = "mobileApplicationURLs")]
     pub mobile_application_urls: Option<Vec<String>>,
@@ -109,6 +110,39 @@ pub enum ConfigurationMobileList {
     Urls(Vec<String>),
     ShareTypes(Vec<IncomingShareRequestType>),
 }
+
+/// Each permission has one localized description. Read and wire values use NStr.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MobilePermissionMessage<T = String> {
+    pub permission: String,
+    pub description: T,
+}
+
+/// RequiredMobileApplicationPermissionMessages in the managed application XDTO.
+pub const MOBILE_PERMISSION_CODES: &[&str] = &[
+    "Biometrics",
+    "Location",
+    "BackgroundLocation",
+    "BluetoothPrinters",
+    "Contacts",
+    "Calendars",
+    "NumberDialing",
+    "CallProcessing",
+    "CallLog",
+    "AutoSendSMS",
+    "ReceiveSMS",
+    "SMSLog",
+    "Camera",
+    "Microphone",
+    "MusicLibrary",
+    "PictureAndVideoLibraries",
+    "AudioPlaybackAndVibration",
+    "PermissionGroupPhone",
+    "PermissionGroupCallLog",
+    "PermissionGroupSMS",
+    "PostNotifications",
+];
 
 #[derive(serde::Serialize)]
 pub struct CfMobileFunctionality {

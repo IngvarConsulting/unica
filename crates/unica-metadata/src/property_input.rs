@@ -41,6 +41,9 @@ pub enum DescriptorPropertyValue {
     /// Distinct values of a closed enumeration, in the order given.
     List(Vec<String>),
     Mobile(crate::configuration::ConfigurationMobileList),
+    PermissionMessages(
+        Vec<crate::configuration::MobilePermissionMessage<Vec<crate::LocalizedItem>>>,
+    ),
     References(Vec<String>),
     Reference(Option<String>),
 }
@@ -462,6 +465,44 @@ impl<'a> PropertyArgumentReader<'a> {
         Ok(Some(DescriptorPropertyValue::Reference(
             (!value.is_empty()).then(|| value.to_string()),
         )))
+    }
+
+    fn permission_messages(
+        &mut self,
+        field: DescriptorProperty,
+    ) -> DecodeResult<Option<DescriptorPropertyValue>> {
+        use crate::configuration::{MobilePermissionMessage, MOBILE_PERMISSION_CODES};
+        let Some((value, path)) = self.alias(field)? else {
+            return Ok(None);
+        };
+        let items = value
+            .as_array()
+            .ok_or_else(|| invalid(&path, "property value must be an array"))?;
+        let mut messages = Vec::with_capacity(items.len());
+        let mut seen = std::collections::HashSet::new();
+        for (index, item) in items.iter().enumerate() {
+            let path = format!("{path}[{index}]");
+            let entry: MobilePermissionMessage = serde_json::from_value(item.clone())
+                .map_err(|error| invalid(&path, error.to_string()))?;
+            if !MOBILE_PERMISSION_CODES.contains(&entry.permission.as_str()) {
+                return Err(invalid(
+                    format!("{path}.permission"),
+                    "unknown mobile permission",
+                ));
+            }
+            if !seen.insert(entry.permission.clone()) {
+                return Err(invalid(
+                    format!("{path}.permission"),
+                    "permission is listed twice",
+                ));
+            }
+            messages.push(MobilePermissionMessage {
+                permission: entry.permission,
+                description: crate::parse_nstr(&entry.description)
+                    .map_err(|error| invalid(format!("{path}.description"), error))?,
+            });
+        }
+        Ok(Some(DescriptorPropertyValue::PermissionMessages(messages)))
     }
 
     fn mobile_list(
@@ -925,6 +966,9 @@ fn decode_with_contract(
                                 .list(field, &field.allowed_values_in(line))?
                                 .map(DescriptorPropertyValue::List),
                             DescriptorPropertyKind::Reference => values_reader.reference(field)?,
+                            DescriptorPropertyKind::PermissionMessages => {
+                                values_reader.permission_messages(field)?
+                            }
                             DescriptorPropertyKind::MobileList => values_reader
                                 .mobile_list(field)?
                                 .map(DescriptorPropertyValue::Mobile),
@@ -955,6 +999,7 @@ fn decode_with_contract(
                                 .list(field, field.allowed_values())?
                                 .map(DescriptorPropertyValue::List),
                             DescriptorPropertyKind::Parts
+                            | DescriptorPropertyKind::PermissionMessages
                             | DescriptorPropertyKind::MobileList
                             | DescriptorPropertyKind::ReferenceList
                             | DescriptorPropertyKind::Reference => {
@@ -987,6 +1032,56 @@ mod tests {
 
     fn decode(site: PropertiesSite, args: Value) -> DecodeResult<PropertiesIntent> {
         decode_properties(PropertiesOperation::Set, site, &args, "ops[7].args")
+    }
+
+    /// rule: INV.SOURCE.LOCALIZED-STRING-NSTR
+    #[test]
+    fn mobile_permission_messages_refuse_ambiguous_permissions_and_invalid_translations_at_the_caller_path(
+    ) {
+        let site = PropertiesSite::Configuration {
+            extension: false,
+            line: None,
+        };
+        for (value, path) in [
+            (
+                json!([{"permission":"Location","description":"ru = 'Да'"},{"permission":"Location","description":""}]),
+                "[1].permission",
+            ),
+            (
+                json!([{"permission":"WiFiPrinters","description":""}]),
+                "[0].permission",
+            ),
+            (
+                json!([{"permission":"Camera","description":"ru = 'x'; RU = 'y'"}]),
+                "[0].description",
+            ),
+            (
+                json!([{"permission":"Camera","description":"en = unquoted"}]),
+                "[0].description",
+            ),
+            (
+                json!([{"permission":"Camera","description":"","extra":true}]),
+                "[0]",
+            ),
+        ] {
+            let error = decode(
+                site,
+                json!({"values":{"mobileApplicationPermissionMessages":value}}),
+            )
+            .unwrap_err();
+            assert_eq!(
+                error.path,
+                format!("ops[7].args.values.mobileApplicationPermissionMessages{path}")
+            );
+        }
+        let extension = PropertiesSite::Configuration {
+            extension: true,
+            line: None,
+        };
+        let schema = PropertiesOperation::Set.contract(extension).schema;
+        assert!(schema["properties"]["values"]["properties"]
+            .get("mobileApplicationPermissionMessages")
+            .is_none());
     }
 
     #[test]
@@ -1358,6 +1453,7 @@ mod tests {
                         }
                         DescriptorPropertyKind::List => json!([field.allowed_values()[0]]),
                         DescriptorPropertyKind::MobileList
+                        | DescriptorPropertyKind::PermissionMessages
                         | DescriptorPropertyKind::ReferenceList => json!([]),
                         DescriptorPropertyKind::Reference => json!(""),
                     };
@@ -1413,6 +1509,7 @@ mod tests {
                         }
                         DescriptorPropertyKind::List => json!([field.allowed_values()[0]]),
                         DescriptorPropertyKind::MobileList
+                        | DescriptorPropertyKind::PermissionMessages
                         | DescriptorPropertyKind::ReferenceList => json!([]),
                         DescriptorPropertyKind::Reference => json!(""),
                     };
@@ -1429,7 +1526,8 @@ mod tests {
                         DescriptorPropertyKind::Enum => json!("NotAPlatformValue"),
                         DescriptorPropertyKind::Parts => json!("Error"),
                         DescriptorPropertyKind::List => json!("PlatformApplication"),
-                        DescriptorPropertyKind::MobileList => json!("value"),
+                        DescriptorPropertyKind::MobileList
+                        | DescriptorPropertyKind::PermissionMessages => json!("value"),
                         DescriptorPropertyKind::ReferenceList => json!("main:Role.Reader"),
                         DescriptorPropertyKind::Reference => json!(null),
                     };
