@@ -14,6 +14,8 @@ mod frontend_process;
 mod frontend_restart;
 #[path = "daemon_receipt_ledger/receipt_scenario_harness.rs"]
 mod receipt_scenario_harness;
+#[path = "platform/retained_upgrade.rs"]
+mod retained_upgrade;
 
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};

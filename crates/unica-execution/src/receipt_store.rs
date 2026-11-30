@@ -1,12 +1,13 @@
 #[cfg(feature = "receipt-ledger-test-support")]
 use crate::receipt_ledger::RequestIdentity;
 use crate::receipt_ledger::{
-    receipt_key_digest, AcknowledgedTombstoneReceipt, AttemptPhase, CancelReservedReceipt,
-    CancelResolution, CommittedDirectPublication, DirectTerminalUnackedReceipt,
-    HandoffTerminalStage, OriginalCutoffDescriptor, ProvenTaskLinkCapacity, ProvisionalTaskStatus,
-    ReceiptKey, ReceiptKeyDigest, ReceiptLedgerError, ReceiptLedgerPort, ReceiptRecordHeader,
-    ReceiptState, ReceiptTaskProjection, ReceiptTerminalOutcome, ReceiptVersion, ReserveOutcome,
-    ReservedPhase, ReservedReceipt, StagedCapacityFallbackCase, StagedTaskPublicationCase,
+    receipt_key_digest, AcknowledgedTombstoneReceipt, ArtifactSha256, AttemptPhase,
+    CancelReservedReceipt, CancelResolution, CommittedDirectPublication,
+    DirectTerminalUnackedReceipt, HandoffTerminalStage, OriginalCutoffDescriptor,
+    ProvenTaskLinkCapacity, ProvisionalTaskStatus, ReceiptKey, ReceiptKeyDigest,
+    ReceiptLedgerError, ReceiptLedgerPort, ReceiptRecordHeader, ReceiptState,
+    ReceiptTaskProjection, ReceiptTerminalOutcome, ReceiptVersion, ReserveOutcome, ReservedPhase,
+    ReservedReceipt, StagedCapacityFallbackCase, StagedTaskPublicationCase,
     StagedTerminalTransferCertificate, TaskBoundReceipt, TaskCancellationReceipt,
     TaskHandoffActorBoundReceipt, TaskLinkDigest, TaskLinkReference, TaskPromisedActorBoundReceipt,
     TaskPromisedUnboundReceipt, TaskReceiptOwnedActorBoundReceipt, TaskTerminalBoundReceipt,
@@ -1226,6 +1227,23 @@ struct RecoveredCatalog {
     expired_deletions: Vec<RecoveryStagingEntry>,
     expired_deletion_mutation_sequence: Option<u64>,
     acknowledgement_recovery: Option<AcknowledgementRecovery>,
+}
+
+pub(crate) struct ArchivedLedgerReceipt {
+    pub(crate) key: ReceiptKey,
+    pub(crate) state: ArchivedLedgerState,
+}
+
+pub(crate) enum ArchivedLedgerState {
+    NoTask,
+    Unsettled,
+    Acknowledged(TerminalDigest),
+    Terminal {
+        terminal_digest: TerminalDigest,
+        expires_at_epoch_ms: u64,
+        file_name: String,
+        file_sha256: ArtifactSha256,
+    },
 }
 
 struct AcknowledgementRecovery {
@@ -6207,6 +6225,171 @@ impl ReceiptLedgerStore {
         result
     }
 
+    /// Inspect the effective ledger records once without invoking
+    /// startup recovery, which may publish or remove durable records.
+    pub(crate) fn read_archived_receipts(
+        receipts: &StateDirectory,
+        deadline: Instant,
+    ) -> Result<Vec<ArchivedLedgerReceipt>, ReceiptLedgerError> {
+        let deadline = Some(deadline);
+        check_optional_deadline(deadline)?;
+        let receipts_file = receipts
+            .open_retained_handle()
+            .map_err(|error| storage_error("clone archived receipts directory", error))?;
+        let active = receipts
+            .retain_directory_child(OsStr::new(ACTIVE_DIRECTORY_NAME))
+            .map_err(|error| storage_error("retain archived receipt active directory", error))?;
+        let active_file = active
+            .open_retained_handle()
+            .map_err(|error| storage_error("clone archived receipt active directory", error))?;
+        verify_recovery_authority(receipts, &receipts_file, &active, &active_file)?;
+
+        let generation = receipts
+            .retain_regular_child(OsStr::new(GENERATION_FILE_NAME))
+            .map_err(|error| storage_error("retain archived receipt generation", error))?;
+        let mut generation_file =
+            open_state_regular_child(&receipts_file, OsStr::new(GENERATION_FILE_NAME))
+                .map_err(|error| storage_error("open archived receipt generation", error))?;
+        verify_state_owner_only(&generation_file).map_err(|error| {
+            storage_error("verify archived receipt generation ownership", error)
+        })?;
+        if state_file_identity(&generation_file)
+            .map_err(|error| storage_error("identify archived receipt generation", error))?
+            != generation.identity()
+        {
+            return Err(ReceiptLedgerError::Corrupt(
+                "archived receipt generation changed identity",
+            ));
+        }
+        let before = read_generation_value(&mut generation_file)?;
+        let recovered = Self::recover_existing_catalog(
+            receipts,
+            &receipts_file,
+            &active,
+            &active_file,
+            deadline,
+        )?;
+        if recovered.maximum_mutation_sequence > before
+            || recovered.expired_deletion_mutation_sequence.is_some()
+            || recovered.acknowledgement_recovery.is_some()
+        {
+            return Err(ReceiptLedgerError::Corrupt(
+                "archived receipt ledger is not settled",
+            ));
+        }
+        let catalog = &recovered.catalog;
+        let mut archived = Vec::with_capacity(catalog.records.len());
+        for (digest, entry) in &catalog.records {
+            check_optional_deadline(deadline)?;
+            let key = &entry.record.key;
+            let state = match &entry.record.lifecycle {
+                StoredActiveLifecycleV1::AcknowledgedTombstone {
+                    terminal_digest, ..
+                } => ArchivedLedgerState::Acknowledged(terminal_digest.clone()),
+                StoredActiveLifecycleV1::TaskTerminalReceiptBacked { .. } => {
+                    let backing = catalog.batch_backing.get(digest);
+                    let file_name = backing
+                        .map_or_else(|| format!("{digest}.json"), |backing| backing.name.clone());
+                    let (actual, file_sha256) =
+                        read_archived_member(&active_file, &file_name, key)?;
+                    if entry != &actual
+                        || backing.is_some_and(|backing| {
+                            file_sha256 != ArtifactSha256::from_sha256(backing.encoded_digest)
+                        })
+                    {
+                        return Err(ReceiptLedgerError::Corrupt(
+                            "archived receipt row changed after catalog inspection",
+                        ));
+                    }
+                    let ReceiptState::TaskTerminalReceiptBacked(terminal) = actual.state()? else {
+                        return Err(ReceiptLedgerError::Corrupt(
+                            "archived receipt row is not a Task terminal",
+                        ));
+                    };
+                    ArchivedLedgerState::Terminal {
+                        terminal_digest: terminal.terminal().digest().clone(),
+                        expires_at_epoch_ms: terminal.expires_at_epoch_ms(),
+                        file_name,
+                        file_sha256,
+                    }
+                }
+                StoredActiveLifecycleV1::CancelReserved { .. }
+                | StoredActiveLifecycleV1::ReservedUnbound { .. }
+                | StoredActiveLifecycleV1::ReservedActorBound { .. }
+                | StoredActiveLifecycleV1::DirectTerminalUnacked { .. } => {
+                    ArchivedLedgerState::NoTask
+                }
+                StoredActiveLifecycleV1::ReservedBegun { .. }
+                | StoredActiveLifecycleV1::TaskPromisedUnbound { .. }
+                | StoredActiveLifecycleV1::TaskPromisedActorBound { .. }
+                | StoredActiveLifecycleV1::TaskHandoffActorBound { .. }
+                | StoredActiveLifecycleV1::TaskReceiptOwnedActorBound { .. } => {
+                    ArchivedLedgerState::Unsettled
+                }
+                StoredActiveLifecycleV1::ExpiredDeletion { .. }
+                | StoredActiveLifecycleV1::ExpiredTombstoneDeletion { .. }
+                | StoredActiveLifecycleV1::ExpiredDirectDeletion { .. }
+                | StoredActiveLifecycleV1::ExpiredTaskReceiptDeletion { .. }
+                | StoredActiveLifecycleV1::CompletedTaskHandoffDeletion { .. }
+                | StoredActiveLifecycleV1::AcknowledgementCommit { .. } => {
+                    return Err(ReceiptLedgerError::Corrupt(
+                        "archive recovery witness remained a live receipt row",
+                    ));
+                }
+            };
+            archived.push(ArchivedLedgerReceipt {
+                key: key.clone(),
+                state,
+            });
+        }
+        let after = read_generation_value(&mut generation_file)?;
+        generation
+            .validate_named_identity()
+            .map_err(|error| storage_error("validate named archived receipt generation", error))?;
+        if before != after {
+            return Err(ReceiptLedgerError::Corrupt(
+                "archived receipt generation changed",
+            ));
+        }
+        verify_recovery_authority(receipts, &receipts_file, &active, &active_file)?;
+        check_optional_deadline(deadline)?;
+        Ok(archived)
+    }
+
+    /// Resolve a manifest-selected member using only its exact durable frame.
+    pub(crate) fn read_selected_archived_receipt(
+        receipts: &StateDirectory,
+        key: &ReceiptKey,
+        file_name: &str,
+        expected_sha256: &ArtifactSha256,
+        deadline: Instant,
+    ) -> Result<ReceiptState, ReceiptLedgerError> {
+        let deadline = Some(deadline);
+        check_optional_deadline(deadline)?;
+        let receipts_file = receipts
+            .open_retained_handle()
+            .map_err(|error| storage_error("clone archived receipts directory", error))?;
+        let active = receipts
+            .retain_directory_child(OsStr::new(ACTIVE_DIRECTORY_NAME))
+            .map_err(|error| storage_error("retain archived receipt active directory", error))?;
+        let active_file = active
+            .open_retained_handle()
+            .map_err(|error| storage_error("clone archived receipt active directory", error))?;
+        verify_recovery_authority(receipts, &receipts_file, &active, &active_file)?;
+        let record = read_archived_member(&active_file, file_name, key);
+        check_optional_deadline(deadline)?;
+        let (record, sha256) = record?;
+        if &sha256 != expected_sha256 {
+            return Err(ReceiptLedgerError::Corrupt(
+                "selected archived receipt bytes changed",
+            ));
+        }
+        let state = record.state()?;
+        verify_recovery_authority(receipts, &receipts_file, &active, &active_file)?;
+        check_optional_deadline(deadline)?;
+        Ok(state)
+    }
+
     fn recover_existing_catalog(
         receipts: &StateDirectory,
         receipts_file: &File,
@@ -7431,11 +7614,66 @@ fn read_active_record_from_retained(
     receipt_key_digest: &ReceiptKeyDigest,
 ) -> Result<CatalogEntry, ReceiptLedgerError> {
     let bytes = read_active_record_bytes_from_retained(file)?;
-    let record: StoredActiveReceiptV1 = match serde_json::from_slice(&bytes) {
+    decode_active_receipt(&bytes, receipt_key_digest)
+}
+
+fn read_archived_member(
+    active: &File,
+    name: &str,
+    key: &ReceiptKey,
+) -> Result<(CatalogEntry, ArtifactSha256), ReceiptLedgerError> {
+    let digest = receipt_key_digest(key);
+    let batch = parse_receipt_batch_name(name)?.is_some();
+    if !batch && name != format!("{digest}.json") {
+        return Err(ReceiptLedgerError::Corrupt(
+            "invalid archived receipt member name",
+        ));
+    }
+    let mut file = open_state_regular_child(active, OsStr::new(name))
+        .map_err(|error| storage_error("open archived receipt member", error))?;
+    verify_state_owner_only(&file)
+        .map_err(|error| storage_error("verify archived receipt member ownership", error))?;
+    let (entry, bytes) = if batch {
+        let mut encoded = Vec::new();
+        Read::by_ref(&mut file)
+            .take(MAX_RECEIPT_BATCH_BYTES + 1)
+            .read_to_end(&mut encoded)
+            .map_err(|error| storage_error("read archived receipt batch", error))?;
+        let row = decode_receipt_batch(&encoded)?
+            .rows
+            .into_iter()
+            .find(|row| row.record.key_digest == digest)
+            .ok_or(ReceiptLedgerError::Corrupt(
+                "selected archived batch row is missing",
+            ))?;
+        let entry = CatalogEntry {
+            record: row.record,
+            encoded_bytes: row.encoded.len() as u64,
+        };
+        (entry, encoded)
+    } else {
+        let encoded = read_active_record_bytes_from_retained(&mut file)?;
+        let entry = decode_active_receipt(&encoded, &digest)?;
+        (entry, encoded)
+    };
+    if &entry.record.key != key {
+        return Err(ReceiptLedgerError::ReceiptDigestCollision);
+    }
+    Ok((
+        entry,
+        ArtifactSha256::from_sha256(Sha256::digest(&bytes).into()),
+    ))
+}
+
+fn decode_active_receipt(
+    bytes: &[u8],
+    receipt_key_digest: &ReceiptKeyDigest,
+) -> Result<CatalogEntry, ReceiptLedgerError> {
+    let record: StoredActiveReceiptV1 = match serde_json::from_slice(bytes) {
         Ok(record) => record,
         Err(_) => {
             let tombstone: StoredAcknowledgedTombstoneV1 =
-                serde_json::from_slice(&bytes).map_err(|_| {
+                serde_json::from_slice(bytes).map_err(|_| {
                     ReceiptLedgerError::Corrupt("receipt row is not a strict supported JSON record")
                 })?;
             let record_version = tombstone
@@ -7454,7 +7692,7 @@ fn read_active_record_from_retained(
             }
         }
     };
-    validate_active_record(&record, &bytes, receipt_key_digest)?;
+    validate_active_record(&record, bytes, receipt_key_digest)?;
     if matches!(
         &record.lifecycle,
         StoredActiveLifecycleV1::CancelReserved { .. }
@@ -7473,7 +7711,7 @@ fn read_active_record_from_retained(
             | StoredActiveLifecycleV1::AcknowledgementCommit { .. }
             | StoredActiveLifecycleV1::AcknowledgedTombstone { .. }
     ) {
-        validate_persisted_reserved_record_bytes(&record, &bytes)?;
+        validate_persisted_reserved_record_bytes(&record, bytes)?;
     }
     Ok(CatalogEntry {
         record,
@@ -7739,17 +7977,21 @@ fn open_or_initialize_generation(
     let mut generation = generation;
     verify_state_owner_only(&generation)
         .map_err(|error| storage_error("verify generation record ownership", error))?;
+    let persisted_generation = read_generation_value(&mut generation)?;
+    check_optional_deadline(deadline)?;
+    Ok((generation, persisted_generation))
+}
+
+fn read_generation_value(generation: &mut File) -> Result<u64, ReceiptLedgerError> {
     generation
         .seek(SeekFrom::Start(0))
         .map_err(|error| storage_error("rewind generation record during recovery", error))?;
     let mut bytes = Vec::new();
-    Read::by_ref(&mut generation)
+    Read::by_ref(generation)
         .take((MAX_GENERATION_FILE_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(|error| storage_error("read generation record during recovery", error))?;
-    let persisted_generation = parse_generation(&bytes)?;
-    check_optional_deadline(deadline)?;
-    Ok((generation, persisted_generation))
+    parse_generation(&bytes)
 }
 
 fn parse_generation(bytes: &[u8]) -> Result<u64, ReceiptLedgerError> {

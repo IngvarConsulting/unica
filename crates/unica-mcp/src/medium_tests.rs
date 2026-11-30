@@ -3624,6 +3624,7 @@ fn compatibility_result_keeps_original_cutoff_after_frontend_admission_delay() {
         call: Arc::new(|_, _, _, _, _| panic!("observation must not submit")),
         get: Arc::new(|_, _| panic!("result must use wait")),
         wait,
+        retained_result: None,
         cancel: Arc::new(|_, _| panic!("observation must not cancel")),
     };
     let received = Instant::now() - Duration::from_millis(100);
@@ -3639,11 +3640,124 @@ fn compatibility_result_keeps_original_cutoff_after_frontend_admission_delay() {
         request,
         deadline,
         CanonicalCancellation::default(),
-        None,
+        &unica_bootstrap::HostRequest::default(),
+        TaskDelivery::Receipt,
     );
     assert!(result.result().ok, "{:?}", result.result());
     assert_eq!(*observed.lock().unwrap(), Some(received + Duration::from_millis(7125)), "admission time must shrink daemon wait without shortening the original transport cutoff twice");
 }
+/// rule: CTR.WIRE.COMPATIBILITY-TASK-TOOLS
+#[test]
+fn compatibility_retained_result_uses_current_workspace_cutoff_and_never_reopens_choice() {
+    use unica_execution_contract::invocation::{HumanChoice, InvocationStatus, TaskId};
+
+    let task_id = TaskId::new();
+    let received = Instant::now() - Duration::from_millis(125);
+    let deadline = FrontendInvocationDeadline::new(received, Some(Duration::from_secs(3)));
+    let roots = unica_bootstrap::ClientRoots::Listed(vec!["file:///projects/current".into()]);
+    let host = unica_bootstrap::HostRequest {
+        roots: roots.clone(),
+        ..Default::default()
+    };
+    let router = CanonicalDaemonRouter {
+        choice_scope: Arc::new(|_, _| panic!("an archived choice must never be offered")),
+        call: Arc::new(|_, _, _, _, _| panic!("reading a receipt must not submit the operation")),
+        get: Arc::new(|_, _| panic!("result uses wait")),
+        wait: Arc::new(move |id, _, _, _| {
+            assert_eq!(id, task_id);
+            Err(V5TaskExchangeError::TaskNotFoundAtInstance([13; 16]))
+        }),
+        retained_result: Some(Arc::new(move |id, instance, host, wait_until, cutoff| {
+            assert_eq!(id, task_id);
+            assert_eq!(instance, [13; 16]);
+            assert_eq!(host.roots, roots);
+            assert_eq!(cutoff, received + Duration::from_secs(3));
+            assert_eq!(wait_until, received, "waitMs:0 grants no further waiting");
+            let mut saved = canonical_result("original terminal");
+            saved.human_choice = Some(Box::new(HumanChoice::confirmation(
+                "confirm",
+                "Proceed?",
+                "Proceed",
+                "Run again",
+                "unica.run",
+                &Map::new(),
+            )));
+            Ok(canonical_snapshot(
+                id,
+                InvocationStatus::Completed,
+                Some(saved),
+            ))
+        })),
+        cancel: Arc::new(|_, _| panic!("reading a receipt must not cancel it")),
+    };
+    let arguments = json!({"taskId":task_id.to_string(),"waitMs":0});
+    for delivery in [TaskDelivery::Receipt, TaskDelivery::ModernReceipt] {
+        let request = crate::application::v13::task_tools::parse_task_tool_call(
+            "unica.task.result",
+            arguments.as_object().unwrap(),
+        )
+        .unwrap();
+        let answer = execute_compatibility_task_tool(
+            &router,
+            request,
+            deadline,
+            CanonicalCancellation::default(),
+            &host,
+            delivery,
+        );
+        assert_eq!(answer.result(), &canonical_result("original terminal"));
+    }
+}
+
+/// rule: CTR.WIRE.COMPATIBILITY-TASK-TOOLS
+#[test]
+fn compatibility_retained_result_is_only_read_after_a_result_not_found() {
+    let router = CanonicalDaemonRouter {
+        choice_scope: Arc::new(|_, _| false),
+        call: Arc::new(|_, _, _, _, _| panic!("observation must not submit")),
+        get: Arc::new(|_, _| {
+            Err(V5TaskExchangeError::Protocol(
+                V5DaemonErrorCode::TaskNotFound,
+            ))
+        }),
+        wait: Arc::new(|_, _, _, _| {
+            Err(V5TaskExchangeError::Protocol(
+                V5DaemonErrorCode::TaskExpired,
+            ))
+        }),
+        retained_result: Some(Arc::new(|_, _, _, _, _| {
+            panic!("this request must not read history")
+        })),
+        cancel: Arc::new(|_, _| {
+            Err(V5TaskExchangeError::Protocol(
+                V5DaemonErrorCode::TaskNotFound,
+            ))
+        }),
+    };
+    let arguments =
+        json!({"taskId":unica_execution_contract::invocation::TaskId::new().to_string()});
+    for (tool, code) in [
+        ("unica.task.get", "task_not_found"),
+        ("unica.task.cancel", "task_not_found"),
+        ("unica.task.result", "task_expired"),
+    ] {
+        let request = crate::application::v13::task_tools::parse_task_tool_call(
+            tool,
+            arguments.as_object().unwrap(),
+        )
+        .unwrap();
+        let answer = execute_compatibility_task_tool(
+            &router,
+            request,
+            FrontendInvocationDeadline::new(Instant::now(), None),
+            CanonicalCancellation::default(),
+            &unica_bootstrap::HostRequest::default(),
+            TaskDelivery::Receipt,
+        );
+        assert_eq!(answer.result().diagnostics[0]["code"], code);
+    }
+}
+
 /// rule: CTR.WIRE.COMPATIBILITY-TASK-TOOLS
 #[test]
 fn compatibility_final_projection_obeys_cutoff_and_same_result_remains_recoverable() {
@@ -3739,6 +3853,9 @@ fn compatibility_final_projection_preserves_exchange_failure_stage_and_generatio
         call: Arc::new(|_, _, _, _, _| panic!("observation must not submit")),
         get: Arc::new(|_, _| panic!("result uses wait")),
         wait: Arc::new(move |_, _, _, _| Err(V5TaskExchangeError::Transport(observation))),
+        retained_result: Some(Arc::new(|_, _, _, _, _| {
+            panic!("a transport error must not open history")
+        })),
         cancel: Arc::new(|_, _| panic!("observation must not cancel")),
     };
     let args = json!({"taskId":task_id.to_string(),"waitMs":100});
@@ -3753,7 +3870,8 @@ fn compatibility_final_projection_preserves_exchange_failure_stage_and_generatio
         request,
         FrontendInvocationDeadline::new(start, None),
         CanonicalCancellation::default(),
-        None,
+        &unica_bootstrap::HostRequest::default(),
+        TaskDelivery::Receipt,
     );
     let logged = LOGGED_TASK_OBSERVATIONS.with(|logged| logged.borrow().clone());
     assert_eq!(

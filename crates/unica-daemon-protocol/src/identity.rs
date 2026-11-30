@@ -31,7 +31,7 @@ const SPAWN_LOCK_NAME: &str = ".daemon-spawn.lock";
 /// Why the last daemon process of this identity refused to start (#1360).
 /// The spawned daemon has no stderr channel, so this file is the only way
 /// its frontend learns the cause.
-const STARTUP_FAILURE_FILE_NAME: &str = "startup-failure.txt";
+pub(crate) const STARTUP_FAILURE_FILE_NAME: &str = "startup-failure.txt";
 /// Upper bound of the recorded reason; a longer one is cut at a character.
 // resource-limit: daemon.startup-failure-reason-bytes
 // class: retention
@@ -55,6 +55,9 @@ const RUNTIME_MANIFEST_ENV: &str = "UNICA_RUNTIME_MANIFEST";
 
 /// The build identity of this process, installed once by its entry point.
 static BUILD_IDENTITY: OnceLock<CoreIdentity> = OnceLock::new();
+/// Set only by the normal entry point after verifying the current launch.
+/// A malformed packaged manifest cannot authorize a direct-build migration.
+static HISTORY_LAUNCH: OnceLock<(CoreIdentity, Option<bool>)> = OnceLock::new();
 
 /// Refusal when the executable a frontend would start its daemon from is no
 /// longer the build the frontend runs.
@@ -103,7 +106,10 @@ impl CoreIdentity {
     pub fn install_build() -> Result<Self, String> {
         let executable = std::env::current_exe()
             .map_err(|error| format!("failed to locate the unica executable: {error}"))?;
-        Self::install(build_identity_of(&executable)?)
+        let (identity, form) = build_identity_and_launch(&executable)?;
+        let installed = Self::install(identity)?;
+        HISTORY_LAUNCH.get_or_init(|| (installed.clone(), form));
+        Ok(installed)
     }
 
     /// Install an identity computed elsewhere: a test fixture that serves or
@@ -135,10 +141,21 @@ impl fmt::Display for CoreIdentity {
 /// verified for this target when it launched a packaged core, otherwise the
 /// SHA-256 of the executable bytes.
 pub fn build_identity_of(executable: &Path) -> Result<CoreIdentity, String> {
+    build_identity_and_launch(executable).map(|(identity, _)| identity)
+}
+
+fn build_identity_and_launch(executable: &Path) -> Result<(CoreIdentity, Option<bool>), String> {
     if let Some(digest) = packaged_core_digest() {
-        return Ok(CoreIdentity::for_build(&format!("release:{digest}")));
+        return Ok((
+            CoreIdentity::for_build(&format!("release:{digest}")),
+            Some(true),
+        ));
     }
-    build_identity_of_executable(executable)
+    let has_manifest = std::env::var_os(RUNTIME_MANIFEST_ENV).is_some_and(|path| !path.is_empty());
+    Ok((
+        build_identity_of_executable(executable)?,
+        (!has_manifest).then_some(false),
+    ))
 }
 
 fn build_identity_of_executable(executable: &Path) -> Result<CoreIdentity, String> {
@@ -172,6 +189,13 @@ fn packaged_core_digest() -> Option<String> {
     let manifest = unica_artifact_delivery::RuntimeManifest::load(Path::new(&path)).ok()?;
     let target = unica_artifact_delivery::HostTarget::current().ok()?;
     Some(manifest.target(target).ok()?.asset.sha256.clone())
+}
+
+/// Use the same verified launch fingerprint as the current daemon. An unreadable
+/// manifest cannot turn a packaged upgrade into a direct-executable migration.
+pub(crate) fn packaged_history_origin(own: &CoreIdentity) -> Option<bool> {
+    let (installed, form) = HISTORY_LAUNCH.get()?;
+    (installed == own).then_some(*form).flatten()
 }
 
 impl FromStr for CoreIdentity {
@@ -667,7 +691,7 @@ const STARTUP_FAILURE_STAGE_PREFIX: &str = ".startup-failure.";
 // origin: #1360 (#1377)
 // problem: неизвестно
 // on-reach: тихо: запись большего размера не читается, причина аварии не сообщается
-const MAX_STARTUP_FAILURE_RECORD_BYTES: usize =
+pub(crate) const MAX_STARTUP_FAILURE_RECORD_BYTES: usize =
     STARTUP_FAILURE_PID_PREFIX.len() + 10 + 1 + MAX_STARTUP_FAILURE_REASON_BYTES;
 
 /// `pid=<pid>` on the first line, then the reason on one line: control
@@ -719,7 +743,7 @@ fn is_hidden_or_line_breaking(character: char) -> bool {
         )
 }
 
-fn parse_startup_failure(bytes: &[u8], pid: u32) -> Option<String> {
+fn startup_failure_parts(bytes: &[u8]) -> Option<(u32, &str)> {
     if bytes.len() > MAX_STARTUP_FAILURE_RECORD_BYTES {
         return None;
     }
@@ -729,6 +753,16 @@ fn parse_startup_failure(bytes: &[u8], pid: u32) -> Option<String> {
         .strip_prefix(STARTUP_FAILURE_PID_PREFIX)?
         .parse::<u32>()
         .ok()?;
+    Some((recorded, reason))
+}
+
+pub(crate) fn canonical_startup_failure(bytes: &[u8]) -> bool {
+    startup_failure_parts(bytes)
+        .is_some_and(|(pid, reason)| startup_failure_bytes(pid, reason) == bytes)
+}
+
+fn parse_startup_failure(bytes: &[u8], pid: u32) -> Option<String> {
+    let (recorded, reason) = startup_failure_parts(bytes)?;
     (recorded == pid && !reason.trim().is_empty()).then(|| reason.to_owned())
 }
 
@@ -744,6 +778,12 @@ mod tests {
         assert_eq!(state.read_startup_failure(7), None);
 
         state.publish_startup_failure(7, "first\nrefusal").unwrap();
+        let diagnostic = state.path().join(STARTUP_FAILURE_FILE_NAME);
+        assert!(canonical_startup_failure(
+            &std::fs::read(diagnostic).unwrap()
+        ));
+        assert!(!canonical_startup_failure(b"pid=07\nfirst refusal"));
+        assert!(!canonical_startup_failure(b"pid=7\nfirst\nrefusal"));
         assert_eq!(
             state.read_startup_failure(7).as_deref(),
             Some("first refusal")

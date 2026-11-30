@@ -1,8 +1,10 @@
 use crate::infrastructure::daemon::server::DaemonServerConfig;
 use std::ffi::OsString;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::time::{Duration, SystemTime};
+use std::sync::mpsc;
+use std::time::{Duration, Instant, SystemTime};
 use unica_daemon_protocol::client_v5::{V5DaemonClient, V5DaemonProcessOwner};
 use unica_daemon_protocol::identity::CoreIdentity;
 
@@ -50,15 +52,76 @@ pub fn run_from_args(args: &[String]) -> Result<(), String> {
         return Err(unica_daemon_protocol::identity::EXECUTABLE_CHANGED.to_string());
     }
     let idle_grace = parsed.idle_grace;
-    // Other builds' daemons leave their state directories behind. Removing
-    // them is best effort and never delays this daemon's readiness.
     let collection_root = state_root.clone();
     let own_identity = core_identity.clone();
-    let _ = std::thread::Builder::new().spawn(move || {
-        let _ = collect_stale_daemon_states_at(&collection_root, &own_identity, SystemTime::now());
-    });
+    let (stop_maintenance, stopped) = mpsc::channel::<()>();
     let config = DaemonServerConfig::new(state_root, core_identity, idle_grace);
-    unica_daemon_protocol::transport::run_daemon(config.into_transport_config())
+    let result = unica_daemon_protocol::transport::run_daemon_with_ready(
+        config.into_transport_config(),
+        move |instance| {
+            let instance = instance.to_owned();
+            let _ = std::thread::Builder::new().spawn(move || {
+                let prepare = || {
+                    let cutoff = Instant::now()
+                        + unica_execution::receipt_runtime::STARTUP_RECONCILIATION_TIMEOUT;
+                    unica_daemon_protocol::retained_archive::prepare_official_predecessor(
+                        &collection_root,
+                        &own_identity,
+                        &instance,
+                        cutoff,
+                        crate::infrastructure::capacity_observation::has_recognized_snapshot,
+                    )
+                };
+                let first = prepare();
+                // A busy predecessor still owns its bytes. Its lifetime must not defer
+                // collection of unrelated, already vacant generations.
+                let _ = collect_stale_daemon_states_at(
+                    &collection_root,
+                    &own_identity,
+                    SystemTime::now(),
+                );
+                if let Err(error) = retry_busy_publication(first, prepare, |pause| {
+                    stopped.recv_timeout(pause) != Err(mpsc::RecvTimeoutError::Timeout)
+                }) {
+                    eprintln!(
+                        "unica daemon: previous v5 history remains unpublished ({})",
+                        error.kind()
+                    );
+                }
+            });
+        },
+    );
+    drop(stop_maintenance);
+    result
+}
+
+// resource-limit: daemon.retained-publisher-retry
+// class: retry
+// unit: ms
+// scope: daemon
+// value: 1000
+// resource: Пауза перед повторной попыткой публикации, пока старый демон или издатель держит право записи.
+// status: unproven
+// origin: #3392
+// problem: Ожидание завершения прежнего демона может занять всю его паузу бездействия.
+// on-reach: Живой демон снова пробует получить право. Завершение демона прерывает ожидание.
+const RETAINED_PUBLISHER_RETRY: Duration = Duration::from_secs(1);
+
+fn retry_busy_publication(
+    mut outcome: io::Result<()>,
+    mut prepare: impl FnMut() -> io::Result<()>,
+    mut stopped: impl FnMut(Duration) -> bool,
+) -> io::Result<()> {
+    while outcome
+        .as_ref()
+        .is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock)
+    {
+        if stopped(RETAINED_PUBLISHER_RETRY) {
+            return Ok(());
+        }
+        outcome = prepare();
+    }
+    outcome
 }
 
 /// Проверяет чужие сборки после штатного срока простоя и возвращает имена удалённых каталогов.
@@ -318,6 +381,39 @@ mod tests {
     };
     use std::time::Duration;
     use unica_daemon_protocol::identity::CoreIdentity;
+
+    /// rule: INV.PKG.RETAINED-HISTORY-READER
+    #[test]
+    fn live_daemon_retries_only_a_busy_publisher_and_stops_on_shutdown() {
+        use std::io::{Error, ErrorKind};
+        let busy = || Err(Error::from(ErrorKind::WouldBlock));
+        let mut outcomes = [busy(), Ok(())].into_iter();
+        let mut waits = 0;
+        super::retry_busy_publication(
+            busy(),
+            || outcomes.next().unwrap(),
+            |_| {
+                waits += 1;
+                false
+            },
+        )
+        .unwrap();
+        assert_eq!(waits, 2);
+        assert!(outcomes.next().is_none());
+
+        let error =
+            super::retry_busy_publication(busy(), || Err(ErrorKind::InvalidData.into()), |_| false)
+                .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+        super::retry_busy_publication(busy(), || panic!("retried during shutdown"), |_| true)
+            .unwrap();
+        super::retry_busy_publication(
+            Ok(()),
+            || panic!("retried success"),
+            |_| panic!("waited after success"),
+        )
+        .unwrap();
+    }
 
     #[test]
     fn capacity_report_does_not_create_state() {

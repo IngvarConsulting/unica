@@ -16,7 +16,7 @@ use std::fmt;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, TryLockError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use unica_execution_contract::invocation::{InvocationId, SafeIdentityHash, TaskId};
 use unica_work_control::provider_deadline::ProviderDeadline;
 use unica_workspace::state_fs::StateHandle as File;
@@ -1520,17 +1520,86 @@ impl TaskLifecycleLinkStoreV5 {
         check_deadline(deadline)?;
         let file = open_state_regular_child(&self.root_file, OsStr::new(STORE_SNAPSHOT_FILE))
             .map_err(|error| storage_error("open Task lifecycle-link snapshot", error))?;
+        let catalog = Self::decode_catalog_file(file, self.limits, || check_deadline(deadline))?;
+        self.verify_root_authority()?;
+        Ok(catalog)
+    }
+
+    pub(crate) fn read_archived_entries(
+        root: &StateDirectory,
+        cutoff: Instant,
+    ) -> Result<Vec<TaskLifecycleLinkCatalogEntry>, TaskLifecycleLinkStoreError> {
+        let checkpoint = || {
+            if Instant::now() >= cutoff {
+                Err(TaskLifecycleLinkStoreError::DeadlineExceeded)
+            } else {
+                Ok(())
+            }
+        };
+        checkpoint()?;
+        root.validate_named_identity().map_err(|error| {
+            storage_error(
+                "validate named archived Task lifecycle-link directory",
+                error,
+            )
+        })?;
+        let directory = root.open_retained_handle().map_err(|error| {
+            storage_error("clone archived Task lifecycle-link directory", error)
+        })?;
+        verify_state_owner_only(&directory).map_err(|error| {
+            storage_error(
+                "verify archived Task lifecycle-link directory ownership",
+                error,
+            )
+        })?;
+        let result = match open_state_regular_child(&directory, OsStr::new(STORE_SNAPSHOT_FILE)) {
+            Ok(file) => {
+                Self::decode_catalog_file(file, StoreLimits::production(), checkpoint).map(Some)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(storage_error(
+                "open archived Task lifecycle-link snapshot",
+                error,
+            )),
+        };
+        checkpoint()?;
+        root.validate_named_identity().map_err(|error| {
+            storage_error(
+                "validate named archived Task lifecycle-link directory",
+                error,
+            )
+        })?;
+        let catalog = result?.unwrap_or_default();
+        let mut entries = Vec::with_capacity(catalog.entries.len());
+        for entry in catalog.entries.into_values() {
+            checkpoint()?;
+            entries.push(match entry {
+                CatalogEntry::Reservation(record) => {
+                    TaskLifecycleLinkCatalogEntry::Reservation(record)
+                }
+                CatalogEntry::Link(record) => TaskLifecycleLinkCatalogEntry::Record(record),
+            });
+        }
+        checkpoint()?;
+        Ok(entries)
+    }
+
+    fn decode_catalog_file(
+        file: File,
+        limits: StoreLimits,
+        checkpoint: impl Fn() -> Result<(), TaskLifecycleLinkStoreError>,
+    ) -> Result<StoreCatalog, TaskLifecycleLinkStoreError> {
         verify_state_owner_only(&file).map_err(|error| {
             storage_error("verify Task lifecycle-link snapshot ownership", error)
         })?;
         use serde::de::DeserializeSeed;
         let mut decoder = serde_json::Deserializer::from_reader(BufReader::new(CheckpointReader {
             inner: file,
-            deadline,
+            checkpoint: &checkpoint,
         }));
         let mut failure = None;
         let result = CatalogReadSeed {
-            limits: self.limits,
+            limits,
             failure: &mut failure,
         }
         .deserialize(&mut decoder);
@@ -1544,8 +1613,7 @@ impl TaskLifecycleLinkStoreV5 {
             }
         };
         decoder.end().map_err(snapshot_decode_error)?;
-        check_deadline(deadline)?;
-        self.verify_root_authority()?;
+        checkpoint()?;
         Ok(catalog)
     }
 
@@ -2108,14 +2176,14 @@ impl<'de> serde::de::Visitor<'de> for CatalogEntriesSeed<'_> {
     }
 }
 
-struct CheckpointReader<R> {
+struct CheckpointReader<'a, R> {
     inner: R,
-    deadline: ProviderDeadline,
+    checkpoint: &'a dyn Fn() -> Result<(), TaskLifecycleLinkStoreError>,
 }
 
-impl<R: Read> Read for CheckpointReader<R> {
+impl<R: Read> Read for CheckpointReader<'_, R> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        checkpoint_io(self.deadline)?;
+        (self.checkpoint)().map_err(checkpoint_io_error)?;
         self.inner
             .read(buffer)
             .inspect_err(|error| observation::io_failure("link.snapshot.read", error))
@@ -2310,12 +2378,14 @@ fn check_deadline(deadline: ProviderDeadline) -> Result<(), TaskLifecycleLinkSto
 }
 
 fn checkpoint_io(deadline: ProviderDeadline) -> io::Result<()> {
-    check_deadline(deadline).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::TimedOut,
-            "Task lifecycle-link inspection deadline expired",
-        )
-    })
+    check_deadline(deadline).map_err(checkpoint_io_error)
+}
+
+fn checkpoint_io_error(_: TaskLifecycleLinkStoreError) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        "Task lifecycle-link inspection deadline expired",
+    )
 }
 
 fn lock_is_contended(error: &io::Error) -> bool {
@@ -2436,6 +2506,29 @@ mod tests {
         create_state_directory_child(&parent_file, std::ffi::OsStr::new("links"))
             .expect("create owner-only lifecycle-link root");
         parent.join("links")
+    }
+
+    /// rule: INV.PKG.RETAINED-HISTORY-READER
+    #[test]
+    fn archived_links_use_the_readers_cutoff_without_reporting_an_execution_timeout() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = physical_root(&temp);
+        let seeded = seed_reservation_snapshot(&path, 1);
+        let root = StateDirectory::open(&path).unwrap();
+        let observer = observation::Context::new_for_test();
+        let _scope = observer.install();
+        assert_eq!(
+            TaskLifecycleLinkStoreV5::read_archived_entries(&root, Instant::now()),
+            Err(TaskLifecycleLinkStoreError::DeadlineExceeded)
+        );
+        let entries = TaskLifecycleLinkStoreV5::read_archived_entries(
+            &root,
+            Instant::now() + Duration::from_secs(7),
+        )
+        .unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].key_digest(), &receipt_key_digest(&seeded[0].0));
+        assert!(observer.snapshot_for_test()["firstError"].is_null());
     }
 
     fn fixture(

@@ -191,6 +191,8 @@ impl fmt::Display for V5TransportError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V5TaskExchangeError {
     Protocol(V5DaemonErrorCode),
+    /// A local Result miss bound to the same peer that completed the handshake.
+    TaskNotFoundAtInstance([u8; 16]),
     Transport(TaskObservation),
     SessionPoisoned,
     UnexpectedResponse,
@@ -855,6 +857,16 @@ impl V5DaemonProcessOwner {
 
     pub fn control_endpoint(&self) -> V5EndpointRecord {
         self.record.clone()
+    }
+
+    pub fn bind_task_result_miss(&self, error: V5TaskExchangeError) -> V5TaskExchangeError {
+        if error != V5TaskExchangeError::Protocol(V5DaemonErrorCode::TaskNotFound) {
+            return error;
+        }
+        match uuid::Uuid::parse_str(self.record.instance_id()) {
+            Ok(instance) => V5TaskExchangeError::TaskNotFoundAtInstance(instance.into_bytes()),
+            Err(_) => V5TaskExchangeError::MalformedResponse,
+        }
     }
 
     /// Manual control follows the original endpoint and exact key. It never
