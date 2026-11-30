@@ -9,6 +9,7 @@ use crate::infrastructure::native_operations::apply_families::{
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use unica_address::address::{NodeKind, QualifiedAddress};
+use unica_metadata::applicability::object_copy_collection;
 use unica_refusal::RefusalDetail;
 use unica_source_contract::proposal::{SupportLockKind, SupportPolicyMode};
 use unica_source_contract::read::{SourceDirectory, SourceEntry};
@@ -98,7 +99,7 @@ pub fn shows_editability(at: &QualifiedAddress, kind: SourceSetKind) -> bool {
     // owner of its own: its items carry `support`.
     match at.segments() {
         // Adding a copy here edits the configuration's registration.
-        [branch] if branch.kind() == NodeKind::Document && branch.name().is_none() => {
+        segments if object_copy_collection(segments).is_some() => {
             kind == SourceSetKind::Configuration
         }
         [root, ..] if root.kind() == NodeKind::Configuration => true,

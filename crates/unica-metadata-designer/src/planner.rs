@@ -391,9 +391,9 @@ pub fn plan_metadata_batch<R: MetadataPlanningRead>(
                 )?;
                 continue;
             }
-            MetadataPlanKind::ObjectCopy { from, name } => {
+            MetadataPlanKind::ObjectCopy { kind, from, name } => {
                 provisional.push(document_copy::stage(
-                    reader, staged, authority, from, name, op_index,
+                    reader, staged, authority, *kind, from, name, op_index,
                 )?);
                 continue;
             }

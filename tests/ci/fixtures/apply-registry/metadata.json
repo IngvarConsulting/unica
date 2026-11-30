@@ -16,7 +16,7 @@
     {
       "variant": "ObjectCopy",
       "operation": "object.copy",
-      "applicability": "DocumentCollection",
+      "applicability": "ObjectCopyCollection",
       "skeleton": "Values"
     },
     {

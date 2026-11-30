@@ -1,15 +1,15 @@
-//! Copies the XML identities and references owned by one Designer document.
+//! Copies XML identities and references owned by a Designer document or catalog.
 //! File admission and publication belong to the source-set planner.
 use crate::configuration::{CF_MD_NS as MD, CF_V8_NS as V8, CF_XR_NS as XR};
 use roxmltree::{Document, Node};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 use unica_address::kinds::NodeKind;
 use unica_metadata::identifier::is_1c_identifier;
 use unica_metadata::validation_subject::{MetadataChildProfile, MetadataTemplateType};
 use unica_source_designer::format_profile::is_writable_root_version;
-use unica_source_designer::registration::seeded_uuid;
+use unica_source_designer::registration::{cf_edit_child_name_key, seeded_uuid};
 use unica_source_designer::roots::root_version_literal;
 use uuid::Uuid;
 
@@ -27,46 +27,48 @@ enum XmlRole<'a> {
 
 // A template's payload, including XML, is authored content. Only standalone
 // metadata descriptors and managed form definitions participate in remapping.
-fn xml_role<'a>(path: &'a Path, source_name: &'a str) -> Result<Option<XmlRole<'a>>, String> {
+fn xml_role<'a>(
+    path: &'a Path,
+    source_name: &'a str,
+    owner_kind: &'static str,
+    directory: &'static str,
+) -> Result<Option<XmlRole<'a>>, String> {
     let parts = path
         .components()
         .map(|part| match part {
-            Component::Normal(part) => part.to_str().ok_or("non-UTF-8 document path"),
-            _ => Err("expected a source-set-relative document path"),
+            Component::Normal(part) => part.to_str().ok_or("non-UTF-8 object path"),
+            _ => Err("expected a source-set-relative object path"),
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let (kind, name) = match parts.as_slice() {
-        ["Documents", file] if file.strip_suffix(".xml") == Some(source_name) => {
-            ("Document", source_name)
-        }
-        ["Documents", owner, "Forms", file] if *owner == source_name && file.ends_with(".xml") => {
+    let outside = || {
+        format!(
+            "file is outside {owner_kind}.{source_name}: {}",
+            path.display()
+        )
+    };
+    let (kind, name) = match parts.strip_prefix(&[directory]).ok_or_else(outside)? {
+        [file] if file.strip_suffix(".xml") == Some(source_name) => (owner_kind, source_name),
+        [owner, "Forms", file] if *owner == source_name && file.ends_with(".xml") => {
             ("Form", file.trim_end_matches(".xml"))
         }
-        ["Documents", owner, "Templates", file]
-            if *owner == source_name && file.ends_with(".xml") =>
-        {
+        [owner, "Templates", file] if *owner == source_name && file.ends_with(".xml") => {
             ("Template", file.trim_end_matches(".xml"))
         }
-        ["Documents", owner, "Forms", _, "Ext", "Form.xml"] if *owner == source_name => {
+        [owner, "Forms", _, "Ext", "Form.xml"] if *owner == source_name => {
             return Ok(Some(XmlRole::ManagedForm));
         }
-        ["Documents", owner, tail @ ..]
+        [owner, tail @ ..]
             if *owner == source_name
                 && tail.last().is_some_and(|file| file.ends_with(".xml"))
                 && !tail.contains(&"Ext") =>
         {
             return Err(format!(
-                "unsupported document child descriptor {}",
+                "unsupported object child descriptor {}",
                 path.display()
             ));
         }
-        ["Documents", owner, _, ..] if *owner == source_name => return Ok(None),
-        _ => {
-            return Err(format!(
-                "file is outside document {source_name}: {}",
-                path.display()
-            ));
-        }
+        [owner, _, ..] if *owner == source_name => return Ok(None),
+        _ => return Err(outside()),
     };
     Ok(Some(XmlRole::Metadata { kind, name }))
 }
@@ -123,16 +125,25 @@ struct Children {
 }
 
 impl Children {
-    fn observe(&mut self, path: &Path, kind: &str, object: Node<'_, '_>) -> Result<(), String> {
-        if kind != "Document" {
+    fn observe(
+        &mut self,
+        path: &Path,
+        kind: &str,
+        owner_kind: NodeKind,
+        object: Node<'_, '_>,
+    ) -> Result<(), String> {
+        if kind != owner_kind.as_str() {
             self.observed_descriptors.insert(path.to_owned());
             if kind == "Form" {
                 match crate::validation::form_profile(child(object, MD, "Properties")?)? {
                     MetadataChildProfile::Form => {
                         self.forms.insert(path.with_extension(""));
                     }
-                    MetadataChildProfile::OrdinaryForm => {
+                    MetadataChildProfile::OrdinaryForm if owner_kind == NodeKind::Document => {
                         self.ordinary_forms.insert(path.with_extension(""));
+                    }
+                    MetadataChildProfile::OrdinaryForm => {
+                        return Err("unsupported ordinary catalog Form.bin".into())
                     }
                     _ => return Err("expected a form profile".into()),
                 }
@@ -161,7 +172,7 @@ impl Children {
                     || !is_1c_identifier(&name)
                     || !names.insert((directory, name.to_lowercase()))
                 {
-                    return Err(format!("ambiguous document child {directory}/{name}"));
+                    return Err(format!("ambiguous object child {directory}/{name}"));
                 }
                 let owner = root.join(directory).join(name);
                 if standalone {
@@ -175,14 +186,20 @@ impl Children {
         Ok(())
     }
 
-    fn check(&self, root: &Path, files: &BTreeMap<PathBuf, Vec<u8>>) -> Result<(), String> {
+    fn check(
+        &self,
+        root: &Path,
+        owner_kind: NodeKind,
+        files: &BTreeMap<PathBuf, Vec<u8>>,
+    ) -> Result<(), String> {
+        let owner = owner_kind.as_str().to_ascii_lowercase();
         if let Some(path) = self
             .registered_descriptors
             .difference(&self.observed_descriptors)
             .next()
         {
             return Err(format!(
-                "missing registered document child descriptor {}",
+                "missing registered {owner} child descriptor {}",
                 path.display()
             ));
         }
@@ -192,7 +209,7 @@ impl Children {
             .next()
         {
             return Err(format!(
-                "unregistered document child descriptor {}",
+                "unregistered {owner} child descriptor {}",
                 path.display()
             ));
         }
@@ -200,6 +217,17 @@ impl Children {
         admitted.insert(root.with_extension("xml"));
         admitted.insert(root.join("Ext/ObjectModule.bsl"));
         admitted.insert(root.join("Ext/ManagerModule.bsl"));
+        if owner_kind == NodeKind::Catalog {
+            let predefined = root.join("Ext/Predefined.xml");
+            if let Some(bytes) = files.get(&predefined) {
+                crate::predefined::validate_predefined_image(
+                    unica_metadata::MetadataKind::Catalog,
+                    bytes,
+                )
+                .map_err(|error| format!("{}: {error}", predefined.display()))?;
+                admitted.insert(predefined);
+            }
+        }
         let mut assets = BTreeSet::new();
         for owner in std::iter::once(root).chain(
             self.forms
@@ -276,7 +304,7 @@ impl Children {
         for path in files.keys() {
             if !admitted.contains(path) && !path.ancestors().skip(1).any(|dir| assets.contains(dir))
             {
-                return Err(format!("unsupported document resource {}", path.display()));
+                return Err(format!("unsupported {owner} resource {}", path.display()));
             }
         }
         Ok(())
@@ -325,7 +353,9 @@ fn replace_scalar(
     Ok(())
 }
 
-struct Destination<'a> {
+struct CopyIdentity<'a> {
+    kind: NodeKind,
+    source: &'a str,
     name: &'a str,
     seed: &'a str,
 }
@@ -419,15 +449,17 @@ fn declarations(
     object: Node<'_, '_>,
     kind: &str,
     expected_name: &str,
-    destination: &Destination<'_>,
+    destination: &CopyIdentity<'_>,
     symbols: &mut Symbols,
     edits: &mut Edits,
 ) -> Result<(), String> {
     if scalar(property_name(object)?)? != expected_name {
         return Err(format!("expected one {kind}.{expected_name} descriptor"));
     }
-    if kind == "Document" {
-        materialize_standard_attributes(xml, child(object, MD, "Properties")?, edits)?;
+    if kind == destination.kind.as_str() {
+        if destination.kind == NodeKind::Document {
+            materialize_standard_attributes(xml, child(object, MD, "Properties")?, edits)?;
+        }
         replace_scalar(
             xml,
             property_name(object)?,
@@ -435,6 +467,7 @@ fn declarations(
             edits,
         )?;
     }
+    let mut inline_names = HashSet::new();
     for n in object.descendants().filter(Node::is_element) {
         let parent = n.parent_element();
         let collection = parent.is_some_and(|p| p.has_tag_name((MD, "ChildObjects")));
@@ -450,9 +483,20 @@ fn declarations(
             && !n.has_tag_name((MD, "Template"))
         {
             return Err(format!(
-                "unsupported document child {}",
+                "unsupported {} child {}",
+                kind.to_ascii_lowercase(),
                 n.tag_name().name()
             ));
+        }
+        if inline && kind == "Catalog" {
+            let owner = parent
+                .and_then(|list| list.parent_element())
+                .ok_or("missing owner of inline catalog member")?;
+            let child_kind = n.tag_name().name();
+            let name = scalar(property_name(n)?)?;
+            if !inline_names.insert((owner.id(), child_kind, cf_edit_child_name_key(&name))) {
+                return Err(format!("duplicate {child_kind} name {name}"));
+            }
         }
         if n == object || inline {
             let attr = n
@@ -471,7 +515,10 @@ fn declarations(
                 .filter(Node::is_element)
                 .any(|item| !item.has_tag_name((XR, "GeneratedType")))
         {
-            return Err("unsupported element in document InternalInfo".into());
+            return Err(format!(
+                "unsupported element in {} InternalInfo",
+                kind.to_ascii_lowercase()
+            ));
         }
         if !n.has_tag_name((XR, "GeneratedType")) {
             continue;
@@ -487,27 +534,32 @@ fn declarations(
             .value()
             .split_once('.')
             .ok_or("invalid generated type name")?;
-        let suffix_out = if owner == object && kind == "Document" && suffix == expected_name {
+        let suffix_out = if owner == object
+            && kind == destination.kind.as_str()
+            && suffix == expected_name
+        {
             let category = n
                 .attribute("category")
                 .ok_or("generated type without category")?;
-            if !NodeKind::Document
+            if !destination
+                .kind
                 .declaration()
                 .generated_types
                 .is_some_and(|types| types.contains(&(prefix, category)))
             {
                 return Err(format!(
-                    "unsupported document generated type {prefix} of category {category}"
+                    "unsupported {} generated type {prefix} of category {category}",
+                    kind.to_ascii_lowercase()
                 ));
             }
             destination.name.to_string()
-        } else if owner.has_tag_name((MD, "TabularSection")) && kind == "Document" {
+        } else if owner.has_tag_name((MD, "TabularSection")) && kind == destination.kind.as_str() {
             let section = scalar(property_name(owner)?)?;
             if suffix != format!("{expected_name}.{section}")
                 || !matches!(
-                    (prefix, n.attribute("category")),
-                    ("DocumentTabularSection", Some("TabularSection"))
-                        | ("DocumentTabularSectionRow", Some("TabularSectionRow"))
+                    (prefix.strip_prefix(kind), n.attribute("category")),
+                    (Some("TabularSection"), Some("TabularSection"))
+                        | (Some("TabularSectionRow"), Some("TabularSectionRow"))
                 )
             {
                 return Err("tabular section generated type belongs to another owner".into());
@@ -549,14 +601,17 @@ fn qname<'a>(node: Node<'a, '_>, value: &'a str) -> Option<(&'a str, &'a str)> {
     Some((node.lookup_namespace_uri(prefix)?, local))
 }
 
-fn document_reference(value: &str, source: &str, new: &str) -> Option<String> {
+fn object_reference(value: &str, identity: &CopyIdentity<'_>) -> Option<String> {
     let (kind, rest) = value.split_once('.')?;
     let (owner, suffix) = rest
         .split_once('.')
         .map_or((rest, None), |(name, tail)| (name, Some(tail)));
-    if !kind.eq_ignore_ascii_case("Document") || owner.to_lowercase() != source.to_lowercase() {
+    if !kind.eq_ignore_ascii_case(identity.kind.as_str())
+        || owner.to_lowercase() != identity.source.to_lowercase()
+    {
         return None;
     }
+    let new = identity.name;
     Some(match suffix {
         Some(tail) => format!("{kind}.{new}.{tail}"),
         None => format!("{kind}.{new}"),
@@ -566,7 +621,7 @@ fn document_reference(value: &str, source: &str, new: &str) -> Option<String> {
 fn generated_reference(
     n: Node<'_, '_>,
     value: &str,
-    source: &str,
+    identity: &CopyIdentity<'_>,
     symbols: &Symbols,
 ) -> Result<Option<String>, String> {
     let Some((CFG, name)) = qname(n, value) else {
@@ -575,19 +630,23 @@ fn generated_reference(
     let Some(target) = symbols.generated_names.get(&name.to_lowercase()) else {
         let mut parts = name.split('.');
         let prefix = parts.next().unwrap_or_default();
-        let document_type = matches!(
-            prefix,
-            "DocumentTabularSection" | "DocumentTabularSectionRow"
-        ) || NodeKind::Document
+        let own_type = matches!(
+            prefix.strip_prefix(identity.kind.as_str()),
+            Some("TabularSection" | "TabularSectionRow")
+        ) || identity
+            .kind
             .declaration()
             .generated_types
             .is_some_and(|types| types.iter().any(|(known, _)| *known == prefix));
-        if document_type
+        if own_type
             && parts
                 .next()
-                .is_some_and(|owner| owner.to_lowercase() == source.to_lowercase())
+                .is_some_and(|owner| owner.to_lowercase() == identity.source.to_lowercase())
         {
-            return Err(format!("missing declaration of document type {name}"));
+            return Err(format!(
+                "missing declaration of {} type {name}",
+                identity.kind.as_str().to_ascii_lowercase()
+            ));
         }
         return Ok(None);
     };
@@ -600,8 +659,7 @@ fn generated_reference(
 fn characteristic_references(
     xml: &str,
     container: Node<'_, '_>,
-    source: &str,
-    new: &str,
+    identity: &CopyIdentity<'_>,
     edits: &mut Edits,
 ) -> Result<(), String> {
     crate::info_projection::parse_characteristics(container)
@@ -614,7 +672,7 @@ fn characteristic_references(
         let attr = group
             .attribute_node("from")
             .ok_or("missing characteristic source")?;
-        if let Some(value) = document_reference(attr.value().trim(), source, new) {
+        if let Some(value) = object_reference(attr.value().trim(), identity) {
             let range = attr.range_value();
             let raw = &xml[range.clone()];
             if raw != attr.value() {
@@ -629,7 +687,7 @@ fn characteristic_references(
             .filter(Node::is_element)
             .filter(|n| !n.has_tag_name((XR, "TypesFilterValue")))
         {
-            if let Some(value) = document_reference(&scalar(field)?, source, new) {
+            if let Some(value) = object_reference(&scalar(field)?, identity) {
                 replace_scalar(xml, field, value, edits)?;
             }
         }
@@ -639,8 +697,7 @@ fn characteristic_references(
 
 fn dynamic_list_table(
     table: Node<'_, '_>,
-    source: &str,
-    new: &str,
+    identity: &CopyIdentity<'_>,
 ) -> Result<Option<String>, String> {
     let Some(settings) = table
         .parent_element()
@@ -660,7 +717,7 @@ fn dynamic_list_table(
     }) {
         return Ok(None);
     }
-    let Some(value) = document_reference(&scalar(table)?, source, new) else {
+    let Some(value) = object_reference(&scalar(table)?, identity) else {
         return Ok(None);
     };
     // Match the form codec's two QName witnesses before changing a table path.
@@ -685,8 +742,7 @@ fn dynamic_list_table(
 fn references(
     xml: &str,
     root: Node<'_, '_>,
-    source: &str,
-    new: &str,
+    identity: &CopyIdentity<'_>,
     symbols: &Symbols,
     edits: &mut Edits,
 ) -> Result<(), String> {
@@ -695,19 +751,20 @@ fn references(
             && n.parent_element().is_some_and(|p| {
                 p.has_tag_name((MD, "Properties"))
                     && p.parent_element().is_some_and(|o| {
-                        o.has_tag_name((MD, "Document")) && o.parent_element() == Some(root)
+                        o.has_tag_name((MD, identity.kind.as_str()))
+                            && o.parent_element() == Some(root)
                     })
             })
         {
-            characteristic_references(xml, n, source, new, edits)?;
+            characteristic_references(xml, n, identity, edits)?;
         }
         if let Some(attr) = n.attribute_node((XSI, "type")) {
-            if let Some(target) = generated_reference(n, attr.value(), source, symbols)? {
+            if let Some(target) = generated_reference(n, attr.value(), identity, symbols)? {
                 edits.push((attr.range_value(), target));
             }
         }
         let replacement = if n.has_tag_name((V8, "Type")) || n.has_tag_name((V8, "TypeSet")) {
-            generated_reference(n, &scalar(n)?, source, symbols)?
+            generated_reference(n, &scalar(n)?, identity, symbols)?
         } else if n.has_tag_name((V8, "TypeId")) {
             let value = scalar(n)?;
             let id = Uuid::parse_str(&value).map_err(|_| format!("invalid type UUID {value}"))?;
@@ -716,12 +773,12 @@ fn references(
                 .contains(&id)
                 .then(|| symbols.ids[&id].clone())
         } else if root.has_tag_name((FORM, "Form")) && n.has_tag_name((FORM, "MainTable")) {
-            dynamic_list_table(n, source, new)?
+            dynamic_list_table(n, identity)?
         } else if (root.has_tag_name((FORM, "Form")) && n.has_tag_name((FORM, "CommandName")))
             || n.has_tag_name((XR, "Field"))
             || n.has_tag_name((XR, "ChoiceForm"))
             || (n.tag_name().namespace() == Some(MD)
-                && matches!(
+                && (matches!(
                     n.tag_name().name(),
                     "DefaultObjectForm"
                         | "DefaultListForm"
@@ -730,13 +787,17 @@ fn references(
                         | "AuxiliaryListForm"
                         | "AuxiliaryChoiceForm"
                         | "ChoiceForm"
-                ))
+                ) || (identity.kind == NodeKind::Catalog
+                    && matches!(
+                        n.tag_name().name(),
+                        "DefaultFolderForm" | "DefaultFolderChoiceForm"
+                    ))))
             || matches!(
                 n.attribute((XSI, "type")).and_then(|ty| qname(n, ty)),
                 Some((XR, "MDObjectRef" | "DesignTimeRef"))
             )
         {
-            document_reference(&scalar(n)?, source, new)
+            object_reference(&scalar(n)?, identity)
         } else {
             None
         };
@@ -749,28 +810,43 @@ fn references(
 
 /// Transform the admitted owner descriptor and resources using their source-set-relative paths.
 pub fn copy_files(
+    kind: NodeKind,
     source_name: &str,
     new_name: &str,
     files: BTreeMap<PathBuf, Vec<u8>>,
     seed: &str,
 ) -> Result<BTreeMap<PathBuf, Vec<u8>>, String> {
+    if !matches!(kind, NodeKind::Catalog | NodeKind::Document) {
+        return Err("unsupported copied object kind".into());
+    }
     if !is_1c_identifier(source_name)
         || !is_1c_identifier(new_name)
         || source_name.to_lowercase() == new_name.to_lowercase()
     {
-        return Err("expected two distinct document names".into());
+        return Err("expected two distinct object names".into());
     }
-    let source_root = Path::new("Documents").join(source_name);
-    let target_root = Path::new("Documents").join(new_name);
+    let layout = unica_source_designer::layout::metadata_kind(kind.as_str())
+        .ok_or("missing copied object layout")?;
+    let source_root = Path::new(layout.directory).join(source_name);
+    let target_root = Path::new(layout.directory).join(new_name);
     let descriptor = source_root.with_extension("xml");
     if !files.contains_key(&descriptor) {
-        return Err(format!("missing Document.{source_name} descriptor"));
+        return Err(format!(
+            "missing {}.{source_name} descriptor",
+            kind.as_str()
+        ));
     }
+    let identity = CopyIdentity {
+        kind,
+        source: source_name,
+        name: new_name,
+        seed,
+    };
     let mut symbols = Symbols::default();
     let mut children = Children::default();
     let mut changes = BTreeMap::new();
     for (path, bytes) in &files {
-        let Some(role) = xml_role(path, source_name)? else {
+        let Some(role) = xml_role(path, source_name, kind.as_str(), layout.directory)? else {
             continue;
         };
         let xml = std::str::from_utf8(bytes).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -792,21 +868,10 @@ pub fn copy_files(
                 }
                 let object = child(root, MD, kind)?;
                 children
-                    .observe(path, kind, object)
+                    .observe(path, kind, identity.kind, object)
                     .map_err(|e| format!("{}: {e}", path.display()))?;
-                declarations(
-                    xml,
-                    object,
-                    kind,
-                    name,
-                    &Destination {
-                        name: new_name,
-                        seed,
-                    },
-                    &mut symbols,
-                    &mut edits,
-                )
-                .map_err(|e| format!("{}: {e}", path.display()))?;
+                declarations(xml, object, kind, name, &identity, &mut symbols, &mut edits)
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
             }
             XmlRole::ManagedForm if !root.has_tag_name((FORM, "Form")) => {
                 return Err(format!("expected a managed form in {}", path.display()));
@@ -815,12 +880,12 @@ pub fn copy_files(
         }
         changes.insert(path.clone(), edits);
     }
-    children.check(&source_root, &files)?;
+    children.check(&source_root, kind, &files)?;
     let mut fresh = BTreeSet::new();
     for id in symbols.ids.values() {
         let uuid = Uuid::parse_str(id).map_err(|e| e.to_string())?;
         if symbols.ids.contains_key(&uuid) || !fresh.insert(uuid) {
-            return Err("copied document UUID collision".into());
+            return Err("copied object UUID collision".into());
         }
     }
     let ordinary_bodies: BTreeSet<_> = children
@@ -833,22 +898,15 @@ pub fn copy_files(
         let copied = if let Some(mut edits) = changes.remove(&path) {
             let xml = String::from_utf8(bytes).map_err(|e| e.to_string())?;
             let doc = Document::parse(&xml).map_err(|e| e.to_string())?;
-            references(
-                &xml,
-                doc.root_element(),
-                source_name,
-                new_name,
-                &symbols,
-                &mut edits,
-            )
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+            references(&xml, doc.root_element(), &identity, &symbols, &mut edits)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
             edits.sort_unstable_by_key(|(range, _)| range.start);
             let mut updated = String::with_capacity(xml.len());
             let mut cursor = 0;
             for (range, value) in edits {
                 updated.push_str(
                     xml.get(cursor..range.start)
-                        .ok_or("overlapping document-copy changes")?,
+                        .ok_or("overlapping object-copy changes")?,
                 );
                 updated.push_str(&value);
                 cursor = range.end;

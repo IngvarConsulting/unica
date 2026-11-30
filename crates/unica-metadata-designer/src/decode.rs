@@ -66,6 +66,7 @@ pub enum MetadataPlanKind {
         creation_namespace: Option<String>,
     },
     ObjectCopy {
+        kind: NodeKind,
         from: MetadataAddress,
         name: String,
     },
@@ -1008,7 +1009,7 @@ fn parse_object_copy(
     binding: &MetadataDecodeContext<'_>,
 ) -> Result<MetadataPlanKind, ApplyPlanError> {
     let path = format!("ops[{op_index}].args");
-    let validated = unica_metadata::contracts::metadata_object_copy()
+    let validated = unica_metadata::contracts::metadata_object_copy(None)
         .normalize(args, &path)
         .map_err(|error| {
             ApplyPlanError::new(ApplyPlanErrorKind::BadValue, error.message).at_path(error.path)
@@ -1018,15 +1019,15 @@ fn parse_object_copy(
         op_index,
         binding.source_set_name(),
     )?;
-    if binding.source_kind != unica_source_contract::SourceSetKind::Configuration
-        || !matches!(target.segments(), [root] if root.kind() == NodeKind::Document && root.name().is_none())
-    {
-        return Err(ApplyPlanError::new(
-            ApplyPlanErrorKind::BadValue,
-            "object.copy targets the Document collection of an ordinary configuration",
-        )
-        .at_path(format!("{path}.at")));
-    }
+    let kind = unica_metadata::applicability::object_copy_collection(target.segments())
+        .filter(|_| binding.source_kind == unica_source_contract::SourceSetKind::Configuration)
+        .ok_or_else(|| {
+            ApplyPlanError::new(
+                ApplyPlanErrorKind::BadValue,
+                "object.copy targets a Catalog or Document collection of an ordinary configuration",
+            )
+            .at_path(format!("{path}.at"))
+        })?;
     let values = &validated["values"];
     let bad_from = |message: String| {
         ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message)
@@ -1035,14 +1036,15 @@ fn parse_object_copy(
     let from = QualifiedAddress::parse(values["from"].as_str().expect("object.copy from"))
         .map_err(|error| bad_from(error.to_string()))?;
     if from.source_set() != binding.source_set_name()
-        || !matches!(from.segments(), [document] if document.kind() == NodeKind::Document && document.name().is_some())
+        || !matches!(from.segments(), [source] if source.kind() == kind && source.name().is_some())
     {
         return Err(bad_from(
-            "object.copy requires the qualified address of a document in the same source set"
+            "object.copy requires the qualified address of an object of the same kind in the same source set"
                 .into(),
         ));
     }
     Ok(MetadataPlanKind::ObjectCopy {
+        kind,
         from: MetadataAddress::parse_logical(&from.logical_path())
             .map_err(|error| bad_from(error.to_string()))?,
         name: values["name"]
@@ -2340,9 +2342,10 @@ mod object_copy_tests {
         let source = "data:Document.Заказ";
         let collection = "data:Document";
         let parsed = decode(collection, source, config).unwrap();
-        let MetadataPlanKind::ObjectCopy { from, name } = parsed.kind else {
+        let MetadataPlanKind::ObjectCopy { kind, from, name } = parsed.kind else {
             panic!("expected a typed document copy")
         };
+        assert_eq!(kind, NodeKind::Document);
         assert_eq!(from.as_str(), "Document.Заказ");
         assert_eq!(name, "Копия2");
         for wrong in [

@@ -2,6 +2,7 @@
 
 use crate::{MetadataKind, RelationEditMode};
 use serde_json::{json, Map, Value};
+use unica_address::address::NodeKind;
 use unica_operation_contract::{object, text, FormatValidator, OperationContract};
 
 const METADATA_HELP: &str = "skills/meta-edit/SKILL.md";
@@ -534,9 +535,26 @@ pub fn metadata_object_create() -> OperationContract {
     }
 }
 
-pub fn metadata_object_copy() -> OperationContract {
-    let document_pattern = format!(
-        r"^[^:]+:Document\.{}",
+pub fn metadata_object_copy(kind: Option<NodeKind>) -> OperationContract {
+    let (kinds, example_kind, target) = match kind {
+        Some(NodeKind::Catalog) => (
+            "Catalog",
+            "Catalog",
+            "The Catalog collection of an ordinary configuration: <source-set>:Catalog.",
+        ),
+        Some(NodeKind::Document) => (
+            "Document",
+            "Document",
+            "The Document collection of an ordinary configuration: <source-set>:Document.",
+        ),
+        _ => (
+            "(?:Catalog|Document)",
+            "Document",
+            "A Catalog or Document collection of an ordinary configuration.",
+        ),
+    };
+    let from_pattern = format!(
+        r"^[^:]+:{kinds}\.{}",
         IDENTIFIER_PATTERN.trim_start_matches('^')
     );
     OperationContract {
@@ -545,8 +563,8 @@ pub fn metadata_object_copy() -> OperationContract {
                 ("at", text(true)),
                 ("values", object(
                     &[
-                        ("from", json!({"type":"string", "pattern": document_pattern,
-                            "description":"Qualified address of a registered document in this source set."})),
+                        ("from", json!({"type":"string", "pattern": from_pattern,
+                            "description":"Qualified address of a registered object of the same kind in this source set."})),
                         ("name", json!({"type":"string", "pattern": IDENTIFIER_PATTERN})),
                     ],
                     &["from", "name"],
@@ -554,10 +572,10 @@ pub fn metadata_object_copy() -> OperationContract {
             ],
             &["values"],
         ),
-        target: "The Document collection of an ordinary configuration: <source-set>:Document.",
-        effect: "Copy the document and its owned resources, and register it under the new name.",
-        notes: "Use a registered document in the addressed source set and an unused 1C identifier. Managed forms and supported ordinary form layouts are copied with the document.",
-        example_args: json!({"values":{"from":"main:Document.Source","name":"Copy"}}),
+        target,
+        effect: "Copy the object and its owned resources, and register it under the new name.",
+        notes: "Use a registered object of the same kind in the addressed source set and an unused 1C identifier. Managed forms are copied with catalogs and documents. Documents also support known ordinary form layouts.",
+        example_args: json!({"values":{"from":format!("main:{example_kind}.Source"),"name":"Copy"}}),
         help: METADATA_HELP,
         format_validators: &[],
     }
