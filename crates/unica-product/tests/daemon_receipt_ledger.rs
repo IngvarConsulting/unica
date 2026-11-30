@@ -16,6 +16,9 @@ mod frontend_restart;
 mod receipt_scenario_harness;
 #[path = "platform/retained_upgrade.rs"]
 mod retained_upgrade;
+#[cfg(windows)]
+#[path = "platform/retained_upgrade_windows.rs"]
+mod retained_upgrade_windows;
 
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};

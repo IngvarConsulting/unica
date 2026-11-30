@@ -8,6 +8,8 @@ use std::sync::Arc;
 pub(crate) mod execution_store;
 pub(crate) mod namespace_exchange;
 pub(crate) mod retained_tree_removal;
+#[cfg(windows)]
+pub(crate) mod windows_history;
 
 #[cfg(target_os = "macos")]
 mod macos_acl;
@@ -2306,6 +2308,13 @@ pub(crate) fn hard_link_count(file: &fs::File) -> io::Result<u64> {
 
 #[cfg(windows)]
 pub(crate) fn file_identity(file: &fs::File) -> io::Result<FileIdentity> {
+    windows_file_identity(file)
+}
+
+#[cfg(windows)]
+fn windows_file_identity(
+    file: &impl std::os::windows::io::AsRawHandle,
+) -> io::Result<FileIdentity> {
     let information = windows_file_information(file)?;
     Ok(FileIdentity::from_observation(
         u64::from(information.dwVolumeSerialNumber),
@@ -2315,10 +2324,9 @@ pub(crate) fn file_identity(file: &fs::File) -> io::Result<FileIdentity> {
 
 #[cfg(windows)]
 fn windows_file_information(
-    file: &fs::File,
+    file: &impl std::os::windows::io::AsRawHandle,
 ) -> io::Result<windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION> {
     use std::mem::MaybeUninit;
-    use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
     };
@@ -3001,6 +3009,10 @@ struct OwnerOnlySecurityAttributes {
 #[cfg(windows)]
 impl OwnerOnlySecurityAttributes {
     fn current_user() -> io::Result<Self> {
+        Self::for_current_user(|sid| format!("D:P(A;;FA;;;{sid})"))
+    }
+
+    fn for_current_user(dacl: impl FnOnce(&str) -> String) -> io::Result<Self> {
         use std::mem::size_of;
         use std::ptr;
         use windows_sys::Win32::Foundation::LocalFree;
@@ -3017,7 +3029,6 @@ impl OwnerOnlySecurityAttributes {
             return Err(io::Error::last_os_error());
         }
 
-        let mut sddl = "D:P(A;;FA;;;".encode_utf16().collect::<Vec<_>>();
         // SAFETY: ConvertSidToStringSidW returned a NUL-terminated UTF-16 string allocated by
         // LocalAlloc, which remains live until OwnerOnlySecurityAttributes is dropped.
         let sid_length = unsafe {
@@ -3027,10 +3038,11 @@ impl OwnerOnlySecurityAttributes {
             }
             length
         };
-        // SAFETY: sid_length stops at the allocation's terminating NUL.
-        sddl.extend_from_slice(unsafe { std::slice::from_raw_parts(sid_string, sid_length) });
-        sddl.extend(")".encode_utf16());
-        sddl.push(0);
+        // SAFETY: sid_length stops at the allocation's terminating NUL. A SID
+        // string produced by Windows contains ASCII digits, letters and hyphens.
+        let sid =
+            String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(sid_string, sid_length) });
+        let sddl: Vec<u16> = dacl(&sid).encode_utf16().chain([0]).collect();
 
         let mut security_descriptor = ptr::null_mut();
         // SAFETY: sddl is NUL-terminated for the duration of the call and the descriptor output
@@ -3400,7 +3412,7 @@ fn relative_child_name(name: &std::ffi::OsStr) -> io::Result<Vec<u16>> {
 }
 
 #[cfg(windows)]
-fn validate_directory_handle(file: &fs::File) -> io::Result<()> {
+fn validate_directory_handle(file: &impl std::os::windows::io::AsRawHandle) -> io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
     };
@@ -3571,11 +3583,38 @@ fn open_relative_child_with_share_access(
     share_access: u32,
     security_descriptor: Option<windows_sys::Win32::Security::PSECURITY_DESCRIPTOR>,
 ) -> io::Result<fs::File> {
+    let create_options = nt_create_options_for_std_file(desired_access, create_options)?;
+    open_relative_child_handle(
+        parent,
+        name,
+        desired_access,
+        file_attributes,
+        create_disposition,
+        create_options,
+        share_access,
+        security_descriptor,
+    )
+    .map(fs::File::from)
+}
+
+/// Open a descriptor-relative child with exactly the native access and options.
+/// The caller selects synchronous I/O before converting an owned handle to a File.
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn open_relative_child_handle(
+    parent: &fs::File,
+    name: &std::ffi::OsStr,
+    desired_access: u32,
+    file_attributes: u32,
+    create_disposition: u32,
+    create_options: u32,
+    share_access: u32,
+    security_descriptor: Option<windows_sys::Win32::Security::PSECURITY_DESCRIPTOR>,
+) -> io::Result<std::os::windows::io::OwnedHandle> {
     use std::mem::size_of;
-    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::ptr;
 
-    let create_options = nt_create_options_for_std_file(desired_access, create_options)?;
     let object_attributes = relative_child_object_attributes(parent)?;
     let mut name = relative_child_name(name)?;
     let byte_length = name
@@ -3623,7 +3662,7 @@ fn open_relative_child_with_share_access(
         return Err(nt_status_error(result));
     }
     // SAFETY: a non-error NtCreateFile result returns an owned file handle.
-    Ok(unsafe { fs::File::from_raw_handle(handle) })
+    Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
 }
 
 #[cfg(windows)]

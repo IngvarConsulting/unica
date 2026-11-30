@@ -104,6 +104,12 @@ fn source_stamp(provider: &StateDirectory, origin: &Origin) -> io::Result<Option
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(_) => {}
     }
+    #[cfg(windows)]
+    if state_fs::observe_windows_history_origin(provider, live).is_ok_and(|(_, sealed)| sealed) {
+        // A refusal predates the ACL transition. It cannot stand in for the
+        // pending archive publication or attest its task membership.
+        return Ok(None);
+    }
     let marker = provider.retain_regular_child(live)?;
     state_fs::verify_state_owner_only(&marker.open_retained_handle()?)?;
     if marker.hard_link_count()? != 1 {

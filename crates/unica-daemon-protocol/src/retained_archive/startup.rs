@@ -1,4 +1,6 @@
-use super::{check_time, legacy_fence, load, location, publish, refusal, Index, RetainedRequest};
+use super::{
+    check_time, load, location, publish, refusal, verify_committed_seal, Index, RetainedRequest,
+};
 use crate::identity::CoreIdentity;
 use std::ffi::OsStr;
 use std::io;
@@ -17,7 +19,8 @@ fn predecessor(target: HostTarget, packaged: bool) -> Option<CoreIdentity> {
         (LinuxX64, false) => "c6c84d393730bf5c4111231a50fc625b079ffbfdb653497c8511ded0e5de2da8",
         (DarwinArm64, true) => "5d038e22f2e64283daa3ca5198dbda11b357471a637d16f897a90f851a009b9e",
         (DarwinArm64, false) => "f3d7f079411679709269c89318a59a5e89940764b0ff30c62b0c6132b0b3bc93",
-        (WinX64, _) => return None,
+        (WinX64, true) => "1c64be9ff32acc14a86f9de0cd8e3bc0a52d3676330ca4ce58cc3ff61b398d4b",
+        (WinX64, false) => "06b129813a97d46dab0bdbda2c083464eee5eaf7208a0f1cb86f447586e3e4d2",
     };
     core.parse().ok()
 }
@@ -32,14 +35,12 @@ pub(super) fn official_predecessor(own: &CoreIdentity) -> Option<CoreIdentity> {
         return None;
     }
     let target = HostTarget::current().ok()?;
-    if target == HostTarget::WinX64 {
-        return None;
-    }
     let packaged = crate::identity::packaged_history_origin(own)?;
     let origin = predecessor(target, packaged)?;
     (&origin != own).then_some(origin)
 }
 
+#[cfg(not(windows))]
 fn has_namespace(provider: &StateDirectory, origin: &CoreIdentity) -> io::Result<bool> {
     let name = format!("daemon-p5-{origin}");
     let name = OsStr::new(&name);
@@ -54,6 +55,16 @@ fn has_namespace(provider: &StateDirectory, origin: &CoreIdentity) -> io::Result
         }
     }
     Ok(true)
+}
+
+#[cfg(windows)]
+fn has_namespace(provider: &StateDirectory, origin: &CoreIdentity) -> io::Result<bool> {
+    let name = format!("daemon-p5-{origin}");
+    match state_fs::observe_windows_history_origin(provider, OsStr::new(&name)) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 pub fn prepare_official_predecessor(
@@ -204,7 +215,7 @@ fn committed(
         *inspected = Some(file);
         return Ok(false);
     };
-    legacy_fence::verify_committed_marker(provider, &entry.origin.fence_request(), &entry.digest)
+    verify_committed_seal(provider, vault, &entry.origin, &entry.digest, cutoff)
         .map_err(|_| InvalidHistory)?;
     Ok(true)
 }

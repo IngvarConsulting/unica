@@ -77,12 +77,12 @@ pub(super) fn directory(parent: &StateDirectory, name: &OsStr) -> io::Result<Sta
     let child = match parent.retain_directory_child(name) {
         Ok(existing) => existing,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            state_fs::create_owner_only_directory(parent, name)?
+            state_fs::create_history_directory(parent, name)?
         }
         Err(error) => return Err(error),
     };
     child.verify_owner_only()?;
-    state_fs::flush_directory(parent)?;
+    state_fs::flush_history_directory(parent)?;
     Ok(child)
 }
 
@@ -218,7 +218,7 @@ fn visit(
     })?;
     source.validate_named_identity()?;
     if let Some(copy) = copy {
-        state_fs::flush_directory(copy)?;
+        state_fs::flush_history_directory(copy)?;
     }
     check_time(cutoff)
 }
@@ -244,7 +244,7 @@ fn copy_file(
         match dir.retain_regular_child(name) {
             Ok(written) => existing = Some(written),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                stage = Some(Stage::create(dir, &stage_name)?)
+                stage = Some(Stage::create_history(dir, &stage_name)?)
             }
             Err(error) => return Err(error),
         }
@@ -320,5 +320,5 @@ fn remove_matching_prefix(
         return Err(invalid("interrupted archive stage changed"));
     }
     partial.remove_named_identity()?;
-    state_fs::flush_directory(dir)
+    state_fs::flush_history_directory(dir)
 }

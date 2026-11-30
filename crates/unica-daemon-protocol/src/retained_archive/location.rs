@@ -66,7 +66,10 @@ fn open_vault(
         // The old direct frontend creates ~/.unica under the user's umask.
         // It can be traversable while only its owner can replace child names.
         let base = open_child(&home, OsStr::new(".unica"), create)?;
+        #[cfg(not(windows))]
         state_fs::verify_directory_file_exchange_parent(&base)?;
+        #[cfg(windows)]
+        state_fs::verify_history_publication_directory(&base)?;
         base
     } else {
         StateDirectory::open(base)?
@@ -99,7 +102,7 @@ fn private_child(
 fn open_child(parent: &StateDirectory, name: &OsStr, create: bool) -> io::Result<StateDirectory> {
     let child = match parent.retain_directory_child(name) {
         Err(error) if create && error.kind() == io::ErrorKind::NotFound => {
-            match state_fs::create_owner_only_directory(parent, name) {
+            match state_fs::create_history_directory(parent, name) {
                 Ok(child) => Ok(child),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                     parent.retain_directory_child(name)
