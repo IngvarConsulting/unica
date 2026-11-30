@@ -2882,13 +2882,25 @@ pub fn emit_meta_standard_attribute(
     object_type: &str,
     attr_name: &str,
 ) {
+    emit_meta_standard_attribute_with_checking(lines, indent, object_type, attr_name, "DontCheck");
+}
+
+pub(crate) fn emit_meta_standard_attribute_with_checking(
+    lines: &mut Vec<String>,
+    indent: &str,
+    object_type: &str,
+    attr_name: &str,
+    checking: &str,
+) {
     lines.push(format!(
         "{indent}<xr:StandardAttribute name=\"{}\">",
         unica_xml_format::text::escape_xml(attr_name)
     ));
+    lines.push(format!("{indent}\t<xr:LinkByType/>"));
+    lines.push(format!(
+        "{indent}\t<xr:FillChecking>{checking}</xr:FillChecking>"
+    ));
     for line in [
-        "<xr:LinkByType/>",
-        "<xr:FillChecking>DontCheck</xr:FillChecking>",
         "<xr:MultiLine>false</xr:MultiLine>",
         "<xr:FillFromFillingValue>false</xr:FillFromFillingValue>",
         "<xr:CreateOnInput>Auto</xr:CreateOnInput>",

@@ -76,30 +76,34 @@ pub fn cf_edit_root_child_objects(
     for child in child_objects.children().filter(|node| node.is_element()) {
         let raw_range = child.range();
         let range = (source_offset + raw_range.start)..(source_offset + raw_range.end);
-        let line_start = cf_edit_line_start(text, range.start);
-        let prefix_is_indent = text[line_start..range.start]
-            .chars()
-            .all(|ch| ch == '\t' || ch == ' ');
-        let start = if prefix_is_indent {
-            line_start
-        } else {
-            range.start
-        };
-        let end = if text[range.end..].starts_with("\r\n") {
-            range.end + 2
-        } else if matches!(text[range.end..].chars().next(), Some('\n' | '\r')) {
-            range.end + 1
-        } else {
-            range.end
-        };
+        let line_range = cf_edit_child_line_range(text, &range);
         entries.push(CfEditChildObjectEntry {
             type_name: child.tag_name().name().to_string(),
             object_name: unica_xml_format::text::unescape_xml(child.text().unwrap_or("").trim()),
             range,
-            line_range: start..end,
+            line_range,
         });
     }
     Ok(((child_start, child_end, body_range), entries))
+}
+fn cf_edit_child_line_range(text: &str, range: &std::ops::Range<usize>) -> std::ops::Range<usize> {
+    let line_start = cf_edit_line_start(text, range.start);
+    let start = if text[line_start..range.start]
+        .chars()
+        .all(|ch| ch == '\t' || ch == ' ')
+    {
+        line_start
+    } else {
+        range.start
+    };
+    let end = if text[range.end..].starts_with("\r\n") {
+        range.end + 2
+    } else if matches!(text[range.end..].chars().next(), Some('\n' | '\r')) {
+        range.end + 1
+    } else {
+        range.end
+    };
+    start..end
 }
 pub fn cf_edit_line_indent(text: &str, index: usize) -> Option<String> {
     let line_start = cf_edit_line_start(text, index);
@@ -166,27 +170,21 @@ pub fn cf_edit_add_child_object_text(
 
     // A kind without a place in the platform order does not decide where the
     // new entry goes.
-    let target = entries.iter().find(|entry| {
+    let next = entries.iter().find(|entry| {
         root_child_objects_order(&entry.type_name).is_some_and(|entry_type_index| {
             entry_type_index > new_type_index
                 || (entry_type_index == new_type_index
                     && cf_edit_child_name_cmp(object_name, &entry.object_name).is_lt())
         })
     });
-
-    if let Some(target) = target {
+    let insertion = next
+        .map(|entry| (entry, entry.line_range.start))
+        .or_else(|| entries.last().map(|entry| (entry, entry.line_range.end)));
+    if let Some((neighbor, offset)) = insertion {
         let indent =
-            cf_edit_line_indent(text, target.range.start).unwrap_or_else(|| "\t\t\t".to_string());
+            cf_edit_line_indent(text, neighbor.range.start).unwrap_or_else(|| "\t\t\t".to_string());
         let line = cf_edit_child_object_line(type_name, object_name, &indent, line_ending);
-        text.insert_str(target.line_range.start, &line);
-        return Ok(true);
-    }
-
-    if let Some(last) = entries.last() {
-        let indent =
-            cf_edit_line_indent(text, last.range.start).unwrap_or_else(|| "\t\t\t".to_string());
-        let line = cf_edit_child_object_line(type_name, object_name, &indent, line_ending);
-        text.insert_str(last.line_range.end, &line);
+        text.insert_str(offset, &line);
         return Ok(true);
     }
 
@@ -442,6 +440,78 @@ pub fn owner_registration_image(
     image.extend_from_slice(updated.as_bytes());
     Ok(Some(image))
 }
+
+/// Register a copy after the last Document in the configuration's MDClasses list.
+pub fn copied_document_registration_image(
+    owner: &[u8],
+    name: &str,
+    op_index: usize,
+) -> Result<Option<Vec<u8>>, ApplyPlanError> {
+    use crate::owner::{validate_source_set_owner, MD_CLASSES_NS};
+    use unica_source_contract::SourceSetKind;
+
+    let invalid = |message: &str| {
+        ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
+            .at_path(format!("ops[{op_index}].args.at"))
+    };
+    let (bom, payload) = unica_xml_format::text::split_utf8_bom_prefix(owner);
+    let source = std::str::from_utf8(payload)
+        .map_err(|_| invalid("the configuration descriptor is not UTF-8"))?;
+    let xml = Document::parse(source).map_err(|error| invalid(&error.to_string()))?;
+    let root = xml.root_element();
+    validate_source_set_owner(
+        root,
+        SourceSetKind::Configuration,
+        std::path::Path::new("Configuration.xml"),
+    )
+    .map_err(|error| invalid(&error.message))?;
+    let configuration = root.first_element_child().expect("validated configuration");
+    let mut lists = configuration
+        .children()
+        .filter(|n| n.has_tag_name((MD_CLASSES_NS, "ChildObjects")));
+    let list = lists
+        .next()
+        .ok_or_else(|| invalid("missing configuration ChildObjects"))?;
+    if lists.next().is_some() {
+        return Err(invalid("multiple configuration ChildObjects lists"));
+    }
+    let mut last = None;
+    for node in list
+        .children()
+        .filter(|n| n.has_tag_name((MD_CLASSES_NS, "Document")))
+    {
+        if node.text().is_some_and(|text| text.trim() == name) {
+            return Ok(None);
+        }
+        last = Some(node);
+    }
+    let range = last
+        .ok_or_else(|| invalid("no registered source document"))?
+        .range();
+    let line = cf_edit_child_line_range(source, &range);
+    let qualified = if list.lookup_namespace_uri(None) == Some(MD_CLASSES_NS) {
+        "Document".to_string()
+    } else {
+        let prefix = list
+            .lookup_prefix(MD_CLASSES_NS)
+            .ok_or_else(|| invalid("missing MDClasses prefix"))?;
+        format!("{prefix}:Document")
+    };
+    let ending = &source[range.end..line.end];
+    let indent = if ending.is_empty() {
+        ""
+    } else {
+        &source[line.start..range.start]
+    };
+    let insertion = cf_edit_child_object_line(&qualified, name, indent, ending);
+    let offset = bom.len() + line.end;
+    let mut image = Vec::with_capacity(owner.len() + insertion.len());
+    image.extend_from_slice(&owner[..offset]);
+    image.extend_from_slice(insertion.as_bytes());
+    image.extend_from_slice(&owner[offset..]);
+    Ok(Some(image))
+}
+
 /// The descriptor image after a text edit: the observed byte-order mark and
 /// the source's line-ending profile are kept, as the typed engine does.
 pub fn preserve_descriptor_image(preimage: &[u8], source: &str, updated: &str) -> Vec<u8> {

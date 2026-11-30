@@ -534,6 +534,35 @@ pub fn metadata_object_create() -> OperationContract {
     }
 }
 
+pub fn metadata_object_copy() -> OperationContract {
+    let document_pattern = format!(
+        r"^[^:]+:Document\.{}",
+        IDENTIFIER_PATTERN.trim_start_matches('^')
+    );
+    OperationContract {
+        schema: object(
+            &[
+                ("at", text(true)),
+                ("values", object(
+                    &[
+                        ("from", json!({"type":"string", "pattern": document_pattern,
+                            "description":"Qualified address of a registered document in this source set."})),
+                        ("name", json!({"type":"string", "pattern": IDENTIFIER_PATTERN})),
+                    ],
+                    &["from", "name"],
+                )),
+            ],
+            &["values"],
+        ),
+        target: "The Document collection of an ordinary configuration: <source-set>:Document.",
+        effect: "Copy the document and its owned resources, and register it under the new name.",
+        notes: "Use a registered document in the addressed source set and an unused 1C identifier. Documents may contain managed forms. Ordinary binary forms are unsupported.",
+        example_args: json!({"values":{"from":"main:Document.Source","name":"Copy"}}),
+        help: METADATA_HELP,
+        format_validators: &[],
+    }
+}
+
 pub fn metadata_object_remove() -> OperationContract {
     OperationContract {
         schema: metadata_object_remove_input_schema().clone(),

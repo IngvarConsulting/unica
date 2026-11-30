@@ -456,6 +456,11 @@ impl ProposalBinding {
 pub trait SourceProposal {
     fn checkpoint(&self, phase: &str) -> Result<(), ApplyStagingError>;
     fn binding(&self) -> ProposalBinding;
+    /// Retain the immediate membership without descending into sibling objects.
+    fn child_names(
+        &mut self,
+        relative: &Path,
+    ) -> Result<Vec<std::ffi::OsString>, ApplyStagingError>;
     fn enumerate_tree(&mut self, relative: &Path) -> Result<Vec<PathBuf>, ApplyStagingError>;
     fn enumerate_tree_with_root_absence(
         &mut self,
@@ -508,6 +513,12 @@ impl<'a> ApplyProposal<'a> {
     }
     pub fn binding(&self) -> ProposalBinding {
         self.owner.binding()
+    }
+    pub fn child_names(
+        &mut self,
+        relative: &Path,
+    ) -> Result<Vec<std::ffi::OsString>, ApplyStagingError> {
+        self.owner.child_names(relative)
     }
     pub fn enumerate_tree(&mut self, relative: &Path) -> Result<Vec<PathBuf>, ApplyStagingError> {
         self.owner.enumerate_tree(relative)

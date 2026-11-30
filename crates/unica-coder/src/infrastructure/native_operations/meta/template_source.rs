@@ -134,6 +134,28 @@ impl<'a> MetadataPlanningReadAdapter<'a> {
 }
 impl unica_metadata_designer::planner::MetadataPlanningRead for MetadataPlanningReadAdapter<'_> {
     type Guard = ClosedPlatformXmlTarget;
+    fn fresh_uuid(&self) -> String {
+        crate::infrastructure::source_ids::fresh_uuid()
+    }
+    fn check_copy_xml_profile(
+        &self,
+        relative: &Path,
+        bytes: &[u8],
+        at: &str,
+    ) -> Result<(), unica_source_contract::proposal::ApplyPlanError> {
+        let profile = self.authority.source_profile();
+        let format = profile.serialization_format();
+        let finding = crate::infrastructure::format_guard::classify_copied_xml_root_in_set(
+            relative, bytes, format,
+        );
+        crate::infrastructure::native_operations::apply_families::require_writable_root(
+            finding,
+            self.authority.source_set_name(),
+            format,
+            at,
+        )
+    }
+
     fn with_creation_source(
         &self,
         op_index: usize,

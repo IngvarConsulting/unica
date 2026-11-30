@@ -97,6 +97,10 @@ pub fn shows_editability(at: &QualifiedAddress, kind: SourceSetKind) -> bool {
     // nodes, otherwise the named top-level object. A branch of a kind has no
     // owner of its own: its items carry `support`.
     match at.segments() {
+        // Adding a copy here edits the configuration's registration.
+        [branch] if branch.kind() == NodeKind::Document && branch.name().is_none() => {
+            kind == SourceSetKind::Configuration
+        }
         [root, ..] if root.kind() == NodeKind::Configuration => true,
         [module, ..] if module.kind() == NodeKind::Module => module.name().is_some(),
         [owner, ..] => owner.kind().is_metadata_kind() && owner.name().is_some(),
@@ -105,7 +109,8 @@ pub fn shows_editability(at: &QualifiedAddress, kind: SourceSetKind) -> bool {
 }
 
 fn is_support_owner(at: &QualifiedAddress) -> bool {
-    matches!(at.segments(), [owner] if owner.kind() != NodeKind::Module)
+    matches!(at.segments(), [owner] if owner.kind() != NodeKind::Module
+        && (owner.kind() == NodeKind::Configuration || owner.name().is_some()))
 }
 
 const SUPPORT_OPERATIONS: &[&str] = &["supportCapability.set", "supportRule.set"];

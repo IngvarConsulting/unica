@@ -1,4 +1,5 @@
 //! Canonical metadata descriptor/resource planning over an issued proposal and read observations.
+mod document_copy;
 mod predefined_code_type_plan;
 pub use predefined_code_type_plan::PredefinedCodeTypePlan;
 
@@ -39,6 +40,13 @@ type CreationSourceConsumer<'a, G> =
 
 pub trait MetadataPlanningRead {
     type Guard;
+    fn fresh_uuid(&self) -> String;
+    fn check_copy_xml_profile(
+        &self,
+        relative: &Path,
+        bytes: &[u8],
+        at: &str,
+    ) -> Result<(), ApplyPlanError>;
     fn with_creation_source(
         &self,
         op_index: usize,
@@ -381,6 +389,12 @@ pub fn plan_metadata_batch<R: MetadataPlanningRead>(
                     op_index,
                     &mut provisional,
                 )?;
+                continue;
+            }
+            MetadataPlanKind::ObjectCopy { from, name } => {
+                provisional.push(document_copy::stage(
+                    reader, staged, authority, from, name, op_index,
+                )?);
                 continue;
             }
             MetadataPlanKind::Remove {

@@ -116,6 +116,12 @@ fn medium_every_metadata_write_keeps_the_owner_prefix() {
             ]}),
         ),
         (
+            "object.copy",
+            json!({"at":"main:Document","ops":[
+                {"op":"object.copy","args":{"values":{"from":"main:Document.D","name":"DCopy"}}}
+            ]}),
+        ),
+        (
             "table.add",
             json!({"at":"main:ExternalDataSource.Store","ops":[
                 {"op":"table.add","args":{"items":[
@@ -409,6 +415,9 @@ fn medium_every_metadata_write_keeps_the_owner_prefix() {
         })
         .collect::<BTreeSet<_>>();
     let run = |prefix: bool| {
+        // Each pass starts with its own tree, including its directories.
+        // A leftover empty object directory is a real destination conflict.
+        let fixture = Fixture::blank();
         for (path, bytes) in &original {
             let text = String::from_utf8(bytes.clone()).unwrap_or_default();
             let written = if prefix && path.extension().is_some_and(|ext| ext == "xml") {
@@ -416,7 +425,9 @@ fn medium_every_metadata_write_keeps_the_owner_prefix() {
             } else {
                 bytes.clone()
             };
-            std::fs::write(fixture.source.join(path), written).unwrap();
+            let destination = fixture.source.join(path);
+            std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
+            std::fs::write(destination, written).unwrap();
         }
         let mut failures = Vec::new();
         for (operation, edit) in &steps {
@@ -440,18 +451,6 @@ fn medium_every_metadata_write_keeps_the_owner_prefix() {
             }
         }
         let after = unica_workspace::test_support::tree_snapshot(&fixture.source);
-        // Restore the whole tree for the next run.
-        let created = after
-            .keys()
-            .filter(|path| !original.contains_key(*path))
-            .cloned()
-            .collect::<Vec<_>>();
-        for path in created {
-            let _ = std::fs::remove_file(fixture.source.join(path));
-        }
-        for (path, bytes) in &original {
-            std::fs::write(fixture.source.join(path), bytes).unwrap();
-        }
         (after, failures)
     };
     let (plain, plain_failures) = run(false);
