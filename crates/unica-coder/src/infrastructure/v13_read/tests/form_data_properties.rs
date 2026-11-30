@@ -1,0 +1,303 @@
+use super::{write, RealReaderFixture, ViewRequest};
+use serde_json::{json, Value};
+use unica_workspace::test_support::tree_snapshot;
+
+const XML: &str = include_str!("../../../../../../tests/fixtures/acceptance/workspace-form-data-properties/src/Catalogs/Items/Forms/Main/Ext/Form.xml");
+const FORM: &str = "main:Report.ParityReport.Form.MainForm";
+const FORM_PATH: &str = "Reports/ParityReport/Forms/MainForm/Ext/Form.xml";
+
+fn fixture(xml: &str) -> RealReaderFixture {
+    let fixture = RealReaderFixture::new();
+    write(&fixture.source.join(FORM_PATH), xml);
+    fixture
+}
+
+fn detail(fixture: &RealReaderFixture, at: &str) -> Value {
+    let reply = fixture.view_service().view(ViewRequest::new(at).unwrap());
+    assert!(reply.ok, "{at}: {reply:?}");
+    reply.data.unwrap()
+}
+
+/// rule: INV.SOURCE.METADATA-NODE-PROPERTIES
+/// rule: INV.WIRE.READ-PAGE-BUDGET
+#[test]
+fn form_data_properties_match_details_and_preserve_every_paged_column() {
+    let fixture = fixture(XML);
+    let before = tree_snapshot(&fixture.source);
+    let attrs = detail(&fixture, &format!("{FORM}.Attribute"));
+    let items = attrs["items"].as_array().unwrap();
+    assert_eq!(items.len(), 10);
+    for attr in items {
+        let at = attr["at"].as_str().unwrap();
+        assert_eq!(detail(&fixture, at)["props"], attr["props"], "{at}");
+    }
+    assert_eq!(items[0]["props"]["fillCheck"], "ShowError");
+    assert_eq!(items[0]["props"]["type"], "dateTime");
+    assert_eq!(items[1]["props"]["isMain"], true);
+    assert_eq!(items[1]["props"]["savedData"], true);
+    assert_eq!(
+        items[1]["props"]["useAlways"],
+        json!(["Object.RegisterRecords", "~Object.Extra"])
+    );
+    assert_eq!(
+        items[1]["props"]["save"],
+        json!(["Object", "Object.Settings.Filter", "1/0"])
+    );
+    assert_eq!(items[2]["props"]["savedData"], false);
+    assert_eq!(items[2]["props"]["save"], json!([]));
+    assert_eq!(items[2]["props"]["title"], "ru = 'Сумма'; en = 'Amount'");
+    assert_eq!(
+        items[2]["props"]["functionalOptions"],
+        json!(["FunctionalOption.Prices", "FunctionalOption.Taxes"])
+    );
+    assert!(items[2]["props"].get("VendorOnly").is_none());
+
+    let group_at = items[1]["branches"][0]["at"].as_str().unwrap();
+    let groups = detail(&fixture, group_at);
+    let groups = groups["items"].as_array().unwrap();
+    assert_eq!(groups.len(), 3);
+    for group in groups {
+        assert_eq!(
+            detail(&fixture, group["at"].as_str().unwrap())["props"],
+            group["props"]
+        );
+    }
+    assert_eq!(groups[0]["props"]["table"], "Object.Rows");
+    assert_eq!(groups[0]["branches"][0]["count"], 30);
+    assert_eq!(groups[1]["props"]["table"], "Object.Other");
+    assert_eq!(groups[2]["props"]["table"], "Object.Empty");
+    assert_eq!(groups[2]["branches"][0]["count"], 0);
+    let other = detail(&fixture, groups[1]["branches"][0]["at"].as_str().unwrap());
+    assert_eq!(other["items"][0]["title"], "Extra01");
+    assert_eq!(other["items"][0]["props"]["type"], "boolean");
+    assert_eq!(other["items"][0]["props"]["table"], "Object.Other");
+    let empty = detail(&fixture, groups[2]["branches"][0]["at"].as_str().unwrap());
+    assert_eq!(empty["items"], json!([]));
+    assert!(empty.get("limits").is_none());
+
+    let at = groups[0]["branches"][0]["at"].as_str().unwrap();
+    let service = fixture.view_service();
+    let request = || ViewRequest::new(at).unwrap().with_limit(20).unwrap();
+    let first = service.view(request());
+    assert!(first.ok, "{first:?}");
+    let second = service.view(request().with_cursor(first.cursor.unwrap()));
+    assert!(second.ok, "{second:?}");
+    assert!(second.cursor.is_none());
+    let first = first.data.unwrap();
+    let second = second.data.unwrap();
+    assert_eq!(first["total"], 30);
+    assert_eq!(second["offset"], 20);
+    let ordered = first["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(second["items"].as_array().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(ordered.len(), 30);
+    for (position, column) in ordered.into_iter().enumerate() {
+        let number = position + 1;
+        let name = format!("Extra{number:02}");
+        let props = &column["props"];
+        assert_eq!(column["at"], format!("{at}.{name}"));
+        assert_eq!(props["table"], "Object.Rows");
+        assert_eq!(
+            props["type"],
+            ["decimal(13,2,nonneg)", "string(12,fixed)", "date"][position % 3]
+        );
+        if number <= 28 {
+            assert_eq!(
+                props["title"],
+                format!("ru = 'Колонка {number}'; en = 'Column {number}'")
+            );
+        } else {
+            assert!(props.get("title").is_none());
+        }
+        if number == 1 {
+            assert_eq!(
+                props["functionalOptions"],
+                json!(["FunctionalOption.Prices"])
+            );
+        } else {
+            assert!(props.get("functionalOptions").is_none());
+        }
+        assert_eq!(
+            detail(&fixture, column["at"].as_str().unwrap())["props"],
+            *props
+        );
+    }
+
+    let direct_at = format!("{FORM}.Attribute.Rows.Column");
+    let direct = detail(&fixture, &direct_at);
+    assert_eq!(direct["total"], 7);
+    for (idx, column) in direct["items"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(column["at"], format!("{direct_at}.Value{:02}", idx + 1));
+        assert_eq!(column["props"]["type"], "boolean");
+        assert_eq!(column["props"]["parentType"], "ValueTable");
+        assert!(column["props"].get("table").is_none());
+    }
+    assert_eq!(direct["items"][0]["props"]["fillCheck"], "ShowError");
+    assert_eq!(
+        detail(&fixture, &format!("{FORM}.Attribute.Tree.Column.Branch"))["props"]["parentType"],
+        "ValueTree"
+    );
+    assert_eq!(items[5]["props"]["type"], "ValueList");
+    assert_eq!(items[5]["props"]["valueType"], "DocumentRef");
+    assert_eq!(items[6]["props"].get("valueType"), Some(&Value::Null));
+    assert!(items[7]["props"].get("valueType").is_none());
+    assert!(items[7].get("limits").is_none());
+    assert_eq!(items[8]["props"]["mainTable"], "Catalog.Items");
+    assert_eq!(items[8]["props"]["manualQuery"], false);
+    assert!(items[8]["props"].get("valueType").is_none());
+    let damaged = &items[9];
+    assert!(damaged["props"].get("valueType").is_none());
+    assert!(damaged["props"].get("savedData").is_none());
+    assert!(damaged["props"].get("fillCheck").is_none());
+    assert_eq!(damaged["props"]["useAlways"], json!(["Damaged.Valid"]));
+    assert_eq!(damaged["props"]["functionalOptions"], json!([]));
+    assert_eq!(damaged["limits"].as_array().unwrap().len(), 4);
+    assert_eq!(tree_snapshot(&fixture.source), before);
+}
+
+#[test]
+fn form_data_properties_report_malformed_and_duplicate_observations_locally() {
+    let xml = XML
+        .replace("<SavedData>0</SavedData>", "<SavedData>&#160;false&#160;</SavedData>")
+        .replace("<Save/>", "<Save><Field> </Field></Save>")
+        .replace(
+            "<AdditionalColumns table=\"Object.Empty\"/>",
+            "<AdditionalColumns table=\"Object.Empty\"/><AdditionalColumns table=\"Object.Empty\"/><AdditionalColumns table=\"Other.Wrong\"/>",
+        )
+        .replace(
+            "<Column name=\"Extra30\" id=\"130\">",
+            "<Column name=\"Extra01\"/><foreign:Column name=\"Foreign\"/><Column name=\"Extra30\" id=\"130\">",
+        )
+        .replace(
+            "<v8:TypeSet>cfg:DocumentRef</v8:TypeSet>",
+            "<v8:Type>xs:decimal</v8:Type><v8:NumberQualifiers><v8:Digits>bad</v8:Digits></v8:NumberQualifiers>",
+        )
+        .replace(
+            r#"<Column name="Extra29" id="129">"#,
+            r#"<Column name="Nilled" xsi:nil="true"/><Column name="Mixed">text</Column><Column name="Extra29" id="129">"#,
+        )
+        .replace(
+            r#"<Attribute name="NoSettings" id="8"><Type><v8:Type>v8:ValueListType</v8:Type></Type></Attribute>"#,
+            r#"<Attribute name="NoSettings" id="8"><Type><v8:Type>v8:ValueListType</v8:Type></Type><Type><v8:Type>xs:decimal</v8:Type></Type><Settings xsi:type="v8:TypeDescription"><v8:TypeSet>cfg:DocumentRef</v8:TypeSet></Settings></Attribute>"#,
+        )
+        .replace(
+            "<FillCheck>ShowError</FillCheck></Attribute>",
+            r#"<FillCheck>ShowError</FillCheck><Columns><AdditionalColumns table="EntryDate.Rows"><Column name="Stray"/></AdditionalColumns></Columns></Attribute>"#,
+        );
+    let fixture = fixture(&xml);
+    let amount = detail(&fixture, &format!("{FORM}.Attribute.Amount"));
+    assert!(amount["props"].get("save").is_none());
+    assert!(amount["props"].get("savedData").is_none());
+    assert_eq!(amount["limits"].as_array().unwrap().len(), 2);
+    let list = detail(&fixture, &format!("{FORM}.Attribute.Restricted"));
+    assert!(list["props"].get("valueType").is_none());
+    assert!(list["limits"][0].as_str().unwrap().starts_with("Settings "));
+
+    let ambiguous = detail(&fixture, &format!("{FORM}.Attribute.NoSettings"));
+    assert_eq!(ambiguous["props"]["type"], "ValueList");
+    assert!(ambiguous["props"].get("valueType").is_none());
+    assert!(ambiguous["limits"][0]
+        .as_str()
+        .unwrap()
+        .starts_with("Type "));
+
+    let date = detail(&fixture, &format!("{FORM}.Attribute.EntryDate"));
+    assert_eq!(date["props"]["fillCheck"], "ShowError");
+    assert!(date.get("branches").is_none());
+    assert!(date["limits"][0]
+        .as_str()
+        .unwrap()
+        .starts_with("AdditionalColumns "));
+
+    let at = format!("{FORM}.Attribute.Object.AdditionalColumns");
+    let groups = detail(&fixture, &at);
+    assert_eq!(groups["total"], 2);
+    assert!(groups["limits"][0]
+        .as_str()
+        .unwrap()
+        .starts_with("AdditionalColumns "));
+    let columns = detail(&fixture, &format!("{at}.Rows.Column"));
+    assert_eq!(columns["total"], 29);
+    assert_eq!(columns["items"][0]["title"], "Extra02");
+    assert!(columns["limits"][0]
+        .as_str()
+        .unwrap()
+        .starts_with("Column "));
+    assert_eq!(
+        detail(&fixture, &format!("{at}.Other.Column.Extra01"))["props"]["type"],
+        "boolean"
+    );
+}
+
+#[test]
+fn form_data_properties_reject_additional_columns_under_competing_main_attributes() {
+    let xml = XML.replace(
+        "</Attributes>",
+        r#"<Attribute name="Another" id="11">
+            <Type><v8:Type>cfg:CatalogObject.Items</v8:Type></Type>
+            <MainAttribute>1</MainAttribute>
+            <Columns><AdditionalColumns table="Another.Rows"/></Columns>
+        </Attribute></Attributes>"#,
+    );
+    let fixture = fixture(&xml);
+    let attributes = detail(&fixture, &format!("{FORM}.Attribute"));
+    for name in ["Object", "Another"] {
+        let at = format!("{FORM}.Attribute.{name}");
+        let row = attributes["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["at"] == at)
+            .unwrap();
+        let node = detail(&fixture, &at);
+        for observation in [row, &node] {
+            assert_eq!(observation["props"]["isMain"], true);
+            assert!(observation.get("branches").is_none());
+            assert!(observation["limits"][0]
+                .as_str()
+                .unwrap()
+                .starts_with("AdditionalColumns "));
+        }
+        let unavailable = fixture
+            .view_service()
+            .view(ViewRequest::new(&format!("{at}.AdditionalColumns.Rows.Column")).unwrap());
+        assert!(!unavailable.ok, "{unavailable:?}");
+    }
+    assert_eq!(
+        detail(&fixture, &format!("{FORM}.Attribute.Object"))["props"]["savedData"],
+        true
+    );
+    assert_eq!(
+        detail(&fixture, &format!("{FORM}.Attribute.Rows.Column"))["total"],
+        7
+    );
+}
+
+#[test]
+fn form_data_properties_keep_oversized_field_lists_readable_by_the_named_property() {
+    let fields = (0..160)
+        .map(|index| format!("Object.Field{index}"))
+        .collect::<Vec<_>>();
+    let field_xml = fields
+        .iter()
+        .map(|field| format!("<Field>{field}</Field>"))
+        .collect::<String>();
+    let fixture = fixture(&XML.replace(
+        "<Field>Object.RegisterRecords</Field><Field>~Object.Extra</Field>",
+        &field_xml,
+    ));
+    let at = format!("{FORM}.Attribute.Object");
+    let compact = detail(&fixture, &at);
+    assert!(compact["props"].get("useAlways").is_none());
+    assert!(compact["limits"]
+        .to_string()
+        .contains(&format!("{at}.Props.useAlways")));
+    let whole = crate::infrastructure::v13_read_projection::with_whole_prop("useAlways", || {
+        detail(&fixture, &at)
+    });
+    assert_eq!(whole["props"]["useAlways"], json!(fields));
+    assert_eq!(whole["props"]["savedData"], true);
+}

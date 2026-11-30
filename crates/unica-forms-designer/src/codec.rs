@@ -21,6 +21,7 @@ use unica_source_designer::roots::root_version_literal;
 use unica_xml_format::text::*;
 use unica_xml_format::text::{form_edit_line_indent, form_edit_line_indent_at};
 
+mod attribute_properties;
 pub(crate) mod attribute_remove;
 mod command_properties;
 mod conditional_appearance;
@@ -1407,7 +1408,9 @@ fn form_info_element(child: roxmltree::Node<'_, '_>) -> FormInfoElement {
 }
 
 fn form_info_attributes(attrs: roxmltree::Node<'_, '_>) -> Vec<FormInfoAttribute> {
-    form_children(attrs, "Attribute")
+    let attributes = form_children(attrs, "Attribute");
+    let unique_main = attribute_properties::unique_main_attribute(&attributes);
+    attributes
         .into_iter()
         .map(|attr| {
             let type_name = crate::column_add::observed_value_table_type(attr).or_else(|| {
@@ -1420,8 +1423,17 @@ fn form_info_attributes(attrs: roxmltree::Node<'_, '_>) -> Vec<FormInfoAttribute
             });
             let dynamic_list =
                 dynamic_list::is_dynamic_list(attr).then(|| dynamic_list::read(attr));
+            let mut data_properties = attribute_properties::read_common(attr);
+            let limits = &mut data_properties.property_limits;
+            let is_value_list = attribute_properties::is_value_list(
+                attr,
+                type_name.as_deref() == Some("ValueList"),
+                limits,
+            );
             let type_name = if dynamic_list.is_some() {
                 Some("DynamicList".to_string())
+            } else if is_value_list {
+                Some("ValueList".to_string())
             } else {
                 type_name
             };
@@ -1436,28 +1448,43 @@ fn form_info_attributes(attrs: roxmltree::Node<'_, '_>) -> Vec<FormInfoAttribute
                     .map(|columns| {
                         form_children(columns, "Column")
                             .into_iter()
-                            .map(|column| FormInfoColumn {
-                                localized: form_localized_properties(column, &[("Title", "title")]),
-                                parent_type: crate::column_type::observed_parent_type(column),
-                                name: column.attribute("name").unwrap_or("").to_string(),
-                                type_name: form_child(column, "Type")
-                                    .map(form_format_type)
-                                    .and_then(form_info_optional),
-                            })
+                            .map(|column| attribute_properties::read_column(column, None))
                             .collect()
                     })
                     .unwrap_or_default()
             } else {
                 Vec::new()
             };
+            let saved_data = attribute_properties::read_saved_data(attr, limits);
+            let use_always = attribute_properties::read_fields(attr, "UseAlways", limits);
+            let save = attribute_properties::read_fields(attr, "Save", limits);
+            let value_list = if is_value_list {
+                attribute_properties::read_value_list(attr, limits)
+            } else {
+                None
+            };
+            let additional_columns = attribute_properties::read_additional_columns(
+                attr,
+                unique_main == Some(attr),
+                limits,
+            );
             FormInfoAttribute {
                 localized: form_localized_properties(attr, &[("Title", "title")]),
                 name: attr.attribute("name").unwrap_or("").to_string(),
                 type_name,
-                is_main: form_child_text(attr, "MainAttribute").as_deref() == Some("true"),
+                is_main: matches!(
+                    form_child_text(attr, "MainAttribute").as_deref(),
+                    Some("true" | "1")
+                ),
                 main_table,
                 dynamic_list,
                 columns,
+                additional_columns,
+                data_properties,
+                saved_data,
+                use_always,
+                save,
+                value_list,
             }
         })
         .collect()

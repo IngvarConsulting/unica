@@ -7,6 +7,8 @@ use serde_json::{Map, Value};
 use unica_address::address::{AddressSegment, NodeKind, QualifiedAddress};
 use unica_refusal::RefusalCode;
 
+mod data_properties;
+
 /// Скаляры корня формы в его `props`.
 const FORM_ROOT_SCALAR_KEYS: &[&str] = &[
     "objectContext",
@@ -183,7 +185,7 @@ pub(super) fn project_form(
                 "form collection did not consume the complete suffix",
             ));
         }
-        return form_collection(address, first.kind(), values, semantic_events);
+        return form_collection(address, first.kind(), values, semantic_events, None);
     }
     let mut kind = first.kind();
     let mut item = select_named(values, first.name().unwrap()).ok_or_else(|| {
@@ -213,7 +215,7 @@ pub(super) fn project_form(
                     "form collection did not consume the complete suffix",
                 ));
             }
-            return form_collection(address, kind, values, semantic_events);
+            return form_collection(address, kind, values, semantic_events, Some(item));
         };
         item = select_named(values, name).ok_or_else(|| {
             missing_form_child(
@@ -306,6 +308,7 @@ fn form_nested_values(item: &Value, kind: NodeKind) -> Option<&Value> {
     match kind {
         NodeKind::Item => item.get("children"),
         NodeKind::Column => item.get("columns"),
+        NodeKind::AdditionalColumns => item.get("additionalColumns"),
         NodeKind::Event => item.get("events").or_else(|| item.get("actions")),
         _ => None,
     }
@@ -316,6 +319,7 @@ fn form_collection(
     kind: NodeKind,
     values: &Value,
     semantic_events: Option<&[EventProjection]>,
+    owner: Option<&Value>,
 ) -> Result<NodeViewData, ViewError> {
     let items = values
         .as_array()
@@ -333,7 +337,8 @@ fn form_collection(
             kind.as_str(),
             kind.as_str(),
             Map::new(),
-        ),
+        )
+        .with_additional_limits(data_properties::collection_limits(kind, owner)),
         items,
     )))
 }
@@ -382,6 +387,7 @@ fn form_node(
         }
     }
     localized_properties(address, item, &mut props, &mut limits);
+    data_properties::project(kind, address, item, &mut props, &mut limits);
     if kind == NodeKind::Item {
         for (source, property) in [("dataPath", "DataPath"), ("commandName", "CommandName")] {
             if let Some(value) = item.get(source).filter(|value| value.is_string()) {
@@ -441,7 +447,8 @@ fn form_node(
     .with_additional_limits(limits);
     let branch_kinds: &[NodeKind] = match kind {
         NodeKind::Item => &[NodeKind::Item, NodeKind::Event],
-        NodeKind::Attribute => &[NodeKind::Column],
+        NodeKind::Attribute => &[NodeKind::Column, NodeKind::AdditionalColumns],
+        NodeKind::AdditionalColumns => &[NodeKind::Column],
         NodeKind::Command => &[NodeKind::Event],
         _ => &[],
     };
@@ -459,7 +466,7 @@ fn form_node(
                 }
                 let values = form_nested_values(item, *child_kind)?;
                 let count = values.as_array().map_or(0, Vec::len);
-                (count > 0)
+                (count > 0 || kind == NodeKind::AdditionalColumns)
                     .then(|| BranchRef::new(format!("{}.{}", address, child_kind.as_str()), count))
             })
             .collect(),
