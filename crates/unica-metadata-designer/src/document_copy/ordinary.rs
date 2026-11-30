@@ -145,12 +145,12 @@ impl Remap<'_> {
             let pairs = entries
                 .get(..uses.checked_mul(2).ok_or("invalid command uses")?)
                 .ok_or("incomplete command uses")?;
-            for pair in pairs.chunks_exact(2) {
-                let id = word(&pair[0])?;
-                if !declared.contains(&id) || pair[1].at(&[0])?.raw() != Some("8") {
+            for [command, presentation] in pairs.as_chunks::<2>().0 {
+                let id = word(command)?;
+                if !declared.contains(&id) || presentation.at(&[0])?.raw() != Some("8") {
                     return Err("unresolved local command");
                 }
-                self.replace(&pair[0], self.local[&id].clone())?;
+                self.replace(command, self.local[&id].clone())?;
             }
         }
         match panel.at(&[11])?.raw() {
