@@ -251,15 +251,19 @@ fn copy_file(
     }
     let mut digest = Sha256::new();
     let mut buffer = [0; 8192];
-    loop {
-        check_time(cutoff)?;
-        let read = input.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        digest.update(&buffer[..read]);
-        if let Some(stage) = &mut stage {
-            stage.write_all(&buffer[..read])?;
+    // Windows ownership locks exclude reads even on a different handle in
+    // this process. The verified stamp already proves the empty bytes.
+    if input.metadata()?.len() != 0 {
+        loop {
+            check_time(cutoff)?;
+            let read = input.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            digest.update(&buffer[..read]);
+            if let Some(stage) = &mut stage {
+                stage.write_all(&buffer[..read])?;
+            }
         }
     }
     file.validate_named_identity()?;

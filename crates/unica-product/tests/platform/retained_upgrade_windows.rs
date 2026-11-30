@@ -66,7 +66,6 @@ fn previous_result(
     let task_probe = Peer {
         state: state.to_owned(),
         control: control.to_owned(),
-        workspace: workspace.to_owned(),
         core: core.clone(),
         daemon_pid: previous.0.id(),
         task,
@@ -78,6 +77,7 @@ fn previous_result(
                 "retained_upgrade_windows::old_client_fixture",
                 "--ignored",
             ])
+            .current_dir(workspace)
             .env(
                 "UNICA_WINDOWS_HISTORY_FIXTURE",
                 serde_json::to_string(&task_probe).unwrap(),
@@ -105,7 +105,6 @@ fn previous_result(
 struct Peer {
     state: PathBuf,
     control: PathBuf,
-    workspace: PathBuf,
     core: CoreIdentity,
     daemon_pid: u32,
     task: uuid::Uuid,
@@ -133,7 +132,9 @@ fn old_client_fixture() {
             .as_object()
             .unwrap()
             .clone(),
-        unica_bootstrap::ResolvedWorkspace::launch_cwd(peer.workspace.to_str().unwrap()),
+        unica_bootstrap::ResolvedWorkspace::launch_cwd(
+            std::env::current_dir().unwrap().to_str().unwrap(),
+        ),
         7000,
     )
     .unwrap();
@@ -217,6 +218,8 @@ fn a_busy_stage_does_not_hide_a_later_windows_task_or_repeat_a_stored_execution(
     let first_generation = generation(&intent);
     let first_copy = vault.join(format!("archive-{first_generation}"));
     assert!(first_copy.join("windows-seal-v1.json").is_file());
+    let unknown = first_copy.join("unknown-private-data");
+    fs::write(&unknown, b"uninventoried bytes").unwrap();
     assert!(!vault.join("index-v1.json").exists());
     assert_eq!(
         state_fs::observe_windows_history_origin(&provider, &fixture.name).unwrap(),
@@ -250,6 +253,7 @@ fn a_busy_stage_does_not_hide_a_later_windows_task_or_repeat_a_stored_execution(
         assert_eq!(after["result"]["structuredContent"], *result, "{after}");
     }
     assert_ne!(generation(&intent), first_generation);
+    assert_eq!(fs::read(&unknown).unwrap(), b"uninventoried bytes");
     assert!(vault.join("index-v1.json").is_file());
     assert_eq!(
         state_fs::observe_windows_history_origin(&provider, &fixture.name).unwrap(),

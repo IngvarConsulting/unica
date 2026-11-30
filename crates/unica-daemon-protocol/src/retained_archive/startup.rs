@@ -260,8 +260,11 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().canonicalize().unwrap();
         let provider = StateDirectory::open(&path).unwrap();
+        #[cfg(windows)]
+        let provider =
+            state_fs::create_history_directory(&provider, OsStr::new("isolated-provider")).unwrap();
         let origin = predecessor(HostTarget::LinuxX64, false).unwrap();
-        let source = crate::identity::DaemonStateDirectory::open(&path, &origin).unwrap();
+        let source = crate::identity::DaemonStateDirectory::open(provider.path(), &origin).unwrap();
         let contents = || {
             std::fs::read_dir(source.path())
                 .unwrap()
@@ -274,6 +277,6 @@ mod tests {
             Err(V5ArchiveReadError::DeadlineExceeded)
         );
         assert_eq!(contents(), before);
-        assert_eq!(std::fs::read_dir(path).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(provider.path()).unwrap().count(), 1);
     }
 }
