@@ -160,6 +160,7 @@ mod posix {
             &other,
             STALE_DAEMON_STATE_IDLE,
             SystemTime::now() + STALE_DAEMON_STATE_IDLE + Duration::from_secs(1),
+            |_| Ok(false),
         )
         .unwrap();
         assert_eq!(removed, vec![format!("daemon-p5-{disposable}")]);

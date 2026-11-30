@@ -55,6 +55,9 @@ const RUNTIME_MANIFEST_ENV: &str = "UNICA_RUNTIME_MANIFEST";
 
 /// The build identity of this process, installed once by its entry point.
 static BUILD_IDENTITY: OnceLock<CoreIdentity> = OnceLock::new();
+/// Set only by the normal entry point after verifying the current launch.
+/// A malformed packaged manifest cannot authorize a direct-build migration.
+static HISTORY_LAUNCH: OnceLock<(CoreIdentity, Option<bool>)> = OnceLock::new();
 
 /// Refusal when the executable a frontend would start its daemon from is no
 /// longer the build the frontend runs.
@@ -103,7 +106,10 @@ impl CoreIdentity {
     pub fn install_build() -> Result<Self, String> {
         let executable = std::env::current_exe()
             .map_err(|error| format!("failed to locate the unica executable: {error}"))?;
-        Self::install(build_identity_of(&executable)?)
+        let (identity, form) = build_identity_and_launch(&executable)?;
+        let installed = Self::install(identity)?;
+        HISTORY_LAUNCH.get_or_init(|| (installed.clone(), form));
+        Ok(installed)
     }
 
     /// Install an identity computed elsewhere: a test fixture that serves or
@@ -135,10 +141,21 @@ impl fmt::Display for CoreIdentity {
 /// verified for this target when it launched a packaged core, otherwise the
 /// SHA-256 of the executable bytes.
 pub fn build_identity_of(executable: &Path) -> Result<CoreIdentity, String> {
+    build_identity_and_launch(executable).map(|(identity, _)| identity)
+}
+
+fn build_identity_and_launch(executable: &Path) -> Result<(CoreIdentity, Option<bool>), String> {
     if let Some(digest) = packaged_core_digest() {
-        return Ok(CoreIdentity::for_build(&format!("release:{digest}")));
+        return Ok((
+            CoreIdentity::for_build(&format!("release:{digest}")),
+            Some(true),
+        ));
     }
-    build_identity_of_executable(executable)
+    let has_manifest = std::env::var_os(RUNTIME_MANIFEST_ENV).is_some_and(|path| !path.is_empty());
+    Ok((
+        build_identity_of_executable(executable)?,
+        (!has_manifest).then_some(false),
+    ))
 }
 
 fn build_identity_of_executable(executable: &Path) -> Result<CoreIdentity, String> {
@@ -177,16 +194,8 @@ fn packaged_core_digest() -> Option<String> {
 /// Use the same verified launch fingerprint as the current daemon. An unreadable
 /// manifest cannot turn a packaged upgrade into a direct-executable migration.
 pub(crate) fn packaged_history_origin(own: &CoreIdentity) -> Option<bool> {
-    if BUILD_IDENTITY.get() != Some(own) {
-        return None;
-    }
-    if std::env::var_os(RUNTIME_MANIFEST_ENV).is_some_and(|path| !path.is_empty()) {
-        let fingerprint = packaged_core_digest()?;
-        return (CoreIdentity::for_build(&format!("release:{fingerprint}")) == *own)
-            .then_some(true);
-    }
-    let executable = std::env::current_exe().ok()?;
-    (build_identity_of_executable(&executable).ok()? == *own).then_some(false)
+    let (installed, form) = HISTORY_LAUNCH.get()?;
+    (installed == own).then_some(*form).flatten()
 }
 
 impl FromStr for CoreIdentity {

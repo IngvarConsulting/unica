@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
-fn product_command() -> Command {
+pub fn product_command() -> Command {
     // Nextest provides the binary from the running archive. Cargo's embedded
     // path also supports running the integration test executable directly.
     Command::new(
@@ -59,14 +59,28 @@ pub fn spawn_owned_daemon(state: &Path) -> OwnedProcess {
 }
 
 pub fn spawn_owned_daemon_with_idle_grace(state: &Path, idle_grace_ms: u64) -> OwnedProcess {
+    spawn_owned_daemon_command(
+        product_command(),
+        state,
+        production_identity(),
+        idle_grace_ms,
+    )
+}
+
+pub fn spawn_owned_daemon_command(
+    mut command: Command,
+    state: &Path,
+    identity: &str,
+    idle_grace_ms: u64,
+) -> OwnedProcess {
     std::fs::create_dir_all(state).unwrap();
     let process = OwnedProcess(
-        product_command()
+        command
             .args(["--daemon", "--state-root"])
             .arg(state)
             .args([
                 "--core-identity",
-                production_identity(),
+                identity,
                 "--idle-grace-ms",
                 &idle_grace_ms.to_string(),
             ])
@@ -79,7 +93,7 @@ pub fn spawn_owned_daemon_with_idle_grace(state: &Path, idle_grace_ms: u64) -> O
     wait_until(
         Duration::from_secs(10),
         || {
-            std::fs::read(endpoint_path(state, production_identity()))
+            std::fs::read(endpoint_path(state, identity))
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
                 .is_some_and(|record| record["pid"] == process.0.id())
@@ -125,8 +139,17 @@ impl StdioFrontend {
     }
 
     fn spawn_profile(state: &Path, workspace: &Path, native: bool) -> Self {
+        Self::spawn_command(product_command(), state, workspace, native)
+    }
+
+    pub fn spawn_command(
+        mut command: Command,
+        state: &Path,
+        workspace: &Path,
+        native: bool,
+    ) -> Self {
         let mut process = OwnedProcess(
-            product_command()
+            command
                 .current_dir(workspace)
                 .env("UNICA_PROVIDER_STATE_DIR", state)
                 .env("UNICA_DAEMON_IDLE_GRACE_MS", "400")
@@ -173,7 +196,7 @@ impl StdioFrontend {
         frontend
     }
 
-    fn send(&mut self, message: Value) {
+    pub fn send(&mut self, message: Value) {
         writeln!(self.input, "{message}").unwrap();
         self.input.flush().unwrap();
     }
@@ -190,14 +213,25 @@ impl StdioFrontend {
         self.send(
             serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
         );
-        let deadline = Instant::now() + Duration::from_secs(15);
+        self.receive_response(id, Duration::from_secs(15))
+            .expect("bounded MCP response from the same frontend")
+    }
+
+    pub fn receive_response(&mut self, id: u64, timeout: Duration) -> Option<Value> {
+        let deadline = Instant::now() + timeout;
         loop {
-            let response = self
+            let response = match self
                 .responses
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .expect("bounded MCP response from the same frontend");
+            {
+                Ok(response) => response,
+                Err(mpsc::RecvTimeoutError::Timeout) => return None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    panic!("MCP frontend closed before responding")
+                }
+            };
             if response["id"] == id {
-                return response;
+                return Some(response);
             }
         }
     }
@@ -223,7 +257,7 @@ pub fn read_endpoint(state_root: &Path, identity: &str) -> Value {
     serde_json::from_slice(&std::fs::read(endpoint_path(state_root, identity)).unwrap()).unwrap()
 }
 
-pub fn wait_until(timeout: Duration, predicate: impl Fn() -> bool, what: &str) {
+pub fn wait_until(timeout: Duration, mut predicate: impl FnMut() -> bool, what: &str) {
     let deadline = Instant::now() + timeout;
     while !predicate() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");

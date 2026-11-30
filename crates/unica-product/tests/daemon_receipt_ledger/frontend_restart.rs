@@ -11,10 +11,14 @@ fn task_restart_daemon_process_fixture() {
         .expect("helper process: the parent test sets the daemon state");
     let control = std::env::var_os("UNICA_TASK_RESTART_CONTROL").unwrap();
     let identity = std::env::var("UNICA_TASK_RESTART_IDENTITY").unwrap();
+    let idle_grace = std::env::var("UNICA_TASK_RESTART_IDLE_MS")
+        .map(|ms| Duration::from_millis(ms.parse().unwrap()))
+        .unwrap_or(Duration::from_secs(20));
     unica_daemon::frontend_restart_test_support::run_daemon(
         Path::new(&state),
         &identity,
         Path::new(&control),
+        idle_grace,
     )
     .unwrap();
 }

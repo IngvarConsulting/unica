@@ -185,12 +185,21 @@ pub type CanonicalTaskWaitHandler = dyn Fn(
     + Send
     + Sync;
 
+type RetainedTaskResultHandler = dyn Fn(
+        TaskId,
+        &unica_bootstrap::HostRequest,
+        Instant,
+    ) -> Result<V5DaemonTaskSnapshot, V5TaskExchangeError>
+    + Send
+    + Sync;
+
 #[derive(Clone)]
 pub struct CanonicalDaemonRouter {
     pub choice_scope: Arc<ChoiceScopeVerifier>,
     pub call: Arc<CanonicalCallHandler>,
     pub get: Arc<CanonicalTaskHandler>,
     pub wait: Arc<CanonicalTaskWaitHandler>,
+    pub(crate) retained_result: Option<Arc<RetainedTaskResultHandler>>,
     pub cancel: Arc<CanonicalTaskHandler>,
 }
 
@@ -260,6 +269,14 @@ fn build_router(
     let client = Arc::new(client);
     let choice_scope =
         choice_scope_verifier(workspace.clone(), client.core_identity().digest().clone());
+    let retained_workspace = workspace.clone();
+    let retained_client = Arc::clone(&client);
+    let retained_result: Arc<RetainedTaskResultHandler> = Arc::new(move |id, host, cutoff| {
+        let resolved = retained_workspace
+            .resolve_request(host)
+            .map_err(|_| V5TaskExchangeError::Protocol(V5DaemonErrorCode::Unauthorized))?;
+        retained_client.retained_task_result(id, &resolved.directory, cutoff)
+    });
     let call_client = Arc::clone(&client);
     let call: Arc<CanonicalCallHandler> =
         Arc::new(move |tool, arguments, host, deadline, cancellation| {
@@ -340,6 +357,7 @@ fn build_router(
         call,
         get,
         wait,
+        retained_result: Some(retained_result),
         cancel,
     }
 }

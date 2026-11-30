@@ -10,7 +10,6 @@ use std::time::Instant;
 use unica_execution::receipt_ledger::{ArtifactSha256, ReceiptKeyDigest};
 use unica_execution_contract::invocation::TaskId;
 use unica_workspace::state_fs::{self, PublishMode, Stage, StateDirectory, StateFile};
-use uuid::Uuid;
 
 #[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -39,6 +38,44 @@ impl Closure {
         }
         Ok(())
     }
+
+    // The selected frame is hashed by its codec. The ledger generation and
+    // the shared handoff catalog are additional witnesses for its authority.
+    pub(super) fn verify_related(&self, raw: &StateDirectory, cutoff: Instant) -> io::Result<()> {
+        for (directory, name) in [
+            ("receipts", "generation"),
+            ("task-lifecycle-links", "task-lifecycle-links-v1.json"),
+        ] {
+            let parent = raw.retain_directory_child(OsStr::new(directory))?;
+            parent.verify_owner_only()?;
+            let expected = self.entries.get(&format!("{directory}/{name}"));
+            match (parent.retain_regular_child(OsStr::new(name)), expected) {
+                (Err(error), None) if error.kind() == io::ErrorKind::NotFound => {}
+                (Ok(file), Some(Some(digest)))
+                    if &copy_file(&file, None, OsStr::new(name), cutoff)? == digest => {}
+                _ => {
+                    return Err(invalid(
+                        "archived ledger generation or handoff catalog has changed",
+                    ))
+                }
+            }
+            parent.validate_named_identity()?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn directory(parent: &StateDirectory, name: &OsStr) -> io::Result<StateDirectory> {
+    let child = match parent.retain_directory_child(name) {
+        Ok(existing) => existing,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            state_fs::create_owner_only_directory(parent, name)?
+        }
+        Err(error) => return Err(error),
+    };
+    child.verify_owner_only()?;
+    state_fs::flush_directory(parent)?;
+    Ok(child)
 }
 
 enum Entry {
@@ -47,22 +84,67 @@ enum Entry {
     Lock,
 }
 
+// The daemon that owns capacity observation supplies the existing v1 codec.
+// An unknown auxiliary record must not be fenced along with settled Tasks.
+pub(super) fn check_capacity_schema(
+    source: &StateDirectory,
+    capacity: super::CapacityCheck,
+) -> io::Result<()> {
+    let check = || {
+        let directory = source.retain_directory_child(OsStr::new("capacity-observation"))?;
+        let file = directory.retain_regular_child(OsStr::new("snapshot-v1.json"))?;
+        if !capacity(&file.open_retained_handle()?)? {
+            return Err(invalid(
+                "unsupported capacity observation in legacy history",
+            ));
+        }
+        file.validate_named_identity()
+    };
+    match check() {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
 fn classify(directory: &str, name: &str) -> io::Result<Entry> {
     use Entry::*;
     match (directory, name) {
-        ("", ".receipt-authority" | "receipts" | "tasks" | "task-lifecycle-links"
-            | "capacity-observation" | "project-health") | ("receipts", "active") => Ok(Directory),
-        ("", ".daemon-spawn.lock") | (".receipt-authority", ".receipt-authority.lock")
-        | ("tasks", ".task-store-v5.lock") | ("receipts", ".receipt-ledger.lock")
+        (
+            "",
+            ".receipt-authority"
+            | "receipts"
+            | "tasks"
+            | "task-lifecycle-links"
+            | "capacity-observation"
+            | "project-health",
+        )
+        | ("receipts", "active") => Ok(Directory),
+        ("", ".daemon-spawn.lock")
+        | (".receipt-authority", ".receipt-authority.lock")
+        | ("tasks", ".task-store-v5.lock")
+        | ("receipts", ".receipt-ledger.lock")
         | ("task-lifecycle-links", ".task-lifecycle-link-v5.lock")
         | ("capacity-observation", ".capacity-writer.lock") => Ok(Lock),
-        ("receipts", "generation") | ("task-lifecycle-links", "task-lifecycle-links-v1.json")
+        ("receipts", "generation")
+        | ("task-lifecycle-links", "task-lifecycle-links-v1.json")
         | ("capacity-observation", "snapshot-v1.json") => Ok(File),
-        ("tasks", _) if name.strip_suffix(".json").is_some_and(|id| id.parse::<TaskId>().is_ok()) => Ok(File),
-        ("receipts/active", _) if name.strip_suffix(".json").is_some_and(|id|
-            id.parse::<ReceiptKeyDigest>().is_ok() ||
-            id.strip_prefix("receipt-batch.").is_some_and(|uuid| uuid.parse::<TaskId>().is_ok())
-        ) => Ok(File),
+        ("tasks", _)
+            if name
+                .strip_suffix(".json")
+                .is_some_and(|id| id.parse::<TaskId>().is_ok()) =>
+        {
+            Ok(File)
+        }
+        ("receipts/active", _)
+            if name.strip_suffix(".json").is_some_and(|id| {
+                id.parse::<ReceiptKeyDigest>().is_ok()
+                    || id
+                        .strip_prefix("receipt-batch.")
+                        .is_some_and(|uuid| uuid.parse::<TaskId>().is_ok())
+            }) =>
+        {
+            Ok(File)
+        }
         _ => Err(invalid("unknown or unsettled entry in the legacy closure")),
     }
 }
@@ -78,19 +160,29 @@ fn visit(
     source.validate_named_identity()?;
     source.visit_immediate_names(|entry| -> io::Result<()> {
         check_time(cutoff)?;
-        let name = entry.to_str().ok_or_else(|| invalid("non UTF-8 legacy name"))?;
+        let name = entry
+            .to_str()
+            .ok_or_else(|| invalid("non UTF-8 legacy name"))?;
         let kind = classify(relative, name)?;
-        let path = if relative.is_empty() { name.to_owned() } else { format!("{relative}/{name}") };
+        let path = if relative.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{relative}/{name}")
+        };
         let digest = match kind {
             Entry::Directory => {
                 let directory = source.retain_directory_child(&entry)?;
-                let target = copy.map(|parent| state_fs::create_owner_only_directory(parent, &entry)).transpose()?;
+                let target = copy
+                    .map(|parent| self::directory(parent, &entry))
+                    .transpose()?;
                 visit(&directory, target.as_ref(), &path, entries, cutoff)?;
                 None
             }
             Entry::File | Entry::Lock => {
                 let file = source.retain_regular_child(&entry)?;
-                if matches!(kind, Entry::Lock) && file.open_retained_handle()?.metadata()?.len() != 0 {
+                if matches!(kind, Entry::Lock)
+                    && file.open_retained_handle()?.metadata()?.len() != 0
+                {
                     return Err(invalid("unknown legacy ownership record"));
                 }
                 Some(copy_file(&file, copy, &entry, cutoff)?)
@@ -108,29 +200,102 @@ fn visit(
     check_time(cutoff)
 }
 
-fn copy_file(file: &StateFile, copy: Option<&StateDirectory>, name: &OsStr, cutoff: Instant) -> io::Result<ArtifactSha256> {
+fn copy_file(
+    file: &StateFile,
+    copy: Option<&StateDirectory>,
+    name: &OsStr,
+    cutoff: Instant,
+) -> io::Result<ArtifactSha256> {
     let mut input = file.open_named_identity_for_read()?;
     input.verify_owner_only()?;
     if input.hard_link_count()? != 1 {
         return Err(invalid("multiply linked legacy record"));
     }
     let before = input.stamp()?;
-    let mut stage = copy.map(|dir| Stage::create(dir, OsStr::new(&format!(".stage.{}", Uuid::new_v4())))).transpose()?;
+    let mut stage = None;
+    let mut existing = None;
+    if let Some(dir) = copy {
+        let mut stage_name = std::ffi::OsString::from(".stage.");
+        stage_name.push(name);
+        remove_matching_prefix(dir, &stage_name, file, cutoff)?;
+        match dir.retain_regular_child(name) {
+            Ok(written) => existing = Some(written),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                stage = Some(Stage::create(dir, &stage_name)?)
+            }
+            Err(error) => return Err(error),
+        }
+    }
     let mut digest = Sha256::new();
     let mut buffer = [0; 8192];
     loop {
         check_time(cutoff)?;
         let read = input.read(&mut buffer)?;
-        if read == 0 { break; }
+        if read == 0 {
+            break;
+        }
         digest.update(&buffer[..read]);
-        if let Some(stage) = &mut stage { stage.write_all(&buffer[..read])?; }
+        if let Some(stage) = &mut stage {
+            stage.write_all(&buffer[..read])?;
+        }
     }
     file.validate_named_identity()?;
     if input.stamp()? != before {
         return Err(invalid("legacy record changed while being read"));
     }
     if let Some(stage) = stage {
-        stage.seal()?.publish(name, PublishMode::CreateNew).map_err(io::Error::other)?;
+        stage
+            .seal()?
+            .publish(name, PublishMode::CreateNew)
+            .map_err(io::Error::other)?;
     }
-    Ok(ArtifactSha256::from_sha256(digest.finalize().into()))
+    let digest = ArtifactSha256::from_sha256(digest.finalize().into());
+    if let Some(written) = existing {
+        if copy_file(&written, None, name, cutoff)? != digest {
+            return Err(invalid(
+                "an existing archive copy differs from its fenced source",
+            ));
+        }
+    }
+    Ok(digest)
+}
+
+// A crash may leave a prefix under the reserved staging name. Check it
+// against the same retained, fenced file before discarding just that inode.
+fn remove_matching_prefix(
+    dir: &StateDirectory,
+    name: &OsStr,
+    original: &StateFile,
+    cutoff: Instant,
+) -> io::Result<()> {
+    let partial = match dir.retain_regular_child(name) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let mut input = partial.open_named_identity_for_read()?;
+    input.verify_owner_only()?;
+    if input.hard_link_count()? != 1 {
+        return Err(invalid("linked archive copy stage"));
+    }
+    let stamp = input.stamp()?;
+    let mut source = original.open_named_identity_for_read()?;
+    let mut bytes = [0; 8192];
+    let mut witness = [0; 8192];
+    loop {
+        check_time(cutoff)?;
+        let n = input.read(&mut bytes)?;
+        if n == 0 {
+            break;
+        }
+        source.read_exact(&mut witness[..n])?;
+        if bytes[..n] != witness[..n] {
+            return Err(invalid("unknown bytes in an interrupted archive stage"));
+        }
+    }
+    if input.stamp()? != stamp {
+        return Err(invalid("interrupted archive stage changed"));
+    }
+    partial.remove_named_identity()?;
+    state_fs::flush_directory(dir)
 }

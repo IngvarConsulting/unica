@@ -3,6 +3,15 @@
 //! the original and the copied canonical records.
 mod closure;
 mod location;
+mod startup;
+#[cfg(any(test, feature = "test-support"))]
+pub use startup::official_predecessor_for_test;
+pub use startup::prepare_official_predecessor;
+#[cfg(test)]
+#[path = "../tests/platform/retained_archive_recovery.rs"]
+mod recovery_tests;
+#[cfg(test)]
+mod tests;
 
 use crate::client_v5::{TaskObservationStage, TaskObservationTimer, V5TaskExchangeError};
 use crate::identity::CoreIdentity;
@@ -26,45 +35,18 @@ use unica_execution::retained_history::{
 use unica_execution_contract::invocation::TaskId;
 use unica_workspace::state_fs::{self, FileIdentity, PublishMode, Stage, StateDirectory};
 use uuid::Uuid;
+type CapacityCheck = fn(&state_fs::StateHandle) -> io::Result<bool>;
 
-/// The v0.17.0 immutable schema-v2 assets for b5c5547f. Neither directory
-/// ordering nor the presence of another daemon establishes predecessor status.
-fn predecessor(target: unica_artifact_delivery::HostTarget, packaged: bool) -> Option<CoreIdentity> {
-    use unica_artifact_delivery::HostTarget::*;
-    let core = match (target, packaged) {
-        (LinuxX64, true) => "bdd5d9d5cc39208e8ad648364c9303dfdbb52b79e3bc70c99c16234866a7cf18",
-        (LinuxX64, false) => "c6c84d393730bf5c4111231a50fc625b079ffbfdb653497c8511ded0e5de2da8",
-        (DarwinArm64, true) => "5d038e22f2e64283daa3ca5198dbda11b357471a637d16f897a90f851a009b9e",
-        (DarwinArm64, false) => "f3d7f079411679709269c89318a59a5e89940764b0ff30c62b0c6132b0b3bc93",
-        (WinX64, _) => return None,
-    };
-    core.parse().ok()
+fn invalid(reason: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, reason)
 }
-
-/// A supported update seals only its previously shipped build and only in the
-/// current provider tree. Absence is the normal case for a fresh installation.
-pub fn prepare_official_predecessor(root: &Path, own: &CoreIdentity, cutoff: Instant) -> io::Result<()> {
-    use unica_artifact_delivery::HostTarget;
-    if env!("CARGO_PKG_VERSION_MAJOR") != "0" || env!("CARGO_PKG_VERSION_MINOR") != "18" { return Ok(()); }
-    let Ok(target) = HostTarget::current() else { return Ok(()) };
-    if target == HostTarget::WinX64 { return Ok(()); }
-    let Some(packaged) = crate::identity::packaged_history_origin(own) else { return Ok(()) };
-    let Some(origin) = predecessor(target, packaged) else { return Ok(()) };
-    if &origin == own { return Ok(()); }
-    let provider = StateDirectory::open(root)?;
-    let name = format!("daemon-p5-{origin}");
-    if let Err(e) = provider.retain_directory_child(OsStr::new(&name)) {
-        if e.kind() == io::ErrorKind::NotFound { return Ok(()); }
-        // Recovery after a committed exchange sees the marker at the old name.
-        provider.retain_regular_child(OsStr::new(&name))?;
-    }
-    let vault = location::vault(&provider, true)?;
-    publish(&provider, &vault, &origin, cutoff)
-}
-
-fn invalid(reason: &'static str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, reason) }
 fn check_time(cutoff: Instant) -> io::Result<()> {
-    if Instant::now() >= cutoff { return Err(io::Error::new(io::ErrorKind::TimedOut, "legacy history budget elapsed")); }
+    if Instant::now() >= cutoff {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "legacy history budget elapsed",
+        ));
+    }
     Ok(())
 }
 
@@ -110,7 +92,9 @@ impl Manifest {
             raw: Closure::scan(source, cutoff)?,
             tasks,
             origin: origin.clone(),
-            protocol: 5, schema: 1, codec: V5_RETAINED_TASK_CODEC.to_owned(),
+            protocol: 5,
+            schema: 1,
+            codec: V5_RETAINED_TASK_CODEC.to_owned(),
         })
     }
     fn digest(&self) -> io::Result<ArtifactSha256> {
@@ -125,89 +109,186 @@ impl Manifest {
 struct Selection {
     origin: Origin,
     digest: ArtifactSha256,
-    // A publication attempt owns a fresh directory. Its name is irrelevant
-    // until the complete generation becomes visible in the atomic index.
-    copy: Uuid,
-    tasks: Vec<TaskId>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Route {
+    task: TaskId,
+    generation: Uuid,
 }
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Index { archives: Vec<Selection> }
+struct Index {
+    archives: Vec<Selection>,
+    routes: Vec<Route>,
+}
 
 impl Index {
     fn validate(&self, provider: &StateDirectory) -> io::Result<()> {
-        let mut archived = BTreeSet::new();
+        let mut generations = BTreeSet::new();
         let mut origins = BTreeSet::new();
         for selection in &self.archives {
             if selection.origin.provider != provider.identity().stable_bytes()
                 || !origins.insert(selection.origin.core.as_str())
-                || !selection.tasks.iter().all(|task| archived.insert(task.to_string()))
-            { return Err(invalid("duplicate or misbound legacy index entry")); }
+                || !generations.insert(selection.origin.generation)
+            {
+                return Err(invalid("duplicate or misbound legacy index entry"));
+            }
+        }
+        let mut last = None;
+        for route in &self.routes {
+            let id = route.task.to_string();
+            if !generations.contains(&route.generation)
+                || last.as_ref().is_some_and(|prior| prior >= &id)
+            {
+                return Err(invalid("ambiguous or unsorted legacy Task route"));
+            }
+            last = Some(id);
         }
         Ok(())
     }
+
+    fn lookup(&self, task: TaskId) -> Option<&Selection> {
+        let id = task.to_string();
+        let ordinal = self
+            .routes
+            .binary_search_by_key(&id, |row| row.task.to_string())
+            .ok()?;
+        self.archives
+            .iter()
+            .find(|entry| entry.origin.generation == self.routes[ordinal].generation)
+    }
 }
 
-fn publish_json<T: Serialize>(root: &StateDirectory, name: &str, value: &T, mode: PublishMode) -> io::Result<()> {
+fn publish_json<T: Serialize>(
+    root: &StateDirectory,
+    name: &str,
+    value: &T,
+    mode: PublishMode,
+) -> io::Result<()> {
     let mut stage = Stage::create(root, OsStr::new(&format!(".stage.{}", Uuid::new_v4())))?;
-    serde_json::to_writer(&mut stage, value).map_err(io::Error::other)?;
-    stage.flush()?;
-    stage.seal()?.publish(OsStr::new(name), mode).map_err(io::Error::other)?;
+    {
+        let mut buffered = io::BufWriter::new(&mut stage);
+        serde_json::to_writer(&mut buffered, value).map_err(io::Error::other)?;
+        buffered.flush()?;
+    }
+    stage
+        .seal()?
+        .publish(OsStr::new(name), mode)
+        .map_err(io::Error::other)?;
     state_fs::flush_directory(root)
 }
 
-fn load<T: DeserializeOwned>(root: &StateDirectory, name: &str, cutoff: Instant) -> io::Result<(T, FileIdentity)> {
+fn load<T: DeserializeOwned>(
+    root: &StateDirectory,
+    name: &str,
+    cutoff: Instant,
+) -> io::Result<(T, FileIdentity, ArtifactSha256)> {
     let file = root.retain_regular_child(OsStr::new(name))?;
     let mut stream = file.open_named_identity_for_read()?;
     stream.verify_owner_only()?;
-    if stream.hard_link_count()? != 1 { return Err(invalid("linked archive metadata")); }
+    if stream.hard_link_count()? != 1 {
+        return Err(invalid("linked archive metadata"));
+    }
     let stamp = stream.stamp()?;
     // The transport budget also bounds streaming an index or manifest from disk.
-    struct TimedReader<'a> { input: &'a mut unica_workspace::read::ReadFile, cutoff: Instant }
+    struct TimedReader<'a> {
+        input: &'a mut unica_workspace::read::ReadFile,
+        digest: &'a mut Sha256,
+        cutoff: Instant,
+    }
     impl Read for TimedReader<'_> {
         fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
             check_time(self.cutoff)?;
-            self.input.read(bytes)
+            let count = self.input.read(bytes)?;
+            self.digest.update(&bytes[..count]);
+            Ok(count)
         }
     }
-    let input = io::BufReader::new(TimedReader { input: &mut stream, cutoff });
+    let mut digest = Sha256::new();
+    let input = io::BufReader::new(TimedReader {
+        input: &mut stream,
+        digest: &mut digest,
+        cutoff,
+    });
     let value = serde_json::from_reader(input).map_err(io::Error::other)?;
     file.validate_named_identity()?;
-    if stream.stamp()? != stamp { return Err(invalid("archive metadata changed while reading")); }
+    if stream.stamp()? != stamp {
+        return Err(invalid("archive metadata changed while reading"));
+    }
     check_time(cutoff)?;
-    Ok((value, file.identity()))
+    Ok((
+        value,
+        file.identity(),
+        ArtifactSha256::from_sha256(digest.finalize().into()),
+    ))
 }
 
-fn prior<T: DeserializeOwned>(root: &StateDirectory, name: &str, cutoff: Instant) -> io::Result<Option<(T, FileIdentity)>> {
+fn prior<T: DeserializeOwned>(
+    root: &StateDirectory,
+    name: &str,
+    cutoff: Instant,
+) -> io::Result<Option<(T, FileIdentity)>> {
     match load(root, name, cutoff) {
-        Ok(record) => Ok(Some(record)),
+        Ok((record, identity, _)) => Ok(Some((record, identity))),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
 }
 
-fn publish(provider: &StateDirectory, vault: &StateDirectory, core: &CoreIdentity, cutoff: Instant) -> io::Result<()> {
+fn publish(
+    provider: &StateDirectory,
+    vault: &StateDirectory,
+    core: &CoreIdentity,
+    cutoff: Instant,
+    capacity: CapacityCheck,
+) -> io::Result<()> {
     check_time(cutoff)?;
     vault.verify_owner_only()?;
-    let handle = state_fs::open_state_ownership_lock(&vault.open_retained_handle()?, OsStr::new(".publisher.lock"))?;
+    let handle = state_fs::open_state_ownership_lock(
+        &vault.open_retained_handle()?,
+        OsStr::new(".publisher.lock"),
+    )?;
     state_fs::verify_state_owner_only(&handle)?;
-    handle.try_lock_exclusive()?;
+    handle.try_lock_exclusive().map_err(|error| {
+        if state_fs::is_file_lock_contended(&error) {
+            io::Error::new(io::ErrorKind::WouldBlock, "archive publisher is busy")
+        } else {
+            error
+        }
+    })?;
     let (mut index, mode) = match prior::<Index>(vault, "index-v1.json", cutoff)? {
         Some((index, expected)) => (index, PublishMode::Replace { expected }),
         None => (Index::default(), PublishMode::CreateNew),
     };
     index.validate(provider)?;
-    if index.archives.iter().any(|entry| &entry.origin.core == core) { return Ok(()); }
+    if index
+        .archives
+        .iter()
+        .any(|entry| &entry.origin.core == core)
+    {
+        return Ok(());
+    }
     let intent = format!("origin-{core}.json");
     let origin = match prior::<Origin>(vault, &intent, cutoff)? {
-        Some((origin, _)) if &origin.core == core && origin.provider == provider.identity().stable_bytes() => origin,
+        Some((origin, _))
+            if &origin.core == core && origin.provider == provider.identity().stable_bytes() =>
+        {
+            origin
+        }
         Some(_) => return Err(invalid("wrong legacy seal intent")),
         None => {
-            let source = provider.retain_directory_child(OsStr::new(&format!("daemon-p5-{core}")))?;
+            let source =
+                provider.retain_directory_child(OsStr::new(&format!("daemon-p5-{core}")))?;
             source.verify_owner_only()?;
-            let origin = Origin { core: core.clone(), provider: provider.identity().stable_bytes(),
-                source: source.identity().stable_bytes(), generation: Uuid::new_v4() };
+            let origin = Origin {
+                core: core.clone(),
+                provider: provider.identity().stable_bytes(),
+                source: source.identity().stable_bytes(),
+                generation: Uuid::new_v4(),
+            };
             publish_json(vault, &intent, &origin, PublishMode::CreateNew)?;
             origin
         }
@@ -215,102 +296,245 @@ fn publish(provider: &StateDirectory, vault: &StateDirectory, core: &CoreIdentit
     let request = origin.fence_request();
     let mut admitted = None;
     let fenced = legacy_fence::seal_or_resume_retained(provider, &request, |_, source| {
+        closure::check_capacity_schema(source, capacity)?;
         let manifest = Manifest::inspect(source, &origin, cutoff)?;
         let digest = manifest.digest()?;
         // A conflicting UUID cannot be made a readable legacy route.
-        let ids: BTreeSet<_> = index.archives.iter().flat_map(|e| e.tasks.iter().map(ToString::to_string)).collect();
-        if manifest.tasks.iter().any(|e| ids.contains(&e.key.reserved_task_id().to_string())) {
+        if manifest
+            .tasks
+            .iter()
+            .any(|e| index.lookup(e.key.reserved_task_id()).is_some())
+        {
             return Err(invalid("duplicate TaskId across sealed origins"));
         }
         admitted = Some(manifest);
         Ok(digest)
-    }).map_err(|_| invalid("legacy writer fence or origin admission refused"))?;
+    })
+    .map_err(|failure| match failure {
+        legacy_fence::FenceError::Busy => io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "previous daemon still owns its history",
+        ),
+        legacy_fence::FenceError::Admission(error) | legacy_fence::FenceError::Io(error) => error,
+        legacy_fence::FenceError::IdentityMismatch => invalid("legacy fence identity changed"),
+    })?;
     let manifest = admitted.ok_or_else(|| invalid("archive was not admitted"))?;
-    let copy = Uuid::new_v4();
-    let generation = state_fs::create_owner_only_directory(vault, OsStr::new(&format!("archive-{copy}")))?;
-    state_fs::flush_directory(vault)?;
-    let raw = state_fs::create_owner_only_directory(&generation, OsStr::new("raw"))?;
-    manifest.raw.copy_to(fenced.retained_source(), &raw, cutoff)?;
+    let generation =
+        closure::directory(vault, OsStr::new(&format!("archive-{}", origin.generation)))?;
+    let raw = closure::directory(&generation, OsStr::new("raw"))?;
+    manifest
+        .raw
+        .copy_to(fenced.retained_source(), &raw, cutoff)?;
     if Manifest::inspect(&raw, &origin, cutoff)? != manifest {
         return Err(invalid("archived v5 records disagree with their origin"));
     }
-    publish_json(&generation, "manifest.json", &manifest, PublishMode::CreateNew)?;
-    let (written, _) = load::<Manifest>(&generation, "manifest.json", cutoff)?;
-    if written != manifest || written.digest()? != *fenced.closure_digest() {
-        return Err(invalid("published manifest does not match the sealed origin"));
+    if prior::<Manifest>(&generation, "manifest.json", cutoff)?.is_none() {
+        publish_json(
+            &generation,
+            "manifest.json",
+            &manifest,
+            PublishMode::CreateNew,
+        )?;
     }
-    let digest = written.digest()?;
+    let (written, _, bytes_digest) = load::<Manifest>(&generation, "manifest.json", cutoff)?;
+    if written != manifest || bytes_digest != *fenced.closure_digest() {
+        return Err(invalid(
+            "published manifest does not match the sealed origin",
+        ));
+    }
+    let digest = bytes_digest;
     legacy_fence::verify_committed_marker(provider, &request, &digest)
         .map_err(|_| invalid("legacy marker is not committed"))?;
-    index.archives.push(Selection { origin, digest, copy, tasks: manifest.tasks.iter().map(|e| e.key.reserved_task_id()).collect() });
+    index
+        .routes
+        .extend(manifest.tasks.iter().map(|entry| Route {
+            task: entry.key.reserved_task_id(),
+            generation: origin.generation,
+        }));
+    index.routes.sort_by_cached_key(|row| row.task.to_string());
+    index.archives.push(Selection { origin, digest });
     index.validate(provider)?;
     check_time(cutoff)?;
     publish_json(vault, "index-v1.json", &index, mode)
 }
 
+enum Lookup {
+    Found(V5DaemonTaskSnapshot),
+    Missing(Vec<CoreIdentity>),
+}
+
 fn read_current_result(
-    provider: &StateDirectory, vault: &StateDirectory, task: TaskId, workspace_hint: &str, cutoff: Instant,
-) -> Result<V5DaemonTaskSnapshot, V5ArchiveReadError> {
-    use V5ArchiveReadError::{InvalidHistory, NotFound};
-    let (index, _) = prior::<Index>(vault, "index-v1.json", cutoff)
-        .map_err(|_| InvalidHistory)?.ok_or(NotFound)?;
+    provider: &StateDirectory,
+    vault: &StateDirectory,
+    task: TaskId,
+    workspace_hint: &str,
+    cutoff: Instant,
+) -> Result<Lookup, V5ArchiveReadError> {
+    use V5ArchiveReadError::InvalidHistory;
+    let Some((index, _)) =
+        prior::<Index>(vault, "index-v1.json", cutoff).map_err(|_| InvalidHistory)?
+    else {
+        return Ok(Lookup::Missing(Vec::new()));
+    };
     index.validate(provider).map_err(|_| InvalidHistory)?;
-    let selection = index.archives.iter().find(|entry| entry.tasks.contains(&task)).ok_or(NotFound)?;
+    let Some(selection) = index.lookup(task) else {
+        return Ok(Lookup::Missing(
+            index
+                .archives
+                .into_iter()
+                .map(|entry| entry.origin.core)
+                .collect(),
+        ));
+    };
     let request = selection.origin.fence_request();
-    let marker = legacy_fence::verify_committed_marker(provider, &request, &selection.digest).map_err(|_| InvalidHistory)?;
-    let archive = vault.retain_directory_child(OsStr::new(&format!("archive-{}", selection.copy))).map_err(|_| InvalidHistory)?;
+    let marker = legacy_fence::verify_committed_marker(provider, &request, &selection.digest)
+        .map_err(|_| InvalidHistory)?;
+    let archive = vault
+        .retain_directory_child(OsStr::new(&format!(
+            "archive-{}",
+            selection.origin.generation
+        )))
+        .map_err(|_| InvalidHistory)?;
     archive.verify_owner_only().map_err(|_| InvalidHistory)?;
-    let (manifest, _) = load::<Manifest>(&archive, "manifest.json", cutoff).map_err(|_| InvalidHistory)?;
-    if manifest.origin != selection.origin || manifest.protocol != 5 || manifest.schema != 1 ||
-        manifest.digest().map_err(|_| InvalidHistory)? != selection.digest {
+    let (manifest, _, bytes_digest) =
+        load::<Manifest>(&archive, "manifest.json", cutoff).map_err(|_| InvalidHistory)?;
+    if manifest.origin != selection.origin
+        || manifest.protocol != 5
+        || manifest.schema != 1
+        || bytes_digest != selection.digest
+    {
         return Err(InvalidHistory);
     }
-    let mut matching = manifest.tasks.iter().filter(|entry| entry.key.reserved_task_id() == task);
-    let entry = matching.next().ok_or(InvalidHistory)?;
-    if matching.next().is_some() { return Err(InvalidHistory); }
-    let raw = archive.retain_directory_child(OsStr::new("raw")).map_err(|_| InvalidHistory)?;
+    let row = manifest
+        .tasks
+        .binary_search_by_key(&task.to_string(), |e| e.key.reserved_task_id().to_string())
+        .map_err(|_| InvalidHistory)?;
+    let entry = &manifest.tasks[row];
+    let raw = archive
+        .retain_directory_child(OsStr::new("raw"))
+        .map_err(|_| InvalidHistory)?;
+    manifest
+        .raw
+        .verify_related(&raw, cutoff)
+        .map_err(|_| InvalidHistory)?;
     let namespace = format!("daemon-p5-{}", selection.origin.core);
-    let identity = V5ArchiveIdentity { origin_core: selection.origin.core.digest(), namespace:&namespace,
-        manifest_digest: &selection.digest, codec:&manifest.codec };
-    let authority = request_scope_hash(workspace_hint).map_err(|_| V5ArchiveReadError::ScopeMismatch)?;
-    let now_epoch_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| InvalidHistory)?.as_millis().try_into().map_err(|_| InvalidHistory)?;
-    let result = read_sealed_v5_task(&SealedV5Archive {root:&raw, identity},
-        &V5LegacyTaskHandle {archive:identity,key:&entry.key,witness:&entry.witness},
-        V5ArchiveReadRequest {task_id:task, request_scope:&authority, now_epoch_ms, cutoff})?;
-    if legacy_fence::verify_committed_marker(provider, &request, &selection.digest).map_err(|_| InvalidHistory)? != marker {
+    let identity = V5ArchiveIdentity {
+        origin_core: selection.origin.core.digest(),
+        namespace: &namespace,
+        manifest_digest: &selection.digest,
+        codec: &manifest.codec,
+    };
+    let authority =
+        request_scope_hash(workspace_hint).map_err(|_| V5ArchiveReadError::ScopeMismatch)?;
+    let now_epoch_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| InvalidHistory)?
+        .as_millis()
+        .try_into()
+        .map_err(|_| InvalidHistory)?;
+    let result = read_sealed_v5_task(
+        &SealedV5Archive {
+            root: &raw,
+            identity,
+        },
+        &V5LegacyTaskHandle {
+            archive: identity,
+            key: &entry.key,
+            witness: &entry.witness,
+        },
+        V5ArchiveReadRequest {
+            task_id: task,
+            request_scope: &authority,
+            now_epoch_ms,
+            cutoff,
+        },
+    )?;
+    if legacy_fence::verify_committed_marker(provider, &request, &selection.digest)
+        .map_err(|_| InvalidHistory)?
+        != marker
+    {
         return Err(InvalidHistory);
     }
-    Ok(result)
+    archive
+        .validate_named_identity()
+        .map_err(|_| InvalidHistory)?;
+    vault
+        .validate_named_identity()
+        .map_err(|_| InvalidHistory)?;
+    Ok(Lookup::Found(result))
 }
 
 pub(crate) fn task_result(
-    provider: &Path, task: TaskId, workspace_hint: &str, cutoff: Instant,
+    provider: &Path,
+    own: &CoreIdentity,
+    task: TaskId,
+    workspace_hint: &str,
+    cutoff: Instant,
 ) -> Result<V5DaemonTaskSnapshot, V5TaskExchangeError> {
     let timer = TaskObservationTimer::start(cutoff);
-    let access = |error: io::Error| if error.kind() == io::ErrorKind::NotFound {
-        V5ArchiveReadError::NotFound
-    } else { V5ArchiveReadError::InvalidHistory };
+    let access = |error: io::Error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            V5ArchiveReadError::NotFound
+        } else {
+            V5ArchiveReadError::InvalidHistory
+        }
+    };
     let result = (|| {
         let provider = StateDirectory::open(provider).map_err(access)?;
-        let vault = location::vault(&provider, false).map_err(access)?;
-        read_current_result(&provider, &vault, task, workspace_hint, cutoff)
+        let lookup = || match location::vault(&provider, false) {
+            Ok(vault) => read_current_result(&provider, &vault, task, workspace_hint, cutoff),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                Ok(Lookup::Missing(Vec::new()))
+            }
+            Err(error) => Err(access(error)),
+        };
+        let published = match lookup()? {
+            Lookup::Found(value) => return Ok(value),
+            Lookup::Missing(published) => published,
+        };
+        if let Some(origin) = startup::official_predecessor(own) {
+            if !published.contains(&origin)
+                && startup::wait_for_publication(&provider, &origin, cutoff)?
+            {
+                match lookup()? {
+                    Lookup::Found(value) => return Ok(value),
+                    Lookup::Missing(current) if !current.contains(&origin) => {
+                        return Err(V5ArchiveReadError::InvalidHistory);
+                    }
+                    Lookup::Missing(_) => {}
+                }
+            }
+        }
+        Err(V5ArchiveReadError::NotFound)
     })();
     if Instant::now() >= cutoff || matches!(result, Err(V5ArchiveReadError::DeadlineExceeded)) {
-        return Err(V5TaskExchangeError::Transport(timer.failed(TaskObservationStage::ReadResponse, Instant::now(), None)));
+        return Err(V5TaskExchangeError::Transport(timer.failed(
+            TaskObservationStage::ReadResponse,
+            Instant::now(),
+            None,
+        )));
     }
-    result.map_err(|failure| V5TaskExchangeError::Protocol(match failure {
-        V5ArchiveReadError::NotFound => Code::TaskNotFound,
-        V5ArchiveReadError::Expired => Code::TaskExpired,
-        V5ArchiveReadError::ScopeMismatch | V5ArchiveReadError::UnsupportedAuthority => Code::Unauthorized,
-        _ => Code::StoreFailed,
-    }))
+    result.map_err(|failure| {
+        V5TaskExchangeError::Protocol(match failure {
+            V5ArchiveReadError::NotFound => Code::TaskNotFound,
+            V5ArchiveReadError::Expired => Code::TaskExpired,
+            V5ArchiveReadError::ScopeMismatch | V5ArchiveReadError::UnsupportedAuthority => {
+                Code::Unauthorized
+            }
+            _ => Code::StoreFailed,
+        })
+    })
 }
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn publish_predecessor_for_test(
-    provider: &Path, vault_parent: &Path, origin: &CoreIdentity, cutoff: Instant,
+    provider: &Path,
+    vault_parent: &Path,
+    origin: &CoreIdentity,
+    cutoff: Instant,
+    capacity: CapacityCheck,
 ) -> io::Result<()> {
     let provider = StateDirectory::open(provider)?;
     let vault = location::under(&provider, vault_parent, true)?;
-    publish(&provider, &vault, origin, cutoff)
+    publish(&provider, &vault, origin, cutoff, capacity)
 }

@@ -99,7 +99,7 @@ const AUTHORITY_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(2);
 // origin: коммит 33e880a19 (feat(d0): enforce independent receipt and task capacities)
 // problem: неизвестно
 // on-reach: старт рантайма завершается ошибкой срока
-const STARTUP_RECONCILIATION_TIMEOUT: Duration = Duration::from_secs(30);
+pub const STARTUP_RECONCILIATION_TIMEOUT: Duration = Duration::from_secs(30);
 
 // resource-limit: receipt.task-terminal-publication-timeout
 // class: deadline

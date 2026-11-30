@@ -1,0 +1,456 @@
+#![cfg(unix)]
+
+use super::frontend_process::{
+    endpoint_path, make_stdio_workspace, product_command, spawn_owned_daemon_command, wait_until,
+    StdioFrontend,
+};
+use super::frontend_restart::spawn_task_daemon_command;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+use unica_artifact_delivery::{extract_verified_tar_gz, sha256_file, HostTarget, RuntimeManifest};
+use unica_daemon_protocol::client_v5::V5DaemonProcessOwner;
+use unica_daemon_protocol::identity::CoreIdentity;
+use unica_daemon_protocol::protocol_v5::{
+    parse_v5_endpoint_record, V5InvocationRequest, V5ServerResponse,
+};
+use unica_daemon_protocol::retained_archive::{
+    official_predecessor_for_test, publish_predecessor_for_test,
+};
+use unica_execution::receipt_ledger::V5ToolIdentity;
+use unica_execution::receipt_runtime::response::V5InvocationResponse;
+use unica_workspace::state_fs::{
+    create_state_directory_child, open_state_directory_nofollow, StateDirectory,
+};
+
+struct Package {
+    core: PathBuf,
+    manifest: Option<PathBuf>,
+    home: PathBuf,
+}
+
+impl Package {
+    fn direct(home: &Path) -> Self {
+        Self {
+            core: Path::new(product_command().get_program())
+                .canonicalize()
+                .unwrap(),
+            manifest: None,
+            home: home.to_owned(),
+        }
+    }
+
+    // Both deliveries carry the actual test-built executable. Different release
+    // bytes in their native archives give them genuine packaged CoreIdentity values.
+    fn install(home: &Path, version: &str) -> Self {
+        let host = HostTarget::current().unwrap();
+        let target = host.as_str();
+        let entry = format!("bin/{target}/{}", host.executable_name());
+        let root = home.join(version);
+        let stage = root.join("stage");
+        let staged_core = stage.join(&entry);
+        fs::create_dir_all(staged_core.parent().unwrap()).unwrap();
+        let command = product_command();
+        let built = Path::new(command.get_program());
+        if fs::hard_link(built, &staged_core).is_err() {
+            fs::copy(built, &staged_core).unwrap();
+        }
+        fs::write(stage.join("version"), version).unwrap();
+        let asset = format!("unica-runtime-{target}.tar.gz");
+        let archive = root.join(&asset);
+        assert!(Command::new("tar")
+            .current_dir(&stage)
+            .env("COPYFILE_DISABLE", "1")
+            .args(["--format=ustar", "-czf"])
+            .arg(&archive)
+            .args([entry.as_str(), "version"])
+            .status()
+            .unwrap()
+            .success());
+        let manifest_path = root.join("runtime-manifest.json");
+        let manifest = json!({
+            "schemaVersion": 2, "pluginVersion": version,
+            "source": {"repository": "https://github.com/IngvarConsulting/unica", "commit": "workspace"},
+            "release": {"repository": "https://github.com/IngvarConsulting/unica", "tag": format!("v{version}")},
+            "artifacts": {"unica": {"version": version, "role": "core","targets": {(target): {
+                "asset": {"name": asset, "url": format!("https://github.com/IngvarConsulting/unica/releases/download/v{version}/{asset}"),
+                    "mediaType":"application/gzip", "sha256":sha256_file(&archive).unwrap()},
+                "entrypoint": entry, "files":[
+                    {"path":entry,"sha256":sha256_file(built).unwrap(),"executable":true},
+                    {"path":"version","sha256":sha256_file(&stage.join("version")).unwrap()}
+                ]
+            }}}}
+        });
+        fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let manifest = RuntimeManifest::load(&manifest_path).unwrap();
+        let artifact = manifest.target(host).unwrap();
+        let installed = root.join("installed");
+        assert_eq!(sha256_file(&archive).unwrap(), artifact.asset.sha256);
+        extract_verified_tar_gz(&archive, &installed, &artifact.files).unwrap();
+        fs::remove_file(&archive).unwrap();
+        fs::remove_file(staged_core).unwrap();
+        Self {
+            core: installed.join(entry),
+            manifest: Some(manifest_path),
+            home: home.to_owned(),
+        }
+    }
+
+    fn command(&self, program: &Path, workspace: Option<&Path>) -> Command {
+        let mut command = Command::new(program);
+        if let Some(path) = &self.manifest {
+            command.env("UNICA_RUNTIME_MANIFEST", path);
+        } else {
+            command.env_remove("UNICA_RUNTIME_MANIFEST");
+        }
+        command
+            .env("HOME", &self.home)
+            .env("TMPDIR", &self.home)
+            .env("UNICA_ARTIFACT_CACHE", self.home.join("artifacts"))
+            .env("UNICA_RUNTIME_CACHE_DIR", self.home.join("runtimes"))
+            .env_remove("UNICA_HOST_CONTEXT_REQUIRED");
+        let contract: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/mcp/host-workspace-context.json"
+        ))
+        .unwrap();
+        let host_variables = contract["projectEnvironment"].as_array().unwrap();
+        for name in host_variables {
+            command.env_remove(name.as_str().unwrap());
+        }
+        if let Some(workspace) = workspace {
+            command.env(host_variables[0].as_str().unwrap(), workspace);
+        }
+        command
+    }
+
+    fn identity(&self) -> CoreIdentity {
+        let result = self
+            .command(&self.core, None)
+            .arg("--print-core-identity")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        std::str::from_utf8(&result.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
+    fn frontend(&self, state: &Path, workspace: &Path) -> StdioFrontend {
+        StdioFrontend::spawn_command(
+            self.command(&self.core, Some(workspace)),
+            state,
+            workspace,
+            false,
+        )
+    }
+}
+
+fn tool_params(name: &str, arguments: Value) -> Value {
+    json!({
+        "name":name, "arguments":arguments,
+        "_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}
+    })
+}
+
+fn call(frontend: &mut StdioFrontend, id: u64, name: &str, arguments: Value) -> Value {
+    let reply = frontend.request(id, "tools/call", tool_params(name, arguments));
+    reply
+        .get("result")
+        .unwrap_or_else(|| panic!("{name}: {reply}"))
+        .clone()
+}
+
+fn assert_refusal(result: &Value, code: &str, detail: Option<&str>) {
+    assert_eq!(result["isError"], true, "{result}");
+    let body = &result["structuredContent"];
+    assert_eq!(body["ok"], false, "{result}");
+    let diagnostic = &body["diagnostics"][0];
+    assert_eq!(diagnostic["code"], code, "{result}");
+    assert_eq!(diagnostic["detailCode"].as_str(), detail, "{result}");
+    assert!(
+        !result.to_string().contains("provider completed"),
+        "{result}"
+    );
+}
+
+fn archive_bytes(directory: &Path) -> BTreeMap<PathBuf, String> {
+    let mut files = BTreeMap::new();
+    let mut pending = vec![directory.to_owned()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                pending.push(entry.path());
+            } else {
+                assert!(kind.is_file());
+                files.insert(entry.path(), sha256_file(&entry.path()).unwrap());
+            }
+        }
+    }
+    files
+}
+
+fn configuration_workspace(home: &Path) -> PathBuf {
+    let workspace = make_stdio_workspace(home);
+    fs::write(workspace.join("src/Configuration.xml"), r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration><Properties><Name>Store</Name></Properties><ChildObjects/></Configuration></MetaDataObject>"#).unwrap();
+    workspace
+}
+
+/// rule: INV.PKG.RETAINED-HISTORY-READER
+#[test]
+fn updated_frontend_reads_the_previous_builds_terminal_result_in_its_original_workspace() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let owner = open_state_directory_nofollow(&home).unwrap();
+    let unica = create_state_directory_child(&owner, OsStr::new(".unica")).unwrap();
+    drop(create_state_directory_child(&unica, OsStr::new("provider-state")).unwrap());
+    drop(create_state_directory_child(&unica, OsStr::new("retained-history-v5")).unwrap());
+    let state = home.join(".unica/provider-state");
+    let vault = home.join(".unica/retained-history-v5");
+    let workspace = configuration_workspace(&home);
+
+    let previous = Package::install(&home, "0.0.1");
+    let origin = previous.identity();
+    let mut daemon = spawn_task_daemon_command(
+        previous.command(&std::env::current_exe().unwrap(), None),
+        &state,
+        &home,
+        origin.as_str(),
+    );
+    let mut frontend = previous.frontend(&state, &workspace);
+    let receipt = call(
+        &mut frontend,
+        2,
+        "unica.view",
+        json!({"at":"main:Configuration"}),
+    );
+    let task = receipt["structuredContent"]["data"]["task"]["taskId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("durable Task receipt: {receipt}"))
+        .to_owned();
+    let args = json!({"taskId":task});
+    let executions = home.join("executions");
+    wait_until(
+        Duration::from_secs(5),
+        || fs::read_to_string(&executions).unwrap_or_default() == "execute\n",
+        "single provider execution",
+    );
+    fs::write(home.join("release"), b"done").unwrap();
+    wait_until(
+        Duration::from_secs(5),
+        || {
+            call(&mut frontend, 3, "unica.task.get", args.clone())["structuredContent"]["data"]
+                ["task"]["status"]
+                == "completed"
+        },
+        "persisted terminal task",
+    );
+    let before = call(&mut frontend, 4, "unica.task.result", args.clone());
+    assert_eq!(before["structuredContent"]["summary"], "provider completed");
+    frontend.process.stop();
+
+    let next = Package::install(&home, "0.0.2");
+    let current = next.identity();
+    assert_ne!(origin, current);
+    wait_until(
+        Duration::from_secs(30),
+        || daemon.0.try_wait().unwrap().is_some(),
+        "previous daemon's orderly idle exit",
+    );
+    assert!(daemon.0.wait().unwrap().success());
+    assert!(!endpoint_path(&state, origin.as_str()).exists());
+    publish_predecessor_for_test(
+        &state,
+        &vault,
+        &origin,
+        Instant::now() + Duration::from_secs(15),
+        unica_daemon::frontend_restart_test_support::has_recognized_snapshot,
+    )
+    .unwrap();
+    let published = archive_bytes(&vault);
+    assert!(
+        !published.is_empty(),
+        "publisher did not leave a retained archive"
+    );
+    let _next_daemon = spawn_owned_daemon_command(
+        next.command(&next.core, None),
+        &state,
+        current.as_str(),
+        20_000,
+    );
+    let mut reader = next.frontend(&state, &workspace);
+    let after = call(&mut reader, 2, "unica.task.result", args.clone());
+    assert_eq!(
+        after, before,
+        "updated frontend changed the published result"
+    );
+    for (id, tool) in [(3, "unica.task.cancel"), (4, "unica.task.get")] {
+        assert_refusal(
+            &call(&mut reader, id, tool, args.clone()),
+            "task_not_found",
+            None,
+        );
+    }
+    assert_refusal(
+        &call(
+            &mut reader,
+            5,
+            "unica.task.result",
+            json!({"taskId": uuid::Uuid::new_v4()}),
+        ),
+        "task_not_found",
+        None,
+    );
+    let foreign = make_stdio_workspace(&home.join("second"));
+    fs::copy(
+        workspace.join("src/Configuration.xml"),
+        foreign.join("src/Configuration.xml"),
+    )
+    .unwrap();
+    let mut other = next.frontend(&state, &foreign);
+    assert_refusal(
+        &call(&mut other, 2, "unica.task.result", args.clone()),
+        "task_backend_failed",
+        Some("backend_incompatible"),
+    );
+    assert_eq!(call(&mut reader, 6, "unica.task.result", args), before);
+    assert_eq!(
+        archive_bytes(&vault),
+        published,
+        "reading or refusing changed the archive"
+    );
+    assert_eq!(fs::read_to_string(executions).unwrap(), "execute\n");
+}
+
+/// rule: INV.PKG.RETAINED-HISTORY-READER
+#[test]
+fn ordinary_daemon_start_publishes_the_previous_result_after_its_last_client_leaves() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let state = home.join("provider-state");
+    let home_directory = open_state_directory_nofollow(&home).unwrap();
+    drop(create_state_directory_child(&home_directory, OsStr::new("provider-state")).unwrap());
+    let vault = home.join(".unica/retained-history-v5");
+    let workspace = configuration_workspace(&home);
+    let current = Package::direct(&home);
+    let current_id = current.identity();
+    // This isolated old daemon writes a real receipt under the identity of the
+    // shipped direct executable. Only its operation provider is a fixture.
+    let origin = official_predecessor_for_test(HostTarget::current().unwrap(), false).unwrap();
+    assert_ne!(origin, current_id);
+    let mut previous_command = current.command(&std::env::current_exe().unwrap(), None);
+    previous_command.env("UNICA_TASK_RESTART_IDLE_MS", "1000");
+    let mut previous = spawn_task_daemon_command(previous_command, &state, &home, origin.as_str());
+    let record =
+        parse_v5_endpoint_record(&fs::read(endpoint_path(&state, origin.as_str())).unwrap())
+            .unwrap();
+    let mut owner =
+        V5DaemonProcessOwner::connect_before(record, Instant::now() + Duration::from_secs(5))
+            .unwrap();
+    let task_id = uuid::Uuid::new_v4().to_string().parse().unwrap();
+    let request = V5InvocationRequest::new(
+        uuid::Uuid::new_v4().to_string().parse().unwrap(),
+        task_id,
+        V5ToolIdentity::View,
+        json!({"at":"main:Configuration"})
+            .as_object()
+            .unwrap()
+            .clone(),
+        unica_bootstrap::ResolvedWorkspace::launch_cwd(workspace.to_str().unwrap()),
+        7000,
+    )
+    .unwrap();
+    let V5ServerResponse::Invocation {
+        outcome: V5InvocationResponse::Task { snapshot },
+    } = owner.submit_invocation(request).unwrap()
+    else {
+        panic!("previous daemon did not hand off a durable Task")
+    };
+    assert_eq!(snapshot.task_id(), task_id);
+    fs::write(home.join("release"), b"done").unwrap();
+    let snapshot = owner
+        .wait_task_before(task_id, 5000, Instant::now() + Duration::from_secs(6))
+        .unwrap();
+    let before = serde_json::to_value(snapshot.completed_result().unwrap()).unwrap();
+    assert_eq!(before["summary"], "provider completed");
+    assert!(
+        !vault.exists(),
+        "no archive exists before the successor starts"
+    );
+
+    let _successor = spawn_owned_daemon_command(
+        current.command(&current.core, None),
+        &state,
+        current_id.as_str(),
+        20_000,
+    );
+    let provider_id = u128::from_be_bytes(
+        StateDirectory::open(&state)
+            .unwrap()
+            .identity()
+            .stable_bytes(),
+    );
+    let archive = vault.join(format!("{provider_id:032x}"));
+    let intent = archive.join(format!("origin-{origin}.json"));
+    let index = archive.join("index-v1.json");
+    wait_until(
+        Duration::from_secs(10),
+        || intent.is_file(),
+        "successor selected the live predecessor",
+    );
+    assert!(
+        !index.exists(),
+        "a live predecessor cannot already be published"
+    );
+    let mut reader = current.frontend(&state, &workspace);
+    let args = json!({"taskId":task_id.to_string()});
+    reader.send(json!({
+        "jsonrpc":"2.0", "id":2, "method":"tools/call",
+        "params":tool_params("unica.task.result", args.clone())
+    }));
+    assert!(
+        reader
+            .receive_response(2, Duration::from_millis(150))
+            .is_none(),
+        "the first read must wait while the old daemon still owns this result"
+    );
+    owner.ping().unwrap();
+    assert!(previous.0.try_wait().unwrap().is_none());
+    drop(owner);
+
+    let after = reader
+        .receive_response(2, Duration::from_secs(10))
+        .expect("first public result");
+    assert_eq!(after["result"]["structuredContent"], before, "{after}");
+    wait_until(
+        Duration::from_secs(5),
+        || previous.0.try_wait().unwrap().is_some(),
+        "old daemon idle exit",
+    );
+    assert!(previous.0.wait().unwrap().success());
+    let published = archive_bytes(&vault);
+    assert!(
+        published.contains_key(&index),
+        "successor did not publish its archive index"
+    );
+    assert_eq!(
+        call(&mut reader, 3, "unica.task.result", args)["structuredContent"],
+        before
+    );
+    assert_eq!(archive_bytes(&vault), published);
+    assert_eq!(
+        fs::read_to_string(home.join("executions")).unwrap(),
+        "execute\n"
+    );
+}
