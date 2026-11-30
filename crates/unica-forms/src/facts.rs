@@ -35,6 +35,8 @@ pub struct FormInfoData {
     pub command_bar_location: String,
     pub elements: Vec<FormInfoElement>,
     pub attributes: Vec<FormInfoAttribute>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attribute_limits: Vec<String>,
     pub parameters: Vec<FormInfoParameter>,
     pub commands: Vec<FormInfoCommand>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -152,7 +154,8 @@ pub struct FormInfoAttribute {
     pub name: String,
     #[serde(rename = "type")]
     pub type_name: Option<String>,
-    pub is_main: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_main: Option<bool>,
     /// `MainTable` of a dynamic list; `null` for every other type.
     pub main_table: Option<String>,
     /// Observed settings, present only for DynamicList attributes.

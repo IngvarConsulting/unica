@@ -1407,29 +1407,36 @@ fn form_info_element(child: roxmltree::Node<'_, '_>) -> FormInfoElement {
     }
 }
 
-fn form_info_attributes(attrs: roxmltree::Node<'_, '_>) -> Vec<FormInfoAttribute> {
-    let attributes = form_children(attrs, "Attribute");
-    let unique_main = attribute_properties::unique_main_attribute(&attributes);
-    attributes
+fn form_info_attributes(
+    root: roxmltree::Node<'_, '_>,
+    attribute_limits: &mut Vec<String>,
+) -> Vec<FormInfoAttribute> {
+    let attributes = attribute_properties::declarations(root, attribute_limits)
         .into_iter()
         .map(|attr| {
-            let type_name = crate::column_add::observed_value_table_type(attr).or_else(|| {
-                form_child(attr, "Type")
-                    .map(form_format_type)
-                    .and_then(form_info_optional)
-                    // The display formatter alone does not prove the table's
-                    // namespace or complete type shape for column creation.
-                    .filter(|type_name| type_name != "ValueTable")
-            });
-            let dynamic_list =
-                dynamic_list::is_dynamic_list(attr).then(|| dynamic_list::read(attr));
-            let mut data_properties = attribute_properties::read_common(attr);
+            let mut properties = attribute_properties::read_common(attr);
+            let is_main = attribute_properties::read_main(attr, &mut properties.property_limits);
+            (attr, properties, is_main)
+        })
+        .collect::<Vec<_>>();
+    // A damaged marker can designate another main attribute. Only a single
+    // true marker with every other declaration known non-main proves ownership.
+    let unique_main = attribute_limits.is_empty()
+        && attributes
+            .iter()
+            .filter(|(_, _, main)| *main != Some(false))
+            .count()
+            == 1;
+    attributes
+        .into_iter()
+        .map(|(attr, mut data_properties, is_main)| {
             let limits = &mut data_properties.property_limits;
-            let is_value_list = attribute_properties::is_value_list(
-                attr,
-                type_name.as_deref() == Some("ValueList"),
-                limits,
-            );
+            let type_name = attribute_properties::read_type(attr, limits);
+            let dynamic_list = (type_name.is_some() && dynamic_list::is_dynamic_list(attr))
+                .then(|| dynamic_list::read(attr));
+            let is_value_list = type_name.as_deref().is_some_and(|shown| {
+                attribute_properties::is_value_list(attr, shown == "ValueList", limits)
+            });
             let type_name = if dynamic_list.is_some() {
                 Some("DynamicList".to_string())
             } else if is_value_list {
@@ -1465,17 +1472,14 @@ fn form_info_attributes(attrs: roxmltree::Node<'_, '_>) -> Vec<FormInfoAttribute
             };
             let additional_columns = attribute_properties::read_additional_columns(
                 attr,
-                unique_main == Some(attr),
+                unique_main && is_main == Some(true),
                 limits,
             );
             FormInfoAttribute {
                 localized: form_localized_properties(attr, &[("Title", "title")]),
                 name: attr.attribute("name").unwrap_or("").to_string(),
                 type_name,
-                is_main: matches!(
-                    form_child_text(attr, "MainAttribute").as_deref(),
-                    Some("true" | "1")
-                ),
+                is_main,
                 main_table,
                 dynamic_list,
                 columns,
@@ -1532,9 +1536,7 @@ pub fn parse_form_attributes_xml(text: &str) -> Result<Vec<FormInfoAttribute>, S
         .map_err(|error| format!("Form XML parse error: {error}"))?;
     let root = doc.root_element();
     require_form_root(root)?;
-    Ok(form_child(root, "Attributes")
-        .map(form_info_attributes)
-        .unwrap_or_default())
+    Ok(form_info_attributes(root, &mut Vec::new()))
 }
 
 pub fn parse_form_event_evidence_xml(
@@ -1593,6 +1595,8 @@ pub fn parse_form_info_xml(
         Vec::new()
     };
     let event_evidence = form_event_evidence_from_root(root, platform_line);
+    let mut attribute_limits = Vec::new();
+    let attributes = form_info_attributes(root, &mut attribute_limits);
     Ok(FormInfoData {
         name: form_name,
         title: form_title,
@@ -1608,9 +1612,8 @@ pub fn parse_form_info_xml(
         auto_command_bar,
         command_bar_location,
         elements: event_evidence.elements,
-        attributes: form_child(root, "Attributes")
-            .map(form_info_attributes)
-            .unwrap_or_default(),
+        attributes,
+        attribute_limits,
         parameters: form_child(root, "Parameters")
             .map(form_info_parameters)
             .unwrap_or_default(),

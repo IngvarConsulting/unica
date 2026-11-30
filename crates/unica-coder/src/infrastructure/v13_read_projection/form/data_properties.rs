@@ -70,6 +70,16 @@ fn string_list(value: &Value) -> bool {
 }
 
 pub(super) fn collection_limits(kind: NodeKind, owner: Option<&Value>) -> Vec<String> {
+    if kind == NodeKind::Attribute {
+        return owner
+            .and_then(|value| value.get("attributeLimits"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+    }
     owner
         .into_iter()
         .flat_map(property_limits)

@@ -339,11 +339,14 @@ mod tests {
                 assert!(attributes[0].columns.is_empty());
             }
         }
+        let ambiguous = form(OLD).replace("</Attributes>", "</Attributes><Attributes/>");
+        assert!(crate::codec::parse_form_attributes_xml(&ambiguous)
+            .unwrap()
+            .is_empty());
         for xml in [
             form(OLD).replace(CORE, "urn:foreign"),
             form(OLD).replace("<Columns>", "<Columns xmlns=\"urn:foreign\">"),
             form(OLD).replace("</Columns>", "</Columns><Columns/>"),
-            form(OLD).replace("</Attributes>", "</Attributes><Attributes/>"),
             form(OLD).replacen(
                 "<v8:Type>v8:ValueTable</v8:Type>",
                 "<v8:Type>v8:ValueTable</v8:Type><v8:Unknown/>",

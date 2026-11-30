@@ -34,6 +34,7 @@ pub(super) const PAYLOAD_KEYS: &[&str] = &[
     "localizedLimits",
     "elements",
     "attributes",
+    "attributeLimits",
     "parameters",
     "commands",
 ];
@@ -118,6 +119,10 @@ pub(super) fn project_form(
             selected_scalar_props(probe, FORM_ROOT_SCALAR_KEYS)
         });
         localized_properties(address, payload, &mut props, &mut limits);
+        limits.extend(data_properties::collection_limits(
+            NodeKind::Attribute,
+            Some(payload),
+        ));
         if let Some(properties) = root_properties(payload) {
             props.insert("properties".to_string(), properties);
         }
@@ -185,7 +190,13 @@ pub(super) fn project_form(
                 "form collection did not consume the complete suffix",
             ));
         }
-        return form_collection(address, first.kind(), values, semantic_events, None);
+        return form_collection(
+            address,
+            first.kind(),
+            values,
+            semantic_events,
+            Some(payload),
+        );
     }
     let mut kind = first.kind();
     let mut item = select_named(values, first.name().unwrap()).ok_or_else(|| {

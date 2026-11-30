@@ -197,12 +197,16 @@ fn form_data_properties_report_malformed_and_duplicate_observations_locally() {
     assert!(list["limits"][0].as_str().unwrap().starts_with("Settings "));
 
     let ambiguous = detail(&fixture, &format!("{FORM}.Attribute.NoSettings"));
-    assert_eq!(ambiguous["props"]["type"], "ValueList");
+    assert!(ambiguous["props"]["type"].is_null());
     assert!(ambiguous["props"].get("valueType").is_none());
-    assert!(ambiguous["limits"][0]
-        .as_str()
-        .unwrap()
-        .starts_with("Type "));
+    assert_eq!(
+        ambiguous["limits"],
+        json!([
+            "Type is unreadable because the source contains multiple Type declarations",
+            "Type declaration 1 reports ValueList",
+            "Type declaration 2 reports decimal"
+        ])
+    );
 
     let date = detail(&fixture, &format!("{FORM}.Attribute.EntryDate"));
     assert_eq!(date["props"]["fillCheck"], "ShowError");
@@ -300,4 +304,176 @@ fn form_data_properties_keep_oversized_field_lists_readable_by_the_named_propert
     });
     assert_eq!(whole["props"]["useAlways"], json!(fields));
     assert_eq!(whole["props"]["savedData"], true);
+}
+#[test]
+fn form_data_properties_require_one_non_nil_attribute_section() {
+    for xml in [
+        XML.replace("Attributes>", "foreign:Attributes>"),
+        XML.replace("</Attributes>", "</Attributes><Attributes/>"),
+        XML.replace("</Attributes>", "</Attributes><foreign:Attributes/>"),
+        XML.replace("<Form xmlns=", "<Form xsi:nil=\"1\" xmlns="),
+        XML.replace("<Attributes>", "<Attributes xsi:nil=\"true\">"),
+    ] {
+        let fixture = fixture(&xml);
+        let root = detail(&fixture, FORM);
+        let collection = detail(&fixture, &format!("{FORM}.Attribute"));
+        assert_eq!(collection["total"], 0);
+        for node in [&root, &collection] {
+            assert!(node["limits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|limit| limit.as_str().unwrap().starts_with("Attributes ")));
+        }
+        let request = ViewRequest::new(&format!("{FORM}.Attribute.Object")).unwrap();
+        assert!(!fixture.view_service().view(request).ok);
+    }
+}
+
+#[test]
+fn form_data_properties_require_definite_main_markers_from_every_attribute() {
+    for marker in [
+        "<MainAttribute>true</MainAttribute><MainAttribute>false</MainAttribute>",
+        "<MainAttribute>maybe</MainAttribute>",
+        "<foreign:MainAttribute>true</foreign:MainAttribute>",
+        "<MainAttribute xsi:nil=\"true\"/>",
+    ] {
+        let fixture = fixture(&XML.replace(
+            "</Attributes>",
+            &format!("<Attribute name=\"Other\">{marker}</Attribute></Attributes>"),
+        ));
+        let other = detail(&fixture, &format!("{FORM}.Attribute.Other"));
+        assert!(other["props"].get("isMain").is_none());
+        assert!(other["limits"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("MainAttribute "));
+        let object = detail(&fixture, &format!("{FORM}.Attribute.Object"));
+        assert_eq!(object["props"]["isMain"], true);
+        assert_eq!(object["props"]["savedData"], true);
+        assert!(object.get("branches").is_none());
+        assert!(object["limits"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("AdditionalColumns "));
+        let request =
+            ViewRequest::new(&format!("{FORM}.Attribute.Object.AdditionalColumns.Rows")).unwrap();
+        assert!(!fixture.view_service().view(request).ok);
+        assert_eq!(
+            detail(&fixture, &format!("{FORM}.Attribute.Rows.Column"))["total"],
+            7
+        );
+    }
+}
+
+#[test]
+fn form_data_properties_distinguish_xml_whitespace_from_nonbreaking_spaces_in_type_qnames() {
+    let at = format!("{FORM}.Attribute.Rows");
+    for (token, valid) in [
+        ("&#160;v8:ValueTable&#160;", false),
+        ("&#160;types:ValueTable&#160;", false),
+        ("&#9;types:ValueTable&#10;", true),
+    ] {
+        let fixture = fixture(&XML.replace(">v8:ValueTable<", &format!(">{token}<")));
+        let node = detail(&fixture, &at);
+        let column = fixture
+            .view_service()
+            .view(ViewRequest::new(&format!("{at}.Column.Value01")).unwrap());
+        if valid {
+            assert_eq!(node["props"]["type"], "ValueTable");
+            assert!(node.get("limits").is_none());
+            assert!(column.ok);
+        } else {
+            assert!(node["props"]["type"].is_null());
+            assert!(node["limits"][0].as_str().unwrap().starts_with("Type "));
+            assert!(!column.ok);
+        }
+    }
+}
+
+#[test]
+fn form_data_properties_distinguish_repeated_blocks_from_one_composed_type() {
+    let xml = XML
+        .replace(
+            "<SavedData>0</SavedData>",
+            "<Type><v8:Type>xs:string</v8:Type></Type><SavedData>0</SavedData>",
+        )
+        .replace(
+            "<FillCheck>ShowError</FillCheck></Column>",
+            "<Type><v8:Type>xs:string</v8:Type></Type><FillCheck>ShowError</FillCheck></Column>",
+        )
+        .replace(
+            r#"<Attribute name="Tree" id="5"><Type><v8:Type>v8:ValueTree</v8:Type></Type>"#,
+            r#"<Attribute name="Tree" id="5"><Type><v8:Type>xs:string</v8:Type><v8:Type>xs:boolean</v8:Type></Type>"#,
+        );
+    let test = fixture(&xml);
+    let amount = detail(&test, &format!("{FORM}.Attribute.Amount"));
+    assert!(amount["props"]["type"].is_null());
+    assert_eq!(
+        amount["limits"][0],
+        "Type is unreadable because the source contains multiple Type declarations"
+    );
+    assert_eq!(
+        amount["limits"][1],
+        "Type declaration 1 reports decimal(13,2,nonneg)"
+    );
+    assert_eq!(amount["limits"][2], "Type declaration 2 reports string");
+
+    let column = detail(&test, &format!("{FORM}.Attribute.Rows.Column.Value01"));
+    assert!(column["props"]["type"].is_null());
+    assert_eq!(column["props"]["parentType"], "ValueTable");
+    assert_eq!(column["limits"][1], "Type declaration 1 reports boolean");
+    assert_eq!(column["limits"][2], "Type declaration 2 reports string");
+
+    let composed = detail(&test, &format!("{FORM}.Attribute.Tree"));
+    assert_eq!(composed["props"]["type"], "string | boolean");
+    assert!(composed.get("limits").is_none());
+}
+
+#[test]
+fn form_data_properties_report_unreadable_duplicate_types_without_a_partial_summary() {
+    for declaration in [
+        "<Type><v8:Type>xs:boolean</v8:Type><v8:Unknown>other</v8:Unknown></Type>",
+        r#"<Type xmlns:xs="urn:wrong"><v8:Type>xs:boolean</v8:Type></Type>"#,
+        "<Type><v8:Type>&#160;xs:boolean</v8:Type></Type>",
+    ] {
+        let xml = XML.replace(
+            "<SavedData>0</SavedData>",
+            &format!("{declaration}<SavedData>0</SavedData>"),
+        );
+        let test = fixture(&xml);
+        let amount = detail(&test, &format!("{FORM}.Attribute.Amount"));
+        assert!(amount["props"]["type"].is_null());
+        assert_eq!(
+            amount["limits"][1],
+            "Type declaration 1 reports decimal(13,2,nonneg)"
+        );
+        assert_eq!(amount["limits"][2], "Type declaration 2 could not be read");
+    }
+}
+
+#[test]
+fn additional_columns_require_one_valid_object_name_segment() {
+    let unicode =
+        fixture(&XML.replace("cfg:CatalogObject.Items", "cfg:CatalogObject.Objednávka_2"));
+    let groups = detail(
+        &unicode,
+        &format!("{FORM}.Attribute.Object.AdditionalColumns"),
+    );
+    assert_eq!(groups["total"], 3);
+    let rows = detail(
+        &unicode,
+        &format!("{FORM}.Attribute.Object.AdditionalColumns.Rows.Column"),
+    );
+    assert_eq!(rows["total"], 30);
+
+    let malformed =
+        fixture(&XML.replace("cfg:CatalogObject.Items", "cfg:CatalogObject.Items.Extra"));
+    let owner = detail(&malformed, &format!("{FORM}.Attribute.Object"));
+    assert!(owner.get("branches").is_none());
+    assert!(owner["limits"].as_array().unwrap().iter().any(|limit| {
+        limit
+            .as_str()
+            .is_some_and(|message| message.starts_with("AdditionalColumns "))
+    }));
 }

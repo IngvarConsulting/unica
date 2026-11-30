@@ -136,10 +136,10 @@ pub(super) fn read_fields(
 }
 
 fn core_qname(node: Node<'_, '_>, value: &str, local: &str) -> bool {
+    let value = xml_trim(value);
     let (prefix, name) = value
-        .trim()
         .split_once(':')
-        .map_or((None, value.trim()), |(prefix, name)| (Some(prefix), name));
+        .map_or((None, value), |(prefix, name)| (Some(prefix), name));
     name == local && node.lookup_namespace_uri(prefix) == Some(CORE)
 }
 
@@ -190,18 +190,129 @@ pub(super) fn is_value_list(
     false
 }
 
-pub(super) fn unique_main_attribute<'a, 'input>(
-    attributes: &[Node<'a, 'input>],
-) -> Option<Node<'a, 'input>> {
-    let mut main = attributes.iter().copied().filter(|attribute| {
-        attribute.has_tag_name((FORM, "Attribute"))
-            && matches!(
-                scalar(*attribute, "MainAttribute", &mut Vec::new()).as_deref(),
-                Some("true" | "1")
-            )
-    });
-    let first = main.next()?;
-    main.next().is_none().then_some(first)
+pub(super) fn read_main(attribute: Node<'_, '_>, limits: &mut Vec<String>) -> Option<bool> {
+    if !attribute
+        .children()
+        .any(|node| node.has_tag_name("MainAttribute"))
+    {
+        return Some(false);
+    }
+    match scalar(attribute, "MainAttribute", limits)?.as_str() {
+        "true" | "1" => Some(true),
+        "false" | "0" => Some(false),
+        _ => {
+            damage(limits, "MainAttribute");
+            None
+        }
+    }
+}
+
+fn readable_content(node: Node<'_, '_>) -> bool {
+    node.attribute((XSI, "nil"))
+        .is_none_or(|value| matches!(xml_trim(value), "false" | "0"))
+        && xml_trim(&direct_text(node)).is_empty()
+}
+
+pub(super) fn declarations<'a, 'input>(
+    root: Node<'a, 'input>,
+    limits: &mut Vec<String>,
+) -> Vec<Node<'a, 'input>> {
+    if !readable_content(root) {
+        damage(limits, "Attributes");
+        return Vec::new();
+    }
+    let Some(section) = property(root, "Attributes", limits) else {
+        return Vec::new();
+    };
+    if !readable_content(section) {
+        damage(limits, "Attributes");
+        return Vec::new();
+    }
+    let declarations = section
+        .children()
+        .filter(|node| node.has_tag_name("Attribute"))
+        .collect();
+    unique_named(
+        declarations,
+        |node| node.attribute("name").unwrap_or_default(),
+        "Attribute",
+        limits,
+    )
+    .into_iter()
+    .filter(|node| {
+        let valid = node.has_tag_name((FORM, "Attribute"))
+            && readable_content(*node)
+            && node.attribute("name").is_some_and(|name| !name.is_empty());
+        if !valid {
+            damage(limits, "Attribute");
+        }
+        valid
+    })
+    .collect()
+}
+
+fn report_duplicate_types(owner: Node<'_, '_>, limits: &mut Vec<String>) -> bool {
+    let mut declarations = owner
+        .children()
+        .filter(|node| node.has_tag_name("Type"))
+        .peekable();
+    let Some(first) = declarations.next() else {
+        return false;
+    };
+    if declarations.peek().is_none() {
+        return false;
+    }
+
+    limits.push("Type is unreadable because the source contains multiple Type declarations".into());
+    for (index, node) in std::iter::once(first).chain(declarations).enumerate() {
+        let supported_container = node.has_tag_name((FORM, "Type"))
+            && node.attributes().len() == 0
+            && xml_trim(&direct_text(node)).is_empty()
+            && node.descendants().filter(Node::is_text).all(|text| {
+                let value = text.text().unwrap_or_default();
+                value.trim() == xml_trim(value)
+            });
+        let description = supported_container
+            .then(|| {
+                crate::column_type::read_type_description(node)
+                    .ok()
+                    .flatten()
+            })
+            .flatten();
+        let ordinal = index + 1;
+        limits.push(match description {
+            Some(description) => format!("Type declaration {ordinal} reports {description}"),
+            None => format!("Type declaration {ordinal} could not be read"),
+        });
+    }
+    true
+}
+
+pub(super) fn read_type(attribute: Node<'_, '_>, limits: &mut Vec<String>) -> Option<String> {
+    if report_duplicate_types(attribute, limits) {
+        return None;
+    }
+    let ty = form_child(attribute, "Type")?;
+    if let Some((member, value)) = single_type_member(attribute, limits) {
+        // The display formatter trims Unicode whitespace. Recognize its
+        // collection spellings, but only XML whitespace may surround a QName.
+        let displayed_token = value.trim();
+        for kind in ["ValueTable", "ValueTree"] {
+            if core_qname(member, displayed_token, kind) {
+                if displayed_token == value {
+                    return Some(kind.to_owned());
+                }
+                damage(limits, "Type");
+                return None;
+            }
+        }
+    }
+    let display = form_info_optional(form_format_type(ty))?;
+    if matches!(display.as_str(), "ValueTable" | "ValueTree") {
+        damage(limits, "Type");
+        return None;
+    }
+    Some(display)
 }
 
 fn is_form_object(attribute: Node<'_, '_>) -> bool {
@@ -220,7 +331,8 @@ fn is_form_object(attribute: Node<'_, '_>) -> bool {
         || local.split_once('.').is_some_and(|(family, name)| {
             family.ends_with("Object")
                 && unica_metadata::type_contract::valid_cfg_prefixes().contains(&family)
-                && unica_metadata::identifier::is_1c_identifier(name)
+                && !name.contains('.')
+                && xml_ncname_is_valid(name)
         })
 }
 
@@ -244,7 +356,9 @@ pub(super) fn read_value_list(
 
 pub(super) fn read_column(column: Node<'_, '_>, table: Option<&str>) -> FormInfoColumn {
     let mut data_properties = read_common(column);
-    let type_name = if table.is_some() {
+    let type_name = if report_duplicate_types(column, &mut data_properties.property_limits) {
+        None
+    } else if table.is_some() {
         property(column, "Type", &mut data_properties.property_limits).and_then(|node| {
             if node.attributes().len() == 0 {
                 if let Ok(value) = crate::column_type::read_type_description(node) {
