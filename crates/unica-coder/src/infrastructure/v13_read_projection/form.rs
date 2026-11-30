@@ -68,11 +68,23 @@ fn root_properties(payload: &Value) -> Option<Value> {
     (!properties.is_empty()).then_some(Value::Object(properties))
 }
 
+fn columns_issue(owner: &Value) -> Option<unica_forms::FormColumnsIssue> {
+    serde_json::from_value(owner.get("columnsIssue")?.clone()).ok()
+}
+
 fn missing_form_child(address: &QualifiedAddress, parent: &Value, message: String) -> ViewError {
     let mut error = ViewError::new(RefusalCode::NotFound, message);
     let Some((child, prefix)) = address.segments().split_last() else {
         return error;
     };
+    if child.kind() == NodeKind::Column {
+        if let Some(issue) = columns_issue(parent) {
+            return ViewError::new(
+                RefusalCode::InvalidSource,
+                format!("{address}: {}", issue.reason()),
+            );
+        }
+    }
     if child.kind() == NodeKind::Column
         && child.name().is_some()
         && unica_forms::applicability::is_form_attribute(prefix)
@@ -183,7 +195,7 @@ pub(super) fn project_form(
                 "form collection did not consume the complete suffix",
             ));
         }
-        return form_collection(address, first.kind(), values, semantic_events);
+        return form_collection(address, first.kind(), values, semantic_events, None);
     }
     let mut kind = first.kind();
     let mut item = select_named(values, first.name().unwrap()).ok_or_else(|| {
@@ -213,7 +225,10 @@ pub(super) fn project_form(
                     "form collection did not consume the complete suffix",
                 ));
             }
-            return form_collection(address, kind, values, semantic_events);
+            let issue = (kind == NodeKind::Column)
+                .then(|| columns_issue(item))
+                .flatten();
+            return form_collection(address, kind, values, semantic_events, issue);
         };
         item = select_named(values, name).ok_or_else(|| {
             missing_form_child(
@@ -316,6 +331,7 @@ fn form_collection(
     kind: NodeKind,
     values: &Value,
     semantic_events: Option<&[EventProjection]>,
+    issue: Option<unica_forms::FormColumnsIssue>,
 ) -> Result<NodeViewData, ViewError> {
     let items = values
         .as_array()
@@ -333,6 +349,12 @@ fn form_collection(
             kind.as_str(),
             kind.as_str(),
             Map::new(),
+        )
+        .with_additional_limits(
+            issue
+                .into_iter()
+                .map(|issue| issue.reason().to_owned())
+                .collect(),
         ),
         items,
     )))
@@ -346,6 +368,9 @@ fn form_node(
 ) -> NodeView {
     let mut props = node_props(kind, item);
     let mut limits = dropped_by_size(item, &props, address, |probe| node_props(kind, probe));
+    if let Some(issue) = columns_issue(item) {
+        limits.push(issue.reason().to_owned());
+    }
     if kind == NodeKind::Attribute
         && item.get("type").and_then(Value::as_str) == Some("DynamicList")
     {
@@ -503,7 +528,7 @@ pub(super) fn node_props(kind: NodeKind, value: &Value) -> Map<String, Value> {
     let keys: &[&str] = match kind {
         NodeKind::Item => &["tag", "visible", "enabled", "readOnly"],
         NodeKind::Event => &["handler", "callType"],
-        NodeKind::Attribute => &["type", "isMain", "mainTable"],
+        NodeKind::Attribute => &["type", "isMain", "mainTable", "columnsIssue"],
         NodeKind::Column => &["type", "parentType"],
         NodeKind::Parameter => &["type", "isKey"],
         NodeKind::Command => &[

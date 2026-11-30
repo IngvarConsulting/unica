@@ -70,6 +70,193 @@
     {
       "tool": "unica.view",
       "args": {
+        "at": "main:Catalog.Items.Form.Main.Attribute.NilRows"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/type",
+          "eq": "ValueTable"
+        },
+        {
+          "pointer": "/data/props/columnsIssue",
+          "eq": "nil"
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "Columns is unreadable because xsi:nil is true"
+        },
+        {
+          "pointer": "/data/can",
+          "noneMatches": {
+            "op": "column.add"
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Items.Form.Main.Attribute.NilRows.Column"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 0
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "Columns is unreadable because xsi:nil is true"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Items.Form.Main.Attribute.NilRows.Column.Value"
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "invalid_source: main:Catalog.Items.Form.Main.Attribute.NilRows.Column.Value: Columns is unreadable because xsi:nil is true",
+      "fileAssertions": [
+        {
+          "path": "src/Catalogs/Items/Forms/Main/Ext/Form.xml",
+          "kind": "sha256",
+          "eq": "$capture.beforeNegative"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Items.Form.Main.Attribute.NilRows.Can.column.add"
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "invalid_source: column.add at `main:Catalog.Items.Form.Main.Attribute.NilRows`: Columns is unreadable because xsi:nil is true; the table was not changed",
+      "fileAssertions": [
+        {
+          "path": "src/Catalogs/Items/Forms/Main/Ext/Form.xml",
+          "kind": "sha256",
+          "eq": "$capture.beforeNegative"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Catalog.Items.Form.Main.Attribute.NilRows.Column.Value",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "type": "DefinedType.Existing | CatalogRef.Additional"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "invalid_source: props.set at `main:Catalog.Items.Form.Main.Attribute.NilRows.Column.Value`: Columns is unreadable because xsi:nil is true; the table was not changed",
+      "assertions": [
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Catalogs/Items/Forms/Main/Ext/Form.xml",
+          "kind": "sha256",
+          "eq": "$capture.beforeNegative"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Catalog.Items.Form.Main.Attribute.NilRows",
+        "ops": [
+          {
+            "op": "column.add",
+            "args": {
+              "items": [
+                {
+                  "name": "AnotherColumn",
+                  "type": "Boolean"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "invalid_source: column.add at `main:Catalog.Items.Form.Main.Attribute.NilRows`: Columns is unreadable because xsi:nil is true; the table was not changed",
+      "assertions": [
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Catalogs/Items/Forms/Main/Ext/Form.xml",
+          "kind": "sha256",
+          "eq": "$capture.beforeNegative"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Catalog.Items.Form.Main.Attribute.NilTree",
+        "ops": [
+          {
+            "op": "column.add",
+            "args": {
+              "items": [
+                {
+                  "name": "AnotherColumn",
+                  "type": "Boolean"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: apply operation `column.add` does not apply to Attribute `main:Catalog.Items.Form.Main.Attribute.NilTree`; it addresses `DocumentJournal.Name` or `Kind.Name.For",
+      "assertions": [
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Catalogs/Items/Forms/Main/Ext/Form.xml",
+          "kind": "sha256",
+          "eq": "$capture.beforeNegative"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
         "at": "main:Catalog.Items.Form.Main.Attribute.Rows.Column.Value"
       },
       "expect": [

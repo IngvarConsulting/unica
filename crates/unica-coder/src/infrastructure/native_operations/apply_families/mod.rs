@@ -1766,8 +1766,12 @@ pub fn staged_form_observation(
     if found.next().is_some() {
         return None;
     }
-    if !column {
-        return unica_forms::FormObservation::from_attribute_type(attribute.type_name.as_deref()?);
+    let table = unica_forms::FormObservation::from_attribute(
+        attribute.type_name.as_deref()?,
+        attribute.columns_issue,
+    )?;
+    if !column || attribute.columns_issue.is_some() {
+        return Some(table);
     }
     let mut columns = attribute
         .columns

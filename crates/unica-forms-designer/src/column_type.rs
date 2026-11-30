@@ -251,7 +251,9 @@ pub(crate) fn apply(
             "column type changes require a ValueTable attribute",
         ));
     }
-    let columns = container(attribute_node, "Columns")?;
+    let columns = crate::codec::form_columns(attribute_node)
+        .map_err(|issue| invalid(issue.write_refusal()))?
+        .ok_or_else(|| ColumnTypeError::Missing("Columns contains no declared target".into()))?;
     let column_node = named(columns, "Column", column)?;
     let old_type = child(column_node, "Type")?;
     let old_shape = supported_shape(old_type)?;
@@ -277,6 +279,63 @@ mod tests {
 
     fn form(value_type: &str) -> String {
         format!("\u{feff}<Form xmlns=\"{FORM}\" xmlns:v8=\"{CORE}\" xmlns:cfg=\"http://v8.1c.ru/8.1/data/enterprise/current-config\"><ChildItems><InputField name=\"Bound\" id=\"7\"><DataPath>Rows.Value</DataPath></InputField></ChildItems>\r\n<Attributes><Attribute name=\"Rows\" id=\"1\"><Type><v8:Type>v8:ValueTable</v8:Type></Type><Columns><Column name=\"Value\" id=\"2\">{value_type}<Title>untouched</Title></Column><Column name=\"Other\" id=\"3\">{OLD}</Column></Columns></Attribute></Attributes></Form>")
+    }
+
+    #[test]
+    fn unreadable_columns_refuse_both_direct_edits_and_preserve_source() {
+        use crate::column_add::{ColumnAddError, ColumnAddition};
+        use unica_forms::FormColumnsIssue::{Duplicate, ForeignNamespace, InvalidNil, Nil};
+
+        let form_with_nil = |value: &str| {
+            form(OLD).replace("<Columns>", &format!(
+                r#"<Columns xmlns:i="http://www.w3.org/2001/XMLSchema-instance" i:nil="{value}">"#
+            ))
+        };
+        let addition = || ColumnAddition {
+            name: "NewColumn".into(),
+            type_name: "Boolean".into(),
+            title: None,
+        };
+        let nil = form_with_nil("true");
+        for (before, issue) in [
+            (nil.replace("<Columns ", "<Columns/><Columns "), Duplicate),
+            (nil.replace("</Columns>", "</Columns><Columns/>"), Duplicate),
+            (
+                nil.replace("<Columns ", "<f:Columns xmlns:f=\"urn:foreign\" ")
+                    .replace("</Columns>", "</f:Columns>"),
+                ForeignNamespace,
+            ),
+            (nil, Nil),
+            (form_with_nil(" &#9;1 "), Nil),
+            (form_with_nil("unknown"), InvalidNil),
+            (form_with_nil("&#160;0"), InvalidNil),
+        ] {
+            let mut copy = before.clone();
+            let attributes = crate::codec::parse_form_attributes_xml(&before).unwrap();
+            assert_eq!(attributes[0].columns_issue, Some(issue));
+            assert!(attributes[0].columns.is_empty());
+            assert_eq!(
+                apply(&mut copy, "Rows", "Value", "Boolean"),
+                Err(ColumnTypeError::Invalid(issue.write_refusal()))
+            );
+            assert_eq!(copy, before);
+            assert_eq!(
+                crate::column_add::apply(&mut copy, "Rows", &[addition()]),
+                Err(ColumnAddError::Invalid(issue.write_refusal()))
+            );
+            assert_eq!(copy, before);
+        }
+        for raw in ["false", " &#9;0 "] {
+            let mut copy = form_with_nil(raw);
+            let attributes = crate::codec::parse_form_attributes_xml(&copy).unwrap();
+            assert_eq!(attributes[0].columns_issue, None);
+            assert_eq!(attributes[0].columns.len(), 2);
+            apply(&mut copy, "Rows", "Value", "Boolean").unwrap();
+            crate::column_add::apply(&mut copy, "Rows", &[addition()]).unwrap();
+            let after = crate::codec::parse_form_attributes_xml(&copy).unwrap();
+            assert_eq!(after[0].columns[0].type_name.as_deref(), Some("boolean"));
+            assert_eq!(after[0].columns.len(), 3);
+        }
     }
 
     #[test]

@@ -1406,6 +1406,32 @@ fn form_info_element(child: roxmltree::Node<'_, '_>) -> FormInfoElement {
     }
 }
 
+pub(crate) fn form_columns<'a, 'input>(
+    attribute: roxmltree::Node<'a, 'input>,
+) -> Result<Option<roxmltree::Node<'a, 'input>>, unica_forms::FormColumnsIssue> {
+    use unica_forms::FormColumnsIssue;
+    let mut declarations = attribute
+        .children()
+        .filter(|node| node.has_tag_name("Columns"));
+    let Some(columns) = declarations.next() else {
+        return Ok(None);
+    };
+    if declarations.next().is_some() {
+        return Err(FormColumnsIssue::Duplicate);
+    }
+    if !columns.has_tag_name((FORM_LOGFORM_NS, "Columns")) {
+        return Err(FormColumnsIssue::ForeignNamespace);
+    }
+    match columns
+        .attribute(("http://www.w3.org/2001/XMLSchema-instance", "nil"))
+        .map(|value| value.trim_matches([' ', '\t', '\r', '\n']))
+    {
+        None | Some("0" | "false") => Ok(Some(columns)),
+        Some("1" | "true") => Err(FormColumnsIssue::Nil),
+        Some(_) => Err(FormColumnsIssue::InvalidNil),
+    }
+}
+
 fn form_info_attributes(attrs: roxmltree::Node<'_, '_>) -> Vec<FormInfoAttribute> {
     form_children(attrs, "Attribute")
         .into_iter()
@@ -1430,9 +1456,13 @@ fn form_info_attributes(attrs: roxmltree::Node<'_, '_>) -> Vec<FormInfoAttribute
             let main_table = (type_name.as_deref() == Some("DynamicList"))
                 .then(|| form_child(attr, "Settings").and_then(|s| form_child_text(s, "MainTable")))
                 .flatten();
+            let column_block = form_columns(attr);
+            let columns_issue = column_block.as_ref().err().copied();
             let columns = if matches!(type_name.as_deref(), Some("ValueTable") | Some("ValueTree"))
             {
-                form_child(attr, "Columns")
+                column_block
+                    .ok()
+                    .flatten()
                     .map(|columns| {
                         form_children(columns, "Column")
                             .into_iter()
@@ -1457,6 +1487,7 @@ fn form_info_attributes(attrs: roxmltree::Node<'_, '_>) -> Vec<FormInfoAttribute
                 is_main: form_child_text(attr, "MainAttribute").as_deref() == Some("true"),
                 main_table,
                 dynamic_list,
+                columns_issue,
                 columns,
             }
         })

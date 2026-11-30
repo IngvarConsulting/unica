@@ -202,24 +202,77 @@ pub enum FormItemRole {
     Leaf,
 }
 
+/// Why a Columns container cannot supply data or accept a column edit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FormColumnsIssue {
+    Nil,
+    InvalidNil,
+    Duplicate,
+    ForeignNamespace,
+}
+
+impl FormColumnsIssue {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Duplicate => {
+                "Columns is unreadable because the attribute has multiple Columns declarations"
+            }
+            Self::ForeignNamespace => {
+                "Columns is unreadable because the declaration has a foreign namespace"
+            }
+            Self::Nil => "Columns is unreadable because xsi:nil is true",
+            Self::InvalidNil => "Columns is unreadable because xsi:nil is not a valid XML boolean",
+        }
+    }
+
+    pub fn write_refusal(self) -> String {
+        format!("{}; the table was not changed", self.reason())
+    }
+}
+
 /// Observed form facts shared by operation dictionaries and staged preflight.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormObservation {
     Item(FormItemRole),
     ValueTableAttribute,
     ValueTableColumn,
+    UnreadableColumns(FormColumnsIssue),
 }
 impl FormObservation {
     pub fn from_attribute_type(type_name: &str) -> Option<Self> {
         (type_name == "ValueTable").then_some(Self::ValueTableAttribute)
     }
+    pub fn from_attribute(
+        type_name: &str,
+        columns_issue: Option<FormColumnsIssue>,
+    ) -> Option<Self> {
+        Self::from_attribute_type(type_name)
+            .map(|table| columns_issue.map_or(table, Self::UnreadableColumns))
+    }
     pub fn from_column_parent_type(type_name: &str) -> Option<Self> {
         (type_name == "ValueTable").then_some(Self::ValueTableColumn)
     }
+    pub fn column_edit_refusal(
+        self,
+        operation: &str,
+        at: &unica_address::address::QualifiedAddress,
+    ) -> Option<String> {
+        let Self::UnreadableColumns(issue) = self else {
+            return None;
+        };
+        let applies = match operation {
+            "column.add" => applicability::is_form_attribute(at.segments()),
+            "props.set" => applicability::is_form_column(at.segments()),
+            _ => false,
+        };
+        applies.then(|| format!("{operation} at `{at}`: {}", issue.write_refusal()))
+    }
+
     pub fn item_role(self) -> Option<FormItemRole> {
         match self {
             Self::Item(role) => Some(role),
-            Self::ValueTableAttribute | Self::ValueTableColumn => None,
+            Self::ValueTableAttribute | Self::ValueTableColumn | Self::UnreadableColumns(_) => None,
         }
     }
 }

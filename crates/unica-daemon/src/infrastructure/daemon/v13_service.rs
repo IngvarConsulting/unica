@@ -2590,6 +2590,20 @@ pub(super) fn preflight_apply_operations_observed(
         {
             continue;
         }
+        if descriptor
+            .observation_type()
+            .is::<unica_forms::FormObservation>()
+        {
+            if let Some(message) = form_observation(operation.at())
+                .and_then(|fact| fact.column_edit_refusal(operation.name(), operation.at()))
+            {
+                return Err(Box::new(error_result(
+                    Some(format!("ops[{index}].at")),
+                    RefusalCode::InvalidSource,
+                    message,
+                )));
+            }
+        }
         let refused = format!(
             "apply operation `{}` does not apply to {} `{}`",
             operation.name(),
