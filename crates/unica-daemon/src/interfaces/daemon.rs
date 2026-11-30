@@ -2,7 +2,7 @@ use crate::infrastructure::daemon::server::DaemonServerConfig;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use unica_daemon_protocol::client_v5::{V5DaemonClient, V5DaemonProcessOwner};
 use unica_daemon_protocol::identity::CoreIdentity;
 
@@ -55,18 +55,28 @@ pub fn run_from_args(args: &[String]) -> Result<(), String> {
     let collection_root = state_root.clone();
     let own_identity = core_identity.clone();
     let _ = std::thread::Builder::new().spawn(move || {
-        use unica_daemon_protocol::state_collection::{
-            collect_stale_daemon_states, STALE_DAEMON_STATE_IDLE,
-        };
-        let _ = collect_stale_daemon_states(
-            &collection_root,
-            &own_identity,
-            STALE_DAEMON_STATE_IDLE,
-            std::time::SystemTime::now(),
-        );
+        let _ = collect_stale_daemon_states_at(&collection_root, &own_identity, SystemTime::now());
     });
     let config = DaemonServerConfig::new(state_root, core_identity, idle_grace);
     unica_daemon_protocol::transport::run_daemon(config.into_transport_config())
+}
+
+/// Проверяет чужие сборки после штатного срока простоя и возвращает имена удалённых каталогов.
+pub fn collect_stale_daemon_states_at(
+    state_root: &Path,
+    own: &CoreIdentity,
+    now: SystemTime,
+) -> Result<Vec<String>, String> {
+    use unica_daemon_protocol::state_collection::{
+        collect_stale_daemon_states, STALE_DAEMON_STATE_IDLE,
+    };
+    collect_stale_daemon_states(
+        state_root,
+        own,
+        STALE_DAEMON_STATE_IDLE,
+        now,
+        crate::infrastructure::capacity_observation::has_recognized_snapshot,
+    )
 }
 
 /// Print the existing local aggregate without starting the daemon or creating state.

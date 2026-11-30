@@ -107,6 +107,7 @@ fn same_stdio_frontend_recovers_durable_task_without_reexecution() {
 }
 
 /// rule: CTR.WIRE.COMPATIBILITY-TASK-TOOLS
+/// rule: INV.RUNTIME.DAEMON-STATE-COLLECTION
 #[test]
 fn compatibility_completed_task_survives_daemon_process_restart() {
     let root = tempfile::tempdir().unwrap();
@@ -156,6 +157,16 @@ fn compatibility_completed_task_survives_daemon_process_restart() {
 
     frontend.process.stop();
     initial.stop();
+    // An upgraded build's background collection runs before the original
+    // owner reopens the durable result; the providers below still execute once.
+    let collector = unica_daemon_protocol::identity::CoreIdentity::abi_v5();
+    assert_ne!(collector.as_str(), production_identity());
+    let now = std::time::SystemTime::now() + Duration::from_secs(8 * 24 * 60 * 60);
+    assert!(
+        unica_daemon::interfaces::daemon::collect_stale_daemon_states_at(&state, &collector, now)
+            .unwrap()
+            .is_empty()
+    );
     let _successor = spawn_task_daemon(&state, &physical);
     let mut frontend = StdioFrontend::spawn(&state, &workspace);
     let after_get = frontend.request(5, "tools/call", serde_json::json!({

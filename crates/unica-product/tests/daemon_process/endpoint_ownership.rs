@@ -4,8 +4,11 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::{Duration, Instant};
-use unica_daemon::interfaces::daemon::{connect_owner_for_protocol_test, DaemonOwnerLease};
+use std::time::{Duration, Instant, SystemTime};
+use unica_daemon::interfaces::daemon::{
+    collect_stale_daemon_states_at, connect_owner_for_protocol_test, DaemonOwnerLease,
+};
+use unica_daemon_protocol::identity::CoreIdentity;
 
 const IDLE_GRACE_MS: u64 = 2_000;
 
@@ -87,6 +90,25 @@ fn idle_daemon_removes_its_own_endpoint_after_actual_process_exit() {
         !endpoint.exists(),
         "the exited daemon left its own endpoint"
     );
+}
+
+/// rule: INV.RUNTIME.DAEMON-STATE-COLLECTION
+#[test]
+fn collects_a_real_idle_daemon_state_after_shutdown_without_tool_calls() {
+    let mut daemon = IdleDaemon::start();
+    daemon.finish_idle();
+    let name = format!("daemon-p5-{}", production_identity());
+    let directory = daemon.state_root.join(&name);
+    assert!(directory
+        .join("capacity-observation/snapshot-v1.json")
+        .is_file());
+
+    let collector = CoreIdentity::abi_v5();
+    assert_ne!(collector.as_str(), production_identity());
+    let now = SystemTime::now() + Duration::from_secs(8 * 24 * 60 * 60);
+    let removed = collect_stale_daemon_states_at(&daemon.state_root, &collector, now).unwrap();
+    assert_eq!(removed, [name]);
+    assert!(!directory.exists());
 }
 
 /// rule: INV.SAFETY.DAEMON-ENDPOINT-OWNERSHIP
