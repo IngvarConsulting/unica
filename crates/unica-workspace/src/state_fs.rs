@@ -577,6 +577,10 @@ pub fn verify_directory_file_exchange_parent(parent: &StateDirectory) -> io::Res
     filesystem::namespace_exchange::verify_parent(&parent.retained.try_clone_directory()?)
 }
 
+pub fn flush_directory_file_exchange(parent: &StateDirectory) -> io::Result<()> {
+    filesystem::namespace_exchange::flush(&parent.retained)
+}
+
 /// Exchanges an existing directory and regular file in the same private
 /// parent. The caller must flush the parent to make the exchange durable.
 /// A failure after the syscall may leave the new names in place. Recovery
@@ -689,6 +693,7 @@ pub use filesystem::{
 /// Existing physical-publication fault fixtures for execution integration tests.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support {
+    pub use crate::platform::filesystem::namespace_exchange::fail_next_directory_exchange_sync;
     pub fn state_handle_from_fixture_file(file: std::fs::File) -> super::StateHandle {
         super::StateHandle { file }
     }

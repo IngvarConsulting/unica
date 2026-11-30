@@ -144,7 +144,7 @@ mod posix {
         .unwrap();
         let digest = sealed.closure_digest.clone();
         assert_eq!(sealed.source.identity(), fixture.source.identity());
-        assert_eq!(inspect(&request, &sealed.source).unwrap(), digest);
+        assert_eq!(inspect(&request, &sealed.source()).unwrap(), digest);
         drop(sealed);
         // A waiter can acquire the displaced inode after release. Its actual
         // legacy endpoint read still rejects the name before it can start a daemon.
@@ -254,5 +254,83 @@ mod posix {
             fixture.parent.path().join(prepared)
         );
         assert!(DaemonStateDirectory::open(reopened_parent.path(), &fixture.origin).is_err());
+    }
+
+    /// rule: INV.PKG.RETAINED-HISTORY-READER
+    #[test]
+    fn a_failed_parent_sync_withholds_the_source_on_first_exchange_and_on_resume() {
+        let fixture = Fixture::new();
+        let request = fixture.request();
+        let live = request.live_name();
+        let displaced = request.displaced_name();
+        let mut first_marker = None;
+        for _ in 0..2 {
+            state_fs::test_support::fail_next_directory_exchange_sync();
+            let result = seal_or_resume(&fixture.parent, &request, inspect);
+            assert!(
+                matches!(result, Err(FenceError::Io(error)) if error.kind() == io::ErrorKind::Other)
+            );
+            let refusal = fixture
+                .parent
+                .retain_regular_child(OsStr::new(&live))
+                .unwrap();
+            assert_eq!(
+                *first_marker.get_or_insert(refusal.identity()),
+                refusal.identity()
+            );
+            assert_eq!(
+                fixture
+                    .parent
+                    .retain_directory_child(OsStr::new(&displaced))
+                    .unwrap()
+                    .identity(),
+                request.source_identity
+            );
+        }
+        let sealed = seal_or_resume(&fixture.parent, &request, inspect).unwrap();
+        let digest = sealed.closure_digest().clone();
+        drop(sealed);
+        // Cold verification also works once the publisher has removed its
+        // displaced copy after durably committing the separate vault.
+        std::fs::rename(
+            fixture.parent.path().join(displaced),
+            fixture._temp.path().join("copied"),
+        )
+        .unwrap();
+        assert_eq!(
+            Some(verify_committed_marker(&fixture.parent, &request, &digest).unwrap()),
+            first_marker
+        );
+        assert!(verify_committed_marker(
+            &fixture.parent,
+            &request,
+            &ArtifactSha256::from_sha256([0; 32])
+        )
+        .is_err());
+    }
+
+    /// rule: INV.PKG.RETAINED-HISTORY-READER
+    #[test]
+    fn an_interrupted_private_marker_write_recovers_without_accumulating_stages() {
+        let fixture = Fixture::new();
+        let request = fixture.request();
+        let stage_name = format!(".stage{}", request.displaced_name());
+        let directory = fixture.parent.open_retained_handle().unwrap();
+        let mut stage =
+            state_fs::create_state_file_child(&directory, OsStr::new(&stage_name)).unwrap();
+        stage.write_all(b"unrecognized content").unwrap();
+        assert!(seal_or_resume(&fixture.parent, &request, inspect).is_err());
+        assert_eq!(
+            std::fs::read(fixture.parent.path().join(&stage_name)).unwrap(),
+            b"unrecognized content"
+        );
+        stage.set_len(0).unwrap();
+        use std::io::{Seek, SeekFrom};
+        stage.seek(SeekFrom::Start(0)).unwrap();
+        stage.write_all(b"Unica sealed").unwrap();
+        drop(stage);
+        seal_or_resume(&fixture.parent, &request, inspect).unwrap();
+        assert!(!fixture.parent.path().join(stage_name).exists());
+        assert_eq!(std::fs::read_dir(fixture.parent.path()).unwrap().count(), 2);
     }
 }

@@ -3,13 +3,11 @@
 //! and for the actual outcomes of protected mutations. No reader route is
 //! published by this module.
 use crate::identity::CoreIdentity;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use unica_execution::receipt_ledger::ArtifactSha256;
 use unica_workspace::read::SourceDirectory;
-use unica_workspace::state_fs::{
-    self, FileIdentity, PublishMode, Stage, StateDirectory, StateFile, StateHandle,
-};
+use unica_workspace::state_fs::{self, FileIdentity, StateDirectory, StateFile, StateHandle};
 use uuid::Uuid;
 
 // On POSIX these owners all lock the corresponding directory inode. In
@@ -32,7 +30,7 @@ pub struct LegacyFenceRequest<'a> {
 
 /// The publisher can copy the admitted bytes while the origin remains fenced.
 pub struct FencedLegacySource {
-    source: SourceDirectory,
+    source: StateDirectory,
     origin: CoreIdentity,
     generation: Uuid,
     closure_digest: ArtifactSha256,
@@ -40,7 +38,11 @@ pub struct FencedLegacySource {
 }
 
 impl FencedLegacySource {
-    pub fn source(&self) -> &SourceDirectory {
+    pub fn source(&self) -> SourceDirectory {
+        self.retained_source().as_source()
+    }
+
+    pub(crate) fn retained_source(&self) -> &StateDirectory {
         &self.source
     }
 
@@ -143,13 +145,84 @@ impl LegacyFenceRequest<'_> {
     }
 }
 
-fn validate_marker<E>(marker: &StateFile, bytes: &[u8]) -> Result<(), FenceError<E>> {
+fn marker_matches(marker: &StateFile, bytes: &[u8]) -> io::Result<bool> {
     state_fs::verify_state_owner_only(&marker.open_retained_handle()?)?;
-    if marker.hard_link_count()? != 1 || marker.read_bounded(bytes.len())? != bytes {
+    let matches = marker.hard_link_count()? == 1 && marker.read_bounded(bytes.len())? == bytes;
+    marker.validate_named_identity()?;
+    Ok(matches)
+}
+
+fn validate_marker<E>(marker: &StateFile, bytes: &[u8]) -> Result<(), FenceError<E>> {
+    if !marker_matches(marker, bytes)? {
         return Err(FenceError::IdentityMismatch);
     }
-    marker.validate_named_identity()?;
     Ok(())
+}
+
+/// Cold observation of a committed archive's refusal. The publisher has
+/// already crossed the durability barrier. This requires neither the displaced
+/// copy nor a writer lock and never creates, syncs, or repairs anything.
+pub(crate) fn verify_committed_marker(
+    parent: &StateDirectory,
+    request: &LegacyFenceRequest<'_>,
+    digest: &ArtifactSha256,
+) -> io::Result<FileIdentity> {
+    state_fs::check_directory_file_exchange_support()?;
+    state_fs::verify_directory_file_exchange_parent(parent)?;
+    let marker = parent.retain_regular_child(OsStr::new(&request.live_name()))?;
+    if !marker_matches(&marker, &request.marker_bytes(parent, digest))? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "legacy refusal does not match the committed archive",
+        ));
+    }
+    Ok(marker.identity())
+}
+
+fn publish_marker(parent: &StateDirectory, name: &OsStr, bytes: &[u8]) -> io::Result<StateFile> {
+    // One reserved staging name per migration. Resume can recover an
+    // interrupted partial write while the verified original still exists.
+    let mut stage_name = OsString::from(".stage");
+    stage_name.push(name);
+    match parent.retain_regular_child(&stage_name) {
+        Ok(prior) => {
+            state_fs::verify_state_owner_only(&prior.open_retained_handle()?)?;
+            if prior.hard_link_count()? != 1
+                || !bytes.starts_with(&prior.read_bounded(bytes.len())?)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "unrecognized legacy refusal stage",
+                ));
+            }
+            prior.remove_named_identity()?;
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let directory = parent.open_retained_handle()?;
+    let mut stage = state_fs::create_state_file_child(&directory, &stage_name)?;
+    let id = state_fs::state_file_identity(&stage)?;
+    if let Err(error) = stage.write_all(bytes).and_then(|()| stage.sync_all()) {
+        state_fs::remove_state_regular_child(&directory, &stage_name, id, &stage)?;
+        return Err(error);
+    }
+    state_fs::rename_state_regular_child_no_replace(
+        &directory,
+        &stage_name,
+        id,
+        &stage,
+        &directory,
+        name,
+    )?;
+    let marker = parent.retain_regular_child(name)?;
+    if marker.identity() != id {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "prepared refusal identity changed",
+        ));
+    }
+    Ok(marker)
 }
 
 fn prepare_marker<E>(
@@ -160,14 +233,7 @@ fn prepare_marker<E>(
     let marker = match parent.retain_regular_child(name) {
         Ok(existing) => existing,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            // An interrupted partial file never occupies the journal name.
-            let stage_name = format!(".stage.legacy-fence-{}", Uuid::new_v4());
-            let mut stage = Stage::create(parent, OsStr::new(&stage_name))?;
-            stage.write_all(bytes)?;
-            stage
-                .seal()?
-                .publish(name, PublishMode::CreateNew)
-                .map_err(io::Error::other)?
+            publish_marker(parent, name, bytes)?
         }
         Err(error) => return Err(error.into()),
     };
@@ -186,6 +252,16 @@ pub fn seal_or_resume<E>(
     parent: &StateDirectory,
     request: &LegacyFenceRequest<'_>,
     admit: impl FnOnce(&LegacyFenceRequest<'_>, &SourceDirectory) -> Result<ArtifactSha256, E>,
+) -> Result<FencedLegacySource, FenceError<E>> {
+    seal_or_resume_retained(parent, request, |binding, retained| {
+        admit(binding, &retained.as_source())
+    })
+}
+
+pub(crate) fn seal_or_resume_retained<E>(
+    parent: &StateDirectory,
+    request: &LegacyFenceRequest<'_>,
+    admit: impl FnOnce(&LegacyFenceRequest<'_>, &StateDirectory) -> Result<ArtifactSha256, E>,
 ) -> Result<FencedLegacySource, FenceError<E>> {
     state_fs::check_directory_file_exchange_support()?;
     state_fs::verify_directory_file_exchange_parent(parent)?;
@@ -210,7 +286,7 @@ pub fn seal_or_resume<E>(
         return Err(FenceError::IdentityMismatch);
     }
     let locks = LegacyLocks::acquire(parent, source_name, &source)?;
-    let digest = admit(request, &source.as_source()).map_err(FenceError::Admission)?;
+    let digest = admit(request, &source).map_err(FenceError::Admission)?;
     locks.validate(&source)?;
     let bytes = request.marker_bytes(parent, &digest);
     let marker_id = if let Some(marker) = prior_marker {
@@ -229,17 +305,14 @@ pub fn seal_or_resume<E>(
     };
     // A previous process may have exited after the exchange but before its
     // parent sync. Complete that barrier on either path, without swapping back.
-    state_fs::flush_directory(parent)?;
-    state_fs::verify_directory_file_exchange_parent(parent)?;
-    let current_marker = parent.retain_regular_child(live)?;
-    if current_marker.identity() != marker_id {
+    state_fs::flush_directory_file_exchange(parent)?;
+    if verify_committed_marker(parent, request, &digest)? != marker_id {
         return Err(FenceError::IdentityMismatch);
     }
-    validate_marker(&current_marker, &bytes)?;
     let fenced = parent.retain_directory_child(displaced)?;
     locks.validate(&fenced)?;
     Ok(FencedLegacySource {
-        source: fenced.as_source(),
+        source: fenced,
         origin: request.origin.clone(),
         generation: request.generation,
         closure_digest: digest,

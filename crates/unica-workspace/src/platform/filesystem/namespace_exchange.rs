@@ -3,6 +3,26 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static FAIL_NEXT_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn fail_next_directory_exchange_sync() {
+    FAIL_NEXT_SYNC.with(|fault| fault.set(true));
+}
+
+pub(crate) fn flush(parent: &super::RetainedDirectoryCapability) -> io::Result<()> {
+    #[cfg(any(test, feature = "test-support"))]
+    if FAIL_NEXT_SYNC.with(|fault| fault.replace(false)) {
+        return Err(io::Error::other(
+            "injected post-exchange directory sync failure",
+        ));
+    }
+    super::execution_store::flush_directory(parent)
+}
+
 pub fn check_directory_file_exchange_support() -> io::Result<()> {
     if cfg!(any(target_os = "linux", target_os = "macos")) {
         Ok(())
