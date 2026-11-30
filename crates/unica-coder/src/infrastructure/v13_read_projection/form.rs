@@ -24,6 +24,7 @@ pub(super) const PAYLOAD_KEYS: &[&str] = &[
     "support",
     "supportDetails",
     "properties",
+    "runtimeProperties",
     "events",
     "autoCommandBar",
     "commandBarLocation",
@@ -45,15 +46,18 @@ pub(super) const BRANCH_KINDS: &[NodeKind] = &[
 ];
 
 /// Свойства корня формы под теми же именами и с теми же типами, что
-/// принимает `props.set` на форме; заданы только отличные от умолчания.
+/// принимает `props.set` на форме; публикуются прочитанные значения.
 fn root_properties(payload: &Value) -> Option<Value> {
-    use unica_forms::root_properties::{root_property, RootValue};
-    let properties = payload
-        .get("properties")?
-        .as_array()?
-        .iter()
+    use unica_forms::root_properties::{root_property, RootValue, RUNTIME_PROPERTY_NAMES};
+    let mut properties = payload["properties"]
+        .as_array()
+        .into_iter()
+        .flatten()
         .filter_map(|property| {
             let name = property.get("name")?.as_str()?;
+            if RUNTIME_PROPERTY_NAMES.contains(&name) {
+                return None;
+            }
             let text = property.get("value")?.as_str()?;
             let value = match root_property(name).map(|(_, property)| property.value) {
                 Some(RootValue::Flag) => Value::Bool(text == "true"),
@@ -65,6 +69,13 @@ fn root_properties(payload: &Value) -> Option<Value> {
             Some((name.to_string(), value))
         })
         .collect::<Map<String, Value>>();
+    if let Some(values) = payload["runtimeProperties"]["values"].as_object() {
+        properties.extend(
+            values
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone())),
+        );
+    }
     (!properties.is_empty()).then_some(Value::Object(properties))
 }
 
@@ -116,6 +127,14 @@ pub(super) fn project_form(
             selected_scalar_props(probe, FORM_ROOT_SCALAR_KEYS)
         });
         localized_properties(address, payload, &mut props, &mut limits);
+        limits.extend(
+            payload["runtimeProperties"]["limits"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned),
+        );
         if let Some(properties) = root_properties(payload) {
             props.insert("properties".to_string(), properties);
         }

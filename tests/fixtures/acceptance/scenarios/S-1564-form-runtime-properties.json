@@ -1,0 +1,220 @@
+{
+  "id": "S-1564-form-runtime-properties",
+  "issue": 1564,
+  "area": "Формы",
+  "workspace": "tests/fixtures/acceptance/workspace-form-runtime-properties",
+  "task": "Прочитать семь настроек формы. Повреждённые, неприменимые и повторные свойства дают локальные ограничения. Исходные XML сохраняются.",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Goods.Form.ItemForm"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/properties",
+          "eq": {
+            "UseForFoldersAndItems": "Items"
+          }
+        }
+      ],
+      "captures": {
+        "catalog": {
+          "kind": "sha256",
+          "file": "src/Catalogs/Goods/Forms/ItemForm/Ext/Form.xml"
+        },
+        "order": {
+          "kind": "sha256",
+          "file": "src/Documents/Order/Forms/MainForm/Ext/Form.xml"
+        },
+        "dates": {
+          "kind": "sha256",
+          "file": "src/CommonForms/Dates/Ext/Form.xml"
+        },
+        "malformed": {
+          "kind": "sha256",
+          "file": "src/CommonForms/Malformed/Ext/Form.xml"
+        },
+        "duplicate": {
+          "kind": "sha256",
+          "file": "src/CommonForms/Duplicate/Ext/Form.xml"
+        },
+        "legacy": {
+          "kind": "sha256",
+          "file": "src/CommonForms/LegacyWindow/Ext/Form.xml"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Goods.Form.ItemForm.Metadata"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/FormType",
+          "eq": "Managed"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Goods.Form.ItemForm.Item.NameField"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/tag",
+          "eq": "[Input]"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Order.Form.MainForm"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/properties",
+          "eq": {
+            "AutoSaveDataInSettings": "Use",
+            "AutoTime": "CurrentOrLast",
+            "UsePostingMode": "Auto",
+            "RepostOnWrite": true
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:CommonForm.Dates"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/properties",
+          "eq": {
+            "WindowOpeningMode": "LockOwnerWindow",
+            "AutoTitle": false
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:CommonForm.LegacyWindow"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/properties/WindowOpeningMode",
+          "eq": "DontBlock"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:CommonForm.Malformed"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/properties",
+          "eq": {
+            "WindowOpeningMode": "LockOwnerWindow"
+          }
+        },
+        {
+          "pointer": "/data/limits",
+          "eq": [
+            "AutoSaveDataInSettings is unreadable: invalid form property value",
+            "AutoTitle is unreadable: invalid form property value",
+            "RepostOnWrite is unreadable: property applies to a document form (main attribute DocumentObject)"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:CommonForm.Duplicate"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/properties",
+          "eq": {
+            "ShowTitle": false
+          }
+        },
+        {
+          "pointer": "/data/limits",
+          "eq": [
+            "WindowOpeningMode is unreadable: expected one direct text property in the form namespace",
+            "AutoTitle is unreadable: expected one direct text property in the form namespace"
+          ]
+        },
+        {
+          "pointer": "/data/props/properties/AutoSaveDataInSettings",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Goods/Forms/ItemForm/Ext/Form.xml",
+          "eq": "$capture.catalog"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Documents/Order/Forms/MainForm/Ext/Form.xml",
+          "eq": "$capture.order"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/CommonForms/Dates/Ext/Form.xml",
+          "eq": "$capture.dates"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/CommonForms/Malformed/Ext/Form.xml",
+          "eq": "$capture.malformed"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/CommonForms/Duplicate/Ext/Form.xml",
+          "eq": "$capture.duplicate"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/CommonForms/LegacyWindow/Ext/Form.xml",
+          "eq": "$capture.legacy"
+        }
+      ]
+    }
+  ]
+}

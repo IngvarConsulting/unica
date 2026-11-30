@@ -264,6 +264,17 @@ pub const ROOT_PROPERTIES: &[RootProperty] = &[
     ),
 ];
 
+/// Свойства поведения, которые канонический читатель проверяет по XML.
+pub const RUNTIME_PROPERTY_NAMES: &[&str] = &[
+    "WindowOpeningMode",
+    "AutoSaveDataInSettings",
+    "AutoTitle",
+    "UseForFoldersAndItems",
+    "AutoTime",
+    "UsePostingMode",
+    "RepostOnWrite",
+];
+
 /// Позиция и описание свойства по имени элемента `Form.xml`.
 pub fn root_property(name: &str) -> Option<(usize, &'static RootProperty)> {
     ROOT_PROPERTIES

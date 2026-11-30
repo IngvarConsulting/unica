@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:types="http://v8.1c.ru/8.1/data/enterprise/current-config"
+      xmlns:other="urn:unica-acceptance:unrelated" version="2.20">
+  <WindowOpeningMode>LockOwnerWindow</WindowOpeningMode>
+  <AutoSaveDataInSettings>UnsupportedMode</AutoSaveDataInSettings>
+  <AutoTitle>invalid</AutoTitle>
+  <RepostOnWrite>true</RepostOnWrite>
+</Form>
