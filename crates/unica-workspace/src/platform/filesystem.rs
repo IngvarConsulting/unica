@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub(crate) mod execution_store;
+pub(crate) mod namespace_exchange;
 pub(crate) mod retained_tree_removal;
 
 #[cfg(target_os = "macos")]
