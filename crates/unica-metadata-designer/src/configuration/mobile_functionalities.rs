@@ -170,10 +170,14 @@ pub(crate) fn set_enabled(source: &str, wanted: &[String]) -> Result<String, Str
         let target = wanted.iter().any(|value| value == name);
         match flags.get(name) {
             Some((current, node)) if *current != target => {
-                let mut text_nodes = node.children().filter(|child| child.is_text());
-                let first = text_nodes.next().expect("validated use flag contains text");
-                edits.push((first.range(), target.to_string()));
-                edits.extend(text_nodes.map(|child| (child.range(), String::new())));
+                let replacement = if target { "true" } else { "false" };
+                let changed = crate::edit::boolean_text_edits(source, *node, replacement)
+                    .ok_or("cannot locate the mobile functionality's boolean text")?;
+                edits.extend(
+                    changed
+                        .into_iter()
+                        .map(|(range, value)| (range, value.to_string())),
+                );
             }
             None if target != mobile_functionality_default(name) => insertions.push((name, target)),
             _ => {}
@@ -341,6 +345,28 @@ mod tests {
             assert!(output.contains(r#"xmlns:app="urn:foreign""#));
         }
         assert_eq!(set_enabled(&cleared, &[]).unwrap(), cleared);
+    }
+
+    #[test]
+    fn a_boolean_split_across_text_and_cdata_keeps_a_readable_idempotent_flag() {
+        let leaf = "&#32;tr<![CDATA[u]]><?keep flag?><![CDATA[e]]><!--end-->&#9;";
+        let contents = CAMERA.replace("tr<!--keep-->ue", leaf);
+        let source = descriptor(
+            &format!("<md:{PROPERTY}>{contents}{MESSAGES}</md:{PROPERTY}>"),
+            "2.20",
+        );
+        assert_eq!(read_rows(&source).unwrap(), rows(&[("Camera", true)]));
+        let enabled_defaults = ["Biometrics".into(), "OSBackup".into()];
+        let changed = set_enabled(&source, &enabled_defaults).unwrap();
+        assert_eq!(
+            changed,
+            source.replace(
+                leaf,
+                "&#32;false<![CDATA[]]><?keep flag?><![CDATA[]]><!--end-->&#9;"
+            )
+        );
+        assert_eq!(read_rows(&changed).unwrap(), rows(&[("Camera", false)]));
+        assert_eq!(set_enabled(&changed, &enabled_defaults).unwrap(), changed);
     }
 
     #[test]
