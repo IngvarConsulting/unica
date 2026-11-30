@@ -443,7 +443,16 @@ fn publish(
 
 enum Lookup {
     Found(V5DaemonTaskSnapshot),
-    Missing(Vec<CoreIdentity>),
+    Missing,
+    AwaitPredecessor,
+}
+
+fn no_route(expected: Option<&CoreIdentity>) -> Lookup {
+    if expected.is_some() {
+        Lookup::AwaitPredecessor
+    } else {
+        Lookup::Missing
+    }
 }
 
 fn read_current_result(
@@ -452,13 +461,12 @@ fn read_current_result(
     task: TaskId,
     workspace_hint: &str,
     cutoff: Instant,
+    expected: Option<&CoreIdentity>,
 ) -> Result<Lookup, V5ArchiveReadError> {
     use V5ArchiveReadError::InvalidHistory;
     let index_file = match vault.retain_regular_child(OsStr::new("index-v1.json")) {
         Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(Lookup::Missing(Vec::new()))
-        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(no_route(expected)),
         Err(_) => return Err(InvalidHistory),
     };
     let (index, id, _) =
@@ -467,14 +475,28 @@ fn read_current_result(
         return Err(InvalidHistory);
     }
     index.validate(provider).map_err(|_| InvalidHistory)?;
-    let Some(selection) = index.lookup(task).map_err(|_| InvalidHistory)? else {
-        return Ok(Lookup::Missing(
-            index
+    let selection = index.lookup(task).map_err(|_| InvalidHistory)?;
+    if let Some(expected) = expected {
+        // A UUID in another archive is not unique until the current launch's
+        // predecessor was accounted for, even if its daemon is still alive.
+        if selection.is_none_or(|entry| &entry.origin.core != expected) {
+            let Some(previous) = index
                 .archives
-                .into_iter()
-                .map(|entry| entry.origin.core)
-                .collect(),
-        ));
+                .iter()
+                .find(|entry| &entry.origin.core == expected)
+            else {
+                return Ok(Lookup::AwaitPredecessor);
+            };
+            legacy_fence::verify_committed_marker(
+                provider,
+                &previous.origin.fence_request(),
+                &previous.digest,
+            )
+            .map_err(|_| InvalidHistory)?;
+        }
+    }
+    let Some(selection) = selection else {
+        return Ok(Lookup::Missing);
     };
     let request = selection.origin.fence_request();
     let marker = legacy_fence::verify_committed_marker(provider, &request, &selection.digest)
@@ -599,34 +621,30 @@ pub(crate) fn task_result(
             });
         }
         let provider = StateDirectory::open(provider).map_err(access)?;
-        let lookup = || match location::vault(&provider, false) {
-            Ok(vault) => read_current_result(&provider, &vault, task, workspace_hint, cutoff),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                Ok(Lookup::Missing(Vec::new()))
+        let lookup = |expected| match location::vault(&provider, false) {
+            Ok(vault) => {
+                read_current_result(&provider, &vault, task, workspace_hint, cutoff, expected)
             }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(no_route(expected)),
             Err(error) => Err(access(error)),
         };
-        let published = match lookup()? {
-            Lookup::Found(value) => return Ok(Some(value)),
-            Lookup::Missing(published) => published,
-        };
-        if let Some(origin) = startup::official_predecessor(own) {
-            if !published.contains(&origin) {
-                match startup::wait_for_publication(&provider, &origin, &request)? {
-                    startup::Publication::Absent => return Err(V5ArchiveReadError::NotFound),
+        let expected = startup::official_predecessor(own);
+        let first = lookup(expected.as_ref())?;
+        let observation = match (first, expected.as_ref()) {
+            (Lookup::AwaitPredecessor, Some(origin)) => {
+                match startup::wait_for_publication(&provider, origin, &request)? {
+                    startup::Publication::Absent => lookup(None)?,
                     startup::Publication::Pending => return Ok(None),
-                    startup::Publication::Published => {}
-                }
-                match lookup()? {
-                    Lookup::Found(value) => return Ok(Some(value)),
-                    Lookup::Missing(current) if !current.contains(&origin) => {
-                        return Err(V5ArchiveReadError::InvalidHistory);
-                    }
-                    Lookup::Missing(_) => {}
+                    startup::Publication::Published => lookup(Some(origin))?,
                 }
             }
+            (observation, _) => observation,
+        };
+        match observation {
+            Lookup::Found(value) => Ok(Some(value)),
+            Lookup::Missing => Err(V5ArchiveReadError::NotFound),
+            Lookup::AwaitPredecessor => Err(V5ArchiveReadError::InvalidHistory),
         }
-        Err(V5ArchiveReadError::NotFound)
     })();
     if Instant::now() >= cutoff || matches!(result, Err(V5ArchiveReadError::DeadlineExceeded)) {
         return Err(V5TaskExchangeError::Transport(timer.failed(

@@ -141,6 +141,11 @@ pub(super) fn wait_for_publication(
                 if committed(root, provider, origin, cutoff, &mut inspected)? {
                     return Ok(Publication::Published);
                 }
+                // A complete, current census excluded this Task in this origin.
+                // A readable route from a different committed archive may remain.
+                if negative == V5ArchiveReadError::NotFound {
+                    return Ok(Publication::Absent);
+                }
                 return Err(negative);
             }
         }

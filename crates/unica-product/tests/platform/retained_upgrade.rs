@@ -423,40 +423,30 @@ fn duplicate_task_id_from_two_origins_denies_only_the_conflicting_result() {
     let current = Package::direct(&home);
     let shared = uuid::Uuid::new_v4();
     let neighbor = uuid::Uuid::new_v4();
-    // Synthetic identities distinguish the two real daemon processes. They
-    // are explicitly published, outside the automatic release selection.
-    let first: CoreIdentity = "01".repeat(32).parse().unwrap();
-    let second: CoreIdentity = "02".repeat(32).parse().unwrap();
+    let target = HostTarget::current().unwrap();
+    let first = official_predecessor_for_test(target, false).unwrap();
+    let second = official_predecessor_for_test(target, true).unwrap();
+    assert_ne!(first, second);
     let a_control = home.join("a-control");
     let b_control = home.join("b-control");
-    for (origin, control, summary, tasks) in [
-        (
-            &first,
-            &a_control,
-            "first stored answer",
-            &[shared, neighbor][..],
-        ),
-        (&second, &b_control, "second stored answer", &[shared][..]),
-    ] {
-        fs::create_dir(control).unwrap();
-        fs::write(control.join("result-summary"), summary).unwrap();
-        let (process, mut owner) = start_history_fixture(&current, &state, control, origin);
-        for task in tasks {
-            submit_fixture_task(&mut owner, &workspace, *task);
-            fs::write(control.join("release"), b"done").unwrap();
-            assert_eq!(fixture_result(&mut owner, *task)["summary"], summary);
-            fs::remove_file(control.join("release")).unwrap();
-        }
-        drop(owner);
-        wait_for_fixture_exit(process);
+    fs::create_dir(&a_control).unwrap();
+    fs::write(a_control.join("result-summary"), "first stored answer").unwrap();
+    let (a, mut a_owner) = start_history_fixture(&current, &state, &a_control, &first);
+    for task in [shared, neighbor] {
+        submit_fixture_task(&mut a_owner, &workspace, task);
+        fs::write(a_control.join("release"), b"done").unwrap();
+        assert_eq!(
+            fixture_result(&mut a_owner, task)["summary"],
+            "first stored answer"
+        );
+        fs::remove_file(a_control.join("release")).unwrap();
     }
+    drop(a_owner);
+    wait_for_fixture_exit(a);
     let a_source = state.join(format!("daemon-p5-{first}"));
     let a_identity = StateDirectory::open(&a_source).unwrap().identity();
     let a_bytes = source_bytes(&a_source);
-    let b_source = state.join(format!("daemon-p5-{second}"));
-    let b_identity = StateDirectory::open(&b_source).unwrap().identity();
-    let b_bytes = source_bytes(&b_source);
-    assert!(!a_bytes.is_empty() && !b_bytes.is_empty());
+    assert!(!a_bytes.is_empty());
     let publish = |origin: &CoreIdentity| {
         publish_predecessor_for_test(
             &state,
@@ -494,9 +484,83 @@ fn duplicate_task_id_from_two_origins_denies_only_the_conflicting_result() {
         "first stored answer"
     );
 
-    publish(&second).expect_err("the colliding origin must not be sealed");
+    // The direct form has already resolved its expected predecessor. The
+    // packaged B must also consider its own live predecessor with the same ID.
+    let packaged = Package::install(&home, "0.18.0");
+    fs::create_dir(&b_control).unwrap();
+    fs::write(b_control.join("result-summary"), "second stored answer").unwrap();
+    let (b, mut b_owner) = start_history_fixture(&packaged, &state, &b_control, &second);
+    submit_fixture_task(&mut b_owner, &workspace, shared);
+    fs::write(b_control.join("release"), b"done").unwrap();
+    assert_eq!(
+        fixture_result(&mut b_owner, shared)["summary"],
+        "second stored answer"
+    );
+    let _packaged_daemon = spawn_owned_daemon_command(
+        packaged.command(&packaged.core, None),
+        &state,
+        packaged.identity().as_str(),
+        20_000,
+    );
+    let mut packaged_reader = packaged.frontend(&state, &workspace);
+    let provider_id = u128::from_be_bytes(
+        StateDirectory::open(&state)
+            .unwrap()
+            .identity()
+            .stable_bytes(),
+    );
+    let archive = vault.join(format!("{provider_id:032x}"));
+    let intent = archive.join(format!("origin-{second}.json"));
+    wait_until(
+        Duration::from_secs(10),
+        || intent.is_file(),
+        "packaged B selected its live predecessor",
+    );
+    packaged_reader.send(json!({
+        "jsonrpc":"2.0", "id":2, "method":"tools/call",
+        "params":tool_params("unica.task.result", json!({"taskId":shared, "waitMs":0}))
+    }));
+    let pending = packaged_reader
+        .receive_response(2, Duration::from_secs(3))
+        .expect("an unresolved predecessor must answer a zero-wait poll immediately");
+    assert_refusal(
+        &pending["result"],
+        "task_backend_failed",
+        Some("backend_busy"),
+    );
+    for summary in ["first stored answer", "second stored answer"] {
+        assert!(!pending.to_string().contains(summary));
+    }
+    b_owner.ping().unwrap();
+
+    // Hold the existing publisher lock just across A's orderly exit so the
+    // baseline includes its final bytes and excludes B's publication attempt.
+    let lock = StateDirectory::open(&archive)
+        .unwrap()
+        .retain_regular_child(OsStr::new(".publisher.lock"))
+        .unwrap()
+        .open_retained_handle()
+        .unwrap();
+    wait_until(
+        Duration::from_secs(3),
+        || lock.try_lock_exclusive().is_ok(),
+        "snapshot before the publisher retries",
+    );
+    drop(b_owner);
+    wait_for_fixture_exit(b);
+    let b_source = state.join(format!("daemon-p5-{second}"));
+    let b_identity = StateDirectory::open(&b_source).unwrap().identity();
+    let b_bytes = source_bytes(&b_source);
+    assert!(!b_bytes.is_empty());
+    drop(lock);
+
     for id in [4, 5] {
-        let refusal = call(&mut reader, id, "unica.task.result", shared_args.clone());
+        let refusal = call(
+            &mut packaged_reader,
+            id,
+            "unica.task.result",
+            shared_args.clone(),
+        );
         assert_refusal(&refusal, "task_backend_failed", Some("backend_broken"));
         let public = refusal.to_string();
         assert!(
@@ -504,9 +568,10 @@ fn duplicate_task_id_from_two_origins_denies_only_the_conflicting_result() {
         );
     }
     assert_eq!(
-        call(&mut reader, 6, "unica.task.result", neighbor_args),
+        call(&mut packaged_reader, 6, "unica.task.result", neighbor_args),
         independent_result
     );
+    publish(&second).expect_err("the colliding origin must not be sealed");
 
     let parked = fs::read_dir(&state)
         .unwrap()
