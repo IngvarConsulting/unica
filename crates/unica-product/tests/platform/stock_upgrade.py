@@ -37,8 +37,9 @@ PINS = {
     ),
 }
 TASKS_EXTENSION = "io.modelcontextprotocol/tasks"
-MAKE = {"name": "unica.run", "arguments": {
-    "op": "make", "args": {"output": "stock-probe.cf"}, "dryRun": True,
+WEB_URL = "http://127.0.0.1:1/stock-probe/"
+WEB_PREVIEW = {"name": "unica.run", "arguments": {
+    "op": "launch", "args": {"clientMode": "web"}, "dryRun": True,
 }}
 
 
@@ -135,6 +136,13 @@ def workspace(root, env):
     source.mkdir(parents=True)
     (project / "v8project.yaml").write_text(
         "format: DESIGNER\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src\n",
+        encoding="utf-8",
+    )
+    (project / "no-platform").mkdir()
+    (project / "v8project.local.yaml").write_text(
+        "infobases:\n  origin:\n    connection: 'File=.local/probe'\n"
+        f"    web:\n      url: '{WEB_URL}'\n"
+        "tools:\n  platform:\n    path: no-platform\n    strict: true\n    version: sources\n",
         encoding="utf-8",
     )
     subprocess.run(["git", "init", "-q", str(project)], env=env, check=True, timeout=15)
@@ -294,7 +302,7 @@ def read_a(mcp, namespace):
     info = mcp.request("tools/list", {}, native=True)
     assert "result" in info, info
     started = time.monotonic()
-    call = mcp.request("tools/call", MAKE, native=True)
+    call = mcp.request("tools/call", WEB_PREVIEW, native=True)
     elapsed_ms = round((time.monotonic() - started) * 1000)
     handoff = call.get("result", {})
     assert handoff.get("resultType") == "task", call
@@ -313,19 +321,20 @@ def read_a(mcp, namespace):
     compat = result_call(mcp, task_id)
     terminal = observed["result"]["result"]["structuredContent"]
     assert terminal["ok"] is True and terminal["data"]["providerDispatched"] is False, terminal
-    assert terminal["data"]["plan"]["artifact"]["path"] == "stock-probe.cf", terminal
+    assert terminal["data"] == {"op": "launch", "clientMode": "web", "url": WEB_URL,
+                                "providerDispatched": False, "debuggerUrl": None}, terminal
     assert compat["result"]["structuredContent"] == terminal, (compat, observed)
     result_path = namespace / "tasks" / (task_id + ".json")
     raw = read_state(result_path)
     record = json.loads(raw)
     assert record["taskId"] == task_id and record["task"]["status"] == "completed"
-    assert record["tool"] == MAKE["name"]
+    assert record["tool"] == WEB_PREVIEW["name"]
     assert record["task"]["result"]["summary"] == terminal["summary"]
     assert record["task"]["terminalEpochMs"] + record["ttlMs"] > int(time.time() * 1000)
     links = namespace / "task-lifecycle-links" / "task-lifecycle-links-v1.json"
     endpoint = json.loads(read_state(namespace / "endpoint.json"))
     return {
-        "taskId": task_id, "handoffElapsedMs": elapsed_ms, "operation": MAKE, "call": call,
+        "taskId": task_id, "handoffElapsedMs": elapsed_ms, "operation": WEB_PREVIEW, "call": call,
         "nativeResult": observed, "compatibilityResult": compat,
         "store": {key: record[key] for key in ("schemaVersion", "tool", "invocationId",
                   "receiptKeyDigest", "ttlMs", "version", "workspaceIdentityHash")},
@@ -410,6 +419,7 @@ def upgrade(stock, successor, project, env, original_identity, original):
 
 def brief(report):
     stock = report["stockA"]
+    terminal = stock["compatibilityResult"]["result"]["structuredContent"]
     successor = report.get("successorB", {})
     rollback = successor.get("rollback", {})
     return {
@@ -418,6 +428,7 @@ def brief(report):
         "runnerVersion": report["runner"]["version"],
         "taskId": stock["taskId"], "terminalDigest": stock["terminalDigest"],
         "taskSha256": stock["taskSha256"], "persistedAfterExit": stock["persistedAfterExit"],
+        "stockTerminalOk": terminal["ok"], "providerDispatched": terminal["data"]["providerDispatched"],
         "successorCore": successor.get("coreIdentity"), "simulatedAgeDays": successor.get("simulatedAgeDays"),
         "canonicalResultMatched": successor.get("canonicalResultMatched"),
         "rollbackRefused": rollback.get("refusedBeforeMcp"),
@@ -451,9 +462,10 @@ def main():
             namespace = Path(env["UNICA_PROVIDER_STATE_DIR"]) / ("daemon-p5-" + identity)
             terminal_file = namespace / "tasks" / (outcome["taskId"] + ".json")
             assert sha(terminal_file.read_bytes()) == outcome["taskSha256"]
-            assert not (project / "stock-probe.cf").exists()
+            assert not (project / ".local" / "probe").exists()
+            assert not any((project / "no-platform").iterdir())
             report["stockA"] = dict(outcome, coreIdentity=identity, frontendExitCode=0,
-                                    daemonExited=True, persistedAfterExit=True, artifactWritten=False)
+                                    daemonExited=True, persistedAfterExit=True)
             if args.successor:
                 report["successorB"] = upgrade(a, args.successor.resolve(), project, env,
                                                identity, outcome)

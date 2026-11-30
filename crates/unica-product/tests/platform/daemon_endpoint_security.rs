@@ -31,7 +31,9 @@ fn stock_v0170_public_task_result_survives_update_and_rejects_rollback() {
     );
     let receipt: Value = serde_json::from_slice(&output.stdout).expect("stock upgrade receipt");
     assert_eq!(receipt["simulatedAgeDays"], 8, "{receipt}");
+    assert_eq!(receipt["providerDispatched"], false, "{receipt}");
     for expected in [
+        "stockTerminalOk",
         "persistedAfterExit",
         "canonicalResultMatched",
         "rollbackRefused",
