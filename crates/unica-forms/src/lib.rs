@@ -251,6 +251,7 @@ pub mod root_properties;
 pub mod events;
 
 pub mod facts;
+pub mod item_properties;
 
 pub mod event_targets;
 

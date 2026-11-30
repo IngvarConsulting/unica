@@ -155,6 +155,14 @@ fn canonical_type(node: Node<'_, '_>) -> Result<(String, Vec<String>), ColumnTyp
     {
         return Err(invalid("existing column Type has an invalid shape"));
     }
+    let (normalized, children) = canonical_type_contents(node)?;
+    if children.is_empty() {
+        return Err(invalid("existing column type is empty"));
+    }
+    Ok((normalized, children))
+}
+
+fn canonical_type_contents(node: Node<'_, '_>) -> Result<(String, Vec<String>), ColumnTypeError> {
     let mut last_rank = 0;
     let mut children = Vec::new();
     for item in node.children().filter(Node::is_element) {
@@ -177,9 +185,6 @@ fn canonical_type(node: Node<'_, '_>) -> Result<(String, Vec<String>), ColumnTyp
         last_rank = rank;
         children.push(canonical_node(item)?);
     }
-    if children.is_empty() {
-        return Err(invalid("existing column type is empty"));
-    }
     let normalized = with_namespaces(&format!("<Type>{}</Type>", children.join("")));
     children.sort();
     Ok((normalized, children))
@@ -197,6 +202,38 @@ fn supported_shape(node: Node<'_, '_>) -> Result<Vec<String>, ColumnTypeError> {
         return Err(invalid("existing column type cannot be rewritten without losing unsupported content or qualifiers"));
     }
     Ok(shape)
+}
+
+/// Read a TypeDescription from a checked container of form type information.
+pub(crate) fn read_type_description(node: Node<'_, '_>) -> Result<Option<String>, ColumnTypeError> {
+    if !unica_xml_format::read::direct_text(node).trim().is_empty() {
+        return Err(invalid("TypeDescription has mixed content"));
+    }
+    let (normalized, shape) = canonical_type_contents(node)?;
+    if shape.is_empty() {
+        return Ok(None);
+    }
+    let document = Document::parse(&normalized).map_err(|error| invalid(error.to_string()))?;
+    let type_name = crate::codec::form_format_type(document.root_element());
+    let emitted = emit(&type_name)?;
+    let emitted = Document::parse(&emitted).map_err(|error| invalid(error.to_string()))?;
+    let (_, mut emitted_shape) = canonical_type(emitted.root_element())?;
+    // Qualifiers may be absent in a read source even when the writer emits defaults.
+    for qualifier in [
+        "<v8:NumberQualifiers>",
+        "<v8:StringQualifiers>",
+        "<v8:DateQualifiers>",
+    ] {
+        if !shape.iter().any(|entry| entry.starts_with(qualifier)) {
+            emitted_shape.retain(|entry| !entry.starts_with(qualifier));
+        }
+    }
+    if shape != emitted_shape {
+        return Err(invalid(
+            "TypeDescription has invalid or unsupported type members or qualifiers",
+        ));
+    }
+    Ok(Some(type_name))
 }
 
 /// Share the strict parent-type evidence with read and staged operation admission.

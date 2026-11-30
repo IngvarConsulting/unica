@@ -26,6 +26,7 @@ mod command_properties;
 mod conditional_appearance;
 mod description_keys;
 mod dynamic_list;
+mod item_properties;
 
 pub const FORM_V8_NS: &str = "http://v8.1c.ru/8.1/data/core";
 
@@ -1347,13 +1348,17 @@ fn form_info_binding(
 /// Typed counterpart of [`form_build_tree`]. The report collapsed deep pages
 /// behind `-Expand`; data has no reason to hide them, so the whole tree is
 /// always walked.
-fn form_info_tree(child_items: roxmltree::Node<'_, '_>) -> Vec<FormInfoElement> {
+fn form_info_tree(
+    child_items: roxmltree::Node<'_, '_>,
+    parent_context: item_properties::OwnerContext,
+) -> Vec<FormInfoElement> {
+    let context = parent_context.and_then(|()| item_properties::owner_context(child_items));
     child_items
         .children()
         .filter(|child| {
             child.is_element() && !form_skip_elements().contains(&child.tag_name().name())
         })
-        .map(form_info_element)
+        .map(|child| form_info_element(child, context))
         .collect()
 }
 
@@ -1361,48 +1366,74 @@ fn form_info_tree(child_items: roxmltree::Node<'_, '_>) -> Vec<FormInfoElement> 
 /// панель (у формы и таблицы), затем `ChildItems`. Панель — место кнопок,
 /// которые добавляет `item.add` по её адресу (#1355); остальные
 /// companions (`ContextMenu`, `ExtendedTooltip`, …) в дерево не входят.
-fn form_info_children(owner: roxmltree::Node<'_, '_>) -> Vec<FormInfoElement> {
+fn form_info_children(
+    owner: roxmltree::Node<'_, '_>,
+    context: item_properties::OwnerContext,
+) -> Vec<FormInfoElement> {
     form_child(owner, "AutoCommandBar")
         .filter(|bar| bar.attribute("name").is_some_and(|name| !name.is_empty()))
-        .map(form_info_element)
+        .map(|bar| form_info_element(bar, context))
         .into_iter()
         .chain(
             form_child(owner, "ChildItems")
-                .map(form_info_tree)
+                .map(|items| form_info_tree(items, context))
                 .unwrap_or_default(),
         )
         .collect()
 }
 
-fn form_info_element(child: roxmltree::Node<'_, '_>) -> FormInfoElement {
+fn form_info_element(
+    child: roxmltree::Node<'_, '_>,
+    parent_context: item_properties::OwnerContext,
+) -> FormInfoElement {
     let name = child.attribute("name").unwrap_or("").to_string();
     let mut binding_limits = Vec::new();
     let data_path = form_info_binding_property(child, "DataPath", &mut binding_limits);
     let command_name = form_info_binding_property(child, "CommandName", &mut binding_limits);
+    let context = parent_context.and_then(|()| item_properties::owner_context(child));
+    let (observed_kind, observed_properties, property_limits) = match context {
+        Ok(()) => item_properties::read(child),
+        Err(reason) => (
+            None,
+            BTreeMap::new(),
+            vec![format!("Item properties are unreadable: {reason}")],
+        ),
+    };
     FormInfoElement {
         tag: form_element_tag(child),
         event_kind: FormElementKind::from_xml_tag(child.tag_name().name()),
-        title: form_title_differs(child, &name),
-        localized: form_localized_properties(
-            child,
-            &[
-                ("Title", "title"),
-                ("ToolTip", "tooltip"),
-                ("InputHint", "inputHint"),
-            ],
-        ),
+        title: context
+            .is_ok()
+            .then(|| form_title_differs(child, &name))
+            .flatten(),
+        localized: context
+            .is_ok()
+            .then(|| {
+                form_localized_properties(
+                    child,
+                    &[
+                        ("Title", "title"),
+                        ("ToolTip", "tooltip"),
+                        ("InputHint", "inputHint"),
+                    ],
+                )
+            })
+            .unwrap_or_default(),
         name,
         binding: form_info_binding(data_path.as_deref(), command_name.as_deref()),
         data_path,
         command_name,
         binding_limits,
+        observed_kind,
+        observed_properties,
+        property_limits,
         visible: form_child_text(child, "Visible").as_deref() != Some("false"),
         enabled: form_child_text(child, "Enabled").as_deref() != Some("false"),
         read_only: form_child_text(child, "ReadOnly").as_deref() == Some("true"),
         events: form_child(child, "Events")
             .map(form_info_events_section)
             .unwrap_or_default(),
-        children: form_info_children(child),
+        children: form_info_children(child, context),
     }
 }
 
@@ -1492,7 +1523,7 @@ fn form_event_evidence_from_root(
         events: form_child(root, "Events")
             .map(form_info_events_section)
             .unwrap_or_default(),
-        elements: form_info_children(root),
+        elements: form_info_children(root, item_properties::owner_context(root)),
         commands: form_child(root, "Commands")
             .map(form_info_commands)
             .unwrap_or_default(),
