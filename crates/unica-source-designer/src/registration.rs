@@ -441,9 +441,11 @@ pub fn owner_registration_image(
     Ok(Some(image))
 }
 
-/// Register a copy after the last Document in the configuration's MDClasses list.
-pub fn copied_document_registration_image(
+/// Register a copy after the last entry of the same kind in the MDClasses list.
+pub fn copied_object_registration_image(
     owner: &[u8],
+    kind: &str,
+    source_name: &str,
     name: &str,
     op_index: usize,
 ) -> Result<Option<Vec<u8>>, ApplyPlanError> {
@@ -476,26 +478,36 @@ pub fn copied_document_registration_image(
         return Err(invalid("multiple configuration ChildObjects lists"));
     }
     let mut last = None;
+    let name_key = cf_edit_child_name_key(name);
+    let source_key = cf_edit_child_name_key(source_name);
+    let mut source_count = 0;
     for node in list
         .children()
-        .filter(|n| n.has_tag_name((MD_CLASSES_NS, "Document")))
+        .filter(|n| n.has_tag_name((MD_CLASSES_NS, kind)))
     {
-        if node.text().is_some_and(|text| text.trim() == name) {
-            return Ok(None);
+        if let Some(text) = node.text() {
+            let key = cf_edit_child_name_key(text.trim());
+            if key == name_key {
+                return Ok(None);
+            }
+            source_count += usize::from(key == source_key);
         }
         last = Some(node);
     }
+    if source_count != 1 {
+        return Err(invalid("the source object must be registered exactly once"));
+    }
     let range = last
-        .ok_or_else(|| invalid("no registered source document"))?
+        .ok_or_else(|| invalid("no registered source object of this kind"))?
         .range();
     let line = cf_edit_child_line_range(source, &range);
     let qualified = if list.lookup_namespace_uri(None) == Some(MD_CLASSES_NS) {
-        "Document".to_string()
+        kind.to_owned()
     } else {
         let prefix = list
             .lookup_prefix(MD_CLASSES_NS)
             .ok_or_else(|| invalid("missing MDClasses prefix"))?;
-        format!("{prefix}:Document")
+        format!("{prefix}:{kind}")
     };
     let ending = &source[range.end..line.end];
     let indent = if ending.is_empty() {

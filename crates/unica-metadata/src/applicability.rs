@@ -1,7 +1,7 @@
 use crate::descriptor_operations::PropertiesSite;
 use crate::site::{metadata_collection_matches, MetadataSiteExt};
 use crate::MetaCollection;
-use unica_address::address::NodeKind;
+use unica_address::address::{AddressSegment, NodeKind};
 use unica_source_contract::context::OperationSite;
 use unica_source_contract::route::RouteClass;
 use unica_source_contract::SourceSetKind;
@@ -20,12 +20,24 @@ pub fn supports_object_remove(kind: NodeKind, source: SourceSetKind) -> bool {
             ))
 }
 
+pub fn object_copy_collection(segments: &[AddressSegment]) -> Option<NodeKind> {
+    match segments {
+        [root]
+            if root.name().is_none()
+                && matches!(root.kind(), NodeKind::Catalog | NodeKind::Document) =>
+        {
+            Some(root.kind())
+        }
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperationApplicability {
     ExchangePlan,
     Configuration,
     ConfigurationRoot,
-    DocumentCollection,
+    ObjectCopyCollection,
     Event,
     ExtensionRoot,
     ExternalDataSourceRoot,
@@ -113,7 +125,7 @@ impl OperationApplicability {
             Self::ExchangePlan => "`ExchangePlan.Name`",
             Self::Configuration => "`Configuration`",
             Self::ConfigurationRoot => "`Configuration` of a configuration, not of an extension",
-            Self::DocumentCollection => "`Document` collection of an ordinary configuration",
+            Self::ObjectCopyCollection => "`Catalog` or `Document` collection of an ordinary configuration",
             Self::ExtensionRoot => "`Configuration` of an extension",
             Self::ExternalDataSourceRoot => "`ExternalDataSource.Name` of an ordinary configuration",
             Self::ExternalDataCube => "`ExternalDataSource.S.Cube.C` of an ordinary configuration",
@@ -187,10 +199,10 @@ impl OperationApplicability {
                 matches!(segments, [only] if only.kind() == NodeKind::ExchangePlan && only.name().is_some())
             }
             Self::Configuration => site.route() == RouteClass::Configuration,
-            Self::DocumentCollection => {
+            Self::ObjectCopyCollection => {
                 site.source().kind() == SourceSetKind::Configuration
                     && site.route() == RouteClass::Metadata
-                    && matches!(segments, [root] if root.kind() == NodeKind::Document && root.name().is_none())
+                    && object_copy_collection(segments).is_some()
             }
             Self::ConfigurationRoot => {
                 site.route() == RouteClass::Configuration

@@ -50,9 +50,23 @@ fn files() -> BTreeMap<PathBuf, Vec<u8>> {
 #[test]
 fn copies_owned_identities_once_and_preserves_non_reference_content() {
     let inputs = files();
-    let output = copy_files("Orders", "OrdersCopy", inputs.clone(), "attempt").unwrap();
+    let output = copy_files(
+        NodeKind::Document,
+        "Orders",
+        "OrdersCopy",
+        inputs.clone(),
+        "attempt",
+    )
+    .unwrap();
     assert_eq!(
-        copy_files("Orders", "OrdersCopy", inputs.clone(), "attempt").unwrap(),
+        copy_files(
+            NodeKind::Document,
+            "Orders",
+            "OrdersCopy",
+            inputs.clone(),
+            "attempt"
+        )
+        .unwrap(),
         output
     );
     let xml = std::str::from_utf8(&output[Path::new("Documents/OrdersCopy.xml")]).unwrap();
@@ -159,7 +173,14 @@ fn typed_fill_value_and_its_document_reference_type_follow_the_same_owner() {
     .join("");
     let added = original.replace("</ChildObjects>", &format!("{fields}</ChildObjects>"));
     inputs.insert(path.to_path_buf(), added.into_bytes());
-    let output = copy_files("Orders", "OrdersCopy", inputs, "attempt").unwrap();
+    let output = copy_files(
+        NodeKind::Document,
+        "Orders",
+        "OrdersCopy",
+        inputs,
+        "attempt",
+    )
+    .unwrap();
     let xml = std::str::from_utf8(&output[Path::new("Documents/OrdersCopy.xml")]).unwrap();
     let doc = Document::parse(xml.trim_start_matches('\u{feff}')).unwrap();
     for (field, owner, value) in [
@@ -248,7 +269,14 @@ fn rewrites_characteristic_fields_and_dynamic_list_main_table_only_in_their_type
     inputs.insert(path.into(), descriptor.into_bytes());
     let form_path = Path::new("Documents/Orders/Forms/Main/Ext/Form.xml");
     inputs.insert(form_path.into(), form("Orders").into_bytes());
-    let output = copy_files("Orders", "Copy", inputs.clone(), "attempt").unwrap();
+    let output = copy_files(
+        NodeKind::Document,
+        "Orders",
+        "Copy",
+        inputs.clone(),
+        "attempt",
+    )
+    .unwrap();
     let updated = std::str::from_utf8(&output[Path::new("Documents/Copy.xml")]).unwrap();
     assert!(updated.contains(&characteristics("Copy")));
     assert_eq!(
@@ -261,9 +289,11 @@ fn rewrites_characteristic_fields_and_dynamic_list_main_table_only_in_their_type
             .replace("f:DynamicList", "f:Other")
             .into_bytes(),
     );
-    assert!(copy_files("Orders", "Copy", inputs, "attempt")
-        .unwrap_err()
-        .contains("ambiguous form DynamicList MainTable"));
+    assert!(
+        copy_files(NodeKind::Document, "Orders", "Copy", inputs, "attempt")
+            .unwrap_err()
+            .contains("ambiguous form DynamicList MainTable")
+    );
 }
 
 #[test]
@@ -284,7 +314,14 @@ fn admits_only_registered_document_resources_and_native_payload_shapes() {
     ] {
         baseline.insert(base.join(tail), bytes.to_vec());
     }
-    let copied = copy_files("Orders", "Copy", baseline.clone(), "attempt").unwrap();
+    let copied = copy_files(
+        NodeKind::Document,
+        "Orders",
+        "Copy",
+        baseline.clone(),
+        "attempt",
+    )
+    .unwrap();
     for tail in [
         "Ext/Help/ru.html",
         "Ext/Help/_files/icon.png",
@@ -307,7 +344,7 @@ fn admits_only_registered_document_resources_and_native_payload_shapes() {
         let mut inputs = baseline.clone();
         inputs.insert(base.join(extra), b"unregistered bytes".to_vec());
         assert!(
-            copy_files("Orders", "Copy", inputs, "attempt")
+            copy_files(NodeKind::Document, "Orders", "Copy", inputs, "attempt")
                 .unwrap_err()
                 .contains("unsupported document resource"),
             "{extra}"
@@ -342,9 +379,11 @@ fn ambiguous_or_unclassified_owned_identities_refuse_the_copy() {
                 .replace("</Attribute>", "</FutureMember>")
                 .into_bytes();
         }
-        assert!(copy_files("Orders", "Copy", inputs, "test")
-            .unwrap_err()
-            .contains(reason));
+        assert!(
+            copy_files(NodeKind::Document, "Orders", "Copy", inputs, "test")
+                .unwrap_err()
+                .contains(reason)
+        );
     }
 }
 
@@ -367,9 +406,11 @@ fn registrations_and_managed_form_bodies_must_agree_with_the_disk_image() {
     ] {
         let mut inputs = files();
         inputs.remove(&Path::new("Documents/Orders").join(file));
-        assert!(copy_files("Orders", "Copy", inputs, "test")
-            .unwrap_err()
-            .contains(reason));
+        assert!(
+            copy_files(NodeKind::Document, "Orders", "Copy", inputs, "test")
+                .unwrap_err()
+                .contains(reason)
+        );
     }
     let form = Path::new("Documents/Orders/Forms/Main.xml");
     let mut inputs = files();
@@ -377,9 +418,11 @@ fn registrations_and_managed_form_bodies_must_agree_with_the_disk_image() {
         .unwrap()
         .replace("Managed", "Ordinary");
     inputs.insert(form.to_owned(), ordinary.into_bytes());
-    assert!(copy_files("Orders", "Copy", inputs, "test")
-        .unwrap_err()
-        .contains("ordinary Form.bin"));
+    assert!(
+        copy_files(NodeKind::Document, "Orders", "Copy", inputs, "test")
+            .unwrap_err()
+            .contains("ordinary Form.bin")
+    );
     for role in ["Form", "Template"] {
         let mut inputs = files();
         let kind = if role == "Form" {
@@ -392,9 +435,11 @@ fn registrations_and_managed_form_bodies_must_agree_with_the_disk_image() {
             format!("Documents/Orders/{role}s/Orphan.xml").into(),
             extra.into_bytes(),
         );
-        assert!(copy_files("Orders", "Copy", inputs, "test")
-            .unwrap_err()
-            .contains("unregistered document child descriptor"));
+        assert!(
+            copy_files(NodeKind::Document, "Orders", "Copy", inputs, "test")
+                .unwrap_err()
+                .contains("unregistered document child descriptor")
+        );
     }
 }
 
@@ -504,6 +549,7 @@ fn copied_document_matches_the_native_designer_copy() {
         })
         .collect();
     let output = copy_files(
+        NodeKind::Document,
         "Orders",
         "OrdersCopy",
         inputs,

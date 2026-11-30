@@ -1,14 +1,16 @@
-//! Copy one registered document through the same guarded proposal as its registration.
+//! Copy a registered object through the same guarded proposal as its registration.
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
+use unica_address::address::NodeKind;
 use unica_source_designer::registration::{
-    cf_edit_child_name_key, copied_document_registration_image,
+    cf_edit_child_name_key, copied_object_registration_image,
 };
 
 pub(super) fn stage<R: MetadataPlanningRead>(
     reader: &R,
     staged: &mut ApplyProposal<'_>,
     authority: &dyn ApplySourceAuthority,
+    kind: NodeKind,
     from: &MetadataAddress,
     name: &str,
     op_index: usize,
@@ -21,14 +23,21 @@ pub(super) fn stage<R: MetadataPlanningRead>(
     let occupied = || {
         ApplyPlanError::new(
             ApplyPlanErrorKind::InvalidState,
-            format!("the name or path for Document.{name} is already occupied"),
+            format!(
+                "the name or path for {}.{name} is already occupied",
+                kind.as_str()
+            ),
         )
         .at_path(&to)
     };
-    let Some(source_name) = from.as_str().strip_prefix("Document.") else {
+    let Some((_, source_name)) = from
+        .as_str()
+        .split_once('.')
+        .filter(|(tag, _)| *tag == kind.as_str())
+    else {
         return Err(ApplyPlanError::new(
             ApplyPlanErrorKind::BadValue,
-            "the source must be a document",
+            "the source must have the same kind as the destination collection",
         )
         .at_path(&at));
     };
@@ -56,7 +65,7 @@ pub(super) fn stage<R: MetadataPlanningRead>(
             "object.copy requires an ordinary configuration descriptor".to_owned(),
         ));
     }
-    if !owner.registers("Document", source_name) {
+    if !owner.registers(kind.as_str(), source_name) {
         return Err(ApplyPlanError::new(
             ApplyPlanErrorKind::NotFound,
             format!("the configuration does not register {from}"),
@@ -64,12 +73,14 @@ pub(super) fn stage<R: MetadataPlanningRead>(
         .at_path(&at));
     }
     let name_key = cf_edit_child_name_key(name);
-    if owner.registrations().any(|(kind, registered)| {
-        kind == "Document" && cf_edit_child_name_key(registered) == name_key
+    if owner.registrations().any(|(tag, registered)| {
+        tag == kind.as_str() && cf_edit_child_name_key(registered) == name_key
     }) {
         return Err(occupied());
     }
-    let document_dir = Path::new("Documents");
+    let layout = unica_source_designer::layout::metadata_kind(kind.as_str())
+        .ok_or_else(|| invalid(format!("missing layout for {}", kind.as_str())))?;
+    let collection_dir = Path::new(layout.directory);
     let name_xml_key = format!("{name_key}.xml");
     let conflicts = |candidate: &std::ffi::OsStr| {
         candidate.to_str().is_some_and(|component| {
@@ -78,15 +89,18 @@ pub(super) fn stage<R: MetadataPlanningRead>(
         })
     };
     if staged
-        .child_names(document_dir)
+        .child_names(collection_dir)
         .map_err(|e| ApplyPlanError::staging(e, &to))?
         .iter()
         .any(|child| conflicts(child))
     {
         return Err(occupied());
     }
+    let owner_postimage =
+        copied_object_registration_image(&owner_bytes, kind.as_str(), source_name, name, op_index)?
+            .ok_or_else(occupied)?;
 
-    let source_dir = document_dir.join(source_name);
+    let source_dir = collection_dir.join(source_name);
     let descriptor = source_dir.with_extension("xml");
     let mut inputs: BTreeSet<PathBuf> = staged
         .enumerate_tree(&source_dir)
@@ -95,7 +109,7 @@ pub(super) fn stage<R: MetadataPlanningRead>(
         .collect();
     for change in staged.planned_changes() {
         let relative = &change.relative_path;
-        if let Ok(tail) = relative.strip_prefix(document_dir) {
+        if let Ok(tail) = relative.strip_prefix(collection_dir) {
             if tail.iter().next().is_some_and(conflicts)
                 && matches!(change.current, StagedFileState::Bytes(_))
             {
@@ -119,7 +133,13 @@ pub(super) fn stage<R: MetadataPlanningRead>(
         let bytes = staged
             .read_guarded_bounded(&path, usize::MAX)
             .map_err(|e| ApplyPlanError::staging(e, &at))?
-            .ok_or_else(|| invalid(format!("missing document file: {}", path.portable())))?;
+            .ok_or_else(|| {
+                invalid(format!(
+                    "missing {} file: {}",
+                    kind.as_str().to_ascii_lowercase(),
+                    path.portable()
+                ))
+            })?;
         if path.extension().is_some_and(|ext| ext == "xml") {
             reader.check_copy_xml_profile(&path, &bytes, &at)?;
         }
@@ -129,9 +149,7 @@ pub(super) fn stage<R: MetadataPlanningRead>(
     // The token retains this plan's output, including its one fresh seed.
     let seed = reader.fresh_uuid();
     let copies =
-        crate::document_copy::copy_files(source_name, name, files, &seed).map_err(invalid)?;
-    let owner_postimage =
-        copied_document_registration_image(&owner_bytes, name, op_index)?.ok_or_else(occupied)?;
+        crate::document_copy::copy_files(kind, source_name, name, files, &seed).map_err(invalid)?;
     let mut touched = Vec::with_capacity(copies.len() + 1);
     for (path, bytes) in copies {
         staged
@@ -145,7 +163,10 @@ pub(super) fn stage<R: MetadataPlanningRead>(
     touched.push(owner_path.to_path_buf());
     Ok(ProvisionalApplyEffect::spanning(
         touched,
-        DomainEvent::new(DomainEventKind::MetadataChanged, format!("Document.{name}")),
+        DomainEvent::new(
+            DomainEventKind::MetadataChanged,
+            format!("{}.{name}", kind.as_str()),
+        ),
         op_index,
     ))
 }

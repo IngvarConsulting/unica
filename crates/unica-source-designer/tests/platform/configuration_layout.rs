@@ -231,10 +231,15 @@ fn a_copied_document_follows_the_last_document_and_keeps_the_owner_bytes() {
         "  <m:DocumentJournal>Journal</m:DocumentJournal>\r\n",
         "</m:ChildObjects></m:Configuration></m:MetaDataObject>",
     );
-    let image =
-        crate::registration::copied_document_registration_image(owner.as_bytes(), "Alpha", 0)
-            .unwrap()
-            .unwrap();
+    let image = crate::registration::copied_object_registration_image(
+        owner.as_bytes(),
+        "Document",
+        "Zulu",
+        "Alpha",
+        0,
+    )
+    .unwrap()
+    .unwrap();
     let expected = owner.replace(
         "  <Document>Alpha</Document>",
         "  <m:Document>Alpha</m:Document>\r\n  <Document>Alpha</Document>",
@@ -258,8 +263,10 @@ fn a_copied_document_follows_the_last_document_and_keeps_the_owner_bytes() {
     );
 
     let ambiguous = owner.replace("</m:Configuration>", "<m:ChildObjects/></m:Configuration>");
-    assert!(crate::registration::copied_document_registration_image(
+    assert!(crate::registration::copied_object_registration_image(
         ambiguous.as_bytes(),
+        "Document",
+        "Zulu",
         "Alpha",
         0
     )

@@ -56,7 +56,7 @@ macro_rules! metadata_operations {
 metadata_operations!(
     ObjectBorrow => ("object.borrow", ExtensionRoot, From),
     ObjectCreate => ("object.create", Configuration, Values),
-    ObjectCopy => ("object.copy", DocumentCollection, Values),
+    ObjectCopy => ("object.copy", ObjectCopyCollection, Values),
     ObjectRemove => ("object.remove", RemovableObject, Target),
     ExternalTableAdd => ("table.add", ExternalDataSourceRoot, Items),
     ExternalCubeAdd => ("cube.add", ExternalDataSourceRoot, Items),
@@ -216,7 +216,7 @@ impl MetadataOperation {
             Self::AttributeCopy => crate::contracts::metadata_attribute_copy(),
             Self::ObjectBorrow => crate::contracts::metadata_object_borrow(),
             Self::ObjectCreate => crate::contracts::metadata_object_create(),
-            Self::ObjectCopy => crate::contracts::metadata_object_copy(),
+            Self::ObjectCopy => crate::contracts::metadata_object_copy(None),
             Self::ExternalTableAdd
             | Self::ExternalCubeAdd
             | Self::ExternalFunctionAdd
@@ -277,6 +277,18 @@ impl unica_operations::FamilyOperation for MetadataOperation {
         {
             return Some(crate::external_data_source::add_contract(kind));
         }
+        if self == Self::ObjectCopy {
+            let kind = crate::applicability::object_copy_collection(site.segments());
+            let mut contract = crate::contracts::metadata_object_copy(kind);
+            if let Some(kind) = kind {
+                contract.example_args["values"]["from"] = serde_json::json!(format!(
+                    "{}:{kind}.Source",
+                    site.at().source_set(),
+                    kind = kind.as_str()
+                ));
+            }
+            return Some(contract);
+        }
         let owner = site
             .segments()
             .first()
@@ -287,10 +299,6 @@ impl unica_operations::FamilyOperation for MetadataOperation {
             .any(|segment| segment.kind() == unica_address::address::NodeKind::TabularSection);
         let mut contract = self
             .contract_at(owner.map(|owner| crate::contracts::MetadataSite { owner, in_section }));
-        if self == Self::ObjectCopy {
-            contract.example_args["values"]["from"] =
-                serde_json::json!(format!("{}:Document.Source", site.at().source_set()));
-        }
         if self == Self::AttributeSet
             && !OperationApplicability::CatalogTabularAttribute.matches(site)
         {
@@ -410,7 +418,7 @@ mod tests {
         for (at, kind, expected) in [
             ("data:Document", SourceSetKind::Configuration, true),
             ("data:Document.Source", SourceSetKind::Configuration, false),
-            ("data:Catalog", SourceSetKind::Configuration, false),
+            ("data:Enum", SourceSetKind::Configuration, false),
             (
                 "data:Document.Source.Attribute",
                 SourceSetKind::Configuration,
@@ -440,6 +448,37 @@ mod tests {
                 ] {
                     assert!(!validator.is_valid(&args), "{args}");
                 }
+            }
+        }
+    }
+
+    /// rule: INV.WIRE.V13-CAN-DICTIONARY
+    #[test]
+    fn catalog_copy_contract_names_the_catalog_collection_and_uses_its_source_set() {
+        use unica_address::address::QualifiedAddress;
+        use unica_operations::FamilyOperation;
+        use unica_source_contract::context::{OperationSite, SourceSetTraits};
+        use unica_source_contract::route::RouteClass;
+        use unica_source_contract::{SourceProfile, SourceSetKind};
+
+        let profile = SourceProfile::platform_xml_8_3_27_format_2_20();
+        let op = MetadataOperation::ObjectCopy;
+        for (at, kind, expected) in [
+            ("cf:Catalog", SourceSetKind::Configuration, true),
+            ("cf:Catalog.Source", SourceSetKind::Configuration, false),
+            ("cf:Catalog", SourceSetKind::Extension, false),
+        ] {
+            let at = QualifiedAddress::parse(at).unwrap();
+            let source = SourceSetTraits::from_profiles(kind, Some(profile), profile);
+            let site = OperationSite::from_route(&at, source, RouteClass::Metadata);
+            assert_eq!(op.applicability().matches(&site), expected, "{at} {kind:?}");
+            if expected {
+                let contract = FamilyOperation::contract_at(op, &site).unwrap();
+                assert_eq!(contract.example_args["values"]["from"], "cf:Catalog.Source");
+                let validator = jsonschema::validator_for(&contract.schema).unwrap();
+                assert!(validator.is_valid(&contract.example_args));
+                assert!(!validator
+                    .is_valid(&json!({"values":{"from":"cf:Document.Source","name":"A"}})));
             }
         }
     }
