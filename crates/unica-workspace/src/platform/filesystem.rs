@@ -2788,7 +2788,7 @@ fn directory_regular_file_stamps(
 }
 
 #[cfg(unix)]
-fn visit_directory_names<E: From<io::Error>>(
+pub(crate) fn visit_directory_names<E: From<io::Error>>(
     directory: &fs::File,
     mut visitor: impl FnMut(std::ffi::OsString) -> Result<(), E>,
 ) -> Result<(), E> {
@@ -4082,7 +4082,7 @@ pub(crate) fn read_directory_names_with_limit(
 }
 
 #[cfg(windows)]
-fn visit_directory_names<E: From<io::Error>>(
+pub(crate) fn visit_directory_names<E: From<io::Error>>(
     directory: &fs::File,
     mut visitor: impl FnMut(std::ffi::OsString) -> Result<(), E>,
 ) -> Result<(), E> {
@@ -4149,6 +4149,62 @@ pub(crate) fn open_directory_child_for_rename(
     parent: &fs::File,
     name: &std::ffi::OsStr,
 ) -> io::Result<fs::File> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    open_directory_for_rename(
+        parent,
+        name,
+        0,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    )
+}
+
+#[cfg(windows)]
+pub(crate) fn rename_released_directory_if(
+    parent: &fs::File,
+    name: &std::ffi::OsStr,
+    expected: FileIdentity,
+    target_name: &std::ffi::OsStr,
+    is_vacant: impl FnOnce(&fs::File) -> io::Result<bool>,
+) -> io::Result<bool> {
+    use windows_sys::Win32::Storage::FileSystem::FILE_LIST_DIRECTORY;
+
+    // Every daemon open requests FILE_LIST_DIRECTORY. Deny sharing until the rename completes.
+    let claimed = open_directory_for_rename(parent, name, FILE_LIST_DIRECTORY, 0)?;
+    if file_identity(&claimed)? != expected {
+        return Ok(false);
+    }
+    verify_owner_only_acl(&claimed)?;
+    if !is_vacant(&claimed)? {
+        return Ok(false);
+    }
+    rename_directory_handle_child_no_replace(&claimed, parent, target_name)?;
+    Ok(true)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn rename_released_directory_if(
+    _parent: &fs::File,
+    _name: &std::ffi::OsStr,
+    _expected: FileIdentity,
+    _target_name: &std::ffi::OsStr,
+    _is_vacant: impl FnOnce(&fs::File) -> io::Result<bool>,
+) -> io::Result<bool> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "directory retirement on this host requires holding the ownership locks",
+    ))
+}
+
+#[cfg(windows)]
+fn open_directory_for_rename(
+    parent: &fs::File,
+    name: &std::ffi::OsStr,
+    additional_access: u32,
+    share_access: u32,
+) -> io::Result<fs::File> {
     const FILE_OPEN: u32 = 0x0000_0001;
     const FILE_DIRECTORY_FILE: u32 = 0x0000_0001;
     const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
@@ -4156,13 +4212,14 @@ pub(crate) fn open_directory_child_for_rename(
         DELETE, FILE_READ_ATTRIBUTES, READ_CONTROL, SYNCHRONIZE,
     };
 
-    let file = open_relative_child(
+    let file = open_relative_child_with_share_access(
         parent,
         name,
-        DELETE | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
+        DELETE | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE | additional_access,
         0,
         FILE_OPEN,
         FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT,
+        share_access,
         None,
     )?;
     validate_directory_handle(&file)?;
@@ -6237,16 +6294,50 @@ pub(crate) fn remove_identity_bound_regular_child(
 ) -> io::Result<()> {
     let quarantine_name =
         std::ffi::OsString::from(format!(".unica-cleanup-{}", uuid::Uuid::new_v4()));
+    remove_regular_child_via_quarantine(parent, name, expected_identity, retained, &quarantine_name)
+}
+
+#[cfg(unix)]
+fn remove_regular_child_via_quarantine(
+    parent: &fs::File,
+    name: &std::ffi::OsStr,
+    expected_identity: FileIdentity,
+    retained: &fs::File,
+    quarantine_name: &std::ffi::OsStr,
+) -> io::Result<()> {
+    let _quarantined = move_regular_child_to_quarantine(
+        parent,
+        name,
+        expected_identity,
+        retained,
+        quarantine_name,
+    )?;
+    unlink_child_at(parent, quarantine_name, 0).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("verified cleanup quarantine could not be deleted and was preserved: {error}"),
+        )
+    })
+}
+
+#[cfg(unix)]
+fn move_regular_child_to_quarantine(
+    parent: &fs::File,
+    name: &std::ffi::OsStr,
+    expected_identity: FileIdentity,
+    retained: &fs::File,
+    quarantine_name: &std::ffi::OsStr,
+) -> io::Result<fs::File> {
     rename_identity_bound_regular_child_no_replace_after_cleanup_hook(
         parent,
         name,
         expected_identity,
         retained,
         parent,
-        &quarantine_name,
+        quarantine_name,
     )?;
 
-    let quarantined = open_regular_child_nofollow(parent, &quarantine_name).map_err(|error| {
+    let quarantined = open_regular_child_nofollow(parent, quarantine_name).map_err(|error| {
         io::Error::new(
             error.kind(),
             format!("cleanup quarantine could not be observed and was preserved: {error}"),
@@ -6261,7 +6352,7 @@ pub(crate) fn remove_identity_bound_regular_child(
     if quarantined_identity != expected_identity {
         let restoration = restore_regular_child_from_cleanup_quarantine(
             parent,
-            &quarantine_name,
+            quarantine_name,
             quarantined_identity,
             &quarantined,
             name,
@@ -6276,12 +6367,7 @@ pub(crate) fn remove_identity_bound_regular_child(
         });
     }
 
-    unlink_child_at(parent, &quarantine_name, 0).map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("verified cleanup quarantine could not be deleted and was preserved: {error}"),
-        )
-    })
+    Ok(quarantined)
 }
 
 #[cfg(unix)]
@@ -7488,6 +7574,62 @@ mod medium_tests {
             drop(opened);
             drop(parent);
             fs::remove_dir_all(root).unwrap();
+        }
+
+        /// rule: INV.RUNTIME.DAEMON-STATE-COLLECTION
+        #[test]
+        fn retirement_excludes_daemon_opens_during_the_final_inspection() -> io::Result<()> {
+            use crate::state_fs::{
+                create_state_directory_child, create_state_file_child, open_state_directory_child,
+                open_state_directory_nofollow, rename_released_state_directory_if,
+                state_file_identity, StateHandle,
+            };
+            use std::ffi::OsStr;
+            use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+
+            let temp = tempfile::tempdir()?;
+            let parent = open_state_directory_nofollow(&temp.path().canonicalize()?)?;
+            let source = OsStr::new("state");
+            let trash = OsStr::new("trash");
+            let daemon = create_state_directory_child(&parent, source)?;
+            let expected = state_file_identity(&daemon)?;
+            let blocked =
+                rename_released_state_directory_if(&parent, source, expected, trash, |_| {
+                    panic!("an active directory owner must prevent inspection")
+                });
+            assert_eq!(
+                blocked.unwrap_err().raw_os_error(),
+                Some(ERROR_SHARING_VIOLATION as i32)
+            );
+
+            // A new owner can finish this publication before the collector regains admission.
+            drop(create_state_file_child(&daemon, OsStr::new("receipt"))?);
+            drop(daemon);
+            let inspect = |claimed: &StateHandle| -> io::Result<bool> {
+                let denied = open_state_directory_child(&parent, source).unwrap_err();
+                assert_eq!(denied.raw_os_error(), Some(ERROR_SHARING_VIOLATION as i32));
+                let mut vacant = true;
+                claimed.visit_immediate_names(|_| -> io::Result<()> {
+                    vacant = false;
+                    Ok(())
+                })?;
+                Ok(vacant)
+            };
+            assert!(!rename_released_state_directory_if(
+                &parent, source, expected, trash, inspect
+            )?);
+            assert!(!temp.path().join(trash).exists());
+
+            std::fs::remove_file(temp.path().join(source).join("receipt"))?;
+            assert!(rename_released_state_directory_if(
+                &parent, source, expected, trash, inspect
+            )?);
+            assert_eq!(
+                state_file_identity(&open_state_directory_child(&parent, trash)?)?,
+                expected
+            );
+            assert!(!temp.path().join(source).exists());
+            Ok(())
         }
 
         #[test]
