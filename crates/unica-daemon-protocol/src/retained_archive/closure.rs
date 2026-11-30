@@ -2,8 +2,10 @@
 //! the receipt, Task and handoff codecs; this pass binds their exact bytes.
 use super::{check_time, invalid};
 use crate::identity::{
-    canonical_startup_failure, MAX_STARTUP_FAILURE_RECORD_BYTES, STARTUP_FAILURE_FILE_NAME,
+    canonical_startup_failure, CoreIdentity, ENDPOINT_FILE_NAME, MAX_STARTUP_FAILURE_RECORD_BYTES,
+    STARTUP_FAILURE_FILE_NAME,
 };
+use crate::protocol_v5::{validate_retained_v5_endpoint, MAX_V5_ENDPOINT_RECORD_BYTES};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -22,9 +24,13 @@ pub(super) struct Closure {
 }
 
 impl Closure {
-    pub(super) fn scan(source: &StateDirectory, cutoff: Instant) -> io::Result<Self> {
+    pub(super) fn scan(
+        source: &StateDirectory,
+        cutoff: Instant,
+        released_endpoint: Option<&CoreIdentity>,
+    ) -> io::Result<Self> {
         let mut entries = BTreeMap::new();
-        visit(source, None, "", &mut entries, cutoff)?;
+        visit(source, None, "", &mut entries, cutoff, released_endpoint)?;
         Ok(Self { entries })
     }
 
@@ -33,13 +39,23 @@ impl Closure {
         source: &StateDirectory,
         copy: &StateDirectory,
         cutoff: Instant,
+        released_endpoint: Option<&CoreIdentity>,
     ) -> io::Result<()> {
         let mut observed = BTreeMap::new();
-        visit(source, Some(copy), "", &mut observed, cutoff)?;
-        // Startup diagnostics remain only in the original physical namespace.
-        match copy.retain_regular_child(OsStr::new(STARTUP_FAILURE_FILE_NAME)) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            _ => return Err(invalid("unexpected startup diagnostic in the archive copy")),
+        visit(
+            source,
+            Some(copy),
+            "",
+            &mut observed,
+            cutoff,
+            released_endpoint,
+        )?;
+        // Startup diagnostics and endpoint credentials stay in the original namespace.
+        for name in [STARTUP_FAILURE_FILE_NAME, ENDPOINT_FILE_NAME] {
+            match copy.retain_regular_child(OsStr::new(name)) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                _ => return Err(invalid("unexpected runtime metadata in the archive copy")),
+            }
         }
         if observed != self.entries {
             return Err(invalid("sealed history bytes changed while copying"));
@@ -163,6 +179,7 @@ fn visit(
     relative: &str,
     entries: &mut BTreeMap<String, Option<ArtifactSha256>>,
     cutoff: Instant,
+    released_endpoint: Option<&CoreIdentity>,
 ) -> io::Result<()> {
     source.verify_owner_only()?;
     source.validate_named_identity()?;
@@ -186,6 +203,12 @@ fn visit(
             }
             return record.validate_named_identity();
         }
+        if relative.is_empty() && name == ENDPOINT_FILE_NAME {
+            let origin =
+                released_endpoint.ok_or_else(|| invalid("unexpected v5 endpoint in history"))?;
+            let endpoint = source.retain_regular_child(&entry)?;
+            return verify_abandoned_endpoint(&endpoint, origin);
+        }
         let kind = classify(relative, name)?;
         let path = if relative.is_empty() {
             name.to_owned()
@@ -198,7 +221,7 @@ fn visit(
                 let target = copy
                     .map(|parent| self::directory(parent, &entry))
                     .transpose()?;
-                visit(&directory, target.as_ref(), &path, entries, cutoff)?;
+                visit(&directory, target.as_ref(), &path, entries, cutoff, None)?;
                 None
             }
             Entry::File | Entry::Lock => {
@@ -221,6 +244,26 @@ fn visit(
         state_fs::flush_history_directory(copy)?;
     }
     check_time(cutoff)
+}
+
+// The caller holds the origin's actual ownership locks. A valid leftover
+// publication is runtime metadata, never proof of task ownership.
+fn verify_abandoned_endpoint(file: &StateFile, origin: &CoreIdentity) -> io::Result<()> {
+    let mut reader = file.open_named_identity_for_read()?;
+    reader.verify_owner_only()?;
+    let before = reader.stamp()?;
+    let mut bytes = Vec::new();
+    if reader.hard_link_count()? != 1 {
+        return Err(invalid("linked legacy endpoint record"));
+    }
+    reader
+        .by_ref()
+        .take((MAX_V5_ENDPOINT_RECORD_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    if validate_retained_v5_endpoint(&bytes, origin).is_err() || reader.stamp()? != before {
+        return Err(invalid("unrecognized abandoned v5 endpoint"));
+    }
+    file.validate_named_identity()
 }
 
 fn copy_file(

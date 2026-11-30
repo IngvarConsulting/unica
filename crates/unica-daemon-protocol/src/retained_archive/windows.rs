@@ -98,7 +98,7 @@ fn verify_prepared(
         ));
     }
     let raw = generation.retain_directory_child(OsStr::new("raw"))?;
-    if Manifest::inspect(&raw, origin, cutoff)? != manifest {
+    if Manifest::inspect(&raw, origin, cutoff, None)? != manifest {
         return Err(invalid("prepared Windows archive bytes changed"));
     }
     Ok(manifest)
@@ -173,7 +173,13 @@ fn prepare_generation(
         }
     }
 
-    let (generation, identity, digest) = write_archive(vault, source, &manifest, cutoff)?;
+    let (generation, identity, digest) = write_archive(
+        vault,
+        source,
+        &manifest,
+        cutoff,
+        Some(&manifest.origin.core),
+    )?;
     let seal = PreparedSeal {
         origin: manifest.origin.clone(),
         manifest: identity.stable_bytes(),

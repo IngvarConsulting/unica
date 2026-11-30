@@ -26,7 +26,7 @@ use uuid::Uuid;
 
 const CORE_ABI_IDENTITY: &str = "unica-v0.13-core-abi-1";
 const DAEMON_PROTOCOL_IDENTITY_PREFIX: &str = "unica-daemon-jsonl-";
-const ENDPOINT_FILE_NAME: &str = "endpoint.json";
+pub(crate) const ENDPOINT_FILE_NAME: &str = "endpoint.json";
 const SPAWN_LOCK_NAME: &str = ".daemon-spawn.lock";
 /// Why the last daemon process of this identity refused to start (#1360).
 /// The spawned daemon has no stderr channel, so this file is the only way

@@ -69,20 +69,67 @@ fn a_closed_windows_origin_resumes_from_its_durable_intent_without_reopening() {
     };
     drop((source, old));
     let cutoff = Instant::now() + Duration::from_secs(15);
+    let recorded_endpoint = serde_json::json!({
+        "schemaVersion": 1,
+        "protocolVersion": 5,
+        "coreIdentity": &core,
+        "pid": std::process::id(),
+        "host": "127.0.0.1",
+        "port": 23456,
+        "token": Uuid::new_v4(),
+        "instanceId": Uuid::new_v4(),
+    });
+    let canonical_endpoint = serde_json::to_vec(&recorded_endpoint).unwrap();
+    assert_ne!(core, CoreIdentity::production_v5());
+    assert!(crate::protocol_v5::parse_v5_endpoint_record(&canonical_endpoint).is_err());
+    let legacy = provider
+        .retain_directory_child(OsStr::new(&restore.name))
+        .unwrap();
+    let endpoint = crate::identity::ENDPOINT_FILE_NAME;
+    let endpoint_path = legacy.path().join(endpoint);
+    let file = legacy
+        .create_regular_child_atomically(
+            OsStr::new(".stage.endpoint-fixture"),
+            OsStr::new(endpoint),
+            &canonical_endpoint,
+        )
+        .unwrap();
+    drop((file, legacy));
+
     let intent = format!("origin-{core}.json");
     let identity = publish_json(&vault, &intent, &origin, PublishMode::CreateNew).unwrap();
     sync_intent(&vault, &intent, identity).unwrap();
-    let manifest = prepare_archive(
-        &provider,
-        &vault,
-        origin.clone(),
-        identity,
-        cutoff,
-        |origin, source| Manifest::inspect(source, origin, cutoff),
-    )
-    .unwrap();
+    let prepare = || {
+        prepare_archive(
+            &provider,
+            &vault,
+            origin.clone(),
+            identity,
+            cutoff,
+            |origin, source| Manifest::inspect(source, origin, cutoff, Some(&origin.core)),
+        )
+    };
+    for (field, corrupt) in [
+        ("schemaVersion", serde_json::json!(2)),
+        ("coreIdentity", serde_json::json!("8".repeat(64))),
+    ] {
+        let mut altered = recorded_endpoint.clone();
+        altered[field] = corrupt;
+        let bytes = serde_json::to_vec(&altered).unwrap();
+        std::fs::write(&endpoint_path, &bytes).unwrap();
+        assert_eq!(prepare().err().unwrap().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(std::fs::read(&endpoint_path).unwrap(), bytes);
+        assert_eq!(
+            state_fs::observe_in_place_history_origin(&provider, OsStr::new(&restore.name))
+                .unwrap(),
+            (restore.id, false)
+        );
+    }
+    std::fs::write(&endpoint_path, &canonical_endpoint).unwrap();
+    let manifest = prepare().unwrap();
     let archive = vault.path().join(generation_name(&origin));
     let prepared_intent = archive.join(INTENT);
+    assert!(!archive.join("raw").join(endpoint).exists());
     let saved = std::fs::read(&prepared_intent).unwrap();
     assert_eq!(
         state_fs::observe_in_place_history_origin(&provider, OsStr::new(&restore.name)).unwrap(),

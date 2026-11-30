@@ -14,23 +14,23 @@ fn only_the_original_private_regular_startup_diagnostic_is_excluded_from_the_cop
     let state = crate::identity::DaemonStateDirectory::open(provider.path(), &core).unwrap();
     let source = StateDirectory::open(state.path()).unwrap();
     let cutoff = Instant::now() + Duration::from_secs(10);
-    let empty = Closure::scan(&source, cutoff).unwrap();
+    let empty = Closure::scan(&source, cutoff, None).unwrap();
     state
         .publish_startup_failure(7, "private startup message")
         .unwrap();
-    assert_eq!(Closure::scan(&source, cutoff).unwrap(), empty);
-    empty.copy_to(&source, &copy, cutoff).unwrap();
+    assert_eq!(Closure::scan(&source, cutoff, None).unwrap(), empty);
+    empty.copy_to(&source, &copy, cutoff, None).unwrap();
     assert!(!copy.path().join(STARTUP_FAILURE_FILE_NAME).exists());
     let name = state.path().join(STARTUP_FAILURE_FILE_NAME);
     let other = parent.path().join("another-file");
     std::fs::hard_link(&name, &other).unwrap();
-    assert!(Closure::scan(&source, cutoff).is_err());
+    assert!(Closure::scan(&source, cutoff, None).is_err());
     std::fs::remove_file(&other).unwrap();
     std::fs::write(&name, b"unknown record").unwrap();
-    assert!(Closure::scan(&source, cutoff).is_err());
+    assert!(Closure::scan(&source, cutoff, None).is_err());
     std::fs::rename(&name, &other).unwrap();
     std::os::unix::fs::symlink(&other, &name).unwrap();
-    assert!(Closure::scan(&source, cutoff).is_err());
+    assert!(Closure::scan(&source, cutoff, None).is_err());
 }
 
 /// rule: INV.PKG.RETAINED-HISTORY-READER
@@ -109,11 +109,11 @@ fn a_live_receipt_without_retained_actor_keeps_its_original_readable_namespace()
     )
     .unwrap();
     drop(old);
-    let before = Closure::scan(&source, deadline).unwrap();
+    let before = Closure::scan(&source, deadline, None).unwrap();
     let refusal = publish(&provider, &vault, &core, deadline, |_| Ok(false), None).unwrap_err();
     assert_eq!(refusal.kind(), io::ErrorKind::InvalidData);
     source.validate_named_identity().unwrap();
-    assert_eq!(Closure::scan(&source, deadline).unwrap(), before);
+    assert_eq!(Closure::scan(&source, deadline, None).unwrap(), before);
     assert!(!vault.path().join("index-v1.json").exists());
     let mut old = ReceiptLedgerStore::open(receipts).unwrap();
     let ReceiptState::TaskTerminalReceiptBacked(available) = old
@@ -242,7 +242,7 @@ fn a_fenced_partial_copy_resumes_without_overwriting_unknown_bytes_or_publishing
     assert!(index.routes.is_empty());
     let (manifest, _, digest) = load::<Manifest>(&generation, "manifest.json", cutoff).unwrap();
     assert_eq!(manifest.digest().unwrap(), digest);
-    assert_eq!(manifest.raw, Closure::scan(&raw, cutoff).unwrap());
+    assert_eq!(manifest.raw, Closure::scan(&raw, cutoff, None).unwrap());
     assert!(
         legacy_fence::verify_committed_marker(&provider, &origin.fence_request(), &digest).is_ok()
     );

@@ -103,11 +103,16 @@ struct Manifest {
 }
 
 impl Manifest {
-    fn inspect(source: &StateDirectory, origin: &Origin, cutoff: Instant) -> io::Result<Self> {
+    fn inspect(
+        source: &StateDirectory,
+        origin: &Origin,
+        cutoff: Instant,
+        released_endpoint: Option<&CoreIdentity>,
+    ) -> io::Result<Self> {
         let tasks = inspect_v5_archive_origin(source, origin.core.digest(), cutoff)
             .map_err(|_| invalid("unsupported or incomplete v5 Task history"))?;
         Ok(Self {
-            raw: Closure::scan(source, cutoff)?,
+            raw: Closure::scan(source, cutoff, released_endpoint)?,
             tasks,
             origin: origin.clone(),
             protocol: 5,
@@ -354,7 +359,9 @@ fn publish(
     sync_intent(vault, &intent, expected)?;
     let admit = |origin: &Origin, source: &StateDirectory| {
         refusal::qualify(publisher, provider, vault, origin, source, cutoff, || {
-            let manifest = Manifest::inspect(source, origin, cutoff)?;
+            let released_endpoint =
+                (fence == HistoryNamespaceFence::InPlaceAcl).then_some(&origin.core);
+            let manifest = Manifest::inspect(source, origin, cutoff, released_endpoint)?;
             let digest = manifest.digest()?;
             // A conflicting UUID cannot be made a readable legacy route.
             let mut ambiguous = false;
@@ -438,11 +445,14 @@ fn write_archive(
     source: &StateDirectory,
     manifest: &Manifest,
     cutoff: Instant,
+    released_endpoint: Option<&CoreIdentity>,
 ) -> io::Result<(StateDirectory, FileIdentity, ArtifactSha256)> {
     let generation = closure::directory(vault, OsStr::new(&generation_name(&manifest.origin)))?;
     let raw = closure::directory(&generation, OsStr::new("raw"))?;
-    manifest.raw.copy_to(source, &raw, cutoff)?;
-    if Manifest::inspect(&raw, &manifest.origin, cutoff)? != *manifest {
+    manifest
+        .raw
+        .copy_to(source, &raw, cutoff, released_endpoint)?;
+    if Manifest::inspect(&raw, &manifest.origin, cutoff, None)? != *manifest {
         return Err(invalid("archived v5 records disagree with their origin"));
     }
     if prior::<Manifest>(&generation, "manifest.json", cutoff)?.is_none() {
@@ -488,7 +498,7 @@ fn prepare_exchanged_archive(
             legacy_fence::FenceError::IdentityMismatch => invalid("legacy fence identity changed"),
         })?;
     let manifest = manifest.ok_or_else(|| invalid("archive was not admitted"))?;
-    let (_, _, digest) = write_archive(vault, fenced.retained_source(), &manifest, cutoff)?;
+    let (_, _, digest) = write_archive(vault, fenced.retained_source(), &manifest, cutoff, None)?;
     if digest != *fenced.closure_digest() {
         return Err(invalid(
             "published manifest does not match the sealed origin",
