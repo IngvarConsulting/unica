@@ -93,7 +93,8 @@
             "AutoSaveDataInSettings": "Use",
             "AutoTime": "CurrentOrLast",
             "UsePostingMode": "Auto",
-            "RepostOnWrite": true
+            "RepostOnWrite": true,
+            "ReadOnly": true
           }
         }
       ]
@@ -175,7 +176,8 @@
           "pointer": "/data/limits",
           "eq": [
             "WindowOpeningMode is unreadable: expected one direct text property in the form namespace",
-            "AutoTitle is unreadable: expected one direct text property in the form namespace"
+            "AutoTitle is unreadable: expected one direct text property in the form namespace",
+            "RepostOnWrite is unreadable: main attribute type could not be confirmed"
           ]
         },
         {

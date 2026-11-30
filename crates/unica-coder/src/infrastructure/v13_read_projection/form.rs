@@ -48,19 +48,19 @@ pub(super) const BRANCH_KINDS: &[NodeKind] = &[
 /// Свойства корня формы под теми же именами и с теми же типами, что
 /// принимает `props.set` на форме; публикуются прочитанные значения.
 fn root_properties(payload: &Value) -> Option<Value> {
-    use unica_forms::root_properties::{root_property, RootValue, RUNTIME_PROPERTY_NAMES};
+    use unica_forms::root_properties::{root_property, RootProperty, RootValue};
     let mut properties = payload["properties"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|property| {
             let name = property.get("name")?.as_str()?;
-            if RUNTIME_PROPERTY_NAMES.contains(&name) {
+            let profile = root_property(name).map(|(_, property)| property);
+            if profile.is_some_and(RootProperty::is_runtime_observed) {
                 return None;
             }
             let text = property.get("value")?.as_str()?;
-            let value = match root_property(name).map(|(_, property)| property.value) {
-                Some(RootValue::Flag) => Value::Bool(text == "true"),
+            let value = match profile.map(|property| property.value) {
                 Some(RootValue::Size) => text
                     .parse::<u64>()
                     .map_or_else(|_| Value::String(text.to_string()), Value::from),

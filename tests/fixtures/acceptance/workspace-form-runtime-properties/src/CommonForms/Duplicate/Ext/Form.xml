@@ -6,4 +6,14 @@
   <other:AutoTitle>false</other:AutoTitle>
   <AutoSaveDataInSettings/>
   <ShowTitle>false</ShowTitle>
+  <RepostOnWrite>true</RepostOnWrite>
+  <BaseForm>
+    <Attributes>
+      <Attribute name="Object" id="1">
+        <Type><v8:Type>types:DocumentObject.Order</v8:Type></Type>
+        <MainAttribute>true</MainAttribute>
+      </Attribute>
+      <Attribute name="Object" id="2"/>
+    </Attributes>
+  </BaseForm>
 </Form>

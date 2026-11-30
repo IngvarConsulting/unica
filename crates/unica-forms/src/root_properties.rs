@@ -264,7 +264,14 @@ pub const ROOT_PROPERTIES: &[RootProperty] = &[
     ),
 ];
 
-/// Свойства поведения, которые канонический читатель проверяет по XML.
+impl RootProperty {
+    /// Canonical view validates these values directly in Form.xml.
+    pub fn is_runtime_observed(&self) -> bool {
+        self.value == RootValue::Flag || RUNTIME_PROPERTY_NAMES.contains(&self.name)
+    }
+}
+
+/// Настройки поведения формы из профиля чтения.
 pub const RUNTIME_PROPERTY_NAMES: &[&str] = &[
     "WindowOpeningMode",
     "AutoSaveDataInSettings",

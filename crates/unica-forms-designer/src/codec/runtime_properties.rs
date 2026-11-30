@@ -1,7 +1,7 @@
 //! Validated observations of managed-form behavior in the direct XML.
 use roxmltree::Node;
 use unica_forms::facts::{FormRuntimeProperties, FormRuntimePropertyValue};
-use unica_forms::root_properties::{RootScope, RootValue, ROOT_PROPERTIES, RUNTIME_PROPERTY_NAMES};
+use unica_forms::root_properties::{RootScope, RootValue, ROOT_PROPERTIES};
 use unica_xml_format::read::direct_text;
 
 use super::{FORM_LOGFORM_NS as FORM, FORM_V8_NS};
@@ -11,10 +11,17 @@ const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 
 pub(super) fn read(root: Node<'_, '_>) -> FormRuntimeProperties {
     let mut facts = FormRuntimeProperties::default();
+    if require_container(root).is_err() {
+        facts.limits.push(
+            "form behavior properties are unreadable: expected a non-nil Form without direct text"
+                .to_string(),
+        );
+        return facts;
+    }
     let mut main_type = None;
     for property in ROOT_PROPERTIES
         .iter()
-        .filter(|property| RUNTIME_PROPERTY_NAMES.contains(&property.name))
+        .filter(|property| property.is_runtime_observed())
     {
         let name = property.name;
         let text = match one(root, name).and_then(|node| node.map(scalar).transpose()) {
@@ -129,11 +136,11 @@ fn main_attribute_type(root: Node<'_, '_>) -> Result<Option<String>, ()> {
         return Ok(None);
     };
     require_container(attributes)?;
-    let mut main = None;
-    for attribute in attributes
+    let declarations = attributes
         .children()
-        .filter(|child| child.is_element() && child.tag_name().name() == "Attribute")
-    {
+        .filter(|child| child.is_element() && child.tag_name().name() == "Attribute");
+    let mut main = None;
+    for attribute in declarations.clone() {
         if !attribute.has_tag_name((FORM, "Attribute")) {
             return Err(());
         }
@@ -147,6 +154,17 @@ fn main_attribute_type(root: Node<'_, '_>) -> Result<Option<String>, ()> {
     let Some(main) = main else {
         return Ok(None);
     };
+    let name = main
+        .attribute("name")
+        .filter(|name| simple_name_is_valid(name))
+        .ok_or(())?
+        .to_lowercase();
+    if declarations.filter(|node| *node != main).any(|node| {
+        node.attribute("name")
+            .is_some_and(|other| other.to_lowercase() == name)
+    }) {
+        return Err(());
+    }
     require_container(main)?;
     let types = one(main, "Type")?.ok_or(())?;
     require_container(types)?;
@@ -161,13 +179,22 @@ fn main_attribute_type(root: Node<'_, '_>) -> Result<Option<String>, ()> {
     let (prefix, name) = raw
         .split_once(':')
         .map_or((None, raw), |(prefix, name)| (Some(prefix), name));
+    // Only these nameless configuration types are emitted by the form codec.
+    let supported_shape = match name.split_once('.') {
+        Some((_, object)) => simple_name_is_valid(object),
+        None => matches!(name, "DynamicList" | "ConstantsSet" | "ReportObject"),
+    };
     if value.lookup_namespace_uri(prefix) != Some(CONFIG_TYPES)
         || !unica_xml_format::names::xml_ncname_is_valid(name)
-        || name.ends_with('.')
+        || !supported_shape
     {
         return Err(());
     }
     Ok(Some(name.to_string()))
+}
+
+fn simple_name_is_valid(name: &str) -> bool {
+    !name.contains('.') && unica_xml_format::names::xml_ncname_is_valid(name)
 }
 
 #[cfg(test)]
@@ -176,8 +203,12 @@ mod tests {
     use serde_json::{json, to_value};
 
     fn read_properties(body: &str) -> serde_json::Value {
+        read_with_root("", body)
+    }
+
+    fn read_with_root(attrs: &str, body: &str) -> serde_json::Value {
         let xml = format!(
-            r#"<Form xmlns="{FORM}" xmlns:v8="{FORM_V8_NS}" xmlns:types="{CONFIG_TYPES}" xmlns:foreign="urn:foreign" xmlns:xsi="{XSI}">{body}</Form>"#
+            r#"<Form xmlns="{FORM}" xmlns:v8="{FORM_V8_NS}" xmlns:types="{CONFIG_TYPES}" xmlns:foreign="urn:foreign" xmlns:xsi="{XSI}" {attrs}>{body}</Form>"#
         );
         to_value(read(
             roxmltree::Document::parse(&xml).unwrap().root_element(),
@@ -228,6 +259,44 @@ mod tests {
             catalog,
             json!({"values":{"UseForFoldersAndItems":"Items"},"limits":[]}),
         );
+    }
+
+    #[test]
+    fn root_flags_use_xml_booleans_and_report_unreadable_values_locally() {
+        for (raw, expected) in [("true", true), ("1", true), ("false", false), ("0", false)] {
+            let facts = read_properties(&format!("<ReadOnly>{raw}</ReadOnly>"));
+            assert_eq!(facts, json!({"values":{"ReadOnly":expected},"limits":[]}));
+        }
+        for field in [
+            "<ReadOnly>yes</ReadOnly>",
+            "<ReadOnly>true</ReadOnly><ReadOnly>0</ReadOnly>",
+            "<ReadOnly><part>true</part></ReadOnly>",
+        ] {
+            let facts = read_properties(&format!("{field}<ShowTitle>1</ShowTitle>"));
+            assert_eq!(facts["values"], json!({"ShowTitle":true}));
+            assert!(matches!(facts["limits"].as_array().unwrap().as_slice(),
+                [limit] if limit.as_str().unwrap().starts_with("ReadOnly ")));
+        }
+    }
+
+    #[test]
+    fn nil_form_cannot_supply_behavior_properties() {
+        let body = r#"<AutoTitle>true</AutoTitle><ReadOnly>1</ReadOnly><RepostOnWrite>true</RepostOnWrite>
+            <Attributes><Attribute name="Object" id="1"><Type><v8:Type>types:DocumentObject.Order</v8:Type></Type>
+            <MainAttribute>true</MainAttribute></Attribute></Attributes>"#;
+        for flag in ["1", "true", "unknown"] {
+            let facts = read_with_root(&format!(r#"xsi:nil="{flag}""#), body);
+            assert_eq!(facts["values"], json!({}));
+            assert!(matches!(facts["limits"].as_array().unwrap().as_slice(),
+                [limit] if limit.as_str().unwrap().contains("non-nil Form")));
+        }
+        for attrs in [
+            r#"xsi:nil="false""#,
+            r#"xsi:nil="0""#,
+            r#"foreign:nil="true""#,
+        ] {
+            assert_eq!(read_with_root(attrs, body), read_properties(body));
+        }
     }
 
     #[test]
@@ -294,6 +363,42 @@ mod tests {
     }
 
     #[test]
+    fn scoped_properties_require_an_unambiguous_main_attribute_name() {
+        let named = r#"<Attribute name="Объект" id="1"><Type><v8:Type>types:DocumentObject.Order</v8:Type></Type><MainAttribute>1</MainAttribute></Attribute>"#;
+        let duplicate =
+            r#"<Attribute name="ОБЪЕКТ" id="2"><MainAttribute>0</MainAttribute></Attribute>"#;
+        let other = r#"<Attribute name="Other"/>"#;
+        let properties = "<AutoTime>CurrentOrLast</AutoTime><ReadOnly>1</ReadOnly>";
+        for declarations in [
+            format!("{named}{duplicate}"),
+            format!("{duplicate}{named}"),
+            named.replace(r#" name="Объект""#, ""),
+            named.replace("Объект", ""),
+            named.replace("Объект", " "),
+            named.replace("Объект", "1 Bad"),
+            named.replace("Объект", "Obj.Část"),
+            named.replace("Объект", "obj:Část"),
+        ] {
+            let section = format!("<Attributes>{declarations}</Attributes>");
+            for scope in [section.clone(), format!("<BaseForm>{section}</BaseForm>")] {
+                assert_eq!(
+                    read_properties(&format!("{properties}{scope}")),
+                    json!({
+                        "values":{"ReadOnly":true},
+                        "limits":["AutoTime is unreadable: main attribute type could not be confirmed"],
+                    }),
+                );
+            }
+        }
+        let named = named.replace("Объект", "Objednávka_2");
+        let unrelated = format!("<Attributes>{named}{other}{other}</Attributes>");
+        assert_eq!(
+            read_properties(&format!("{properties}{unrelated}")),
+            json!({"values":{"ReadOnly":true,"AutoTime":"CurrentOrLast"},"limits":[]}),
+        );
+    }
+
+    #[test]
     fn scope_uses_only_the_unique_observed_main_attribute() {
         let document_main = r#"<Attribute name="Order" id="1">
             <Type><v8:Type>types:DocumentObject.Order</v8:Type></Type>
@@ -310,6 +415,13 @@ mod tests {
         assert_eq!(from_base["values"]["AutoTime"], "CurrentOrLast");
         assert_eq!(from_base["limits"], json!([]));
 
+        let unicode = read_properties(&format!(
+            "{explicit}<Attributes>{}</Attributes>",
+            document_main.replace(".Order", ".Objednávka_2")
+        ));
+        assert_eq!(unicode["values"], json!({"AutoTime":"CurrentOrLast"}));
+        assert_eq!(unicode["limits"], json!([]));
+
         let ambiguous = [
             format!("<Attributes>{document_main}{catalog_main}</Attributes>"),
             format!(
@@ -317,6 +429,10 @@ mod tests {
                 document_main.replace("</Type>", "<v8:Type>types:CatalogObject.Goods</v8:Type></Type>")
             ),
             format!("<Attributes>{}</Attributes>", document_main.replace("types:", "foreign:")),
+            format!("<Attributes>{}</Attributes>", document_main.replace(".Order", ".Order.Extra")),
+            format!("<Attributes>{}</Attributes>", document_main.replace(".Order", ".")),
+            format!("<Attributes>{}</Attributes>", document_main.replace(".Order", "")),
+            format!("<Attributes>{}</Attributes>", document_main.replace(".Order", ".1Order")),
             format!(
                 "<BaseForm><Attributes>{document_main}</Attributes></BaseForm><Attributes>{}</Attributes>",
                 catalog_main.replace(">1<", ">unknown<")
