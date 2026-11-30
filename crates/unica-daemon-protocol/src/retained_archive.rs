@@ -5,7 +5,6 @@ mod closure;
 mod location;
 mod refusal;
 mod startup;
-#[cfg(windows)]
 mod windows;
 #[cfg(any(test, feature = "test-support"))]
 pub use startup::official_predecessor_for_test;
@@ -18,7 +17,6 @@ mod tests;
 
 use crate::client_v5::{TaskObservationStage, TaskObservationTimer, V5TaskExchangeError};
 use crate::identity::CoreIdentity;
-#[cfg(not(windows))]
 use crate::legacy_fence;
 use crate::legacy_fence::LegacyFenceRequest;
 use crate::protocol_v5::V5DaemonErrorCode as Code;
@@ -38,7 +36,9 @@ use unica_execution::retained_history::{
     V5_RETAINED_TASK_CODEC,
 };
 use unica_execution_contract::invocation::TaskId;
-use unica_workspace::state_fs::{self, FileIdentity, PublishMode, Stage, StateDirectory};
+use unica_workspace::state_fs::{
+    self, FileIdentity, HistoryNamespaceFence, PublishMode, Stage, StateDirectory,
+};
 use uuid::Uuid;
 type CapacityCheck = fn(&state_fs::StateHandle) -> io::Result<bool>;
 
@@ -290,8 +290,10 @@ fn publish(
     publisher: Option<refusal::Publisher<'_>>,
 ) -> io::Result<()> {
     check_time(cutoff)?;
-    #[cfg(windows)]
-    state_fs::verify_history_namespace_parent(provider)?;
+    let fence = state_fs::history_namespace_fence()?;
+    if fence == HistoryNamespaceFence::InPlaceAcl {
+        state_fs::verify_in_place_history_parent(provider)?;
+    }
     vault.verify_owner_only()?;
     let handle = state_fs::open_state_ownership_lock(
         &vault.open_retained_handle()?,
@@ -391,10 +393,14 @@ fn publish(
             Ok(manifest)
         })
     };
-    #[cfg(not(windows))]
-    let manifest = prepare_posix_archive(provider, vault, &origin, cutoff, admit)?;
-    #[cfg(windows)]
-    let manifest = windows::prepare_archive(provider, vault, origin, expected, cutoff, admit)?;
+    let manifest = match fence {
+        HistoryNamespaceFence::ExchangeNames => {
+            prepare_exchanged_archive(provider, vault, &origin, cutoff, admit)?
+        }
+        HistoryNamespaceFence::InPlaceAcl => {
+            windows::prepare_archive(provider, vault, origin, expected, cutoff, admit)?
+        }
+    };
     let origin = manifest.origin.clone();
     let digest = manifest.digest()?;
     verify_committed_seal(provider, vault, &origin, &digest, cutoff)
@@ -456,8 +462,7 @@ fn write_archive(
     Ok((generation, identity, bytes_digest))
 }
 
-#[cfg(not(windows))]
-fn prepare_posix_archive(
+fn prepare_exchanged_archive(
     provider: &StateDirectory,
     vault: &StateDirectory,
     origin: &Origin,
@@ -492,19 +497,22 @@ fn prepare_posix_archive(
     Ok(manifest)
 }
 
-#[cfg(not(windows))]
 fn verify_committed_seal(
     provider: &StateDirectory,
-    _vault: &StateDirectory,
+    vault: &StateDirectory,
     origin: &Origin,
     digest: &ArtifactSha256,
-    _cutoff: Instant,
+    cutoff: Instant,
 ) -> io::Result<FileIdentity> {
-    legacy_fence::verify_committed_marker(provider, &origin.fence_request(), digest)
+    match state_fs::history_namespace_fence()? {
+        HistoryNamespaceFence::ExchangeNames => {
+            legacy_fence::verify_committed_marker(provider, &origin.fence_request(), digest)
+        }
+        HistoryNamespaceFence::InPlaceAcl => {
+            windows::verify_committed_seal(provider, vault, origin, digest, cutoff)
+        }
+    }
 }
-
-#[cfg(windows)]
-use windows::verify_committed_seal;
 
 enum Lookup {
     Found(V5DaemonTaskSnapshot),
@@ -685,8 +693,7 @@ pub(crate) fn task_result(
     };
     let result = (|| {
         // No archive can have a committed writer fence on an unsupported host.
-        #[cfg(not(windows))]
-        if let Err(error) = state_fs::check_directory_file_exchange_support() {
+        if let Err(error) = state_fs::history_namespace_fence() {
             return Err(if error.kind() == io::ErrorKind::Unsupported {
                 V5ArchiveReadError::NotFound
             } else {

@@ -1,3 +1,5 @@
+#![cfg(windows)]
+
 use super::frontend_process::{
     endpoint_path, make_stdio_workspace, product_command, spawn_owned_daemon_command, wait_until,
     OwnedProcess, StdioFrontend,
@@ -44,8 +46,15 @@ struct OriginFixture {
 
 impl Drop for OriginFixture {
     fn drop(&mut self) {
-        state_fs::restore_windows_history_fixture(&self.provider, &self.name, self.id)
-            .expect("restore only the isolated legacy fixture after the daemon exits");
+        if let Err(error) =
+            state_fs::restore_in_place_history_fixture(&self.provider, &self.name, self.id)
+        {
+            if std::thread::panicking() {
+                eprintln!("restore isolated legacy origin after the daemon exits: {error}");
+            } else {
+                panic!("restore isolated legacy origin after the daemon exits: {error}");
+            }
+        }
     }
 }
 
@@ -222,7 +231,7 @@ fn a_busy_stage_does_not_hide_a_later_windows_task_or_repeat_a_stored_execution(
     fs::write(&unknown, b"uninventoried bytes").unwrap();
     assert!(!vault.join("index-v1.json").exists());
     assert_eq!(
-        state_fs::observe_windows_history_origin(&provider, &fixture.name).unwrap(),
+        state_fs::observe_in_place_history_origin(&provider, &fixture.name).unwrap(),
         (fixture.id, false)
     );
     drop(held);
@@ -256,7 +265,7 @@ fn a_busy_stage_does_not_hide_a_later_windows_task_or_repeat_a_stored_execution(
     assert_eq!(fs::read(&unknown).unwrap(), b"uninventoried bytes");
     assert!(vault.join("index-v1.json").is_file());
     assert_eq!(
-        state_fs::observe_windows_history_origin(&provider, &fixture.name).unwrap(),
+        state_fs::observe_in_place_history_origin(&provider, &fixture.name).unwrap(),
         (fixture.id, true)
     );
     assert!(DaemonStateDirectory::open(provider.path(), &origin).is_err());

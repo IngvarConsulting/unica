@@ -6,7 +6,7 @@ use unica_workspace::paths::{
     host_directory_child_names_equal, host_filesystem_case_sensitive, normalize_path_identity,
     path_starts_with_host_root,
 };
-use unica_workspace::state_fs::{self, StateDirectory};
+use unica_workspace::state_fs::{self, HistoryNamespaceFence, StateDirectory};
 
 fn unsafe_location() -> io::Error {
     io::Error::new(
@@ -59,6 +59,7 @@ fn open_vault(
     let base = vault_parent.parent().ok_or_else(unsafe_location)?;
     let name = vault_parent.file_name().ok_or_else(unsafe_location)?;
     let before = check_boundaries(vault_parent, excluded)?;
+    let fence = state_fs::history_namespace_fence()?;
     // Only the product's .unica directory may be missing above the archive.
     // The home and any caller-supplied test parent must already exist.
     let base = if base.file_name() == Some(OsStr::new(".unica")) {
@@ -66,20 +67,19 @@ fn open_vault(
         // The old direct frontend creates ~/.unica under the user's umask.
         // It can be traversable while only its owner can replace child names.
         let base = open_child(&home, OsStr::new(".unica"), create)?;
-        #[cfg(not(windows))]
-        state_fs::verify_directory_file_exchange_parent(&base)?;
+        if fence == HistoryNamespaceFence::ExchangeNames {
+            state_fs::verify_directory_file_exchange_parent(&base)?;
+        }
         base
     } else {
         StateDirectory::open(base)?
     };
-    #[cfg(windows)]
-    if create {
-        state_fs::verify_history_namespace_parent(&base)?;
+    if create && fence == HistoryNamespaceFence::InPlaceAcl {
+        state_fs::verify_in_place_history_parent(&base)?;
     }
     let root = private_child(&base, name, create)?;
-    #[cfg(windows)]
-    if !create {
-        state_fs::verify_history_namespace_parent(&base)?;
+    if !create && fence == HistoryNamespaceFence::InPlaceAcl {
+        state_fs::verify_in_place_history_parent(&base)?;
     }
     let id = u128::from_be_bytes(provider.identity().stable_bytes());
     let bound = private_child(&root, OsStr::new(&format!("{id:032x}")), create)?;

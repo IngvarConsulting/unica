@@ -11,7 +11,7 @@ use std::time::Instant;
 use unica_execution::receipt_ledger::{request_scope_hash, RequestScopeHash};
 use unica_execution::retained_history::{inspect_v5_archive_origin, V5ArchiveReadError};
 use unica_execution_contract::invocation::TaskId;
-use unica_workspace::state_fs::{self, PublishMode, StateDirectory};
+use unica_workspace::state_fs::{self, HistoryNamespaceFence, PublishMode, StateDirectory};
 use uuid::Uuid;
 
 #[derive(Clone, Copy)]
@@ -104,8 +104,9 @@ fn source_stamp(provider: &StateDirectory, origin: &Origin) -> io::Result<Option
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(_) => {}
     }
-    #[cfg(windows)]
-    if state_fs::observe_windows_history_origin(provider, live).is_ok_and(|(_, sealed)| sealed) {
+    if state_fs::history_namespace_fence()? == HistoryNamespaceFence::InPlaceAcl
+        && state_fs::observe_in_place_history_origin(provider, live).is_ok_and(|(_, sealed)| sealed)
+    {
         // A refusal predates the ACL transition. It cannot stand in for the
         // pending archive publication or attest its task membership.
         return Ok(None);

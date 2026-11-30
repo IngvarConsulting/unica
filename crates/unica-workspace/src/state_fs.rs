@@ -6,6 +6,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::Path;
 
+pub use crate::platform::filesystem::history::HistoryNamespaceFence;
 pub use crate::platform::filesystem::namespace_exchange::check_directory_file_exchange_support;
 pub use crate::platform::filesystem::retained_tree_removal::StateTreeRemovalError;
 pub use crate::platform::filesystem::FileIdentity;
@@ -574,12 +575,13 @@ pub fn flush_directory(directory: &StateDirectory) -> io::Result<()> {
 
 /// These operations are restricted to durable publication of retained history.
 /// The execution-store prototype keeps its own platform admission.
-#[cfg(windows)]
-pub fn verify_history_namespace_parent(directory: &StateDirectory) -> io::Result<()> {
+pub fn history_namespace_fence() -> io::Result<HistoryNamespaceFence> {
+    filesystem::history::namespace_fence()
+}
+
+pub fn verify_in_place_history_parent(directory: &StateDirectory) -> io::Result<()> {
     directory.validate_named_identity()?;
-    filesystem::windows_history::verify_namespace_parent(
-        &directory.retained.try_clone_directory()?,
-    )?;
+    filesystem::history::verify_namespace_parent(&directory.retained.try_clone_directory()?)?;
     directory.validate_named_identity()
 }
 
@@ -597,63 +599,51 @@ pub fn flush_history_directory(directory: &StateDirectory) -> io::Result<()> {
 
 pub fn flush_history_file(file: &StateFile) -> io::Result<()> {
     file.validate_named_identity()?;
-    #[cfg(windows)]
-    filesystem::windows_history::flush_regular(&file.retained.try_clone_file()?)?;
-    #[cfg(not(windows))]
-    file.open_retained_handle()?.sync_all()?;
+    filesystem::history::flush_regular(&file.retained.try_clone_file()?)?;
     file.validate_named_identity()
 }
 
-#[cfg(windows)]
 pub fn open_existing_history_lock(parent: &StateHandle, name: &OsStr) -> io::Result<StateHandle> {
-    physical::open_existing_lock(&parent.file, name).map(|file| StateHandle { file })
+    filesystem::history::open_existing_lock(&parent.file, name).map(|file| StateHandle { file })
 }
 
-#[cfg(windows)]
-pub fn observe_windows_history_origin(
+pub fn observe_in_place_history_origin(
     parent: &StateDirectory,
     name: &OsStr,
 ) -> io::Result<(FileIdentity, bool)> {
     parent.validate_named_identity()?;
-    let origin =
-        filesystem::windows_history::observe(&parent.retained.try_clone_directory()?, name)?;
+    let origin = filesystem::history::observe(&parent.retained.try_clone_directory()?, name)?;
     parent.validate_named_identity()?;
     Ok(origin)
 }
 
-#[cfg(windows)]
-pub fn seal_windows_history_origin(
+pub fn seal_in_place_history_origin(
     parent: &StateDirectory,
     name: &OsStr,
     expected: FileIdentity,
 ) -> io::Result<()> {
     parent.validate_named_identity()?;
-    filesystem::windows_history::seal(&parent.retained.try_clone_directory()?, name, expected)?;
+    filesystem::history::seal(&parent.retained.try_clone_directory()?, name, expected)?;
     parent.validate_named_identity()
 }
 
-#[cfg(all(windows, any(test, feature = "test-support")))]
-pub fn restore_windows_history_fixture(
+#[cfg(any(test, feature = "test-support"))]
+pub fn restore_in_place_history_fixture(
     parent: &StateDirectory,
     name: &OsStr,
     expected: FileIdentity,
 ) -> io::Result<()> {
     parent.validate_named_identity()?;
-    filesystem::windows_history::restore_fixture(
-        &parent.retained.try_clone_directory()?,
-        name,
-        expected,
-    )
+    filesystem::history::restore_fixture(&parent.retained.try_clone_directory()?, name, expected)
 }
 
-#[cfg(windows)]
-pub fn resume_windows_history_seal(
+pub fn resume_in_place_history_seal(
     parent: &StateDirectory,
     name: &OsStr,
     expected: FileIdentity,
 ) -> io::Result<()> {
     parent.validate_named_identity()?;
-    filesystem::windows_history::resume(&parent.retained.try_clone_directory()?, name, expected)?;
+    filesystem::history::resume(&parent.retained.try_clone_directory()?, name, expected)?;
     parent.validate_named_identity()
 }
 

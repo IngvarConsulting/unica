@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 use unica_artifact_delivery::HostTarget;
 use unica_execution::retained_history::V5ArchiveReadError;
-use unica_workspace::state_fs::{self, StateDirectory, StateFile};
+use unica_workspace::state_fs::{self, HistoryNamespaceFence, StateDirectory, StateFile};
 
 /// The immutable v0.17.0 artifacts from b5c5547f. Only the matching launch
 /// form on the current host can nominate a predecessor for automatic archival.
@@ -40,10 +40,19 @@ pub(super) fn official_predecessor(own: &CoreIdentity) -> Option<CoreIdentity> {
     (&origin != own).then_some(origin)
 }
 
-#[cfg(not(windows))]
 fn has_namespace(provider: &StateDirectory, origin: &CoreIdentity) -> io::Result<bool> {
     let name = format!("daemon-p5-{origin}");
     let name = OsStr::new(&name);
+    if state_fs::history_namespace_fence()? == HistoryNamespaceFence::InPlaceAcl {
+        return match state_fs::observe_in_place_history_origin(provider, name) {
+            Ok(_) => {
+                state_fs::verify_in_place_history_parent(provider)?;
+                Ok(true)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        };
+    }
     match provider.retain_directory_child(name) {
         Ok(source) => source.verify_owner_only()?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -55,19 +64,6 @@ fn has_namespace(provider: &StateDirectory, origin: &CoreIdentity) -> io::Result
         }
     }
     Ok(true)
-}
-
-#[cfg(windows)]
-fn has_namespace(provider: &StateDirectory, origin: &CoreIdentity) -> io::Result<bool> {
-    let name = format!("daemon-p5-{origin}");
-    match state_fs::observe_windows_history_origin(provider, OsStr::new(&name)) {
-        Ok(_) => {
-            state_fs::verify_history_namespace_parent(provider)?;
-            Ok(true)
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
-    }
 }
 
 pub fn prepare_official_predecessor(
@@ -260,9 +256,13 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().canonicalize().unwrap();
         let provider = StateDirectory::open(&path).unwrap();
-        #[cfg(windows)]
-        let provider =
-            state_fs::create_history_directory(&provider, OsStr::new("isolated-provider")).unwrap();
+        let provider = if state_fs::history_namespace_fence().unwrap()
+            == HistoryNamespaceFence::InPlaceAcl
+        {
+            state_fs::create_history_directory(&provider, OsStr::new("isolated-provider")).unwrap()
+        } else {
+            provider
+        };
         let origin = predecessor(HostTarget::LinuxX64, false).unwrap();
         let source = crate::identity::DaemonStateDirectory::open(provider.path(), &origin).unwrap();
         let contents = || {
