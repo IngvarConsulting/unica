@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use unica_execution_contract::mutation::MutationData;
 use unica_metadata::support_state::ObjectSupportData as DomainObjectSupportData;
+pub mod command_composition;
+
 /// Typed answer of `unica.form.info` (ADR-0023). The report sliced a form into
 /// numbered lines and hid deep pages behind `-Expand`; the data carries the
 /// whole form at once, so a caller never has to ask for the rest.
@@ -39,6 +41,9 @@ pub struct FormInfoData {
     pub commands: Vec<FormInfoCommand>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conditional_appearance: Option<FormInfoConditionalAppearance>,
+    /// Explicit root command settings used by the canonical form view.
+    #[serde(skip)]
+    pub command_composition: command_composition::FormCommandComposition,
     /// Parsed semantic context retained for the hidden V13 event projector.
     /// V12 `form.info` keeps its established public JSON shape.
     #[serde(skip)]

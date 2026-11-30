@@ -14,6 +14,14 @@ use unica_metadata::validation_subject::MetadataChildProfile;
 use unica_refusal::{RefusalCode, RefusalDetail};
 use unica_source_contract::SourceSetKind;
 
+pub(crate) fn form_view_payload(data: &FormInfoData) -> serde_json::Result<Value> {
+    let mut payload = serde_json::to_value(data)?;
+    if !data.command_composition.is_empty() {
+        payload["commandComposition"] = serde_json::to_value(&data.command_composition)?;
+    }
+    Ok(payload)
+}
+
 impl ProviderReadAuthority {
     pub(crate) fn form_metadata_payload(
         &self,
@@ -44,7 +52,7 @@ impl ProviderReadAuthority {
         platform_line: Option<unica_source_contract::format_identity::PlatformLine>,
         checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
     ) -> Result<Value, ViewError> {
-        serde_json::to_value(self.form_data(target, platform_line, checkpoint)?)
+        form_view_payload(&self.form_data(target, platform_line, checkpoint)?)
             .map_err(|error| ViewError::new(RefusalCode::ProviderUnavailable, error.to_string()))
     }
 

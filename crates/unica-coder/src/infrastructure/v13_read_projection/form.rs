@@ -28,6 +28,7 @@ pub(super) const PAYLOAD_KEYS: &[&str] = &[
     "autoCommandBar",
     "commandBarLocation",
     "conditionalAppearance",
+    "commandComposition",
     "localizedProperties",
     "localizedLimits",
     "elements",
@@ -101,7 +102,7 @@ pub(super) fn project_form(
         .first()
         .is_some_and(|part| part.kind() == NodeKind::Setting)
     {
-        return super::form_appearance::project(address, payload, suffix);
+        return super::form_settings::project(address, payload, suffix);
     }
     if let Some(events) = semantic_events.filter(|_| {
         suffix
@@ -148,11 +149,9 @@ pub(super) fn project_form(
                 (count > 0).then(|| BranchRef::new(format!("{}.{}", address, kind.as_str()), count))
             })
             .collect::<Vec<_>>();
-        if payload
-            .get("conditionalAppearance")
-            .is_some_and(Value::is_object)
-        {
-            branches.push(BranchRef::new(format!("{address}.Setting"), 1));
+        let settings = super::form_settings::setting_count(payload);
+        if settings > 0 {
+            branches.push(BranchRef::new(format!("{address}.Setting"), settings));
         }
         return Ok(NodeViewData::Node(
             NodeView::new(
