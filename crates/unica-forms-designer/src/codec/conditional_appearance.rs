@@ -434,7 +434,20 @@ fn fact(
     }
 }
 
-pub(super) fn read(root: Node<'_, '_>) -> Option<FormInfoConditionalAppearance> {
+pub(super) fn read(
+    root: Node<'_, '_>,
+    form_limits: &mut Vec<String>,
+) -> Option<FormInfoConditionalAppearance> {
+    if root
+        .attribute((XSI, "nil"))
+        .is_some_and(|value| !matches!(value.trim_matches([' ', '\t', '\r', '\n']), "false" | "0"))
+    {
+        form_limits.push(
+            "ConditionalAppearance: корень Form помечен xsi:nil или значение xsi:nil недопустимо"
+                .into(),
+        );
+        return None;
+    }
     let attrs = children(root).find(|n| n.has_tag_name((FORM, "Attributes")))?;
     let mut containers = children(attrs).filter(|n| n.tag_name().name() == "ConditionalAppearance");
     let container = containers.next()?;

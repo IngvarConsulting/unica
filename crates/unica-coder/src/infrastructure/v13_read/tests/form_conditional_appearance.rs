@@ -447,3 +447,63 @@ fn form_conditional_appearance_reads_platform_value_kinds_and_rule_presentation(
         );
     }
 }
+
+#[test]
+fn form_conditional_appearance_requires_a_non_nil_form() {
+    let xml = XML
+        .replace("xmlns:xsi=", "xmlns:instance=")
+        .replace("xsi:type=", "instance:type=");
+    for nil in ["true", "1", "invalid", "&#160;0"] {
+        let fixture = appearance_fixture(&xml.replacen(
+            "<Form ",
+            &format!(r#"<Form instance:nil="{nil}" "#),
+            1,
+        ));
+        let owner = read(&fixture, FORM);
+        assert!(
+            owner["limits"]
+                .as_array()
+                .is_some_and(|limits| limits.iter().any(|limit| {
+                    limit.as_str().is_some_and(|reason| {
+                        reason.contains("xsi:nil") && reason.contains("ConditionalAppearance")
+                    })
+                })),
+            "{nil}: {owner}"
+        );
+        assert!(!owner["branches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|branch| branch["at"] == format!("{FORM}.Setting")));
+        for suffix in [
+            "Setting",
+            "Setting.ConditionalAppearance",
+            "Setting.ConditionalAppearance.Item",
+            "Setting.ConditionalAppearance.Item.Rule1",
+        ] {
+            let at = format!("{FORM}.{suffix}");
+            let result = fixture.view_service().view(ViewRequest::new(&at).unwrap());
+            assert!(!result.ok && result.data.is_none(), "{nil}: {at}");
+            assert_eq!(super::refusal_codes(&result), ["not_found"], "{nil}: {at}");
+        }
+        assert_eq!(
+            read(&fixture, &format!("{FORM}.Metadata"))["kind"],
+            "Metadata"
+        );
+    }
+
+    for attrs in [
+        r#"instance:nil=" &#9;false&#13;""#,
+        r#"instance:nil="0""#,
+        r#"xmlns:other="urn:other" other:nil="true""#,
+    ] {
+        let fixture = appearance_fixture(&xml.replacen("<Form ", &format!("<Form {attrs} "), 1));
+        assert!(read(&fixture, FORM).get("limits").is_none(), "{attrs}");
+        let rule = read(&fixture, &format!("{SETTING}.Item.Rule1"));
+        assert_eq!(
+            fact(&rule, "appearance")[0]["value"]["value"],
+            "win:DisabledText",
+            "{attrs}"
+        );
+    }
+}

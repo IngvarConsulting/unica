@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:dcsset="http://v8.1c.ru/8.1/data-composition-system/settings"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:nil="true" version="2.20">
+  <Attributes>
+    <ConditionalAppearance>
+      <dcsset:item><dcsset:use>false</dcsset:use></dcsset:item>
+    </ConditionalAppearance>
+  </Attributes>
+</Form>
