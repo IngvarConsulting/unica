@@ -160,12 +160,15 @@ fn a_fenced_partial_copy_resumes_without_overwriting_unknown_bytes_or_publishing
     };
     let cutoff = Instant::now() + Duration::from_secs(10);
     let capacity = closure::directory(&source, OsStr::new("capacity-observation")).unwrap();
+    publish_json(
+        &capacity,
+        "snapshot-v1.json",
+        &serde_json::json!({"schemaVersion":99}),
+        PublishMode::CreateNew,
+    )
+    .unwrap();
     let unknown = capacity
-        .create_regular_child_atomically(
-            OsStr::new(".stage.probe"),
-            OsStr::new("snapshot-v1.json"),
-            br#"{"schemaVersion":99}"#,
-        )
+        .retain_regular_child(OsStr::new("snapshot-v1.json"))
         .unwrap();
     publish_json(
         &vault,
@@ -180,7 +183,12 @@ fn a_fenced_partial_copy_resumes_without_overwriting_unknown_bytes_or_publishing
     assert_eq!(failure.kind(), io::ErrorKind::Other);
     source.validate_named_identity().unwrap();
     assert!(!vault.path().join("index-v1.json").exists());
-    assert!(publish(&provider, &vault, &core, cutoff, |_| Ok(false), None).is_err());
+    let refused = publish(&provider, &vault, &core, cutoff, |_| Ok(false), None).unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(
+        refused.to_string(),
+        "unsupported capacity observation in legacy history"
+    );
     source.validate_named_identity().unwrap();
     assert!(!vault.path().join("index-v1.json").exists());
     unknown.remove_named_identity().unwrap();
@@ -192,23 +200,42 @@ fn a_fenced_partial_copy_resumes_without_overwriting_unknown_bytes_or_publishing
     let raw = closure::directory(&generation, OsStr::new("raw")).unwrap();
     let copied = closure::directory(&raw, OsStr::new("receipts")).unwrap();
     let temporary = OsStr::new(".stage.generation");
-    copied
-        .create_regular_child_atomically(OsStr::new(".stage.probe"), temporary, b"foreign")
-        .unwrap();
-    assert!(publish(&provider, &vault, &core, cutoff, |_| Ok(false), None).is_err());
-    let wrong = copied.retain_regular_child(temporary).unwrap();
-    assert_eq!(wrong.read_bounded(7).unwrap(), b"foreign");
+    // Leave the same private stage a real interrupted copy would leave.
+    let interrupt = |bytes: &[u8]| {
+        use std::os::unix::fs::PermissionsExt;
+        let mut stage = Stage::create(&copied, temporary).unwrap();
+        stage.write_all(bytes).unwrap();
+        drop(stage.seal().unwrap());
+        let staged = copied.retain_regular_child(temporary).unwrap();
+        let reader = staged.open_named_identity_for_read().unwrap();
+        reader.verify_owner_only().unwrap();
+        assert_eq!(
+            reader.metadata().unwrap().permissions().mode() & 0o7777,
+            0o600
+        );
+        staged
+    };
+    assert!(original_bytes.len() > 1);
+    let different = [original_bytes[0] ^ 1];
+    let wrong = interrupt(&different);
+    let refused = publish(&provider, &vault, &core, cutoff, |_| Ok(false), None).unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(
+        refused.to_string(),
+        "unknown bytes in an interrupted archive stage"
+    );
+    wrong.validate_named_identity().unwrap();
+    assert_eq!(wrong.read_bounded(1).unwrap(), different);
     assert!(state.path().is_file(), "the original name remains fenced");
     assert!(!vault.path().join("index-v1.json").exists());
     wrong.remove_named_identity().unwrap();
-    copied
-        .create_regular_child_atomically(
-            OsStr::new(".stage.probe"),
-            temporary,
-            &original_bytes[..1],
-        )
-        .unwrap();
+    let matching = interrupt(&original_bytes[..1]);
     publish(&provider, &vault, &core, cutoff, |_| Ok(false), None).unwrap();
+    assert_eq!(
+        copied.retain_regular_child(temporary).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(matching.hard_link_count().unwrap(), 0);
     let (index, id, _) = load::<Index>(&vault, "index-v1.json", cutoff).unwrap();
     assert_eq!(index.archives.len(), 1);
     assert_eq!(index.archives[0].origin, origin);
