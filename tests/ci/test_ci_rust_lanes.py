@@ -128,6 +128,37 @@ class RustLaneTests(unittest.TestCase):
                     self.assertNotIn(forbidden, command)
                 self.assertIn("hash:1/2", command)
 
+    def test_archives_share_the_build_cache_and_workspace_but_extract_distinct_binaries(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary).resolve()
+            root = base / "checkout"
+            for configured in (None, str(base / "external-cache"), "relative-cache"):
+                with self.subTest(configured=configured), patch.dict(os.environ):
+                    if configured is None:
+                        os.environ.pop("CARGO_TARGET_DIR", None)
+                        expected_target = root / "target"
+                    else:
+                        os.environ["CARGO_TARGET_DIR"] = configured
+                        expected_target = root / configured / "target"
+                    prepared = base / "archives"
+                    targets = {}
+                    for lane in lanes.LANES:
+                        archive = prepared / lane / "tests.tar.zst"
+                        build = lanes.archive_command(lane, archive, root)
+                        targets[lane] = Path(build[build.index("--target-dir") + 1])
+                        for action in ("list", "run"):
+                            command = lanes.reuse_command(action, root, archive, lane, "release")
+                            self.assertEqual(Path(command[command.index("--workspace-remap") + 1]), root)
+                            extract = Path(command[command.index("--extract-to") + 1]) / "target"
+                            if lane == "ordinary":
+                                # The process tests embed Cargo's absolute path to the product.
+                                self.assertEqual(extract, targets[lane])
+                            else:
+                                self.assertEqual(extract, archive.parent / "target")
+                                self.assertNotEqual(extract, targets["ordinary"])
+                    self.assertEqual(targets["ordinary"], targets["receipt"])
+                    self.assertEqual(targets["ordinary"], expected_target)
+
     def test_shards_must_cover_complete_nonempty_plan_exactly_once(self):
         plan = manifest()
         lanes.validate_partition(plan["inventory"], plan["shards"])
