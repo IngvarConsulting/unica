@@ -174,6 +174,21 @@ fn packaged_core_digest() -> Option<String> {
     Some(manifest.target(target).ok()?.asset.sha256.clone())
 }
 
+/// Use the same verified launch fingerprint as the current daemon. An unreadable
+/// manifest cannot turn a packaged upgrade into a direct-executable migration.
+pub(crate) fn packaged_history_origin(own: &CoreIdentity) -> Option<bool> {
+    if BUILD_IDENTITY.get() != Some(own) {
+        return None;
+    }
+    if std::env::var_os(RUNTIME_MANIFEST_ENV).is_some_and(|path| !path.is_empty()) {
+        let fingerprint = packaged_core_digest()?;
+        return (CoreIdentity::for_build(&format!("release:{fingerprint}")) == *own)
+            .then_some(true);
+    }
+    let executable = std::env::current_exe().ok()?;
+    (build_identity_of_executable(&executable).ok()? == *own).then_some(false)
+}
+
 impl FromStr for CoreIdentity {
     type Err = String;
 

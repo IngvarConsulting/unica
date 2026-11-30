@@ -20,9 +20,23 @@ fn task_restart_daemon_process_fixture() {
 }
 
 fn spawn_task_daemon(state: &Path, control: &Path) -> OwnedProcess {
+    spawn_task_daemon_command(
+        Command::new(std::env::current_exe().unwrap()),
+        state,
+        control,
+        production_identity(),
+    )
+}
+
+pub(super) fn spawn_task_daemon_command(
+    mut command: Command,
+    state: &Path,
+    control: &Path,
+    identity: &str,
+) -> OwnedProcess {
     std::fs::create_dir_all(state).unwrap();
     let process = OwnedProcess(
-        Command::new(std::env::current_exe().unwrap())
+        command
             .args([
                 "--exact",
                 "frontend_restart::task_restart_daemon_process_fixture",
@@ -31,7 +45,7 @@ fn spawn_task_daemon(state: &Path, control: &Path) -> OwnedProcess {
             ])
             .env("UNICA_TASK_RESTART_STATE", state)
             .env("UNICA_TASK_RESTART_CONTROL", control)
-            .env("UNICA_TASK_RESTART_IDENTITY", production_identity())
+            .env("UNICA_TASK_RESTART_IDENTITY", identity)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
@@ -41,7 +55,7 @@ fn spawn_task_daemon(state: &Path, control: &Path) -> OwnedProcess {
     wait_until(
         Duration::from_secs(10),
         || {
-            std::fs::read(endpoint_path(state, production_identity()))
+            std::fs::read(endpoint_path(state, identity))
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
                 .is_some_and(|record| record["pid"] == process.0.id())

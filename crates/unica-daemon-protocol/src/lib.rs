@@ -4,6 +4,7 @@ pub mod identity;
 pub mod lsp_lane;
 mod process_command;
 pub mod protocol_v5;
+pub mod retained_archive;
 pub mod state_collection;
 mod task_observation;
 pub mod transport;
