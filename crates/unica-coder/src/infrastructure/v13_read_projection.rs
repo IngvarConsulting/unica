@@ -751,34 +751,6 @@ pub(super) fn project_configuration_with_counts(
                 // Typed, bounded structures of the root parser travel whole.
                 let mut object = object.clone();
                 if key == "properties" {
-                    const MESSAGES: &str = "mobileApplicationPermissionMessages";
-                    if prop_limit(MESSAGES) == usize::MAX {
-                        if let Some(reason) = limits.iter().find(|limit| {
-                            limit.starts_with(
-                                "source_unreadable: mobileApplicationPermissionMessages:",
-                            )
-                        }) {
-                            return Err(ViewError::detailed(
-                                RefusalDetail::SourceUnreadable,
-                                reason.clone(),
-                            ));
-                        }
-                        if let Some(messages) = object.remove(MESSAGES) {
-                            props.insert(MESSAGES.to_owned(), messages);
-                        }
-                    } else if prop_limit(key) != usize::MAX {
-                        if let Some(messages) = object.remove(MESSAGES) {
-                            place_prop(
-                                &mut object,
-                                &mut limits,
-                                address,
-                                MESSAGES,
-                                &messages,
-                                false,
-                                MESSAGES,
-                            );
-                        }
-                    }
                     object.remove("referenceTargets");
                     object.remove("referenceLimits");
                     for (_, key) in

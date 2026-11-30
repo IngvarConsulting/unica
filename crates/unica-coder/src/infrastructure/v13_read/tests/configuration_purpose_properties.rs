@@ -183,26 +183,33 @@ fn medium_ambiguous_mobile_permission_messages_keep_flags_and_a_visible_limit() 
 }
 
 /// rule: INV.SOURCE.METADATA-NODE-PROPERTIES
+/// rule: INV.SOURCE.LARGE-CONFIGURATION-ROOT-VIEW
 #[test]
-fn medium_mobile_permission_messages_above_overview_budget_are_available_by_property_address() {
+fn medium_configuration_root_returns_full_permission_messages_in_both_readers() {
     let key = "mobileApplicationPermissionMessages";
     let line = unica_source_contract::format_identity::PlatformLine::new(8, 3, 27);
     let content = "Камера".repeat(600);
-    let xml = purpose_configuration_xml()
+    let source = purpose_configuration_xml()
         .replace(">Камера</v8:content>", &format!(">{content}</v8:content>"));
-    let data = view_purpose_configuration(&xml, line);
-    assert!(data["props"]["properties"].get(key).is_none());
-    assert!(data["limits"].as_array().unwrap().iter().any(|value| value
-        .as_str()
-        .unwrap()
-        .contains(&format!("main:Configuration.Props.{key}"))));
-    let full = crate::infrastructure::v13_read_projection::with_whole_prop(key, || {
-        view_purpose_configuration(&xml, line)
-    });
-    assert_eq!(
-        full["props"][key][1]["description"],
-        format!("ru = '{content}'; en = 'Camera'")
-    );
+    let expected = json!([
+        {"permission": "Location", "description": "ru = 'Геопозиция'; en = 'Location'"},
+        {"permission": "Camera", "description": format!("ru = '{content}'; en = 'Camera'")}
+    ]);
+    for padding in [0, 8 * 1024 * 1024] {
+        let xml = source.replace(
+            "</MetaDataObject>",
+            &format!("<!--{}--></MetaDataObject>", "x".repeat(padding)),
+        );
+        let data = view_purpose_configuration(&xml, line);
+        assert_eq!(data["props"]["properties"][key], expected);
+        if let Some(limits) = data.get("limits") {
+            assert!(limits
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|limit| !limit.as_str().unwrap().contains(key)));
+        }
+    }
 }
 
 /// A damaged fact must not become a successful false flag or empty list.

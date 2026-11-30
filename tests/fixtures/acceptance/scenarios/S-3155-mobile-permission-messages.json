@@ -164,14 +164,14 @@
     {
       "tool": "unica.view",
       "args": {
-        "at": "main:Configuration.Props.mobileApplicationPermissionMessages"
+        "at": "main:Configuration"
       },
       "expect": [
         "ok"
       ],
       "assertions": [
         {
-          "pointer": "/data/props/mobileApplicationPermissionMessages",
+          "pointer": "/data/props/properties/mobileApplicationPermissionMessages",
           "eq": [
             {
               "permission": "Location",
@@ -360,6 +360,16 @@
           "eq": "$capture.oneLanguage"
         }
       ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Configuration.Props.mobileApplicationPermissionMessages"
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: invalid logical address; expected <sourceSet>:<Kind>[.<Name>...]: Configuration is the single un-named configuration-root address"
     }
   ]
 }
