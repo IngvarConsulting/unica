@@ -1157,6 +1157,7 @@ pub(crate) fn support_owner_relative(
 ) -> Option<(String, std::path::PathBuf)> {
     use unica_address::address::NodeKind;
     use unica_address::source_target::MetadataAddress;
+    use unica_metadata::applicability::object_copy_collection;
     use unica_source_designer::layout::metadata_descriptor_relative;
 
     let segments = at.segments();
@@ -1165,12 +1166,10 @@ pub(crate) fn support_owner_relative(
         source_kind,
         SourceSetKind::Configuration | SourceSetKind::Extension
     );
-    // A copy into the Document collection writes the configuration's
-    // registration. It only reads the individually addressed source document.
-    let document_collection = source_kind == SourceSetKind::Configuration
-        && owner.kind() == NodeKind::Document
-        && owner.name().is_none();
-    if document_collection
+    // A copy writes the configuration registration and reads the source object.
+    let copy_collection =
+        source_kind == SourceSetKind::Configuration && object_copy_collection(segments).is_some();
+    if copy_collection
         || owner.kind() == NodeKind::Configuration
         || !owner.kind().is_metadata_kind()
     {

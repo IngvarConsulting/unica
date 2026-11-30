@@ -159,6 +159,138 @@ fn public_catalog_copy_publishes_new_owned_ids_and_preserves_the_resource_tree()
     mcp.finish();
 }
 
+/// rule: INV.SAFETY.APPLY-SUPPORT-GATE
+#[test]
+fn public_catalog_copy_obeys_the_lock_of_its_registration_owner() {
+    for (lock_owner, locked_descriptor) in [
+        (true, "Configuration.xml"),
+        (false, "Catalogs/Inspectable.xml"),
+    ] {
+        let root = catalog_fixture("workspace-object-copy");
+        let source = root.path().join("src");
+        let xml = std::fs::read_to_string(source.join(locked_descriptor)).unwrap();
+        let doc = roxmltree::Document::parse(&xml).unwrap();
+        let uuid = doc
+            .root_element()
+            .first_element_child()
+            .unwrap()
+            .attribute("uuid")
+            .unwrap();
+        std::fs::write(
+            root.path().join(".v8-project.json"),
+            r#"{"editingAllowedCheck":"deny"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            source.join("Ext/ParentConfigurations.bin"),
+            format!(
+                "\u{feff}{{6,0,1,dddddddd-dddd-4ddd-8ddd-dddddddddddd,0,33333333-3333-4333-8333-333333333333,\"1.0\",\"Vendor\",\"VendorConf\",3,0,0,{uuid},{uuid}}}"
+            ),
+        )
+        .unwrap();
+        let before = snapshot(&source);
+        let mut mcp = McpProcess::start(root.path());
+        initialize_body_mcp(&mut mcp);
+        let view = mcp.completed_tool_call(call_tool(2, "unica.view", json!({"at": "cf:Catalog"})));
+        assert_eq!(view["ok"], true, "{view:#}");
+        let entry = view["data"]["can"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["op"] == "object.copy")
+            .unwrap();
+        let plan = plan_copy(&mut mcp, 3, "cf:Catalog.Inspectable", "A");
+        assert_eq!(snapshot(&source), before);
+        assert_eq!(
+            (entry["blocked"]["reason"].as_str(), plan["ok"].as_bool()),
+            (lock_owner.then_some("locked"), Some(!lock_owner)),
+            "{locked_descriptor}: Can={entry:#}, preview={plan:#}"
+        );
+        if lock_owner {
+            assert_eq!(plan["diagnostics"][0]["code"], "invalid_state", "{plan:#}");
+            assert!(plan["data"].get("executionToken").is_none(), "{plan:#}");
+        } else {
+            let original = mcp.completed_tool_call(call_tool(
+                4,
+                "unica.view",
+                json!({"at": "cf:Catalog.Inspectable"}),
+            ));
+            assert_eq!(
+                original["data"]["props"]["support"]["reason"], "locked",
+                "{original:#}"
+            );
+            let published = execute(&mut mcp, 5, &plan);
+            assert_eq!(published["data"]["mode"], "published", "{published:#}");
+            let after = snapshot(&source);
+            for (path, bytes) in &before {
+                if path != Path::new("Configuration.xml") {
+                    assert_eq!(after.get(path), Some(bytes), "{path:?}");
+                }
+            }
+            assert!(source.join("Catalogs/A.xml").is_file());
+        }
+        mcp.finish();
+    }
+}
+
+/// rule: INV.SOURCE.BOUND-PREIMAGES
+#[test]
+fn public_catalog_copy_checks_inline_names_within_their_owner() {
+    let root = catalog_fixture("workspace-object-copy");
+    let source = root.path().join("src");
+    let descriptor = source.join("Catalogs/Inspectable.xml");
+    let original = std::fs::read_to_string(&descriptor).unwrap();
+    let doc = roxmltree::Document::parse(&original).unwrap();
+    let row = doc
+        .descendants()
+        .find(|node| node.has_tag_name("TabularSection"))
+        .unwrap()
+        .descendants()
+        .find(|node| node.has_tag_name("Attribute"))
+        .unwrap();
+    let duplicate = original[row.range()]
+        .replacen(
+            row.attribute("uuid").unwrap(),
+            "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            1,
+        )
+        .replacen("<Name>Value</Name>", "<Name>VALUE</Name>", 1);
+    let mut duplicate_row = original.clone();
+    duplicate_row.insert_str(row.range().end, &duplicate);
+    let mut mcp = McpProcess::start(root.path());
+    initialize_body_mcp(&mut mcp);
+    for (id, malformed) in [
+        (
+            2,
+            original.replace("<Name>Amount</Name>", "<Name>CustomCode</Name>"),
+        ),
+        (3, duplicate_row),
+    ] {
+        assert_ne!(malformed, original);
+        std::fs::write(&descriptor, malformed).unwrap();
+        let before = snapshot(&source);
+        let refused = plan_copy(&mut mcp, id, "cf:Catalog.Inspectable", "A");
+        assert_eq!(snapshot(&source), before);
+        assert_eq!(refused["ok"], false, "{refused:#}");
+        assert_eq!(
+            refused["diagnostics"][0]["code"], "invalid_source",
+            "{refused:#}"
+        );
+        assert!(
+            refused["data"].get("executionToken").is_none(),
+            "{refused:#}"
+        );
+    }
+    std::fs::write(
+        &descriptor,
+        original.replace("<Name>Value</Name>", "<Name>CustomCode</Name>"),
+    )
+    .unwrap();
+    let plan = plan_copy(&mut mcp, 4, "cf:Catalog.Inspectable", "A");
+    assert_eq!(plan["ok"], true, "{plan:#}");
+    mcp.finish();
+}
+
 /// rule: INV.SOURCE.BOUND-PREIMAGES
 #[test]
 fn public_catalog_copy_refuses_invalid_inputs_and_stale_plans_before_publication() {

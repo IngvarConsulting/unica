@@ -2,14 +2,14 @@
 //! File admission and publication belong to the source-set planner.
 use crate::configuration::{CF_MD_NS as MD, CF_V8_NS as V8, CF_XR_NS as XR};
 use roxmltree::{Document, Node};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 use unica_address::kinds::NodeKind;
 use unica_metadata::identifier::is_1c_identifier;
 use unica_metadata::validation_subject::{MetadataChildProfile, MetadataTemplateType};
 use unica_source_designer::format_profile::is_writable_root_version;
-use unica_source_designer::registration::seeded_uuid;
+use unica_source_designer::registration::{cf_edit_child_name_key, seeded_uuid};
 use unica_source_designer::roots::root_version_literal;
 use uuid::Uuid;
 
@@ -467,6 +467,7 @@ fn declarations(
             edits,
         )?;
     }
+    let mut inline_names = HashSet::new();
     for n in object.descendants().filter(Node::is_element) {
         let parent = n.parent_element();
         let collection = parent.is_some_and(|p| p.has_tag_name((MD, "ChildObjects")));
@@ -486,6 +487,16 @@ fn declarations(
                 kind.to_ascii_lowercase(),
                 n.tag_name().name()
             ));
+        }
+        if inline && kind == "Catalog" {
+            let owner = parent
+                .and_then(|list| list.parent_element())
+                .ok_or("missing owner of inline catalog member")?;
+            let child_kind = n.tag_name().name();
+            let name = scalar(property_name(n)?)?;
+            if !inline_names.insert((owner.id(), child_kind, cf_edit_child_name_key(&name))) {
+                return Err(format!("duplicate {child_kind} name {name}"));
+            }
         }
         if n == object || inline {
             let attr = n
