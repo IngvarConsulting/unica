@@ -300,6 +300,10 @@ impl DaemonStateDirectory {
         }))
     }
 
+    pub(super) fn directory_handle(&self) -> &File {
+        &self.directory
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
