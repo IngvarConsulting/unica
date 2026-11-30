@@ -177,6 +177,7 @@ pub enum DescriptorPropertyKind {
     /// A set of distinct values of the property's closed enumeration.
     List,
     MobileList,
+    PermissionMessages,
     /// Ordered references to registered objects of the property's target kinds.
     ReferenceList,
     /// A single reference to a registered configuration object.
@@ -290,6 +291,7 @@ descriptor_properties!(
     TypeReductionByConfigurationExtensionMode => ("TypeReductionByConfigurationExtensionMode", "typeReductionByConfigurationExtensionMode", Enum, false, false, false, true),
     ActionOnExtendedConfigurationObjectsMissing => ("ActionOnExtendedConfigurationObjectsMissing", "actionOnExtendedConfigurationObjectsMissing", Parts, false, false, false, true),
     UsedMobileApplicationFunctionalities => ("UsedMobileApplicationFunctionalities", "usedMobileApplicationFunctionalities", List, false, false, true, false),
+    MobileApplicationPermissionMessages => ("MobileApplicationPermissionMessages", "mobileApplicationPermissionMessages", PermissionMessages, false, false, true, false),
     DefaultStyle => ("DefaultStyle", "defaultStyle", Reference, false, false, true, false),
     DefaultInterface => ("DefaultInterface", "defaultInterface", Reference, false, false, true, false),
     DefaultReportAppearanceTemplate => ("DefaultReportAppearanceTemplate", "defaultReportAppearanceTemplate", Reference, false, false, true, false),
@@ -745,6 +747,17 @@ impl PropertiesSite {
                                 "Address of a named {} in this source set. An empty string clears the reference.",
                                 field.reference_kinds()[0].as_str()
                             ),
+                        }),
+                        DescriptorPropertyKind::PermissionMessages => json!({
+                            "type":"array", "uniqueItems":true,
+                            "description":"Supply each permission once to replace its translations. Omitted permissions keep their messages.",
+                            "items":{
+                                "type":"object", "required":["permission","description"], "additionalProperties":false,
+                                "properties":{
+                                    "permission":{"type":"string","enum":crate::configuration::MOBILE_PERMISSION_CODES},
+                                    "description":crate::localized_value_schema()
+                                }
+                            }
                         }),
                         DescriptorPropertyKind::MobileList => {
                             let item = match field {

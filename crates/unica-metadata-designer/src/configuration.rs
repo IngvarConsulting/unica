@@ -1,6 +1,8 @@
 //! Existing configuration Designer algorithms; publication stays with trusted composition.
 mod mobile_functionalities;
-pub(crate) use mobile_functionalities::set_enabled as set_mobile_functionalities;
+pub(crate) use mobile_functionalities::{
+    set_enabled as set_mobile_functionalities, set_messages as set_mobile_permission_messages,
+};
 
 use crate::dialect::root_version::{self, RootVersionReport};
 use roxmltree::Document;
@@ -418,9 +420,6 @@ fn read_cf_purpose_properties(
                 .collect::<Result<Vec<_>, String>>()
         })
         .transpose()?;
-    let used_mobile_application_functionalities = section("UsedMobileApplicationFunctionalities")?
-        .map(mobile_functionalities::read)
-        .transpose()?;
     use unica_metadata::configuration::ConfigurationMobileList;
     use unica_metadata::descriptor_operations::DescriptorProperty;
     let mut mobile_list_limits = Vec::new();
@@ -472,7 +471,7 @@ fn read_cf_purpose_properties(
             }
         }
     }
-    Ok(CfPurposeProperties {
+    let mut purpose = CfPurposeProperties {
         reference_targets,
         reference_limits,
         use_purposes,
@@ -483,9 +482,13 @@ fn read_cf_purpose_properties(
         mobile_application_urls,
         allowed_incoming_share_request_types,
         mobile_list_limits,
-        used_mobile_application_functionalities,
         include_help_in_contents: section("IncludeHelpInContents")?.map(boolean).transpose()?,
-    })
+        ..Default::default()
+    };
+    if let Some(node) = section("UsedMobileApplicationFunctionalities")? {
+        mobile_functionalities::read(node, &mut purpose)?;
+    }
+    Ok(purpose)
 }
 
 /// Whether the line of a dialect has a configuration root `value` of

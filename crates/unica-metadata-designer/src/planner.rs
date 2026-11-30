@@ -2022,8 +2022,10 @@ fn prove_registered_root_reference(
 fn edits_mobile_xml_in_place(
     (property, value): &(DescriptorProperty, DescriptorPropertyValue),
 ) -> bool {
-    matches!(value, DescriptorPropertyValue::Mobile(_))
-        || *property == DescriptorProperty::UsedMobileApplicationFunctionalities
+    matches!(
+        value,
+        DescriptorPropertyValue::Mobile(_) | DescriptorPropertyValue::PermissionMessages(_)
+    ) || *property == DescriptorProperty::UsedMobileApplicationFunctionalities
 }
 
 fn stage_descriptor_properties(
@@ -2703,6 +2705,13 @@ fn stage_descriptor_properties(
                             })?,
                         )
                     }
+                    DescriptorPropertyValue::PermissionMessages(value) => Some(
+                        crate::configuration::set_mobile_permission_messages(&text, value)
+                            .map_err(|message| {
+                                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
+                                    .at_path(format!("ops[{op_index}].args.values.{tag}"))
+                            })?,
+                    ),
                     DescriptorPropertyValue::Mobile(value) => Some(
                         crate::configuration_mobile_lists::replace(&text, *property, value)
                             .map_err(|message| {

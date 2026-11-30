@@ -1185,6 +1185,8 @@ fn project_configuration_state(
         json!(purpose.allowed_incoming_share_request_types);
     payload["properties"]["usedMobileApplicationFunctionalities"] =
         json!(purpose.used_mobile_application_functionalities);
+    payload["properties"]["mobileApplicationPermissionMessages"] =
+        json!(purpose.mobile_application_permission_messages);
     if !property_limits.is_empty() {
         payload["propertyLimits"] = json!(property_limits);
     }
@@ -1406,9 +1408,14 @@ fn parse_configuration_owner(
     purpose_xml
         .write(xml::writer::XmlEvent::end_element())
         .map_err(|error| source_unreadable(&error.to_string()))?;
-    let purpose_xml = String::from_utf8(purpose_xml.into_inner())
+    let mut purpose_xml = String::from_utf8(purpose_xml.into_inner())
         .map_err(|error| source_unreadable(&error.to_string()))?;
     if capture != RootCapture::Registrations {
+        // The first XML reader normalized literal line endings. A remaining CR
+        // came from a character reference; preserve it across the second parse.
+        if purpose_xml.contains('\r') {
+            purpose_xml = purpose_xml.replace('\r', "&#13;");
+        }
         state.purpose =
             unica_metadata_designer::configuration::read_cf_purpose_properties_xml(&purpose_xml)
                 .map_err(|error| source_unreadable(&error))?;
