@@ -13,19 +13,17 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 use unica_artifact_delivery::{extract_verified_tar_gz, sha256_file, HostTarget, RuntimeManifest};
-use unica_daemon_protocol::client_v5::V5DaemonProcessOwner;
 use unica_daemon_protocol::identity::CoreIdentity;
-use unica_daemon_protocol::protocol_v5::{
-    parse_v5_endpoint_record, V5InvocationRequest, V5ServerResponse,
-};
 use unica_daemon_protocol::retained_archive::{
     official_predecessor_for_test, publish_predecessor_for_test,
 };
-use unica_execution::receipt_ledger::V5ToolIdentity;
-use unica_execution::receipt_runtime::response::V5InvocationResponse;
 use unica_workspace::state_fs::{
     create_state_directory_child, open_state_directory_nofollow, StateDirectory,
 };
+
+#[path = "retained_upgrade_peer.rs"]
+mod peer;
+use peer::start_history_fixture;
 
 struct Package {
     core: PathBuf,
@@ -342,58 +340,6 @@ fn updated_frontend_reads_the_previous_builds_terminal_result_in_its_original_wo
     assert_eq!(fs::read_to_string(executions).unwrap(), "execute\n");
 }
 
-fn start_history_fixture(
-    current: &Package,
-    state: &Path,
-    control: &Path,
-    origin: &CoreIdentity,
-) -> (OwnedProcess, V5DaemonProcessOwner) {
-    let mut command = current.command(&std::env::current_exe().unwrap(), None);
-    command.env("UNICA_TASK_RESTART_IDLE_MS", "1000");
-    let process = spawn_task_daemon_command(command, state, control, origin.as_str());
-    let record =
-        parse_v5_endpoint_record(&fs::read(endpoint_path(state, origin.as_str())).unwrap())
-            .unwrap();
-    let owner =
-        V5DaemonProcessOwner::connect_before(record, Instant::now() + Duration::from_secs(5))
-            .unwrap();
-    (process, owner)
-}
-
-fn submit_fixture_task(owner: &mut V5DaemonProcessOwner, workspace: &Path, task: uuid::Uuid) {
-    let task_id = task.to_string().parse().unwrap();
-    let request = V5InvocationRequest::new(
-        uuid::Uuid::new_v4().to_string().parse().unwrap(),
-        task_id,
-        V5ToolIdentity::View,
-        json!({"at":"main:Configuration"})
-            .as_object()
-            .unwrap()
-            .clone(),
-        unica_bootstrap::ResolvedWorkspace::launch_cwd(workspace.to_str().unwrap()),
-        7000,
-    )
-    .unwrap();
-    let V5ServerResponse::Invocation {
-        outcome: V5InvocationResponse::Task { snapshot },
-    } = owner.submit_invocation(request).unwrap()
-    else {
-        panic!("previous daemon did not hand off a durable Task")
-    };
-    assert_eq!(snapshot.task_id(), task_id);
-}
-
-fn fixture_result(owner: &mut V5DaemonProcessOwner, task: uuid::Uuid) -> Value {
-    let snapshot = owner
-        .wait_task_before(
-            task.to_string().parse().unwrap(),
-            5000,
-            Instant::now() + Duration::from_secs(6),
-        )
-        .unwrap();
-    serde_json::to_value(snapshot.completed_result().unwrap()).unwrap()
-}
-
 fn wait_for_fixture_exit(mut process: OwnedProcess) {
     wait_until(
         Duration::from_secs(5),
@@ -431,17 +377,18 @@ fn duplicate_task_id_from_two_origins_denies_only_the_conflicting_result() {
     let b_control = home.join("b-control");
     fs::create_dir(&a_control).unwrap();
     fs::write(a_control.join("result-summary"), "first stored answer").unwrap();
-    let (a, mut a_owner) = start_history_fixture(&current, &state, &a_control, &first);
+    let (a, a_owner) = start_history_fixture(
+        &current,
+        &state,
+        &a_control,
+        &workspace,
+        &first,
+        &[shared, neighbor],
+    );
     for task in [shared, neighbor] {
-        submit_fixture_task(&mut a_owner, &workspace, task);
-        fs::write(a_control.join("release"), b"done").unwrap();
-        assert_eq!(
-            fixture_result(&mut a_owner, task)["summary"],
-            "first stored answer"
-        );
-        fs::remove_file(a_control.join("release")).unwrap();
+        assert_eq!(a_owner.results[&task]["summary"], "first stored answer");
     }
-    drop(a_owner);
+    a_owner.release();
     wait_for_fixture_exit(a);
     let a_source = state.join(format!("daemon-p5-{first}"));
     let a_identity = StateDirectory::open(&a_source).unwrap().identity();
@@ -489,13 +436,15 @@ fn duplicate_task_id_from_two_origins_denies_only_the_conflicting_result() {
     let packaged = Package::install(&home, "0.18.0");
     fs::create_dir(&b_control).unwrap();
     fs::write(b_control.join("result-summary"), "second stored answer").unwrap();
-    let (b, mut b_owner) = start_history_fixture(&packaged, &state, &b_control, &second);
-    submit_fixture_task(&mut b_owner, &workspace, shared);
-    fs::write(b_control.join("release"), b"done").unwrap();
-    assert_eq!(
-        fixture_result(&mut b_owner, shared)["summary"],
-        "second stored answer"
+    let (b, mut b_owner) = start_history_fixture(
+        &packaged,
+        &state,
+        &b_control,
+        &workspace,
+        &second,
+        &[shared],
     );
+    assert_eq!(b_owner.results[&shared]["summary"], "second stored answer");
     let _packaged_daemon = spawn_owned_daemon_command(
         packaged.command(&packaged.core, None),
         &state,
@@ -531,7 +480,7 @@ fn duplicate_task_id_from_two_origins_denies_only_the_conflicting_result() {
     for summary in ["first stored answer", "second stored answer"] {
         assert!(!pending.to_string().contains(summary));
     }
-    b_owner.ping().unwrap();
+    b_owner.ping();
 
     // Hold the existing publisher lock just across A's orderly exit so the
     // baseline includes its final bytes and excludes B's publication attempt.
@@ -546,7 +495,7 @@ fn duplicate_task_id_from_two_origins_denies_only_the_conflicting_result() {
         || lock.try_lock_exclusive().is_ok(),
         "snapshot before the publisher retries",
     );
-    drop(b_owner);
+    b_owner.release();
     wait_for_fixture_exit(b);
     let b_source = state.join(format!("daemon-p5-{second}"));
     let b_identity = StateDirectory::open(&b_source).unwrap().identity();
@@ -612,11 +561,10 @@ fn ordinary_daemon_start_publishes_the_previous_result_after_its_last_client_lea
     // shipped direct executable. Only its operation provider is a fixture.
     let origin = official_predecessor_for_test(HostTarget::current().unwrap(), false).unwrap();
     assert_ne!(origin, current_id);
-    let (mut previous, mut owner) = start_history_fixture(&current, &state, &home, &origin);
     let task_id = uuid::Uuid::new_v4();
-    submit_fixture_task(&mut owner, &workspace, task_id);
-    fs::write(home.join("release"), b"done").unwrap();
-    let before = fixture_result(&mut owner, task_id);
+    let (mut previous, mut owner) =
+        start_history_fixture(&current, &state, &home, &workspace, &origin, &[task_id]);
+    let before = owner.results[&task_id].clone();
     assert_eq!(before["summary"], "provider completed");
     assert!(
         !vault.exists(),
@@ -658,7 +606,7 @@ fn ordinary_daemon_start_publishes_the_previous_result_after_its_last_client_lea
         .receive_response(7, Duration::from_secs(3))
         .expect("zero-wait poll must finish before the transport deadline");
     assert_refusal(&busy["result"], "task_backend_failed", Some("backend_busy"));
-    owner.ping().unwrap();
+    owner.ping();
     reader.send(json!({
         "jsonrpc":"2.0", "id":2, "method":"tools/call",
         "params":tool_params("unica.task.result", args)
@@ -669,9 +617,9 @@ fn ordinary_daemon_start_publishes_the_previous_result_after_its_last_client_lea
             .is_none(),
         "the first read must wait while the old daemon still owns this result"
     );
-    owner.ping().unwrap();
+    owner.ping();
     assert!(previous.0.try_wait().unwrap().is_none());
-    drop(owner);
+    owner.release();
 
     let after = reader
         .receive_response(2, Duration::from_secs(10))
@@ -706,12 +654,11 @@ fn refused_capacity_schema_is_reported_for_known_tasks_until_restart_and_repair(
     let current = Package::direct(&home);
     let identity = current.identity();
     let origin = official_predecessor_for_test(HostTarget::current().unwrap(), false).unwrap();
-    let (previous, mut owner) = start_history_fixture(&current, &state, &home, &origin);
     let task = uuid::Uuid::new_v4();
-    submit_fixture_task(&mut owner, &workspace, task);
-    fs::write(home.join("release"), b"done").unwrap();
-    let original_result = fixture_result(&mut owner, task);
-    drop(owner);
+    let (previous, owner) =
+        start_history_fixture(&current, &state, &home, &workspace, &origin, &[task]);
+    let original_result = owner.results[&task].clone();
+    owner.release();
     wait_for_fixture_exit(previous);
 
     let source = state.join(format!("daemon-p5-{origin}"));
@@ -777,12 +724,17 @@ fn refused_capacity_schema_is_reported_for_known_tasks_until_restart_and_repair(
         "second Task completed",
     )
     .unwrap();
-    let (restarted, mut owner) = start_history_fixture(&current, &state, &restart_control, &origin);
-    submit_fixture_task(&mut owner, &workspace, unknown);
-    fs::write(restart_control.join("release"), b"done").unwrap();
-    let second_result = fixture_result(&mut owner, unknown);
+    let (restarted, owner) = start_history_fixture(
+        &current,
+        &state,
+        &restart_control,
+        &workspace,
+        &origin,
+        &[unknown],
+    );
+    let second_result = owner.results[&unknown].clone();
     assert_eq!(second_result["summary"], "second Task completed");
-    drop(owner);
+    owner.release();
     wait_for_fixture_exit(restarted);
     assert_eq!(
         StateDirectory::open(&source).unwrap().identity(),
