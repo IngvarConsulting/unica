@@ -1,4 +1,5 @@
 use super::*;
+use crate::invocation::normalized_arguments_hash;
 use crate::invocation_store::EpochMillisClock;
 use crate::invocation_store_v5::{
     InvocationStoreV5, NewV5InvocationRecord, V5StartWorkingOutcome, V5TaskIdentity,
@@ -53,7 +54,12 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new(origin: u8, summary: &str) -> Self {
+    fn new(
+        origin: u8,
+        summary: &str,
+        tool: V5ToolIdentity,
+        arguments: &serde_json::Map<String, serde_json::Value>,
+    ) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let parent = StateDirectory::open(&temp.path().canonicalize().unwrap()).unwrap();
         let archive = OsStr::new("archive");
@@ -73,8 +79,8 @@ impl Fixture {
             TaskId::from_str(TASK).unwrap(),
             RequestIdentity::new(
                 core,
-                V5ToolIdentity::View,
-                NormalizedArgumentsHash::from_sha256([3; 32]),
+                tool,
+                normalized_arguments_hash(arguments),
                 request_scope_hash("original workspace").unwrap(),
             ),
         );
@@ -97,7 +103,17 @@ impl Fixture {
     }
 
     fn materialized(origin: u8, summary: &str) -> Self {
-        let mut fixture = Self::new(origin, summary);
+        let arguments = serde_json::json!({
+            "op": "make",
+            "args": { "output": "qa.cf" },
+            "dryRun": false,
+        });
+        let mut fixture = Self::new(
+            origin,
+            summary,
+            V5ToolIdentity::Run,
+            arguments.as_object().unwrap(),
+        );
         let key = &fixture.key;
         let task_id = key.reserved_task_id();
         let invocation = key.invocation_id();
@@ -197,7 +213,12 @@ impl Fixture {
     }
 
     fn receipt_backed(origin: u8, summary: &str) -> Self {
-        let mut fixture = Self::new(origin, summary);
+        let mut fixture = Self::new(
+            origin,
+            summary,
+            V5ToolIdentity::View,
+            &serde_json::Map::new(),
+        );
         fixture.store_receipt_backed(&fixture.key);
         fixture.record_witness();
         fixture
@@ -287,7 +308,6 @@ impl Fixture {
         V5ArchiveReadRequest {
             task_id: self.key.reserved_task_id(),
             request_scope: self.key.request_scope_hash(),
-            workspace_actor: &self.actor,
             now_epoch_ms: TERMINAL + 1,
             cutoff: Instant::now() + Duration::from_secs(10),
         }
@@ -318,11 +338,16 @@ fn directory_bytes(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
 
 /// rule: INV.PKG.RETAINED-HISTORY-READER
 #[test]
-fn reads_the_original_materialized_task_without_changing_archived_bytes() {
+fn reads_the_original_run_result_at_its_scope_without_changing_archived_bytes() {
     let fixture = Fixture::materialized(10, "original result");
+    assert_eq!(fixture.key.tool(), V5ToolIdentity::Run);
     let before = directory_bytes(fixture.root.path());
-    let result =
-        read_sealed_v5_task(&fixture.archive(), &fixture.handle(), fixture.request()).unwrap();
+    let request_scope = request_scope_hash("original workspace").unwrap();
+    let request = V5ArchiveReadRequest {
+        request_scope: &request_scope,
+        ..fixture.request()
+    };
+    let result = read_sealed_v5_task(&fixture.archive(), &fixture.handle(), request).unwrap();
     let V5DaemonTaskSnapshot::Completed {
         task_id,
         invocation_id,
@@ -371,7 +396,7 @@ fn an_unknown_task_schema_is_neither_repaired_nor_read_as_v5() {
 }
 
 #[test]
-fn refuses_unsupported_codec_scope_actor_and_stale_manifest() {
+fn refuses_unsupported_codec_wrong_scope_and_stale_manifest() {
     let fixture = Fixture::materialized(12, "private");
     let mut archive = fixture.archive();
     archive.identity.codec = "unknown archive codec";
@@ -388,25 +413,6 @@ fn refuses_unsupported_codec_scope_actor_and_stale_manifest() {
         Err(V5ArchiveReadError::ScopeMismatch)
     ));
 
-    let actor = SafeIdentityHash::from_sha256([44; 32]);
-    let mut request = fixture.request();
-    request.workspace_actor = &actor;
-    assert!(matches!(
-        read_sealed_v5_task(&fixture.archive(), &fixture.handle(), request),
-        Err(V5ArchiveReadError::ScopeMismatch)
-    ));
-
-    let mut handle = fixture.handle();
-    let mut witness = handle.witness.clone();
-    witness.source_actor = Some(actor.clone());
-    handle.witness = &witness;
-    let mut request = fixture.request();
-    request.workspace_actor = &actor;
-    assert!(matches!(
-        read_sealed_v5_task(&fixture.archive(), &handle, request),
-        Err(V5ArchiveReadError::InvalidHistory)
-    ));
-
     let mut archive = fixture.archive();
     let digest = ArtifactSha256::from_str(&"99".repeat(32)).unwrap();
     archive.identity.manifest_digest = &digest;
@@ -414,6 +420,21 @@ fn refuses_unsupported_codec_scope_actor_and_stale_manifest() {
         read_sealed_v5_task(&archive, &fixture.handle(), fixture.request()),
         Err(V5ArchiveReadError::IdentityMismatch)
     ));
+}
+
+#[test]
+fn rejects_a_replaced_historical_run_actor_despite_the_original_request_scope() {
+    let fixture = Fixture::materialized(22, "original result");
+    let before = directory_bytes(fixture.root.path());
+    let mut handle = fixture.handle();
+    let mut witness = handle.witness.clone();
+    witness.source_actor = Some(SafeIdentityHash::from_sha256([44; 32]));
+    handle.witness = &witness;
+    assert!(matches!(
+        read_sealed_v5_task(&fixture.archive(), &handle, fixture.request()),
+        Err(V5ArchiveReadError::InvalidHistory)
+    ));
+    assert_eq!(directory_bytes(fixture.root.path()), before);
 }
 
 #[test]

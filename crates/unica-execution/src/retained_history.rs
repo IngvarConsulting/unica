@@ -99,10 +99,8 @@ pub enum V5ArchivedTaskStorage {
 
 pub struct V5ArchiveReadRequest<'a> {
     pub task_id: TaskId,
-    /// The current request's independently resolved scope, not the saved key.
+    /// The authenticated observer's independently resolved scope.
     pub request_scope: &'a RequestScopeHash,
-    /// The reader's independently established authority for the original actor.
-    pub workspace_actor: &'a SafeIdentityHash,
     pub now_epoch_ms: u64,
     pub cutoff: Instant,
 }
@@ -153,14 +151,13 @@ pub fn read_sealed_v5_task(
     if handle.witness.storage == Acknowledged {
         return Err(NotFound);
     }
-    let actor = handle
+    // A result request has no original invocation arguments. Its scope is
+    // checked above. The actor is historical evidence for the selected frame.
+    let source_actor = handle
         .witness
         .source_actor
         .as_ref()
         .ok_or(V5ArchiveReadError::UnsupportedAuthority)?;
-    if actor != request.workspace_actor {
-        return Err(V5ArchiveReadError::ScopeMismatch);
-    }
 
     let root = archive.root;
     root.validate_named_identity().map_err(|_| InvalidHistory)?;
@@ -184,7 +181,7 @@ pub fn read_sealed_v5_task(
                 || record.receipt_key_digest != receipt_key_digest(handle.key)
                 || record.tool != handle.key.tool()
                 || &record.normalized_arguments_hash != handle.key.normalized_arguments_hash()
-                || &record.workspace_identity_hash != actor
+                || &record.workspace_identity_hash != source_actor
                 || verify_materialized_terminal(&record, &handle.witness.terminal_digest)?
                     != *expires_at_epoch_ms
             {
