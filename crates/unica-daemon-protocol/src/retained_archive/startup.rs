@@ -1,4 +1,4 @@
-use super::{check_time, legacy_fence, load, location, publish, Index};
+use super::{check_time, legacy_fence, load, location, publish, refusal, Index, RetainedRequest};
 use crate::identity::CoreIdentity;
 use std::ffi::OsStr;
 use std::io;
@@ -59,6 +59,7 @@ fn has_namespace(provider: &StateDirectory, origin: &CoreIdentity) -> io::Result
 pub fn prepare_official_predecessor(
     root: &Path,
     own: &CoreIdentity,
+    instance: &str,
     cutoff: Instant,
     capacity: super::CapacityCheck,
 ) -> io::Result<()> {
@@ -75,7 +76,17 @@ pub fn prepare_official_predecessor(
     }
     check_time(cutoff)?;
     let vault = location::vault(&provider, true)?;
-    publish(&provider, &vault, &origin, cutoff, capacity)
+    let instance = instance
+        .parse()
+        .map_err(|_| super::invalid("invalid publisher instance"))?;
+    publish(
+        &provider,
+        &vault,
+        &origin,
+        cutoff,
+        capacity,
+        Some(refusal::Publisher { own, instance }),
+    )
 }
 
 // resource-limit: daemon.retained-publication-read-poll
@@ -90,17 +101,25 @@ pub fn prepare_official_predecessor(
 // on-reach: Проверяется публикация или достигается исходный срок запроса.
 const PUBLICATION_POLL: Duration = Duration::from_millis(100);
 
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum Publication {
+    Absent,
+    Published,
+    Pending,
+}
+
 /// The cold reader only observes. A proven candidate remains pending until
 /// its index and fence agree or the original request deadline expires.
 pub(super) fn wait_for_publication(
     provider: &StateDirectory,
     origin: &CoreIdentity,
-    cutoff: Instant,
-) -> Result<bool, V5ArchiveReadError> {
+    request: &RetainedRequest<'_>,
+) -> Result<Publication, V5ArchiveReadError> {
     use V5ArchiveReadError::{DeadlineExceeded, InvalidHistory};
     if !has_namespace(provider, origin).map_err(|_| InvalidHistory)? {
-        return Ok(false);
+        return Ok(Publication::Absent);
     }
+    let cutoff = request.cutoff;
     let mut vault = None;
     let mut inspected: Option<StateFile> = None;
     loop {
@@ -115,10 +134,31 @@ pub(super) fn wait_for_publication(
         if let Some(root) = &vault {
             root.validate_named_identity().map_err(|_| InvalidHistory)?;
             if committed(root, provider, origin, cutoff, &mut inspected)? {
-                return Ok(true);
+                return Ok(Publication::Published);
+            }
+            if let Some(negative) = refusal::observe(provider, root, origin, request)? {
+                // A different publisher may have just committed a verified archive.
+                if committed(root, provider, origin, cutoff, &mut inspected)? {
+                    return Ok(Publication::Published);
+                }
+                return Err(negative);
             }
         }
-        std::thread::sleep(PUBLICATION_POLL.min(cutoff.saturating_duration_since(Instant::now())));
+        let now = Instant::now();
+        if now >= cutoff {
+            return Err(DeadlineExceeded);
+        }
+        if now >= request.wait_until {
+            return Ok(Publication::Pending);
+        }
+        std::thread::sleep(
+            PUBLICATION_POLL.min(
+                request
+                    .wait_until
+                    .min(cutoff)
+                    .saturating_duration_since(now),
+            ),
+        );
     }
 }
 
@@ -168,6 +208,17 @@ fn committed(
 mod tests {
     use super::*;
 
+    fn request(own: &CoreIdentity, cutoff: Instant) -> RetainedRequest<'_> {
+        RetainedRequest {
+            own,
+            instance: uuid::Uuid::new_v4(),
+            task: unica_execution_contract::invocation::TaskId::new(),
+            workspace_hint: "test",
+            wait_until: cutoff,
+            cutoff,
+        }
+    }
+
     /// rule: INV.PKG.RETAINED-HISTORY-READER
     #[test]
     fn unrelated_names_do_not_make_a_fresh_reader_wait_or_create_history() {
@@ -178,8 +229,8 @@ mod tests {
         let origin = predecessor(HostTarget::LinuxX64, true).unwrap();
         // Even an already elapsed wait budget is irrelevant on a clean install.
         assert_eq!(
-            wait_for_publication(&provider, &origin, Instant::now()),
-            Ok(false)
+            wait_for_publication(&provider, &origin, &request(&origin, Instant::now())),
+            Ok(Publication::Absent)
         );
         assert_eq!(std::fs::read_dir(&path).unwrap().count(), 1);
     }
@@ -200,7 +251,7 @@ mod tests {
         };
         let before = contents();
         assert_eq!(
-            wait_for_publication(&provider, &origin, Instant::now()),
+            wait_for_publication(&provider, &origin, &request(&origin, Instant::now())),
             Err(V5ArchiveReadError::DeadlineExceeded)
         );
         assert_eq!(contents(), before);

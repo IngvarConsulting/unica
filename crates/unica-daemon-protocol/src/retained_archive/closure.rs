@@ -1,6 +1,9 @@
 //! Physical closure of a settled legacy namespace. The semantic census checks
 //! the receipt, Task and handoff codecs; this pass binds their exact bytes.
 use super::{check_time, invalid};
+use crate::identity::{
+    canonical_startup_failure, MAX_STARTUP_FAILURE_RECORD_BYTES, STARTUP_FAILURE_FILE_NAME,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -33,7 +36,12 @@ impl Closure {
     ) -> io::Result<()> {
         let mut observed = BTreeMap::new();
         visit(source, Some(copy), "", &mut observed, cutoff)?;
-        if observed != self.entries || Self::scan(copy, cutoff)? != *self {
+        // Startup diagnostics remain only in the original physical namespace.
+        match copy.retain_regular_child(OsStr::new(STARTUP_FAILURE_FILE_NAME)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            _ => return Err(invalid("unexpected startup diagnostic in the archive copy")),
+        }
+        if observed != self.entries {
             return Err(invalid("sealed history bytes changed while copying"));
         }
         Ok(())
@@ -163,6 +171,21 @@ fn visit(
         let name = entry
             .to_str()
             .ok_or_else(|| invalid("non UTF-8 legacy name"))?;
+        if relative.is_empty() && name == STARTUP_FAILURE_FILE_NAME {
+            let record = source.retain_regular_child(&entry)?;
+            let reader = record.open_named_identity_for_read()?;
+            reader.verify_owner_only()?;
+            let before = reader.stamp()?;
+            if reader.hard_link_count()? != 1
+                || !canonical_startup_failure(
+                    &record.read_bounded(MAX_STARTUP_FAILURE_RECORD_BYTES)?,
+                )
+                || reader.stamp()? != before
+            {
+                return Err(invalid("unrecognized legacy startup diagnostic"));
+            }
+            return record.validate_named_identity();
+        }
         let kind = classify(relative, name)?;
         let path = if relative.is_empty() {
             name.to_owned()

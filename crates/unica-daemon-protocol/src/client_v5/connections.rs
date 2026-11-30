@@ -55,7 +55,9 @@ impl V5DaemonClient {
     pub fn retained_task_result(
         &self,
         task: TaskId,
+        observed_instance: [u8; 16],
         workspace_hint: &str,
+        wait_until: Instant,
         cutoff: Instant,
     ) -> Result<V5DaemonTaskSnapshot, V5TaskExchangeError> {
         let configuration = self
@@ -66,10 +68,14 @@ impl V5DaemonClient {
             ))?;
         crate::retained_archive::task_result(
             &configuration.state_root,
-            &self.identity,
-            task,
-            workspace_hint,
-            cutoff,
+            crate::retained_archive::RetainedRequest {
+                own: &self.identity,
+                instance: uuid::Uuid::from_bytes(observed_instance),
+                task,
+                workspace_hint,
+                wait_until,
+                cutoff,
+            },
         )
     }
 

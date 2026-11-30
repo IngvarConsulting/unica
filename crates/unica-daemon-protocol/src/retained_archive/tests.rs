@@ -28,14 +28,22 @@ fn an_index_with_an_ambiguous_task_missing_generation_or_foreign_provider_is_clo
     let other = second.origin.generation;
     let mut index = Index {
         archives: vec![first, second],
-        routes: vec![Route { task, generation }],
+        routes: vec![Route {
+            task,
+            generation,
+            conflict: None,
+        }],
     };
     index.validate(&provider).unwrap();
-    assert_eq!(index.lookup(task).unwrap().origin.generation, generation);
-    assert!(index.lookup(TaskId::new()).is_none());
+    assert_eq!(
+        index.lookup(task).unwrap().unwrap().origin.generation,
+        generation
+    );
+    assert!(index.lookup(TaskId::new()).unwrap().is_none());
     index.routes.push(Route {
         task,
         generation: other,
+        conflict: None,
     });
     assert!(index.validate(&provider).is_err());
     index.routes.pop();

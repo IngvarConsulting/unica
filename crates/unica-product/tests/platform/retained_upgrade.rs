@@ -2,7 +2,7 @@
 
 use super::frontend_process::{
     endpoint_path, make_stdio_workspace, product_command, spawn_owned_daemon_command, wait_until,
-    StdioFrontend,
+    OwnedProcess, StdioFrontend,
 };
 use super::frontend_restart::spawn_task_daemon_command;
 use serde_json::{json, Value};
@@ -270,6 +270,14 @@ fn updated_frontend_reads_the_previous_builds_terminal_result_in_its_original_wo
     );
     assert!(daemon.0.wait().unwrap().success());
     assert!(!endpoint_path(&state, origin.as_str()).exists());
+    let previous_state =
+        unica_daemon_protocol::identity::DaemonStateDirectory::open(&state, &origin).unwrap();
+    previous_state
+        .publish_startup_failure(
+            std::process::id(),
+            "private diagnostic left by a later startup",
+        )
+        .unwrap();
     publish_predecessor_for_test(
         &state,
         &vault,
@@ -283,6 +291,7 @@ fn updated_frontend_reads_the_previous_builds_terminal_result_in_its_original_wo
         !published.is_empty(),
         "publisher did not leave a retained archive"
     );
+    assert!(!published.keys().any(|p| p.ends_with("startup-failure.txt")));
     let _next_daemon = spawn_owned_daemon_command(
         next.command(&next.core, None),
         &state,
@@ -333,32 +342,26 @@ fn updated_frontend_reads_the_previous_builds_terminal_result_in_its_original_wo
     assert_eq!(fs::read_to_string(executions).unwrap(), "execute\n");
 }
 
-/// rule: INV.PKG.RETAINED-HISTORY-READER
-#[test]
-fn ordinary_daemon_start_publishes_the_previous_result_after_its_last_client_leaves() {
-    let temp = tempfile::tempdir().unwrap();
-    let home = temp.path().canonicalize().unwrap();
-    let state = home.join("provider-state");
-    let home_directory = open_state_directory_nofollow(&home).unwrap();
-    drop(create_state_directory_child(&home_directory, OsStr::new("provider-state")).unwrap());
-    let vault = home.join(".unica/retained-history-v5");
-    let workspace = configuration_workspace(&home);
-    let current = Package::direct(&home);
-    let current_id = current.identity();
-    // This isolated old daemon writes a real receipt under the identity of the
-    // shipped direct executable. Only its operation provider is a fixture.
-    let origin = official_predecessor_for_test(HostTarget::current().unwrap(), false).unwrap();
-    assert_ne!(origin, current_id);
-    let mut previous_command = current.command(&std::env::current_exe().unwrap(), None);
-    previous_command.env("UNICA_TASK_RESTART_IDLE_MS", "1000");
-    let mut previous = spawn_task_daemon_command(previous_command, &state, &home, origin.as_str());
+fn start_history_fixture(
+    current: &Package,
+    state: &Path,
+    control: &Path,
+    origin: &CoreIdentity,
+) -> (OwnedProcess, V5DaemonProcessOwner) {
+    let mut command = current.command(&std::env::current_exe().unwrap(), None);
+    command.env("UNICA_TASK_RESTART_IDLE_MS", "1000");
+    let process = spawn_task_daemon_command(command, state, control, origin.as_str());
     let record =
-        parse_v5_endpoint_record(&fs::read(endpoint_path(&state, origin.as_str())).unwrap())
+        parse_v5_endpoint_record(&fs::read(endpoint_path(state, origin.as_str())).unwrap())
             .unwrap();
-    let mut owner =
+    let owner =
         V5DaemonProcessOwner::connect_before(record, Instant::now() + Duration::from_secs(5))
             .unwrap();
-    let task_id = uuid::Uuid::new_v4().to_string().parse().unwrap();
+    (process, owner)
+}
+
+fn submit_fixture_task(owner: &mut V5DaemonProcessOwner, workspace: &Path, task: uuid::Uuid) {
+    let task_id = task.to_string().parse().unwrap();
     let request = V5InvocationRequest::new(
         uuid::Uuid::new_v4().to_string().parse().unwrap(),
         task_id,
@@ -378,11 +381,177 @@ fn ordinary_daemon_start_publishes_the_previous_result_after_its_last_client_lea
         panic!("previous daemon did not hand off a durable Task")
     };
     assert_eq!(snapshot.task_id(), task_id);
-    fs::write(home.join("release"), b"done").unwrap();
+}
+
+fn fixture_result(owner: &mut V5DaemonProcessOwner, task: uuid::Uuid) -> Value {
     let snapshot = owner
-        .wait_task_before(task_id, 5000, Instant::now() + Duration::from_secs(6))
+        .wait_task_before(
+            task.to_string().parse().unwrap(),
+            5000,
+            Instant::now() + Duration::from_secs(6),
+        )
         .unwrap();
-    let before = serde_json::to_value(snapshot.completed_result().unwrap()).unwrap();
+    serde_json::to_value(snapshot.completed_result().unwrap()).unwrap()
+}
+
+fn wait_for_fixture_exit(mut process: OwnedProcess) {
+    wait_until(
+        Duration::from_secs(5),
+        || process.0.try_wait().unwrap().is_some(),
+        "old daemon idle exit",
+    );
+    assert!(process.0.wait().unwrap().success());
+}
+
+fn source_bytes(directory: &Path) -> BTreeMap<PathBuf, String> {
+    archive_bytes(directory)
+        .into_iter()
+        .map(|(path, digest)| (path.strip_prefix(directory).unwrap().to_path_buf(), digest))
+        .collect()
+}
+
+/// rule: INV.PKG.RETAINED-HISTORY-READER
+#[test]
+fn duplicate_task_id_from_two_origins_denies_only_the_conflicting_result() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let state = home.join("provider-state");
+    let parent = open_state_directory_nofollow(&home).unwrap();
+    drop(create_state_directory_child(&parent, OsStr::new("provider-state")).unwrap());
+    let vault = home.join(".unica/retained-history-v5");
+    let workspace = configuration_workspace(&home);
+    let current = Package::direct(&home);
+    let shared = uuid::Uuid::new_v4();
+    let neighbor = uuid::Uuid::new_v4();
+    // Synthetic identities distinguish the two real daemon processes. They
+    // are explicitly published, outside the automatic release selection.
+    let first: CoreIdentity = "01".repeat(32).parse().unwrap();
+    let second: CoreIdentity = "02".repeat(32).parse().unwrap();
+    let a_control = home.join("a-control");
+    let b_control = home.join("b-control");
+    for (origin, control, summary, tasks) in [
+        (
+            &first,
+            &a_control,
+            "first stored answer",
+            &[shared, neighbor][..],
+        ),
+        (&second, &b_control, "second stored answer", &[shared][..]),
+    ] {
+        fs::create_dir(control).unwrap();
+        fs::write(control.join("result-summary"), summary).unwrap();
+        let (process, mut owner) = start_history_fixture(&current, &state, control, origin);
+        for task in tasks {
+            submit_fixture_task(&mut owner, &workspace, *task);
+            fs::write(control.join("release"), b"done").unwrap();
+            assert_eq!(fixture_result(&mut owner, *task)["summary"], summary);
+            fs::remove_file(control.join("release")).unwrap();
+        }
+        drop(owner);
+        wait_for_fixture_exit(process);
+    }
+    let a_source = state.join(format!("daemon-p5-{first}"));
+    let a_identity = StateDirectory::open(&a_source).unwrap().identity();
+    let a_bytes = source_bytes(&a_source);
+    let b_source = state.join(format!("daemon-p5-{second}"));
+    let b_identity = StateDirectory::open(&b_source).unwrap().identity();
+    let b_bytes = source_bytes(&b_source);
+    assert!(!a_bytes.is_empty() && !b_bytes.is_empty());
+    let publish = |origin: &CoreIdentity| {
+        publish_predecessor_for_test(
+            &state,
+            &vault,
+            origin,
+            Instant::now() + Duration::from_secs(15),
+            unica_daemon::frontend_restart_test_support::has_recognized_snapshot,
+        )
+    };
+    publish(&first).unwrap();
+    let first_archive = archive_bytes(&vault);
+    publish(&first).unwrap();
+    assert_eq!(
+        archive_bytes(&vault),
+        first_archive,
+        "repeated publication changed the archive"
+    );
+    let _daemon = spawn_owned_daemon_command(
+        current.command(&current.core, None),
+        &state,
+        current.identity().as_str(),
+        20_000,
+    );
+    let mut reader = current.frontend(&state, &workspace);
+    let shared_args = json!({"taskId":shared});
+    let neighbor_args = json!({"taskId":neighbor});
+    let first_result = call(&mut reader, 2, "unica.task.result", shared_args.clone());
+    assert_eq!(
+        first_result["structuredContent"]["summary"],
+        "first stored answer"
+    );
+    let independent_result = call(&mut reader, 3, "unica.task.result", neighbor_args.clone());
+    assert_eq!(
+        independent_result["structuredContent"]["summary"],
+        "first stored answer"
+    );
+
+    publish(&second).expect_err("the colliding origin must not be sealed");
+    for id in [4, 5] {
+        let refusal = call(&mut reader, id, "unica.task.result", shared_args.clone());
+        assert_refusal(&refusal, "task_backend_failed", Some("backend_broken"));
+        let public = refusal.to_string();
+        assert!(
+            !public.contains("first stored answer") && !public.contains("second stored answer")
+        );
+    }
+    assert_eq!(
+        call(&mut reader, 6, "unica.task.result", neighbor_args),
+        independent_result
+    );
+
+    let parked = fs::read_dir(&state)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            StateDirectory::open(path).is_ok_and(|directory| directory.identity() == a_identity)
+        })
+        .expect("the first sealed physical source still exists");
+    assert_eq!(source_bytes(&parked), a_bytes);
+    assert_eq!(
+        StateDirectory::open(&b_source).unwrap().identity(),
+        b_identity
+    );
+    assert_eq!(source_bytes(&b_source), b_bytes);
+    assert_eq!(
+        fs::read_to_string(a_control.join("executions")).unwrap(),
+        "execute\nexecute\n"
+    );
+    assert_eq!(
+        fs::read_to_string(b_control.join("executions")).unwrap(),
+        "execute\n"
+    );
+}
+
+/// rule: INV.PKG.RETAINED-HISTORY-READER
+#[test]
+fn ordinary_daemon_start_publishes_the_previous_result_after_its_last_client_leaves() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let state = home.join("provider-state");
+    let home_directory = open_state_directory_nofollow(&home).unwrap();
+    drop(create_state_directory_child(&home_directory, OsStr::new("provider-state")).unwrap());
+    let vault = home.join(".unica/retained-history-v5");
+    let workspace = configuration_workspace(&home);
+    let current = Package::direct(&home);
+    let current_id = current.identity();
+    // This isolated old daemon writes a real receipt under the identity of the
+    // shipped direct executable. Only its operation provider is a fixture.
+    let origin = official_predecessor_for_test(HostTarget::current().unwrap(), false).unwrap();
+    assert_ne!(origin, current_id);
+    let (mut previous, mut owner) = start_history_fixture(&current, &state, &home, &origin);
+    let task_id = uuid::Uuid::new_v4();
+    submit_fixture_task(&mut owner, &workspace, task_id);
+    fs::write(home.join("release"), b"done").unwrap();
+    let before = fixture_result(&mut owner, task_id);
     assert_eq!(before["summary"], "provider completed");
     assert!(
         !vault.exists(),
@@ -415,9 +584,19 @@ fn ordinary_daemon_start_publishes_the_previous_result_after_its_last_client_lea
     );
     let mut reader = current.frontend(&state, &workspace);
     let args = json!({"taskId":task_id.to_string()});
+    let poll = json!({"taskId":task_id.to_string(), "waitMs":0});
+    reader.send(json!({
+        "jsonrpc":"2.0", "id":7, "method":"tools/call",
+        "params":tool_params("unica.task.result", poll.clone())
+    }));
+    let busy = reader
+        .receive_response(7, Duration::from_secs(3))
+        .expect("zero-wait poll must finish before the transport deadline");
+    assert_refusal(&busy["result"], "task_backend_failed", Some("backend_busy"));
+    owner.ping().unwrap();
     reader.send(json!({
         "jsonrpc":"2.0", "id":2, "method":"tools/call",
-        "params":tool_params("unica.task.result", args.clone())
+        "params":tool_params("unica.task.result", args)
     }));
     assert!(
         reader
@@ -433,24 +612,158 @@ fn ordinary_daemon_start_publishes_the_previous_result_after_its_last_client_lea
         .receive_response(2, Duration::from_secs(10))
         .expect("first public result");
     assert_eq!(after["result"]["structuredContent"], before, "{after}");
-    wait_until(
-        Duration::from_secs(5),
-        || previous.0.try_wait().unwrap().is_some(),
-        "old daemon idle exit",
-    );
-    assert!(previous.0.wait().unwrap().success());
+    wait_for_fixture_exit(previous);
     let published = archive_bytes(&vault);
     assert!(
         published.contains_key(&index),
         "successor did not publish its archive index"
     );
     assert_eq!(
-        call(&mut reader, 3, "unica.task.result", args)["structuredContent"],
-        before
+        call(&mut reader, 3, "unica.task.result", poll),
+        after["result"]
     );
     assert_eq!(archive_bytes(&vault), published);
     assert_eq!(
         fs::read_to_string(home.join("executions")).unwrap(),
+        "execute\n"
+    );
+}
+
+/// rule: INV.PKG.RETAINED-HISTORY-READER
+#[test]
+fn refused_capacity_schema_is_reported_for_known_tasks_until_restart_and_repair() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let state = home.join("provider-state");
+    let parent = open_state_directory_nofollow(&home).unwrap();
+    drop(create_state_directory_child(&parent, OsStr::new("provider-state")).unwrap());
+    let workspace = configuration_workspace(&home);
+    let current = Package::direct(&home);
+    let identity = current.identity();
+    let origin = official_predecessor_for_test(HostTarget::current().unwrap(), false).unwrap();
+    let (previous, mut owner) = start_history_fixture(&current, &state, &home, &origin);
+    let task = uuid::Uuid::new_v4();
+    submit_fixture_task(&mut owner, &workspace, task);
+    fs::write(home.join("release"), b"done").unwrap();
+    let original_result = fixture_result(&mut owner, task);
+    drop(owner);
+    wait_for_fixture_exit(previous);
+
+    let source = state.join(format!("daemon-p5-{origin}"));
+    let original_directory = StateDirectory::open(&source).unwrap().identity();
+    let capacity_dir = source.join("capacity-observation");
+    let capacity = capacity_dir.join("snapshot-v1.json");
+    let original = match fs::read(&capacity) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => panic!("read test capacity snapshot: {error}"),
+    };
+    if !capacity_dir.exists() {
+        let source = open_state_directory_nofollow(&source).unwrap();
+        drop(create_state_directory_child(&source, OsStr::new("capacity-observation")).unwrap());
+    }
+    if original.is_none() {
+        let dir = open_state_directory_nofollow(&capacity_dir).unwrap();
+        drop(
+            unica_workspace::state_fs::create_state_file_child(
+                &dir,
+                OsStr::new("snapshot-v1.json"),
+            )
+            .unwrap(),
+        );
+    }
+    fs::write(&capacity, br#"{"schemaVersion":999}"#).unwrap();
+    let unpublishable = source_bytes(&source);
+    let start = || {
+        spawn_owned_daemon_command(
+            current.command(&current.core, None),
+            &state,
+            identity.as_str(),
+            1000,
+        )
+    };
+    let mut failed = start();
+    let mut reader = current.frontend(&state, &workspace);
+    let query = |task: uuid::Uuid, wait| json!({"taskId":task.to_string(),"waitMs":wait});
+    for (id, wait) in [(2, 7000), (3, 0)] {
+        let result = call(&mut reader, id, "unica.task.result", query(task, wait));
+        assert_refusal(&result, "task_backend_failed", Some("backend_broken"));
+    }
+    let unknown = uuid::Uuid::new_v4();
+    for id in [4, 5] {
+        assert_refusal(
+            &call(&mut reader, id, "unica.task.result", query(unknown, 0)),
+            "task_not_found",
+            None,
+        );
+    }
+    assert_eq!(source_bytes(&source), unpublishable);
+    match original {
+        Some(bytes) => fs::write(&capacity, bytes).unwrap(),
+        None => fs::remove_file(&capacity).unwrap(),
+    }
+
+    // The same ID that B just proved absent becomes a real Task in A. B's
+    // first refusal belongs to the state before this successful invocation.
+    let restart_control = home.join("restarted-provider");
+    fs::create_dir(&restart_control).unwrap();
+    fs::write(
+        restart_control.join("result-summary"),
+        "second Task completed",
+    )
+    .unwrap();
+    let (restarted, mut owner) = start_history_fixture(&current, &state, &restart_control, &origin);
+    submit_fixture_task(&mut owner, &workspace, unknown);
+    fs::write(restart_control.join("release"), b"done").unwrap();
+    let second_result = fixture_result(&mut owner, unknown);
+    assert_eq!(second_result["summary"], "second Task completed");
+    drop(owner);
+    wait_for_fixture_exit(restarted);
+    assert_eq!(
+        StateDirectory::open(&source).unwrap().identity(),
+        original_directory
+    );
+    assert!(
+        failed.0.try_wait().unwrap().is_none(),
+        "the original B must still be serving"
+    );
+    reader.send(json!({
+        "jsonrpc":"2.0", "id":6, "method":"tools/call",
+        "params":tool_params("unica.task.result", query(unknown, 0))
+    }));
+    let stale = reader
+        .receive_response(6, Duration::from_secs(3))
+        .expect("an obsolete negative snapshot cannot block a zero-wait poll");
+    assert_refusal(
+        &stale["result"],
+        "task_backend_failed",
+        Some("backend_busy"),
+    );
+    reader.process.stop();
+    wait_for_fixture_exit(failed);
+
+    let _replacement = start();
+    let mut replacement_reader = current.frontend(&state, &workspace);
+    let repaired = call(
+        &mut replacement_reader,
+        2,
+        "unica.task.result",
+        query(task, 7000),
+    );
+    assert_eq!(repaired["structuredContent"], original_result, "{repaired}");
+    let second = call(
+        &mut replacement_reader,
+        3,
+        "unica.task.result",
+        query(unknown, 0),
+    );
+    assert_eq!(second["structuredContent"], second_result, "{second}");
+    assert_eq!(
+        fs::read_to_string(home.join("executions")).unwrap(),
+        "execute\n"
+    );
+    assert_eq!(
+        fs::read_to_string(restart_control.join("executions")).unwrap(),
         "execute\n"
     );
 }

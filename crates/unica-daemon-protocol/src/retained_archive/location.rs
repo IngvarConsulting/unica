@@ -97,13 +97,10 @@ fn private_child(
 }
 
 fn open_child(parent: &StateDirectory, name: &OsStr, create: bool) -> io::Result<StateDirectory> {
-    match parent.retain_directory_child(name) {
+    let child = match parent.retain_directory_child(name) {
         Err(error) if create && error.kind() == io::ErrorKind::NotFound => {
             match state_fs::create_owner_only_directory(parent, name) {
-                Ok(child) => {
-                    state_fs::flush_directory(parent)?;
-                    Ok(child)
-                }
+                Ok(child) => Ok(child),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                     parent.retain_directory_child(name)
                 }
@@ -111,7 +108,12 @@ fn open_child(parent: &StateDirectory, name: &OsStr, create: bool) -> io::Result
             }
         }
         result => result,
+    }?;
+    if create {
+        super::sync_publication_parent(parent)?;
+        child.validate_named_identity()?;
     }
+    Ok(child)
 }
 
 struct Boundary {

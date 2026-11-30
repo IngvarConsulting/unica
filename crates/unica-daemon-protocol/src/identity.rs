@@ -31,7 +31,7 @@ const SPAWN_LOCK_NAME: &str = ".daemon-spawn.lock";
 /// Why the last daemon process of this identity refused to start (#1360).
 /// The spawned daemon has no stderr channel, so this file is the only way
 /// its frontend learns the cause.
-const STARTUP_FAILURE_FILE_NAME: &str = "startup-failure.txt";
+pub(crate) const STARTUP_FAILURE_FILE_NAME: &str = "startup-failure.txt";
 /// Upper bound of the recorded reason; a longer one is cut at a character.
 // resource-limit: daemon.startup-failure-reason-bytes
 // class: retention
@@ -691,7 +691,7 @@ const STARTUP_FAILURE_STAGE_PREFIX: &str = ".startup-failure.";
 // origin: #1360 (#1377)
 // problem: неизвестно
 // on-reach: тихо: запись большего размера не читается, причина аварии не сообщается
-const MAX_STARTUP_FAILURE_RECORD_BYTES: usize =
+pub(crate) const MAX_STARTUP_FAILURE_RECORD_BYTES: usize =
     STARTUP_FAILURE_PID_PREFIX.len() + 10 + 1 + MAX_STARTUP_FAILURE_REASON_BYTES;
 
 /// `pid=<pid>` on the first line, then the reason on one line: control
@@ -743,7 +743,7 @@ fn is_hidden_or_line_breaking(character: char) -> bool {
         )
 }
 
-fn parse_startup_failure(bytes: &[u8], pid: u32) -> Option<String> {
+fn startup_failure_parts(bytes: &[u8]) -> Option<(u32, &str)> {
     if bytes.len() > MAX_STARTUP_FAILURE_RECORD_BYTES {
         return None;
     }
@@ -753,6 +753,16 @@ fn parse_startup_failure(bytes: &[u8], pid: u32) -> Option<String> {
         .strip_prefix(STARTUP_FAILURE_PID_PREFIX)?
         .parse::<u32>()
         .ok()?;
+    Some((recorded, reason))
+}
+
+pub(crate) fn canonical_startup_failure(bytes: &[u8]) -> bool {
+    startup_failure_parts(bytes)
+        .is_some_and(|(pid, reason)| startup_failure_bytes(pid, reason) == bytes)
+}
+
+fn parse_startup_failure(bytes: &[u8], pid: u32) -> Option<String> {
+    let (recorded, reason) = startup_failure_parts(bytes)?;
     (recorded == pid && !reason.trim().is_empty()).then(|| reason.to_owned())
 }
 
@@ -768,6 +778,12 @@ mod tests {
         assert_eq!(state.read_startup_failure(7), None);
 
         state.publish_startup_failure(7, "first\nrefusal").unwrap();
+        let diagnostic = state.path().join(STARTUP_FAILURE_FILE_NAME);
+        assert!(canonical_startup_failure(
+            &std::fs::read(diagnostic).unwrap()
+        ));
+        assert!(!canonical_startup_failure(b"pid=07\nfirst refusal"));
+        assert!(!canonical_startup_failure(b"pid=7\nfirst\nrefusal"));
         assert_eq!(
             state.read_startup_failure(7).as_deref(),
             Some("first refusal")

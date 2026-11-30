@@ -16,10 +16,14 @@ fn an_unknown_task_on_a_host_without_archival_keeps_its_refusal_and_budget() {
     let lookup = |until| {
         task_result(
             location.provider.path(),
-            &CoreIdentity::abi_v5(),
-            TaskId::new(),
-            "workspace",
-            until,
+            crate::retained_archive::RetainedRequest {
+                own: &CoreIdentity::abi_v5(),
+                instance: uuid::Uuid::new_v4(),
+                task: TaskId::new(),
+                workspace_hint: "workspace",
+                wait_until: until,
+                cutoff: until,
+            },
         )
     };
     assert!(matches!(
@@ -121,6 +125,21 @@ fn retained_vault_rejects_both_directions_of_overlap_before_creating_anything() 
 fn retained_vault_is_private_and_binds_to_the_physical_provider() {
     let location = Location::new();
     let first = location.open(true).unwrap();
+    // Simulate a restart just after mkdir and before its parent was synced.
+    // Reading never issues a barrier; a publisher must confirm every link.
+    for path in [
+        &location.home,
+        &location.home.join(".unica"),
+        &location.vault_parent,
+    ] {
+        let parent = StateDirectory::open(path).unwrap();
+        crate::retained_archive::FAIL_SYNC.with(|fault| fault.set(Some(parent.identity())));
+        assert_eq!(location.open(false).unwrap().identity(), first.identity());
+        let error = location.open(true).unwrap_err();
+        crate::retained_archive::FAIL_SYNC.with(|fault| fault.set(None));
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+    }
+    assert_eq!(location.open(true).unwrap().identity(), first.identity());
     let other_path = location.home.join("second-provider");
     fs::create_dir(&other_path).unwrap();
     let other = StateDirectory::open(&other_path).unwrap();

@@ -565,11 +565,19 @@ fn execute_compatibility_task_tool(
     };
     let (exchange, archived) = match (exchange, request.action, &router.retained_result) {
         (
-            Err(V5TaskExchangeError::Protocol(V5DaemonErrorCode::TaskNotFound)),
-            TaskToolAction::Result { .. },
+            Err(V5TaskExchangeError::TaskNotFoundAtInstance(instance)),
+            TaskToolAction::Result { wait_ms },
             Some(read),
         ) => (
-            read(request.task_id, host, deadline.transport_cutoff()),
+            read(
+                request.task_id,
+                instance,
+                host,
+                daemon_router::daemon_wait_cutoff(wait_ms, deadline)
+                    .checked_sub(unica_execution::invocation::RESPONSE_SERIALIZATION_MARGIN)
+                    .unwrap_or(deadline.received_at()),
+                deadline.transport_cutoff(),
+            ),
             true,
         ),
         (other, ..) => (other, false),
@@ -663,9 +671,8 @@ thread_local! {
 
 fn compatibility_task_exchange_error(error: V5TaskExchangeError) -> TaskToolError {
     match error {
-        V5TaskExchangeError::Protocol(V5DaemonErrorCode::TaskNotFound) => {
-            TaskToolError::TaskNotFound
-        }
+        V5TaskExchangeError::Protocol(V5DaemonErrorCode::TaskNotFound)
+        | V5TaskExchangeError::TaskNotFoundAtInstance(_) => TaskToolError::TaskNotFound,
         V5TaskExchangeError::Protocol(V5DaemonErrorCode::TaskExpired) => TaskToolError::TaskExpired,
         V5TaskExchangeError::Protocol(code) => {
             TaskToolError::TaskBackendFailed(backend_detail(code))
@@ -1525,12 +1532,11 @@ fn backend_detail(code: V5DaemonErrorCode) -> RefusalDetail {
 
 fn project_task_exchange_error(error: V5TaskExchangeError, received_at: Instant) -> ErrorData {
     match error {
-        V5TaskExchangeError::Protocol(V5DaemonErrorCode::TaskNotFound) => {
-            ErrorData::invalid_params(
-                "task_not_found",
-                Some(serde_json::json!({"code": "task_not_found"})),
-            )
-        }
+        V5TaskExchangeError::Protocol(V5DaemonErrorCode::TaskNotFound)
+        | V5TaskExchangeError::TaskNotFoundAtInstance(_) => ErrorData::invalid_params(
+            "task_not_found",
+            Some(serde_json::json!({"code": "task_not_found"})),
+        ),
         V5TaskExchangeError::Protocol(V5DaemonErrorCode::TaskExpired) => ErrorData::invalid_params(
             "task_expired",
             Some(serde_json::json!({"code": "task_expired"})),

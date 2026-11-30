@@ -55,32 +55,42 @@ pub fn run_from_args(args: &[String]) -> Result<(), String> {
     let collection_root = state_root.clone();
     let own_identity = core_identity.clone();
     let (stop_maintenance, stopped) = mpsc::channel::<()>();
-    let _ = std::thread::Builder::new().spawn(move || {
-        let prepare = || {
-            let cutoff =
-                Instant::now() + unica_execution::receipt_runtime::STARTUP_RECONCILIATION_TIMEOUT;
-            unica_daemon_protocol::retained_archive::prepare_official_predecessor(
-                &collection_root,
-                &own_identity,
-                cutoff,
-                crate::infrastructure::capacity_observation::has_recognized_snapshot,
-            )
-        };
-        let first = prepare();
-        // A busy predecessor still owns its bytes. Its lifetime must not defer
-        // collection of unrelated, already vacant generations.
-        let _ = collect_stale_daemon_states_at(&collection_root, &own_identity, SystemTime::now());
-        if let Err(error) = retry_busy_publication(first, prepare, |pause| {
-            stopped.recv_timeout(pause) != Err(mpsc::RecvTimeoutError::Timeout)
-        }) {
-            eprintln!(
-                "unica daemon: previous v5 history remains unpublished ({})",
-                error.kind()
-            );
-        }
-    });
     let config = DaemonServerConfig::new(state_root, core_identity, idle_grace);
-    let result = unica_daemon_protocol::transport::run_daemon(config.into_transport_config());
+    let result = unica_daemon_protocol::transport::run_daemon_with_ready(
+        config.into_transport_config(),
+        move |instance| {
+            let instance = instance.to_owned();
+            let _ = std::thread::Builder::new().spawn(move || {
+                let prepare = || {
+                    let cutoff = Instant::now()
+                        + unica_execution::receipt_runtime::STARTUP_RECONCILIATION_TIMEOUT;
+                    unica_daemon_protocol::retained_archive::prepare_official_predecessor(
+                        &collection_root,
+                        &own_identity,
+                        &instance,
+                        cutoff,
+                        crate::infrastructure::capacity_observation::has_recognized_snapshot,
+                    )
+                };
+                let first = prepare();
+                // A busy predecessor still owns its bytes. Its lifetime must not defer
+                // collection of unrelated, already vacant generations.
+                let _ = collect_stale_daemon_states_at(
+                    &collection_root,
+                    &own_identity,
+                    SystemTime::now(),
+                );
+                if let Err(error) = retry_busy_publication(first, prepare, |pause| {
+                    stopped.recv_timeout(pause) != Err(mpsc::RecvTimeoutError::Timeout)
+                }) {
+                    eprintln!(
+                        "unica daemon: previous v5 history remains unpublished ({})",
+                        error.kind()
+                    );
+                }
+            });
+        },
+    );
     drop(stop_maintenance);
     result
 }

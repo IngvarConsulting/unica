@@ -3,6 +3,7 @@
 //! the original and the copied canonical records.
 mod closure;
 mod location;
+mod refusal;
 mod startup;
 #[cfg(any(test, feature = "test-support"))]
 pub use startup::official_predecessor_for_test;
@@ -49,6 +50,19 @@ fn check_time(cutoff: Instant) -> io::Result<()> {
     }
     Ok(())
 }
+
+// The marker may permanently displace a namespace. Its recovery path must be
+// durable even when those names were first created by an interrupted process.
+fn sync_publication_parent(parent: &StateDirectory) -> io::Result<()> {
+    #[cfg(test)]
+    if FAIL_SYNC.with(|fault| fault.get() == Some(parent.identity())) {
+        return Err(io::Error::other("injected archive parent sync failure"));
+    }
+    state_fs::flush_directory(parent)
+}
+
+#[cfg(test)]
+thread_local! { static FAIL_SYNC: std::cell::Cell<Option<FileIdentity>> = const { std::cell::Cell::new(None) }; }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -116,6 +130,15 @@ struct Selection {
 struct Route {
     task: TaskId,
     generation: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    conflict: Option<Conflict>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Conflict {
+    origin: Origin,
+    digest: ArtifactSha256,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -142,6 +165,11 @@ impl Index {
             let id = route.task.to_string();
             if !generations.contains(&route.generation)
                 || last.as_ref().is_some_and(|prior| prior >= &id)
+                || route.conflict.as_ref().is_some_and(|conflict| {
+                    conflict.origin.provider != provider.identity().stable_bytes()
+                        || generations.contains(&conflict.origin.generation)
+                        || origins.contains(conflict.origin.core.as_str())
+                })
             {
                 return Err(invalid("ambiguous or unsorted legacy Task route"));
             }
@@ -150,15 +178,25 @@ impl Index {
         Ok(())
     }
 
-    fn lookup(&self, task: TaskId) -> Option<&Selection> {
+    fn position(&self, task: TaskId) -> Option<usize> {
         let id = task.to_string();
-        let ordinal = self
-            .routes
+        self.routes
             .binary_search_by_key(&id, |row| row.task.to_string())
-            .ok()?;
-        self.archives
+            .ok()
+    }
+
+    fn lookup(&self, task: TaskId) -> io::Result<Option<&Selection>> {
+        let Some(ordinal) = self.position(task) else {
+            return Ok(None);
+        };
+        let route = &self.routes[ordinal];
+        if route.conflict.is_some() {
+            return Err(invalid("ambiguous retained Task identity"));
+        }
+        Ok(self
+            .archives
             .iter()
-            .find(|entry| entry.origin.generation == self.routes[ordinal].generation)
+            .find(|entry| entry.origin.generation == route.generation))
     }
 }
 
@@ -167,18 +205,19 @@ fn publish_json<T: Serialize>(
     name: &str,
     value: &T,
     mode: PublishMode,
-) -> io::Result<()> {
+) -> io::Result<FileIdentity> {
     let mut stage = Stage::create(root, OsStr::new(&format!(".stage.{}", Uuid::new_v4())))?;
     {
         let mut buffered = io::BufWriter::new(&mut stage);
         serde_json::to_writer(&mut buffered, value).map_err(io::Error::other)?;
         buffered.flush()?;
     }
-    stage
+    let published = stage
         .seal()?
         .publish(OsStr::new(name), mode)
         .map_err(io::Error::other)?;
-    state_fs::flush_directory(root)
+    state_fs::flush_directory(root)?;
+    Ok(published.identity())
 }
 
 fn load<T: DeserializeOwned>(
@@ -244,6 +283,7 @@ fn publish(
     core: &CoreIdentity,
     cutoff: Instant,
     capacity: CapacityCheck,
+    publisher: Option<refusal::Publisher<'_>>,
 ) -> io::Result<()> {
     check_time(cutoff)?;
     vault.verify_owner_only()?;
@@ -264,19 +304,25 @@ fn publish(
         None => (Index::default(), PublishMode::CreateNew),
     };
     index.validate(provider)?;
-    if index
+    if let Some(selection) = index
         .archives
         .iter()
-        .any(|entry| &entry.origin.core == core)
+        .find(|entry| &entry.origin.core == core)
     {
+        legacy_fence::verify_committed_marker(
+            provider,
+            &selection.origin.fence_request(),
+            &selection.digest,
+        )?;
+        sync_publication_parent(vault)?;
         return Ok(());
     }
     let intent = format!("origin-{core}.json");
-    let origin = match prior::<Origin>(vault, &intent, cutoff)? {
-        Some((origin, _))
+    let (origin, expected) = match prior::<Origin>(vault, &intent, cutoff)? {
+        Some((origin, expected))
             if &origin.core == core && origin.provider == provider.identity().stable_bytes() =>
         {
-            origin
+            (origin, expected)
         }
         Some(_) => return Err(invalid("wrong legacy seal intent")),
         None => {
@@ -289,26 +335,62 @@ fn publish(
                 source: source.identity().stable_bytes(),
                 generation: Uuid::new_v4(),
             };
-            publish_json(vault, &intent, &origin, PublishMode::CreateNew)?;
-            origin
+            let id = publish_json(vault, &intent, &origin, PublishMode::CreateNew)?;
+            (origin, id)
         }
     };
+    // A previous process can leave a readable file before its directory sync.
+    // Both the exact intent and the directory entry must survive the exchange.
+    let confirmed = vault.retain_regular_child(OsStr::new(&intent))?;
+    if confirmed.identity() != expected {
+        return Err(invalid("legacy intent was replaced"));
+    }
+    confirmed.open_retained_handle()?.sync_all()?;
+    sync_publication_parent(vault)?;
+    confirmed.validate_named_identity()?;
     let request = origin.fence_request();
     let mut admitted = None;
     let fenced = legacy_fence::seal_or_resume_retained(provider, &request, |_, source| {
-        closure::check_capacity_schema(source, capacity)?;
-        let manifest = Manifest::inspect(source, &origin, cutoff)?;
-        let digest = manifest.digest()?;
-        // A conflicting UUID cannot be made a readable legacy route.
-        if manifest
-            .tasks
-            .iter()
-            .any(|e| index.lookup(e.key.reserved_task_id()).is_some())
-        {
-            return Err(invalid("duplicate TaskId across sealed origins"));
-        }
-        admitted = Some(manifest);
-        Ok(digest)
+        refusal::qualify(publisher, provider, vault, &origin, source, cutoff, || {
+            let manifest = Manifest::inspect(source, &origin, cutoff)?;
+            let digest = manifest.digest()?;
+            // A conflicting UUID cannot be made a readable legacy route.
+            let mut ambiguous = false;
+            let mut changed = false;
+            for entry in &manifest.tasks {
+                if let Some(ordinal) = index.position(entry.key.reserved_task_id()) {
+                    ambiguous = true;
+                    if index.routes[ordinal].conflict.is_none() {
+                        index.routes[ordinal].conflict = Some(Conflict {
+                            origin: origin.clone(),
+                            digest: digest.clone(),
+                        });
+                        changed = true;
+                    }
+                }
+            }
+            if ambiguous {
+                // The first sealed origin remains intact. Once a second canonical
+                // outcome is observed, neither outcome may be returned by UUID.
+                source.validate_named_identity()?;
+                if changed {
+                    index.validate(provider)?;
+                    publish_json(vault, "index-v1.json", &index, mode)?;
+                }
+                return Err(invalid("duplicate TaskId across sealed origins"));
+            }
+            closure::check_capacity_schema(source, capacity)?;
+            let now = epoch_ms()?;
+            if manifest
+                .tasks
+                .iter()
+                .any(|entry| entry.witness.promises_unreadable_payload_at(now))
+            {
+                return Err(refusal::unsupported_authority());
+            }
+            admitted = Some(manifest);
+            Ok(digest)
+        })
     })
     .map_err(|failure| match failure {
         legacy_fence::FenceError::Busy => io::Error::new(
@@ -350,12 +432,13 @@ fn publish(
         .extend(manifest.tasks.iter().map(|entry| Route {
             task: entry.key.reserved_task_id(),
             generation: origin.generation,
+            conflict: None,
         }));
     index.routes.sort_by_cached_key(|row| row.task.to_string());
     index.archives.push(Selection { origin, digest });
     index.validate(provider)?;
     check_time(cutoff)?;
-    publish_json(vault, "index-v1.json", &index, mode)
+    publish_json(vault, "index-v1.json", &index, mode).map(|_| ())
 }
 
 enum Lookup {
@@ -371,13 +454,20 @@ fn read_current_result(
     cutoff: Instant,
 ) -> Result<Lookup, V5ArchiveReadError> {
     use V5ArchiveReadError::InvalidHistory;
-    let Some((index, _)) =
-        prior::<Index>(vault, "index-v1.json", cutoff).map_err(|_| InvalidHistory)?
-    else {
-        return Ok(Lookup::Missing(Vec::new()));
+    let index_file = match vault.retain_regular_child(OsStr::new("index-v1.json")) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(Lookup::Missing(Vec::new()))
+        }
+        Err(_) => return Err(InvalidHistory),
     };
+    let (index, id, _) =
+        load::<Index>(vault, "index-v1.json", cutoff).map_err(|_| InvalidHistory)?;
+    if id != index_file.identity() {
+        return Err(InvalidHistory);
+    }
     index.validate(provider).map_err(|_| InvalidHistory)?;
-    let Some(selection) = index.lookup(task) else {
+    let Some(selection) = index.lookup(task).map_err(|_| InvalidHistory)? else {
         return Ok(Lookup::Missing(
             index
                 .archives
@@ -426,12 +516,7 @@ fn read_current_result(
     };
     let authority =
         request_scope_hash(workspace_hint).map_err(|_| V5ArchiveReadError::ScopeMismatch)?;
-    let now_epoch_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| InvalidHistory)?
-        .as_millis()
-        .try_into()
-        .map_err(|_| InvalidHistory)?;
+    let now_epoch_ms = epoch_ms().map_err(|_| InvalidHistory)?;
     let result = read_sealed_v5_task(
         &SealedV5Archive {
             root: &raw,
@@ -461,16 +546,41 @@ fn read_current_result(
     vault
         .validate_named_identity()
         .map_err(|_| InvalidHistory)?;
+    index_file
+        .validate_named_identity()
+        .map_err(|_| InvalidHistory)?;
     Ok(Lookup::Found(result))
+}
+
+fn epoch_ms() -> io::Result<u64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(io::Error::other)?
+        .as_millis()
+        .try_into()
+        .map_err(io::Error::other)
+}
+
+pub(crate) struct RetainedRequest<'a> {
+    pub own: &'a CoreIdentity,
+    pub instance: Uuid,
+    pub task: TaskId,
+    pub workspace_hint: &'a str,
+    pub wait_until: Instant,
+    pub cutoff: Instant,
 }
 
 pub(crate) fn task_result(
     provider: &Path,
-    own: &CoreIdentity,
-    task: TaskId,
-    workspace_hint: &str,
-    cutoff: Instant,
+    request: RetainedRequest<'_>,
 ) -> Result<V5DaemonTaskSnapshot, V5TaskExchangeError> {
+    let RetainedRequest {
+        own,
+        task,
+        workspace_hint,
+        cutoff,
+        ..
+    } = request;
     let timer = TaskObservationTimer::start(cutoff);
     let access = |error: io::Error| {
         if error.kind() == io::ErrorKind::NotFound {
@@ -497,15 +607,18 @@ pub(crate) fn task_result(
             Err(error) => Err(access(error)),
         };
         let published = match lookup()? {
-            Lookup::Found(value) => return Ok(value),
+            Lookup::Found(value) => return Ok(Some(value)),
             Lookup::Missing(published) => published,
         };
         if let Some(origin) = startup::official_predecessor(own) {
-            if !published.contains(&origin)
-                && startup::wait_for_publication(&provider, &origin, cutoff)?
-            {
+            if !published.contains(&origin) {
+                match startup::wait_for_publication(&provider, &origin, &request)? {
+                    startup::Publication::Absent => return Err(V5ArchiveReadError::NotFound),
+                    startup::Publication::Pending => return Ok(None),
+                    startup::Publication::Published => {}
+                }
                 match lookup()? {
-                    Lookup::Found(value) => return Ok(value),
+                    Lookup::Found(value) => return Ok(Some(value)),
                     Lookup::Missing(current) if !current.contains(&origin) => {
                         return Err(V5ArchiveReadError::InvalidHistory);
                     }
@@ -522,16 +635,18 @@ pub(crate) fn task_result(
             None,
         )));
     }
-    result.map_err(|failure| {
-        V5TaskExchangeError::Protocol(match failure {
-            V5ArchiveReadError::NotFound => Code::TaskNotFound,
-            V5ArchiveReadError::Expired => Code::TaskExpired,
-            V5ArchiveReadError::ScopeMismatch | V5ArchiveReadError::UnsupportedAuthority => {
-                Code::Unauthorized
-            }
-            _ => Code::StoreFailed,
-        })
-    })
+    result
+        .map_err(|failure| {
+            V5TaskExchangeError::Protocol(match failure {
+                V5ArchiveReadError::NotFound => Code::TaskNotFound,
+                V5ArchiveReadError::Expired => Code::TaskExpired,
+                V5ArchiveReadError::ScopeMismatch | V5ArchiveReadError::UnsupportedAuthority => {
+                    Code::Unauthorized
+                }
+                _ => Code::StoreFailed,
+            })
+        })?
+        .ok_or(V5TaskExchangeError::Protocol(Code::Overloaded))
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -544,5 +659,5 @@ pub fn publish_predecessor_for_test(
 ) -> io::Result<()> {
     let provider = StateDirectory::open(provider)?;
     let vault = location::under(&provider, vault_parent, true)?;
-    publish(&provider, &vault, origin, cutoff, capacity)
+    publish(&provider, &vault, origin, cutoff, capacity, None)
 }

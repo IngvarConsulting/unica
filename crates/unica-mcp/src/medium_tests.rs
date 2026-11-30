@@ -3665,14 +3665,14 @@ fn compatibility_retained_result_uses_current_workspace_cutoff_and_never_reopens
         get: Arc::new(|_, _| panic!("result uses wait")),
         wait: Arc::new(move |id, _, _, _| {
             assert_eq!(id, task_id);
-            Err(V5TaskExchangeError::Protocol(
-                V5DaemonErrorCode::TaskNotFound,
-            ))
+            Err(V5TaskExchangeError::TaskNotFoundAtInstance([13; 16]))
         }),
-        retained_result: Some(Arc::new(move |id, host, cutoff| {
+        retained_result: Some(Arc::new(move |id, instance, host, wait_until, cutoff| {
             assert_eq!(id, task_id);
+            assert_eq!(instance, [13; 16]);
             assert_eq!(host.roots, roots);
             assert_eq!(cutoff, received + Duration::from_secs(3));
+            assert_eq!(wait_until, received, "waitMs:0 grants no further waiting");
             let mut saved = canonical_result("original terminal");
             saved.human_choice = Some(Box::new(HumanChoice::confirmation(
                 "confirm",
@@ -3725,7 +3725,7 @@ fn compatibility_retained_result_is_only_read_after_a_result_not_found() {
                 V5DaemonErrorCode::TaskExpired,
             ))
         }),
-        retained_result: Some(Arc::new(|_, _, _| {
+        retained_result: Some(Arc::new(|_, _, _, _, _| {
             panic!("this request must not read history")
         })),
         cancel: Arc::new(|_, _| {
@@ -3853,7 +3853,7 @@ fn compatibility_final_projection_preserves_exchange_failure_stage_and_generatio
         call: Arc::new(|_, _, _, _, _| panic!("observation must not submit")),
         get: Arc::new(|_, _| panic!("result uses wait")),
         wait: Arc::new(move |_, _, _, _| Err(V5TaskExchangeError::Transport(observation))),
-        retained_result: Some(Arc::new(|_, _, _| {
+        retained_result: Some(Arc::new(|_, _, _, _, _| {
             panic!("a transport error must not open history")
         })),
         cancel: Arc::new(|_, _| panic!("observation must not cancel")),

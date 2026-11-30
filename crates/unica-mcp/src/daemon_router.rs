@@ -187,7 +187,9 @@ pub type CanonicalTaskWaitHandler = dyn Fn(
 
 type RetainedTaskResultHandler = dyn Fn(
         TaskId,
+        [u8; 16],
         &unica_bootstrap::HostRequest,
+        Instant,
         Instant,
     ) -> Result<V5DaemonTaskSnapshot, V5TaskExchangeError>
     + Send
@@ -271,12 +273,19 @@ fn build_router(
         choice_scope_verifier(workspace.clone(), client.core_identity().digest().clone());
     let retained_workspace = workspace.clone();
     let retained_client = Arc::clone(&client);
-    let retained_result: Arc<RetainedTaskResultHandler> = Arc::new(move |id, host, cutoff| {
-        let resolved = retained_workspace
-            .resolve_request(host)
-            .map_err(|_| V5TaskExchangeError::Protocol(V5DaemonErrorCode::Unauthorized))?;
-        retained_client.retained_task_result(id, &resolved.directory, cutoff)
-    });
+    let retained_result: Arc<RetainedTaskResultHandler> =
+        Arc::new(move |id, instance, host, wait_until, cutoff| {
+            let resolved = retained_workspace
+                .resolve_request(host)
+                .map_err(|_| V5TaskExchangeError::Protocol(V5DaemonErrorCode::Unauthorized))?;
+            retained_client.retained_task_result(
+                id,
+                instance,
+                &resolved.directory,
+                wait_until,
+                cutoff,
+            )
+        });
     let call_client = Arc::clone(&client);
     let call: Arc<CanonicalCallHandler> =
         Arc::new(move |tool, arguments, host, deadline, cancellation| {
@@ -346,6 +355,7 @@ fn build_router(
             // and by the response margin; neither cutoff ever moves.
             let bounded_wait_ms = bounded_wait_ms(wait_ms, wait_cutoff, Instant::now());
             peer.wait_task_before(task_id, bounded_wait_ms, cutoff)
+                .map_err(|error| peer.bind_task_result_miss(error))
         });
     let cancel: Arc<CanonicalTaskHandler> = Arc::new(move |task_id, deadline| {
         let cutoff = deadline.transport_cutoff();
