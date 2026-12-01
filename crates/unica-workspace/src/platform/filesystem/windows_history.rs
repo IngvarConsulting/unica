@@ -3,6 +3,7 @@ use super::{FileIdentity, OwnerOnlySecurityAttributes};
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io;
+use std::mem::MaybeUninit;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
@@ -13,12 +14,14 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     AddAccessDeniedAce, AddAce, EqualSid, GetAce, GetLengthSid, GetSecurityDescriptorControl,
-    GetSecurityDescriptorDacl, GetTokenInformation, InitializeAcl, IsWellKnownSid,
-    LookupPrivilegeValueW, TokenPrivileges, WinBuiltinAdministratorsSid, WinCreatorOwnerRightsSid,
-    WinLocalSystemSid, ACCESS_ALLOWED_ACE, ACCESS_DENIED_ACE, ACE_HEADER, ACL,
-    DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE, LUID_AND_ATTRIBUTES, OWNER_SECURITY_INFORMATION,
-    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
-    SE_PRIVILEGE_ENABLED, SE_RESTORE_NAME, TOKEN_PRIVILEGES,
+    GetSecurityDescriptorDacl, GetTokenInformation, InitializeAcl, InitializeSecurityDescriptor,
+    IsWellKnownSid, LookupPrivilegeValueW, SetSecurityDescriptorControl, SetSecurityDescriptorDacl,
+    TokenPrivileges, WinBuiltinAdministratorsSid, WinCreatorOwnerRightsSid, WinLocalSystemSid,
+    ACCESS_ALLOWED_ACE, ACCESS_DENIED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION,
+    INHERIT_ONLY_ACE, LUID_AND_ATTRIBUTES, OWNER_SECURITY_INFORMATION,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_DESCRIPTOR,
+    SECURITY_DESCRIPTOR_CONTROL, SE_DACL_AUTO_INHERITED, SE_DACL_PROTECTED, SE_PRIVILEGE_ENABLED,
+    SE_RESTORE_NAME, TOKEN_PRIVILEGES,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FlushFileBuffers, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, ReOpenFile, DELETE,
@@ -28,7 +31,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_WRITE_ATTRIBUTES, FILE_WRITE_EA, READ_CONTROL, SYNCHRONIZE, VOLUME_NAME_GUID, WRITE_DAC,
     WRITE_OWNER,
 };
-use windows_sys::Win32::System::SystemServices::MAXIMUM_ALLOWED;
+use windows_sys::Win32::System::SystemServices::SECURITY_DESCRIPTOR_REVISION;
 
 const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 const BARRIER_ACCESS: u32 = FILE_ADD_FILE | FILE_WRITE_ATTRIBUTES;
@@ -164,14 +167,18 @@ fn dacl(descriptor: PSECURITY_DESCRIPTOR) -> io::Result<*mut ACL> {
     Ok(acl)
 }
 
-fn protected_acl(descriptor: PSECURITY_DESCRIPTOR) -> io::Result<*mut ACL> {
+fn descriptor_control(descriptor: PSECURITY_DESCRIPTOR) -> io::Result<SECURITY_DESCRIPTOR_CONTROL> {
     let mut control = 0;
     let mut revision = 0;
     // SAFETY: descriptor is live and the requested outputs are writable.
     if unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    if control & SE_DACL_PROTECTED == 0 {
+    Ok(control)
+}
+
+fn protected_acl(descriptor: PSECURITY_DESCRIPTOR) -> io::Result<*mut ACL> {
+    if descriptor_control(descriptor)? & SE_DACL_PROTECTED == 0 {
         return Err(invalid("legacy directory has an unprotected DACL"));
     }
     dacl(descriptor)
@@ -427,9 +434,7 @@ pub(crate) fn verify_parent_delete_fence(parent: &File) -> io::Result<()> {
 /// Ordinary children can still be renamed using DELETE from their own ACL.
 fn seal_parent_delete_route(parent: &File, path: &Path) -> io::Result<()> {
     let token = history_fence_token()?;
-    // SetSecurityInfo does not propagate ACEs to children when the handle
-    // was opened with MAXIMUM_ALLOWED. Only this provider's DACL is changed.
-    let writable = open_verified_directory(parent, path, MAXIMUM_ALLOWED)?;
+    let writable = open_verified_directory(parent, path, READ_CONTROL | WRITE_DAC)?;
     let user = token.user_sid();
     let descriptor = security(&writable, user)?;
     let acl = dacl(descriptor.0)?;
@@ -474,11 +479,46 @@ fn seal_parent_delete_route(parent: &File, path: &Path) -> io::Result<()> {
                 return Err(io::Error::last_os_error());
             }
         }
-        set_dacl(&writable, DACL_SECURITY_INFORMATION, updated)?;
+        set_parent_dacl(&writable, descriptor_control(descriptor.0)?, updated)?;
     }
     drop(writable);
     verify_parent_delete_fence(parent)?;
     flush_directory(parent, path)
+}
+
+fn set_parent_dacl(
+    directory: &File,
+    control: SECURITY_DESCRIPTOR_CONTROL,
+    acl: *const ACL,
+) -> io::Result<()> {
+    let inheritance = SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED;
+    let mut descriptor = MaybeUninit::<SECURITY_DESCRIPTOR>::uninit();
+    let descriptor_ptr = descriptor.as_mut_ptr().cast();
+    // SAFETY: the descriptor has the required size and alignment. The ACL
+    // remains live until the native call has consumed the descriptor.
+    if unsafe { InitializeSecurityDescriptor(descriptor_ptr, SECURITY_DESCRIPTOR_REVISION) } == 0
+        || unsafe { SetSecurityDescriptorDacl(descriptor_ptr, 1, acl, 0) } == 0
+        || unsafe {
+            SetSecurityDescriptorControl(descriptor_ptr, inheritance, control & inheritance)
+        } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // Set just this object. SetSecurityInfo can reapply inherited ACEs to
+    // descendants, and its MAXIMUM_ALLOWED exception requests DELETE on
+    // the parent, which conflicts with an ordinary frontend reader.
+    // SAFETY: the verified handle has WRITE_DAC and the descriptor is live.
+    let status = unsafe {
+        super::NtSetSecurityObject(
+            directory.as_raw_handle(),
+            DACL_SECURITY_INFORMATION,
+            descriptor_ptr,
+        )
+    };
+    if status < 0 {
+        return Err(super::nt_status_error(status));
+    }
+    Ok(())
 }
 
 fn security(handle: &impl AsRawHandle, user: PSID) -> io::Result<super::LocalSecurityDescriptor> {
@@ -771,7 +811,17 @@ mod tests {
             )
             .unwrap(),
         ));
+        // A running frontend can keep the provider open for listing while
+        // it waits for the first result. Setting the parent DACL must not
+        // request DELETE and conflict with this ordinary reader.
+        let listing = OpenOptions::new()
+            .access_mode(FILE_LIST_DIRECTORY | SYNCHRONIZE)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&root)
+            .unwrap();
         seal(&parent, &root, name, id).unwrap();
+        drop(listing);
         // Always restore the disposable fixture before assertions and cleanup.
         let parent_fenced = verify_parent_delete_fence(&parent);
         let observed = observe(&parent, name);

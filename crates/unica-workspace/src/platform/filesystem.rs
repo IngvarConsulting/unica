@@ -3374,6 +3374,11 @@ unsafe extern "system" {
         length: u32,
         file_information_class: u32,
     ) -> i32;
+    fn NtSetSecurityObject(
+        handle: windows_sys::Win32::Foundation::HANDLE,
+        security_information: u32,
+        security_descriptor: windows_sys::Win32::Security::PSECURITY_DESCRIPTOR,
+    ) -> i32;
     fn RtlNtStatusToDosError(status: i32) -> u32;
 }
 

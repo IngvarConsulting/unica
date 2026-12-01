@@ -1,6 +1,7 @@
 """Read-only MCP update probe with the published Unica 0.17.0 as build A."""
 import argparse
 import csv
+import contextlib
 import ctypes
 import hashlib
 import io
@@ -351,6 +352,8 @@ def start(executable, project, env, identity, action):
         if endpoint:
             assert endpoint["coreIdentity"] == identity and endpoint["protocolVersion"] == 5
             wait_owned_daemon_exit(endpoint["pid"])
+        if mcp.stderr:
+            print("frontend and daemon stderr:", " | ".join(mcp.stderr), flush=True)
         assert status == 0, (status, mcp.stderr)
 
 
@@ -524,12 +527,14 @@ def upgrade(stock, successor, project, env, original_identity, original, *, atta
                         "simulatedAgeDays": 8, "canonicalResultMatched": True}
             diagnostics = body.get("diagnostics", [])
             code = diagnostics[0].get("code") if diagnostics else None
-            assert code == "task_not_found", frame
-            polls.append(code)
+            detail = diagnostics[0].get("detailCode") if diagnostics else None
+            assert code == "task_not_found" or (code == "task_backend_failed" and detail == "backend_busy"), frame
+            polls.append(detail or code)
             time.sleep(0.1)
         raise TimeoutError(f"archived task was not found before cutoff: {polls}")
     launch_successor = start_successor if attached else start
-    result = launch_successor(successor, project, env, successor_identity, read_b)
+    successor_env = dict(env, UNICA_DAEMON_IDLE_GRACE_MS="6000")
+    result = launch_successor(successor, project, successor_env, successor_identity, read_b)
     result["rollback"] = check_rollback(stock, project, env, namespace, original_identity, original)
     return result
 
@@ -569,11 +574,15 @@ def main():
     report = {"target": target}
     completed = False
     try:
-        # The hosted Windows runner disposes of the volume after the job.
-        # Its sealed origin intentionally refuses ordinary directory cleanup.
-        with tempfile.TemporaryDirectory(prefix="stock-3392-", dir=args.work_parent,
-                                         ignore_cleanup_errors=os.name == "nt") as directory:
+        if os.name == "nt":
+            # The sealed origin intentionally refuses ordinary directory
+            # cleanup. The hosted runner disposes of the test volume.
+            fixture = contextlib.nullcontext(tempfile.mkdtemp(prefix="stock-3392-", dir=args.work_parent))
+        else:
+            fixture = tempfile.TemporaryDirectory(prefix="stock-3392-", dir=args.work_parent)
+        with fixture as directory:
             root = Path(directory).resolve()
+            report["fixtureName"] = root.name
             make_private_windows_fixture(root)
             a, report["hashes"] = stock_binary(root / "stock", target, args.assets)
             report["runner"] = stock_runner(root / "stock", args.assets)
