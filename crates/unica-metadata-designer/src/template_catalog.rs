@@ -46,6 +46,8 @@ pub struct MetadataTemplateOperationOverrides {
     /// passes it so a new language skips the codes an earlier operation
     /// took; without it the template reads the languages on disk.
     pub language_codes: Option<Vec<String>>,
+    /// Read from the staged configuration for a batch that emits template BSL.
+    pub script_variant: Option<unica_source_contract::ScriptVariant>,
     pub creation_type: Option<unica_metadata::MetadataType>,
     pub creation_namespace: Option<String>,
 }
@@ -3298,9 +3300,12 @@ pub fn minimal_object<G>(
         });
     }
     if let Some(module) = kind.template().and_then(|template| template.module) {
-        let text = match unica_source_designer::language::script_variant(source.owner_preimage)
-            .map_err(|message| template_failure(&metadata_path, message))?
-        {
+        let variant = match overrides.script_variant {
+            Some(variant) => variant,
+            None => unica_source_designer::language::script_variant(source.owner_preimage)
+                .map_err(|message| template_failure(&metadata_path, message))?,
+        };
+        let text = match variant {
             unica_source_contract::ScriptVariant::English => module.english,
             unica_source_contract::ScriptVariant::Russian => module.russian,
         };

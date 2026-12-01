@@ -161,6 +161,40 @@ pub(crate) fn replace(
     if read(properties, property).map_err(invalid)? == target_value {
         return Ok(source.to_string());
     }
+    let reference = target.map(|target| {
+        let owner = &target.segments()[0];
+        let kind = xml_kind(owner.kind());
+        let name = owner.name().expect("named target");
+        format!("{kind}.{name}")
+    });
+    replace_scalar(source, properties, property, existing, reference.as_deref())
+}
+
+pub(crate) fn set_script_variant(source: &str, value: &str) -> Result<String, String> {
+    let document = roxmltree::Document::parse(source).map_err(|error| error.to_string())?;
+    let properties = crate::configuration_reference_lists::properties(&document)?;
+    let property = DescriptorProperty::ScriptVariant;
+    let invalid = || "Configuration.ScriptVariant is not a single platform scalar".to_string();
+    let existing = property_node(properties, property).map_err(|_| invalid())?;
+    if let Some(node) = existing {
+        if node.children().any(|child| child.is_element()) || node.attributes().len() != 0 {
+            return Err(invalid());
+        }
+        if unica_xml_format::read::direct_text(node).trim() == value {
+            return Ok(source.to_string());
+        }
+    }
+    replace_scalar(source, properties, property, existing, Some(value))
+}
+
+fn replace_scalar(
+    source: &str,
+    properties: Node<'_, '_>,
+    property: DescriptorProperty,
+    existing: Option<Node<'_, '_>>,
+    value: Option<&str>,
+) -> Result<String, String> {
+    let tag = property.names()[0];
     let (range, place) = match existing {
         Some(node) => (node.range(), node),
         None => {
@@ -176,6 +210,14 @@ pub(crate) fn replace(
                     "BriefInformation",
                 ],
                 DescriptorProperty::DefaultStyle => &["DefaultLanguage", "BriefInformation"],
+                DescriptorProperty::DefaultLanguage => &[
+                    "BriefInformation",
+                    "DetailedInformation",
+                    "DataLockControlMode",
+                ],
+                DescriptorProperty::ScriptVariant => {
+                    &["DefaultRoles", "Vendor", "Version", "DefaultLanguage"]
+                }
                 _ => return Err(format!("no platform position for {tag}")),
             };
             let place = anchors
@@ -204,11 +246,9 @@ pub(crate) fn replace(
             None => element.push_str(&format!(" xmlns=\"{MD_CLASSES_NS}\"")),
         }
     }
-    let mut replacement = if let Some(target) = target {
-        let owner = &target.segments()[0];
-        let kind = xml_kind(owner.kind());
-        let name = unica_xml_format::text::escape_xml_text(owner.name().expect("named target"));
-        format!("<{element}>{kind}.{name}</{closing}>")
+    let mut replacement = if let Some(value) = value {
+        let value = unica_xml_format::text::escape_xml_text(value);
+        format!("<{element}>{value}</{closing}>")
     } else {
         format!("<{element}/>")
     };
@@ -231,6 +271,25 @@ pub(crate) fn replace(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn script_variant_rewrites_only_its_platform_element() {
+        let xml = format!(
+            r#"<m:MetaDataObject xmlns:m="{MD_CLASSES_NS}" xmlns:f="urn:foreign"><m:Configuration><m:Properties><m:ScriptVariant>Russian</m:ScriptVariant>
+		<m:Vendor>Поставщик</m:Vendor></m:Properties></m:Configuration></m:MetaDataObject>"#
+        );
+        assert_eq!(set_script_variant(&xml, "Russian").unwrap(), xml);
+        assert_eq!(
+            set_script_variant(&xml, "English").unwrap(),
+            xml.replace(">Russian<", ">English<")
+        );
+        for invalid in [
+            xml.replace("m:ScriptVariant", "f:ScriptVariant"),
+            xml.replace("</m:ScriptVariant>", "</m:ScriptVariant><m:ScriptVariant/>"),
+        ] {
+            assert!(set_script_variant(&invalid, "English").is_err());
+        }
+    }
 
     #[test]
     fn removal_finds_all_form_slots_by_name_or_uuid_but_ignores_unrelated_text() {

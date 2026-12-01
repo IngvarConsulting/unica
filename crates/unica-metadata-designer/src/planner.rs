@@ -934,6 +934,17 @@ pub fn stage_object_create<R: MetadataPlanningRead>(
             )?),
             None => None,
         };
+        let script_variant = kind
+            .template()
+            .and_then(|template| template.module)
+            .map(|_| {
+                unica_source_designer::language::staged_script_variant(
+                    staged,
+                    source_kind,
+                    &format!("ops[{op_index}].args.values.kind"),
+                )
+            })
+            .transpose()?;
         let post_image = crate::template_catalog::minimal_object(
             source,
             kind,
@@ -942,6 +953,7 @@ pub fn stage_object_create<R: MetadataPlanningRead>(
                 source: false,
                 handler: false,
                 language_codes,
+                script_variant,
                 creation_type: metadata_type.cloned(),
                 creation_namespace: creation_namespace.map(str::to_owned),
             },
@@ -1925,6 +1937,14 @@ fn prove_configuration_reference_target(
                 "descriptor does not identify `{address}`"
             )));
         }
+        if owner.kind() == NodeKind::Language {
+            let code = crate::language_code::read_code(&bytes).map_err(invalid_source)?;
+            if code.trim().is_empty() {
+                return Err(invalid_source(format!(
+                    "Language {name} has empty LanguageCode"
+                )));
+            }
+        }
     }
     Ok(())
 }
@@ -2041,7 +2061,10 @@ fn edits_configuration_xml_in_place(
         DescriptorPropertyValue::Mobile(_) | DescriptorPropertyValue::PermissionMessages(_)
     ) || matches!(
         property,
-        DescriptorProperty::UsePurposes | DescriptorProperty::UsedMobileApplicationFunctionalities
+        DescriptorProperty::UsePurposes
+            | DescriptorProperty::UsedMobileApplicationFunctionalities
+            | DescriptorProperty::DefaultLanguage
+            | DescriptorProperty::ScriptVariant
     )
 }
 
@@ -2654,6 +2677,17 @@ fn stage_descriptor_properties(
                             ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
                                 .at_path(at_path.clone())
                         })?)
+                    }
+                    DescriptorPropertyValue::Text(value)
+                        if *property == DescriptorProperty::ScriptVariant =>
+                    {
+                        Some(
+                            crate::configuration_references::set_script_variant(&text, value)
+                                .map_err(|message| {
+                                    ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
+                                        .at_path(format!("ops[{op_index}].args.values.{tag}"))
+                                })?,
+                        )
                     }
                     DescriptorPropertyValue::Text(value) => set_plain_property(&text, tag, value),
                     DescriptorPropertyValue::Boolean(value) => {
