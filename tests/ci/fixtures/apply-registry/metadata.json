@@ -2,6 +2,24 @@
   "family": "Metadata",
   "operations": [
     {
+      "variant": "ConfigurationCreate",
+      "operation": "configuration.create",
+      "applicability": "DeclaredConfigurationRoot",
+      "skeleton": "Values"
+    },
+    {
+      "variant": "ExtensionCreate",
+      "operation": "extension.create",
+      "applicability": "DeclaredExtensionRoot",
+      "skeleton": "Values"
+    },
+    {
+      "variant": "ExternalCreate",
+      "operation": "external.create",
+      "applicability": "DeclaredExternalRoot",
+      "skeleton": "Values"
+    },
+    {
       "variant": "ObjectBorrow",
       "operation": "object.borrow",
       "applicability": "ExtensionRoot",

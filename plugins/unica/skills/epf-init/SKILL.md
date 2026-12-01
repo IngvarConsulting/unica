@@ -1,193 +1,69 @@
 ---
 name: epf-init
-description: Создать пустой make-ready scaffold внешней обработки 1С (EPF) в корне Designer/platform-XML external source-set, с модулем объекта и опциональной управляемой формой. Используй при запросе создать новую внешнюю обработку с нуля; не используй для обычного DataProcessor внутри конфигурации.
+description: Создать пустую внешнюю обработку 1С вне конфигурации. Используй при создании нового набора исходников Designer 2.20
+argument-hint: <Имя> <Набор>
 ---
 
 # Создание внешней обработки EPF
 
 ## MCP routing
 
-- **Канонической операции создания внешней обработки на поверхности нет.** `unica.apply`
-  правит существующий узел; дескриптор внешнего объекта вне конфигурации ни
-  одна операция не заводит.
-- Сформируй дескриптор и `ObjectModule.bsl` файловыми средствами по формату
-  ниже, объяви набор нужного типа в `v8project.yaml`, затем проверь
-  `unica.check {}` и прочитай `unica.view {}`: набор обязан читаться как
-  `sourceFormat=platform_xml`.
-- Для сборки `.epf` используй `unica.run` с `op: "make"`, относительным
-  `output` и именем `sourceSet`. Нужны один объект в этом наборе и объявленный
-  набор основной конфигурации для временной базы раннера.
-- Чтение и проверка идут через MCP `unica` (`unica.view`, `unica.check`); внутренние adapters и skill-local scripts не вызывать.
-- Runtime идёт через `unica.run`: вызов без `op` отдаёт словарь операций и
-контракт каждой — `argsSchema`, `execution`, `previewRequired`,
-`dryRunRequired`. Контракт вызова бери оттуда, а не из этого текста;
-используй опубликованную `argsSchema`; при `support.state: limited`
-разрешено только подмножество `support.supportedArgs`. Недоступной операции
-в словаре нет. Для плановой операции сначала проверь результат
-`dryRun: true`, затем исполняй запрос с `dryRun: false`. Preview
-не фиксирует входы между вызовами. Не обходи контракт прямым runner-ом.
+1. Вызови `unica.view {}`, чтобы найти объявленный набор `DESIGNER` типа `EXTERNAL_DATA_PROCESSORS` и его путь. Для нового набора заранее подготовь [настройки проекта](../../references/tooling/v8project.md) и существующий пустой каталог. В мастере Designer это делает сам Designer.
+2. Открой `unica.view {at: "processor:ExternalDataProcessor.Can.external.create"}` и возьми схему аргументов. Указанный в примере набор замени именем из проекта.
+3. Подготовь план `unica.apply` и проверь его по `unica.diff` с выданным токеном.
 
-## Порядок работы
-
-1. Убедиться, что `v8project.yaml` использует Designer mode: явно `format: DESIGNER` либо поле `format` отсутствует и действует Designer default v8-runner. Skill создаёт platform XML, а EDT external-project layout не поддерживается.
-2. Сохранить существующие `workPath`, `infobase`, credentials и local overrides. Не заменять connection string и не инициализировать существующую ИБ ради заготовки.
-3. Найти source-set с `type: EXTERNAL_DATA_PROCESSORS` и писать файлы прямо в его `path`, без вложенного подкаталога: v8-runner ищет дескрипторы непосредственно в корне source-set.
-4. Если source-set ещё не объявлен, записать файлы в выбранный новый каталог, затем явно добавить этот каталог как корень Designer source-set (фрагмент ниже). Проверить регистрацию через `unica.view {}`: `kind=external_processor`, `sourceFormat=platform_xml`.
-5. Записать дескриптор `<Имя>.xml` и `<Имя>/Ext/ObjectModule.bsl` по образцам раздела «Формат файлов». Управляемую форму добавлять, только если она нужна: три файла под `<Имя>/Forms/` и ссылка на неё в дескрипторе.
-6. Записав файлы, проверить набор: `unica.check {}` и `unica.view {}` — превью и применение тут не при чём, операции нет.
-7. По запросу собрать `.epf` через `make`: сначала preview, затем execute. При отсутствии основной конфигурации сообщить prerequisite; не создавать её автоматически.
-
-Имя объекта и имя формы должны быть идентификаторами 1С. Существующий дескриптор или одноимённый каталог не перезаписывай. При `format: EDT` остановиться и объяснить несовместимость, не создавать Designer XML внутри EDT source-set.
-
-В существующем валидном `v8project.yaml` добавить только этот фрагмент, используя ключ `source-set` в единственном числе и не затирая остальные поля:
-
-```yaml
-source-set:
-  - name: external-processors
-    type: EXTERNAL_DATA_PROCESSORS
-    path: src/external-processors
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": {
+    "name": "unica.apply",
+    "arguments": {
+      "at": "processor:ExternalDataProcessor",
+      "ops": [
+        {
+          "op": "external.create",
+          "args": {
+            "values": {
+              "name": "ИмпортТоваров",
+              "formatVersion": "2.20"
+            }
+          }
+        }
+      ]
+    }
+  }
+}
 ```
 
-Для нового изолированного workspace полный минимальный пример. `workPath` не обязателен: без него раннер работает в `.build/v8-runner`. `v8project.yaml`:
+Затем передай только токен в `unica.apply`.
 
-```yaml
-format: DESIGNER
-source-set:
-  - name: external-processors
-    type: EXTERNAL_DATA_PROCESSORS
-    path: src/external-processors
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "method": "tools/call",
+  "params": {
+    "name": "unica.apply",
+    "arguments": {
+      "executionToken": "<data.executionToken из плана>"
+    }
+  }
+}
 ```
 
-База этой машины описывается в `v8project.local.yaml`:
+При `data.mode: "published"` открой `changed[0].at` через `unica.view` и вызови `unica.check {}`. Если потерян ответ исполнителя, повтори тот же токен в текущем демоне. План создаёт исходники в выбранном наборе. Настройки проекта и ИБ сохраняются.
 
-```yaml
-infobases:
-  origin:
-    connection: 'File=build/ib'
-```
+## Файлы и сборка
 
-Ключ `execution_timeout` не пиши: раннер его не поддерживает и отказывает в запуске с ним.
+В пустом наборе появляется `ИмпортТоваров.xml`. По запросу добавь модуль объекта
+`ИмпортТоваров/Ext/ObjectModule.bsl`. Для первой управляемой формы создай
+`ИмпортТоваров/Forms/<Форма>.xml`, `Forms/<Форма>/Ext/Form.xml` относительно
+каталога объекта и, если нужен код формы, `Forms/<Форма>/Ext/Form/Module.bsl`.
+Добавь имя в `ChildObjects/Form` дескриптора и заполни `DefaultForm`, если
+форма должна открываться по умолчанию. Форматы файлов, связи и пример
+пустой формы описаны в [спецификации EPF](../../references/specs/1c-epf-spec.md).
+После добавления проверь набор через `unica.check` и открой форму через `unica.view`.
 
-Не вызывай `infobase.create` ради заготовки или существующей проектной базы: он заводит базу, а для заготовки это не нужно. Для существующей connection сохранить настройки без переинициализации; `db-auth-check` может классифицировать только уже предоставленное runtime evidence и не запускает auth probe.
-
-## Формат файлов
-
-Образцы записаны в формате выгрузки 8.3.27 / 2.20. Полное описание — в [спецификации внешней обработки](../../references/specs/1c-epf-spec.md):
-§3 — корневой файл, §4 — метаданные формы, §6 — `Form.xml`, §7 — модули. Метаданные (`<Имя>.xml`, `Forms/<Форма>.xml`) пиши в UTF-8;
-платформа выгружает их с BOM. Каждый `<UUID>` замени новым UUID
-(`uuidgen`), одинаковых быть не должно.
-
-Дерево заготовки с формой `ОсновнаяФорма`:
-
-```text
-ИмпортТоваров.xml
-ИмпортТоваров/Ext/ObjectModule.bsl
-ИмпортТоваров/Forms/ОсновнаяФорма.xml
-ИмпортТоваров/Forms/ОсновнаяФорма/Ext/Form.xml
-ИмпортТоваров/Forms/ОсновнаяФорма/Ext/Form/Module.bsl
-```
-
-### Дескриптор `ИмпортТоваров.xml`
-
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:app="http://v8.1c.ru/8.2/managed-application/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:cmi="http://v8.1c.ru/8.2/managed-application/cmi" xmlns:ent="http://v8.1c.ru/8.1/data/enterprise" xmlns:lf="http://v8.1c.ru/8.2/managed-application/logform" xmlns:style="http://v8.1c.ru/8.1/data/ui/style" xmlns:sys="http://v8.1c.ru/8.1/data/ui/fonts/system" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:v8ui="http://v8.1c.ru/8.1/data/ui" xmlns:web="http://v8.1c.ru/8.1/data/ui/colors/web" xmlns:win="http://v8.1c.ru/8.1/data/ui/colors/windows" xmlns:xen="http://v8.1c.ru/8.3/xcf/enums" xmlns:xpr="http://v8.1c.ru/8.3/xcf/predef" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.20">
-	<ExternalDataProcessor uuid="<UUID>">
-		<InternalInfo>
-			<xr:ContainedObject>
-				<xr:ClassId>c3831ec8-d8d5-4f93-8a22-f9bfae07327f</xr:ClassId>
-				<xr:ObjectId><UUID></xr:ObjectId>
-			</xr:ContainedObject>
-			<xr:GeneratedType name="ExternalDataProcessorObject.ИмпортТоваров" category="Object">
-				<xr:TypeId><UUID></xr:TypeId>
-				<xr:ValueId><UUID></xr:ValueId>
-			</xr:GeneratedType>
-		</InternalInfo>
-		<Properties>
-			<Name>ИмпортТоваров</Name>
-			<Synonym>
-				<v8:item>
-					<v8:lang>ru</v8:lang>
-					<v8:content>Импорт товаров</v8:content>
-				</v8:item>
-			</Synonym>
-			<Comment/>
-			<DefaultForm>ExternalDataProcessor.ИмпортТоваров.Form.ОсновнаяФорма</DefaultForm>
-			<AuxiliaryForm/>
-		</Properties>
-		<ChildObjects>
-			<Form>ОсновнаяФорма</Form>
-		</ChildObjects>
-	</ExternalDataProcessor>
-</MetaDataObject>
-```
-
-- `ClassId` — константа класса `ExternalDataProcessor`; `ObjectId`, `TypeId`,
-  `ValueId` — новые UUID.
-- Имя в `GeneratedType`, `DefaultForm` и `Name` совпадает с именем файла.
-- Без формы: `<DefaultForm/>` и `<ChildObjects/>`.
-
-### Модуль объекта `ИмпортТоваров/Ext/ObjectModule.bsl`
-
-```bsl
-#Область ПрограммныйИнтерфейс
-
-#КонецОбласти
-```
-
-### Форма (по запросу)
-
-Метаданные формы `ИмпортТоваров/Forms/ОсновнаяФорма.xml`:
-
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:app="http://v8.1c.ru/8.2/managed-application/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:cmi="http://v8.1c.ru/8.2/managed-application/cmi" xmlns:ent="http://v8.1c.ru/8.1/data/enterprise" xmlns:lf="http://v8.1c.ru/8.2/managed-application/logform" xmlns:style="http://v8.1c.ru/8.1/data/ui/style" xmlns:sys="http://v8.1c.ru/8.1/data/ui/fonts/system" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:v8ui="http://v8.1c.ru/8.1/data/ui" xmlns:web="http://v8.1c.ru/8.1/data/ui/colors/web" xmlns:win="http://v8.1c.ru/8.1/data/ui/colors/windows" xmlns:xen="http://v8.1c.ru/8.3/xcf/enums" xmlns:xpr="http://v8.1c.ru/8.3/xcf/predef" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.20">
-	<Form uuid="<UUID>">
-		<Properties>
-			<Name>ОсновнаяФорма</Name>
-			<Synonym>
-				<v8:item>
-					<v8:lang>ru</v8:lang>
-					<v8:content>ОсновнаяФорма</v8:content>
-				</v8:item>
-			</Synonym>
-			<Comment/>
-			<FormType>Managed</FormType>
-			<IncludeHelpInContents>false</IncludeHelpInContents>
-			<UsePurposes>
-				<v8:Value xsi:type="app:ApplicationUsePurpose">PlatformApplication</v8:Value>
-				<v8:Value xsi:type="app:ApplicationUsePurpose">MobilePlatformApplication</v8:Value>
-			</UsePurposes>
-			<ExtendedPresentation/>
-		</Properties>
-	</Form>
-</MetaDataObject>
-```
-
-Описание формы `ИмпортТоваров/Forms/ОсновнаяФорма/Ext/Form.xml` — пустая форма
-с основным реквизитом `Объект`:
-
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:app="http://v8.1c.ru/8.2/managed-application/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:dcscor="http://v8.1c.ru/8.1/data-composition-system/core" xmlns:dcssch="http://v8.1c.ru/8.1/data-composition-system/schema" xmlns:dcsset="http://v8.1c.ru/8.1/data-composition-system/settings" xmlns:ent="http://v8.1c.ru/8.1/data/enterprise" xmlns:lf="http://v8.1c.ru/8.2/managed-application/logform" xmlns:style="http://v8.1c.ru/8.1/data/ui/style" xmlns:sys="http://v8.1c.ru/8.1/data/ui/fonts/system" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:v8ui="http://v8.1c.ru/8.1/data/ui" xmlns:web="http://v8.1c.ru/8.1/data/ui/colors/web" xmlns:win="http://v8.1c.ru/8.1/data/ui/colors/windows" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.20">
-	<AutoCommandBar name="ФормаКоманднаяПанель" id="-1"/>
-	<Attributes>
-		<Attribute name="Объект" id="1">
-			<Type>
-				<v8:Type>cfg:ExternalDataProcessorObject.ИмпортТоваров</v8:Type>
-			</Type>
-			<MainAttribute>true</MainAttribute>
-		</Attribute>
-	</Attributes>
-</Form>
-```
-
-Модуль формы `ИмпортТоваров/Forms/ОсновнаяФорма/Ext/Form/Module.bsl` может быть
-пустым; элементы и обработчики добавляются позже по
-[form-edit](../form-edit/SKILL.md) и [form-events](../form-events/SKILL.md).
-
-## Верификация
-
-Проверь результат до того, как объявлять объект готовым. Проверить, что записаны `<Имя>.xml`, `<Имя>/Ext/ObjectModule.bsl` и, если нужна форма, три файла под `<Имя>/Forms/`. Форму дополнительно проверить `unica.check` по адресу её узла. Отдельный generic Meta validator не использовать: он не принимает root `ExternalDataProcessor`. Не создавать `Configuration.xml` или platform-generated CDFI sidecar; legitimate external descriptor может называться `ConfigDumpInfo.xml`, если пользователь выбрал такое имя объекта.
-
-После сборки проверь терминальную квитанцию `make`: путь, непустой размер и SHA-256. Соседние output-файлы должны сохраниться. `upload` остаётся недоступным; сборка не означает загрузку в пользовательскую базу.
+По отдельному запросу используй `unica.run` с `op: "make"`, `args.sourceSet: "processor"` и относительным `args.output` с расширением `.epf`. В наборе нужен один внешний объект, в проекте — объявленная основная конфигурация. Проверь схему в словаре `unica.run {}`, затем вызови `make` с `dryRun: true` и с `dryRun: false`.

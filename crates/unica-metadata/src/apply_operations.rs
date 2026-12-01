@@ -54,6 +54,9 @@ macro_rules! metadata_operations {
 }
 
 metadata_operations!(
+    ConfigurationCreate => ("configuration.create", DeclaredConfigurationRoot, Values),
+    ExtensionCreate => ("extension.create", DeclaredExtensionRoot, Values),
+    ExternalCreate => ("external.create", DeclaredExternalRoot, Values),
     ObjectBorrow => ("object.borrow", ExtensionRoot, From),
     ObjectCreate => ("object.create", Configuration, Values),
     ObjectCopy => ("object.copy", ObjectCopyCollection, Values),
@@ -99,6 +102,13 @@ metadata_operations!(
 );
 
 impl MetadataOperation {
+    pub const fn creates_source_root(self) -> bool {
+        matches!(
+            self,
+            Self::ConfigurationCreate | Self::ExtensionCreate | Self::ExternalCreate
+        )
+    }
+
     /// The registered external-source operations match the whole logical owner.
     pub fn external_child(
         self,
@@ -155,6 +165,9 @@ impl MetadataOperation {
             | Self::ExternalFunctionAdd
             | Self::ExternalDimensionTableAdd
             | Self::ExternalFieldAdd
+            | Self::ConfigurationCreate
+            | Self::ExtensionCreate
+            | Self::ExternalCreate
             | Self::ObjectBorrow
             | Self::ObjectCreate
             | Self::ObjectCopy
@@ -186,6 +199,9 @@ impl MetadataOperation {
     pub fn contract_at(self, site: Option<MetadataSite>) -> OperationContract {
         let owner = site.map(|site| site.owner);
         match self {
+            Self::ConfigurationCreate | Self::ExtensionCreate | Self::ExternalCreate => {
+                crate::source_creation::contract(self)
+            }
             Self::AttributeAdd
             | Self::TabularSectionAdd
             | Self::DimensionAdd
@@ -261,6 +277,13 @@ impl unica_operations::FamilyOperation for MetadataOperation {
     fn matches(self, site: &unica_source_contract::context::OperationSite<'_>) -> bool {
         self.applicability().matches(site)
     }
+    fn accepts_source(self, source: unica_source_contract::context::SourceSetTraits) -> bool {
+        if self.creates_source_root() {
+            source.is_declared_platform_xml()
+        } else {
+            source.is_writable()
+        }
+    }
     fn contract(self) -> Option<unica_operation_contract::OperationContract> {
         Some(self.contract_at(None))
     }
@@ -272,6 +295,14 @@ impl unica_operations::FamilyOperation for MetadataOperation {
         self,
         site: &unica_source_contract::context::OperationSite<'_>,
     ) -> Option<unica_operation_contract::OperationContract> {
+        if self == Self::ExternalCreate
+            && site.source().kind() == unica_source_contract::SourceSetKind::ExternalReport
+        {
+            let mut contract = self.contract_at(None);
+            contract.help = "skills/erf-init/SKILL.md";
+            contract.target = "The ExternalReport branch of an empty declared Designer report set.";
+            return Some(contract);
+        }
         if let Some(kind) = crate::external_data_source::kind(site.segments())
             .and_then(|owner| self.external_child(Some(owner)))
         {

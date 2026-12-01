@@ -2,6 +2,8 @@ use crate::domain::apply::SourceSetWriteSupport;
 
 mod borrow;
 mod compatibility_warnings;
+mod source_creation;
+pub use source_creation::plan_source_creation;
 pub(crate) mod dcs_mxl;
 pub(crate) mod form_resource;
 #[cfg(any(test, feature = "test-support"))]

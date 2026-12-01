@@ -1,5 +1,5 @@
 use super::super::protocol::InvocationRequest;
-use crate::domain::apply::ApplyRequest;
+use crate::domain::apply::{ApplyRequest, SourceCreation, SourceCreationRoot};
 use crate::infrastructure::analysis_composition::provider_host::{
     LongWorkFailure, ProviderHostKey, ProviderHostOwner,
 };
@@ -109,6 +109,7 @@ pub(crate) struct ActorBoundInvocation {
     provider_root: ProviderRootBinding,
     #[allow(dead_code)] // consumed only by the injected Task 14 service before Task 22
     read_sources: Arc<[ActorReadSourceBinding]>,
+    declared_source_names: Vec<String>,
     parent_source_names: Vec<String>,
     parent_source_selection:
         Arc<unica_workspace::selection_evidence::RetainedSourceSelectionEvidence>,
@@ -573,6 +574,35 @@ impl ActorBoundExecution {
         self.invocation.actor.context()
     }
 
+    pub(in crate::infrastructure::daemon) fn source_is_declared(&self, name: &str) -> bool {
+        self.invocation
+            .declared_source_names
+            .iter()
+            .any(|declared| declared == name)
+    }
+
+    pub(in crate::infrastructure::daemon) fn can_create_source(
+        &self,
+        name: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<bool, unica_workspace::selection_evidence::SourceSelectionEvidenceError> {
+        let ActorExecutionRevision::LogicalRead(lease) = &self.revision else {
+            return Ok(false);
+        };
+        let Some(source) = lease
+            .sources
+            .iter()
+            .find(|source| source.binding.source_set_name() == name)
+        else {
+            return Ok(false);
+        };
+        self.invocation.parent_source_selection.can_create_source(
+            &source.binding,
+            lease.deadline,
+            cancellation,
+        )
+    }
+
     fn original_body_line_targets(&self) -> Vec<QualifiedAddress> {
         let names = self.admitted_source_set_names();
         let mut arguments = self.arguments().clone();
@@ -625,6 +655,7 @@ impl ActorBoundExecution {
     pub(in crate::infrastructure::daemon) fn admit_apply(
         &self,
         request: &ApplyRequest,
+        creation: Option<&SourceCreation>,
         cancellation: &CancellationToken,
     ) -> Result<(ProviderRootBinding, ApplyAdmission), ApplyAdmissionError> {
         if !matches!(self.revision, ActorExecutionRevision::UnpublishedApply(_)) {
@@ -653,6 +684,34 @@ impl ActorBoundExecution {
                 )
             })?;
         self.invocation.actor.validate_binding(&binding)?;
+        let deadline = ProviderDeadline::no_deadline();
+        #[cfg(test)]
+        test_control::record_apply_deadline(deadline);
+        if let Some(creation) = creation {
+            if binding.source_kind() != creation.root.kind() {
+                return Err(ApplyAdmissionError::InvalidState(
+                    "the declared source-set kind does not match the creation target".into(),
+                ));
+            }
+            let mut parents = Vec::new();
+            if let SourceCreationRoot::Extension { parent, .. } = &creation.root {
+                let selected = self.invocation.read_sources.iter().find(|source| {
+                    source.binding.source_set_name() == parent.source_set()
+                        && source.binding.source_kind() == SourceSetKind::Configuration
+                        && !self.source_is_declared(parent.source_set())
+                }).ok_or_else(|| ApplyAdmissionError::InvalidState("extension.create requires an admitted configuration parent with sources".into()))?;
+                parents.push(selected.binding.clone());
+            }
+            let admission = self.invocation.actor.admit_source_create(
+                &binding,
+                &parents,
+                request.if_rev(),
+                request.dry_run(),
+                deadline,
+                cancellation,
+            )?;
+            return Ok((binding, admission));
+        }
         let dependencies = request
             .ops()
             .iter()
@@ -730,9 +789,6 @@ impl ActorBoundExecution {
                 }
             }
         }
-        let deadline = ProviderDeadline::no_deadline();
-        #[cfg(test)]
-        test_control::record_apply_deadline(deadline);
         let admission = self.invocation.actor.admit_apply_with_dependencies(
             &binding,
             &dependencies,
@@ -1469,6 +1525,17 @@ fn bind_workspace_invocation_controlled(
         .filter(|source| source.kind == SourceSetKind::Configuration)
         .map(|source| source.name.clone())
         .collect::<Vec<_>>();
+    let source_map = admitted.source_admission.map();
+    let declared_source_names = source_map
+        .source_sets
+        .iter()
+        .filter(|source| {
+            source_map.config_path.is_some()
+                && source.source_format == SourceFormat::PlatformXml
+                && source.source_state == unica_source_contract::SourceSetState::Declared
+        })
+        .map(|source| source.name.clone())
+        .collect();
     let read_sources = admitted
         .bindings
         .into_iter()
@@ -1492,6 +1559,7 @@ fn bind_workspace_invocation_controlled(
         actor: admitted.actor,
         provider_root,
         read_sources: Arc::from(read_sources),
+        declared_source_names,
         parent_source_names,
         parent_source_selection: Arc::new(admitted.source_admission.into_evidence()),
         workspace_identity_hash: admitted.identity,
@@ -1977,7 +2045,9 @@ mod body_range_refusal_tests {
             let request = ApplyRequest::parse(&json!({"at":whole,"ops":[{"op":"code.replace","args":{"text":"Возврат;"}}],"dryRun":true}).as_object().unwrap().clone(), &["main"]).unwrap();
             test_control::take_apply_deadlines();
             assert!(
-                execution.admit_apply(&request, &cancellation).is_err(),
+                execution
+                    .admit_apply(&request, None, &cancellation)
+                    .is_err(),
                 "an op override cannot turn the original ranged call into mutation admission"
             );
             assert!(test_control::take_apply_deadlines().is_empty());
@@ -2000,7 +2070,7 @@ mod body_range_refusal_tests {
         let parsed = ApplyRequest::parse(&parsed, &["main"]).unwrap();
         assert!(
             ordinary
-                .admit_apply(&parsed, &CancellationToken::new())
+                .admit_apply(&parsed, None, &CancellationToken::new())
                 .is_err(),
             "a ranged parsed operation cannot acquire mutation admission"
         );

@@ -63,7 +63,7 @@ def load_source_workspace_profiles(root: Path = ACCEPTANCE_ROOT) -> dict[str, di
             raise ValueError(f"{declaration}: expected a regular <workspace>.json declaration")
         profile = load_corpus(declaration)
         if (not isinstance(profile, dict) or profile.get("profile") != "source"
-                or set(profile) - {"profile", "git", "formats"}
+                or set(profile) - {"profile", "git", "formats", "emptyDirectories"}
                 or ("git" in profile and type(profile["git"]) is not bool)):
             raise ValueError(f"{declaration}: expected a source profile with optional boolean git")
         workspace = root / declaration.stem
@@ -71,6 +71,12 @@ def load_source_workspace_profiles(root: Path = ACCEPTANCE_ROOT) -> dict[str, di
             raise ValueError(f"{declaration}: source fixture must be a regular sibling directory")
         if "formats" in profile:
             validate_format_axis(declaration, profile["formats"], root, workspace)
+        directories = profile.get("emptyDirectories", [])
+        if (not isinstance(directories, list)
+                or not all(isinstance(path, str) and re.fullmatch(r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*", path)
+                           for path in directories)
+                or len(set(directories)) != len(directories)):
+            raise ValueError(f"{declaration}: emptyDirectories must be distinct relative fixture directories")
         workspaces[f"tests/fixtures/acceptance/{workspace.name}"] = profile
     return workspaces
 
@@ -158,7 +164,9 @@ def expand_format_axis(scenarios, default_workspace, profiles=None):
 
 
 def prepare_source_workspace(workspace: Path, profile: dict) -> None:
-    """Index only the disposable copy when its declaration requests Git."""
+    """Create the fixture's empty directories and optional Git index in its copy."""
+    for relative in profile.get("emptyDirectories", ()):
+        workspace.joinpath(relative).mkdir(parents=True)
     if not profile.get("git", False):
         return
     try:

@@ -37,6 +37,9 @@ pub enum OperationApplicability {
     ExchangePlan,
     Configuration,
     ConfigurationRoot,
+    DeclaredConfigurationRoot,
+    DeclaredExtensionRoot,
+    DeclaredExternalRoot,
     ObjectCopyCollection,
     Event,
     ExtensionRoot,
@@ -125,6 +128,9 @@ impl OperationApplicability {
             Self::ExchangePlan => "`ExchangePlan.Name`",
             Self::Configuration => "`Configuration`",
             Self::ConfigurationRoot => "`Configuration` of a configuration, not of an extension",
+            Self::DeclaredConfigurationRoot => "`Configuration` of an empty declared configuration set",
+            Self::DeclaredExtensionRoot => "`Configuration` of an empty declared extension set",
+            Self::DeclaredExternalRoot => "`ExternalDataProcessor` or `ExternalReport` of the corresponding empty declared set",
             Self::ObjectCopyCollection => "`Catalog` or `Document` collection of an ordinary configuration",
             Self::ExtensionRoot => "`Configuration` of an extension",
             Self::ExternalDataSourceRoot => "`ExternalDataSource.Name` of an ordinary configuration",
@@ -199,6 +205,19 @@ impl OperationApplicability {
                 matches!(segments, [only] if only.kind() == NodeKind::ExchangePlan && only.name().is_some())
             }
             Self::Configuration => site.route() == RouteClass::Configuration,
+            Self::DeclaredConfigurationRoot
+            | Self::DeclaredExtensionRoot
+            | Self::DeclaredExternalRoot => {
+                use crate::apply_operations::MetadataOperation;
+                let operation = match self {
+                    Self::DeclaredConfigurationRoot => MetadataOperation::ConfigurationCreate,
+                    Self::DeclaredExtensionRoot => MetadataOperation::ExtensionCreate,
+                    Self::DeclaredExternalRoot => MetadataOperation::ExternalCreate,
+                    _ => unreachable!(),
+                };
+                crate::source_creation::destination_kind(operation, segments)
+                    == Some(site.source().kind())
+            }
             Self::ObjectCopyCollection => {
                 site.source().kind() == SourceSetKind::Configuration
                     && site.route() == RouteClass::Metadata

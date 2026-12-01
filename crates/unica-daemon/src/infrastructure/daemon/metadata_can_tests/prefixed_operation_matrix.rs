@@ -92,6 +92,19 @@ fn element_names(source: &str) -> Vec<(Option<String>, String)> {
 
 /// Operations whose writes are not checked here, with the reason.
 const NOT_IN_MATRIX: &[(&str, &str)] = &[
+    // The source_bootstrap tests and S-1921 scenarios exercise fresh descriptors.
+    (
+        "configuration.create",
+        "creates the first configuration descriptor in an empty set",
+    ),
+    (
+        "extension.create",
+        "creates the first extension descriptor in an empty set and only reads its parent",
+    ),
+    (
+        "external.create",
+        "creates the first external descriptor in an empty set",
+    ),
     (
         "object.borrow",
         "borrows into an extension, which needs its own source set",
