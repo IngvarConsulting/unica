@@ -595,7 +595,7 @@ pub fn verify_in_place_history_delete_fence(provider: &StateDirectory) -> io::Re
     provider.validate_named_identity()
 }
 
-#[cfg(all(windows, any(test, feature = "test-support")))]
+#[cfg(any(test, feature = "test-support"))]
 pub fn disable_restore_privilege_in_history_test_process() -> io::Result<()> {
     filesystem::history::disable_restore_privilege_in_test_process()
 }

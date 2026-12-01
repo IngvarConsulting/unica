@@ -254,7 +254,6 @@ mod tests {
     /// rule: INV.PKG.RETAINED-HISTORY-READER
     #[test]
     fn unpublished_known_generation_is_not_reported_as_an_unknown_task_at_cutoff() {
-        #[cfg(windows)]
         state_fs::disable_restore_privilege_in_history_test_process().unwrap();
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().canonicalize().unwrap();

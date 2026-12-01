@@ -57,6 +57,11 @@ mod unavailable {
         Err(unsupported())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn disable_restore_privilege_in_test_process() -> io::Result<()> {
+        Ok(())
+    }
+
     pub(crate) fn verify_parent_delete_fence(parent: &File) -> io::Result<()> {
         verify_namespace_parent(parent)
     }
@@ -98,7 +103,7 @@ mod unavailable {
 }
 
 #[cfg(all(not(windows), any(test, feature = "test-support")))]
-pub(crate) use unavailable::restore_fixture;
+pub(crate) use unavailable::{disable_restore_privilege_in_test_process, restore_fixture};
 #[cfg(not(windows))]
 pub(crate) use unavailable::{
     observe, open_existing_lock, resume, seal, verify_fence_privileges, verify_namespace_parent,
