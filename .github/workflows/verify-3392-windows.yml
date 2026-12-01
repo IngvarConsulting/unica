@@ -11,6 +11,10 @@ env:
   UNICA_ERROR_REPORTING: "0"
   PYTHONUTF8: "1"
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   filesystem:
     runs-on: windows-latest
@@ -20,15 +24,15 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
+      - uses: ./.github/actions/install-nextest
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           shared-key: ci-rust-ordinary
           save-if: "false"
       - name: NTFS admission and durable refusal
-        run: >-
-          cargo test --locked -p unica-workspace --lib platform::filesystem::windows_history::tests::
+        run: cargo nextest run --locked -p unica-workspace --lib --profile nightly-full -E 'test(/platform::filesystem::windows_history::tests::/)'
       - name: Resume archived history from the durable intent
-        run: cargo test --locked -p unica-daemon-protocol --lib a_closed_windows_origin_resumes_from_its_durable_intent_without_reopening
+        run: cargo nextest run --locked -p unica-daemon-protocol --lib --profile nightly-full -E 'test(/a_closed_windows_origin_resumes_from_its_durable_intent_without_reopening$/)'
   upgrade:
     runs-on: windows-latest
     timeout-minutes: 60
@@ -37,6 +41,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
+      - uses: ./.github/actions/install-nextest
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
@@ -45,7 +50,7 @@ jobs:
           shared-key: ci-rust-ordinary
           save-if: "false"
       - name: Recover both tasks without repeating their execution
-        run: cargo test --locked -p unica-product --features receipt-ledger-test-support --test daemon_receipt_ledger retained_upgrade_windows::a_busy_stage_does_not_hide_a_later_windows_task_or_repeat_a_stored_execution -- --exact
+        run: cargo nextest run --locked -p unica-product --features receipt-ledger-test-support --test daemon_receipt_ledger --profile nightly-full -E 'test(=retained_upgrade_windows::a_busy_stage_does_not_hide_a_later_windows_task_or_repeat_a_stored_execution)'
       - name: Upgrade from the published Windows 0.17.0 runtime
         run: python .github/3392-stock-upgrade.py --successor target/debug/unica.exe --brief --receipt stock-upgrade.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
