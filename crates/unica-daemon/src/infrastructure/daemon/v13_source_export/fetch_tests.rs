@@ -271,7 +271,9 @@ impl ProcessRunner for ProtocolRunner {
 }
 
 fn workspace() -> tempfile::TempDir {
-    let root = tempfile::tempdir().unwrap();
+    // Match the physical root passed to snapshot storage by the public path.
+    let temp = normalize_path_identity(&std::env::temp_dir()).unwrap();
+    let root = tempfile::tempdir_in(temp).unwrap();
     fs::write(
         root.path().join(CONFIG_NAME),
         "format: DESIGNER\ninfobase:\n  connection: 'File=build/ib'\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: main\n",
