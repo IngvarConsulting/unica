@@ -86,7 +86,10 @@ fn production_mcp_surface_exposes_only_canonical_v13_tools_and_task_compatibilit
             "unica.dependencies.install" => Some(false),
             _ => None,
         };
-        let actual = tool.annotations.as_ref().and_then(|annotations| annotations.read_only_hint);
+        let actual = tool
+            .annotations
+            .as_ref()
+            .and_then(|annotations| annotations.read_only_hint);
         assert_eq!(actual, expected, "{}", tool.name);
     }
 }
