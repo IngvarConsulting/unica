@@ -1289,13 +1289,18 @@ fn stage_object_remove<R: MetadataPlanningRead>(
         use unica_metadata::descriptor_operations::{
             DescriptorPropertyKind, CONFIGURATION_REFERENCES, CONFIGURATION_REFERENCE_LISTS,
         };
+        // The dedicated checks also recognize UUID references.
+        let dedicated_slots = crate::configuration_references::removal_slots(node_kind);
         let properties = CONFIGURATION_REFERENCE_LISTS
             .iter()
             .chain(CONFIGURATION_REFERENCES)
             .copied()
-            .filter(|property| property.reference_kinds().contains(&node_kind))
+            .filter(|property| {
+                property.reference_kinds().contains(&node_kind)
+                    && !dedicated_slots.contains(&property.names()[0])
+            })
             .collect::<Vec<_>>();
-        let check_slots = !crate::configuration_references::removal_slots(node_kind).is_empty();
+        let check_slots = !dedicated_slots.is_empty();
         if check_slots || !properties.is_empty() {
             let root = staged
                 .read(Path::new("Configuration.xml"))
