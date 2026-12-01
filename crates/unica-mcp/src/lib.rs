@@ -817,6 +817,15 @@ fn v13_tool_definition(name: &str, description: Option<&str>, schema: Value) -> 
     if description.is_none() {
         tool.description = None;
     }
+    match name {
+        "resolve" | "diff" | "task.get" | "task.result" => {
+            tool.annotations = Some(rmcp::model::ToolAnnotations::new().read_only(true));
+        }
+        "dependencies.install" => {
+            tool.annotations = Some(rmcp::model::ToolAnnotations::new().read_only(false));
+        }
+        _ => {}
+    }
     if returns_source_text(name) {
         // `view` отдаёт исходный текст в пределах бюджета клиента, а
         // `task.result` — тот же сохранённый ответ, переданный в задание.

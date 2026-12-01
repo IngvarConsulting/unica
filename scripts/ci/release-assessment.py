@@ -37,6 +37,7 @@ EXPECTED_PUBLIC_TOOLS = {
     "unica.diff",
     "unica.run",
     "unica.docs",
+    "unica.dependencies.install",
     "unica.task.get",
     "unica.task.result",
     "unica.task.cancel",

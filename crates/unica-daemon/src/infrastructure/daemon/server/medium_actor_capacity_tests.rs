@@ -2545,6 +2545,7 @@ fn v5_tool(tool: ToolIdentity) -> V5ToolIdentity {
         ToolIdentity::Diff => V5ToolIdentity::Diff,
         ToolIdentity::Run => V5ToolIdentity::Run,
         ToolIdentity::Docs => V5ToolIdentity::Docs,
+        ToolIdentity::DependenciesInstall => V5ToolIdentity::DependenciesInstall,
     }
 }
 
@@ -2905,7 +2906,7 @@ fn infobase_export_is_task_admitted_without_platform_xml_source_sets() {
 
 /// rule: INV.ANALYSIS.CALL-GRAPH-ON-DEMAND
 #[test]
-fn canonical_selected_engine_routes_request_delivery_before_provider_start() {
+fn canonical_selected_engine_routes_refuse_absent_provider_without_delivery() {
     const CHILD: &str = "UNICA_RUN_DELIVERY_TEST_CHILD";
     const ROOT: &str = "UNICA_RUN_DELIVERY_TEST_ROOT";
     if std::env::var_os(CHILD).is_some() {
@@ -2927,17 +2928,11 @@ fn canonical_selected_engine_routes_request_delivery_before_provider_start() {
             .execute(CancellationToken::new())
             .unwrap();
         assert!(!result.ok, "{result:?}");
-        assert_eq!(
-            result.data.as_ref().unwrap()["delivery"]["artifact"],
-            "v8-runner"
-        );
-        assert_eq!(
-            result.data.as_ref().unwrap()["delivery"]["status"],
-            "failed"
-        );
-        assert!(!serde_json::to_string(&result)
-            .unwrap()
-            .contains("bundled_tool_missing"));
+        let missing = result.data.as_ref().unwrap();
+        assert_eq!(missing["tool"], "v8-runner");
+        assert_eq!(missing["stage"], "delivery");
+        assert!(missing.get("delivery").is_none(), "{result:?}");
+        assert!(result.next.is_empty(), "the release manifest is missing");
 
         {
             let (role, artifact) = ("symbol", "bsl-analyzer");
@@ -2948,16 +2943,14 @@ fn canonical_selected_engine_routes_request_delivery_before_provider_start() {
                 serde_json::json!({"query":"Needle","role":role}),
             );
             assert!(!result.ok, "{role}: {result:?}");
-            assert_eq!(
-                result.data.as_ref().unwrap()["delivery"]["artifact"],
-                artifact,
-                "{role}: {result:?}"
-            );
+            let missing = result.data.as_ref().unwrap();
+            assert_eq!(missing["tool"], artifact);
+            assert_eq!(missing["stage"], "delivery");
+            assert!(missing.get("delivery").is_none(), "{result:?}");
+            assert!(result.next.is_empty());
         }
-        // Ветвь графа — единственный вход в граф вызовов: недостающий
-        // анализатор она заказывает этим же вызовом, и провал поставки
-        // приходит её типизированным отказом. Обычное чтение метода
-        // поставку не заказывает.
+        // Чтение метода доступно без анализатора. Только чтение ветви
+        // графа требует движок.
         let method = "main:CommonModule.Probe.Method.Ping";
         let plain = submit_canonical(
             &runtime,
@@ -2977,15 +2970,11 @@ fn canonical_selected_engine_routes_request_delivery_before_provider_start() {
             );
             assert!(!result.ok, "{kind}: {result:?}");
             assert_eq!(result.at.as_deref(), Some(branch.as_str()));
-            assert_eq!(
-                result.data.as_ref().unwrap()["delivery"],
-                serde_json::json!({
-                    "artifact": "bsl-analyzer",
-                    "status": "failed",
-                    "failureClass": "configuration",
-                }),
-                "{kind}: {result:?}"
-            );
+            let missing = result.data.as_ref().unwrap();
+            assert_eq!(missing["tool"], "bsl-analyzer");
+            assert_eq!(missing["stage"], "delivery");
+            assert!(missing.get("delivery").is_none(), "{kind}: {result:?}");
+            assert!(result.next.is_empty());
             assert_eq!(
                 serde_json::to_value(&result).unwrap()["diagnostics"][0]["detailCode"],
                 "provider_absent",
@@ -3034,6 +3023,7 @@ fn canonical_selected_engine_routes_request_delivery_before_provider_start() {
                 "literal search must not order an external engine: {result:?}"
             );
         }
+        assert!(!root.join("cache").exists());
         return;
     }
 
@@ -3081,7 +3071,7 @@ fn canonical_selected_engine_routes_request_delivery_before_provider_start() {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "infrastructure::daemon::server::medium_actor_capacity_tests::canonical_selected_engine_routes_request_delivery_before_provider_start",
+                "infrastructure::daemon::server::medium_actor_capacity_tests::canonical_selected_engine_routes_refuse_absent_provider_without_delivery",
                 "--nocapture",
             ])
             .env(CHILD, "1")
@@ -3486,7 +3476,7 @@ fn canonical_delivery_fixture_binary() -> Option<(std::path::PathBuf, String)> {
 
 /// rule: INV.RUNTIME.RUNNER-ONE-CAPABILITIES
 #[test]
-fn canonical_run_and_role_search_deliver_engines_and_run_supported_providers() {
+fn canonical_run_and_role_search_require_explicit_engine_install() {
     const CHILD: &str = "UNICA_CANONICAL_DELIVERY_SUCCESS_CHILD";
     const ROOT: &str = "UNICA_CANONICAL_DELIVERY_SUCCESS_ROOT";
     if std::env::var_os(CHILD).is_some() {
@@ -3641,6 +3631,7 @@ fn main() {
             }).to_string()).unwrap();
         std::env::set_var("UNICA_PLUGIN_ROOT", &plugin);
         std::env::set_var("UNICA_ARTIFACT_CACHE", &cache);
+        std::env::set_var("UNICA_PROVIDER_STATE_DIR", root.join("provider-state"));
         std::env::set_var("UNICA_RUNTIME_MANIFEST", &release_path);
         std::env::set_var("UNICA_TEST_PROVIDER_MARKER_DIR", &root);
         std::env::set_var("UNICA_WORKSPACE_SERVICE_IDLE_SECS", "1");
@@ -3688,6 +3679,70 @@ fn main() {
             !cache.join("v8-runner").exists(),
             "discovery installed the runner"
         );
+        let run_task = |tool, arguments| {
+            let request =
+                InvocationRequest::new(tool, arguments, workspace.display().to_string(), 7_000)
+                    .unwrap();
+            let prepared = runtime.bind(request).unwrap().prepare().unwrap();
+            assert_eq!(
+                prepared.execution_class(),
+                &ExecutionClass::KnownLong(KnownLongReason::ExternalProcess)
+            );
+            prepared.execute(CancellationToken::new()).unwrap()
+        };
+        for (tool, arguments, component) in [
+            (
+                ToolIdentity::Run,
+                serde_json::json!({"op":"extensions.list","args":{},"dryRun":true}),
+                "v8-runner",
+            ),
+            (
+                ToolIdentity::Search,
+                serde_json::json!({"query":"Needle","role":"symbol"}),
+                "bsl-analyzer",
+            ),
+        ] {
+            let refusal = if tool == ToolIdentity::Run {
+                run_task(tool, arguments)
+            } else {
+                submit_canonical(&runtime, &workspace, tool, arguments)
+            };
+            assert!(!refusal.ok, "{refusal:?}");
+            assert_eq!(refusal.next.len(), 1, "{refusal:?}");
+            assert_eq!(refusal.next[0]["tool"], "unica.dependencies.install");
+            assert_eq!(
+                refusal.next[0]["args"]["components"],
+                serde_json::json!([component])
+            );
+        }
+        assert_eq!(downloader.1.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(!root.join("run").exists());
+        assert!(!root.join("search").exists());
+
+        let installed = run_task(
+            ToolIdentity::DependenciesInstall,
+            serde_json::json!({"components":["v8-runner", "bsl-analyzer"]}),
+        );
+        assert!(installed.ok, "{installed:?}");
+        assert_eq!(
+            installed.data.as_ref().unwrap()["components"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(downloader.1.load(std::sync::atomic::Ordering::SeqCst), 2);
+        let reused = run_task(
+            ToolIdentity::DependenciesInstall,
+            serde_json::json!({"components":["bsl-analyzer"]}),
+        );
+        assert!(reused.ok, "{reused:?}");
+        assert_eq!(
+            reused.data.as_ref().unwrap()["components"][0]["reused"],
+            true
+        );
+        assert_eq!(downloader.1.load(std::sync::atomic::Ordering::SeqCst), 2);
+
         let request = InvocationRequest::new(
             ToolIdentity::Run,
             serde_json::json!({"op":"debug-server.start","args":{"ownerPid":std::process::id()},"dryRun":true}),
@@ -3717,12 +3772,12 @@ fn main() {
                 std::fs::canonicalize(executed).unwrap(),
                 std::fs::canonicalize(program).unwrap()
             );
-            assert_eq!(downloader.1.load(std::sync::atomic::Ordering::SeqCst), 1);
+            assert_eq!(downloader.1.load(std::sync::atomic::Ordering::SeqCst), 2);
         } else {
             let start = direct_v5(&runtime, request).unwrap();
             assert_eq!(start.diagnostics[0]["code"], "unsupported_operation");
             assert!(!root.join("debug-start").exists());
-            assert_eq!(downloader.1.load(std::sync::atomic::Ordering::SeqCst), 0);
+            assert_eq!(downloader.1.load(std::sync::atomic::Ordering::SeqCst), 2);
         }
 
         let request = InvocationRequest::new(
@@ -3852,7 +3907,7 @@ fn main() {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "infrastructure::daemon::server::medium_actor_capacity_tests::canonical_run_and_role_search_deliver_engines_and_run_supported_providers",
+                "infrastructure::daemon::server::medium_actor_capacity_tests::canonical_run_and_role_search_require_explicit_engine_install",
                 "--nocapture",
             ])
             .env(CHILD, "1")

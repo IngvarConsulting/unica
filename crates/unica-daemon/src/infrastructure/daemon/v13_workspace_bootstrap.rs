@@ -293,7 +293,7 @@ impl PreparedWorkspaceInspection {
         if let Some(state) = continuation.as_deref_mut() {
             state.reset_progress();
         }
-        let result = bootstrap_result(
+        let mut result = bootstrap_result(
             context,
             source_map,
             infobase,
@@ -301,6 +301,13 @@ impl PreparedWorkspaceInspection {
             &cancellation,
             continuation.as_deref_mut(),
         );
+        if self.question == RootQuestion::Facts && config_present && result.ok {
+            super::v13_dependencies::add_workspace_dependencies(
+                context,
+                &mut result,
+                &cancellation,
+            );
+        }
         check_cancellation(&cancellation)?;
         Ok(result)
     }

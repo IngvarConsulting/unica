@@ -348,6 +348,7 @@ pub fn assert_v13_profile_names(names: &[String], native_tasks: bool) {
         "unica.diff",
         "unica.run",
         "unica.docs",
+        "unica.dependencies.install",
     ];
     if !native_tasks {
         expected.extend(["unica.task.get", "unica.task.result", "unica.task.cancel"]);

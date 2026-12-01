@@ -53,8 +53,9 @@ fn production_mcp_surface_exposes_only_canonical_v13_tools_and_task_compatibilit
             "unica.diff",
             "unica.run",
             "unica.docs",
+            "unica.dependencies.install",
         ],
-        "the native Tasks-capable profile must expose exactly the eight canonical tools"
+        "the native Tasks-capable profile must expose exactly the nine canonical tools"
     );
 
     let compatibility = v13_tool_definitions(V13TaskProfile::Compatibility)
@@ -72,12 +73,22 @@ fn production_mcp_surface_exposes_only_canonical_v13_tools_and_task_compatibilit
             "unica.diff",
             "unica.run",
             "unica.docs",
+            "unica.dependencies.install",
             "unica.task.get",
             "unica.task.result",
             "unica.task.cancel",
         ],
         "the compatibility profile must add only the three task projection tools"
     );
+    for tool in v13_tool_definitions(V13TaskProfile::Compatibility) {
+        let expected = match tool.name.as_ref() {
+            "unica.resolve" | "unica.diff" | "unica.task.get" | "unica.task.result" => Some(true),
+            "unica.dependencies.install" => Some(false),
+            _ => None,
+        };
+        let actual = tool.annotations.as_ref().and_then(|annotations| annotations.read_only_hint);
+        assert_eq!(actual, expected, "{}", tool.name);
+    }
 }
 
 /// rule: INV.WIRE.SOURCE-TEXT-RESPONSE-BUDGET

@@ -108,6 +108,19 @@
     ],
     "scope": "in"
   },
+  "unica.dependencies.install": {
+    "result": {
+      "contract": "typed",
+      "now": "Устанавливает выбранные компоненты по пинам в кэш. При долгой установке ответ даёт задание MCP или квитанцию для unica.task.result. В итоге data.components сообщает компонент, версию, путь, SHA‑256 и признак использования кэша. Состояние Vanessa и YAxUnit и точный вызов для установки доступны в data.dependencies и next ответа unica.view без аргументов.",
+      "target": "достигнут"
+    },
+    "scenarios": [
+      "Установить Vanessa Automation и YAxUnit одним заданием",
+      "Повторно получить уже проверенные файлы из кэша",
+      "Получить точное действие установки при отсутствии поставляемого движка"
+    ],
+    "scope": "in"
+  },
   "unica.task.get": {
     "result": {
       "contract": "typed",
