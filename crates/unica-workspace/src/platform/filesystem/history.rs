@@ -24,10 +24,13 @@ pub(crate) fn namespace_fence() -> io::Result<HistoryNamespaceFence> {
 #[cfg(windows)]
 pub(crate) use super::execution_store::open_existing_lock;
 #[cfg(all(windows, any(test, feature = "test-support")))]
-pub(crate) use super::windows_history::restore_fixture;
+pub(crate) use super::windows_history::{
+    disable_restore_privilege_in_test_process, restore_fixture,
+};
 #[cfg(windows)]
 pub(crate) use super::windows_history::{
-    flush_regular, observe, resume, seal, verify_namespace_parent, verify_parent_delete_fence,
+    flush_regular, observe, resume, seal, verify_fence_privileges, verify_namespace_parent,
+    verify_parent_delete_fence,
 };
 
 #[cfg(not(windows))]
@@ -47,6 +50,10 @@ mod unavailable {
     }
 
     pub(crate) fn verify_namespace_parent(_directory: &File) -> io::Result<()> {
+        Err(unsupported())
+    }
+
+    pub(crate) fn verify_fence_privileges() -> io::Result<()> {
         Err(unsupported())
     }
 
@@ -94,7 +101,8 @@ mod unavailable {
 pub(crate) use unavailable::restore_fixture;
 #[cfg(not(windows))]
 pub(crate) use unavailable::{
-    observe, open_existing_lock, resume, seal, verify_namespace_parent, verify_parent_delete_fence,
+    observe, open_existing_lock, resume, seal, verify_fence_privileges, verify_namespace_parent,
+    verify_parent_delete_fence,
 };
 
 #[cfg(not(windows))]

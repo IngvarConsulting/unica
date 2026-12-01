@@ -178,6 +178,7 @@ fn read_task(mcp: &mut StdioFrontend, id: u64, task: uuid::Uuid) -> Value {
 /// rule: INV.PKG.RETAINED-HISTORY-READER
 #[test]
 fn a_busy_stage_does_not_hide_a_later_windows_task_or_repeat_a_stored_execution() {
+    state_fs::disable_restore_privilege_in_history_test_process().unwrap();
     let temporary = tempfile::tempdir().unwrap();
     let home = temporary.path().canonicalize().unwrap();
     let root = StateDirectory::open(&home).unwrap();

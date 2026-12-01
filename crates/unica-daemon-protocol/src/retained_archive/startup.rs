@@ -46,6 +46,7 @@ fn has_namespace(provider: &StateDirectory, origin: &CoreIdentity) -> io::Result
     if state_fs::history_namespace_fence()? == HistoryNamespaceFence::InPlaceAcl {
         return match state_fs::observe_in_place_history_origin(provider, name) {
             Ok(_) => {
+                state_fs::verify_in_place_history_privileges()?;
                 state_fs::verify_in_place_history_parent(provider)?;
                 Ok(true)
             }
@@ -253,6 +254,8 @@ mod tests {
     /// rule: INV.PKG.RETAINED-HISTORY-READER
     #[test]
     fn unpublished_known_generation_is_not_reported_as_an_unknown_task_at_cutoff() {
+        #[cfg(windows)]
+        state_fs::disable_restore_privilege_in_history_test_process().unwrap();
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().canonicalize().unwrap();
         let provider = StateDirectory::open(&path).unwrap();

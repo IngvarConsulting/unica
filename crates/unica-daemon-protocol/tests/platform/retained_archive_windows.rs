@@ -31,6 +31,7 @@ impl Drop for OriginFixture<'_> {
 /// rule: INV.PKG.RETAINED-HISTORY-READER
 #[test]
 fn a_closed_windows_origin_resumes_from_its_durable_intent_without_reopening() {
+    state_fs::disable_restore_privilege_in_history_test_process().unwrap();
     let temporary = tempfile::tempdir().unwrap();
     let directory = StateDirectory::open(&temporary.path().canonicalize().unwrap()).unwrap();
     let provider = closure::directory(&directory, OsStr::new("provider")).unwrap();
