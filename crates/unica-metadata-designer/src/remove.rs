@@ -818,7 +818,12 @@ pub fn meta_remove_references(
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("bsl"));
     let mut found = Vec::new();
-    if !search.may_mention(text, !is_bsl) {
+    let may_mention = if is_bsl {
+        search.bsl_patterns.mentioned_in(text)
+    } else {
+        search.may_mention_xml(text)
+    };
+    if !may_mention {
         return found;
     }
     let (patterns, query_patterns) = (&search.patterns, &search.query_patterns);
@@ -833,7 +838,7 @@ pub fn meta_remove_references(
             })
             .unwrap_or(owner);
         for (index, line) in text.lines().enumerate() {
-            if patterns.mentioned_in(line) {
+            if search.bsl_patterns.mentioned_in(line) {
                 found.push(MetaRemoveReference::Code {
                     at: format!("{source_set}:{module}"),
                     line: index + 1,
@@ -1153,6 +1158,7 @@ pub struct MetaRemoveSearch {
     /// it therefore names the object by none of them.
     name: Option<memmem::Finder<'static>>,
     patterns: MetaRemovePatterns,
+    bsl_patterns: MetaRemovePatterns,
     query_patterns: MetaRemovePatterns,
 }
 
@@ -1163,7 +1169,7 @@ impl MetaRemoveSearch {
         // decode to `<>&"'`, nor by normalized line ends and attribute
         // whitespace; a DTD, which could declare an entity, fails the parse,
         // and the raw text is searched then. Character references and CDATA
-        // sections, which may spell or join the name, are left to `may_mention`.
+        // sections, which may spell or join the name, are left to `may_mention_xml`.
         let identifier =
             !name.is_empty() && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_');
         let in_every = patterns
@@ -1174,6 +1180,7 @@ impl MetaRemoveSearch {
             name: (identifier && in_every)
                 .then(|| memmem::Finder::new(name.as_bytes()).into_owned()),
             patterns: MetaRemovePatterns::new(patterns),
+            bsl_patterns: MetaRemovePatterns::for_bsl(patterns),
             query_patterns: MetaRemovePatterns::new(query_patterns),
         }
     }
@@ -1183,15 +1190,14 @@ impl MetaRemoveSearch {
     /// reference, which may spell the name once decoded, or with a CDATA
     /// section, which the parser joins with the text around it, is always
     /// searched.
-    fn may_mention(&self, text: &str, xml: bool) -> bool {
+    fn may_mention_xml(&self, text: &str) -> bool {
         let Some(name) = &self.name else {
             return true;
         };
         let bytes = text.as_bytes();
         name.find(bytes).is_some()
-            || (xml
-                && (memmem::find(bytes, b"&#").is_some()
-                    || memmem::find(bytes, b"<![CDATA[").is_some()))
+            || memmem::find(bytes, b"&#").is_some()
+            || memmem::find(bytes, b"<![CDATA[").is_some()
     }
 }
 
@@ -1199,7 +1205,7 @@ impl MetaRemoveSearch {
 struct MetaRemovePatterns(Vec<MetaRemovePattern>);
 
 struct MetaRemovePattern {
-    finder: memmem::Finder<'static>,
+    finder: MetaRemoveFinder,
     /// The pattern ends with a dot: `Catalogs.X.` or the bare `X.` of a
     /// common module; whatever follows it is a member.
     open_end: bool,
@@ -1208,13 +1214,36 @@ struct MetaRemovePattern {
     bare: bool,
 }
 
+enum MetaRemoveFinder {
+    Exact(memmem::Finder<'static>),
+    Bsl(Box<regex::Regex>),
+}
+
 impl MetaRemovePatterns {
     fn new(patterns: &[String]) -> Self {
+        Self::with_finder(patterns, |pattern| {
+            MetaRemoveFinder::Exact(memmem::Finder::new(pattern.as_bytes()).into_owned())
+        })
+    }
+
+    fn for_bsl(patterns: &[String]) -> Self {
+        Self::with_finder(patterns, |pattern| {
+            let literal = regex::escape(pattern);
+            let expression = regex::RegexBuilder::new(&literal)
+                .case_insensitive(true)
+                .size_limit(usize::MAX)
+                .build()
+                .expect("an escaped metadata reference is a valid regex");
+            MetaRemoveFinder::Bsl(Box::new(expression))
+        })
+    }
+
+    fn with_finder(patterns: &[String], finder: impl Fn(&str) -> MetaRemoveFinder) -> Self {
         Self(
             patterns
                 .iter()
                 .map(|pattern| MetaRemovePattern {
-                    finder: memmem::Finder::new(pattern.as_bytes()).into_owned(),
+                    finder: finder(pattern),
                     open_end: pattern.ends_with('.'),
                     bare: pattern.ends_with('.') && !pattern[..pattern.len() - 1].contains('.'),
                 })
@@ -1229,20 +1258,24 @@ impl MetaRemovePatterns {
 
 impl MetaRemovePattern {
     /// Whether `text` names the object by the pattern as a whole name:
-    /// `Catalog.X` does not match `Catalog.XY` or `MyCatalog.X`. The search
-    /// is case-sensitive and visits the same non-overlapping occurrences,
-    /// left to right, as `str::match_indices`.
+    /// `Catalog.X` does not match `Catalog.XY` or `MyCatalog.X`. The
+    /// original text determines the identifier boundaries for either matcher.
     fn mentioned_in(&self, text: &str) -> bool {
         let identifier = |ch: char| ch.is_alphanumeric() || ch == '_';
-        let length = self.finder.needle().len();
-        // A match of a UTF-8 pattern in UTF-8 text starts and ends on
-        // character boundaries.
-        self.finder.find_iter(text.as_bytes()).any(|start| {
+        let whole_name = |start, end| {
             let before = text[..start].chars().next_back();
-            let after = text[start + length..].chars().next();
+            let after = text[end..].chars().next();
             !before.is_some_and(|ch| identifier(ch) || (self.bare && ch == '.'))
                 && (self.open_end || !after.is_some_and(identifier))
-        })
+        };
+        match &self.finder {
+            MetaRemoveFinder::Exact(finder) => finder
+                .find_iter(text.as_bytes())
+                .any(|start| whole_name(start, start + finder.needle().len())),
+            MetaRemoveFinder::Bsl(finder) => finder
+                .find_iter(text)
+                .any(|found| whole_name(found.start(), found.end())),
+        }
     }
 }
 
@@ -1266,7 +1299,7 @@ mod tests {
     }
 
     #[test]
-    fn code_reference_is_a_whole_case_sensitive_name() {
+    fn code_reference_matches_the_whole_name_without_case() {
         let module = Path::new("CommonModules/Calls/Ext/Module.bsl");
         let text = "Справочники.Единицы.СоздатьЭлемент();\n\
                     Ссылка = Catalogs.Единицы.EmptyRef();\n\
@@ -1275,18 +1308,18 @@ mod tests {
                     справочники.единицы.СоздатьЭлемент();\n\
                     Тип(\"CatalogRef.Единицы\");\n";
         let found = meta_remove_references("main", module, text, &catalog_code_search("Единицы"));
-        assert_eq!(lines(&found), vec![1, 2, 6]);
+        assert_eq!(lines(&found), vec![1, 2, 5, 6]);
     }
 
     #[test]
-    fn text_without_the_name_names_nothing_in_any_case() {
+    fn code_prefilter_admits_references_with_different_case() {
         let module = Path::new("CommonModules/Calls/Ext/Module.bsl");
-        // The search is case-sensitive, so the name in another case is no
-        // reference whether the file is searched or passed over.
         let text = "справочники.единицы.СоздатьЭлемент();\nCATALOGS.ЕДИНИЦЫ.EmptyRef();\n";
         let search = catalog_code_search("Единицы");
-        assert!(!search.may_mention(text, false));
-        assert!(meta_remove_references("main", module, text, &search).is_empty());
+        assert_eq!(
+            lines(&meta_remove_references("main", module, text, &search)),
+            vec![1, 2]
+        );
     }
 
     #[test]
@@ -1352,7 +1385,7 @@ mod tests {
         let module = Path::new("CommonModules/Calls/Ext/Module.bsl");
         let patterns = vec!["Units.".to_string(), "Other.Kind".to_string()];
         let search = MetaRemoveSearch::new("Units", &patterns, &[]);
-        assert!(search.may_mention("Other.Kind();", false));
+        assert!(search.may_mention_xml("Other.Kind();"));
         assert_eq!(
             lines(&meta_remove_references(
                 "main",
