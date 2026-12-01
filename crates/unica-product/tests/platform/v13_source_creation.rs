@@ -445,8 +445,13 @@ fn public_external_form_add_retains_the_alias_owner_and_its_neighbors() {
     mcp.finish();
 }
 
-fn external_processor_descriptor() -> &'static str {
-    include_str!("../../../../tests/fixtures/formats/platform_xml/2.20/external_artifacts/epf/SyntheticProcessor.xml")
+fn external_processor_descriptor() -> String {
+    let native = include_str!("../../../../tests/fixtures/formats/platform_xml/2.20/external_artifacts/epf/SyntheticProcessor.xml");
+    let (owner, _) = native.split_once("<ChildObjects>").unwrap();
+    let owner = owner
+        .replace("<DefaultForm>ExternalDataProcessor.SyntheticProcessor.Form.Main</DefaultForm>", "<DefaultForm/>")
+        .replace("<AuxiliaryForm>ExternalDataProcessor.SyntheticProcessor.Form.Auxiliary</AuxiliaryForm>", "<AuxiliaryForm/>");
+    format!("{owner}<ChildObjects/>\r\n\t</ExternalDataProcessor>\r\n</MetaDataObject>\r\n")
 }
 
 /// rule: INV.SOURCE.WRITABLE-PROFILE
@@ -486,7 +491,7 @@ fn public_external_form_add_refuses_profile_fallback_and_unsafe_destinations() {
         assert_eq!(files(&target), before);
         mcp.finish();
     }
-    std::fs::write(&owner, descriptor).unwrap();
+    std::fs::write(&owner, &descriptor).unwrap();
     let body = target.join("alias/Forms/Probe/Ext/Form.xml");
     std::fs::create_dir_all(body.parent().unwrap()).unwrap();
     std::fs::write(&body, "a user's unpublished draft").unwrap();
@@ -515,6 +520,8 @@ fn public_external_form_add_refuses_profile_fallback_and_unsafe_destinations() {
     }
     let sidecar = target.join("ConfigDumpInfo.xml");
     std::fs::write(&sidecar, "<ConfigDumpInfo/>").unwrap();
+    let can = view(&mut mcp, 11, &format!("{at}.Can.form.add"));
+    assert_eq!(can["ok"], true, "{can:#}");
     for (original, backup) in [(&owner, "owner.backup"), (&sidecar, "dump.backup")] {
         let backup = target.join(backup);
         std::fs::hard_link(original, &backup).unwrap();
@@ -557,6 +564,45 @@ fn public_external_form_add_does_not_offer_a_source_root_with_an_unretained_memb
         std::fs::read_to_string(witness).unwrap(),
         "owner-independent witness"
     );
+    mcp.finish();
+}
+
+#[test]
+fn public_external_form_add_requires_a_usable_collection_path() {
+    let directory = source_fixture("EXTERNAL_DATA_PROCESSORS", true);
+    let root = directory.path();
+    let target = root.join("source");
+    std::fs::write(target.join("alias.xml"), external_processor_descriptor()).unwrap();
+    let at = "seed:ExternalDataProcessor.SyntheticProcessor";
+    let mut mcp = McpProcess::start(root);
+    initialize_body_mcp(&mut mcp);
+    for (id, name) in [(2, "alias"), (5, "alias/Forms")] {
+        let file = target.join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "user file at required directory").unwrap();
+        let before = files(&target);
+        let readable = view(&mut mcp, id, at);
+        assert_eq!(readable["ok"], true, "{readable:#}");
+        assert_eq!(readable["data"]["can"], json!([]), "{readable:#}");
+        let can = view(&mut mcp, id + 1, &format!("{at}.Can.form.add"));
+        assert_eq!(can["ok"], false, "{can:#}");
+        let refused = apply(&mut mcp, id + 2, form_request(at, "Fresh", "ObjectForm"));
+        assert_eq!(refused["ok"], false, "{refused:#}");
+        assert!(refused["data"].get("executionToken").is_none());
+        assert_eq!(files(&target), before);
+        std::fs::remove_file(file).unwrap();
+    }
+    let available = view(&mut mcp, 8, &format!("{at}.Can.form.add"));
+    assert_eq!(available["ok"], true, "{available:#}");
+
+    std::fs::rename(target.join("alias.xml"), target.join(".build.xml")).unwrap();
+    let before = files(&target);
+    let can = view(&mut mcp, 9, &format!("{at}.Can.form.add"));
+    assert_eq!(can["ok"], false, "{can:#}");
+    let refused = apply(&mut mcp, 10, form_request(at, "Fresh", "ObjectForm"));
+    assert_eq!(refused["ok"], false, "{refused:#}");
+    assert!(refused["data"].get("executionToken").is_none());
+    assert_eq!(files(&target), before);
     mcp.finish();
 }
 

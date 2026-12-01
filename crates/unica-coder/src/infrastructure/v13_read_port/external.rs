@@ -1,10 +1,13 @@
 use super::{identity_metadata_payload_from_evidence, ProviderReadAuthority, ViewError};
 use serde_json::{json, Value};
+use std::ffi::OsStr;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
 use unica_address::source_target::MetadataAddress;
 use unica_metadata::read_codec::{ExternalInlineReadError, ReadStopped};
 use unica_refusal::{RefusalCode, RefusalDetail};
+use unica_source_contract::read::{SourceDirectory, SourceEntry};
 use unica_source_designer::owner::prove_already_read_source_set_owner;
 
 impl ProviderReadAuthority {
@@ -72,11 +75,21 @@ impl ProviderReadAuthority {
         let inventory = self.cache_external_inventory(inventory)?;
         let available = inventory.has_uniform_format(format)
             && comparator.is_some_and(|comparator| {
+                let Ok(Some(owner)) = inventory
+                    .owner_with_exclusive_payload(name, |left, right| {
+                        comparator.names_equivalent(left, right)
+                    })
+                else {
+                    return false;
+                };
+                let payload = owner.payload().as_os_str();
                 matches!(
-                    inventory.owner_with_exclusive_payload(name, |left, right| comparator
-                        .names_equivalent(left, right)),
-                    Ok(Some(_))
-                )
+                    comparator.names_equivalent(
+                        payload,
+                        OsStr::new(unica_workspace::paths::GENERATED_DIR_NAME)
+                    ),
+                    Ok(false)
+                ) && can_reach_form_collection(&self.root, payload)
             });
         checkpoint()?;
         Ok(available)
@@ -188,6 +201,19 @@ impl ProviderReadAuthority {
         let mut payload = identity_metadata_payload_from_evidence(target, &evidence)?;
         project_inline_members(&descriptor, target, checkpoint, &mut payload)?;
         Ok(Some(payload))
+    }
+}
+
+fn can_reach_form_collection(root: &SourceDirectory, payload: &OsStr) -> bool {
+    let directory = match root.retain_immediate_child_nofollow(payload) {
+        Ok(SourceEntry::Directory(directory)) => directory,
+        Err(error) => return error.kind() == ErrorKind::NotFound,
+        Ok(_) => return false,
+    };
+    match directory.retain_immediate_child_nofollow(OsStr::new("Forms")) {
+        Ok(SourceEntry::Directory(_)) => true,
+        Err(error) => error.kind() == ErrorKind::NotFound,
+        Ok(_) => false,
     }
 }
 
