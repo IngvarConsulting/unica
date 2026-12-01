@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import platform
 import queue
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -441,7 +442,11 @@ def upgrade(stock, successor, project, env, original_identity, original):
     namespace = provider / ("daemon-p5-" + original_identity)
     aged = time.time() - 8 * 86400
     for path in [*namespace.iterdir(), namespace]:
-        os.utime(path, (aged, aged), follow_symlinks=False)
+        if os.name == "nt":
+            assert not path.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            os.utime(path, (aged, aged))
+        else:
+            os.utime(path, (aged, aged), follow_symlinks=False)
     terminal_file = namespace / "tasks" / (original["taskId"] + ".json")
     assert sha(terminal_file.read_bytes()) == original["taskSha256"], "aging changed the terminal"
     successor_identity = core_identity(successor, project, env)
