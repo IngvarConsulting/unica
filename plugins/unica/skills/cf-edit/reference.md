@@ -39,12 +39,6 @@
 
 Batch: `"Catalog.Товары ;; Document.Заказ ;; Enum.ВидыОплат"`
 
-## add-defaultRole / remove-defaultRole / set-defaultRoles
-
-Имя роли: `ПолныеПрава` или `Role.ПолныеПрава` (префикс `Role.` добавляется автоматически).
-
-`set-defaultRoles` полностью заменяет список ролей.
-
 ## set-panels
 
 Перезаписывает `Ext/ClientApplicationInterface.xml` — раскладку панелей рабочего пространства Taxi. Файл создаётся с нуля; то, что не упомянуто в `value`, отсутствует на экране.

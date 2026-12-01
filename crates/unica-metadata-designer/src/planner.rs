@@ -2033,13 +2033,16 @@ fn prove_registered_root_reference(
     Ok(descriptor)
 }
 
-fn edits_mobile_xml_in_place(
+fn edits_configuration_xml_in_place(
     (property, value): &(DescriptorProperty, DescriptorPropertyValue),
 ) -> bool {
     matches!(
         value,
         DescriptorPropertyValue::Mobile(_) | DescriptorPropertyValue::PermissionMessages(_)
-    ) || *property == DescriptorProperty::UsedMobileApplicationFunctionalities
+    ) || matches!(
+        property,
+        DescriptorProperty::UsePurposes | DescriptorProperty::UsedMobileApplicationFunctionalities
+    )
 }
 
 fn stage_descriptor_properties(
@@ -2074,8 +2077,8 @@ fn stage_descriptor_properties(
         )
         .at_path(at_path.clone())
     })?;
-    let contains_mobile_list = matches!(changes, DescriptorPropertyChanges::Configuration(configuration)
-        if configuration.changes.iter().any(edits_mobile_xml_in_place));
+    let contains_in_place_edit = matches!(changes, DescriptorPropertyChanges::Configuration(configuration)
+        if configuration.changes.iter().any(edits_configuration_xml_in_place));
     let (kind, postimage_text) = match changes {
         DescriptorPropertyChanges::LanguageCode { code, comment } => {
             let invalid = |message: String| {
@@ -2658,6 +2661,21 @@ fn stage_descriptor_properties(
                     }
                     DescriptorPropertyValue::Parts(parts) => set_property_parts(&text, tag, parts),
                     DescriptorPropertyValue::List(items)
+                        if *property == DescriptorProperty::UsePurposes =>
+                    {
+                        Some(
+                            crate::form_descriptor::set_purposes(
+                                &text,
+                                NodeKind::Configuration,
+                                items,
+                            )
+                            .map_err(|message| {
+                                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
+                                    .at_path(format!("ops[{op_index}].args.values.{tag}"))
+                            })?,
+                        )
+                    }
+                    DescriptorPropertyValue::List(items)
                         if *property
                             == DescriptorProperty::UsedMobileApplicationFunctionalities =>
                     {
@@ -2757,7 +2775,7 @@ fn stage_descriptor_properties(
                     }
                 }
                 .ok_or_else(|| missing(tag))?;
-                text = if contains_mobile_list && !edits_mobile_xml_in_place(change) {
+                text = if contains_in_place_edit && !edits_configuration_xml_in_place(change) {
                     unica_xml_format::text::preserve_inserted_line_endings(&text, &updated)
                 } else {
                     updated
@@ -2776,7 +2794,7 @@ fn stage_descriptor_properties(
             | DescriptorPropertyChanges::Queue(_)
             | DescriptorPropertyChanges::WSReference(_)
     ) || matches!(changes, DescriptorPropertyChanges::FunctionalOption(values) if values.comment.is_some())
-        || contains_mobile_list
+        || contains_in_place_edit
         || matches!(changes, DescriptorPropertyChanges::Configuration(configuration)
             if configuration.changes.iter().all(|(_, value)| matches!(value, DescriptorPropertyValue::References(_) | DescriptorPropertyValue::Reference(_))))
     {
