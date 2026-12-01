@@ -815,15 +815,40 @@ pub fn form_set_in(kind: Option<&str>, line: Option<PlatformLine>) -> OperationC
     }
 }
 
+fn form_add_schema(purposes: &[&str]) -> Value {
+    object(
+        &[
+            ("at", text(true)),
+            (
+                "items",
+                json!({"type":"array","minItems":1,"items":object(&[
+        ("name",json!({"type":"string","pattern":r"\S","description":"New form name, unused by the owner."})),
+        ("type",json!({"type":"string","default":"ObjectForm","enum":purposes})),
+    ], &["name"])}),
+            ),
+        ],
+        &["items"],
+    )
+}
+
+pub(crate) fn external_form_add() -> OperationContract {
+    OperationContract {
+        schema: form_add_schema(&["ObjectForm"]),
+        target: "A named ExternalDataProcessor or ExternalReport in a Designer 2.20 source set.",
+        effect: "Add and register a managed form. If DefaultForm is empty, point it at the first new form.",
+        notes: "Create an empty owner with external.create first when needed. Read and check the form at its address after publication.",
+        example_args: json!({"items":[{"name":"Sample","type":"ObjectForm"}]}),
+        help: FORM_HELP,
+        format_validators: &[],
+    }
+}
+
 pub fn form(operation: FormOperation) -> OperationContract {
     let at = || ("at", text(true));
     let (schema, target, effect, notes, example_args) = match operation {
         FormOperation::Add => (
-            object(&[at(), ("items", json!({"type":"array","minItems":1,"items":object(&[
-                ("name",json!({"type":"string","pattern":r"\S","description":"New form name, unused by the owner."})),
-                ("type",json!({"type":"string","default":"ObjectForm","enum":[
-                    "ObjectForm","ListForm","ChoiceForm","RecordForm","RecordSetForm","SettingsForm","FolderForm","Generic"]})),
-            ], &["name"])}))], &["items"]),
+            form_add_schema(&["ObjectForm", "ListForm", "ChoiceForm", "RecordForm", "RecordSetForm",
+                "SettingsForm", "FolderForm", "Generic"]),
             "The form owner: <source-set>:<Kind>.<Name>. Read its Form branch before choosing a new name.",
             "Create an empty form with its descriptor, Form.xml and module, register it in the owner and fill the owner's empty default slot of its purpose. ListForm, ChoiceForm and RecordForm/RecordSetForm have their own purpose; ObjectForm, SettingsForm, FolderForm and Generic all create an object-purpose form and fill DefaultObjectForm (DefaultForm for a report or data processor): point other slots with form.set.",
             "Fill the new form with item.add, attribute.add and event.bind at its address after the plan is executed; within one apply call a later operation may already address it.",

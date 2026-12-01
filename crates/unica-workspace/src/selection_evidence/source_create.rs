@@ -265,7 +265,7 @@ impl RetainedSourceSelectionEvidence {
         }
         let root = &self.directories[&create.root];
         let check = || {
-            self.validate_retained_pass(None, Some(&create.root), deadline, cancellation)?;
+            self.validate_retained_pass(None, Some(&create.root), None, deadline, cancellation)?;
             validate_created_tree(root, &create.tree, deadline, cancellation)?;
             let mut checkpoint =
                 || selection_checkpoint(deadline, cancellation).map_err(|error| error.to_string());
@@ -336,7 +336,7 @@ fn validate_created_tree(
                 },
             })
             .collect::<Vec<_>>();
-        validate_membership(&directory, &members, deadline, cancellation)?;
+        validate_membership(&directory, &members, None, deadline, cancellation)?;
         for (name, entry) in entries {
             selection_checkpoint(deadline, cancellation)?;
             let child = directory

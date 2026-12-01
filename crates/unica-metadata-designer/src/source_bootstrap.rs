@@ -37,10 +37,7 @@ pub enum SourceRoot<'a> {
         name_prefix: &'a str,
         purpose: ExtensionPurpose,
     },
-    External {
-        kind: ExternalSourceKind,
-        form_name: Option<&'a str>,
-    },
+    External(ExternalSourceKind),
 }
 
 type Files = Vec<(String, Vec<u8>)>;
@@ -73,7 +70,7 @@ pub fn emit(
                 &mut next_id,
             )
         }
-        SourceRoot::External { kind, form_name } => external(name, kind, form_name, &mut next_id),
+        SourceRoot::External(kind) => external(name, kind, &mut next_id),
     }
 }
 
@@ -90,7 +87,6 @@ const REPORT_PROPERTIES: &str = concat!(
 fn external(
     name: &str,
     kind: ExternalSourceKind,
-    form_name: Option<&str>,
     next_id: &mut impl FnMut() -> Uuid,
 ) -> Result<Files, String> {
     validate_descriptor_basename(name)?;
@@ -98,19 +94,6 @@ fn external(
     let (class, extra) = match kind {
         ExternalSourceKind::Processor => ("c3831ec8-d8d5-4f93-8a22-f9bfae07327f", ""),
         ExternalSourceKind::Report => ("e41aff26-25cf-4bb6-b6c1-3f478a75f374", REPORT_PROPERTIES),
-    };
-    let (default_form, children) = match form_name {
-        Some(form_name) => {
-            if !is_1c_identifier(form_name) {
-                return Err("Form name must be a 1C identifier".to_owned());
-            }
-            validate_descriptor_basename(form_name)?;
-            (
-                format!("<DefaultForm>{tag}.{name}.Form.{form_name}</DefaultForm>"),
-                format!("<ChildObjects>\n\t\t\t<Form>{form_name}</Form>\n\t\t</ChildObjects>"),
-            )
-        }
-        None => ("<DefaultForm/>".into(), "<ChildObjects/>".into()),
     };
     let id = next_id();
     let contained = contained_object(class, next_id());
@@ -129,10 +112,10 @@ fn external(
 			<Name>{name}</Name>
 			<Synonym/>
 			<Comment/>
-			{default_form}
+			<DefaultForm/>
 			<AuxiliaryForm/>{extra}
 		</Properties>
-		{children}
+		<ChildObjects/>
 	</{tag}>"#
     );
     Ok(vec![(format!("{name}.xml"), descriptor(&body))])

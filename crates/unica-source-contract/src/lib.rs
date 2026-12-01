@@ -94,6 +94,10 @@ pub enum SourceFormat {
 }
 
 impl SourceSetKind {
+    pub const fn is_external(self) -> bool {
+        matches!(self, Self::ExternalProcessor | Self::ExternalReport)
+    }
+
     pub const fn stable_discriminant(self) -> u8 {
         match self {
             Self::Configuration => 1,

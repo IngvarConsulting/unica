@@ -107,15 +107,7 @@ pub(crate) fn contract(operation: MetadataOperation) -> OperationContract {
             "The ExternalDataProcessor or ExternalReport branch of an empty declared Designer set of that kind.",
             "skills/epf-init/SKILL.md",
             object(
-                &[
-                    ("name", name()),
-                    ("formatVersion", format()),
-                    ("formName", json!({
-                        "type":"string",
-                        "pattern":IDENTIFIER_PATTERN,
-                        "description":"Optional name of the first managed form, registered as the default form."
-                    })),
-                ],
+                &[("name", name()), ("formatVersion", format())],
                 &["name", "formatVersion"],
             ),
             json!({"name":"Tool", "formatVersion":INITIAL_DESIGNER_FORMAT}),

@@ -212,6 +212,13 @@ impl<'a> LogicalViewReadAuthority<'a> {
         self.profile
     }
 
+    /// The read profile is a fallback for external sources. Write discovery
+    /// requires the literal version from the actual artifact descriptors.
+    pub fn can_add_external_form(&self, name: &str, format: &str) -> Result<bool, ViewError> {
+        self.read
+            .can_add_external_form(name, format, &mut || self.read_checkpoint())
+    }
+
     pub(crate) fn with_read_authority(
         cancellation: &'a CancellationToken,
         read: ProviderReadAuthority,
