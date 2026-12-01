@@ -2517,6 +2517,8 @@ pub(crate) mod tests {
     /// rule: INV.APP.RETAINED-SOURCE-SELECTION-FINALITY
     #[test]
     fn published_root_membership_accepts_only_the_exact_journal_entries() {
+        use std::ffi::OsStr;
+
         let root = tempfile::tempdir().unwrap();
         let selected = root.path().join("selected");
         std::fs::create_dir_all(selected.join("Payload")).unwrap();

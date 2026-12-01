@@ -176,13 +176,20 @@ pub(crate) fn plan_form_resource_batch(
                     binding.descriptor().display(), binding.version().unwrap_or("1.0")),
             ).at_path(at));
         }
-        Some(inventory)
+        let comparator = authority
+            .source_reader()
+            .child_name_comparator()
+            .map_err(|error| {
+                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, error.to_string())
+                    .at_path(&at)
+            })?;
+        Some((inventory, comparator))
     } else {
         None
     };
     for operation in operations {
         let op_index = operation.index();
-        if let Some(inventory) = &external_inventory {
+        if let Some((inventory, comparator)) = &external_inventory {
             let FormResourcePlanKind::Form(FormPlan::FormAdd { owner, forms }) =
                 &operation.operation().kind
             else {
@@ -194,13 +201,20 @@ pub(crate) fn plan_form_resource_batch(
                     .map_err(|message| {
                         ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message).at_path(&at)
                     })?;
-            let binding = inventory.get(name).ok_or_else(|| {
-                ApplyPlanError::new(
-                    ApplyPlanErrorKind::NotFound,
-                    format!("external form owner `{owner}` was not found"),
-                )
-                .at_path(&at)
-            })?;
+            let binding = inventory
+                .owner_with_exclusive_payload(name, |left, right| {
+                    comparator.names_equivalent(left, right)
+                })
+                .map_err(|message| {
+                    ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(&at)
+                })?
+                .ok_or_else(|| {
+                    ApplyPlanError::new(
+                        ApplyPlanErrorKind::NotFound,
+                        format!("external form owner `{owner}` was not found"),
+                    )
+                    .at_path(&at)
+                })?;
             unica_forms_designer::planner::stage_form_add(
                 staged,
                 authority,

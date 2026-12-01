@@ -8,7 +8,7 @@ use unica_refusal::{RefusalCode, RefusalDetail};
 use unica_source_designer::owner::prove_already_read_source_set_owner;
 
 impl ProviderReadAuthority {
-    pub(crate) fn external_inventory_with_checkpoint(
+    fn external_inventory_with_checkpoint(
         &self,
         checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
     ) -> Result<Arc<unica_source_designer::external_artifact::ExternalArtifactInventory>, ViewError>
@@ -28,14 +28,21 @@ impl ProviderReadAuthority {
         {
             return Ok(inventory);
         }
-        let inventory = Arc::new(
-            crate::infrastructure::external_artifact_inventory::read_inventory(
-                &self.root,
-                self.source_set_kind,
-                checkpoint,
-            )?,
-        );
+        let inventory = crate::infrastructure::external_artifact_inventory::read_inventory(
+            &self.root,
+            self.source_set_kind,
+            checkpoint,
+        )?;
         checkpoint()?;
+        self.cache_external_inventory(inventory)
+    }
+
+    fn cache_external_inventory(
+        &self,
+        inventory: unica_source_designer::external_artifact::ExternalArtifactInventory,
+    ) -> Result<Arc<unica_source_designer::external_artifact::ExternalArtifactInventory>, ViewError>
+    {
+        let inventory = Arc::new(inventory);
         // An empty root cannot establish an external source inventory. Do not
         // retain that negative observation as a successful owner mapping.
         if inventory.is_empty() {
@@ -48,6 +55,31 @@ impl ProviderReadAuthority {
             )
         })? = Some(Arc::clone(&inventory));
         Ok(inventory)
+    }
+
+    pub(crate) fn can_add_external_form(
+        &self,
+        name: &str,
+        format: &str,
+        checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
+    ) -> Result<bool, ViewError> {
+        let (inventory, comparator) =
+            crate::infrastructure::external_artifact_inventory::read_inventory_for_form_add(
+                &self.root,
+                self.source_set_kind,
+                checkpoint,
+            )?;
+        let inventory = self.cache_external_inventory(inventory)?;
+        let available = inventory.has_uniform_format(format)
+            && comparator.is_some_and(|comparator| {
+                matches!(
+                    inventory.owner_with_exclusive_payload(name, |left, right| comparator
+                        .names_equivalent(left, right)),
+                    Ok(Some(_))
+                )
+            });
+        checkpoint()?;
+        Ok(available)
     }
 
     pub(super) fn external_inventory_payload(

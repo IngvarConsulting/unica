@@ -3,6 +3,8 @@
 use crate::owner::prove_already_read_source_set_owner;
 use crate::probe::{classify_already_read_config_dump_info_xml, ConfigDumpInfoXmlKind};
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::io;
 use std::path::{Component, Path, PathBuf};
 use unica_source_contract::SourceSetKind;
 
@@ -138,6 +140,31 @@ impl ExternalArtifactInventory {
     pub fn get(&self, name: &str) -> Option<&ExternalArtifactBinding> {
         self.bindings.get(name)
     }
+    /// A writer may use the payload only when no other proved owner maps to
+    /// that directory. Distinct XML extensions can have the same file stem.
+    pub fn owner_with_exclusive_payload(
+        &self,
+        name: &str,
+        equivalent: impl Fn(&OsStr, &OsStr) -> io::Result<bool>,
+    ) -> Result<Option<&ExternalArtifactBinding>, String> {
+        let Some(owner) = self.get(name) else {
+            return Ok(None);
+        };
+        let payload = owner.payload().as_os_str();
+        for other in self.iter().filter(|other| other.name() != name) {
+            let equal = |other: &Path| {
+                equivalent(payload, other.as_os_str()).map_err(|err| err.to_string())
+            };
+            if equal(other.payload())? || equal(other.descriptor())? {
+                return Err(format!(
+                    "external owner `{name}` cannot exclusively use `{}` with `{}`",
+                    owner.payload().display(),
+                    other.descriptor().display(),
+                ));
+            }
+        }
+        Ok(Some(owner))
+    }
     pub fn iter(&self) -> impl Iterator<Item = &ExternalArtifactBinding> {
         self.bindings.values()
     }
@@ -149,5 +176,90 @@ impl ExternalArtifactInventory {
             && self
                 .iter()
                 .all(|binding| binding.version() == Some(version))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn case_sensitive(left: &OsStr, right: &OsStr) -> io::Result<bool> {
+        Ok(left == right)
+    }
+
+    #[test]
+    fn external_form_add_requires_exclusive_payload_even_for_distinct_xml_names() {
+        let kind = SourceSetKind::ExternalProcessor;
+        for (first, second) in [("alias.xml", "alias.XML"), ("alias.v1.Xml", "alias.v1.XML")] {
+            let mut inventory = ExternalArtifactInventory::default();
+            let a = ExternalArtifactBinding::new(kind, "First", Path::new(first)).unwrap();
+            let b = ExternalArtifactBinding::new(kind, "Second", Path::new(second)).unwrap();
+            assert_ne!(a.descriptor(), b.descriptor());
+            assert_eq!(a.payload(), b.payload());
+            inventory.insert(a).unwrap();
+            inventory.insert(b).unwrap();
+            inventory
+                .insert(
+                    ExternalArtifactBinding::new(kind, "Third", Path::new("third.xml")).unwrap(),
+                )
+                .unwrap();
+            assert!(inventory.get("First").is_some());
+            assert!(inventory.get("Second").is_some());
+            assert!(inventory
+                .owner_with_exclusive_payload("First", case_sensitive)
+                .is_err());
+            assert!(inventory
+                .owner_with_exclusive_payload("Second", case_sensitive)
+                .is_err());
+            assert!(inventory
+                .owner_with_exclusive_payload("Third", case_sensitive)
+                .unwrap()
+                .is_some());
+        }
+        for path in ["alias", "alias.epf", "alias.xml.bak", "nested/alias.xml"] {
+            assert!(ExternalArtifactBinding::new(kind, "Other", Path::new(path)).is_err());
+        }
+    }
+
+    #[test]
+    fn external_form_add_refuses_a_payload_occupied_by_a_descriptor() {
+        let kind = SourceSetKind::ExternalReport;
+        let mut inventory = ExternalArtifactInventory::default();
+        inventory
+            .insert(
+                ExternalArtifactBinding::new(kind, "First", Path::new("alias.xml.xml")).unwrap(),
+            )
+            .unwrap();
+        inventory
+            .insert(ExternalArtifactBinding::new(kind, "Second", Path::new("alias.xml")).unwrap())
+            .unwrap();
+        assert!(inventory
+            .owner_with_exclusive_payload("First", case_sensitive)
+            .is_err());
+        assert!(inventory
+            .owner_with_exclusive_payload("Second", case_sensitive)
+            .unwrap()
+            .is_some());
+    }
+
+    #[test]
+    fn external_form_add_uses_the_source_directories_name_equivalence() {
+        let kind = SourceSetKind::ExternalProcessor;
+        let mut inventory = ExternalArtifactInventory::default();
+        inventory
+            .insert(ExternalArtifactBinding::new(kind, "First", Path::new("alias.xml")).unwrap())
+            .unwrap();
+        inventory
+            .insert(ExternalArtifactBinding::new(kind, "Second", Path::new("ALIAS.XML")).unwrap())
+            .unwrap();
+        assert!(inventory
+            .owner_with_exclusive_payload("First", case_sensitive)
+            .unwrap()
+            .is_some());
+        assert!(inventory
+            .owner_with_exclusive_payload("First", |left, right| Ok(
+                left.eq_ignore_ascii_case(right)
+            ))
+            .is_err());
     }
 }

@@ -513,13 +513,50 @@ fn public_external_form_add_refuses_profile_fallback_and_unsafe_destinations() {
         assert!(refused["data"].get("executionToken").is_none());
         assert_eq!(files(&target), before);
     }
-    let linked = target.join("linked.xml");
-    std::fs::hard_link(&neighbor, &linked).unwrap();
-    let before = files(&target);
-    let refused = apply(&mut mcp, 12, form_request(at, "Fresh", "ObjectForm"));
-    assert_eq!(refused["ok"], false, "{refused:#}");
-    assert!(refused["data"].get("executionToken").is_none());
-    assert_eq!(files(&target), before);
+    let sidecar = target.join("ConfigDumpInfo.xml");
+    std::fs::write(&sidecar, "<ConfigDumpInfo/>").unwrap();
+    for (original, backup) in [(&owner, "owner.backup"), (&sidecar, "dump.backup")] {
+        let backup = target.join(backup);
+        std::fs::hard_link(original, &backup).unwrap();
+        let before = files(&target);
+        let readable = view(&mut mcp, 12, at);
+        assert_eq!(readable["ok"], true, "{readable:#}");
+        assert_eq!(readable["data"]["can"], json!([]), "{readable:#}");
+        let can = view(&mut mcp, 13, &format!("{at}.Can.form.add"));
+        assert_eq!(can["ok"], false, "{can:#}");
+        let refused = apply(&mut mcp, 14, form_request(at, "Fresh", "ObjectForm"));
+        assert_eq!(refused["ok"], false, "{refused:#}");
+        assert!(refused["data"].get("executionToken").is_none());
+        assert_eq!(files(&target), before);
+        std::fs::remove_file(backup).unwrap();
+    }
+    mcp.finish();
+}
+
+#[cfg(unix)]
+#[test]
+fn public_external_form_add_does_not_offer_a_source_root_with_an_unretained_member() {
+    let directory = source_fixture("EXTERNAL_DATA_PROCESSORS", true);
+    let root = directory.path();
+    let target = root.join("source");
+    std::fs::write(target.join("alias.xml"), external_processor_descriptor()).unwrap();
+    let witness = root.join("witness.txt");
+    std::fs::write(&witness, "owner-independent witness").unwrap();
+    std::os::unix::fs::symlink(&witness, target.join("note.link")).unwrap();
+    let mut mcp = McpProcess::start(root);
+    initialize_body_mcp(&mut mcp);
+    let at = "seed:ExternalDataProcessor.SyntheticProcessor";
+    let readable = view(&mut mcp, 2, at);
+    assert_eq!(readable["ok"], true, "{readable:#}");
+    assert_eq!(readable["data"]["can"], json!([]), "{readable:#}");
+    let plan = apply(&mut mcp, 3, form_request(at, "Fresh", "ObjectForm"));
+    assert_eq!(plan["ok"], false, "{plan:#}");
+    assert!(plan["data"].get("executionToken").is_none());
+    assert!(!target.join("alias").exists());
+    assert_eq!(
+        std::fs::read_to_string(witness).unwrap(),
+        "owner-independent witness"
+    );
     mcp.finish();
 }
 

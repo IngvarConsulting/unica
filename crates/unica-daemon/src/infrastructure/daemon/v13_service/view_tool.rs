@@ -382,13 +382,19 @@ impl CanonicalV13ReadService {
             source.source_kind(),
             authority.platform_profile(),
         );
-        if source.source_kind().is_external()
-            && matches!(address.segments(), [owner]
-                if owner.name().is_some()
-                    && owner.kind() == unica_metadata::source_creation::anchor(source.source_kind()))
-        {
+        let external_owner = match address.segments() {
+            [owner]
+                if source.source_kind().is_external()
+                    && owner.kind()
+                        == unica_metadata::source_creation::anchor(source.source_kind()) =>
+            {
+                owner.name()
+            }
+            _ => None,
+        };
+        if let Some(name) = external_owner {
             let format = unica_source_contract::format_identity::INITIAL_DESIGNER_FORMAT;
-            match authority.external_source_has_format(format) {
+            match authority.can_add_external_form(name, format) {
                 Ok(true) => {}
                 Ok(false) => {
                     can_context = unica_source_contract::context::SourceSetTraits::from_profiles(

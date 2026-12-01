@@ -1,10 +1,14 @@
 //! Shared external-owner observations over the actor's retained source directory.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use unica_execution_contract::view_error::ViewError;
 use unica_refusal::RefusalDetail;
 use unica_source_contract::proposal::{ApplyPlanError, ApplyPlanErrorKind, ApplyProposal};
-use unica_source_contract::{read::SourceDirectory, SourceSetKind};
+use unica_source_contract::{
+    read::{SourceDirectory, SourceEntry, SourceNameComparator},
+    SourceSetKind,
+};
 use unica_source_designer::external_artifact::{
     ExternalArtifactBinding, ExternalArtifactInventory,
 };
@@ -23,6 +27,61 @@ pub fn read_inventory_with_limit(
     descriptor_byte_limit: Option<usize>,
     checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
 ) -> Result<ExternalArtifactInventory, ViewError> {
+    read_observed_inventory(
+        root,
+        source_kind,
+        descriptor_byte_limit,
+        checkpoint,
+        &mut |_, _| {},
+    )
+}
+
+pub(crate) fn read_inventory_for_form_add(
+    root: &SourceDirectory,
+    source_kind: SourceSetKind,
+    checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
+) -> Result<(ExternalArtifactInventory, Option<SourceNameComparator>), ViewError> {
+    let comparator = root.child_name_comparator().ok();
+    let mut writable_inputs = comparator.is_some();
+    let inventory = read_observed_inventory(
+        root,
+        source_kind,
+        None,
+        checkpoint,
+        &mut |relative, is_xml| {
+            let name = relative.as_os_str();
+            // The staged namespace omits only the generated directory. Other
+            // immediate members may not be reparse points or special entries.
+            let generated = comparator.as_ref().and_then(|comparator| {
+                comparator
+                    .names_equivalent(name, OsStr::new(unica_workspace::paths::GENERATED_DIR_NAME))
+                    .ok()
+            });
+            writable_inputs &= match generated {
+                Some(true) => true,
+                Some(false) if is_xml => matches!(
+                    root.open_relative_regular_nofollow(relative)
+                        .and_then(|file| file.hard_link_count()),
+                    Ok(1)
+                ),
+                Some(false) => matches!(
+                    root.retain_immediate_child_nofollow(name),
+                    Ok(SourceEntry::RegularFile(_) | SourceEntry::Directory(_))
+                ),
+                None => false,
+            };
+        },
+    )?;
+    Ok((inventory, comparator.filter(|_| writable_inputs)))
+}
+
+fn read_observed_inventory(
+    root: &SourceDirectory,
+    source_kind: SourceSetKind,
+    descriptor_byte_limit: Option<usize>,
+    checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
+    observe_entry: &mut dyn FnMut(&Path, bool),
+) -> Result<ExternalArtifactInventory, ViewError> {
     checkpoint()?;
     let names = root
         .read_immediate_names_with_limit(None, || {
@@ -39,10 +98,11 @@ pub fn read_inventory_with_limit(
     for name in names {
         checkpoint()?;
         let relative = PathBuf::from(&name);
-        if relative
+        let is_xml = relative
             .extension()
-            .is_none_or(|extension| !extension.eq_ignore_ascii_case("xml"))
-        {
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("xml"));
+        observe_entry(&relative, is_xml);
+        if !is_xml {
             continue;
         }
         let mut bytes = Vec::new();
