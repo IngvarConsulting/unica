@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use unica_source_contract::portable_path::PortablePathExt;
 use unica_source_contract::SourceSetKind;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,8 +159,8 @@ impl ExternalArtifactInventory {
             if equal(other.payload())? || equal(other.descriptor())? {
                 return Err(format!(
                     "external owner `{name}` cannot exclusively use `{}` with `{}`",
-                    owner.payload().display(),
-                    other.descriptor().display(),
+                    owner.payload().portable(),
+                    other.descriptor().portable(),
                 ));
             }
         }

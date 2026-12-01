@@ -793,15 +793,15 @@ impl OperationRegistryExt for OperationRegistry {
 mod tests {
     use super::{
         operation_registry, operation_site, source_set_traits_for_read, ApplyRequest,
-        EventOperation, FormOperation, MxlOperation, OperationDescriptor, OperationFamily,
-        OperationSkeleton, Primitive, RoleOperation, SupportOperation, TemplateFormat,
-        OPERATION_DESCRIPTORS,
+        EventOperation, FormOperation, MxlOperation, OperationDescriptor, OperationSkeleton,
+        Primitive, RoleOperation, SupportOperation, TemplateFormat, OPERATION_DESCRIPTORS,
     };
     use super::{OperationDescriptorExt, OperationRegistryExt};
     use serde_json::{json, Value};
     use unica_address::address::QualifiedAddress;
     use unica_bsl::profile::PlatformProfile;
     use unica_metadata::descriptor_operations::PropertiesOperation;
+    use unica_operations::OperationFamily;
     use unica_source_contract::route::RouteClass;
     use unica_source_contract::SourceSetKind;
     use unica_xdto::operations::XdtoOperation;

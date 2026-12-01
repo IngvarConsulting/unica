@@ -7,6 +7,7 @@ use unica_address::address::QualifiedAddress;
 use unica_forms_designer::planner::FormPlan;
 use unica_metadata_designer::resource_planner::{self, MetadataResourcePlan};
 use unica_operations::{OperationDescriptor, OperationFamily};
+use unica_source_contract::portable_path::PortablePathExt;
 use unica_source_contract::proposal::{
     empty_apply_family_batch, hidden_apply_family_unimplemented, ApplyPlanError,
     ApplyPlanErrorKind, ApplyProposal, ApplySourceAuthority, IndexedPlanOperation,
@@ -173,7 +174,7 @@ pub(crate) fn plan_form_resource_batch(
             return Err(ApplyPlanError::new(
                 ApplyPlanErrorKind::InvalidSource,
                 format!("form.add requires external Designer sources in format {format}; {} has version {}",
-                    binding.descriptor().display(), binding.version().unwrap_or("1.0")),
+                    binding.descriptor().portable(), binding.version().unwrap_or("1.0")),
             ).at_path(at));
         }
         let comparator = authority

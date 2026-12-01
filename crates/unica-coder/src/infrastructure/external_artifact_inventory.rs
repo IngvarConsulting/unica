@@ -4,6 +4,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use unica_execution_contract::view_error::ViewError;
 use unica_refusal::RefusalDetail;
+use unica_source_contract::portable_path::PortablePathExt;
 use unica_source_contract::proposal::{ApplyPlanError, ApplyPlanErrorKind, ApplyProposal};
 use unica_source_contract::{
     read::{SourceDirectory, SourceEntry, SourceNameComparator},
@@ -173,7 +174,7 @@ pub(crate) fn staged_inventory(
             .ok_or_else(|| {
                 invalid(format!(
                     "external descriptor {} disappeared while planning",
-                    relative.display()
+                    relative.portable()
                 ))
             })?;
         add_descriptor(&mut inventory, source_kind, &relative, &bytes).map_err(invalid)?;
