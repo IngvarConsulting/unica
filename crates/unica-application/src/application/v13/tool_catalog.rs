@@ -325,11 +325,11 @@ pub struct RunnerContract {
 pub const DEBUG_SERVER_START_CONTRACT_VERSION: u8 = 2;
 
 pub const PINNED_RUNNER: RunnerContract = RunnerContract {
-    version: "0.19.6",
+    version: "0.19.9",
     interactive_login: true,
     debug_server_start_v2: true,
     read_only_snapshots: true,
-    pinned_dependency_download: false,
+    pinned_dependency_download: true,
 };
 
 fn client_run_args_schema(supports_interactive_login: bool) -> Value {
