@@ -178,6 +178,27 @@ mod tests {
 
     /// rule: INV.SOURCE.MUTATION-PREVIEW-VALIDATION
     #[test]
+    fn external_form_preview_requires_a_matching_managed_descriptor() {
+        let descriptor = form_add_metadata_xml(
+            "Main",
+            "Main",
+            "ExternalReport",
+            INITIAL_DESIGNER_FORMAT,
+            &Uuid::new_v4().to_string(),
+            EXTERNAL_SOURCE_TEXT_LANGUAGE,
+        );
+        assert!(validate_descriptor(&descriptor, "Main").is_ok());
+        let foreign_name = descriptor.replace("<Name>Main</Name>", "<Name>Foreign</Name>");
+        assert!(validate_descriptor(&foreign_name, "Main").is_err());
+        let ordinary_form = descriptor.replace(
+            "<FormType>Managed</FormType>",
+            "<FormType>Ordinary</FormType>",
+        );
+        assert!(validate_descriptor(&ordinary_form, "Main").is_err());
+    }
+
+    /// rule: INV.SOURCE.MUTATION-PREVIEW-VALIDATION
+    #[test]
     fn external_form_preview_checks_the_owner_and_type_namespace() {
         let body = form_add_content_xml(
             "ExternalReport",
