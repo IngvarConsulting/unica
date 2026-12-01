@@ -132,7 +132,8 @@ mod tests {
         let binding = report_binding();
         let forms = [("Auxiliary".to_string(), "Object".to_string())];
         let default = "ExternalReport.SyntheticReport.Form.Main";
-        let verify = |text| validate_registration(text, &binding, KIND, &forms, Some(default));
+        let verify =
+            |text: &str| validate_registration(text, &binding, KIND, &forms, Some(default));
         assert!(verify(REPORT).is_ok());
         assert!(verify(&REPORT.replace("<Form>Auxiliary</Form>", "<Form>Other</Form>")).is_err());
         assert!(
@@ -152,7 +153,7 @@ mod tests {
             "08b99f55-40ac-45ee-80e8-e50f17eaf922",
             "ru",
         );
-        let verify = |text| validate_descriptor(text, "Main", INITIAL_DESIGNER_FORMAT);
+        let verify = |text: &str| validate_descriptor(text, "Main", INITIAL_DESIGNER_FORMAT);
         assert!(verify(&descriptor).is_ok());
         assert!(verify(&descriptor.replace("<Name>Main</Name>", "<Name>Other</Name>")).is_err());
         assert!(verify(&descriptor.replace(
@@ -173,7 +174,7 @@ mod tests {
             INITIAL_DESIGNER_FORMAT,
         )
         .unwrap();
-        let verify = |text| {
+        let verify = |text: &str| {
             validate_body(
                 Path::new("alias/Forms/Main/Ext/Form.xml"),
                 text,
