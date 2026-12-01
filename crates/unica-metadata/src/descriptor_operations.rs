@@ -297,6 +297,12 @@ descriptor_properties!(
     DefaultInterface => ("DefaultInterface", "defaultInterface", Reference, false, false, true, false),
     DefaultReportAppearanceTemplate => ("DefaultReportAppearanceTemplate", "defaultReportAppearanceTemplate", Reference, false, false, true, false),
     DefaultLanguage => ("DefaultLanguage", "defaultLanguage", Reference, false, false, true, false),
+    CommonSettingsStorage => ("CommonSettingsStorage", "commonSettingsStorage", Reference, false, false, true, false),
+    ReportsUserSettingsStorage => ("ReportsUserSettingsStorage", "reportsUserSettingsStorage", Reference, false, false, true, false),
+    ReportsVariantsStorage => ("ReportsVariantsStorage", "reportsVariantsStorage", Reference, false, false, true, false),
+    FormDataSettingsStorage => ("FormDataSettingsStorage", "formDataSettingsStorage", Reference, false, false, true, false),
+    DynamicListsUserSettingsStorage => ("DynamicListsUserSettingsStorage", "dynamicListsUserSettingsStorage", Reference, false, false, true, false),
+    UrlExternalDataStorage => ("URLExternalDataStorage", "urlExternalDataStorage", Reference, false, false, true, false),
     DefaultRoles => ("DefaultRoles", "defaultRoles", ReferenceList, false, false, true, false),
     MobileApplicationUrls => ("MobileApplicationURLs", "mobileApplicationURLs", MobileList, false, false, true, false),
     AllowedIncomingShareRequestTypes => ("AllowedIncomingShareRequestTypes", "allowedIncomingShareRequestTypes", MobileList, false, false, true, false),
@@ -311,6 +317,12 @@ pub const CONFIGURATION_REFERENCES: &[DescriptorProperty] = &[
     DescriptorProperty::DefaultStyle,
     DescriptorProperty::DefaultInterface,
     DescriptorProperty::DefaultReportAppearanceTemplate,
+    DescriptorProperty::CommonSettingsStorage,
+    DescriptorProperty::ReportsUserSettingsStorage,
+    DescriptorProperty::ReportsVariantsStorage,
+    DescriptorProperty::FormDataSettingsStorage,
+    DescriptorProperty::DynamicListsUserSettingsStorage,
+    DescriptorProperty::UrlExternalDataStorage,
 ];
 
 pub const CONFIGURATION_REFERENCE_LISTS: &[DescriptorProperty] = &[
@@ -353,6 +365,12 @@ impl DescriptorProperty {
             Self::DefaultInterface => &[NodeKind::OrdinaryInterface],
             Self::DefaultReportAppearanceTemplate => &[NodeKind::CommonTemplate],
             Self::DefaultLanguage => &[NodeKind::Language],
+            Self::CommonSettingsStorage
+            | Self::ReportsUserSettingsStorage
+            | Self::ReportsVariantsStorage
+            | Self::FormDataSettingsStorage
+            | Self::DynamicListsUserSettingsStorage
+            | Self::UrlExternalDataStorage => &[NodeKind::SettingsStorage],
             _ => &[],
         }
     }
