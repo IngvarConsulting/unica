@@ -25,7 +25,8 @@ jobs:
           shared-key: ci-rust-ordinary
           save-if: "false"
       - name: NTFS admission and durable refusal
-        run: cargo test --locked -p unica-workspace --lib platform::filesystem::windows_history::tests::
+        run: >-
+          cargo test --locked -p unica-workspace --lib platform::filesystem::windows_history::tests::
       - name: Resume archived history from the durable intent
         run: cargo test --locked -p unica-daemon-protocol --lib a_closed_windows_origin_resumes_from_its_durable_intent_without_reopening
   upgrade:
