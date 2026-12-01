@@ -1,0 +1,352 @@
+{
+  "id": "S-1921-epf-managed-form",
+  "issue": 1921,
+  "area": "Создание и удаление объектов",
+  "task": "Создать внешнюю обработку с первой управляемой формой в объявленном пустом наборе Designer.",
+  "workspace": "tests/fixtures/acceptance/workspace-source-create-epf",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": [
+        "ok"
+      ],
+      "captures": {
+        "project": {
+          "file": "v8project.yaml",
+          "kind": "sha256"
+        }
+      },
+      "assertions": [
+        {
+          "pointer": "/data/sourceSets/0/sourceState",
+          "eq": "declared"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "seed:ExternalDataProcessor.Can.external.create"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/op",
+          "eq": "external.create"
+        },
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/formName/type",
+          "eq": "string"
+        },
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/required",
+          "eq": [
+            "name",
+            "formatVersion"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "seed:ExternalDataProcessor",
+        "ops": [
+          {
+            "op": "external.create",
+            "args": {
+              "values": {
+                "name": "CorpusProcessor",
+                "formatVersion": "2.20",
+                "formName": "CorpusForm"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "awaitTask": true,
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        }
+      ],
+      "captures": {
+        "plan": {
+          "pointer": "/data/executionToken"
+        }
+      },
+      "fileAssertions": [
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.project"
+        },
+        {
+          "path": "destination/CorpusProcessor.xml",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "destination/CorpusProcessor/Forms/CorpusForm.xml",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "destination/CorpusProcessor/Forms/CorpusForm/Ext/Form.xml",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "destination/CorpusProcessor/Ext/ObjectModule.bsl",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "destination/CorpusProcessor/Forms/CorpusForm/Ext/Form/Module.bsl",
+          "kind": "exists",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.diff",
+      "args": {
+        "executionToken": "$capture.plan"
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.project"
+        },
+        {
+          "path": "destination/CorpusProcessor.xml",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "destination/CorpusProcessor/Forms/CorpusForm.xml",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "destination/CorpusProcessor/Forms/CorpusForm/Ext/Form.xml",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "destination/CorpusProcessor/Ext/ObjectModule.bsl",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "destination/CorpusProcessor/Forms/CorpusForm/Ext/Form/Module.bsl",
+          "kind": "exists",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.plan"
+      },
+      "expect": [
+        "ok"
+      ],
+      "awaitTask": true,
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        },
+        {
+          "pointer": "/changed/0/at",
+          "eq": "seed:ExternalDataProcessor.CorpusProcessor"
+        }
+      ],
+      "captures": {
+        "owner": {
+          "file": "destination/CorpusProcessor.xml",
+          "kind": "sha256"
+        },
+        "metadata": {
+          "file": "destination/CorpusProcessor/Forms/CorpusForm.xml",
+          "kind": "sha256"
+        },
+        "body": {
+          "file": "destination/CorpusProcessor/Forms/CorpusForm/Ext/Form.xml",
+          "kind": "sha256"
+        },
+        "objectModule": {
+          "file": "destination/CorpusProcessor/Ext/ObjectModule.bsl",
+          "kind": "sha256"
+        },
+        "formModule": {
+          "file": "destination/CorpusProcessor/Forms/CorpusForm/Ext/Form/Module.bsl",
+          "kind": "sha256"
+        }
+      },
+      "fileAssertions": [
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.project"
+        },
+        {
+          "path": "destination/CorpusProcessor.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}ExternalDataProcessor/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}DefaultForm",
+          "eq": [
+            "ExternalDataProcessor.CorpusProcessor.Form.CorpusForm"
+          ]
+        },
+        {
+          "path": "destination/CorpusProcessor.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}ExternalDataProcessor/{http://v8.1c.ru/8.3/MDClasses}ChildObjects/{http://v8.1c.ru/8.3/MDClasses}Form",
+          "eq": [
+            "CorpusForm"
+          ]
+        },
+        {
+          "path": "destination/CorpusProcessor/Forms/CorpusForm.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Form/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}FormType",
+          "eq": [
+            "Managed"
+          ]
+        },
+        {
+          "path": "destination/CorpusProcessor/Forms/CorpusForm/Ext/Form.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/xcf/logform}Attributes/{http://v8.1c.ru/8.3/xcf/logform}Attribute/{http://v8.1c.ru/8.3/xcf/logform}MainAttribute",
+          "eq": [
+            "true"
+          ]
+        },
+        {
+          "path": "destination/CorpusProcessor/Forms/CorpusForm/Ext/Form.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/xcf/logform}Attributes/{http://v8.1c.ru/8.3/xcf/logform}Attribute/{http://v8.1c.ru/8.3/xcf/logform}Type/{http://v8.1c.ru/8.1/data/core}Type",
+          "eq": [
+            "cfg:ExternalDataProcessorObject.CorpusProcessor"
+          ]
+        },
+        {
+          "path": "destination/CorpusProcessor/Ext/ObjectModule.bsl",
+          "kind": "exists",
+          "eq": true
+        },
+        {
+          "path": "destination/CorpusProcessor/Forms/CorpusForm/Ext/Form/Module.bsl",
+          "kind": "exists",
+          "eq": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "seed:ExternalDataProcessor.CorpusProcessor.Form.CorpusForm"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "seed:ExternalDataProcessor.CorpusProcessor.Form.CorpusForm"
+        }
+      ]
+    },
+    {
+      "tool": "unica.check",
+      "args": {
+        "at": "seed:ExternalDataProcessor.CorpusProcessor.Form.CorpusForm"
+      },
+      "expect": [
+        "ok"
+      ],
+      "status": "passed",
+      "validators": [
+        "form"
+      ]
+    },
+    {
+      "tool": "unica.check",
+      "args": {},
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/discoveredReady",
+          "eq": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.plan"
+      },
+      "expect": [
+        "ok"
+      ],
+      "awaitTask": true,
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        },
+        {
+          "pointer": "/changed/0/at",
+          "eq": "seed:ExternalDataProcessor.CorpusProcessor"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.project"
+        },
+        {
+          "path": "destination/CorpusProcessor.xml",
+          "kind": "sha256",
+          "eq": "$capture.owner"
+        },
+        {
+          "path": "destination/CorpusProcessor/Forms/CorpusForm.xml",
+          "kind": "sha256",
+          "eq": "$capture.metadata"
+        },
+        {
+          "path": "destination/CorpusProcessor/Forms/CorpusForm/Ext/Form.xml",
+          "kind": "sha256",
+          "eq": "$capture.body"
+        },
+        {
+          "path": "destination/CorpusProcessor/Ext/ObjectModule.bsl",
+          "kind": "sha256",
+          "eq": "$capture.objectModule"
+        },
+        {
+          "path": "destination/CorpusProcessor/Forms/CorpusForm/Ext/Form/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.formModule"
+        }
+      ]
+    }
+  ]
+}

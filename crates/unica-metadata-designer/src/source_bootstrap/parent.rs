@@ -9,6 +9,7 @@ use std::path::Path;
 use unica_metadata::configuration::{cf_validate_enum_allowed, cf_validate_guid};
 use unica_metadata::identifier::is_1c_identifier;
 use unica_metadata::language_code::validate_language_code;
+use unica_metadata::source_creation::validate_descriptor_basename;
 use unica_metadata::MetaInfoPropertyValueKind;
 use unica_source_designer::owner::{
     is_configuration_extension_artifact, parse_platform_xml_document, MD_CLASSES_NS,
@@ -65,7 +66,7 @@ fn parent_language(cfg: Node<'_, '_>) -> Result<String, String> {
         .strip_prefix("Language.")
         .filter(|name| is_1c_identifier(name))
         .ok_or("expected a DefaultLanguage reference to Language.<name>")?;
-    super::descriptor_name(name)?;
+    validate_descriptor_basename(name)?;
     let matches = field(cfg, "ChildObjects")?
         .children()
         .filter(|n| {
