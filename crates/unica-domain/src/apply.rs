@@ -240,6 +240,7 @@ impl ApplyRequest {
 
     pub fn source_creation(&self) -> Result<Option<SourceCreation>, ApplyValidationError> {
         use unica_metadata::apply_operations::MetadataOperation;
+        use unica_metadata::source_creation::{validate_descriptor_basename, ExternalSourceKind};
 
         let Some(operation) = self.ops().iter().find_map(|operation| {
             MetadataOperation::named(operation.name())
@@ -272,8 +273,22 @@ impl ApplyRequest {
             .to_owned();
         let root = match kind {
             SourceSetKind::Configuration => SourceCreationRoot::Configuration,
-            SourceSetKind::ExternalProcessor => SourceCreationRoot::ExternalProcessor,
-            SourceSetKind::ExternalReport => SourceCreationRoot::ExternalReport,
+            SourceSetKind::ExternalProcessor | SourceSetKind::ExternalReport => {
+                let form_name = values["formName"].as_str();
+                if let Some(form_name) = form_name {
+                    validate_descriptor_basename(form_name).map_err(|message| {
+                        ApplyValidationError::bad_value("ops[0].args.values.formName", message)
+                    })?;
+                }
+                SourceCreationRoot::External {
+                    kind: if kind == SourceSetKind::ExternalProcessor {
+                        ExternalSourceKind::Processor
+                    } else {
+                        ExternalSourceKind::Report
+                    },
+                    form_name: form_name.map(str::to_owned),
+                }
+            }
             SourceSetKind::Extension => {
                 let parent =
                     QualifiedAddress::parse(values["parent"].as_str().expect("normalized parent"))
@@ -324,8 +339,10 @@ pub enum SourceCreationRoot {
         name_prefix: String,
         purpose: String,
     },
-    ExternalProcessor,
-    ExternalReport,
+    External {
+        kind: unica_metadata::source_creation::ExternalSourceKind,
+        form_name: Option<String>,
+    },
 }
 
 impl SourceCreationRoot {
@@ -333,8 +350,7 @@ impl SourceCreationRoot {
         match self {
             Self::Configuration => SourceSetKind::Configuration,
             Self::Extension { .. } => SourceSetKind::Extension,
-            Self::ExternalProcessor => SourceSetKind::ExternalProcessor,
-            Self::ExternalReport => SourceSetKind::ExternalReport,
+            Self::External { kind, .. } => kind.source_set(),
         }
     }
 }

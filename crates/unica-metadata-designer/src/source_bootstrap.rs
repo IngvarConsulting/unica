@@ -3,6 +3,7 @@
 use crate::dialect::root_version;
 use unica_metadata::configuration::cf_validate_class_ids;
 use unica_metadata::identifier::is_1c_identifier;
+use unica_metadata::source_creation::{anchor, validate_descriptor_basename, ExternalSourceKind};
 use unica_source_designer::layout::full_md_namespace_declarations;
 use unica_xml_format::text::utf8_bom_bytes;
 use uuid::Uuid;
@@ -36,8 +37,10 @@ pub enum SourceRoot<'a> {
         name_prefix: &'a str,
         purpose: ExtensionPurpose,
     },
-    ExternalDataProcessor,
-    ExternalReport,
+    External {
+        kind: ExternalSourceKind,
+        form_name: Option<&'a str>,
+    },
 }
 
 type Files = Vec<(String, Vec<u8>)>;
@@ -70,20 +73,7 @@ pub fn emit(
                 &mut next_id,
             )
         }
-        SourceRoot::ExternalDataProcessor => external(
-            name,
-            "ExternalDataProcessor",
-            "c3831ec8-d8d5-4f93-8a22-f9bfae07327f",
-            "",
-            &mut next_id,
-        ),
-        SourceRoot::ExternalReport => external(
-            name,
-            "ExternalReport",
-            "e41aff26-25cf-4bb6-b6c1-3f478a75f374",
-            REPORT_PROPERTIES,
-            &mut next_id,
-        ),
+        SourceRoot::External { kind, form_name } => external(name, kind, form_name, &mut next_id),
     }
 }
 
@@ -97,29 +87,31 @@ const REPORT_PROPERTIES: &str = concat!(
     "\n\t\t\t<SettingsStorage/>"
 );
 
-// A metadata identifier can still refer to a Windows device, even with the
-// .xml suffix. This check also applies to the borrowed language filename.
-fn descriptor_name(name: &str) -> Result<(), String> {
-    let upper = name.to_ascii_uppercase();
-    if matches!(upper.as_str(), "CON" | "AUX" | "NUL" | "PRN")
-        || matches!(
-            upper.as_bytes(),
-            [b'C', b'O', b'M', b'1'..=b'9'] | [b'L', b'P', b'T', b'1'..=b'9']
-        )
-    {
-        return Err(format!("{name}.xml is a reserved device filename"));
-    }
-    Ok(())
-}
-
 fn external(
     name: &str,
-    tag: &str,
-    class: &str,
-    extra: &str,
+    kind: ExternalSourceKind,
+    form_name: Option<&str>,
     next_id: &mut impl FnMut() -> Uuid,
 ) -> Result<Files, String> {
-    descriptor_name(name)?;
+    validate_descriptor_basename(name)?;
+    let tag = anchor(kind.source_set()).as_str();
+    let (class, extra) = match kind {
+        ExternalSourceKind::Processor => ("c3831ec8-d8d5-4f93-8a22-f9bfae07327f", ""),
+        ExternalSourceKind::Report => ("e41aff26-25cf-4bb6-b6c1-3f478a75f374", REPORT_PROPERTIES),
+    };
+    let (default_form, children) = match form_name {
+        Some(form_name) => {
+            if !is_1c_identifier(form_name) {
+                return Err("Form name must be a 1C identifier".to_owned());
+            }
+            validate_descriptor_basename(form_name)?;
+            (
+                format!("<DefaultForm>{tag}.{name}.Form.{form_name}</DefaultForm>"),
+                format!("<ChildObjects>\n\t\t\t<Form>{form_name}</Form>\n\t\t</ChildObjects>"),
+            )
+        }
+        None => ("<DefaultForm/>".into(), "<ChildObjects/>".into()),
+    };
     let id = next_id();
     let contained = contained_object(class, next_id());
     let type_id = next_id();
@@ -137,10 +129,10 @@ fn external(
 			<Name>{name}</Name>
 			<Synonym/>
 			<Comment/>
-			<DefaultForm/>
+			{default_form}
 			<AuxiliaryForm/>{extra}
 		</Properties>
-		<ChildObjects/>
+		{children}
 	</{tag}>"#
     );
     Ok(vec![(format!("{name}.xml"), descriptor(&body))])

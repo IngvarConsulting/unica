@@ -11,6 +11,8 @@ use unica_source_contract::proposal::{
 use unica_workspace::actor::ApplyAdmission;
 use unica_workspace::apply::ApplyStagedState;
 
+mod external;
+
 pub fn plan_source_creation(
     creation: &SourceCreation,
     admission: &ApplyAdmission,
@@ -25,14 +27,13 @@ pub fn plan_source_creation(
             emit(&creation.name, SourceRoot::Configuration, id),
             "Configuration".to_owned(),
         ),
-        SourceCreationRoot::ExternalProcessor => (
-            emit(&creation.name, SourceRoot::ExternalDataProcessor, id),
-            format!("ExternalDataProcessor.{}", creation.name),
-        ),
-        SourceCreationRoot::ExternalReport => (
-            emit(&creation.name, SourceRoot::ExternalReport, id),
-            format!("ExternalReport.{}", creation.name),
-        ),
+        SourceCreationRoot::External { kind, form_name } => {
+            let owner = unica_metadata::source_creation::anchor(kind.source_set()).as_str();
+            (
+                external::emit_tree(&creation.name, *kind, form_name.as_deref(), id),
+                format!("{owner}.{}", creation.name),
+            )
+        }
         SourceCreationRoot::Extension {
             parent,
             name_prefix,

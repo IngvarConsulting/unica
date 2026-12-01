@@ -226,6 +226,43 @@ fn public_source_creation_refuses_occupied_absent_and_invalid_targets_before_wri
     }
 }
 
+#[test]
+fn public_source_creation_refuses_invalid_form_names_and_preserves_an_occupied_root() {
+    let directory = source_fixture("EXTERNAL_DATA_PROCESSORS", true);
+    let root = directory.path();
+    let target = root.join("source");
+    let at = "seed:ExternalDataProcessor";
+    let with_form = |form_name: Value| {
+        let mut values: Value = serde_json::from_str(PLAN_ARGS).unwrap();
+        values["formName"] = form_name;
+        request(at, "external.create", values)
+    };
+    let mut mcp = McpProcess::start(root);
+    initialize_body_mcp(&mut mcp);
+    for (id, name) in [
+        (2, json!("")),
+        (3, json!("../Main")),
+        (4, json!("cOm2")),
+        (5, json!(null)),
+    ] {
+        let result = apply(&mut mcp, id, with_form(name));
+        assert_eq!(result["diagnostics"][0]["code"], "bad_value", "{result:#}");
+        assert_eq!(result["at"], "ops[0].args.values.formName", "{result:#}");
+        assert!(result["data"].get("executionToken").is_none());
+        assert!(files(&target).is_empty());
+    }
+    std::fs::write(target.join("keep.txt"), b"user file").unwrap();
+    let before = files(&target);
+    let result = apply(&mut mcp, 6, with_form(json!("Main")));
+    assert_eq!(
+        result["diagnostics"][0]["code"], "invalid_state",
+        "{result:#}"
+    );
+    assert!(result["data"].get("executionToken").is_none());
+    assert_eq!(files(&target), before);
+    mcp.finish();
+}
+
 /// rule: INV.WIRE.V13-CAN-DICTIONARY
 #[test]
 fn public_source_creation_can_follows_the_same_empty_root_and_local_config_guard() {

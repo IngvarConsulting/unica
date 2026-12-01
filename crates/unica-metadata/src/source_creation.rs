@@ -8,6 +8,35 @@ use unica_operation_contract::{object, text, OperationContract};
 use unica_source_contract::format_identity::INITIAL_DESIGNER_FORMAT;
 use unica_source_contract::SourceSetKind;
 
+#[derive(Debug, Clone, Copy)]
+pub enum ExternalSourceKind {
+    Processor,
+    Report,
+}
+
+impl ExternalSourceKind {
+    pub const fn source_set(self) -> SourceSetKind {
+        match self {
+            Self::Processor => SourceSetKind::ExternalProcessor,
+            Self::Report => SourceSetKind::ExternalReport,
+        }
+    }
+}
+
+/// An identifier used as an XML basename must also be usable on Windows.
+pub fn validate_descriptor_basename(name: &str) -> Result<(), String> {
+    let upper = name.to_ascii_uppercase();
+    if matches!(upper.as_str(), "CON" | "AUX" | "NUL" | "PRN")
+        || matches!(
+            upper.as_bytes(),
+            [b'C', b'O', b'M', b'1'..=b'9'] | [b'L', b'P', b'T', b'1'..=b'9']
+        )
+    {
+        return Err(format!("{name}.xml is a reserved device filename"));
+    }
+    Ok(())
+}
+
 pub const fn anchor(kind: SourceSetKind) -> NodeKind {
     match kind {
         SourceSetKind::Configuration | SourceSetKind::Extension => NodeKind::Configuration,
@@ -49,6 +78,7 @@ pub const EXTENSION_PURPOSES: &[&str] = &["Patch", "Customization", "AddOn"];
 
 pub(crate) fn contract(operation: MetadataOperation) -> OperationContract {
     let name = || json!({"type":"string", "pattern":IDENTIFIER_PATTERN});
+    let format = || json!({"type":"string", "enum":[INITIAL_DESIGNER_FORMAT]});
     let (target, help, values, example) = match operation {
         MetadataOperation::ExtensionCreate => (
             "The Configuration root of an empty declared Designer extension set.",
@@ -73,32 +103,32 @@ pub(crate) fn contract(operation: MetadataOperation) -> OperationContract {
             ),
             json!({"name":"Addon", "parent":"main:Configuration"}),
         ),
-        _ => {
-            let (target, help, example) = if operation == MetadataOperation::ConfigurationCreate {
-                (
-                    "The Configuration root of an empty declared Designer configuration set.",
-                    "skills/cf-init/SKILL.md",
-                    "Project",
-                )
-            } else {
-                ("The ExternalDataProcessor or ExternalReport branch of an empty declared Designer set of that kind.", "skills/epf-init/SKILL.md", "Tool")
-            };
-            (
-                target,
-                help,
-                object(
-                    &[
-                        ("name", name()),
-                        (
-                            "formatVersion",
-                            json!({"type":"string", "enum":[INITIAL_DESIGNER_FORMAT]}),
-                        ),
-                    ],
-                    &["name", "formatVersion"],
-                ),
-                json!({"name":example, "formatVersion":INITIAL_DESIGNER_FORMAT}),
-            )
-        }
+        MetadataOperation::ExternalCreate => (
+            "The ExternalDataProcessor or ExternalReport branch of an empty declared Designer set of that kind.",
+            "skills/epf-init/SKILL.md",
+            object(
+                &[
+                    ("name", name()),
+                    ("formatVersion", format()),
+                    ("formName", json!({
+                        "type":"string",
+                        "pattern":IDENTIFIER_PATTERN,
+                        "description":"Optional name of the first managed form, registered as the default form."
+                    })),
+                ],
+                &["name", "formatVersion"],
+            ),
+            json!({"name":"Tool", "formatVersion":INITIAL_DESIGNER_FORMAT}),
+        ),
+        _ => (
+            "The Configuration root of an empty declared Designer configuration set.",
+            "skills/cf-init/SKILL.md",
+            object(
+                &[("name", name()), ("formatVersion", format())],
+                &["name", "formatVersion"],
+            ),
+            json!({"name":"Project", "formatVersion":INITIAL_DESIGNER_FORMAT}),
+        ),
     };
     OperationContract {
         schema: object(&[("at", text(true)), ("values", values)], &["values"]),
