@@ -12,8 +12,9 @@ use windows_sys::Win32::Security::Authorization::{
     GetSecurityInfo, SetSecurityInfo, SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    EqualSid, GetAce, GetSecurityDescriptorControl, GetSecurityDescriptorDacl, IsWellKnownSid,
-    WinBuiltinAdministratorsSid, WinLocalSystemSid, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
+    AddAccessDeniedAce, AddAce, EqualSid, GetAce, GetLengthSid, GetSecurityDescriptorControl,
+    GetSecurityDescriptorDacl, InitializeAcl, IsWellKnownSid, WinBuiltinAdministratorsSid,
+    WinLocalSystemSid, ACCESS_ALLOWED_ACE, ACCESS_DENIED_ACE, ACE_HEADER, ACL,
     DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION,
     PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
 };
@@ -25,10 +26,13 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_WRITE_ATTRIBUTES, FILE_WRITE_EA, READ_CONTROL, SYNCHRONIZE, VOLUME_NAME_GUID, WRITE_DAC,
     WRITE_OWNER,
 };
+use windows_sys::Win32::System::SystemServices::MAXIMUM_ALLOWED;
 
 const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 const BARRIER_ACCESS: u32 = FILE_ADD_FILE | FILE_WRITE_ATTRIBUTES;
 const METADATA_ACCESS: u32 = READ_CONTROL | FILE_READ_ATTRIBUTES;
+const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+const ACCESS_DENIED_ACE_TYPE: u8 = 1;
 
 pub(crate) fn verify_local_ntfs(directory: &File) -> io::Result<()> {
     let mut filesystem = [0u16; 16];
@@ -100,8 +104,16 @@ pub(crate) fn flush_directory(directory: &File, path: &Path) -> io::Result<()> {
     // ReOpenFile cannot give a directory handle write access. Reopen the
     // retained name without following its final component, and verify the
     // physical object before issuing the barrier.
+    flush(&open_verified_directory(
+        directory,
+        path,
+        BARRIER_ACCESS | SYNCHRONIZE,
+    )?)
+}
+
+fn open_verified_directory(directory: &File, path: &Path, access: u32) -> io::Result<File> {
     let handle = OpenOptions::new()
-        .access_mode(BARRIER_ACCESS | SYNCHRONIZE)
+        .access_mode(access)
         .share_mode(SHARE_ALL)
         .custom_flags(
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_WRITE_THROUGH,
@@ -109,11 +121,9 @@ pub(crate) fn flush_directory(directory: &File, path: &Path) -> io::Result<()> {
         .open(path)?;
     super::validate_directory_handle(&handle)?;
     if super::file_identity(&handle)? != super::file_identity(directory)? {
-        return Err(invalid(
-            "history directory changed before its durability barrier",
-        ));
+        return Err(invalid("history directory identity changed on reopen"));
     }
-    flush(&handle)
+    Ok(handle)
 }
 
 pub(crate) fn flush_regular(file: &File) -> io::Result<()> {
@@ -179,8 +189,14 @@ fn read_ace(acl: *mut ACL, ordinal: u32) -> io::Result<*const ACE_HEADER> {
 /// name. Only the user and the OS principals that administer their files may
 /// alter this namespace.
 pub(crate) fn verify_namespace_parent(directory: &File) -> io::Result<()> {
-    const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
-    const ACCESS_DENIED_ACE_TYPE: u8 = 1;
+    verify_local_ntfs(directory)?;
+    let token = super::ProcessToken::current_user()?;
+    let user = token.user_sid();
+    let descriptor = security(directory, user)?;
+    verify_namespace_acl(dacl(descriptor.0)?, user)
+}
+
+fn verify_namespace_acl(acl: *mut ACL, user: PSID) -> io::Result<()> {
     const NAME_MUTATION: u32 = FILE_ADD_FILE
         | FILE_ADD_SUBDIRECTORY
         | FILE_DELETE_CHILD
@@ -191,11 +207,6 @@ pub(crate) fn verify_namespace_parent(directory: &File) -> io::Result<()> {
         | WRITE_OWNER
         | GENERIC_WRITE
         | GENERIC_ALL;
-    verify_local_ntfs(directory)?;
-    let token = super::ProcessToken::current_user()?;
-    let user = token.user_sid();
-    let descriptor = security(directory, user)?;
-    let acl = dacl(descriptor.0)?;
     // SAFETY: ACL points to the live security descriptor.
     let count = unsafe { (*acl).AceCount };
     for ordinal in 0..u32::from(count) {
@@ -229,6 +240,99 @@ pub(crate) fn verify_namespace_parent(directory: &File) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+fn has_delete_child_deny(acl: *mut ACL, user: PSID) -> io::Result<bool> {
+    // SAFETY: the ACL comes from the live descriptor.
+    if unsafe { (*acl).AceCount } == 0 {
+        return Ok(false);
+    }
+    let first = read_ace(acl, 0)?;
+    // SAFETY: GetAce returned a validated header.
+    let header = unsafe { &*first };
+    if header.AceType != ACCESS_DENIED_ACE_TYPE || header.AceFlags != 0 {
+        return Ok(false);
+    }
+    // SAFETY: GetAce returned a validated header and the indicated ACE/SID.
+    Ok(unsafe {
+        let deny = &*first.cast::<ACCESS_DENIED_ACE>();
+        let sid: PSID = (&raw const deny.SidStart).cast_mut().cast();
+        deny.Mask == FILE_DELETE_CHILD && EqualSid(sid, user) != 0
+    })
+}
+
+pub(crate) fn verify_parent_delete_fence(parent: &File) -> io::Result<()> {
+    verify_local_ntfs(parent)?;
+    let token = super::ProcessToken::current_user()?;
+    let user = token.user_sid();
+    let descriptor = security(parent, user)?;
+    let acl = dacl(descriptor.0)?;
+    verify_namespace_acl(acl, user)?;
+    if !has_delete_child_deny(acl, user)? {
+        return Err(invalid(
+            "legacy provider still permits deleting protected children",
+        ));
+    }
+    Ok(())
+}
+
+/// Close the alternative NTFS DELETE grant for the current user at the
+/// legacy provider root. Keep each existing ACE and its inheritance flags.
+/// Ordinary children can still be renamed using DELETE from their own ACL.
+fn seal_parent_delete_route(parent: &File, path: &Path) -> io::Result<()> {
+    // SetSecurityInfo does not propagate ACEs to children when the handle
+    // was opened with MAXIMUM_ALLOWED. Only this provider's DACL is changed.
+    let writable = open_verified_directory(parent, path, MAXIMUM_ALLOWED)?;
+    let token = super::ProcessToken::current_user()?;
+    let user = token.user_sid();
+    let descriptor = security(&writable, user)?;
+    let acl = dacl(descriptor.0)?;
+    verify_namespace_acl(acl, user)?;
+    if !has_delete_child_deny(acl, user)? {
+        // SAFETY: ACL and token/SID are live, and the deny stores the full SID
+        // after its fixed header and mask.
+        let (revision, count, bytes) = unsafe {
+            (
+                u32::from((*acl).AclRevision),
+                u32::from((*acl).AceCount),
+                u32::from((*acl).AclSize)
+                    + std::mem::offset_of!(ACCESS_DENIED_ACE, SidStart) as u32
+                    + GetLengthSid(user),
+            )
+        };
+        let bytes =
+            u16::try_from(bytes).map_err(|_| invalid("legacy provider ACL is too large"))?;
+        let mut buffer = vec![0u32; usize::from(bytes).div_ceil(std::mem::size_of::<u32>())];
+        let updated = buffer.as_mut_ptr().cast::<ACL>();
+        // SAFETY: the output buffer is aligned and at least bytes long.
+        // AddAccessDeniedAce appends the deny to the empty ACL with no inheritance.
+        if unsafe { InitializeAcl(updated, u32::from(bytes), revision) } == 0
+            || unsafe { AddAccessDeniedAce(updated, revision, FILE_DELETE_CHILD, user) } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        for ordinal in 0..count {
+            let ace = read_ace(acl, ordinal)?;
+            // SAFETY: the ACE is live within the original ACL, and the output
+            // has space for the original ACL plus one deny entry.
+            if unsafe {
+                AddAce(
+                    updated,
+                    revision,
+                    u32::MAX,
+                    ace.cast(),
+                    u32::from((*ace).AceSize),
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        set_dacl(&writable, DACL_SECURITY_INFORMATION, updated)?;
+    }
+    drop(writable);
+    verify_parent_delete_fence(parent)?;
+    flush_directory(parent, path)
 }
 
 fn security(handle: &impl AsRawHandle, user: PSID) -> io::Result<super::LocalSecurityDescriptor> {
@@ -320,13 +424,21 @@ pub(crate) fn observe(parent: &File, name: &OsStr) -> io::Result<(FileIdentity, 
 /// excludes both existing legacy directory handles and a collector that has
 /// already opened the source with DELETE. It also keeps new opens out until
 /// the ACL change reaches the filesystem barrier.
-pub(crate) fn seal(parent: &File, name: &OsStr, identity: FileIdentity) -> io::Result<()> {
+pub(crate) fn seal(
+    parent: &File,
+    path: &Path,
+    name: &OsStr,
+    identity: FileIdentity,
+) -> io::Result<()> {
     verify_local_ntfs(parent)?;
     let access = METADATA_ACCESS | FILE_LIST_DIRECTORY | WRITE_DAC | BARRIER_ACCESS | SYNCHRONIZE;
     let exclusive = open_directory(parent, name, access, 0)?;
     if super::windows_file_identity(&exclusive)? != identity || inspect(&exclusive)? {
         return Err(invalid("live legacy directory identity changed"));
     }
+    // Without the parent deny, a prearmed collector can obtain DELETE
+    // through the provider even though the origin grants no DELETE itself.
+    seal_parent_delete_route(parent, path)?;
     let permissions = fence_acl()?;
     apply_protected_acl(&exclusive, &permissions)?;
     flush(&exclusive)
@@ -337,13 +449,21 @@ fn apply_protected_acl(
     permissions: &OwnerOnlySecurityAttributes,
 ) -> io::Result<()> {
     let acl = protected_acl(permissions.security_descriptor())?;
+    set_dacl(
+        directory,
+        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+        acl,
+    )
+}
+
+fn set_dacl(directory: &impl AsRawHandle, flags: u32, acl: *mut ACL) -> io::Result<()> {
     // SAFETY: the caller holds WRITE_DAC on the validated directory and the
     // descriptor belongs to the live permissions buffer.
     let status = unsafe {
         SetSecurityInfo(
             directory.as_raw_handle(),
             SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            flags,
             ptr::null_mut(),
             ptr::null_mut(),
             acl,
@@ -356,12 +476,20 @@ fn apply_protected_acl(
     Ok(())
 }
 
-pub(crate) fn resume(parent: &File, name: &OsStr, identity: FileIdentity) -> io::Result<()> {
+pub(crate) fn resume(
+    parent: &File,
+    path: &Path,
+    name: &OsStr,
+    identity: FileIdentity,
+) -> io::Result<()> {
     verify_local_ntfs(parent)?;
-    let reopened = open_directory(parent, name, METADATA_ACCESS | BARRIER_ACCESS, SHARE_ALL)?;
+    // Recovery may see an origin already sealed by an older publisher while
+    // the parent still grants DELETE_CHILD. Exclude preopened DELETE handles.
+    let reopened = open_directory(parent, name, METADATA_ACCESS | BARRIER_ACCESS, 0)?;
     if super::windows_file_identity(&reopened)? != identity || !inspect(&reopened)? {
         return Err(invalid("recovered legacy directory is not sealed"));
     }
+    seal_parent_delete_route(parent, path)?;
     flush(&reopened)
 }
 
@@ -432,8 +560,30 @@ mod tests {
     fn a_fence_excludes_preopened_daemon_and_collector_handles_and_survives_close() {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path().canonicalize().unwrap();
-        let parent = open_absolute_directory_path_nofollow(&root).unwrap();
+        let sandbox = open_absolute_directory_path_nofollow(&root).unwrap();
+        let provider = OsStr::new("provider");
+        drop(create_owner_only_directory_child(&sandbox, provider).unwrap());
+        let parent = File::from(
+            open_directory(
+                &sandbox,
+                provider,
+                METADATA_ACCESS | WRITE_DAC | SYNCHRONIZE,
+                SHARE_ALL,
+            )
+            .unwrap(),
+        );
+        let provider_acl = OwnerOnlySecurityAttributes::for_current_user(|sid| {
+            format!("D:P(A;OICI;FA;;;{sid})(A;OICI;0x00100020;;;WD)")
+        })
+        .unwrap();
+        apply_protected_acl(&parent, &provider_acl).unwrap();
+        let root = root.join(provider);
         flush_directory(&parent, &root).unwrap();
+        let inherited_path = root.join("inherited-sibling");
+        std::fs::create_dir(&inherited_path).unwrap();
+        let inherited = open_absolute_directory_path_nofollow(&inherited_path).unwrap();
+        let user = provider_acl.token.user_sid();
+        let inherited_before = security(&inherited, user).unwrap();
         let name = OsStr::new("origin");
         let original = create_owner_only_directory_child(&parent, name).unwrap();
         let id = super::super::windows_file_identity(&original).unwrap();
@@ -444,11 +594,17 @@ mod tests {
 
         let verify_busy = |handle| {
             assert_eq!(
-                seal(&parent, name, id).unwrap_err().raw_os_error(),
+                seal(&parent, &root, name, id).unwrap_err().raw_os_error(),
                 Some(32)
             );
             drop(handle);
             assert_eq!(observe(&parent, name).unwrap(), (id, false));
+            let descriptor = security(&parent, user).unwrap();
+            assert!(same_acl(
+                dacl(descriptor.0).unwrap(),
+                protected_acl(provider_acl.security_descriptor()).unwrap()
+            )
+            .unwrap());
         };
         verify_busy(original);
         verify_busy(File::from(
@@ -460,11 +616,28 @@ mod tests {
             )
             .unwrap(),
         ));
-        seal(&parent, name, id).unwrap();
+        seal(&parent, &root, name, id).unwrap();
         // Always restore the disposable fixture before assertions and cleanup.
+        let parent_fenced = verify_parent_delete_fence(&parent);
         let observed = observe(&parent, name);
-        let reopened = resume(&parent, name, id);
+
+        // A staged origin can already have its own seal when recovery starts.
+        // The old ACL alone must not be accepted as a committed namespace.
+        apply_protected_acl(&parent, &provider_acl).unwrap();
+        let missing_parent_fence = verify_parent_delete_fence(&parent);
+        let reopened = resume(&parent, &root, name, id);
+        let recovered_parent_fence = verify_parent_delete_fence(&parent);
+        let inherited_after = security(&inherited, user).unwrap();
+        let inherited_unchanged = same_acl(
+            dacl(inherited_before.0).unwrap(),
+            dacl(inherited_after.0).unwrap(),
+        )
+        .unwrap();
+        drop(inherited);
         let old = open_directory_child_nofollow(&parent, name);
+        // NTFS can grant DELETE via FILE_DELETE_CHILD on the parent even
+        // when a SYNCHRONIZE-based MoveFileEx implementation refuses.
+        let delete = open_directory(&parent, name, DELETE, SHARE_ALL).map(drop);
         let moved = rename_no_replace(&root.join(name), &root.join("quarantine"));
         let sibling_path = root.join("other-name");
         rename_no_replace(&root.join(sibling), &sibling_path).unwrap();
@@ -482,9 +655,17 @@ mod tests {
         .unwrap();
         drop(cleanup);
 
+        parent_fenced.unwrap();
+        assert_eq!(
+            missing_parent_fence.unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        recovered_parent_fence.unwrap();
+        assert!(inherited_unchanged);
         assert_eq!(observed.unwrap(), (id, true));
         reopened.unwrap();
         assert_eq!(old.unwrap_err().raw_os_error(), Some(5));
+        assert_eq!(delete.unwrap_err().raw_os_error(), Some(5));
         assert_eq!(moved.unwrap_err().raw_os_error(), Some(5));
         assert_eq!(
             observe(&parent, OsStr::new("other-name")).unwrap(),

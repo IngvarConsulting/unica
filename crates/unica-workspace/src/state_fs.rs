@@ -585,6 +585,12 @@ pub fn verify_in_place_history_parent(directory: &StateDirectory) -> io::Result<
     directory.validate_named_identity()
 }
 
+pub fn verify_in_place_history_delete_fence(provider: &StateDirectory) -> io::Result<()> {
+    provider.validate_named_identity()?;
+    filesystem::history::verify_parent_delete_fence(&provider.retained.try_clone_directory()?)?;
+    provider.validate_named_identity()
+}
+
 pub fn create_history_directory(
     parent: &StateDirectory,
     name: &OsStr,
@@ -623,7 +629,12 @@ pub fn seal_in_place_history_origin(
     expected: FileIdentity,
 ) -> io::Result<()> {
     parent.validate_named_identity()?;
-    filesystem::history::seal(&parent.retained.try_clone_directory()?, name, expected)?;
+    filesystem::history::seal(
+        &parent.retained.try_clone_directory()?,
+        parent.path(),
+        name,
+        expected,
+    )?;
     parent.validate_named_identity()
 }
 
@@ -643,7 +654,12 @@ pub fn resume_in_place_history_seal(
     expected: FileIdentity,
 ) -> io::Result<()> {
     parent.validate_named_identity()?;
-    filesystem::history::resume(&parent.retained.try_clone_directory()?, name, expected)?;
+    filesystem::history::resume(
+        &parent.retained.try_clone_directory()?,
+        parent.path(),
+        name,
+        expected,
+    )?;
     parent.validate_named_identity()
 }
 
