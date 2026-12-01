@@ -295,12 +295,13 @@ descriptor_properties!(
     DefaultStyle => ("DefaultStyle", "defaultStyle", Reference, false, false, true, false),
     DefaultInterface => ("DefaultInterface", "defaultInterface", Reference, false, false, true, false),
     DefaultReportAppearanceTemplate => ("DefaultReportAppearanceTemplate", "defaultReportAppearanceTemplate", Reference, false, false, true, false),
+    DefaultRoles => ("DefaultRoles", "defaultRoles", ReferenceList, false, false, true, false),
     MobileApplicationUrls => ("MobileApplicationURLs", "mobileApplicationURLs", MobileList, false, false, true, false),
     AllowedIncomingShareRequestTypes => ("AllowedIncomingShareRequestTypes", "allowedIncomingShareRequestTypes", MobileList, false, false, true, false),
     AdditionalFullTextSearchDictionaries => ("AdditionalFullTextSearchDictionaries", "additionalFullTextSearchDictionaries", ReferenceList, false, false, true, false),
     StandaloneConfigurationRestrictionRoles => ("StandaloneConfigurationRestrictionRoles", "standaloneConfigurationRestrictionRoles", ReferenceList, false, false, true, false),
+    UsePurposes => ("UsePurposes", "usePurposes", List, false, false, true, false),
     // Form descriptor properties (`PropertiesSite::FormDescriptor`).
-    UsePurposes => ("UsePurposes", "usePurposes", List, false, false, false, false),
     UseInInterfaceCompatibilityMode => ("UseInInterfaceCompatibilityMode", "useInInterfaceCompatibilityMode", Enum, false, false, false, false),
 );
 
@@ -345,7 +346,7 @@ impl DescriptorProperty {
             Self::AdditionalFullTextSearchDictionaries => {
                 &[NodeKind::CommonTemplate, NodeKind::Constant]
             }
-            Self::StandaloneConfigurationRestrictionRoles => &[NodeKind::Role],
+            Self::DefaultRoles | Self::StandaloneConfigurationRestrictionRoles => &[NodeKind::Role],
             Self::DefaultStyle => &[NodeKind::Style],
             Self::DefaultInterface => &[NodeKind::OrdinaryInterface],
             Self::DefaultReportAppearanceTemplate => &[NodeKind::CommonTemplate],
@@ -1074,6 +1075,41 @@ impl unica_operations::FamilyOperation for PropertiesOperation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// rule: INV.WIRE.V13-CAN-DICTIONARY
+    #[test]
+    fn configuration_purposes_and_default_roles_share_the_closed_root_contract() {
+        let schema_for = |extension| {
+            PropertiesOperation::Set
+                .contract(PropertiesSite::Configuration {
+                    extension,
+                    line: Some(PlatformLine::new(8, 3, 27)),
+                })
+                .schema
+        };
+        let schema = schema_for(false);
+        let oracle = jsonschema::validator_for(&schema).unwrap();
+        for values in [
+            json!({"usePurposes": [], "defaultRoles": []}),
+            json!({"UsePurposes": ["MobilePlatformApplication", "PlatformApplication"],
+                "DefaultRoles": ["main:Role.Reader"]}),
+        ] {
+            assert!(oracle.is_valid(&json!({"values":values})), "{values}");
+        }
+        for values in [
+            json!({"usePurposes": null}),
+            json!({"usePurposes": ["Unknown"]}),
+            json!({"usePurposes": ["PlatformApplication", "PlatformApplication"]}),
+            json!({"defaultRoles": "main:Role.Reader"}),
+            json!({"defaultRoles": ["main:Role.Reader", "main:Role.Reader"]}),
+        ] {
+            assert!(!oracle.is_valid(&json!({"values":values})), "{values}");
+        }
+        let extension = schema_for(true);
+        let extension = jsonschema::validator_for(&extension).unwrap();
+        assert!(!extension.is_valid(&json!({"values":{"usePurposes":["PlatformApplication"]}})));
+        assert!(!extension.is_valid(&json!({"values":{"defaultRoles":[]}})));
+    }
 
     /// rule: INV.SOURCE.PROFILE-CAPABILITIES
     #[test]

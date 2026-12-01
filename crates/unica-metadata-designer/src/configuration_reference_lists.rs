@@ -147,6 +147,7 @@ pub(crate) fn replace(
         Some(node) => (node.range(), node),
         None => {
             let before = match property {
+                DescriptorProperty::DefaultRoles => "Vendor",
                 DescriptorProperty::AdditionalFullTextSearchDictionaries => "CommonSettingsStorage",
                 DescriptorProperty::StandaloneConfigurationRestrictionRoles => {
                     "MobileApplicationURLs"
