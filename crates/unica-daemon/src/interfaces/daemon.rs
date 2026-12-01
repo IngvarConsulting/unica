@@ -85,7 +85,7 @@ pub fn run_from_args(args: &[String]) -> Result<(), String> {
                 }) {
                     eprintln!(
                         "unica daemon: previous v5 history remains unpublished ({})",
-                        error
+                        error.kind()
                     );
                 }
             });

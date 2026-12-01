@@ -1,5 +1,6 @@
 """Read-only MCP update probe with the published Unica 0.17.0 as build A."""
 import argparse
+import csv
 import ctypes
 import hashlib
 import io
@@ -166,6 +167,23 @@ def isolated_environment(root):
         "TEMP": str(temporary), "TMP": str(temporary), "TMPDIR": str(temporary),
     })
     return env
+
+
+def make_private_windows_fixture(root):
+    if os.name != "nt":
+        return
+    system = Path(os.environ["SystemRoot"]) / "System32"
+    identity = subprocess.check_output(
+        [str(system / "whoami.exe"), "/user", "/fo", "csv", "/nh"],
+        text=True, errors="replace", timeout=10,
+    )
+    [(_, sid)] = csv.reader(identity.strip().splitlines())
+    # This new synthetic profile must represent a private provider root.
+    # The host's temporary directory can inherit modification by other principals.
+    subprocess.run(
+        [str(system / "icacls.exe"), str(root), "/inheritance:r", "/grant:r", f"*{sid}:(OI)(CI)F"],
+        check=True, capture_output=True, timeout=10,
+    )
 
 
 def workspace(root, env):
@@ -367,6 +385,15 @@ def start_successor(executable, project, env, identity, action):
             vault = Path(env["HOME"]) / ".unica/retained-history-v5"
             print("archive files:", [path.relative_to(vault).as_posix() for path in vault.rglob("*")],
                   flush=True)
+            if os.name == "nt":
+                paths = [project.parent, state, vault.parent]
+                command = Path(os.environ["SystemRoot"]) / "System32/icacls.exe"
+                for path in paths:
+                    if path.exists():
+                        result = subprocess.run([str(command), str(path)], check=True,
+                                                capture_output=True, text=True, errors="replace",
+                                                timeout=10)
+                        print(result.stdout, flush=True)
 
 
 def read_a(mcp, namespace):
@@ -470,7 +497,7 @@ def check_rollback(stock, project, env, source, original_identity, original):
             "archiveManifestSha256": selection["digest"], "archiveBytesPreserved": True}
 
 
-def upgrade(stock, successor, project, env, original_identity, original):
+def upgrade(stock, successor, project, env, original_identity, original, *, attached=False):
     provider = Path(env["UNICA_PROVIDER_STATE_DIR"])
     namespace = provider / ("daemon-p5-" + original_identity)
     aged = time.time() - 8 * 86400
@@ -501,7 +528,8 @@ def upgrade(stock, successor, project, env, original_identity, original):
             polls.append(code)
             time.sleep(0.1)
         raise TimeoutError(f"archived task was not found before cutoff: {polls}")
-    result = start_successor(successor, project, env, successor_identity, read_b)
+    launch_successor = start_successor if attached else start
+    result = launch_successor(successor, project, env, successor_identity, read_b)
     result["rollback"] = check_rollback(stock, project, env, namespace, original_identity, original)
     return result
 
@@ -533,6 +561,7 @@ def main():
     parser.add_argument("--successor", type=Path, help="optional direct Unica B binary")
     parser.add_argument("--receipt", type=Path)
     parser.add_argument("--brief", action="store_true", help="compact receipt on success")
+    parser.add_argument("--attached", action="store_true", help="run the successor with a captured daemon log")
     args = parser.parse_args()
     normal_windows_process_for_fixture()
     target = {("Windows", "amd64"): "win-x64", ("Linux", "x86_64"): "linux-x64",
@@ -545,6 +574,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix="stock-3392-", dir=args.work_parent,
                                          ignore_cleanup_errors=os.name == "nt") as directory:
             root = Path(directory).resolve()
+            make_private_windows_fixture(root)
             a, report["hashes"] = stock_binary(root / "stock", target, args.assets)
             report["runner"] = stock_runner(root / "stock", args.assets)
             env = isolated_environment(root)
@@ -560,7 +590,7 @@ def main():
                                     daemonExited=True, persistedAfterExit=True)
             if args.successor:
                 report["successorB"] = upgrade(a, args.successor.resolve(), project, env,
-                                               identity, outcome)
+                                               identity, outcome, attached=args.attached)
         completed = True
         return 0
     finally:

@@ -14,9 +14,9 @@ use windows_sys::Win32::Security::Authorization::{
 use windows_sys::Win32::Security::{
     AddAccessDeniedAce, AddAce, EqualSid, GetAce, GetLengthSid, GetSecurityDescriptorControl,
     GetSecurityDescriptorDacl, GetTokenInformation, InitializeAcl, IsWellKnownSid,
-    LookupPrivilegeValueW, TokenPrivileges, WinBuiltinAdministratorsSid, WinLocalSystemSid,
-    ACCESS_ALLOWED_ACE, ACCESS_DENIED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION,
-    INHERIT_ONLY_ACE, LUID_AND_ATTRIBUTES, OWNER_SECURITY_INFORMATION,
+    LookupPrivilegeValueW, TokenPrivileges, WinBuiltinAdministratorsSid, WinCreatorOwnerRightsSid,
+    WinLocalSystemSid, ACCESS_ALLOWED_ACE, ACCESS_DENIED_ACE, ACE_HEADER, ACL,
+    DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE, LUID_AND_ATTRIBUTES, OWNER_SECURITY_INFORMATION,
     PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
     SE_PRIVILEGE_ENABLED, SE_RESTORE_NAME, TOKEN_PRIVILEGES,
 };
@@ -370,6 +370,8 @@ fn verify_namespace_acl(acl: *mut ACL, user: PSID) -> io::Result<()> {
             allowed.Mask & NAME_MUTATION == 0
                 || unsafe {
                     EqualSid(sid, user) != 0
+                        // security() matched the actual owner to this user.
+                        || IsWellKnownSid(sid, WinCreatorOwnerRightsSid) != 0
                         || IsWellKnownSid(sid, WinLocalSystemSid) != 0
                         || IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0
                 }
@@ -678,8 +680,9 @@ mod tests {
         .map(File::from)
         .unwrap();
 
-        let profile =
-            |sid: &str| format!("D:P(A;;FA;;;{sid})(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x00100020;;;WD)");
+        let profile = |sid: &str| {
+            format!("D:P(A;;FA;;;{sid})(A;;FA;;;OW)(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x00100020;;;WD)")
+        };
         let profile_acl = OwnerOnlySecurityAttributes::for_current_user(profile).unwrap();
         apply_protected_acl(&handle, &profile_acl).unwrap();
         let allowed = verify_namespace_parent(&handle);
