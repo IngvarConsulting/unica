@@ -715,7 +715,13 @@ fn declared_source_root_view(
                 SourceSelectionEvidenceErrorKind::Cancelled => RefusalCode::Cancelled,
                 SourceSelectionEvidenceErrorKind::Changed => RefusalCode::SourceSelectionChanged,
                 SourceSelectionEvidenceErrorKind::Deadline => RefusalCode::DeadlineExceeded,
-                SourceSelectionEvidenceErrorKind::Provider => RefusalCode::ProviderUnavailable,
+                SourceSelectionEvidenceErrorKind::Provider => {
+                    return error_result_detailed(
+                        Some(requested_at.to_string()),
+                        RefusalDetail::SourceUnreadable,
+                        error.to_string(),
+                    );
+                }
             };
             return error_result(Some(requested_at.to_string()), code, error.to_string());
         }

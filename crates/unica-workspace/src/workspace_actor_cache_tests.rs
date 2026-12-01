@@ -58,7 +58,6 @@ fn prepare_create(owner: &WorkspaceActor, dry: bool) -> PreparedApplyBatch {
     admitted.prepare(staged).unwrap()
 }
 
-/// rule: INV.APP.RETAINED-SOURCE-SELECTION-FINALITY
 pub fn source_create_accepts_only_the_exact_preview_tree(
     policies: crate::policies::WorkspacePolicies,
 ) {
@@ -127,7 +126,6 @@ pub fn source_create_accepts_only_the_exact_preview_tree(
     assert_eq!(std::fs::read(local).unwrap(), b"# settings");
 }
 
-/// rule: INV.APP.RETAINED-SOURCE-SELECTION-FINALITY
 pub fn source_create_rejects_changed_inputs_and_competing_plans(
     policies: crate::policies::WorkspacePolicies,
 ) {
