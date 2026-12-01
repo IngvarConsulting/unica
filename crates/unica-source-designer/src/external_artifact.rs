@@ -95,6 +95,15 @@ impl ExternalArtifactBinding {
         self.version.as_deref()
     }
 
+    /// Placement binds the logical owner to its physical paths. The XML
+    /// format is separate evidence used for write admission.
+    pub fn same_placement(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.name == other.name
+            && self.descriptor == other.descriptor
+            && self.payload == other.payload
+    }
+
     /// The canonical layout functions first describe a logical owner's path;
     /// only that exact first component is replaced by the proven physical root.
     pub fn physical_path(&self, canonical: &Path) -> Result<PathBuf, String> {

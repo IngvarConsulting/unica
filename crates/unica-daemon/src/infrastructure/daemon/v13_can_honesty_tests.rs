@@ -41,7 +41,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use unica_address::address::{NodeKind, QualifiedAddress};
 use unica_execution_contract::invocation::DomainResult;
+use unica_source_contract::portable_path::PortablePathExt;
 use unica_source_contract::workspace::WorkspaceContext;
+use unica_source_designer::external_artifact::ExternalArtifactBinding;
 use unica_work_control::cancellation::CancellationToken;
 use unica_work_control::provider_deadline::ProviderDeadline;
 use unica_workspace::actor::{ProviderRootBinding, WorkspaceIdentity, WorkspaceSourceSetInput};
@@ -229,6 +231,7 @@ const WRITES_CHECKED_AT_LEAST: &[(&str, &[&str])] = &[
         "workspace-resolve",
         &["code.insert", "code.replace", "form.remove"],
     ),
+    ("workspace-external", &["form.add"]),
     (
         "workspace-predefined",
         &[
@@ -716,6 +719,11 @@ fn check_fixture(name: &str) -> (BTreeSet<RouteClass>, BTreeSet<(RouteClass, Str
                 SourceProfile::platform_xml_8_3_27_format_2_20(),
             ),
         };
+        let external_before = matches!(
+            kind,
+            SourceSetKind::ExternalProcessor | SourceSetKind::ExternalReport
+        )
+        .then(|| tree_digest(&checked.source_root));
         let mut representatives = BTreeMap::new();
         let mut pairs = BTreeMap::new();
         let walked = walk(&fixture.workspace, &format!("{set}:Configuration"));
@@ -765,6 +773,9 @@ fn check_fixture(name: &str) -> (BTreeSet<RouteClass>, BTreeSet<(RouteClass, Str
             // должен уступать ей очередь.
             let plan_writes = planned_pairs.insert(pair);
             check_node(&checked, at, plan_writes, &mut mismatches);
+        }
+        if let Some(before) = external_before {
+            assert_eq!(tree_digest(&checked.source_root), before, "{name}: {set}");
         }
     }
     assert_eq!(
@@ -1417,12 +1428,39 @@ fn check_written_paths(
     let Some(owner_name) = owner.name() else {
         return;
     };
-    let Some(layout) = unica_source_designer::layout::metadata_kind(owner.kind().as_str()) else {
-        mismatches.push(format!("{at}: `{op}` has no owner layout to check writes"));
-        return;
+    let (owner_dir, descriptor) = if matches!(
+        owner.kind(),
+        NodeKind::ExternalDataProcessor | NodeKind::ExternalReport
+    ) {
+        let resolved = invoke_on(
+            &checked.runtime,
+            checked.workspace,
+            ToolIdentity::Resolve,
+            json!({"at": at.prefix(1).to_string()}),
+        );
+        assert!(resolved.ok, "{at}: cannot resolve the owner: {resolved:?}");
+        let data = resolved.data.expect("owner resolution returns data");
+        let descriptor = Path::new(
+            data["path"]
+                .as_str()
+                .expect("owner resolution returns a path"),
+        );
+        let binding = ExternalArtifactBinding::new(checked.traits.kind(), owner_name, descriptor)
+            .expect("resolved descriptor gives the external owner layout");
+        (
+            binding.payload().portable().to_string(),
+            binding.descriptor().portable().to_string(),
+        )
+    } else {
+        let Some(layout) = unica_source_designer::layout::metadata_kind(owner.kind().as_str())
+        else {
+            mismatches.push(format!("{at}: `{op}` has no owner layout to check writes"));
+            return;
+        };
+        let owner_dir = format!("{}/{owner_name}", layout.directory);
+        let descriptor = format!("{owner_dir}.xml");
+        (owner_dir, descriptor)
     };
-    let owner_dir = format!("{}/{owner_name}", layout.directory);
-    let descriptor = format!("{owner_dir}.xml");
     let nested = segments.iter().find_map(|segment| match segment.kind() {
         NodeKind::Form if route != RouteClass::Metadata || segments.len() > 1 => segment
             .name()
