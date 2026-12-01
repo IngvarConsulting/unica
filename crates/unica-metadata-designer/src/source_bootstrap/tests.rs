@@ -210,15 +210,7 @@ fn external_descriptor_preserves_the_native_class_type_and_property_order() {
                     .map(|n| n.text().unwrap()),
             )
             .map(|s| Uuid::parse_str(s).unwrap());
-        let files = emit(
-            name,
-            SourceRoot::External {
-                kind,
-                form_name: None,
-            },
-            || ids.next().unwrap(),
-        )
-        .unwrap();
+        let files = emit(name, SourceRoot::External(kind), || ids.next().unwrap()).unwrap();
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].0, format!("{name}.xml"));
         let source = std::str::from_utf8(&files[0].1).unwrap();
@@ -262,47 +254,9 @@ fn invalid_file_names_do_not_produce_descriptors() {
     for name in ["..", "x/y", "NUL", "com2", "Lpt9"] {
         assert!(emit(
             name,
-            SourceRoot::External {
-                kind: ExternalSourceKind::Report,
-                form_name: None
-            },
+            SourceRoot::External(ExternalSourceKind::Report),
             Uuid::new_v4
         )
         .is_err());
-        assert!(emit(
-            "TestReport",
-            SourceRoot::External {
-                kind: ExternalSourceKind::Report,
-                form_name: Some(name)
-            },
-            Uuid::new_v4
-        )
-        .is_err());
-    }
-}
-
-#[test]
-fn default_form_changes_only_its_reference_and_registration() {
-    for kind in [ExternalSourceKind::Processor, ExternalSourceKind::Report] {
-        let emit_descriptor = |form_name| {
-            let mut ids = (1..=4).map(Uuid::from_u128);
-            let files = emit("Corpus", SourceRoot::External { kind, form_name }, || {
-                ids.next().unwrap()
-            })
-            .unwrap();
-            String::from_utf8(files.into_iter().next().unwrap().1).unwrap()
-        };
-        let descriptor = emit_descriptor(None);
-        let tag = anchor(kind.source_set()).as_str();
-        let expected = descriptor
-            .replace(
-                "<DefaultForm/>",
-                &format!("<DefaultForm>{tag}.Corpus.Form.Первая</DefaultForm>"),
-            )
-            .replace(
-                "<ChildObjects/>",
-                "<ChildObjects>\r\n\t\t\t<Form>Первая</Form>\r\n\t\t</ChildObjects>",
-            );
-        assert_eq!(emit_descriptor(Some("Первая")), expected);
     }
 }

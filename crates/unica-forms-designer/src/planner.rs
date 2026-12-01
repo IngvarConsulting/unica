@@ -11,10 +11,12 @@ use unica_source_contract::proposal::input::{bad, required_values};
 use unica_source_contract::proposal::{
     ApplyPlanError, ApplyPlanErrorKind, ApplyProposal, ApplySourceAuthority, ProvisionalApplyEffect,
 };
+use unica_source_designer::external_artifact::ExternalArtifactBinding;
 use unica_source_designer::registration::{
     owner_descriptor_relative, read_required, utf8_body, with_bom,
 };
 const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
+mod external;
 #[derive(Debug, Clone)]
 pub enum FormEditStep {
     Definition(Value),
@@ -1441,13 +1443,33 @@ pub fn stage_form_add(
     forms: &[(String, String)],
     op_index: usize,
     provisional: &mut Vec<ProvisionalApplyEffect>,
+    external_owner: Option<&ExternalArtifactBinding>,
 ) -> Result<(), ApplyPlanError> {
     use crate::codec::{
         form_add_content_xml_with_variant, form_add_metadata_xml, form_add_module_bsl_with_variant,
         form_default_property,
     };
     let at_path = format!("ops[{op_index}].args.at");
-    let owner_relative = owner_descriptor_relative(owner, authority, op_index)?;
+    let canonical = owner_descriptor_relative(owner, authority, op_index)?;
+    let format_version = authority.expected_format();
+    let owner_relative = match external_owner {
+        Some(binding)
+            if authority.source_kind().is_external()
+                && binding.version() == Some(format_version) =>
+        {
+            binding
+                .physical_path(&canonical)
+                .map_err(|message| bad(op_index, "at", message))?
+        }
+        None if !authority.source_kind().is_external() => canonical,
+        _ => {
+            return Err(ApplyPlanError::new(
+                ApplyPlanErrorKind::InvalidSource,
+                "external form addition requires a proven owner and exact export format",
+            )
+            .at_path(&at_path))
+        }
+    };
     let owner_preimage = read_required(
         staged,
         &owner_relative,
@@ -1467,13 +1489,20 @@ pub fn stage_form_add(
         crate::codec::detect_form_add_object(&owner_source).map_err(|message| {
             ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message).at_path(at_path.clone())
         })?;
+    let invalid_external =
+        |message| ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(&at_path);
+    let external_default = external_owner
+        .map(|binding| {
+            external::default_form(&owner_source, binding.kind()).map_err(invalid_external)
+        })
+        .transpose()?
+        .flatten();
     let script_variant = unica_source_designer::language::staged_script_variant(
         staged,
         authority.source_kind(),
         &at_path,
     )?;
     let mut owner_text = owner_source.clone();
-    let format_version = authority.expected_format();
     let forms_dir = owner_relative.with_extension("").join("Forms");
     let mut touched = Vec::new();
     for (index, (form_name, purpose)) in forms.iter().enumerate() {
@@ -1484,6 +1513,10 @@ pub fn stage_form_add(
                 &format!("items[{index}].name"),
                 format!("`{form_name}` is not a valid 1C identifier"),
             ));
+        }
+        if external_owner.is_some() {
+            unica_metadata::source_creation::validate_descriptor_basename(form_name)
+                .map_err(|message| bad(op_index, &format!("items[{index}].name"), message))?;
         }
         crate::codec::validate_form_purpose(&object_type, purpose)
             .map_err(|message| bad(op_index, &format!("items[{index}].type"), message))?;
@@ -1525,6 +1558,20 @@ pub fn stage_form_add(
         let descriptor_relative = forms_dir.join(format!("{form_name}.xml"));
         let content_relative = forms_dir.join(form_name).join("Ext/Form.xml");
         let module_relative = forms_dir.join(form_name).join("Ext/Form/Module.bsl");
+        let module = form_add_module_bsl_with_variant(script_variant);
+        if let Some(binding) = external_owner {
+            external::validate_descriptor(&descriptor, form_name, format_version)
+                .map_err(invalid_external)?;
+            external::validate_body(
+                &content_relative,
+                &content,
+                module,
+                binding,
+                authority.source_kind(),
+                authority.source_profile().semantic_line(),
+            )
+            .map_err(invalid_external)?;
+        }
         unica_source_designer::registration::stage_new_file(
             staged,
             &descriptor_relative,
@@ -1540,12 +1587,22 @@ pub fn stage_form_add(
         unica_source_designer::registration::stage_new_file(
             staged,
             &module_relative,
-            form_add_module_bsl_with_variant(script_variant).as_bytes(),
+            module.as_bytes(),
             &name_path,
         )?;
         touched.push(descriptor_relative);
         touched.push(content_relative);
         touched.push(module_relative);
+    }
+    if let Some(binding) = external_owner {
+        external::validate_registration(
+            &owner_text,
+            binding,
+            authority.source_kind(),
+            forms,
+            external_default.as_deref(),
+        )
+        .map_err(invalid_external)?;
     }
     let mut owner_postimage = Vec::with_capacity(UTF8_BOM.len() + owner_text.len());
     if owner_preimage.starts_with(UTF8_BOM) {
@@ -2048,7 +2105,7 @@ pub fn stage_form_plan(
 ) -> Result<(), ApplyPlanError> {
     match plan {
         FormPlan::FormAdd { owner, forms } => {
-            stage_form_add(staged, authority, owner, forms, op_index, provisional)?;
+            stage_form_add(staged, authority, owner, forms, op_index, provisional, None)?;
         }
         FormPlan::FormSet { owner, defaults } => {
             stage_form_set(staged, authority, owner, defaults, op_index, provisional)?;

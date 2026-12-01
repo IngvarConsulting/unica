@@ -212,6 +212,14 @@ impl<'a> LogicalViewReadAuthority<'a> {
         self.profile
     }
 
+    /// The read profile is a fallback for external sources. Write discovery
+    /// requires the literal version from the actual artifact descriptors.
+    pub fn external_source_has_format(&self, format: &str) -> Result<bool, ViewError> {
+        self.read
+            .external_inventory_with_checkpoint(&mut || self.read_checkpoint())
+            .map(|inventory| inventory.has_uniform_format(format))
+    }
+
     pub(crate) fn with_read_authority(
         cancellation: &'a CancellationToken,
         read: ProviderReadAuthority,

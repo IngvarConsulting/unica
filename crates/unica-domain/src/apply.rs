@@ -10,7 +10,7 @@ use unica_metadata::CreatableKind;
 use unica_metadata::{
     interface_operations::InterfaceOperation, subsystem_operations::SubsystemOperation,
 };
-use unica_operations::{OperationDescriptor, OperationFamily, OperationRegistry};
+use unica_operations::{OperationDescriptor, OperationRegistry};
 use unica_source_contract::context::{OperationSite, RegistryContext, SourceSetTraits};
 use unica_source_contract::{SourceFormat, SourceProfile, SourceSetKind};
 use unica_templates::operations::MxlOperation;
@@ -240,7 +240,7 @@ impl ApplyRequest {
 
     pub fn source_creation(&self) -> Result<Option<SourceCreation>, ApplyValidationError> {
         use unica_metadata::apply_operations::MetadataOperation;
-        use unica_metadata::source_creation::{validate_descriptor_basename, ExternalSourceKind};
+        use unica_metadata::source_creation::ExternalSourceKind;
 
         let Some(operation) = self.ops().iter().find_map(|operation| {
             MetadataOperation::named(operation.name())
@@ -273,21 +273,11 @@ impl ApplyRequest {
             .to_owned();
         let root = match kind {
             SourceSetKind::Configuration => SourceCreationRoot::Configuration,
-            SourceSetKind::ExternalProcessor | SourceSetKind::ExternalReport => {
-                let form_name = values["formName"].as_str();
-                if let Some(form_name) = form_name {
-                    validate_descriptor_basename(form_name).map_err(|message| {
-                        ApplyValidationError::bad_value("ops[0].args.values.formName", message)
-                    })?;
-                }
-                SourceCreationRoot::External {
-                    kind: if kind == SourceSetKind::ExternalProcessor {
-                        ExternalSourceKind::Processor
-                    } else {
-                        ExternalSourceKind::Report
-                    },
-                    form_name: form_name.map(str::to_owned),
-                }
+            SourceSetKind::ExternalProcessor => {
+                SourceCreationRoot::External(ExternalSourceKind::Processor)
+            }
+            SourceSetKind::ExternalReport => {
+                SourceCreationRoot::External(ExternalSourceKind::Report)
             }
             SourceSetKind::Extension => {
                 let parent =
@@ -339,10 +329,7 @@ pub enum SourceCreationRoot {
         name_prefix: String,
         purpose: String,
     },
-    External {
-        kind: unica_metadata::source_creation::ExternalSourceKind,
-        form_name: Option<String>,
-    },
+    External(unica_metadata::source_creation::ExternalSourceKind),
 }
 
 impl SourceCreationRoot {
@@ -350,7 +337,7 @@ impl SourceCreationRoot {
         match self {
             Self::Configuration => SourceSetKind::Configuration,
             Self::Extension { .. } => SourceSetKind::Extension,
-            Self::External { kind, .. } => kind.source_set(),
+            Self::External(kind) => kind.source_set(),
         }
     }
 }
@@ -486,30 +473,6 @@ pub fn source_classification_profile(source: SourceSetTraits) -> PlatformProfile
 pub fn operation_site(at: &QualifiedAddress, source: SourceSetTraits) -> Option<OperationSite<'_>> {
     let route = classify_route(at, source_classification_profile(source))?;
     Some(OperationSite::from_route(at, source, route))
-}
-
-/// Family write policy remains with operation composition during extraction.
-pub trait SourceSetWriteSupport {
-    fn writes(self, family: OperationFamily) -> bool;
-}
-
-impl SourceSetWriteSupport for SourceSetTraits {
-    fn writes(self, family: OperationFamily) -> bool {
-        match family {
-            OperationFamily::Metadata
-            | OperationFamily::Properties
-            | OperationFamily::Form
-            | OperationFamily::Role
-            | OperationFamily::Dcs
-            | OperationFamily::Mxl
-            | OperationFamily::Xdto
-            | OperationFamily::Subsystem
-            | OperationFamily::Interface
-            | OperationFamily::Support
-            | OperationFamily::Code
-            | OperationFamily::Event => self.is_writable(),
-        }
-    }
 }
 
 /// Отказ записи в набор, который семейство не пишет. Один текст для

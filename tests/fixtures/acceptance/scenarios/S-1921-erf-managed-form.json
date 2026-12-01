@@ -2,7 +2,7 @@
   "id": "S-1921-erf-managed-form",
   "issue": 1921,
   "area": "Создание и удаление объектов",
-  "task": "Создать внешний отчёт с первой управляемой формой в объявленном пустом наборе Designer.",
+  "task": "Создать внешний отчёт и добавить его первую управляемую форму отдельным планом.",
   "workspace": "tests/fixtures/acceptance/workspace-source-create-erf",
   "wire": [
     {
@@ -38,10 +38,6 @@
           "eq": "external.create"
         },
         {
-          "pointer": "/data/props/contract/argsSchema/properties/values/properties/formName/type",
-          "eq": "string"
-        },
-        {
           "pointer": "/data/props/contract/argsSchema/properties/values/required",
           "eq": [
             "name",
@@ -63,6 +59,214 @@
                 "formatVersion": "2.20",
                 "formName": "CorpusForm"
               }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "bad_value"
+        },
+        {
+          "pointer": "/at",
+          "eq": "ops[0].args.values.formName"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.project"
+        },
+        {
+          "path": "destination/CorpusReport.xml",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "destination/CorpusReport/Forms/CorpusForm.xml",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "destination/CorpusReport/Forms/CorpusForm/Ext/Form.xml",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "destination/CorpusReport/Ext/ObjectModule.bsl",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "destination/CorpusReport/Forms/CorpusForm/Ext/Form/Module.bsl",
+          "kind": "exists",
+          "eq": false
+        }
+      ],
+      "refusal": "bad_value: ops[0].args.values.formName: unknown argument"
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "seed:ExternalReport",
+        "ops": [
+          {
+            "op": "external.create",
+            "args": {
+              "values": {
+                "name": "CorpusReport",
+                "formatVersion": "2.20"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "awaitTask": true,
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        }
+      ],
+      "captures": {
+        "rootPlan": {
+          "pointer": "/data/executionToken"
+        }
+      },
+      "fileAssertions": [
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.project"
+        },
+        {
+          "path": "destination/CorpusReport.xml",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "destination/CorpusReport/Forms/CorpusForm.xml",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "destination/CorpusReport/Forms/CorpusForm/Ext/Form.xml",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "destination/CorpusReport/Ext/ObjectModule.bsl",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "destination/CorpusReport/Forms/CorpusForm/Ext/Form/Module.bsl",
+          "kind": "exists",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.rootPlan"
+      },
+      "expect": [
+        "ok"
+      ],
+      "awaitTask": true,
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        },
+        {
+          "pointer": "/changed/0/at",
+          "eq": "seed:ExternalReport.CorpusReport"
+        }
+      ],
+      "captures": {
+        "blankOwner": {
+          "file": "destination/CorpusReport.xml",
+          "kind": "sha256"
+        }
+      },
+      "fileAssertions": [
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.project"
+        },
+        {
+          "path": "destination/CorpusReport.xml",
+          "kind": "exists",
+          "eq": true
+        },
+        {
+          "path": "destination/CorpusReport/Forms/CorpusForm.xml",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "destination/CorpusReport/Forms/CorpusForm/Ext/Form.xml",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "destination/CorpusReport/Ext/ObjectModule.bsl",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "destination/CorpusReport/Forms/CorpusForm/Ext/Form/Module.bsl",
+          "kind": "exists",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "seed:ExternalReport.CorpusReport.Can.form.add"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/op",
+          "eq": "form.add"
+        },
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/items/items/properties/type/enum",
+          "eq": [
+            "ObjectForm"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "seed:ExternalReport.CorpusReport",
+        "ops": [
+          {
+            "op": "form.add",
+            "args": {
+              "items": [
+                {
+                  "name": "CorpusForm",
+                  "type": "ObjectForm"
+                }
+              ]
             }
           }
         ]
@@ -90,8 +294,8 @@
         },
         {
           "path": "destination/CorpusReport.xml",
-          "kind": "exists",
-          "eq": false
+          "kind": "sha256",
+          "eq": "$capture.blankOwner"
         },
         {
           "path": "destination/CorpusReport/Forms/CorpusForm.xml",
@@ -131,8 +335,8 @@
         },
         {
           "path": "destination/CorpusReport.xml",
-          "kind": "exists",
-          "eq": false
+          "kind": "sha256",
+          "eq": "$capture.blankOwner"
         },
         {
           "path": "destination/CorpusReport/Forms/CorpusForm.xml",
@@ -186,10 +390,6 @@
         },
         "body": {
           "file": "destination/CorpusReport/Forms/CorpusForm/Ext/Form.xml",
-          "kind": "sha256"
-        },
-        "objectModule": {
-          "file": "destination/CorpusReport/Ext/ObjectModule.bsl",
           "kind": "sha256"
         },
         "formModule": {
@@ -246,7 +446,7 @@
         {
           "path": "destination/CorpusReport/Ext/ObjectModule.bsl",
           "kind": "exists",
-          "eq": true
+          "eq": false
         },
         {
           "path": "destination/CorpusReport/Forms/CorpusForm/Ext/Form/Module.bsl",
@@ -346,8 +546,8 @@
         },
         {
           "path": "destination/CorpusReport/Ext/ObjectModule.bsl",
-          "kind": "sha256",
-          "eq": "$capture.objectModule"
+          "kind": "exists",
+          "eq": false
         },
         {
           "path": "destination/CorpusReport/Forms/CorpusForm/Ext/Form/Module.bsl",

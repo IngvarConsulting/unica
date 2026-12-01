@@ -1,5 +1,7 @@
 //! An external artifact's logical identity is independent of its export filename.
 
+use crate::owner::prove_already_read_source_set_owner;
+use crate::probe::{classify_already_read_config_dump_info_xml, ConfigDumpInfoXmlKind};
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use unica_source_contract::SourceSetKind;
@@ -10,9 +12,36 @@ pub struct ExternalArtifactBinding {
     name: String,
     descriptor: PathBuf,
     payload: PathBuf,
+    version: Option<String>,
 }
 
 impl ExternalArtifactBinding {
+    /// Use the same owner evidence for reading and staged mutations. An
+    /// actual runtime sidecar is not an artifact; its filename alone is
+    /// insufficient to identify it.
+    pub fn from_descriptor(
+        source_kind: SourceSetKind,
+        descriptor: &Path,
+        bytes: &[u8],
+    ) -> Result<Option<Self>, String> {
+        if descriptor
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("ConfigDumpInfo.xml"))
+            && classify_already_read_config_dump_info_xml(bytes)
+                == ConfigDumpInfoXmlKind::RuntimeSidecar
+        {
+            return Ok(None);
+        }
+        let evidence = prove_already_read_source_set_owner(descriptor, bytes, source_kind)
+            .map_err(|error| error.message)?;
+        let name = evidence
+            .artifact_name()
+            .ok_or("external descriptor has no non-empty Properties/Name")?;
+        let mut binding = Self::new(source_kind, name, descriptor)?;
+        binding.version = evidence.version().map(str::to_owned);
+        Ok(Some(binding))
+    }
+
     /// Identity has already been observed by the caller's descriptor reader.
     /// This value maps paths; it does not grant read or write authority.
     pub fn new(source_kind: SourceSetKind, name: &str, descriptor: &Path) -> Result<Self, String> {
@@ -44,6 +73,7 @@ impl ExternalArtifactBinding {
             name: name.to_string(),
             descriptor: descriptor.to_path_buf(),
             payload: PathBuf::from(stem),
+            version: None,
         })
     }
     pub fn kind(&self) -> &'static str {
@@ -57,6 +87,9 @@ impl ExternalArtifactBinding {
     }
     pub fn payload(&self) -> &Path {
         &self.payload
+    }
+    pub fn version(&self) -> Option<&str> {
+        self.version.as_deref()
     }
 
     /// The canonical layout functions first describe a logical owner's path;
@@ -110,5 +143,11 @@ impl ExternalArtifactInventory {
     }
     pub fn is_empty(&self) -> bool {
         self.bindings.is_empty()
+    }
+    pub fn has_uniform_format(&self, version: &str) -> bool {
+        !self.is_empty()
+            && self
+                .iter()
+                .all(|binding| binding.version() == Some(version))
     }
 }

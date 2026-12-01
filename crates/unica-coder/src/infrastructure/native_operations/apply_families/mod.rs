@@ -1,5 +1,3 @@
-use crate::domain::apply::SourceSetWriteSupport;
-
 mod borrow;
 mod compatibility_warnings;
 mod source_creation;
@@ -64,6 +62,11 @@ fn refuse_targets_outside_writable_profile(
     binding: &ProviderRootBinding,
     staged: &mut ApplyStagedState,
 ) -> Result<(), ApplyPlanError> {
+    if binding.source_kind().is_external() {
+        // An external owner need not be named like its file. The staged
+        // external inventory proves the profile of every actual descriptor.
+        return Ok(());
+    }
     let at = request.at().to_string();
     let mut owner_chain = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -649,6 +652,9 @@ pub(crate) fn support_gate_facts<E>(
         lock: None,
         unreadable: None,
     };
+    if source_kind.is_external() {
+        return Ok(free(None, None));
+    }
     let source_set = at.source_set();
     let marker = read(std::path::Path::new("Ext/ParentConfigurations.bin"))?;
     let state = match parse_support_state_strict_bytes(marker.as_deref()) {
@@ -1303,8 +1309,6 @@ fn batch_effects_as_provisional(
         .collect()
 }
 
-/// Политику записи семейства задаёт `SourceSetWriteSupport`; предварительная
-/// проверка `apply`, планировщик и словарь `can` спрашивают одного владельца.
 /// Запись реестра для вызова: общее имя (`attribute.add` и `command.add`
 /// объекта и формы, #1465) выбирает её адрес вызова, как предварительная
 /// проверка `apply`.
@@ -1334,8 +1338,9 @@ fn validate_platform_xml_binding(
         binding.source_format(),
         binding.source_profile(),
     );
-    let writes = crate::application::v13::apply::dispatch_family(operation)
-        .is_none_or(|family| traits.writes(family));
+    let writes = crate::domain::apply::operation_registry()
+        .lookup(operation)
+        .is_none_or(|descriptor| descriptor.accepts_source(traits));
     if !writes {
         return Err(ApplyPlanError::new(
             ApplyPlanErrorKind::ProviderUnavailable,
@@ -2080,9 +2085,13 @@ fn plan_apply(
         .staged_state()
         .map_err(|error| ApplyPlanError::staging(error, "ops"))?;
     // A set older than the oldest editable compatibility mode is read-only.
-    let configuration = staged
-        .read(std::path::Path::new("Configuration.xml"))
-        .map_err(|error| ApplyPlanError::staging(error, request.at().to_string()))?;
+    let configuration = if binding.source_kind().is_external() {
+        None
+    } else {
+        staged
+            .read(std::path::Path::new("Configuration.xml"))
+            .map_err(|error| ApplyPlanError::staging(error, request.at().to_string()))?
+    };
     let mode_check = unica_source_designer::extension_mode::refuse_edit_below_minimum_mode(
         configuration.as_deref(),
         binding.source_kind(),
@@ -2389,7 +2398,11 @@ fn plan_apply(
                         _ => unreachable!("the selected run is form/resource-only"),
                     })
                     .collect::<Vec<_>>();
-                let authority = admission.form_resource_planning_authority(binding)?;
+                let authority = if binding.source_kind().is_external() {
+                    admission.external_form_add_planning_authority(binding)?
+                } else {
+                    admission.form_resource_planning_authority(binding)?
+                };
                 let planned = form_resource::plan_form_resource_batch(
                     &mut staged.proposal(),
                     &authority,

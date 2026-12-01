@@ -71,6 +71,13 @@ impl FormOperation {
         self,
         at: &unica_address::address::QualifiedAddress,
     ) -> OperationContract {
+        use unica_address::address::NodeKind;
+        if self == Self::Add
+            && matches!(at.segments(), [owner]
+                if matches!(owner.kind(), NodeKind::ExternalDataProcessor | NodeKind::ExternalReport))
+        {
+            return crate::contracts::external_form_add();
+        }
         if self == Self::PropsSet && crate::applicability::is_form_column(at.segments()) {
             crate::contracts::form_column_type_set()
         } else {
@@ -143,7 +150,19 @@ impl unica_operations::FamilyOperation for FormOperation {
         self.applicability().shape()
     }
     fn matches(self, site: &unica_source_contract::context::OperationSite<'_>) -> bool {
+        if self == Self::Add && site.source().kind().is_external() {
+            return matches!(site.segments(), [owner]
+                if owner.name().is_some()
+                    && owner.kind() == unica_metadata::source_creation::anchor(site.source().kind()));
+        }
         self.applicability().matches(site)
+    }
+    fn accepts_source(self, source: unica_source_contract::context::SourceSetTraits) -> bool {
+        source.is_writable()
+            || (self == Self::Add
+                && source.kind().is_external()
+                && source.exact_writable_profile()
+                    == Some(unica_source_contract::format_identity::INITIAL_DESIGNER_PROFILE))
     }
     fn contract(self) -> Option<unica_operation_contract::OperationContract> {
         Some(self.contract())

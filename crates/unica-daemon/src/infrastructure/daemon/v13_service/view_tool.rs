@@ -378,10 +378,28 @@ impl CanonicalV13ReadService {
                 Err(refusal) => *refusal,
             };
         }
-        let can_context = crate::domain::apply::source_set_traits_for_read(
+        let mut can_context = crate::domain::apply::source_set_traits_for_read(
             source.source_kind(),
             authority.platform_profile(),
         );
+        if source.source_kind().is_external()
+            && matches!(address.segments(), [owner]
+                if owner.name().is_some()
+                    && owner.kind() == unica_metadata::source_creation::anchor(source.source_kind()))
+        {
+            let format = unica_source_contract::format_identity::INITIAL_DESIGNER_FORMAT;
+            match authority.external_source_has_format(format) {
+                Ok(true) => {}
+                Ok(false) => {
+                    can_context = unica_source_contract::context::SourceSetTraits::from_profiles(
+                        source.source_kind(),
+                        None,
+                        can_context.classification_profile(),
+                    );
+                }
+                Err(error) => return view_error_result(Some(at.to_string()), error),
+            }
+        }
         let service = ViewService::with_shared_cursors(authority, Arc::clone(&self.cursors));
         let enrich_and_project = |mut data: Value| -> Result<Value, ViewError> {
             if source.source_kind() == unica_source_contract::SourceSetKind::Extension

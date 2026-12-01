@@ -8,7 +8,7 @@ use unica_refusal::{RefusalCode, RefusalDetail};
 use unica_source_designer::owner::prove_already_read_source_set_owner;
 
 impl ProviderReadAuthority {
-    fn external_inventory_with_checkpoint(
+    pub(crate) fn external_inventory_with_checkpoint(
         &self,
         checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
     ) -> Result<Arc<unica_source_designer::external_artifact::ExternalArtifactInventory>, ViewError>

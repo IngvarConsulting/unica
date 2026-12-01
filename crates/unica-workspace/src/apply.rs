@@ -1493,7 +1493,11 @@ impl unica_source_contract::proposal::SourceProposal for ApplyStagedState {
         )
     }
     fn child_names(&mut self, relative: &Path) -> Result<Vec<OsString>, ApplyStagingError> {
-        let relative = strict_relative(relative)?;
+        let relative = if relative.as_os_str().is_empty() {
+            PathBuf::new()
+        } else {
+            strict_relative(relative)?
+        };
         let guard = self.retain_namespace(&relative, MAX_APPLY_NAMESPACE_ENTRIES)?;
         Ok(guard
             .children

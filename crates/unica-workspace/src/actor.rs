@@ -1120,6 +1120,7 @@ impl ApplyAdmission {
         &'a self,
         binding: &'a ProviderRootBinding,
         family: &str,
+        source_kinds: &[SourceSetKind],
     ) -> Result<PlatformXmlApplyAuthority<'a>, ApplyPlanError> {
         if binding.actor_identity != self.actor_identity
             || binding.actor_instance != self.actor_instance
@@ -1133,10 +1134,7 @@ impl ApplyAdmission {
             ));
         }
         if binding.source_format() != SourceFormat::PlatformXml
-            || !matches!(
-                binding.source_kind(),
-                SourceSetKind::Configuration | SourceSetKind::Extension
-            )
+            || !source_kinds.contains(&binding.source_kind())
         {
             return Err(ApplyPlanError::new(
                 ApplyPlanErrorKind::ProviderUnavailable,
@@ -1176,24 +1174,53 @@ impl ApplyAdmission {
         &'a self,
         binding: &'a ProviderRootBinding,
     ) -> Result<MetadataApplyAuthority<'a>, ApplyPlanError> {
-        self.platform_xml_family_authority(binding, "metadata")
-            .map(MetadataApplyAuthority)
+        self.platform_xml_family_authority(
+            binding,
+            "metadata",
+            &[SourceSetKind::Configuration, SourceSetKind::Extension],
+        )
+        .map(MetadataApplyAuthority)
     }
 
     pub fn form_resource_planning_authority<'a>(
         &'a self,
         binding: &'a ProviderRootBinding,
     ) -> Result<FormResourceApplyAuthority<'a>, ApplyPlanError> {
-        self.platform_xml_family_authority(binding, "form/resource")
-            .map(FormResourceApplyAuthority)
+        self.platform_xml_family_authority(
+            binding,
+            "form/resource",
+            &[SourceSetKind::Configuration, SourceSetKind::Extension],
+        )
+        .map(FormResourceApplyAuthority)
+    }
+
+    /// The form-add planner proves the exact profile from the retained
+    /// external descriptors before proposing a change.
+    pub fn external_form_add_planning_authority<'a>(
+        &'a self,
+        binding: &'a ProviderRootBinding,
+    ) -> Result<FormResourceApplyAuthority<'a>, ApplyPlanError> {
+        self.platform_xml_family_authority(
+            binding,
+            "external form addition",
+            &[
+                SourceSetKind::ExternalProcessor,
+                SourceSetKind::ExternalReport,
+            ],
+        )
+        .map(FormResourceApplyAuthority)
     }
 
     pub fn dcs_mxl_planning_authority<'a>(
         &'a self,
         binding: &'a ProviderRootBinding,
     ) -> Result<DcsMxlApplyAuthority<'a>, ApplyPlanError> {
-        self.platform_xml_family_authority(binding, "DCS/MXL")
-            .map(DcsMxlApplyAuthority)
+        self.platform_xml_family_authority(
+            binding,
+            "DCS/MXL",
+            &[SourceSetKind::Configuration, SourceSetKind::Extension],
+        )
+        .map(DcsMxlApplyAuthority)
     }
 
     pub fn prepare(self, state: ApplyStagedState) -> Result<PreparedApplyBatch, ApplyStagingError> {
@@ -1379,9 +1406,10 @@ impl<R, C> RetainedApplyFinalGate<'_, R, C> {
     /// published replacement travels as `(absolute path, post-image)`; the
     /// source-map evidence accepts a new identity for exactly those files
     /// when their bytes match and the selection semantics stay unchanged.
-    pub fn validate_after_publication(
+    pub(crate) fn validate_after_publication(
         &self,
         published: &[(PathBuf, Vec<u8>)],
+        root_members: &crate::selection_evidence::PublishedRootMembers,
     ) -> Result<(), ApplyPublicationError> {
         self.actor
             .validate_binding(&self.binding)
@@ -1408,8 +1436,17 @@ impl<R, C> RetainedApplyFinalGate<'_, R, C> {
                     .map(|relative| (relative.to_path_buf(), bytes.clone()))
             })
             .collect::<std::collections::BTreeMap<_, _>>();
+        let root_members = if self.binding.source_kind().is_external() {
+            self.binding
+                .source_root()
+                .strip_prefix(workspace)
+                .ok()
+                .map(|relative| (relative, root_members))
+        } else {
+            None
+        };
         self.source_selection
-            .validate_final_with_published(&published, self.deadline, &self.cancellation)
+            .validate_published_source(&published, root_members, self.deadline, &self.cancellation)
             .map_err(source_selection_publication_error)
     }
 }
