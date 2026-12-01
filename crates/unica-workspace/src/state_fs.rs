@@ -585,10 +585,19 @@ pub fn verify_in_place_history_parent(directory: &StateDirectory) -> io::Result<
     directory.validate_named_identity()
 }
 
+pub fn verify_in_place_history_privileges() -> io::Result<()> {
+    filesystem::history::verify_fence_privileges()
+}
+
 pub fn verify_in_place_history_delete_fence(provider: &StateDirectory) -> io::Result<()> {
     provider.validate_named_identity()?;
     filesystem::history::verify_parent_delete_fence(&provider.retained.try_clone_directory()?)?;
     provider.validate_named_identity()
+}
+
+#[cfg(all(windows, any(test, feature = "test-support")))]
+pub fn disable_restore_privilege_in_history_test_process() -> io::Result<()> {
+    filesystem::history::disable_restore_privilege_in_test_process()
 }
 
 pub fn create_history_directory(

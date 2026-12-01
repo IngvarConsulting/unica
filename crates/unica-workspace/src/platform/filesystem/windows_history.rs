@@ -7,16 +7,18 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr;
-use windows_sys::Win32::Foundation::{GENERIC_ALL, GENERIC_WRITE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{GENERIC_ALL, GENERIC_WRITE, INVALID_HANDLE_VALUE, LUID};
 use windows_sys::Win32::Security::Authorization::{
     GetSecurityInfo, SetSecurityInfo, SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{
     AddAccessDeniedAce, AddAce, EqualSid, GetAce, GetLengthSid, GetSecurityDescriptorControl,
-    GetSecurityDescriptorDacl, InitializeAcl, IsWellKnownSid, WinBuiltinAdministratorsSid,
-    WinLocalSystemSid, ACCESS_ALLOWED_ACE, ACCESS_DENIED_ACE, ACE_HEADER, ACL,
-    DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION,
+    GetSecurityDescriptorDacl, GetTokenInformation, InitializeAcl, IsWellKnownSid,
+    LookupPrivilegeValueW, TokenPrivileges, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+    ACCESS_ALLOWED_ACE, ACCESS_DENIED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION,
+    INHERIT_ONLY_ACE, LUID_AND_ATTRIBUTES, OWNER_SECURITY_INFORMATION,
     PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
+    SE_PRIVILEGE_ENABLED, SE_RESTORE_NAME, TOKEN_PRIVILEGES,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FlushFileBuffers, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, ReOpenFile, DELETE,
@@ -184,6 +186,148 @@ fn read_ace(acl: *mut ACL, ordinal: u32) -> io::Result<*const ACE_HEADER> {
     Ok(ace.cast())
 }
 
+fn restore_privilege() -> io::Result<LUID> {
+    let mut id = LUID {
+        LowPart: 0,
+        HighPart: 0,
+    };
+    // SAFETY: SE_RESTORE_NAME is NUL-terminated; id is writable.
+    if unsafe { LookupPrivilegeValueW(ptr::null(), SE_RESTORE_NAME, &mut id) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(id)
+}
+
+fn restore_privilege_enabled(token: &super::ProcessToken) -> io::Result<bool> {
+    let restore = restore_privilege()?;
+    let mut length = 0;
+    // SAFETY: request the buffer length without supplying a buffer.
+    unsafe {
+        GetTokenInformation(
+            token.handle,
+            TokenPrivileges,
+            ptr::null_mut(),
+            0,
+            &mut length,
+        )
+    };
+    if length == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut buffer = vec![0u32; (length as usize).div_ceil(std::mem::size_of::<u32>())];
+    // SAFETY: buffer is aligned and covers the requested capacity.
+    if unsafe {
+        GetTokenInformation(
+            token.handle,
+            TokenPrivileges,
+            buffer.as_mut_ptr().cast(),
+            length,
+            &mut length,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let length = length as usize;
+    let offset = std::mem::offset_of!(TOKEN_PRIVILEGES, Privileges);
+    let count = buffer[0] as usize;
+    if length > buffer.len() * std::mem::size_of::<u32>()
+        || length < offset
+        || count > (length - offset) / std::mem::size_of::<LUID_AND_ATTRIBUTES>()
+    {
+        return Err(invalid(
+            "Windows token returned malformed privilege information",
+        ));
+    }
+    // SAFETY: the returned length covers each aligned privilege entry.
+    let entries = unsafe {
+        std::slice::from_raw_parts(
+            buffer
+                .as_ptr()
+                .cast::<u8>()
+                .add(offset)
+                .cast::<LUID_AND_ATTRIBUTES>(),
+            count,
+        )
+    };
+    Ok(entries.iter().any(|entry| {
+        entry.Luid.LowPart == restore.LowPart
+            && entry.Luid.HighPart == restore.HighPart
+            && entry.Attributes & SE_PRIVILEGE_ENABLED != 0
+    }))
+}
+
+fn history_fence_token() -> io::Result<super::ProcessToken> {
+    let token = super::ProcessToken::current_user()?;
+    // MoveFileEx uses a backup-intent open. With SeRestorePrivilege that
+    // open can obtain DELETE despite both the parent and origin DACLs.
+    if restore_privilege_enabled(&token)? {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Windows SeRestorePrivilege bypasses the retained history fence",
+        ));
+    }
+    Ok(token)
+}
+
+pub(crate) fn verify_fence_privileges() -> io::Result<()> {
+    history_fence_token().map(drop)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn disable_restore_privilege_in_test_process() -> io::Result<()> {
+    use windows_sys::Win32::Foundation::ERROR_NOT_ALL_ASSIGNED;
+    use windows_sys::Win32::Security::{
+        AdjustTokenPrivileges, TOKEN_ADJUST_PRIVILEGES, TOKEN_QUERY,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    let restore = restore_privilege()?;
+    let mut handle = ptr::null_mut();
+    // SAFETY: this fixture changes only its own process token so children
+    // inherit the same normal file access as a non-backup process.
+    if unsafe {
+        OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+            &mut handle,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: OpenProcessToken returned an owned handle.
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let disable = TOKEN_PRIVILEGES {
+        PrivilegeCount: 1,
+        Privileges: [LUID_AND_ATTRIBUTES {
+            Luid: restore,
+            Attributes: 0,
+        }],
+    };
+    // SAFETY: disable is a valid one-entry adjustment and no previous state is requested.
+    let changed = unsafe {
+        AdjustTokenPrivileges(
+            handle.as_raw_handle(),
+            0,
+            &disable,
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    };
+    let error = io::Error::last_os_error();
+    if changed == 0
+        || !matches!(
+            error.raw_os_error().map(|code| code as u32),
+            Some(0 | ERROR_NOT_ALL_ASSIGNED)
+        )
+    {
+        return Err(error);
+    }
+    Ok(())
+}
+
 /// The old provider and the user archive parent can inherit ordinary profile
 /// rights. Read and traversal by another principal cannot replace a child
 /// name. Only the user and the OS principals that administer their files may
@@ -263,7 +407,7 @@ fn has_delete_child_deny(acl: *mut ACL, user: PSID) -> io::Result<bool> {
 
 pub(crate) fn verify_parent_delete_fence(parent: &File) -> io::Result<()> {
     verify_local_ntfs(parent)?;
-    let token = super::ProcessToken::current_user()?;
+    let token = history_fence_token()?;
     let user = token.user_sid();
     let descriptor = security(parent, user)?;
     let acl = dacl(descriptor.0)?;
@@ -280,10 +424,10 @@ pub(crate) fn verify_parent_delete_fence(parent: &File) -> io::Result<()> {
 /// legacy provider root. Keep each existing ACE and its inheritance flags.
 /// Ordinary children can still be renamed using DELETE from their own ACL.
 fn seal_parent_delete_route(parent: &File, path: &Path) -> io::Result<()> {
+    let token = history_fence_token()?;
     // SetSecurityInfo does not propagate ACEs to children when the handle
     // was opened with MAXIMUM_ALLOWED. Only this provider's DACL is changed.
     let writable = open_verified_directory(parent, path, MAXIMUM_ALLOWED)?;
-    let token = super::ProcessToken::current_user()?;
     let user = token.user_sid();
     let descriptor = security(&writable, user)?;
     let acl = dacl(descriptor.0)?;
@@ -572,6 +716,14 @@ mod tests {
             )
             .unwrap(),
         );
+        if restore_privilege_enabled(&super::super::ProcessToken::current_user().unwrap()).unwrap()
+        {
+            assert_eq!(
+                verify_fence_privileges().unwrap_err().kind(),
+                io::ErrorKind::Unsupported
+            );
+        }
+        disable_restore_privilege_in_test_process().unwrap();
         let provider_acl = OwnerOnlySecurityAttributes::for_current_user(|sid| {
             format!("D:P(A;OICI;FA;;;{sid})(A;OICI;0x00100020;;;WD)")
         })

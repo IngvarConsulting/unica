@@ -47,6 +47,43 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def normal_windows_process_for_fixture():
+    if os.name != "nt":
+        return
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    security = ctypes.WinDLL("advapi32", use_last_error=True)
+
+    class Luid(ctypes.Structure):
+        _fields_ = [("low", wintypes.DWORD), ("high", wintypes.LONG)]
+
+    class Privilege(ctypes.Structure):
+        _fields_ = [("count", wintypes.DWORD), ("luid", Luid), ("attributes", wintypes.DWORD)]
+
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    security.OpenProcessToken.argtypes = (wintypes.HANDLE, wintypes.DWORD,
+                                          ctypes.POINTER(wintypes.HANDLE))
+    security.LookupPrivilegeValueW.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR,
+                                               ctypes.POINTER(Luid))
+    security.AdjustTokenPrivileges.argtypes = (wintypes.HANDLE, wintypes.BOOL,
+                                               ctypes.POINTER(Privilege), wintypes.DWORD,
+                                               ctypes.c_void_p, ctypes.c_void_p)
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    token = wintypes.HANDLE()
+    if not security.OpenProcessToken(kernel.GetCurrentProcess(), 0x28, ctypes.byref(token)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        change = Privilege(count=1)
+        if not security.LookupPrivilegeValueW(None, "SeRestorePrivilege", ctypes.byref(change.luid)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        changed = security.AdjustTokenPrivileges(token, False, ctypes.byref(change), 0, None, None)
+        err = ctypes.get_last_error()
+        if not changed or err not in (0, 1300):
+            raise ctypes.WinError(err)
+    finally:
+        kernel.CloseHandle(token)
+
+
 def read_release(name, folder=None, release=RELEASE):
     if folder:
         return (folder / name).read_bytes()
@@ -459,6 +496,7 @@ def main():
     parser.add_argument("--receipt", type=Path)
     parser.add_argument("--brief", action="store_true", help="compact receipt on success")
     args = parser.parse_args()
+    normal_windows_process_for_fixture()
     target = {("Windows", "amd64"): "win-x64", ("Linux", "x86_64"): "linux-x64",
               ("Darwin", "arm64"): "darwin-arm64"}[(platform.system(), platform.machine().lower())]
     report = {"target": target}
