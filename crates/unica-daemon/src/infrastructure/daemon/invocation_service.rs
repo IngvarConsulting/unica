@@ -583,12 +583,22 @@ impl ActorBoundExecution {
 
     pub(in crate::infrastructure::daemon) fn can_create_source(
         &self,
-        source: &ActorReadSourceCapability,
+        name: &str,
         cancellation: &CancellationToken,
     ) -> Result<bool, unica_workspace::selection_evidence::SourceSelectionEvidenceError> {
+        let ActorExecutionRevision::LogicalRead(lease) = &self.revision else {
+            return Ok(false);
+        };
+        let Some(source) = lease
+            .sources
+            .iter()
+            .find(|source| source.binding.source_set_name() == name)
+        else {
+            return Ok(false);
+        };
         self.invocation.parent_source_selection.can_create_source(
             &source.binding,
-            source.deadline(),
+            lease.deadline,
             cancellation,
         )
     }

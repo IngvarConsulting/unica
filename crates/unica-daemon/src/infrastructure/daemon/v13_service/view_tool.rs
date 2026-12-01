@@ -1,7 +1,6 @@
 //! `unica.view`: узел, его ветви и граф вызовов.
 
 use super::*;
-use crate::infrastructure::daemon::server::ActorReadSourceCapability;
 
 impl CanonicalV13ReadService {
     pub(super) fn execute_view(
@@ -191,7 +190,7 @@ impl CanonicalV13ReadService {
             return declared_source_root_view(
                 invocation,
                 &address,
-                &source,
+                source.source_kind(),
                 operation.as_deref(),
                 property.as_deref(),
                 at,
@@ -700,7 +699,7 @@ impl CanonicalV13ReadService {
 fn declared_source_root_view(
     invocation: &ActorBoundExecution,
     address: &QualifiedAddress,
-    source: &ActorReadSourceCapability,
+    kind: SourceSetKind,
     operation: Option<&str>,
     property: Option<&str>,
     requested_at: &str,
@@ -708,7 +707,7 @@ fn declared_source_root_view(
 ) -> DomainResult {
     use unica_source_contract::context::SourceSetTraits;
 
-    let can_create = match invocation.can_create_source(source, cancellation) {
+    let can_create = match invocation.can_create_source(address.source_set(), cancellation) {
         Ok(answer) => answer,
         Err(error) => {
             use unica_workspace::selection_evidence::SourceSelectionEvidenceErrorKind;
@@ -721,7 +720,6 @@ fn declared_source_root_view(
             return error_result(Some(requested_at.to_string()), code, error.to_string());
         }
     };
-    let kind = source.source_kind();
     let declared = SourceSetTraits::for_declared_platform_xml(kind);
     let traits = if can_create {
         declared
