@@ -36,3 +36,10 @@ jobs:
           path: stock-upgrade.json
           retention-days: 14
           if-no-files-found: ignore
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: stock-successor-debug-win-x64
+          path: target/debug/unica.exe
+          retention-days: 3
+          if-no-files-found: ignore

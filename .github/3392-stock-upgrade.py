@@ -336,6 +336,39 @@ def start(executable, project, env, identity, action):
         assert status == 0, (status, mcp.stderr)
 
 
+def start_successor(executable, project, env, identity, action):
+    state = Path(env["UNICA_PROVIDER_STATE_DIR"])
+    endpoint = state / f"daemon-p5-{identity}" / "endpoint.json"
+    log_path = project.parent / "successor-daemon.log"
+    with log_path.open("wb") as log:
+        daemon = subprocess.Popen(
+            [str(executable), "--daemon", "--state-root", str(state),
+             "--core-identity", identity, "--idle-grace-ms", "6000"],
+            cwd=project, env=env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=log,
+        )
+        try:
+            cutoff = time.monotonic() + 12
+            while not endpoint.is_file():
+                assert daemon.poll() is None, daemon.returncode
+                if time.monotonic() >= cutoff:
+                    raise TimeoutError("successor endpoint never became ready")
+                time.sleep(0.05)
+            return start(executable, project, env, identity, action)
+        finally:
+            if daemon.poll() is None:
+                try:
+                    daemon.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    daemon.kill()
+                    daemon.wait(timeout=3)
+            print(f"successor daemon stderr: {log_path.read_text(encoding='utf-8', errors='replace')}",
+                  flush=True)
+            vault = Path(env["HOME"]) / ".unica/retained-history-v5"
+            print("archive files:", [path.relative_to(vault).as_posix() for path in vault.rglob("*")],
+                  flush=True)
+
+
 def read_a(mcp, namespace):
     info = mcp.request("tools/list", {}, native=True)
     assert "result" in info, info
@@ -468,7 +501,7 @@ def upgrade(stock, successor, project, env, original_identity, original):
             polls.append(code)
             time.sleep(0.1)
         raise TimeoutError(f"archived task was not found before cutoff: {polls}")
-    result = start(successor, project, env, successor_identity, read_b)
+    result = start_successor(successor, project, env, successor_identity, read_b)
     result["rollback"] = check_rollback(stock, project, env, namespace, original_identity, original)
     return result
 
