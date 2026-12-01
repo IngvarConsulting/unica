@@ -468,6 +468,7 @@ pub(crate) fn apply_writer_authority_for_test() -> ApplyWriterAuthority {
 #[derive(Debug)]
 pub enum ApplyAdmissionError {
     Other(String),
+    InvalidState(String),
 }
 
 impl From<String> for ApplyAdmissionError {
@@ -485,7 +486,7 @@ impl From<ApplyAdmissionError> for String {
 impl std::fmt::Display for ApplyAdmissionError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Other(message) => message.fmt(formatter),
+            Self::Other(message) | Self::InvalidState(message) => message.fmt(formatter),
         }
     }
 }
@@ -1200,7 +1201,7 @@ impl ApplyAdmission {
     }
 
     pub fn prepare_with_effects(
-        self,
+        mut self,
         state: ApplyStagedState,
         effects: PlannedApplyEffects,
     ) -> Result<PreparedApplyBatch, ApplyStagingError> {
@@ -1228,8 +1229,9 @@ impl ApplyAdmission {
             .map_err(|error| {
                 ApplyStagingError::new(ApplyStagingErrorKind::UnsupportedProvider, error)
             })?;
-        let source_artifact_paths = state
-            .planned_changes()
+        let mut changes = state.planned_changes();
+        self.source_selection.bind_create_postimages(&mut changes)?;
+        let source_artifact_paths = changes
             .into_iter()
             .map(|change| change.relative_path)
             .collect::<Vec<_>>();
@@ -1254,7 +1256,7 @@ impl ApplyAdmission {
         {
             return Err(ApplyStagingError::new(ApplyStagingErrorKind::ConcurrentRevision, format!("apply ifRev is stale: expected {}, planned {plan_identity}; prepare a new dryRun preview", self.expected_plan.as_deref().unwrap_or_default())));
         }
-        let no_op = state.planned_changes().is_empty() && events.is_empty();
+        let no_op = source_artifact_paths.is_empty() && events.is_empty();
         let source_transaction = state.finalize()?;
         let mut cache_state = ApplyStagedState::from_retained_root(
             Arc::clone(&self.workspace_cache.anchor),
@@ -1935,6 +1937,30 @@ impl<R, C> WorkspaceActor<R, C> {
         cancellation: &CancellationToken,
     ) -> Result<ApplyAdmission, ApplyAdmissionError> {
         self.admit_apply_with_dependencies(binding, &[], if_rev, dry_run, deadline, cancellation)
+    }
+
+    /// Retain the declared empty destination before preparing its first source files.
+    pub fn admit_source_create(
+        &self,
+        binding: &ProviderRootBinding,
+        dependencies: &[ProviderRootBinding],
+        if_rev: Option<&str>,
+        dry_run: bool,
+        deadline: ProviderDeadline,
+        cancellation: &CancellationToken,
+    ) -> Result<ApplyAdmission, ApplyAdmissionError> {
+        let mut admission = self.admit_apply_with_dependencies(
+            binding,
+            dependencies,
+            if_rev,
+            dry_run,
+            deadline,
+            cancellation,
+        )?;
+        admission
+            .source_selection
+            .retain_empty_source(binding, deadline, cancellation)?;
+        Ok(admission)
     }
 
     pub fn admit_apply_with_dependencies(

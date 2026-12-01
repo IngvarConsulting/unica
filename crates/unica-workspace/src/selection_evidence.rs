@@ -1,5 +1,5 @@
 use unica_source_contract::portable_path::PortablePathExt;
-use unica_source_contract::{ProjectSourceMap, SourceFormat, SourceSetKind};
+use unica_source_contract::{ProjectSourceMap, SourceFormat, SourceSetKind, SourceSetState};
 use unica_work_control::cancellation::CancellationToken;
 use unica_work_control::provider_deadline::ProviderDeadline;
 
@@ -12,6 +12,9 @@ use std::ffi::OsString;
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+
+mod source_create;
+use source_create::SourceCreateEvidence;
 
 // resource-limit: workspace.selection-read-chunk-bytes
 // class: step
@@ -440,6 +443,7 @@ pub struct RetainedSourceSelectionEvidence {
     memberships: BTreeMap<PathBuf, Vec<SelectionMember>>,
     admitted_semantic: CompleteProjectSourceSelection,
     discovery: Arc<dyn unica_source_contract::read::SourceMapDiscovery>,
+    source_create: Option<SourceCreateEvidence>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -459,6 +463,7 @@ struct CompleteSourceSetSelection {
     kind: SourceSetKind,
     path: String,
     source_format: SourceFormat,
+    source_state: SourceSetState,
     format_evidence: Vec<String>,
     format_probe_error: Option<String>,
 }
@@ -644,6 +649,7 @@ pub fn discover_project_source_admission(
             memberships: second_pass.memberships,
             admitted_semantic: second_semantic,
             discovery,
+            source_create: None,
         },
     })
 }
@@ -744,6 +750,7 @@ impl CompleteProjectSourceSelection {
                 kind: source.kind,
                 path: source.path.clone(),
                 source_format: source.source_format,
+                source_state: source.source_state,
                 format_evidence: source.format_evidence.clone(),
                 format_probe_error: source.format_probe_error.clone(),
             })
@@ -1578,6 +1585,7 @@ impl CompleteProjectSourceSelection {
         for (left, right) in self.source_sets.iter().zip(&other.source_sets) {
             checkpoint()?;
             if left.kind != right.kind
+                || left.source_state != right.source_state
                 || left.source_format != right.source_format
                 || !checkpointed_bytes_equal(
                     left.name.as_bytes(),
@@ -1837,6 +1845,9 @@ impl RetainedSourceSelectionEvidence {
         deadline: ProviderDeadline,
         cancellation: &CancellationToken,
     ) -> Result<(), SourceSelectionEvidenceError> {
+        if let Some(create) = &self.source_create {
+            return self.validate_created_source(create, deadline, cancellation);
+        }
         let touches_retained = published
             .keys()
             .any(|relative| self.paths.contains_key(relative));
@@ -1872,6 +1883,16 @@ impl RetainedSourceSelectionEvidence {
         deadline: ProviderDeadline,
         cancellation: &CancellationToken,
     ) -> Result<(), SourceSelectionEvidenceError> {
+        self.validate_retained_pass(published, None, deadline, cancellation)
+    }
+
+    fn validate_retained_pass(
+        &self,
+        published: Option<&BTreeMap<PathBuf, Vec<u8>>>,
+        created_root: Option<&Path>,
+        deadline: ProviderDeadline,
+        cancellation: &CancellationToken,
+    ) -> Result<(), SourceSelectionEvidenceError> {
         selection_checkpoint(deadline, cancellation)?;
         self.workspace
             .validate_named_identity()
@@ -1890,6 +1911,9 @@ impl RetainedSourceSelectionEvidence {
         }
         for (relative, observation) in &self.paths {
             selection_checkpoint(deadline, cancellation)?;
+            if created_root.is_some_and(|root| relative.starts_with(root)) {
+                continue;
+            }
             let planned = published.and_then(|published| published.get(relative));
             match observation {
                 RetainedPathObservation::RegularFile {
@@ -2024,6 +2048,9 @@ impl RetainedSourceSelectionEvidence {
         }
         for (relative, members) in &self.memberships {
             selection_checkpoint(deadline, cancellation)?;
+            if created_root == Some(relative.as_path()) {
+                continue;
+            }
             let directory = self.directories.get(relative).ok_or_else(|| {
                 SourceSelectionEvidenceError::provider(
                     "project source-map membership directory authority is unavailable",

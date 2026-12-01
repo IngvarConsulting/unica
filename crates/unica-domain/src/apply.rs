@@ -237,6 +237,106 @@ impl ApplyRequest {
     pub fn if_rev(&self) -> Option<&str> {
         self.if_rev.as_deref()
     }
+
+    pub fn source_creation(&self) -> Result<Option<SourceCreation>, ApplyValidationError> {
+        use unica_metadata::apply_operations::MetadataOperation;
+
+        let Some(operation) = self.ops().iter().find_map(|operation| {
+            MetadataOperation::named(operation.name())
+                .filter(|operation| operation.creates_source_root())
+        }) else {
+            return Ok(None);
+        };
+        let [op] = self.ops() else {
+            return Err(ApplyValidationError::bad_value(
+                "ops",
+                "creating a source root requires a single operation",
+            ));
+        };
+        let kind = unica_metadata::source_creation::destination_kind(operation, op.at().segments())
+            .filter(|_| op.at() == self.at())
+            .ok_or_else(|| {
+                ApplyValidationError::bad_value(
+                    "ops[0].args.at",
+                    "source creation targets the declared root of the corresponding source kind",
+                )
+            })?;
+        let normalized = operation
+            .contract_at(None)
+            .normalize(&Value::Object(op.args().clone()), "ops[0].args")
+            .map_err(|error| ApplyValidationError::bad_value(error.path, error.message))?;
+        let values = &normalized["values"];
+        let name = values["name"]
+            .as_str()
+            .expect("normalized source name")
+            .to_owned();
+        let root = match kind {
+            SourceSetKind::Configuration => SourceCreationRoot::Configuration,
+            SourceSetKind::ExternalProcessor => SourceCreationRoot::ExternalProcessor,
+            SourceSetKind::ExternalReport => SourceCreationRoot::ExternalReport,
+            SourceSetKind::Extension => {
+                let parent =
+                    QualifiedAddress::parse(values["parent"].as_str().expect("normalized parent"))
+                        .map_err(|error| {
+                            ApplyValidationError::bad_value(
+                                "ops[0].args.values.parent",
+                                error.to_string(),
+                            )
+                        })?;
+                if parent.source_set() == self.at().source_set()
+                    || !unica_metadata::source_creation::is_anchor(
+                        parent.segments(),
+                        SourceSetKind::Configuration,
+                    )
+                {
+                    return Err(ApplyValidationError::bad_value(
+                        "ops[0].args.values.parent",
+                        "parent must name a distinct configuration set's Configuration root",
+                    ));
+                }
+                SourceCreationRoot::Extension {
+                    parent,
+                    name_prefix: values["namePrefix"]
+                        .as_str()
+                        .map_or_else(|| format!("{name}_"), str::to_owned),
+                    purpose: values["purpose"]
+                        .as_str()
+                        .unwrap_or("Customization")
+                        .to_owned(),
+                }
+            }
+        };
+        Ok(Some(SourceCreation { name, root }))
+    }
+}
+
+#[derive(Debug)]
+pub struct SourceCreation {
+    pub name: String,
+    pub root: SourceCreationRoot,
+}
+
+#[derive(Debug)]
+pub enum SourceCreationRoot {
+    Configuration,
+    Extension {
+        parent: QualifiedAddress,
+        name_prefix: String,
+        purpose: String,
+    },
+    ExternalProcessor,
+    ExternalReport,
+}
+
+impl SourceCreationRoot {
+    pub const fn kind(&self) -> SourceSetKind {
+        match self {
+            Self::Configuration => SourceSetKind::Configuration,
+            Self::Extension { .. } => SourceSetKind::Extension,
+            Self::ExternalProcessor => SourceSetKind::ExternalProcessor,
+            Self::ExternalReport => SourceSetKind::ExternalReport,
+        }
+    }
 }
 
 pub fn valid_borrow_source(parent: &QualifiedAddress, destination_source_set: &str) -> bool {
@@ -528,6 +628,9 @@ macro_rules! operation_descriptors {
 }
 
 operation_descriptors!(
+    (unica_metadata::apply_operations::MetadataOperation::ConfigurationCreate),
+    (unica_metadata::apply_operations::MetadataOperation::ExtensionCreate),
+    (unica_metadata::apply_operations::MetadataOperation::ExternalCreate),
     (unica_metadata::apply_operations::MetadataOperation::ObjectBorrow),
     (unica_metadata::apply_operations::MetadataOperation::ObjectCreate),
     (unica_metadata::apply_operations::MetadataOperation::ObjectCopy),
@@ -1441,6 +1544,9 @@ mod tests {
     #[test]
     fn operation_registry_is_exact_closed_unique_and_drives_skeletons_and_dispatch() {
         let expected = [
+            "configuration.create",
+            "extension.create",
+            "external.create",
             "object.borrow",
             "object.create",
             "object.copy",
@@ -1580,7 +1686,7 @@ mod tests {
             "event.implement",
         ];
         let registry = crate::apply::operation_registry();
-        assert_eq!(expected.len(), 137);
+        assert_eq!(expected.len(), 140);
         assert_eq!(registry.names(), expected);
         // Семейство одноимённых операций выбирается по каноническому адресу.
         const SHARED_NAMES: &[(&str, OperationFamily, OperationFamily)] = &[
@@ -1623,7 +1729,7 @@ mod tests {
         }
         assert_eq!(
             unica_metadata::apply_operations::MetadataOperation::ALL.len(),
-            42
+            45
         );
         assert_eq!(
             registry

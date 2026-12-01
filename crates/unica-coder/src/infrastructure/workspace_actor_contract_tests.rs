@@ -746,6 +746,18 @@ fn external_cache_parent_components_publish_without_creating_cancelled_directori
     unica_workspace::actor::cache_authority_contract_tests::external_cache_parent_components_publish_without_creating_cancelled_directories(policies());
 }
 
+/// rule: INV.APP.RETAINED-SOURCE-SELECTION-FINALITY
+#[test]
+fn source_create_accepts_only_the_exact_preview_tree() {
+    unica_workspace::actor::cache_authority_contract_tests::source_create_accepts_only_the_exact_preview_tree(policies());
+}
+
+/// rule: INV.APP.RETAINED-SOURCE-SELECTION-FINALITY
+#[test]
+fn source_create_rejects_changed_inputs_and_competing_plans() {
+    unica_workspace::actor::cache_authority_contract_tests::source_create_rejects_changed_inputs_and_competing_plans(policies());
+}
+
 #[test]
 fn external_cache_route_rejects_links_including_components_cancelled_by_parent() {
     if let Err(skip) = unica_workspace::actor::cache_authority_contract_tests::external_cache_route_rejects_links_including_components_cancelled_by_parent(policies()) {

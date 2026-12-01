@@ -18,7 +18,6 @@ mod address_coverage;
 use super::server::V5CanonicalInvocationRuntime;
 use super::v13_service::{preflight_apply_operations, CanonicalV13ReadService};
 use crate::domain::apply::ApplyRequest;
-use crate::domain::apply::SourceSetWriteSupport;
 
 use crate::domain::logical_route::classify_route;
 use unica_bsl::profile::PlatformProfile;
@@ -1139,7 +1138,7 @@ fn check_node(checked: &Checked<'_>, at: &str, plan_writes: bool, mismatches: &m
             &|at| (at == &address).then_some(form_observation).flatten(),
             &|_| None,
         );
-        if !checked.traits.writes(descriptor.family()) {
+        if !descriptor.accepts_source(checked.traits) {
             // Набор без записи: словарь пуст, предварительная проверка
             // отвечает отказом набора, а не «не тот узел».
             let refused = preflight

@@ -1,6 +1,7 @@
 //! `unica.view`: узел, его ветви и граф вызовов.
 
 use super::*;
+use crate::infrastructure::daemon::server::ActorReadSourceCapability;
 
 impl CanonicalV13ReadService {
     pub(super) fn execute_view(
@@ -173,6 +174,29 @@ impl CanonicalV13ReadService {
             observe_fresh_view_capability_for_test(&address.to_string(), || {
                 source.revision_identity()
             });
+        }
+        if invocation.source_is_declared(address.source_set())
+            && unica_metadata::source_creation::is_anchor(address.segments(), source.source_kind())
+        {
+            if ["cursor", "offset", "from"]
+                .iter()
+                .any(|key| arguments.contains_key(*key))
+            {
+                return error_result(
+                    Some(at.to_string()),
+                    RefusalCode::BadValue,
+                    "a declared source root has no pages",
+                );
+            }
+            return declared_source_root_view(
+                invocation,
+                &address,
+                &source,
+                operation.as_deref(),
+                property.as_deref(),
+                at,
+                cancellation,
+            );
         }
         let authority = match source.logical_view_read_authority(cancellation) {
             Ok(authority) => authority,
@@ -671,4 +695,70 @@ impl CanonicalV13ReadService {
             .build(&layout, source.deadline(), cancellation)
             .map_err(|error| Box::new(find_build_error_result(at, error)))
     }
+}
+
+fn declared_source_root_view(
+    invocation: &ActorBoundExecution,
+    address: &QualifiedAddress,
+    source: &ActorReadSourceCapability,
+    operation: Option<&str>,
+    property: Option<&str>,
+    requested_at: &str,
+    cancellation: &CancellationToken,
+) -> DomainResult {
+    use unica_source_contract::context::SourceSetTraits;
+
+    let can_create = match invocation.can_create_source(source, cancellation) {
+        Ok(answer) => answer,
+        Err(error) => {
+            use unica_workspace::selection_evidence::SourceSelectionEvidenceErrorKind;
+            let code = match error.kind() {
+                SourceSelectionEvidenceErrorKind::Cancelled => RefusalCode::Cancelled,
+                SourceSelectionEvidenceErrorKind::Changed => RefusalCode::SourceSelectionChanged,
+                SourceSelectionEvidenceErrorKind::Deadline => RefusalCode::DeadlineExceeded,
+                SourceSelectionEvidenceErrorKind::Provider => RefusalCode::ProviderUnavailable,
+            };
+            return error_result(Some(requested_at.to_string()), code, error.to_string());
+        }
+    };
+    let kind = source.source_kind();
+    let declared = SourceSetTraits::for_declared_platform_xml(kind);
+    let traits = if can_create {
+        declared
+    } else {
+        SourceSetTraits::from_profiles(kind, None, declared.classification_profile())
+    };
+    let canonical = address.to_string();
+    let mut data = json!({
+        "at": canonical,
+        "kind": unica_metadata::source_creation::anchor(kind).as_str(),
+        "title": address.source_set(),
+        "props": {"state": "declared"},
+    });
+    let mut result = DomainResult::success("Declared Designer source root");
+    result.at = Some(canonical.clone());
+    if let Some(op) = operation {
+        let can_at = format!("{canonical}.Can.{op}");
+        data = match operation_node_with(&data, op, &can_at, traits, &|_| None) {
+            Ok(node) => node,
+            Err(error) => {
+                let mut result = error_result(
+                    Some(requested_at.to_string()),
+                    error.code(),
+                    error.to_string(),
+                );
+                result.next.push(json!({"tool":"unica.view", "args":{"at":canonical}, "reason":"операции, применимые к этому узлу"}));
+                return result;
+            }
+        };
+        result.at = Some(can_at);
+    } else {
+        attach_can_with_color(&mut data, traits, &|_| None);
+    }
+    result.data = Some(data);
+    let result = match property {
+        Some(name) => property_view(result, requested_at, name),
+        None => result,
+    };
+    enforce_view_result_limit(result, requested_at)
 }

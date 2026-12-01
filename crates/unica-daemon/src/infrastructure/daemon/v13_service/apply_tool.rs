@@ -111,21 +111,46 @@ impl CanonicalV13ReadService {
             }
             return refusal;
         }
-        let (binding, mut admission) = match invocation.admit_apply(&request, cancellation) {
-            Ok(admitted) => admitted,
-            Err(ApplyAdmissionError::Other(error)) => {
+        let creation = match request.source_creation() {
+            Ok(creation) => creation,
+            Err(error) => {
                 return error_result(
-                    Some(request.at().to_string()),
-                    RefusalCode::ProviderUnavailable,
-                    error,
+                    Some(error.location().to_string()),
+                    error.code(),
+                    error.to_string(),
                 )
             }
         };
-        let traits = crate::domain::apply::source_set_traits_of_source(
-            binding.source_kind(),
-            binding.source_format(),
-            binding.source_profile(),
-        );
+        let (binding, mut admission) =
+            match invocation.admit_apply(&request, creation.as_ref(), cancellation) {
+                Ok(admitted) => admitted,
+                Err(ApplyAdmissionError::InvalidState(error)) => {
+                    return error_result(
+                        Some(request.at().to_string()),
+                        RefusalCode::InvalidState,
+                        error,
+                    )
+                }
+                Err(ApplyAdmissionError::Other(error)) => {
+                    return error_result(
+                        Some(request.at().to_string()),
+                        RefusalCode::ProviderUnavailable,
+                        error,
+                    )
+                }
+            };
+        let traits =
+            if creation.is_some() || invocation.source_is_declared(binding.source_set_name()) {
+                unica_source_contract::context::SourceSetTraits::for_declared_platform_xml(
+                    binding.source_kind(),
+                )
+            } else {
+                crate::domain::apply::source_set_traits_of_source(
+                    binding.source_kind(),
+                    binding.source_format(),
+                    binding.source_profile(),
+                )
+            };
         let template_format = |template: &QualifiedAddress| {
             crate::infrastructure::native_operations::apply_families::staged_template_format(
                 &admission, &binding, template,
@@ -179,6 +204,9 @@ impl CanonicalV13ReadService {
         )> = Vec::new();
         let mut remove_support = false;
         let planned = loop {
+            if let Some(creation) = &creation {
+                break families::plan_source_creation(creation, &admission);
+            }
             let planned = families::plan_hidden_v13_apply_with_person_choices(
                 &request,
                 &binding,
