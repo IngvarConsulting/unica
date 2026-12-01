@@ -1215,14 +1215,16 @@ struct MetaRemovePattern {
 }
 
 enum MetaRemoveFinder {
-    Exact(memmem::Finder<'static>),
-    Bsl(Box<regex::Regex>),
+    Exact(Box<memmem::Finder<'static>>),
+    Bsl(regex::Regex),
 }
 
 impl MetaRemovePatterns {
     fn new(patterns: &[String]) -> Self {
         Self::with_finder(patterns, |pattern| {
-            MetaRemoveFinder::Exact(memmem::Finder::new(pattern.as_bytes()).into_owned())
+            MetaRemoveFinder::Exact(Box::new(
+                memmem::Finder::new(pattern.as_bytes()).into_owned(),
+            ))
         })
     }
 
@@ -1234,7 +1236,7 @@ impl MetaRemovePatterns {
                 .size_limit(usize::MAX)
                 .build()
                 .expect("an escaped metadata reference is a valid regex");
-            MetaRemoveFinder::Bsl(Box::new(expression))
+            MetaRemoveFinder::Bsl(expression)
         })
     }
 
