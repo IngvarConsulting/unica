@@ -1,3 +1,4 @@
+param([switch]$DisableRestore)
 $ErrorActionPreference = 'Stop'
 Add-Type @'
 using System;
@@ -35,6 +36,29 @@ public static class AclEvidence {
     static extern IntPtr LocalFree(IntPtr memory);
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
     static extern bool MoveFileEx(string source, string target, uint flags);
+    [StructLayout(LayoutKind.Sequential)]
+    struct Luid { public uint Low; public int High; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Privilege { public uint Count; public Luid Id; public uint Attributes; }
+    [DllImport("kernel32.dll")]
+    static extern IntPtr GetCurrentProcess();
+    [DllImport("advapi32.dll", SetLastError=true)]
+    static extern bool OpenProcessToken(IntPtr process,uint access,out SafeFileHandle token);
+    [DllImport("advapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern bool LookupPrivilegeValue(string system,string name,out Luid id);
+    [DllImport("advapi32.dll", SetLastError=true)]
+    static extern bool AdjustTokenPrivileges(SafeFileHandle token,bool disableAll,ref Privilege change,int size,IntPtr previous,IntPtr result);
+    public static int DisableRestore() {
+        SafeFileHandle token;
+        if (!OpenProcessToken(GetCurrentProcess(),0x0028,out token)) throw new Win32Exception();
+        using (token) {
+            Luid id;
+            if (!LookupPrivilegeValue(null,"SeRestorePrivilege",out id)) throw new Win32Exception();
+            var request = new Privilege { Count=1,Id=id,Attributes=0 };
+            if (!AdjustTokenPrivileges(token,false,ref request,0,IntPtr.Zero,IntPtr.Zero)) throw new Win32Exception();
+            return Marshal.GetLastWin32Error();
+        }
+    }
 
     static SafeFileHandle Open(string fullPath, uint access, uint options) {
         string nativeName = @"\??\" + fullPath;
@@ -78,7 +102,8 @@ public static class AclEvidence {
 
 $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
 $sid = $identity.User.Value
-whoami /priv
+if ($DisableRestore) { "DisableRestore=$([AclEvidence]::DisableRestore())" }
+& (Join-Path $env:SystemRoot 'System32/whoami.exe') /priv
 "Windows=$([Environment]::OSVersion.Version), DefaultOwnerIsUser=$($identity.Owner.Value -eq $sid), TEMP=$env:TEMP"
 $root = Join-Path ([IO.Path]::GetTempPath()).TrimEnd('\') ("probe-3392-" + [Guid]::NewGuid().ToString('N'))
 $provider = Join-Path $root 'provider'

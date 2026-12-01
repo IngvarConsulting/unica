@@ -14,4 +14,6 @@ jobs:
           persist-credentials: false
       - name: Win32 relocation and NTFS rights
         shell: bash
-        run: pwsh -NoProfile -File .github/3392-diagnose-acl.ps1
+        run: |
+          pwsh -NoProfile -File .github/3392-diagnose-acl.ps1
+          pwsh -NoProfile -File .github/3392-diagnose-acl.ps1 -DisableRestore
