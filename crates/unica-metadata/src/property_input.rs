@@ -462,6 +462,12 @@ impl<'a> PropertyArgumentReader<'a> {
         let value = value
             .as_str()
             .ok_or_else(|| invalid(&path, "property value must be an address string"))?;
+        if field == DescriptorProperty::DefaultLanguage && value.is_empty() {
+            return Err(invalid(
+                &path,
+                "DefaultLanguage requires a language address",
+            ));
+        }
         Ok(Some(DescriptorPropertyValue::Reference(
             (!value.is_empty()).then(|| value.to_string()),
         )))
@@ -1455,6 +1461,11 @@ mod tests {
                         DescriptorPropertyKind::MobileList
                         | DescriptorPropertyKind::PermissionMessages
                         | DescriptorPropertyKind::ReferenceList => json!([]),
+                        DescriptorPropertyKind::Reference
+                            if field == DescriptorProperty::DefaultLanguage =>
+                        {
+                            json!("main:Language.English")
+                        }
                         DescriptorPropertyKind::Reference => json!(""),
                     };
                     assert!(
@@ -1511,6 +1522,11 @@ mod tests {
                         DescriptorPropertyKind::MobileList
                         | DescriptorPropertyKind::PermissionMessages
                         | DescriptorPropertyKind::ReferenceList => json!([]),
+                        DescriptorPropertyKind::Reference
+                            if field == DescriptorProperty::DefaultLanguage =>
+                        {
+                            json!("main:Language.English")
+                        }
                         DescriptorPropertyKind::Reference => json!(""),
                     };
                     let other = if equal { value.clone() } else { json!(false) };

@@ -247,7 +247,7 @@ macro_rules! descriptor_properties {
 // Columns: subsystem, role, configuration root, extension root. The root
 // profile names scalar properties, and the parts of one composite property,
 // with a published value set.
-// An extension root changes only its own identity (#1644). The platform
+// Each extension root uses its own property profile. The platform
 // re-export of 8.3.27 resets a configuration's own
 // `ConfigurationExtensionCompatibilityMode`, so only an extension sets it.
 descriptor_properties!(
@@ -275,6 +275,7 @@ descriptor_properties!(
     ConfigurationExtensionCompatibilityMode => ("ConfigurationExtensionCompatibilityMode", "configurationExtensionCompatibilityMode", Enum, false, false, false, true),
     InterfaceCompatibilityMode => ("InterfaceCompatibilityMode", "interfaceCompatibilityMode", Enum, false, false, true, false),
     DefaultRunMode => ("DefaultRunMode", "defaultRunMode", Enum, false, false, true, false),
+    ScriptVariant => ("ScriptVariant", "scriptVariant", Enum, false, false, true, true),
     DataLockControlMode => ("DataLockControlMode", "dataLockControlMode", Enum, false, false, true, false),
     ObjectAutonumerationMode => ("ObjectAutonumerationMode", "objectAutonumerationMode", Enum, false, false, true, false),
     ModalityUseMode => ("ModalityUseMode", "modalityUseMode", Enum, false, false, true, false),
@@ -295,6 +296,7 @@ descriptor_properties!(
     DefaultStyle => ("DefaultStyle", "defaultStyle", Reference, false, false, true, false),
     DefaultInterface => ("DefaultInterface", "defaultInterface", Reference, false, false, true, false),
     DefaultReportAppearanceTemplate => ("DefaultReportAppearanceTemplate", "defaultReportAppearanceTemplate", Reference, false, false, true, false),
+    DefaultLanguage => ("DefaultLanguage", "defaultLanguage", Reference, false, false, true, false),
     DefaultRoles => ("DefaultRoles", "defaultRoles", ReferenceList, false, false, true, false),
     MobileApplicationUrls => ("MobileApplicationURLs", "mobileApplicationURLs", MobileList, false, false, true, false),
     AllowedIncomingShareRequestTypes => ("AllowedIncomingShareRequestTypes", "allowedIncomingShareRequestTypes", MobileList, false, false, true, false),
@@ -350,6 +352,7 @@ impl DescriptorProperty {
             Self::DefaultStyle => &[NodeKind::Style],
             Self::DefaultInterface => &[NodeKind::OrdinaryInterface],
             Self::DefaultReportAppearanceTemplate => &[NodeKind::CommonTemplate],
+            Self::DefaultLanguage => &[NodeKind::Language],
             _ => &[],
         }
     }
@@ -742,6 +745,15 @@ impl PropertiesSite {
                         }
                         DescriptorPropertyKind::List => json!({"type":"array", "uniqueItems":true,
                             "items":{"type":"string", "enum":self.enum_values(field)}}),
+                        DescriptorPropertyKind::Reference
+                            if field == DescriptorProperty::DefaultLanguage =>
+                        {
+                            json!({
+                                "type":"string",
+                                "minLength":1,
+                                "description":"Address of a registered Language in this source set.",
+                            })
+                        }
                         DescriptorPropertyKind::Reference => json!({
                             "type":"string",
                             "description": format!(
@@ -953,7 +965,7 @@ impl PropertiesOperation {
                     PropertiesSite::Queue => "The existing named Queue of a configuration, platform 8.5.4 and later: `<set>:Queue.<name>`.",
                     PropertiesSite::StyleItem => "The existing named StyleItem with observed Type=Color and a supported explicit Value: `<set>:StyleItem.<name>`.",
                     PropertiesSite::Configuration { extension: false, .. } => "The configuration root `<set>:Configuration`. The address selects the root property profile.",
-                    PropertiesSite::Configuration { extension: true, .. } => "The extension root `<set>:Configuration`. An extension changes only its own identity properties.",
+                    PropertiesSite::Configuration { extension: true, .. } => "The extension root `<set>:Configuration`. The address selects the extension's own property profile.",
                     PropertiesSite::FormDescriptor { extension: true, .. } => "The existing descriptor of a form in an extension: `<set>:CommonForm.Name.Metadata` or `<set>:Kind.Name.Form.Name.Metadata`. An extension changes only Comment of its forms.",
                     PropertiesSite::FormDescriptor { common: true, .. } => "The existing common form descriptor at `<set>:CommonForm.Name.Metadata`.",
                     PropertiesSite::FormDescriptor { .. } => "The existing descriptor of a form of a metadata object at `<set>:Kind.Name.Form.Name.Metadata`.",
@@ -1312,6 +1324,7 @@ mod tests {
         let oracle = jsonschema::validator_for(&contract.schema).unwrap();
         assert!(oracle.is_valid(&json!({"values":{
             "TypeReductionByConfigurationExtensionMode":"DeleteData",
+            "ScriptVariant":"English",
             "actionOnExtendedConfigurationObjectsMissing":{"AdoptedObject":"Ignore","checkedObject":"Auto"}
         }})));
         for values in [
@@ -1319,6 +1332,7 @@ mod tests {
             json!({"ActionOnExtendedConfigurationObjectsMissing":{"AdoptedObject":"Deny"}}),
             json!({"ActionOnExtendedConfigurationObjectsMissing":{}}),
             json!({"ActionOnConfigurationObjectMissing":"DeleteData"}),
+            json!({"DefaultLanguage":"ext:Language.English"}),
         ] {
             assert!(!oracle.is_valid(&json!({"values":values})), "{values}");
         }
