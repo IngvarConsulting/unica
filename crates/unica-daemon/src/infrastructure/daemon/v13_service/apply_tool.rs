@@ -139,18 +139,17 @@ impl CanonicalV13ReadService {
                     )
                 }
             };
-        let traits =
-            if creation.is_some() || invocation.source_is_declared(binding.source_set_name()) {
-                unica_source_contract::context::SourceSetTraits::for_declared_platform_xml(
-                    binding.source_kind(),
-                )
-            } else {
-                crate::domain::apply::source_set_traits_of_source(
-                    binding.source_kind(),
-                    binding.source_format(),
-                    binding.source_profile(),
-                )
-            };
+        let traits = if creation.is_some() {
+            unica_source_contract::context::SourceSetTraits::for_declared_platform_xml(
+                binding.source_kind(),
+            )
+        } else {
+            crate::domain::apply::source_set_traits_of_source(
+                binding.source_kind(),
+                binding.source_format(),
+                binding.source_profile(),
+            )
+        };
         let template_format = |template: &QualifiedAddress| {
             crate::infrastructure::native_operations::apply_families::staged_template_format(
                 &admission, &binding, template,
