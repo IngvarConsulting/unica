@@ -268,13 +268,8 @@ impl CanonicalV13ReadService {
                     .with(|slot| slot.borrow().is_none());
             let cwd = &invocation.workspace_context().cwd;
             if analyzer_engine {
-                if let Err(refusal) = acquire_engine(
-                    invocation,
-                    cwd,
-                    BSL_ANALYZER_ENGINE,
-                    Some(at.to_string()),
-                    cancellation,
-                ) {
+                if let Err(refusal) = require_engine(cwd, BSL_ANALYZER_ENGINE, Some(at.to_string()))
+                {
                     return *refusal;
                 }
             }

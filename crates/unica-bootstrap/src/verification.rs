@@ -12,7 +12,7 @@ use unica_artifact_delivery::{BootstrapError, Failure, Result};
 
 use crate::platform::{runtime_command, RuntimeHandoff};
 
-const EXPECTED_COMPATIBILITY_TOOLS: [&str; 11] = [
+const EXPECTED_COMPATIBILITY_TOOLS: [&str; 12] = [
     "unica.view",
     "unica.apply",
     "unica.resolve",
@@ -21,13 +21,13 @@ const EXPECTED_COMPATIBILITY_TOOLS: [&str; 11] = [
     "unica.diff",
     "unica.run",
     "unica.docs",
+    "unica.dependencies.install",
     "unica.task.get",
     "unica.task.result",
     "unica.task.cancel",
 ];
 
-/// The task compatibility tools a pre-2026-07-28 session adds to the canonical
-/// eight. A 2026-07-28 client never sees them (CTR.WIRE.CANONICAL-TOOL-PROFILES).
+/// Tools added when the client uses the compatibility task profile.
 const COMPATIBILITY_TASK_TOOLS: [&str; 3] =
     ["unica.task.get", "unica.task.result", "unica.task.cancel"];
 
@@ -372,8 +372,8 @@ mod tests {
 
     /// rule: CTR.WIRE.CANONICAL-TOOL-PROFILES
     #[test]
-    fn modern_direct_verification_expects_the_eight_tools_without_task_compatibility() {
-        let eight = [
+    fn modern_direct_verification_expects_canonical_tools_without_task_compatibility() {
+        let tools = [
             "unica.view",
             "unica.apply",
             "unica.resolve",
@@ -382,8 +382,9 @@ mod tests {
             "unica.diff",
             "unica.run",
             "unica.docs",
+            "unica.dependencies.install",
         ];
-        check_modern_direct_surface(&tools_list(&eight)).unwrap();
+        check_modern_direct_surface(&tools_list(&tools)).unwrap();
 
         let error = check_modern_direct_surface(&tools_list(&EXPECTED_COMPATIBILITY_TOOLS))
             .unwrap_err()
@@ -396,7 +397,7 @@ mod tests {
 
     /// rule: CTR.WIRE.CANONICAL-TOOL-PROFILES
     #[test]
-    fn legacy_verification_still_expects_the_eleven_tools() {
+    fn legacy_verification_expects_compatibility_tools() {
         check_compatibility_surface(&tools_list(&EXPECTED_COMPATIBILITY_TOOLS)).unwrap();
     }
 }

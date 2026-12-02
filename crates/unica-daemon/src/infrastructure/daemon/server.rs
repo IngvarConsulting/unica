@@ -586,6 +586,9 @@ impl unica_execution::receipt_runtime::ports::InvocationHost for CanonicalInvoca
             unica_execution::receipt_ledger::V5ToolIdentity::Docs => {
                 unica_execution::invocation_store::ToolIdentity::Docs
             }
+            unica_execution::receipt_ledger::V5ToolIdentity::DependenciesInstall => {
+                unica_execution::invocation_store::ToolIdentity::DependenciesInstall
+            }
         };
         let request = super::protocol::InvocationRequest::new(
             tool,
@@ -668,76 +671,46 @@ impl unica_execution::receipt_runtime::ports::PreparedInvocation for V5PreparedC
 }
 
 #[derive(Clone)]
-pub(super) struct RunEngineDelivery {
+pub(super) struct RunnerCall {
     workspace_hint: std::path::PathBuf,
-    desk: Arc<unica_artifact_delivery::desk::DeliveryDesk>,
 }
 
-impl RunEngineDelivery {
+impl RunnerCall {
     fn execute(
         &self,
         cancellation: CancellationToken,
         run: impl FnOnce(CancellationToken) -> DomainResult,
     ) -> DomainResult {
-        use unica_artifact_delivery::shared::EngineDeliveryState;
-
         if cancellation.is_cancelled() {
             return DomainResult::canonical_rejection(
                 None,
                 RefusalCode::Cancelled,
-                "run cancelled before engine delivery",
+                "run cancelled before provider launch",
             );
         }
-        let progress = unica_artifact_delivery::desk::CanonicalDeliveryProgress::default();
         let plugin_root =
             crate::infrastructure::plugin_runtime::find_plugin_root(&self.workspace_hint);
-        let state = plugin_root
-            .as_deref()
-            .map(|plugin_root| {
-                crate::infrastructure::engine_delivery::deliver_if_missing(
-                    &self.desk,
-                    plugin_root,
-                    "v8-runner",
-                    &cancellation,
-                    &progress,
-                )
-            })
-            .unwrap_or(EngineDeliveryState::NotRequired);
-        if cancellation.is_cancelled() {
-            return DomainResult::canonical_rejection(
-                None,
-                RefusalCode::Cancelled,
-                "run cancelled while waiting for engine delivery",
+        // #2124: redact project secrets even when the runner repeats them.
+        let secrets = super::runner_secrets::project_secrets(&self.workspace_hint);
+        let result = super::runner_secrets::redact_result(run(cancellation), &secrets);
+        if let Some(plugin_root) = plugin_root {
+            return super::v13_dependencies::with_engine_install_action(
+                result,
+                &plugin_root,
+                "v8-runner",
             );
         }
-        let delivery = match plugin_root.as_deref() {
-            Some(plugin_root) => {
-                crate::infrastructure::engine_delivery::canonical_engine_delivery_result(
-                    state,
-                    &progress,
-                    plugin_root,
-                    "v8-runner",
-                )
-            }
-            None => {
-                crate::infrastructure::engine_delivery::canonical_delivery_result(state, &progress)
-            }
-        };
-        match delivery {
-            Some(result) => result,
-            None => {
-                // #2124: the result never carries a secret of the project's
-                // configuration, however the runner repeated it.
-                let secrets = super::runner_secrets::project_secrets(&self.workspace_hint);
-                super::runner_secrets::redact_result(run(cancellation), &secrets)
-            }
-        }
+        result
     }
 }
 
 pub(crate) struct V5ActorBoundCanonicalInvocation(ActorBoundCanonicalInvocationState);
 
 enum ActorBoundCanonicalInvocationState {
+    DependenciesInstall {
+        install: super::v13_dependencies::PreparedDependenciesInstall,
+        desk: Arc<unica_artifact_delivery::desk::DeliveryDesk>,
+    },
     WorkspaceInspection {
         inspection: Arc<super::v13_workspace_bootstrap::PreparedWorkspaceInspection>,
     },
@@ -748,31 +721,31 @@ enum ActorBoundCanonicalInvocationState {
     Extensions {
         extensions: Arc<super::v13_extensions::PreparedExtensions>,
         workspace_identity_hash: unica_execution_contract::invocation::SafeIdentityHash,
-        delivery: RunEngineDelivery,
+        delivery: RunnerCall,
     },
     InfobaseExport {
         export: Arc<super::v13_infobase_exports::PreparedInfobaseExport>,
         workspace_identity_hash: unica_execution_contract::invocation::SafeIdentityHash,
-        delivery: RunEngineDelivery,
+        delivery: RunnerCall,
     },
     /// Терминальный запуск клиента: как выгрузка, готовится до admission
     /// PlatformXml и известен длинным по внешнему процессу.
     ClientRun {
         launch: Arc<super::v13_client_run::PreparedTerminalRun>,
         workspace_identity_hash: unica_execution_contract::invocation::SafeIdentityHash,
-        delivery: RunEngineDelivery,
+        delivery: RunnerCall,
     },
     InfobaseCheck {
         check: Arc<super::v13_infobase_check::PreparedInfobaseCheck>,
         workspace_identity_hash: unica_execution_contract::invocation::SafeIdentityHash,
-        delivery: RunEngineDelivery,
+        delivery: RunnerCall,
     },
     /// Создание базы: previewApply с забором, без аргументов, известно
     /// длинным по внешнему процессу.
     InfobaseCreate {
         create: Arc<super::v13_infobase_create::PreparedInfobaseCreate>,
         workspace_identity_hash: unica_execution_contract::invocation::SafeIdentityHash,
-        delivery: RunEngineDelivery,
+        delivery: RunnerCall,
     },
     /// Импорт исходников в базу: previewApply с забором, известен длинным по
     /// внешнему процессу.
@@ -780,7 +753,7 @@ enum ActorBoundCanonicalInvocationState {
         import: Arc<super::v13_source_import::PreparedSourceImport>,
         source_writes: SourceWriteLane,
         workspace_identity_hash: unica_execution_contract::invocation::SafeIdentityHash,
-        delivery: RunEngineDelivery,
+        delivery: RunnerCall,
     },
     /// Выгрузка базы в исходники: previewApply с забором, известна длинной
     /// по внешнему процессу.
@@ -788,7 +761,7 @@ enum ActorBoundCanonicalInvocationState {
         export: Arc<super::v13_source_export::PreparedSourceExport>,
         source_writes: SourceWriteLane,
         workspace_identity_hash: unica_execution_contract::invocation::SafeIdentityHash,
-        delivery: Option<RunEngineDelivery>,
+        delivery: Option<RunnerCall>,
     },
     /// Сборка CF/CFE из исходников: previewApply с забором, известна длинной
     /// по внешнему процессу.
@@ -796,7 +769,7 @@ enum ActorBoundCanonicalInvocationState {
         build: Arc<super::v13_artifact_build::PreparedArtifactBuild>,
         source_writes: SourceWriteLane,
         workspace_identity_hash: unica_execution_contract::invocation::SafeIdentityHash,
-        delivery: RunEngineDelivery,
+        delivery: RunnerCall,
     },
     Documentation {
         search: Arc<super::v13_documentation::PreparedDocumentationSearch>,
@@ -810,7 +783,7 @@ enum ActorBoundCanonicalInvocationState {
         export: Arc<super::v13_source_export::PreparedSourceExport>,
         source_writes: SourceWriteLane,
         workspace_identity_hash: unica_execution_contract::invocation::SafeIdentityHash,
-        delivery: RunEngineDelivery,
+        delivery: RunnerCall,
         apply: Box<DeferredWorkspaceInvocation>,
     },
 }
@@ -818,6 +791,10 @@ enum ActorBoundCanonicalInvocationState {
 pub(crate) struct V5PreparedCanonicalInvocation(PreparedCanonicalInvocationState);
 
 enum PreparedCanonicalInvocationState {
+    DependenciesInstall {
+        install: super::v13_dependencies::PreparedDependenciesInstall,
+        desk: Arc<unica_artifact_delivery::desk::DeliveryDesk>,
+    },
     WorkspaceInspection {
         inspection: Arc<super::v13_workspace_bootstrap::PreparedWorkspaceInspection>,
     },
@@ -828,38 +805,38 @@ enum PreparedCanonicalInvocationState {
     },
     Extensions {
         extensions: Arc<super::v13_extensions::PreparedExtensions>,
-        delivery: RunEngineDelivery,
+        delivery: RunnerCall,
     },
     InfobaseExport {
         export: Arc<super::v13_infobase_exports::PreparedInfobaseExport>,
-        delivery: RunEngineDelivery,
+        delivery: RunnerCall,
     },
     ClientRun {
         launch: Arc<super::v13_client_run::PreparedTerminalRun>,
-        delivery: RunEngineDelivery,
+        delivery: RunnerCall,
     },
     InfobaseCheck {
         check: Arc<super::v13_infobase_check::PreparedInfobaseCheck>,
-        delivery: RunEngineDelivery,
+        delivery: RunnerCall,
     },
     InfobaseCreate {
         create: Arc<super::v13_infobase_create::PreparedInfobaseCreate>,
-        delivery: RunEngineDelivery,
+        delivery: RunnerCall,
     },
     SourceImport {
         import: Arc<super::v13_source_import::PreparedSourceImport>,
         source_writes: SourceWriteLane,
-        delivery: RunEngineDelivery,
+        delivery: RunnerCall,
     },
     SourceExport {
         export: Arc<super::v13_source_export::PreparedSourceExport>,
         source_writes: SourceWriteLane,
-        delivery: Option<RunEngineDelivery>,
+        delivery: Option<RunnerCall>,
     },
     ArtifactBuild {
         build: Arc<super::v13_artifact_build::PreparedArtifactBuild>,
         source_writes: SourceWriteLane,
-        delivery: RunEngineDelivery,
+        delivery: RunnerCall,
     },
     Documentation {
         search: Arc<super::v13_documentation::PreparedDocumentationSearch>,
@@ -867,7 +844,7 @@ enum PreparedCanonicalInvocationState {
     ReexportThenApply {
         export: Arc<super::v13_source_export::PreparedSourceExport>,
         source_writes: SourceWriteLane,
-        delivery: RunEngineDelivery,
+        delivery: RunnerCall,
         apply: Box<DeferredWorkspaceInvocation>,
     },
 }
@@ -1121,6 +1098,16 @@ impl V5CanonicalInvocationRuntime {
         if let Some(refusal) = operation_address_outside_view(&request) {
             return Err(V5CanonicalPrepareError::Rejected(Box::new(refusal)));
         }
+        if request.tool() == unica_execution::invocation_store::ToolIdentity::DependenciesInstall {
+            let install = super::v13_dependencies::PreparedDependenciesInstall::prepare(&request)
+                .map_err(V5CanonicalPrepareError::Rejected)?;
+            return Ok(V5ActorBoundCanonicalInvocation(
+                ActorBoundCanonicalInvocationState::DependenciesInstall {
+                    install,
+                    desk: Arc::clone(&self.deliveries),
+                },
+            ));
+        }
         match super::v13_workspace_bootstrap::prepare(
             &request,
             response_deadline.clone(),
@@ -1140,9 +1127,8 @@ impl V5CanonicalInvocationRuntime {
         if let Some(result) = super::v13_run_dictionary::execute_run_dictionary(&request) {
             return Err(V5CanonicalPrepareError::Direct(Box::new(result)));
         }
-        let run_delivery = RunEngineDelivery {
+        let run_delivery = RunnerCall {
             workspace_hint: std::path::PathBuf::from(request.workspace_hint()),
-            desk: Arc::clone(&self.deliveries),
         };
         match super::v13_extensions::prepare(&request) {
             super::v13_extensions::Preparation::NotApplicable => {}
@@ -1350,7 +1336,8 @@ impl V5ActorBoundCanonicalInvocation {
             ActorBoundCanonicalInvocationState::Workspace { invocation, .. } => {
                 Some(invocation.response_deadline().clone())
             }
-            ActorBoundCanonicalInvocationState::Extensions { .. }
+            ActorBoundCanonicalInvocationState::DependenciesInstall { .. }
+            | ActorBoundCanonicalInvocationState::Extensions { .. }
             | ActorBoundCanonicalInvocationState::InfobaseExport { .. }
             | ActorBoundCanonicalInvocationState::ClientRun { .. }
             | ActorBoundCanonicalInvocationState::InfobaseCheck { .. }
@@ -1377,6 +1364,9 @@ impl V5ActorBoundCanonicalInvocation {
             }
             ActorBoundCanonicalInvocationState::WorkspaceInspection { inspection } => {
                 inspection.workspace_identity_hash()
+            }
+            ActorBoundCanonicalInvocationState::DependenciesInstall { install, .. } => {
+                install.workspace_identity_hash()
             }
             ActorBoundCanonicalInvocationState::Extensions {
                 workspace_identity_hash,
@@ -1423,6 +1413,11 @@ impl V5ActorBoundCanonicalInvocation {
 
     pub(super) fn prepare(self) -> Result<V5PreparedCanonicalInvocation, Box<DomainResult>> {
         match self.0 {
+            ActorBoundCanonicalInvocationState::DependenciesInstall { install, desk } => {
+                Ok(V5PreparedCanonicalInvocation(
+                    PreparedCanonicalInvocationState::DependenciesInstall { install, desk },
+                ))
+            }
             ActorBoundCanonicalInvocationState::WorkspaceInspection { inspection, .. } => {
                 Ok(V5PreparedCanonicalInvocation(
                     PreparedCanonicalInvocationState::WorkspaceInspection { inspection },
@@ -1581,7 +1576,8 @@ impl V5PreparedCanonicalInvocation {
             ExecutionClass::KnownLong(KnownLongReason::ExternalProcess);
         match &self.0 {
             PreparedCanonicalInvocationState::Workspace { class, .. } => class,
-            PreparedCanonicalInvocationState::Extensions { .. }
+            PreparedCanonicalInvocationState::DependenciesInstall { .. }
+            | PreparedCanonicalInvocationState::Extensions { .. }
             | PreparedCanonicalInvocationState::InfobaseExport { .. }
             | PreparedCanonicalInvocationState::ClientRun { .. }
             | PreparedCanonicalInvocationState::InfobaseCheck { .. }
@@ -1602,6 +1598,9 @@ impl V5PreparedCanonicalInvocation {
         cancellation: CancellationToken,
     ) -> Result<DomainResult, InvocationFailure> {
         match self.0 {
+            PreparedCanonicalInvocationState::DependenciesInstall { install, desk } => {
+                Ok(install.execute(&desk, cancellation))
+            }
             PreparedCanonicalInvocationState::WorkspaceInspection { inspection } => {
                 inspection.execute(cancellation)
             }

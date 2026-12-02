@@ -319,15 +319,17 @@ pub struct RunnerContract {
     pub interactive_login: bool,
     pub debug_server_start_v2: bool,
     pub read_only_snapshots: bool,
+    pub pinned_dependency_download: bool,
 }
 
 pub const DEBUG_SERVER_START_CONTRACT_VERSION: u8 = 2;
 
 pub const PINNED_RUNNER: RunnerContract = RunnerContract {
-    version: "0.19.6",
+    version: "0.19.9",
     interactive_login: true,
     debug_server_start_v2: true,
     read_only_snapshots: true,
+    pinned_dependency_download: true,
 };
 
 fn client_run_args_schema(supports_interactive_login: bool) -> Value {
@@ -515,6 +517,14 @@ pub fn catalog_for(release: SurfaceRelease) -> Option<V13Catalog> {
                             "cursor": cursor("Continue the same documentation search or long document. A document cursor checks its complete text and metadata for changes; concatenate document.text fragments in page order."),
                         }),
                         json!(["query"]),
+                    ),
+                },
+                V13ToolContract {
+                    name: "dependencies.install",
+                    description: "Install selected pinned dependencies in the managed cache and return their verified versions. Discover project dependencies with unica.view.",
+                    input_schema: schema(
+                        json!({"components": super::dependencies::components_input()}),
+                        json!(["components"]),
                     ),
                 },
             ],
@@ -975,7 +985,17 @@ mod tests {
                 .iter()
                 .map(|contract| contract.name)
                 .collect::<Vec<_>>(),
-            ["view", "apply", "resolve", "search", "check", "diff", "run", "docs"]
+            [
+                "view",
+                "apply",
+                "resolve",
+                "search",
+                "check",
+                "diff",
+                "run",
+                "docs",
+                "dependencies.install"
+            ]
         );
         assert_eq!(
             SurfaceRelease::from_package_version(),
