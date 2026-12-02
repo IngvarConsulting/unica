@@ -1577,6 +1577,7 @@ mod tests {
             "item.remove",
             "item.move",
             "attribute.add",
+            "attribute.set",
             "attribute.remove",
             "column.add",
             "command.add",
@@ -1667,12 +1668,17 @@ mod tests {
             "event.implement",
         ];
         let registry = crate::apply::operation_registry();
-        assert_eq!(expected.len(), 140);
+        assert_eq!(expected.len(), 141);
         assert_eq!(registry.names(), expected);
         // Семейство одноимённых операций выбирается по каноническому адресу.
         const SHARED_NAMES: &[(&str, OperationFamily, OperationFamily)] = &[
             (
                 "attribute.add",
+                OperationFamily::Metadata,
+                OperationFamily::Form,
+            ),
+            (
+                "attribute.set",
                 OperationFamily::Metadata,
                 OperationFamily::Form,
             ),
@@ -1874,7 +1880,7 @@ mod tests {
             (
                 "attribute.set",
                 "main:Document.Order.Form.Main.Attribute.Object",
-                false,
+                true,
             ),
             // Элементы и события формы адресуются цепочкой `Item` любой
             // глубины: контейнер нового элемента — сам адрес.
