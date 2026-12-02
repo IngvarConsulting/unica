@@ -2501,7 +2501,7 @@ fn main() {
     let (mut client, _) = spawn_manual_flush_server(server, flush.clone());
     client.initialize().await;
     flush.arm().await;
-    client.send(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"unica.run","arguments":{"op":"extensions.list","args":{},"dryRun":true},"_meta":modern_meta()}})).await;
+    client.send(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"unica.dependencies.install","arguments":{"components":["v8-runner"]},"_meta":modern_meta()}})).await;
     let response = client.receive().await;
     let task_id = response["result"]["structuredContent"]["data"]["task"]["taskId"]
         .as_str()
@@ -2522,7 +2522,7 @@ fn main() {
     .is_ok();
     assert!(
         started,
-        "the sole real run must reach its pinned engine downloader"
+        "the explicit install must reach its pinned engine downloader"
     );
     cancel_manual_daemon_call(&mut client, 1).await;
     let terminal = daemon.wait_terminal(&owner, task_id, TEST_STEP);

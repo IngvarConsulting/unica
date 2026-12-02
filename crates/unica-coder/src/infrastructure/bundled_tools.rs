@@ -1855,7 +1855,7 @@ mod medium_missing_engine_tests {
 
         assert_eq!(missing.install_mode, InstallMode::Marketplace);
         assert!(
-            missing.next_step.contains("delivered"),
+            missing.next_step.contains("unica.dependencies.install"),
             "следующий шаг назван: {}",
             missing.next_step
         );
@@ -1929,7 +1929,10 @@ mod medium_missing_binary_refusal_tests {
         assert_eq!(engine.pinned_version.as_deref(), Some("test"));
         assert_eq!(engine.expected_path, binary.display().to_string());
         assert_eq!(engine.install_mode, InstallMode::Marketplace);
-        assert!(engine.next_step.contains("delivered"), "{engine:?}");
+        assert!(
+            engine.next_step.contains("unica.dependencies.install"),
+            "{engine:?}"
+        );
     }
 
     #[test]

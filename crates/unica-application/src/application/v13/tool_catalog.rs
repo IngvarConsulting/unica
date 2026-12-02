@@ -985,7 +985,17 @@ mod tests {
                 .iter()
                 .map(|contract| contract.name)
                 .collect::<Vec<_>>(),
-            ["view", "apply", "resolve", "search", "check", "diff", "run", "docs"]
+            [
+                "view",
+                "apply",
+                "resolve",
+                "search",
+                "check",
+                "diff",
+                "run",
+                "docs",
+                "dependencies.install"
+            ]
         );
         assert_eq!(
             SurfaceRelease::from_package_version(),

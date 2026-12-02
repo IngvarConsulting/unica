@@ -196,7 +196,7 @@ mod tests {
             .contains("build-unica-tools.py"));
         assert!(engine(EngineStage::Delivery, InstallMode::Marketplace)
             .next_step
-            .contains("delivered"));
+            .contains("unica.dependencies.install"));
         assert!(engine(EngineStage::Checksum, InstallMode::Marketplace)
             .next_step
             .contains("reinstall"));

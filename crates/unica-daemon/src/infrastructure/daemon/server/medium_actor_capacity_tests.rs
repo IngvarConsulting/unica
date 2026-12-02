@@ -12801,16 +12801,17 @@ fn module_check_answers_working_while_the_analyzer_is_being_delivered() {
         assert_eq!(checked.diagnostics.len(), 1);
         let diagnostic = &checked.diagnostics[0];
         assert_eq!(diagnostic["code"], "provider_unavailable");
-        assert_eq!(diagnostic["detailCode"], "delivery_in_progress");
-        assert_eq!(diagnostic["outcome"], "retry");
+        assert_eq!(diagnostic["detailCode"], "provider_absent");
         assert_eq!(
             checked.at.as_deref(),
             Some("main:CommonModule.Handlers.Body")
         );
-        let delivery = &checked.data.as_ref().expect("delivery state")["delivery"];
-        assert_eq!(delivery["artifact"], "bsl-analyzer");
-        assert_eq!(delivery["status"], "working");
-        assert!(delivery["retryAfterMs"].as_u64().is_some());
+        assert_eq!(checked.data.as_ref().unwrap()["tool"], "bsl-analyzer");
+        assert_eq!(checked.next[0]["tool"], "unica.dependencies.install");
+        assert_eq!(
+            checked.next[0]["args"],
+            serde_json::json!({"components":["bsl-analyzer"]})
+        );
         return;
     }
 
@@ -13349,13 +13350,14 @@ fn call_graph_branch_answers_working_while_the_analyzer_is_being_delivered() {
         );
         let diagnostic = &viewed.diagnostics[0];
         assert_eq!(diagnostic["code"], "provider_unavailable");
-        assert_eq!(diagnostic["detailCode"], "delivery_in_progress");
-        assert_eq!(diagnostic["outcome"], "retry");
+        assert_eq!(diagnostic["detailCode"], "provider_absent");
         assert_eq!(viewed.at.as_deref(), Some(branch));
-        let delivery = &viewed.data.as_ref().expect("delivery state")["delivery"];
-        assert_eq!(delivery["artifact"], "bsl-analyzer");
-        assert_eq!(delivery["status"], "working");
-        assert!(delivery["retryAfterMs"].as_u64().is_some());
+        assert_eq!(viewed.data.as_ref().unwrap()["tool"], "bsl-analyzer");
+        assert_eq!(viewed.next[0]["tool"], "unica.dependencies.install");
+        assert_eq!(
+            viewed.next[0]["args"],
+            serde_json::json!({"components":["bsl-analyzer"]})
+        );
         return;
     }
 
