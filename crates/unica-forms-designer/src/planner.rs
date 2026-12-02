@@ -27,9 +27,9 @@ pub enum FormEditStep {
         attribute: String,
         columns: Vec<crate::column_add::ColumnAddition>,
     },
-    ColumnType {
+    ChangeType {
         attribute: String,
-        column: String,
+        column: Option<String>,
         type_name: String,
     },
     Move {
@@ -685,20 +685,23 @@ pub fn parse_form_operation(
             "a data column requires an owner with managed forms",
         ));
     }
-    let attribute = (operation == FormOperation::AttributeRemove)
-        .then(|| target.attribute.clone())
-        .flatten();
+    let attribute = matches!(
+        operation,
+        FormOperation::AttributeRemove | FormOperation::AttributeSet
+    )
+    .then(|| target.attribute.clone())
+    .flatten();
     // Узел, на котором исполняется операция, — ровно её `at`: элемент и
     // событие задаются адресом, а операция другого узла отказывает, а не
     // пишет молча в форму, элемент или владельца (#1351, #1355).
     let placed = (target.attribute.is_none()
         || matches!(
             operation,
-            FormOperation::ColumnAdd | FormOperation::AttributeRemove
+            FormOperation::ColumnAdd | FormOperation::AttributeRemove | FormOperation::AttributeSet
         ))
         && (target.column.is_none() || operation == FormOperation::PropsSet)
         && match operation {
-            FormOperation::AttributeRemove => attribute.is_some(),
+            FormOperation::AttributeRemove | FormOperation::AttributeSet => attribute.is_some(),
             FormOperation::ColumnAdd => target.attribute.is_some(),
             FormOperation::Add | FormOperation::Set => target.form.is_none(),
             FormOperation::ItemAdd => target.form.is_some() && target.event.is_none(),
@@ -723,7 +726,7 @@ pub fn parse_form_operation(
             FormOperation::ItemRemove | FormOperation::ItemMove => {
                 "the existing item `Owner.Name.Form.F.Item.A[.Item.B…]`"
             }
-            FormOperation::AttributeRemove => "the existing attribute `Owner.Name.Form.F.Attribute.A`",
+            FormOperation::AttributeRemove | FormOperation::AttributeSet => "the existing attribute `Owner.Name.Form.F.Attribute.A`",
             FormOperation::EventBind => "the event `Owner.Name.Form.F[.Item.A…].Event.E`",
             FormOperation::Remove
             | FormOperation::AttributeAdd
@@ -860,9 +863,9 @@ pub fn parse_form_operation(
                     owner: target.owner,
                     form,
                     subject: FormEditSubject::AttributeColumn,
-                    definitions: vec![FormEditStep::ColumnType {
+                    definitions: vec![FormEditStep::ChangeType {
                         attribute,
-                        column,
+                        column: Some(column),
                         type_name,
                     }],
                 });
@@ -1091,6 +1094,25 @@ pub fn parse_form_operation(
                 definitions: vec![FormEditStep::Move {
                     request,
                     location: format!("ops[{op_index}].args.values"),
+                }],
+            })
+        }
+        FormOperation::AttributeSet => {
+            let type_name = form_attribute_type(
+                args["values"]["type"]
+                    .as_str()
+                    .expect("type validated by the contract"),
+            );
+            crate::column_type::validate_type(&type_name)
+                .map_err(|error| column_type_error(error, op_index))?;
+            Ok(FormPlan::FormEdit {
+                owner: target.owner,
+                form: target.form.expect("attribute.set has a form"),
+                subject: FormEditSubject::DataAttribute,
+                definitions: vec![FormEditStep::ChangeType {
+                    attribute: attribute.expect("attribute.set has an attribute"),
+                    column: None,
+                    type_name,
                 }],
             })
         }
@@ -1936,13 +1958,18 @@ pub fn stage_form_edit(
                     })?;
                 continue;
             }
-            FormEditStep::ColumnType {
+            FormEditStep::ChangeType {
                 attribute,
                 column,
                 type_name,
             } => {
-                crate::column_type::apply(&mut xml_text, attribute, column, type_name)
-                    .map_err(|error| column_type_error(error, op_index))?;
+                crate::column_type::apply_to_member(
+                    &mut xml_text,
+                    attribute,
+                    column.as_deref(),
+                    type_name,
+                )
+                .map_err(|error| column_type_error(error, op_index))?;
                 continue;
             }
             FormEditStep::AddColumns { attribute, columns } => {
@@ -2019,7 +2046,7 @@ pub fn stage_form_edit(
         || definitions.iter().any(|step| {
             matches!(
                 step,
-                FormEditStep::ColumnType { .. }
+                FormEditStep::ChangeType { .. }
                     | FormEditStep::AddColumns { .. }
                     | FormEditStep::RemoveAttribute { .. }
             )

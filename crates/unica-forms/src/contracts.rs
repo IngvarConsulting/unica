@@ -897,6 +897,15 @@ pub fn form(operation: FormOperation) -> OperationContract {
         FormOperation::PropsSet => return form_props_set(),
         FormOperation::ItemMove => return form_move(),
         FormOperation::AttributeAdd => return form_attribute_add(),
+        FormOperation::AttributeSet => return OperationContract {
+            schema: object(&[("at", text(true)), ("values", object(&[("type", text(true))], &["type"]))], &["values"]),
+            target: "An existing managed form attribute: <set>:<Kind>.<Name>.Form.<Form>.Attribute.<Attribute>.",
+            effect: "Replace the attribute type in Form.xml and preserve its ID, settings and bindings.",
+            notes: "Use the form type grammar from attribute.add. An unsupported or damaged existing type is refused. Changing the type of an attribute with data columns is refused. Preview the change and execute its token.",
+            example_args: json!({"values":{"type":"DocumentRef"}}),
+            help: FORM_HELP,
+            format_validators: &[],
+        },
         FormOperation::ColumnAdd => return form_column_add(),
         FormOperation::CommandAdd => return form_command_add(),
     };
@@ -1267,6 +1276,7 @@ mod tests {
             FormOperation::ItemRemove,
             FormOperation::ItemMove,
             FormOperation::AttributeAdd,
+            FormOperation::AttributeSet,
             FormOperation::AttributeRemove,
             FormOperation::CommandAdd,
             FormOperation::EventBind,

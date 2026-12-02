@@ -283,6 +283,7 @@ class AcceptanceRegistryDocumentTests(unittest.TestCase):
             ("item.remove", "Form", "FormItem", "Target"),
             ("attribute.add", "Metadata", "MetadataAttributeContainer", "Items"),
             ("attribute.add", "Form", "Form", "Items"),
+            ("attribute.set", "Form", "FormAttribute", "Values"),
             ("attribute.remove", "Metadata", "MetadataAttribute", "Target"),
             ("attribute.remove", "Form", "FormAttribute", "Target"),
         ]
@@ -355,7 +356,7 @@ class AcceptanceRegistryDocumentTests(unittest.TestCase):
                 [row for row in registry if row[1] == "Metadata"],
                 [row for row in self.CONTEXT_ROWS if row[1] == "Metadata"],
             )
-            self.assertEqual(len(registry), 140)
+            self.assertEqual(len(registry), 141)
             self.assertEqual(len({row[0] for row in registry}), 134)
             registration = f"({operation}::ObjectBorrow),"
             self.assertEqual(original.count(registration), 1)
@@ -513,7 +514,7 @@ class AcceptanceRegistryDocumentTests(unittest.TestCase):
             '(unica_metadata::apply_operations::MetadataOperation::ObjectCreate),\n'
             '("probe.add", Probe, Subsystem, Items),\n'
             '(FormOperation::Add), (FormOperation::Set), (FormOperation::Remove),\n'
-            '(FormOperation::AttributeAdd), (FormOperation::AttributeRemove), (FormOperation::ColumnAdd),\n'
+            '(FormOperation::AttributeAdd), (FormOperation::AttributeSet), (FormOperation::AttributeRemove), (FormOperation::ColumnAdd),\n'
             '(unica_metadata::apply_operations::MetadataOperation::AttributeRemove),\n'
             '(unica_metadata::apply_operations::MetadataOperation::CommandAdd),\n'
             '(unica_metadata::apply_operations::MetadataOperation::CommandSet), (unica_metadata::apply_operations::MetadataOperation::CommandRemove),\n'
@@ -547,6 +548,7 @@ class AcceptanceRegistryDocumentTests(unittest.TestCase):
             ("form.set", "Form", "FormSlots", "Values"),
             ("form.remove", "Form", "Form", "Target"),
             ("attribute.add", "Form", "Form", "Items"),
+            ("attribute.set", "Form", "FormAttribute", "Values"),
             ("attribute.remove", "Form", "FormAttribute", "Target"),
             ("column.add", "Form", "FormAttribute", "Items"),
             ("attribute.remove", "Metadata", "MetadataAttribute", "Target"),
@@ -578,7 +580,7 @@ class AcceptanceRegistryDocumentTests(unittest.TestCase):
             self.assertLessEqual(migrated_names, implemented)
         self.assertIn(("content.set", "Metadata", "ExchangePlan", "Items"), registry)
         self.assertIn("content.set", implemented)
-        self.assertEqual(len(registry), 140)
+        self.assertEqual(len(registry), 141)
         self.assertEqual(len({entry[0] for entry in registry}), 134)
 
     def test_dcs_rows_keep_their_declared_metadata_and_family_order(self) -> None:
