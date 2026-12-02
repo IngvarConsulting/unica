@@ -1095,7 +1095,7 @@ mod medium_tests {
             resolve_bundled_tool_in(&plugin_root, None, "bsl-analyzer", "darwin-arm64", true)
                 .unwrap();
 
-        assert_eq!(install_root, plugin_root);
+        assert_eq!(install_root, plugin_root.as_path());
         assert_eq!(
             tool.program,
             plugin_root.join("bin/darwin-arm64/bsl-analyzer")
