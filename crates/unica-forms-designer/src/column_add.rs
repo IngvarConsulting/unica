@@ -161,7 +161,8 @@ pub(crate) fn apply(
         ));
     }
     verify_table(target)?;
-    let columns = child(target, "Columns")?;
+    let columns =
+        crate::codec::form_columns(target).map_err(|issue| invalid(issue.write_refusal()))?;
     let mut names = HashSet::new();
     let mut ids = HashSet::new();
     let mut max_id = 0usize;
