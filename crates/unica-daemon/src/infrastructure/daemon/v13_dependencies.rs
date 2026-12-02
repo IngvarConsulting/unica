@@ -295,9 +295,9 @@ fn install_engine(
     let name = component.name();
     let plugin = plugin_runtime::find_plugin_root(cwd)
         .ok_or_else(|| Box::new(bundled_tools::plugin_root_missing(name).refusal(None)))?;
-    let existing = bundled_tools::resolve_bundled_tool(&plugin, name, true);
+    let existing = bundled_tools::resolve_bundled_tool_with_root(&plugin, name, true);
     let reused = existing.is_ok();
-    let tool = match existing {
+    let (tool, root) = match existing {
         Ok(tool) => tool,
         Err(_) => {
             let order = engine_delivery::order_for(&plugin, name).ok_or_else(|| {
@@ -318,7 +318,7 @@ fn install_engine(
             {
                 return Err(Box::new(result));
             }
-            bundled_tools::resolve_bundled_tool(&plugin, name, true).map_err(|_| {
+            bundled_tools::resolve_bundled_tool_with_root(&plugin, name, true).map_err(|_| {
                 Box::new(refuse(
                     RefusalCode::ProviderFailed,
                     "installed engine did not pass manifest verification",
@@ -333,21 +333,28 @@ fn install_engine(
         ))
     })?;
     let path = tool.program;
-    let sha256 = path
-        .parent()
-        .and_then(|parent| {
-            let owner = open_source_directory(parent).ok()?;
-            hash_file(&owner, Path::new(path.file_name()?), cancellation)
-        })
-        .ok_or_else(|| {
-            Box::new(refuse(
-                RefusalCode::InvalidResult,
-                "the installed engine could not be read",
-            ))
-        })?;
+    let sha256 = installed_engine_hash(&root, &path, cancellation).ok_or_else(|| {
+        Box::new(refuse(
+            RefusalCode::InvalidResult,
+            "the installed engine could not be read",
+        ))
+    })?;
     Ok(
         json!({"component": name, "version": version, "path": path, "sha256": sha256, "reused": reused}),
     )
+}
+
+// The configured installation root may sit under a host alias such as macOS
+// /var. Resolve that root only; every component of the binary path below it
+// is opened relative to the retained directory without following links.
+fn installed_engine_hash(
+    root: &Path,
+    path: &Path,
+    cancellation: &CancellationToken,
+) -> Option<String> {
+    let relative = path.strip_prefix(root).ok()?;
+    let owner = open_source_directory(&normalize_path_identity(root).ok()?).ok()?;
+    hash_file(&owner, relative, cancellation)
 }
 
 fn receipt_name(component: Component, pin: &FrameworkPin) -> String {
@@ -533,6 +540,42 @@ mod tests {
             stdout_had_invalid_utf8: false,
             stderr_had_invalid_utf8: false,
         }
+    }
+
+    #[test]
+    fn engine_hash_accepts_an_alias_above_the_installation_root() {
+        use unica_workspace::test_support::{
+            create_directory_link_fixture_for_test, create_file_link_fixture_for_test,
+            FileLinkFixtureOutcome,
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().join("real");
+        let alias = temp.path().join("alias");
+        let root = alias.join("cache");
+        std::fs::create_dir_all(real.join("cache/bin")).unwrap();
+        if create_directory_link_fixture_for_test(&real, &alias).unwrap()
+            != FileLinkFixtureOutcome::Created
+        {
+            unica_process::test_support::skip_without_host_capability(
+                unica_process::test_support::HostCapability::Symlink,
+                "simulating a host directory alias requires symlink support",
+            );
+            return;
+        }
+        let program = root.join("bin/engine");
+        std::fs::write(&program, b"engine").unwrap();
+        let cancellation = CancellationToken::new();
+        assert_eq!(
+            installed_engine_hash(&root, &program, &cancellation),
+            Some(format!("{:x}", Sha256::digest(b"engine")))
+        );
+        let linked = root.join("bin/linked");
+        assert_eq!(
+            create_file_link_fixture_for_test(&program, &linked).unwrap(),
+            FileLinkFixtureOutcome::Created
+        );
+        assert_eq!(installed_engine_hash(&root, &linked, &cancellation), None);
     }
 
     /// rule: CTR.WIRE.DEPENDENCY-INSTALL
