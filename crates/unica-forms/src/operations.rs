@@ -55,6 +55,7 @@ form_operations!(
     ItemRemove => ("item.remove", FormItem, Target),
     ItemMove => ("item.move", FormItem, Values),
     AttributeAdd => ("attribute.add", Form, Items),
+    AttributeSet => ("attribute.set", FormAttribute, Values),
     AttributeRemove => ("attribute.remove", FormAttribute, Target),
     ColumnAdd => ("column.add", FormAttribute, Items),
     CommandAdd => ("command.add", Form, Items),
@@ -92,6 +93,7 @@ impl FormOperation {
             | Self::ItemRemove
             | Self::ItemMove
             | Self::AttributeAdd
+            | Self::AttributeSet
             | Self::AttributeRemove
             | Self::ColumnAdd
             | Self::CommandAdd
@@ -108,6 +110,7 @@ impl FormOperation {
             | Self::Set
             | Self::Remove
             | Self::AttributeAdd
+            | Self::AttributeSet
             | Self::AttributeRemove
             | Self::ColumnAdd
             | Self::CommandAdd
@@ -270,6 +273,12 @@ mod tests {
                 "attribute.add",
                 OperationApplicability::Form,
                 OperationSkeleton::Items,
+            ),
+            (
+                FormOperation::AttributeSet,
+                "attribute.set",
+                OperationApplicability::FormAttribute,
+                OperationSkeleton::Values,
             ),
             (
                 FormOperation::AttributeRemove,
