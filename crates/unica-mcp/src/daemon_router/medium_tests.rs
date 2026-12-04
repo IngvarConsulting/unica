@@ -788,6 +788,7 @@ fn lost_cutoff_fake(foreign: bool) -> FakeDaemon {
                         version: 2,
                         cancel_requested: false,
                         awaits_interrupted_work: false,
+                        progress: None,
                     },
                 },
             })

@@ -14383,6 +14383,7 @@ fn v5_run_dictionary_returns_directly_before_workspace_actor_admission() {
         "debug-server.stop",
         "fetch",
         "fetch.accept",
+        "test.yaxunit",
     ] {
         assert!(
             expected.remove(conditional).is_some(),

@@ -177,6 +177,49 @@ impl ProcessRunner for PinnedRunner {
         Ok((output, handoff))
     }
 
+    fn run_streaming_staged(
+        &self,
+        command: &ProcessCommand,
+        max_line_bytes: usize,
+        on_line: &mut dyn FnMut(usize, &[u8]) -> unica_process::StreamControl,
+    ) -> Result<unica_process::runner::ProcessStreamOutput, ProcessStreamFailure> {
+        let _lock = lock_for(command).map_err(ProcessStreamFailure::Run)?;
+        let answers = command.cancellation.interrupt_answers();
+        let mut last = Vec::new();
+        let mut stream = BreakawayProcessRunner.run_controlled_streaming_staged(
+            command,
+            max_line_bytes,
+            &mut |index, line| {
+                last.clear();
+                last.extend_from_slice(line);
+                match on_line(index, line) {
+                    unica_process::StreamControl::Continue => {
+                        unica_process::ProcessLineReply::Continue
+                    }
+                    unica_process::StreamControl::Stop => unica_process::ProcessLineReply::Stop,
+                }
+            },
+        )?;
+        if stream.line_error.is_none() && !stream.stopped_by_consumer {
+            let mut output = ProcessOutput {
+                status_success: stream.status_success,
+                status: stream.status.clone(),
+                stdout: String::from_utf8(last).unwrap_or_default(),
+                stderr: String::new(),
+                timed_out: stream.timed_out,
+                cancelled: stream.cancelled,
+                stdout_truncated: false,
+                stderr_truncated: false,
+                stdout_had_invalid_utf8: false,
+                stderr_had_invalid_utf8: false,
+            };
+            self.take_answer_to_interrupt(command, answers, &mut output);
+            self.note(&output);
+            stream.cancelled = output.cancelled;
+        }
+        Ok(stream)
+    }
+
     /// The runner's line protocol (`--publication-stdio`) under the same lock
     /// as its other commands; waiting for the lock is not a failed launch.
     fn run_controlled_streaming_staged(
@@ -1592,7 +1635,7 @@ source-set:
     #[test]
     fn unknown_runner_versions_are_not_probed_by_executing_an_operation() {
         assert!(check_version(VERSION).is_ok());
-        assert!(check_version("0.19.9").is_ok());
+        assert!(check_version("0.19.11").is_ok());
         for version in [
             "0.9.0",
             "0.11.3",

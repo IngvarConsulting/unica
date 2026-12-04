@@ -2885,10 +2885,10 @@ fn main() {
         std::process::exit(9);
     }
     if args.iter().any(|arg| arg == "--force") {
-        print!("{}", fs::read_to_string(cwd.join("probe-force.json")).unwrap());
+        println!("{}", fs::read_to_string(cwd.join("probe-force.json")).unwrap().lines().map(str::trim).collect::<String>());
         return;
     }
-    print!("{}", fs::read_to_string(cwd.join("probe-untracked.json")).unwrap());
+    println!("{}", fs::read_to_string(cwd.join("probe-untracked.json")).unwrap().lines().map(str::trim).collect::<String>());
     std::process::exit(3);
 }
 "##;
@@ -3279,7 +3279,7 @@ fn main() {
         "file" => "probe-file-sessions.json",
         _ => "probe-sessions.json",
     };
-    print!("{}", fs::read_to_string(cwd.join(answer)).unwrap());
+    println!("{}", fs::read_to_string(cwd.join(answer)).unwrap().lines().map(str::trim).collect::<String>());
     if !answer.starts_with("probe-loaded") {
         std::process::exit(3);
     }

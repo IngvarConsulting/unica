@@ -626,7 +626,7 @@ fn compatibility_result_before(
     timing: TaskObservationTimer,
     after_projection: impl FnOnce() -> Instant,
 ) -> Result<CallToolResult, crate::task_projection::TaskProjectionError> {
-    let projected = crate::task_projection::call_tool_result(result.result(), budget);
+    let projected = crate::task_projection::compatibility_task_result(result.result(), budget);
     // Preserve an already established exchange failure, including the phase
     // and generation that localized it. Only a snapshot can become late here.
     if matches!(result, CompatibilityTaskResult::Refusal(_)) {
@@ -703,7 +703,8 @@ fn project_compatibility_snapshot(
         snapshot.ttl_ms(),
         snapshot.poll_interval_ms(),
     )
-    .with_awaiting_interrupted_work(snapshot.awaits_interrupted_work());
+    .with_awaiting_interrupted_work(snapshot.awaits_interrupted_work())
+    .with_progress(snapshot.progress().cloned());
     crate::application::v13::task_tools::project_task_snapshot(&state, projection).unwrap_or_else(
         |_| {
             crate::application::v13::task_tools::task_tool_error_result(
@@ -1726,7 +1727,12 @@ fn project_surface_outcome(
                 .map(CallToolResponse::from)
                 .map_err(crate::task_projection::projection_error)
         }
-        SurfaceToolOutcome::Canonical(result) | SurfaceToolOutcome::TaskReceipt(result) => {
+        SurfaceToolOutcome::TaskReceipt(result) => {
+            crate::task_projection::compatibility_task_result(&result, response_budget)
+                .map(CallToolResponse::from)
+                .map_err(crate::task_projection::projection_error)
+        }
+        SurfaceToolOutcome::Canonical(result) => {
             crate::task_projection::call_tool_result(&result, response_budget)
                 .map(CallToolResponse::from)
                 .map_err(crate::task_projection::projection_error)

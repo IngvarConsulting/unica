@@ -1219,7 +1219,7 @@ fn compatibility_wait_authenticated_transport_bounds_7000_and_earlier_host_cutof
 }
 
 #[tokio::test]
-async fn compatibility_result_uses_wait_handler_and_preserves_terminal_direct_bytes() {
+async fn compatibility_result_uses_wait_handler_and_preserves_terminal_structured_content() {
     compatibility_terminal_result_case().await;
 }
 
@@ -2213,6 +2213,9 @@ async fn a_lost_submit_is_a_task_for_native_clients_and_a_task_receipt_for_other
             );
             assert_eq!(receipt["data"]["task"]["status"], "queued", "{answer}");
             assert_eq!(receipt["next"][0]["tool"], "unica.task.result", "{answer}");
+            let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains("unica.task.result"));
+            assert!(text.contains(receipt["data"]["task"]["taskId"].as_str().unwrap()));
             assert_eq!(
                 receipt["next"][0]["args"]["taskId"],
                 task_id.to_string(),
@@ -3786,10 +3789,7 @@ fn compatibility_final_projection_obeys_cutoff_and_same_result_remains_recoverab
         received + Duration::from_millis(224)
     })
     .unwrap();
-    assert_eq!(
-        serde_json::to_value(before).unwrap(),
-        serde_json::to_value(&direct).unwrap()
-    );
+    assert_eq!(before.structured_content, direct.structured_content);
     LOGGED_TASK_OBSERVATIONS.with(|logged| logged.borrow_mut().clear());
     let late = compatibility_result_before(&result, budget, received, timing, || {
         received + Duration::from_millis(226)
@@ -3819,7 +3819,7 @@ fn compatibility_final_projection_obeys_cutoff_and_same_result_remains_recoverab
     .unwrap();
     assert_eq!(
         serde_json::to_value(recovered).unwrap(),
-        serde_json::to_value(direct).unwrap()
+        serde_json::to_value(before).unwrap()
     );
 }
 
