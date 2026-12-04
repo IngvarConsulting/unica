@@ -559,6 +559,9 @@ pub struct MetadataApplyAuthority<'a>(PlatformXmlApplyAuthority<'a>);
 /// Admission-sealed authority for dormant form/resource planning.
 pub struct FormResourceApplyAuthority<'a>(PlatformXmlApplyAuthority<'a>);
 
+/// Admission-sealed authority for implementing events in a retained source set.
+pub struct EventApplyAuthority<'a>(PlatformXmlApplyAuthority<'a>);
+
 /// Admission-sealed authority for dormant DCS/MXL planning.
 pub struct DcsMxlApplyAuthority<'a>(PlatformXmlApplyAuthority<'a>);
 
@@ -613,6 +616,7 @@ macro_rules! impl_platform_xml_apply_authority {
 impl_platform_xml_apply_authority!(MetadataApplyAuthority);
 impl_platform_xml_apply_authority!(FormResourceApplyAuthority);
 impl_platform_xml_apply_authority!(DcsMxlApplyAuthority);
+impl_platform_xml_apply_authority!(EventApplyAuthority);
 
 impl XdtoApplyAuthority<'_> {
     pub fn source_set_name(&self) -> &str {
@@ -703,6 +707,7 @@ macro_rules! impl_readonly_xml_authority {
 impl_readonly_xml_authority!(MetadataApplyAuthority);
 impl_readonly_xml_authority!(FormResourceApplyAuthority);
 impl_readonly_xml_authority!(DcsMxlApplyAuthority);
+impl_readonly_xml_authority!(EventApplyAuthority);
 
 macro_rules! impl_readonly_direct_authority {
     ($name:ident) => {
@@ -1179,6 +1184,32 @@ impl ApplyAdmission {
             &[SourceSetKind::Configuration, SourceSetKind::Extension],
         )
         .map(MetadataApplyAuthority)
+    }
+
+    pub fn event_planning_authority<'a>(
+        &'a self,
+        binding: &'a ProviderRootBinding,
+    ) -> Result<EventApplyAuthority<'a>, ApplyPlanError> {
+        if binding.source_kind().is_external()
+            && binding.source_profile()
+                != unica_source_contract::format_identity::INITIAL_DESIGNER_PROFILE
+        {
+            return Err(ApplyPlanError::new(
+                ApplyPlanErrorKind::ProviderUnavailable,
+                "external events require Designer XML 2.20",
+            ));
+        }
+        self.platform_xml_family_authority(
+            binding,
+            "event implementation",
+            &[
+                SourceSetKind::Configuration,
+                SourceSetKind::Extension,
+                SourceSetKind::ExternalProcessor,
+                SourceSetKind::ExternalReport,
+            ],
+        )
+        .map(EventApplyAuthority)
     }
 
     pub fn form_resource_planning_authority<'a>(
