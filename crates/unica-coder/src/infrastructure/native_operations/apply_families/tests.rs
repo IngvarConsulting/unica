@@ -2260,6 +2260,88 @@ fn object_removal_lists_russian_derived_types_in_code() {
     }
 }
 
+#[test]
+fn object_removal_finds_the_record_set_of_its_registered_recalculation() {
+    let fixture = ApplySeamFixture::new();
+    let source = fixture.source_dir();
+    let at = "main:CalculationRegister.Payroll";
+    add_removable_object(
+        &source,
+        "CalculationRegister",
+        "CalculationRegisters",
+        "Payroll",
+    );
+    let register = source.join("CalculationRegisters/Payroll.xml");
+    let descriptor = std::fs::read_to_string(&register).unwrap().replace(
+        "</CalculationRegister>",
+        "<ChildObjects><Recalculation>WorkHours</Recalculation></ChildObjects></CalculationRegister>",
+    );
+    std::fs::write(register, descriptor).unwrap();
+    let document = source.join("Documents/Second.xml");
+    let text = std::fs::read_to_string(&document).unwrap();
+    let with_type = |name| {
+        text.replace(
+            "<Name>Total</Name>",
+            &format!("<Name>Total</Name><Type><v8:Type>cfg:{name}</v8:Type></Type>"),
+        )
+    };
+    std::fs::write(
+        &document,
+        with_type("RecalculationRecordSet.Payroll.WorkHours"),
+    )
+    .unwrap();
+    let message = refused_removal(&fixture, at);
+    assert!(
+        message.contains("`main:Document.Second.Attribute.Total` → Type"),
+        "{message}"
+    );
+
+    for type_name in [
+        "RecalculationRecordSet.PayrollArchive.WorkHours",
+        "RecalculationRecordSet.WorkHours",
+    ] {
+        std::fs::write(&document, with_type(type_name)).unwrap();
+        plan_hidden_v13_apply(
+            &seam_request(at, "object.remove", serde_json::json!({})),
+            &fixture.binding,
+            &fixture.admission(),
+        )
+        .expect("an XML type must name both the removed owner and the declared child");
+    }
+    let module = source.join("Documents/Second/Ext/ObjectModule.bsl");
+    std::fs::create_dir_all(module.parent().unwrap()).unwrap();
+    std::fs::write(
+        module,
+        "Тип(\"ПерерасчетНаборЗаписей.Payroll.WorkHours\");\n\
+         Type(\"RecalculationRecordSet.Payroll.WorkHoursArchive\");\n\
+         Type(\"RecalculationRecordSet.Payroll.Other\");\n\
+         Type(\"RecalculationRecordSet.Payroll\");\n\
+         Type(\"RecalculationRecordSet.WorkHours.Other\");\n\
+         Type(\"RecalculationRecordSet.WorkHours\");\n\
+         Тип(\"ПерерасчетНаборЗаписей.WorkHours\");",
+    )
+    .unwrap();
+    let (_, effects) = plan_hidden_v13_apply(
+        &seam_request(at, "object.remove", serde_json::json!({})),
+        &fixture.binding,
+        &fixture.admission(),
+    )
+    .expect("both documented BSL spellings only warn about the reference");
+    let warning = effects
+        .warnings()
+        .iter()
+        .find(|warning| warning["code"] == "code_references")
+        .expect("the plan warns about the reference in BSL");
+    assert_eq!(
+        warning["references"],
+        serde_json::json!([
+            {"at": "main:Document.Second.Module.Object", "line": 1},
+            {"at": "main:Document.Second.Module.Object", "line": 6},
+            {"at": "main:Document.Second.Module.Object", "line": 7},
+        ]),
+    );
+}
+
 /// Next to an expression, a reference held in a property of the schema —
 /// the value type of a parameter — still refuses the removal.
 #[test]

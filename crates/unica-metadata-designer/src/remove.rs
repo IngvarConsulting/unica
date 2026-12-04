@@ -705,6 +705,133 @@ pub fn meta_remove_search_patterns(
     patterns
 }
 
+pub(crate) fn meta_remove_searches(
+    kind: &str,
+    name: &str,
+    directory: &str,
+    descriptor: &[u8],
+) -> Result<(MetaRemoveSearch, MetaRemoveSearch), String> {
+    let mut code_patterns = meta_remove_search_patterns(kind, name, directory);
+    let nested_types = nested_removal_type_names(kind, name, descriptor)?;
+    code_patterns.extend(nested_types.xml);
+
+    // The bare `X.` of a common module is a call in code; in XML it would
+    // match a synonym such as «X.Печать» rather than the module.
+    let bare = format!("{name}.");
+    let mut metadata_patterns = code_patterns
+        .iter()
+        .filter(|pattern| **pattern != bare)
+        .cloned()
+        .collect::<Vec<_>>();
+    metadata_patterns.push(format!("{kind}.{name}"));
+
+    // A query names a table by the kind in either language: `Catalog.X`,
+    // `Справочник.X`.
+    let spellings =
+        unica_address::source_target::metadata_address_kind_spellings(kind).unwrap_or_default();
+    let mut query_patterns = metadata_patterns.clone();
+    query_patterns.extend(
+        spellings
+            .iter()
+            .map(|spelling| format!("{spelling}.{name}")),
+    );
+
+    code_patterns.extend(query_patterns.iter().cloned());
+    if kind == "CommonTemplate" {
+        // Code takes a common template by its name in a string; in XML the
+        // same text is not a reference.
+        code_patterns.push(format!("ПолучитьОбщийМакет(\"{name}\")"));
+        code_patterns.push(format!("GetCommonTemplate(\"{name}\")"));
+    }
+    for derived in meta_remove_derived_type_names(kind) {
+        code_patterns.extend(
+            meta_remove_ru_derived_type_names(
+                kind,
+                &derived,
+                spellings.get(1..).unwrap_or_default(),
+            )
+            .into_iter()
+            .map(|spelling| format!("{spelling}.{name}")),
+        );
+    }
+    code_patterns.extend(nested_types.russian_bsl);
+    code_patterns.sort();
+    code_patterns.dedup();
+    let mut code_search = MetaRemoveSearch::new(name, &code_patterns, &query_patterns);
+    code_search
+        .bsl_patterns
+        .add_short_type_names(&nested_types.short_bsl);
+    Ok((
+        MetaRemoveSearch::new(name, &metadata_patterns, &query_patterns),
+        code_search,
+    ))
+}
+
+#[derive(Default)]
+struct NestedRemovalTypeNames {
+    xml: Vec<String>,
+    russian_bsl: Vec<String>,
+    short_bsl: Vec<String>,
+}
+
+/// Designer qualifies these generated types with both the owner and the child
+/// name. The Syntax Assistant also documents short BSL names. Since two
+/// owners can declare the same child name, the short name is only a warning.
+fn nested_removal_type_names(
+    kind: &str,
+    name: &str,
+    descriptor: &[u8],
+) -> Result<NestedRemovalTypeNames, String> {
+    use crate::xml_model::MD_CLASSES_NS;
+
+    let (child_kind, english, russian) = match kind {
+        "CalculationRegister" => (
+            "Recalculation",
+            "RecalculationRecordSet",
+            "ПерерасчетНаборЗаписей",
+        ),
+        "IntegrationService" => (
+            "IntegrationServiceChannel",
+            "IntegrationServiceChannelManager",
+            "КаналСервисаИнтеграцииМенеджер",
+        ),
+        _ => return Ok(NestedRemovalTypeNames::default()),
+    };
+
+    let (_, document) = unica_xml_format::read::parse_metadata_image(descriptor)?;
+    let owner = document
+        .root_element()
+        .children()
+        .find(|node| node.has_tag_name((MD_CLASSES_NS, kind)))
+        .filter(|node| declared_name(*node).as_deref() == Some(name))
+        .ok_or_else(|| format!("the descriptor does not identify {kind}.{name}"))?;
+    let children = owner
+        .children()
+        .find(|node| node.has_tag_name((MD_CLASSES_NS, "ChildObjects")));
+    let names = children
+        .into_iter()
+        .flat_map(|children| children.children())
+        .filter(|child| child.has_tag_name((MD_CLASSES_NS, child_kind)))
+        .filter_map(|child| {
+            if child_kind == "Recalculation" {
+                // Recalculations have their own files; the parent lists their names.
+                child.text().map(|text| text.trim().to_owned())
+            } else {
+                // An integration service declares the whole channel inline.
+                declared_name(child)
+            }
+        })
+        .filter(|child| unica_metadata::identifier::is_1c_identifier(child));
+    let mut types = NestedRemovalTypeNames::default();
+    for child in names {
+        types.xml.push(format!("{english}.{name}.{child}"));
+        types.russian_bsl.push(format!("{russian}.{name}.{child}"));
+        types.short_bsl.push(format!("{english}.{child}"));
+        types.short_bsl.push(format!("{russian}.{child}"));
+    }
+    Ok(types)
+}
+
 /// The types the platform derives from an object of the kind, as its own
 /// descriptor declares them in `xr:GeneratedType`: `CatalogRef`,
 /// `InformationRegisterRecordSet`, `Characteristic` and the others, and the
@@ -744,6 +871,15 @@ pub fn meta_remove_ru_derived_type_names(
         "BusinessProcessRoutePointRef" => {
             return vec!["ТочкаМаршрутаБизнесПроцессаСсылка".to_string()]
         }
+        "AccountingRegisterExtDimensions" => return vec!["РегистрБухгалтерииСубконто".into()],
+        "ChartOfAccountsExtDimensionTypes" => return vec!["ПланСчетовВидыСубконто".into()],
+        "ChartOfAccountsExtDimensionTypesRow" => return vec!["ПланСчетовВидыСубконтоСтрока".into()],
+        "DisplacingCalculationTypes" => return vec!["ВытесняющиеВидыРасчета".into()],
+        "DisplacingCalculationTypesRow" => return vec!["ВытесняющиеВидыРасчетаСтрока".into()],
+        "BaseCalculationTypes" => return vec!["БазовыеВидыРасчета".into()],
+        "BaseCalculationTypesRow" => return vec!["БазовыеВидыРасчетаСтрока".into()],
+        "LeadingCalculationTypes" => return vec!["ВедущиеВидыРасчета".into()],
+        "LeadingCalculationTypesRow" => return vec!["ВедущиеВидыРасчетаСтрока".into()],
         _ => {}
     }
     let suffix = match derived.strip_prefix(obj_type) {
@@ -1212,6 +1348,9 @@ struct MetaRemovePattern {
     /// The bare common-module pattern `X.` must not follow a dot, where it
     /// names a member of another object.
     bare: bool,
+    /// A documented short type name must not match the beginning of a
+    /// qualified name for a different owner with the same name as the child.
+    terminal: bool,
 }
 
 enum MetaRemoveFinder {
@@ -1240,6 +1379,14 @@ impl MetaRemovePatterns {
         })
     }
 
+    fn add_short_type_names(&mut self, names: &[String]) {
+        self.0
+            .extend(Self::for_bsl(names).0.into_iter().map(|mut pattern| {
+                pattern.terminal = true;
+                pattern
+            }));
+    }
+
     fn with_finder(patterns: &[String], finder: impl Fn(&str) -> MetaRemoveFinder) -> Self {
         Self(
             patterns
@@ -1248,6 +1395,7 @@ impl MetaRemovePatterns {
                     finder: finder(pattern),
                     open_end: pattern.ends_with('.'),
                     bare: pattern.ends_with('.') && !pattern[..pattern.len() - 1].contains('.'),
+                    terminal: false,
                 })
                 .collect(),
         )
@@ -1268,6 +1416,7 @@ impl MetaRemovePattern {
             let before = text[..start].chars().next_back();
             let after = text[end..].chars().next();
             !before.is_some_and(|ch| identifier(ch) || (self.bare && ch == '.'))
+                && (!self.terminal || after != Some('.'))
                 && (self.open_end || !after.is_some_and(identifier))
         };
         match &self.finder {
@@ -1298,6 +1447,105 @@ mod tests {
     fn catalog_code_search(name: &str) -> MetaRemoveSearch {
         let patterns = meta_remove_search_patterns("Catalog", name, "Catalogs");
         MetaRemoveSearch::new(name, &patterns, &[])
+    }
+
+    #[test]
+    fn ws_reference_manager_matches_its_whole_type_name() {
+        let (metadata, code) = meta_remove_searches("WSReference", "Payment", "WSReferences", b"")
+            .expect("WS references have no nested types");
+        let descriptor = Path::new("Documents/Invoice.xml");
+        let text = "<Document><Properties><Type>cfg:WSReferenceManager.Payment</Type></Properties></Document>";
+        assert_eq!(
+            meta_remove_references("main", descriptor, text, &metadata).len(),
+            1
+        );
+
+        let module = Path::new("CommonModules/Calls/Ext/Module.bsl");
+        let text = "Тип(\"WSReferenceManager.Payment\");\n\
+                    Тип(\"WSСсылкаМенеджер.Payment\");\n\
+                    Тип(\"WSReferenceManager.PaymentArchive\");";
+        assert_eq!(
+            lines(&meta_remove_references("main", module, text, &code)),
+            vec![1, 2]
+        );
+    }
+
+    #[test]
+    fn integration_channel_manager_matches_the_declared_channel_of_the_removed_service() {
+        let service = br#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses">
+          <IntegrationService><Properties><Name>Bus</Name></Properties><ChildObjects>
+            <IntegrationServiceChannel><Properties><Name>Inbox</Name></Properties></IntegrationServiceChannel>
+          </ChildObjects></IntegrationService>
+        </MetaDataObject>"#;
+        let (metadata, code) =
+            meta_remove_searches("IntegrationService", "Bus", "IntegrationServices", service)
+                .expect("the service declares Inbox inline");
+        let descriptor = Path::new("Documents/Invoice.xml");
+        for (type_name, expected) in [
+            ("IntegrationServiceChannelManager.Bus.Inbox", 1),
+            ("IntegrationServiceChannelManager.Bus.InboxArchive", 0),
+            ("IntegrationServiceChannelManager.BusArchive.Inbox", 0),
+            ("IntegrationServiceChannelManager.Bus.Outbox", 0),
+            ("IntegrationServiceChannelManager.Inbox", 0),
+        ] {
+            let text = format!(
+                "<Document><Properties><Type>cfg:{type_name}</Type></Properties></Document>"
+            );
+            assert_eq!(
+                meta_remove_references("main", descriptor, &text, &metadata).len(),
+                expected,
+                "{type_name}"
+            );
+        }
+        let module = Path::new("CommonModules/Calls/Ext/Module.bsl");
+        let text = "Тип(\"КаналСервисаИнтеграцииМенеджер.Bus.Inbox\");\n\
+                    Тип(\"КаналСервисаИнтеграцииМенеджер.BusArchive.Inbox\");\n\
+                    Тип(\"КаналСервисаИнтеграцииМенеджер.Inbox\");\n\
+                    Type(\"IntegrationServiceChannelManager.Inbox\");\n\
+                    Type(\"IntegrationServiceChannelManager.Inbox.Channel\");";
+        assert_eq!(
+            lines(&meta_remove_references("main", module, text, &code)),
+            vec![1, 3, 4]
+        );
+    }
+
+    #[test]
+    fn russian_irregular_derived_names_match_in_code() {
+        for (kind, directory, aliases) in [
+            (
+                "AccountingRegister",
+                "AccountingRegisters",
+                &["РегистрБухгалтерииСубконто"][..],
+            ),
+            (
+                "ChartOfAccounts",
+                "ChartsOfAccounts",
+                &["ПланСчетовВидыСубконто", "ПланСчетовВидыСубконтоСтрока"][..],
+            ),
+            (
+                "ChartOfCalculationTypes",
+                "ChartsOfCalculationTypes",
+                &[
+                    "ВытесняющиеВидыРасчета",
+                    "ВытесняющиеВидыРасчетаСтрока",
+                    "БазовыеВидыРасчета",
+                    "БазовыеВидыРасчетаСтрока",
+                    "ВедущиеВидыРасчета",
+                    "ВедущиеВидыРасчетаСтрока",
+                ][..],
+            ),
+        ] {
+            let (_, code) = meta_remove_searches(kind, "Payroll", directory, b"").unwrap();
+            let module = Path::new("CommonModules/Calls/Ext/Module.bsl");
+            for alias in aliases {
+                let text = format!("Тип(\"{alias}.PayrollArchive\");\nТип(\"{alias}.Payroll\");");
+                assert_eq!(
+                    lines(&meta_remove_references("main", module, &text, &code)),
+                    vec![2],
+                    "{alias}"
+                );
+            }
+        }
     }
 
     #[test]
