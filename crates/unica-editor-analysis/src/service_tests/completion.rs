@@ -39,6 +39,7 @@ impl LspCompletion for ScriptedCompletion {
             completion: Some(Completion {
                 items: vec![
                     CompletionItem {
+                        recommendation: None,
                         label: "Сумма".into(),
                         kind: CompletionKind::Variable,
                         rank: 0,
@@ -46,6 +47,7 @@ impl LspCompletion for ScriptedCompletion {
                         method: None,
                     },
                     CompletionItem {
+                        recommendation: None,
                         label: "Пересчитать".into(),
                         kind: CompletionKind::Method,
                         rank: 1,
@@ -135,7 +137,7 @@ fn completion_asks_about_the_buffer_and_replaces_the_typed_name() {
             }
         )
     );
-    assert_eq!(items[0].sort_text, "0сумма");
+    assert_eq!(items[0].sort_text, "00сумма");
     assert_eq!(items[1].kind, V5LspCompletionKind::Method);
     assert_eq!(
         items[1].data,

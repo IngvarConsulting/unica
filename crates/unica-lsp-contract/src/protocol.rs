@@ -466,6 +466,14 @@ pub struct V5LspCompletionData {
     pub common_module: Option<String>,
 }
 
+/// Стабильная группа выдачи и объяснение для приглушённого кандидата.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct V5LspCompletionRecommendation {
+    pub group: u8,
+    pub reason: String,
+}
+
 /// Элемент дополнения.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -473,6 +481,8 @@ pub struct V5LspCompletionItem {
     pub label: String,
     pub kind: V5LspCompletionKind,
     pub sort_text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommendation: Option<V5LspCompletionRecommendation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

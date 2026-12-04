@@ -38,6 +38,34 @@ pub struct EditorSymbol {
     pub children: Vec<EditorSymbol>,
 }
 
+impl EditorSymbol {
+    /// The editor label for a method, retaining by-value and default parameters.
+    pub fn signature_label(&self) -> String {
+        let parameters = self
+            .parameters
+            .iter()
+            .map(|parameter| {
+                let mut text = String::new();
+                if parameter.by_value {
+                    text.push_str("Знач ");
+                }
+                text.push_str(&parameter.name);
+                if let Some(default) = &parameter.default_value {
+                    text.push_str(" = ");
+                    text.push_str(default);
+                }
+                text
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut label = format!("{}({parameters})", self.name);
+        if self.is_export {
+            label.push_str(" Экспорт");
+        }
+        label
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FoldKind {
     Region,
