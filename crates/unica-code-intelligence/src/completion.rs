@@ -135,14 +135,16 @@ pub fn completion(
             }
         }
     } else if let Some(chain) = &site.call_receiver {
-        let resolver = ModuleReturnResolver {
-            sources,
-            module_names: sources.metadata_names("CommonModule"),
-        };
         if let Some(ty) = platform_chain(&parsed, offset, chain, sources) {
             platform_items(ty, &mut items);
-        } else if let Some(module) = resolver.resolve(chain, &parsed, MAX_INFERENCE_DEPTH) {
-            common_module_items(sources, &module, &mut items);
+        } else if !completion_metadata::called_members(chain, sources, &mut items) {
+            let resolver = ModuleReturnResolver {
+                sources,
+                module_names: sources.metadata_names("CommonModule"),
+            };
+            if let Some(module) = resolver.resolve(chain, &parsed, MAX_INFERENCE_DEPTH) {
+                common_module_items(sources, &module, &mut items);
+            }
         }
     } else {
         match &site.receiver {
@@ -380,6 +382,7 @@ fn members_of(
     // `Объект.Товары.` gives no columns: a tabular section is a collection.
     // A loop variable over it does (see `object_of`).
     let [single] = path else {
+        completion_metadata::path_members(path, sources, items);
         return;
     };
     if local_record {
@@ -396,6 +399,7 @@ fn members_of(
         for name in sources.metadata_names(kind) {
             items.push(&name, CompletionKind::Class, 0, None, None);
         }
+        completion_metadata::collection_items(single, sources, items);
         return;
     }
     if let Some(ty) = sources.platform_catalog().and_then(|catalog| {
@@ -423,6 +427,9 @@ fn members_of(
 #[path = "completion_records.rs"]
 mod completion_records;
 
+#[path = "completion_metadata.rs"]
+mod completion_metadata;
+
 fn platform_chain<'a>(
     parsed: &ParsedModule<'_>,
     offset: usize,
@@ -436,29 +443,37 @@ fn platform_chain<'a>(
     }
     let mut ty = catalog.type_by_name(&parsed.assigned_constructor(offset, &root.name)?)?;
     for step in steps {
-        let TypeName::Context(id) = (if step.call {
-            let method = ty.method(&step.name)?;
-            let mut variants = method.variants.iter();
-            let [result] = variants.next()?.returns.as_slice() else {
-                return None;
-            };
-            if !variants.all(
-                |variant| matches!(variant.returns.as_slice(), [other] if other.ty == result.ty),
-            ) {
-                return None;
-            }
-            &result.ty
-        } else {
-            let [result] = ty.property(&step.name)?.types.as_slice() else {
-                return None;
-            };
-            &result.ty
-        }) else {
-            return None;
-        };
-        ty = catalog.type_by_id(id)?;
+        ty = platform_member_type(catalog, ty, &step.name, step.call)?;
     }
     Some(ty)
+}
+
+fn platform_member_type<'a>(
+    catalog: &'a PlatformCatalog,
+    ty: &'a PlatformType,
+    name: &str,
+    call: bool,
+) -> Option<&'a PlatformType> {
+    let TypeName::Context(id) = (if call {
+        let mut variants = ty.method(name)?.variants.iter();
+        let [result] = variants.next()?.returns.as_slice() else {
+            return None;
+        };
+        if !variants
+            .all(|variant| matches!(variant.returns.as_slice(), [other] if other.ty == result.ty))
+        {
+            return None;
+        }
+        &result.ty
+    } else {
+        let [result] = ty.property(name)?.types.as_slice() else {
+            return None;
+        };
+        &result.ty
+    }) else {
+        return None;
+    };
+    catalog.type_by_id(id)
 }
 
 fn platform_items(ty: &PlatformType, items: &mut Items) {
@@ -467,6 +482,11 @@ fn platform_items(ty: &PlatformType, items: &mut Items) {
         items.push(&method.en, CompletionKind::Method, 0, None, None);
     }
     for property in &ty.properties {
+        if completion_metadata::placeholder(&property.ru)
+            || completion_metadata::placeholder(&property.en)
+        {
+            continue;
+        }
         items.push(&property.ru, CompletionKind::Property, 1, None, None);
         items.push(&property.en, CompletionKind::Property, 1, None, None);
     }

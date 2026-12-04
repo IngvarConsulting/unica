@@ -472,3 +472,114 @@ fn signature_help_uses_the_live_argument_and_the_resolved_common_module() {
     assert_eq!(second.parameters, ["Первый", "Второй = 2"]);
     assert!(signature_help(common_text, after(common_text, "ОбщМод.Метод()"), &sources).is_none());
 }
+
+#[test]
+fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
+    use unica_bsl_types::{Method, Property, Signature, TypeRef};
+
+    let link = |id: &str| TypeRef {
+        ty: TypeName::Context(id.to_owned()),
+        element: None,
+    };
+    let property = |ru: &str, en: &str, id: &str| Property {
+        ru: ru.to_owned(),
+        en: en.to_owned(),
+        types: vec![link(id)],
+        read_only: true,
+        contexts: vec![],
+    };
+    let method = |ru: &str, en: &str, id: &str| Method {
+        ru: ru.to_owned(),
+        en: en.to_owned(),
+        variants: vec![Signature {
+            name: String::new(),
+            params: vec![],
+            returns: vec![link(id)],
+        }],
+        contexts: vec![],
+        server_call: false,
+    };
+    let ty = |id: &str, en: &str, properties, methods| PlatformType {
+        id: id.to_owned(),
+        ru: String::new(),
+        en: en.to_owned(),
+        properties,
+        methods,
+        constructors: vec![],
+        events: vec![],
+        collection_element: vec![],
+        contexts: vec![],
+    };
+    let mut sources = sources();
+    sources.catalog = Some(PlatformCatalog {
+        platform: "fixture".into(),
+        generator: 0,
+        types: vec![
+            ty(
+                "collection",
+                "CatalogsManager",
+                vec![property("<Имя>", "<Name>", "manager")],
+                vec![],
+            ),
+            ty(
+                "manager",
+                "CatalogManager.<Name>",
+                vec![],
+                vec![method("НайтиПоКоду", "FindByCode", "ref")],
+            ),
+            ty(
+                "object",
+                "CatalogObject.<Name>",
+                vec![],
+                vec![method("Ссылка", "Ref", "ref")],
+            ),
+            ty(
+                "objects/Global context",
+                "Global context",
+                vec![property("Справочники", "Catalogs", "collection")],
+                vec![],
+            ),
+            ty(
+                "ref",
+                "CatalogRef.<Name>",
+                vec![],
+                vec![method("ПолучитьОбъект", "GetObject", "object")],
+            ),
+        ],
+    });
+    for (expr, expected) in [
+        ("Справочники.", "Номенклатура"),
+        ("Справочники.Номенклатура.", "НайтиПоКоду"),
+        (r#"Catalogs.номенклатура.FindByCode("1")."#, "GetObject"),
+        (
+            r#"Справочники.Номенклатура.НайтиПоКоду("1").ПолучитьОбъект()."#,
+            "Артикул",
+        ),
+    ] {
+        let text = format!(
+            "Процедура Пример()
+    {expr}
+КонецПроцедуры"
+        );
+        let result = completion(&text, after(&text, expr), &sources).unwrap();
+        assert!(
+            labels(&result).contains(&expected),
+            "{expr}: {:?}",
+            labels(&result)
+        );
+    }
+    for expr in [
+        "Справочники.Отсутствует.",
+        r#"Справочники.Валюты.НайтиПоКоду("1").Неизвестно()."#,
+    ] {
+        let text = format!(
+            "Процедура Пример()
+    {expr}
+КонецПроцедуры"
+        );
+        assert!(completion(&text, after(&text, expr), &sources)
+            .unwrap()
+            .items
+            .is_empty());
+    }
+}

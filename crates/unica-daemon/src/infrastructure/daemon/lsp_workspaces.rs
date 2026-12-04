@@ -15,6 +15,7 @@ use std::path::Path;
 use std::sync::{Arc, Weak};
 use std::time::Instant;
 use unica_address::address::QualifiedAddress;
+use unica_address::source_target::MetadataAddress;
 #[cfg(test)]
 use unica_code_intelligence::completion::PlatformMember;
 use unica_code_intelligence::completion::{CompletionMethod, PlatformCompletion};
@@ -383,9 +384,10 @@ impl ProductCompletion {
         Ok(None)
     }
 
-    fn dependency_module_names(
+    fn dependency_metadata_names(
         &self,
         levels: &[Vec<String>],
+        kind: &str,
         cancellation: &CancellationToken,
     ) -> Result<Vec<String>, ViewError> {
         let mut names = Vec::new();
@@ -400,9 +402,48 @@ impl ProductCompletion {
             let index = descriptors
                 .artifacts()
                 .registrations(descriptors.retained_root(), &checkpoint)?;
-            names.extend(index.names_for_kind("CommonModule", &checkpoint)?);
+            names.extend(index.names_for_kind(kind, &checkpoint)?);
         }
         Ok(names)
+    }
+
+    fn dependency_metadata_descriptor(
+        &self,
+        levels: &[Vec<String>],
+        kind: &str,
+        name: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<Vec<u8>>, ViewError> {
+        let target = MetadataAddress::parse_logical(&format!("{kind}.{name}"))
+            .map_err(|_| completion_dependency_unavailable())?;
+        let checkpoint = || completion_dependency_checkpoint(cancellation);
+        for level in levels {
+            let mut found = None;
+            for dependency in level {
+                checkpoint()?;
+                let (_, binding, artifacts) = self
+                    .space
+                    .bound(dependency)
+                    .map_err(|_| completion_dependency_unavailable())?;
+                let source = self.space.saved_read(binding).with_artifacts(artifacts);
+                let index = source
+                    .artifacts()
+                    .registrations(source.retained_root(), &checkpoint)?;
+                if index.contains(kind, name, &checkpoint)? {
+                    if found.is_some() {
+                        return Err(ViewError::new(
+                            RefusalCode::InvalidState,
+                            "ambiguous metadata object in dependencies",
+                        ));
+                    }
+                    found = Some(source.metadata_descriptor(&target)?);
+                }
+            }
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+        Ok(None)
     }
 
     fn sources<'a>(
@@ -463,9 +504,18 @@ impl ProductCompletion {
                 cancellation,
             )
         };
-        let dependency_module_names = || {
-            self.dependency_module_names(
+        let dependency_names = |kind: &str| {
+            self.dependency_metadata_names(
                 dependency_levels().as_ref().map_err(Clone::clone)?,
+                kind,
+                cancellation,
+            )
+        };
+        let dependency_descriptor = |kind: &str, name: &str| {
+            self.dependency_metadata_descriptor(
+                dependency_levels().as_ref().map_err(Clone::clone)?,
+                kind,
+                name,
                 cancellation,
             )
         };
@@ -477,7 +527,8 @@ impl ProductCompletion {
             cancellation,
             DependencyModules {
                 text: &dependency_module,
-                names: &dependency_module_names,
+                names: &dependency_names,
+                descriptor: &dependency_descriptor,
             },
         )?;
         let value = answer(&sources);
@@ -591,7 +642,6 @@ impl LspCompletion for ProductCompletion {
                 cancellation,
             )
         };
-        let dependency_module_names = || Ok(Vec::new());
         let sources = self
             .sources(
                 session,
@@ -601,7 +651,8 @@ impl LspCompletion for ProductCompletion {
                 cancellation,
                 DependencyModules {
                     text: &dependency_module,
-                    names: &dependency_module_names,
+                    names: &|_| Ok(Vec::new()),
+                    descriptor: &|_, _| Ok(None),
                 },
             )
             .ok()?;

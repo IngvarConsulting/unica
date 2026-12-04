@@ -106,7 +106,8 @@ impl PlatformContexts {
 
 pub(super) struct DependencyModules<'a> {
     pub(super) text: &'a dyn Fn(&str) -> Result<Option<String>, ViewError>,
-    pub(super) names: &'a dyn Fn() -> Result<Vec<String>, ViewError>,
+    pub(super) names: &'a dyn Fn(&str) -> Result<Vec<String>, ViewError>,
+    pub(super) descriptor: &'a dyn Fn(&str, &str) -> Result<Option<Vec<u8>>, ViewError>,
 }
 
 /// What completion of one module knows beyond its text, read as the session
@@ -167,25 +168,25 @@ impl CompletionSources for SessionSources<'_> {
     }
 
     fn metadata_names(&self, kind: &str) -> Vec<String> {
-        let Some(index) = self.registrations() else {
-            return Vec::new();
-        };
-        let local = index.names_for_kind(kind, &|| self.checkpoint());
-        self.missed.set(self.missed.get() || local.is_err());
-        let mut names = local.unwrap_or_default();
-        if kind == "CommonModule" {
-            match (self.dependencies.names)() {
-                Ok(dependencies) => {
-                    let mut seen: std::collections::HashSet<_> =
-                        names.iter().map(|name| name.to_lowercase()).collect();
-                    names.extend(
-                        dependencies
-                            .into_iter()
-                            .filter(|name| seen.insert(name.to_lowercase())),
-                    );
-                }
-                Err(_) => self.missed.set(true),
+        let mut names = self
+            .registrations()
+            .and_then(|index| {
+                let local = index.names_for_kind(kind, &|| self.checkpoint());
+                self.missed.set(self.missed.get() || local.is_err());
+                local.ok()
+            })
+            .unwrap_or_default();
+        match (self.dependencies.names)(kind) {
+            Ok(dependencies) => {
+                let mut seen: std::collections::HashSet<_> =
+                    names.iter().map(|name| name.to_lowercase()).collect();
+                names.extend(
+                    dependencies
+                        .into_iter()
+                        .filter(|name| seen.insert(name.to_lowercase())),
+                );
             }
+            Err(_) => self.missed.set(true),
         }
         names
     }
@@ -206,11 +207,18 @@ impl CompletionSources for SessionSources<'_> {
 
     fn object_members(&self, kind: &str, name: &str) -> Option<ObjectMembers> {
         let target = MetadataAddress::parse_logical(&format!("{kind}.{name}")).ok()?;
-        let members = self
-            .descriptors
-            .metadata_descriptor(&target)
+        let registered = self
+            .registrations()?
+            .contains(kind, name, &|| self.checkpoint());
+        let descriptor = match registered {
+            Ok(true) => self.descriptors.metadata_descriptor(&target).map(Some),
+            Ok(false) => (self.dependencies.descriptor)(kind, name),
+            Err(error) => Err(error),
+        };
+        let members = descriptor
             .ok()
-            .and_then(|descriptor| object_members(&descriptor));
+            .flatten()
+            .and_then(|bytes| object_members(&bytes));
         self.missed.set(self.missed.get() || members.is_none());
         members
     }
