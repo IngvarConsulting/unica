@@ -56,6 +56,7 @@ pub trait MetadataPlanningRead {
     fn removal_observations(&self) -> crate::remove::RemoveObservationHooks {
         crate::remove::RemoveObservationHooks::NONE
     }
+    fn report_removal_scan(&self, _done: usize, _total: usize) {}
 }
 /// The `LanguageCode` of every language the staged configuration registers.
 fn staged_language_codes(
@@ -1348,34 +1349,52 @@ fn stage_object_remove<R: MetadataPlanningRead>(
     // exchange plan and functional option content — lose its entries with it.
     let mut cleaned = Vec::new();
     let mut cleaned_files = Vec::new();
-    for relative in &files {
-        let extension = relative
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .unwrap_or("");
-        let search = if extension.eq_ignore_ascii_case("xml") {
-            &metadata_search
-        } else if extension.eq_ignore_ascii_case("bsl") {
-            &code_search
-        } else {
-            continue;
-        };
-        let absolute = root.join(relative);
-        let skipped = meta_remove_should_skip_file(
-            &absolute,
-            root,
-            &descriptor_absolute,
-            &object_dir,
-            true,
-            true,
-        );
-        let composition =
-            meta_remove_composition(relative).filter(|_| !absolute.starts_with(&object_dir));
-        // A form's command interface places commands into command groups.
-        let form_groups = kind == "CommandGroup" && meta_remove_is_form(relative);
-        if skipped && composition.is_none() && !form_groups {
-            continue;
-        }
+    let reference_inputs = files
+        .iter()
+        .filter_map(|relative| {
+            let extension = relative
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .unwrap_or("");
+            let search = if extension.eq_ignore_ascii_case("xml") {
+                &metadata_search
+            } else if extension.eq_ignore_ascii_case("bsl") {
+                &code_search
+            } else {
+                return None;
+            };
+            let absolute = root.join(relative);
+            let skipped = meta_remove_should_skip_file(
+                &absolute,
+                root,
+                &descriptor_absolute,
+                &object_dir,
+                true,
+                true,
+            );
+            let composition =
+                meta_remove_composition(relative).filter(|_| !absolute.starts_with(&object_dir));
+            // A form's command interface places commands into command groups.
+            let form_groups = kind == "CommandGroup" && meta_remove_is_form(relative);
+            (!skipped || composition.is_some() || form_groups).then_some((
+                relative,
+                search,
+                skipped,
+                composition,
+                form_groups,
+            ))
+        })
+        .collect::<Vec<_>>();
+    let total = reference_inputs.len();
+    if total > 0 {
+        reader.report_removal_scan(0, total);
+    }
+    // Keep work observations bounded on large configurations. The final
+    // count records completion of the scan, before any other planning work.
+    let report_interval = total.div_ceil(100).max(1);
+    for (index, (relative, search, skipped, composition, form_groups)) in
+        reference_inputs.into_iter().enumerate()
+    {
         let bytes = staged
             // #1119: every XML and BSL file of the reference scan is read
             // whole; a large module must not refuse the removal.
@@ -1432,16 +1451,19 @@ fn stage_object_remove<R: MetadataPlanningRead>(
                 text = updated;
             }
         }
-        if skipped {
-            continue;
-        }
-        for reference in meta_remove_references(source_set, relative, &text, search) {
-            match reference {
-                MetaRemoveReference::Metadata { at, property } => {
-                    metadata_references.push(format!("`{at}` → {property}"));
+        if !skipped {
+            for reference in meta_remove_references(source_set, relative, &text, search) {
+                match reference {
+                    MetaRemoveReference::Metadata { at, property } => {
+                        metadata_references.push(format!("`{at}` → {property}"));
+                    }
+                    MetaRemoveReference::Code { at, line } => code_references.push((at, line)),
                 }
-                MetaRemoveReference::Code { at, line } => code_references.push((at, line)),
             }
+        }
+        let done = index + 1;
+        if done == total || done.is_multiple_of(report_interval) {
+            reader.report_removal_scan(done, total);
         }
     }
     if !metadata_references.is_empty() {

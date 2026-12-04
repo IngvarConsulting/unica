@@ -1998,6 +1998,7 @@ pub fn plan_hidden_v13_apply(
             support: Vec::new(),
             remove_support: false,
         },
+        None,
     )
 }
 
@@ -2028,6 +2029,7 @@ pub fn plan_hidden_v13_apply_with_person_chosen_support(
             support: vec![change],
             remove_support: false,
         },
+        None,
     )
 }
 
@@ -2059,8 +2061,9 @@ pub fn plan_hidden_v13_apply_with_person_choices(
     binding: &ProviderRootBinding,
     admission: &ApplyAdmission,
     chosen: PersonChosenChanges<'_>,
+    observe_removal_scan: Option<&dyn Fn(usize, usize)>,
 ) -> Result<(ApplyStagedState, PlannedApplyEffects), ApplyPlanError> {
-    plan_apply(request, binding, admission, chosen)
+    plan_apply(request, binding, admission, chosen, observe_removal_scan)
 }
 
 fn plan_apply(
@@ -2068,6 +2071,7 @@ fn plan_apply(
     binding: &ProviderRootBinding,
     admission: &ApplyAdmission,
     chosen: PersonChosenChanges<'_>,
+    observe_removal_scan: Option<&dyn Fn(usize, usize)>,
 ) -> Result<(ApplyStagedState, PlannedApplyEffects), ApplyPlanError> {
     let PersonChosenChanges {
         mode_raise,
@@ -2410,8 +2414,18 @@ fn plan_apply(
                     })
                     .collect::<Vec<_>>();
                 let authority = admission.metadata_planning_authority(binding)?;
-                let planned =
-                    unica_metadata_designer::planner::plan_metadata_batch(&crate::infrastructure::native_operations::meta::template_source::MetadataPlanningReadAdapter::new(&authority),unica_metadata_designer::planner::TemplateSeedEmitter(unica_templates_designer::mxl_root::empty_spreadsheet_document_xml),&mut staged.proposal(), &authority, &operations, &code_type_plan)?;
+                let source = crate::infrastructure::native_operations::meta::template_source::MetadataPlanningReadAdapter::new(&authority)
+                    .with_removal_scan_observer(observe_removal_scan);
+                let planned = unica_metadata_designer::planner::plan_metadata_batch(
+                    &source,
+                    unica_metadata_designer::planner::TemplateSeedEmitter(
+                        unica_templates_designer::mxl_root::empty_spreadsheet_document_xml,
+                    ),
+                    &mut staged.proposal(),
+                    &authority,
+                    &operations,
+                    &code_type_plan,
+                )?;
                 provisional.extend(planned);
             }
             ParsedApplyOperation::FormResource(_) => {
