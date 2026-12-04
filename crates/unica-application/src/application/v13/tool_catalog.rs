@@ -784,6 +784,7 @@ mod tests {
             names,
             [
                 "infobase.check",
+                "test.yaxunit",
                 "infobase.create",
                 "push",
                 "pull",
@@ -1303,6 +1304,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 "infobase.check",
+                "test.yaxunit",
                 "infobase.create",
                 "push",
                 "pull",
@@ -1430,6 +1432,7 @@ mod tests {
             names,
             [
                 "infobase.check",
+                "test.yaxunit",
                 "infobase.create",
                 "push",
                 "pull",
@@ -1476,6 +1479,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 "infobase.check",
+                "test.yaxunit",
                 "infobase.create",
                 "push",
                 "pull",
