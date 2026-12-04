@@ -119,6 +119,7 @@ fn read_contained_regular_file(source_root: &Path, relative_path: &Path) -> Resu
 pub(crate) struct MetadataPlanningReadAdapter<'a> {
     authority: &'a dyn unica_source_contract::proposal::ApplySourceAuthority,
     ordinary: unica_workspace::discovery::ProjectDiscoveryReader,
+    observe_removal_scan: Option<&'a dyn Fn(usize, usize)>,
 }
 impl<'a> MetadataPlanningReadAdapter<'a> {
     pub(crate) fn new(
@@ -129,7 +130,16 @@ impl<'a> MetadataPlanningReadAdapter<'a> {
             ordinary: unica_workspace::discovery::ProjectDiscoveryReader::new(
                 &authority.workspace_context().cwd,
             ),
+            observe_removal_scan: None,
         }
+    }
+
+    pub(crate) fn with_removal_scan_observer(
+        mut self,
+        observe: Option<&'a dyn Fn(usize, usize)>,
+    ) -> Self {
+        self.observe_removal_scan = observe;
+        self
     }
 }
 impl unica_metadata_designer::planner::MetadataPlanningRead for MetadataPlanningReadAdapter<'_> {
@@ -185,6 +195,11 @@ impl unica_metadata_designer::planner::MetadataPlanningRead for MetadataPlanning
     }
     fn removal_observations(&self) -> unica_metadata_designer::remove::RemoveObservationHooks {
         super::remove::observation_hooks()
+    }
+    fn report_removal_scan(&self, done: usize, total: usize) {
+        if let Some(observe) = self.observe_removal_scan {
+            observe(done, total);
+        }
     }
 }
 

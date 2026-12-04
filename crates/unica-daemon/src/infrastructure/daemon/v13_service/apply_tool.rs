@@ -202,6 +202,15 @@ impl CanonicalV13ReadService {
             Vec<crate::domain::apply::ApplyOp>,
         )> = Vec::new();
         let mut remove_support = false;
+        let report_removal_scan = |done, total| {
+            cancellation.publish_task_progress(json!({
+                "phase": {"id": "scan_references"},
+                "count": {"done": done, "total": total, "unit": "files"},
+            }));
+        };
+        let observe_removal_scan = cancellation
+            .observes_task_progress()
+            .then_some(&report_removal_scan as &dyn Fn(usize, usize));
         let planned = loop {
             if let Some(creation) = &creation {
                 break families::plan_source_creation(creation, &admission);
@@ -223,6 +232,7 @@ impl CanonicalV13ReadService {
                         .collect(),
                     remove_support,
                 },
+                observe_removal_scan,
             );
             let Err(error) = &planned else {
                 break planned;

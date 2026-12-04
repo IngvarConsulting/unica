@@ -1068,6 +1068,7 @@ fn taking_support_off_replaces_an_unreadable_marker_in_the_same_plan() {
                 support: Vec::new(),
                 remove_support: true,
             },
+            None,
         )
         .unwrap_or_else(|error| panic!("{policy}: {error}"));
         assert_eq!(
@@ -1838,6 +1839,53 @@ fn object_removal_lists_code_only_references_as_a_plan_warning() {
             warning["message"],
             "module code or query text still refers to `main:Document.First`: `main:CommonModule.Tools` line 3, `main:CommonModule.Tools` line 4, `main:CommonModule.Tools` line 5; the removal leaves this text as it is"
         );
+}
+
+#[test]
+fn object_removal_reports_each_scanned_file_without_changing_the_plan() {
+    use super::{plan_hidden_v13_apply_with_person_choices, PersonChosenChanges};
+
+    let fixture = ApplySeamFixture::new();
+    let source = fixture.source_dir();
+    std::fs::create_dir_all(source.join("Documents/Second/Ext")).unwrap();
+    std::fs::write(
+        source.join("Documents/Second/Ext/ObjectModule.bsl"),
+        "// ДокументСсылка.First\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(source.join("Documents/First/Ext")).unwrap();
+    std::fs::write(source.join("Documents/First/Ext/ObjectModule.bsl"), "").unwrap();
+    std::fs::write(source.join("notes.txt"), "DocumentRef.First").unwrap();
+
+    let request = seam_request(
+        "main:Document.First",
+        "object.remove",
+        serde_json::json!({}),
+    );
+    let (without_progress, effects) =
+        plan_hidden_v13_apply(&request, &fixture.binding, &fixture.admission()).unwrap();
+    let reports = std::cell::RefCell::new(Vec::new());
+    let (with_progress, observed) = plan_hidden_v13_apply_with_person_choices(
+        &request,
+        &fixture.binding,
+        &fixture.admission(),
+        PersonChosenChanges {
+            mode_raise: None,
+            support: Vec::new(),
+            remove_support: false,
+        },
+        Some(&|done, total| reports.borrow_mut().push((done, total))),
+    )
+    .unwrap();
+    // The other document, its module and the language are scanned. The
+    // removed document and its module, the root and notes.txt take no slots.
+    assert_eq!(reports.into_inner(), vec![(0, 3), (1, 3), (2, 3), (3, 3)]);
+    assert_eq!(
+        with_progress.planned_changes(),
+        without_progress.planned_changes()
+    );
+    assert_eq!(observed.warnings(), effects.warnings());
+    assert_eq!(observed.warnings()[0]["code"], "code_references");
 }
 
 /// Lays out two list forms and a data composition template of

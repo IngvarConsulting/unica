@@ -266,6 +266,188 @@ impl Drop for ManualRunnerRelease {
         let _ = std::fs::write(&self.0, "finish mutation");
     }
 }
+
+/// rule: CTR.WIRE.COMPATIBILITY-TASK-TOOLS
+/// rule: INV.SOURCE.REVISION-PROJECTION-CAPTURE-EQUALITY
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn object_remove_scan_progress_is_read_by_the_same_public_task_id() {
+    use crate::infrastructure::daemon::server::actor_capacity_tests::{
+        canonical_v13_service, LiveV5Daemon,
+    };
+    use crate::infrastructure::daemon::server::{
+        ActorBoundExecution, ActorBoundInvocation, CanonicalInvocationService,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+    use unica_execution::receipt_runtime::ports::ExecutionClass;
+    use unica_execution_contract::invocation::{DomainResult, InvocationFailure};
+
+    struct HoldAfterPlanning {
+        inner: Arc<dyn CanonicalInvocationService>,
+        armed: Arc<AtomicBool>,
+        prepared: mpsc::Sender<()>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+    impl CanonicalInvocationService for HoldAfterPlanning {
+        fn prepare(
+            &self,
+            invocation: &ActorBoundInvocation,
+        ) -> Result<ExecutionClass, Box<DomainResult>> {
+            self.inner.prepare(invocation)
+        }
+
+        fn execute(
+            &self,
+            invocation: &ActorBoundExecution,
+            cancellation: CancellationToken,
+        ) -> Result<DomainResult, InvocationFailure> {
+            let result = self.inner.execute(invocation, cancellation)?;
+            if result.ok && self.armed.swap(false, Ordering::AcqRel) {
+                self.prepared.send(()).unwrap();
+                self.release
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(30))
+                    .expect("the test releases the held apply preview");
+            }
+            Ok(result)
+        }
+    }
+
+    async fn call(client: &mut McpClient, id: u64, tool: &str, arguments: Value) -> Value {
+        client
+            .send(json!({"jsonrpc":"2.0", "id":id, "method":"tools/call",
+                         "params":{"name":tool,"arguments":arguments}}))
+            .await;
+        client.receive().await["result"]["structuredContent"].clone()
+    }
+
+    async fn settle(client: &mut McpClient, reply: Value, from: u64) -> Value {
+        if let Some(task_id) = reply["data"]["task"]["taskId"].as_str() {
+            completed(client, task_id, from).await
+        } else {
+            reply
+        }
+    }
+
+    async fn completed(client: &mut McpClient, task_id: &str, from: u64) -> Value {
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            read_task_result(client, task_id, from),
+        )
+        .await
+        .expect("the test receives a terminal task result")["result"]["structuredContent"]
+            .clone()
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let workspace = std::fs::canonicalize(root.path()).unwrap();
+    let source = workspace.join("src");
+    std::fs::write(
+        workspace.join("v8project.yaml"),
+        "format: DESIGNER\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(source.join("Documents/Second/Ext")).unwrap();
+    std::fs::create_dir_all(source.join("Languages")).unwrap();
+    std::fs::write(source.join("Configuration.xml"),
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration><Properties><Name>Main</Name><DefaultLanguage>Language.Русский</DefaultLanguage></Properties><ChildObjects><Language>Русский</Language><Document>First</Document><Document>Second</Document></ChildObjects></Configuration></MetaDataObject>"#).unwrap();
+    std::fs::write(source.join("Languages/Русский.xml"),
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Language uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Русский</Name><LanguageCode>ru</LanguageCode></Properties></Language></MetaDataObject>"#).unwrap();
+    for (name, uuid) in [("First", "1"), ("Second", "2")] {
+        std::fs::write(source.join(format!("Documents/{name}.xml")), format!(
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Document uuid="{uuid}1111111-1111-4111-8111-111111111111"><Properties><Name>{name}</Name></Properties></Document></MetaDataObject>"#)).unwrap();
+    }
+    std::fs::write(
+        source.join("Documents/Second/Ext/ObjectModule.bsl"),
+        "// DocumentRef.First\n",
+    )
+    .unwrap();
+
+    let (prepared, prepared_wait) = mpsc::channel();
+    let (release_tx, wait) = mpsc::channel();
+    let armed = Arc::new(AtomicBool::new(false));
+    let daemon = ManualCanonicalDaemonOwner(Some(LiveV5Daemon::start_with_owned_stop(Arc::new(
+        HoldAfterPlanning {
+            inner: canonical_v13_service(),
+            armed: Arc::clone(&armed),
+            prepared,
+            release: Mutex::new(wait),
+        },
+    ))));
+    let release_after_handoff = release_tx;
+    let owner = daemon.owner();
+    let (mut client, _) = spawn_unica_server(UnicaServer::with_canonical_daemon(
+        daemon.owner(),
+        workspace.to_string_lossy().into_owned(),
+    ));
+    client.initialize().await;
+    let arguments = json!({"at":"main:Document.First", "ops":[{"op":"object.remove","args":{}}]});
+    let initial = call(&mut client, 1, "unica.apply", arguments.clone()).await;
+    let baseline = settle(&mut client, initial, 100).await;
+    assert_eq!(baseline["ok"], true, "{baseline}");
+    assert!(baseline["data"].get("progress").is_none(), "{baseline}");
+    assert_eq!(
+        baseline["warnings"][0]["code"], "code_references",
+        "{baseline}"
+    );
+
+    armed.store(true, Ordering::Release);
+    let handoff = call(&mut client, 2, "unica.apply", arguments).await;
+    let task_id = handoff["data"]["task"]["taskId"]
+        .as_str()
+        .expect("Task handoff");
+    prepared_wait.recv_timeout(Duration::from_secs(20)).unwrap();
+    let working = call(
+        &mut client,
+        3,
+        "unica.task.result",
+        json!({"taskId":task_id, "waitMs":0}),
+    )
+    .await;
+    assert_eq!(working["data"]["task"]["status"], "working", "{working}");
+    let progress = &working["data"]["progress"];
+    assert_eq!(progress["taskId"], task_id);
+    assert_eq!(progress["phase"]["id"], "scan_references");
+    assert!(progress.get("stepIndex").is_none(), "{progress}");
+    assert_eq!(
+        progress["count"],
+        json!({"done":3,"total":3,"unit":"files"})
+    );
+    assert!(progress["revision"]
+        .as_u64()
+        .is_some_and(|revision| revision > 1));
+
+    release_after_handoff.send(()).unwrap();
+    let plan = completed(&mut client, task_id, 5).await;
+    assert_eq!(plan["ok"], true, "{plan}");
+    assert!(plan["data"]["planHash"].is_string(), "{plan}");
+    assert_eq!(plan["data"]["planHash"], baseline["data"]["planHash"]);
+    assert_eq!(plan["rev"], baseline["rev"]);
+    assert_eq!(plan["warnings"], baseline["warnings"]);
+    assert!(plan["data"].get("progress").is_none(), "{plan}");
+
+    std::fs::write(
+        source.join("Documents/Second/Ext/NewModule.bsl"),
+        "// added after preview\n",
+    )
+    .unwrap();
+    let stale = call(
+        &mut client,
+        50,
+        "unica.apply",
+        json!({"executionToken":plan["data"]["executionToken"]}),
+    )
+    .await;
+    let stale = settle(&mut client, stale, 200).await;
+    assert_eq!(stale["diagnostics"][0]["code"], "stale_revision", "{stale}");
+    assert!(source.join("Documents/First.xml").is_file());
+    tokio::time::timeout(Duration::from_secs(20), client.shutdown())
+        .await
+        .expect("MCP frontend shuts down after the final receipt");
+    daemon.finish(owner);
+}
+
 struct ManualFlushRelease(Arc<ManualFlushGate>);
 impl Drop for ManualFlushRelease {
     fn drop(&mut self) {
