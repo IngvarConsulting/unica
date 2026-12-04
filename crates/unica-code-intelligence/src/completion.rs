@@ -12,6 +12,8 @@ use unica_address::source_target::{
     metadata_manager_kinds,
 };
 use unica_bsl_parser::{parse, EditorSymbol, EditorSymbolKind, ParsedModule, ReceiverSegment};
+pub use unica_bsl_types::PlatformCatalog;
+use unica_bsl_types::{PlatformType, TypeName};
 
 pub use unica_code_model::completion::{
     Completion, CompletionItem, CompletionKind, CompletionMethod,
@@ -24,6 +26,12 @@ pub struct PlatformMember {
     pub method: bool,
     /// Parameter names of a method's first syntax variant.
     pub parameters: Vec<String>,
+}
+
+#[derive(Default)]
+pub struct PlatformCompletion {
+    pub globals: Vec<PlatformMember>,
+    pub catalog: Option<PlatformCatalog>,
 }
 
 /// Members of a metadata object a module can reach through it.
@@ -49,6 +57,9 @@ pub trait CompletionSources {
     /// Members of the platform's global context; empty while they are not
     /// known yet.
     fn platform_members(&self) -> &[PlatformMember];
+    fn platform_catalog(&self) -> Option<&PlatformCatalog> {
+        None
+    }
     /// Names of the registered objects of `kind` (`CommonModule`, `Catalog`).
     fn metadata_names(&self, kind: &str) -> Vec<String>;
     /// The text of a common module, by its registered name.
@@ -112,12 +123,25 @@ pub fn completion(
     let parsed = parse(text);
     let site = parsed.completion_site(offset)?;
     let mut items = Items::default();
-    if let Some(chain) = &site.call_receiver {
+    if site.receiver.is_none() && constructor_position(text, site.prefix_range.start) {
+        if let Some(catalog) = sources.platform_catalog() {
+            for ty in catalog
+                .types
+                .iter()
+                .filter(|ty| !ty.constructors.is_empty())
+            {
+                items.push(&ty.ru, CompletionKind::Class, 0, None, None);
+                items.push(&ty.en, CompletionKind::Class, 0, None, None);
+            }
+        }
+    } else if let Some(chain) = &site.call_receiver {
         let resolver = ModuleReturnResolver {
             sources,
             module_names: sources.metadata_names("CommonModule"),
         };
-        if let Some(module) = resolver.resolve(chain, &parsed, MAX_INFERENCE_DEPTH) {
+        if let Some(ty) = platform_chain(&parsed, offset, chain, sources) {
+            platform_items(ty, &mut items);
+        } else if let Some(module) = resolver.resolve(chain, &parsed, MAX_INFERENCE_DEPTH) {
             common_module_items(sources, &module, &mut items);
         }
     } else {
@@ -261,8 +285,77 @@ fn members_of(
         common_module_items(sources, &module, items);
         return;
     }
+    if let Some(ty) = sources.platform_catalog().and_then(|catalog| {
+        parsed
+            .assigned_constructor(offset, single)
+            .and_then(|name| catalog.type_by_name(&name))
+    }) {
+        platform_items(ty, items);
+        return;
+    }
     if let Some(members) = object_of(parsed, offset, path, sources, MAX_INFERENCE_DEPTH) {
         object_items(&members, 0, items);
+    }
+}
+
+fn constructor_position(text: &str, offset: usize) -> bool {
+    let before = &text[..offset];
+    if !before.ends_with(|c: char| c.is_whitespace()) {
+        return false;
+    }
+    before
+        .trim_end()
+        .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .next()
+        .is_some_and(|word| matches!(word.to_lowercase().as_str(), "новый" | "new"))
+}
+
+fn platform_chain<'a>(
+    parsed: &ParsedModule<'_>,
+    offset: usize,
+    chain: &[ReceiverSegment],
+    sources: &'a dyn CompletionSources,
+) -> Option<&'a PlatformType> {
+    let catalog = sources.platform_catalog()?;
+    let (root, steps) = chain.split_first()?;
+    if root.call {
+        return None;
+    }
+    let mut ty = catalog.type_by_name(&parsed.assigned_constructor(offset, &root.name)?)?;
+    for step in steps {
+        let TypeName::Context(id) = (if step.call {
+            let method = ty.method(&step.name)?;
+            let mut variants = method.variants.iter();
+            let [result] = variants.next()?.returns.as_slice() else {
+                return None;
+            };
+            if !variants.all(
+                |variant| matches!(variant.returns.as_slice(), [other] if other.ty == result.ty),
+            ) {
+                return None;
+            }
+            &result.ty
+        } else {
+            let [result] = ty.property(&step.name)?.types.as_slice() else {
+                return None;
+            };
+            &result.ty
+        }) else {
+            return None;
+        };
+        ty = catalog.type_by_id(id)?;
+    }
+    Some(ty)
+}
+
+fn platform_items(ty: &PlatformType, items: &mut Items) {
+    for method in &ty.methods {
+        items.push(&method.ru, CompletionKind::Method, 0, None, None);
+        items.push(&method.en, CompletionKind::Method, 0, None, None);
+    }
+    for property in &ty.properties {
+        items.push(&property.ru, CompletionKind::Property, 1, None, None);
+        items.push(&property.en, CompletionKind::Property, 1, None, None);
     }
 }
 

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use unica_address::address::QualifiedAddress;
 use unica_address::source_target::MetadataAddress;
 use unica_code_intelligence::completion::{
-    CompletionSources, ModuleOwner, ObjectMembers, PlatformMember,
+    CompletionSources, ModuleOwner, ObjectMembers, PlatformCompletion, PlatformMember,
 };
 use unica_execution_contract::view_error::ViewError;
 use unica_work_control::cancellation::CancellationToken;
@@ -43,14 +43,14 @@ pub(super) struct PlatformContexts {
 #[derive(Clone)]
 enum PlatformContext {
     Loading,
-    Ready(Arc<[PlatformMember]>),
+    Ready(Arc<PlatformCompletion>),
     Unavailable(Instant),
 }
 
 impl PlatformContexts {
     /// Члены установки `root` или `None`, пока они неизвестны. Первый вопрос
     /// начинает загрузку; неудачная повторяется после задержки.
-    pub(super) fn members(self: &Arc<Self>, root: &Path) -> Option<Arc<[PlatformMember]>> {
+    pub(super) fn members(self: &Arc<Self>, root: &Path) -> Option<Arc<PlatformCompletion>> {
         let mut loaded = lock(&self.loaded);
         match loaded.get(root) {
             Some(PlatformContext::Ready(members)) => return Some(Arc::clone(members)),
@@ -61,7 +61,7 @@ impl PlatformContexts {
             Some(PlatformContext::Unavailable(at))
                 if at.elapsed() < PLATFORM_CONTEXT_RETRY_DELAY =>
             {
-                return Some(Arc::from(Vec::new()))
+                return Some(Arc::default())
             }
             Some(PlatformContext::Unavailable(_)) | None => {}
         }
@@ -74,9 +74,9 @@ impl PlatformContexts {
                 // A panic in the help index must not leave the root loading
                 // for the life of the daemon.
                 let context = match std::panic::catch_unwind(|| {
-                    crate::infrastructure::analysis_composition::platform_members(&owned)
+                    crate::infrastructure::analysis_composition::platform_completion(&owned)
                 }) {
-                    Ok(Ok(members)) => PlatformContext::Ready(Arc::from(members)),
+                    Ok(Ok(members)) => PlatformContext::Ready(Arc::new(members)),
                     Ok(Err(_)) | Err(_) => PlatformContext::Unavailable(Instant::now()),
                 };
                 lock(&contexts.loaded).insert(owned, context);
@@ -89,7 +89,13 @@ impl PlatformContexts {
 
     #[cfg(test)]
     pub(super) fn ready_for_test(&self, root: PathBuf, members: Vec<PlatformMember>) {
-        lock(&self.loaded).insert(root, PlatformContext::Ready(Arc::from(members)));
+        lock(&self.loaded).insert(
+            root,
+            PlatformContext::Ready(Arc::new(PlatformCompletion {
+                globals: members,
+                catalog: None,
+            })),
+        );
     }
 
     #[cfg(test)]
@@ -108,7 +114,7 @@ pub(super) struct SessionSources<'a> {
     pub(super) registrations: OnceCell<Option<Arc<RegistrationIndex>>>,
     pub(super) descriptors: ProviderReadAuthority,
     pub(super) view: LogicalViewReadAuthority<'a>,
-    pub(super) platform: Arc<[PlatformMember]>,
+    pub(super) platform: Arc<PlatformCompletion>,
     pub(super) cancellation: &'a CancellationToken,
     /// A source failed to answer: the list lacks what it would have given.
     pub(super) missed: Cell<bool>,
@@ -147,7 +153,11 @@ impl SessionSources<'_> {
 
 impl CompletionSources for SessionSources<'_> {
     fn platform_members(&self) -> &[PlatformMember] {
-        &self.platform
+        &self.platform.globals
+    }
+
+    fn platform_catalog(&self) -> Option<&unica_code_intelligence::completion::PlatformCatalog> {
+        self.platform.catalog.as_ref()
     }
 
     fn metadata_names(&self, kind: &str) -> Vec<String> {

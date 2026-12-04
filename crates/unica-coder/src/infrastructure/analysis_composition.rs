@@ -138,6 +138,56 @@ pub fn platform_members(
         .collect())
 }
 
+/// The editor uses the same syntax help as documentation, with the typed
+/// catalog cached per installed platform build.
+pub fn platform_completion(
+    root: &Path,
+) -> Result<unica_code_intelligence::completion::PlatformCompletion, String> {
+    use unica_bsl_types::{load_or_build, Containers};
+    use unica_documentation_sources::platform_help::{
+        corpus::PlatformHelpPages, installation::discover,
+    };
+
+    let catalog = (|| {
+        let russian = discover(root, "ru").ok()?;
+        let english = discover(root, "en").ok()?;
+        let containers = Containers {
+            russian: russian.syntax_context.containers.into_iter().next()?,
+            english: english.syntax_context.containers.into_iter().next()?,
+        };
+        let state = unica_bootstrap::provider_state_root().ok()?;
+        load_or_build(&russian.version, &containers, &state, &PlatformHelpPages).ok()
+    })();
+    use unica_code_intelligence::completion::{PlatformCompletion, PlatformMember};
+    let globals = match catalog
+        .as_ref()
+        .and_then(|catalog| catalog.type_by_id("objects/Global context"))
+    {
+        Some(global) => global
+            .methods
+            .iter()
+            .map(|method| PlatformMember {
+                method: true,
+                name: method.ru.clone(),
+                parameters: method
+                    .variants
+                    .first()
+                    .into_iter()
+                    .flat_map(|variant| &variant.params)
+                    .map(|parameter| parameter.ru.clone())
+                    .collect(),
+            })
+            .chain(global.properties.iter().map(|property| PlatformMember {
+                method: false,
+                name: property.ru.clone(),
+                parameters: Vec::new(),
+            }))
+            .collect(),
+        None => platform_members(root)?,
+    };
+    Ok(PlatformCompletion { globals, catalog })
+}
+
 /// The host of long analysis work: one shared piece of work per engine,
 /// target and capability set, owned by the daemon for its lifetime.
 pub mod provider_host {

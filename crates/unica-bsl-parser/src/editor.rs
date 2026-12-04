@@ -549,6 +549,39 @@ impl ParsedModule<'_> {
     /// Справочники.Валюты.СоздатьЭлемент();` gives `[Справочники, Валюты,
     /// СоздатьЭлемент]`. Any other value gives an empty path.
     pub fn assigned_call(&self, offset: usize, variable: &str) -> Option<(usize, Vec<String>)> {
+        self.latest_assignment(offset, variable).map(|node| {
+            // The value is the call itself, not a call inside it.
+            let path = node
+                .children()
+                .find(|child| child.kind() == SyntaxKind::EXPR)
+                .and_then(|value| {
+                    value
+                        .descendants()
+                        .find(|child| child.kind() != SyntaxKind::EXPR)
+                        .filter(|child| child.kind() == SyntaxKind::CALL_EXPR)
+                })
+                .and_then(|call| call.first_child())
+                .and_then(|callee| {
+                    receiver_path(self.source[byte_range(callee.text_range())].trim())
+                })
+                .unwrap_or_default();
+            (usize::from(node.text_range().start()), path)
+        })
+    }
+
+    pub fn assigned_constructor(&self, offset: usize, variable: &str) -> Option<String> {
+        let assignment = self.latest_assignment(offset, variable)?;
+        let value = assignment
+            .children()
+            .find(|child| child.kind() == SyntaxKind::EXPR)?;
+        let expression = value
+            .descendants()
+            .find(|node| node.kind() != SyntaxKind::EXPR)?;
+        bsl_syntax::ast_utils::new_expr_type_name_token(&expression)
+            .map(|token| token.text().to_owned())
+    }
+
+    fn latest_assignment(&self, offset: usize, variable: &str) -> Option<SyntaxNode> {
         let variable = variable.to_lowercase();
         self.enclosing_method(offset)?
             .descendants()
@@ -561,24 +594,6 @@ impl ParsedModule<'_> {
                 })
             })
             .last()
-            .map(|node| {
-                // The value is the call itself, not a call inside it.
-                let path = node
-                    .children()
-                    .find(|child| child.kind() == SyntaxKind::EXPR)
-                    .and_then(|value| {
-                        value
-                            .descendants()
-                            .find(|child| child.kind() != SyntaxKind::EXPR)
-                            .filter(|child| child.kind() == SyntaxKind::CALL_EXPR)
-                    })
-                    .and_then(|call| call.first_child())
-                    .and_then(|callee| {
-                        receiver_path(self.source[byte_range(callee.text_range())].trim())
-                    })
-                    .unwrap_or_default();
-                (usize::from(node.text_range().start()), path)
-            })
     }
 
     fn enclosing_method(&self, offset: usize) -> Option<SyntaxNode> {

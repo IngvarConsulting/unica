@@ -2,6 +2,7 @@ use super::*;
 
 struct FixtureSources {
     platform: Vec<PlatformMember>,
+    catalog: Option<PlatformCatalog>,
     stale: bool,
     form: bool,
 }
@@ -9,6 +10,10 @@ struct FixtureSources {
 impl CompletionSources for FixtureSources {
     fn platform_members(&self) -> &[PlatformMember] {
         &self.platform
+    }
+
+    fn platform_catalog(&self) -> Option<&PlatformCatalog> {
+        self.catalog.as_ref()
     }
 
     fn metadata_names(&self, kind: &str) -> Vec<String> {
@@ -113,6 +118,7 @@ fn sources() -> FixtureSources {
             method: true,
             parameters: vec!["ТекстСообщения".to_owned(), "Статус".to_owned()],
         }],
+        catalog: None,
         stale: false,
         form: false,
     }
@@ -276,6 +282,78 @@ EndProcedure"
         } else {
             assert!(labels.contains(&required), "{expr}: {labels:?}");
         }
+        assert!(!labels.contains(&absent), "{expr}: {labels:?}");
+    }
+}
+
+#[test]
+fn platform_constructor_and_call_chains_use_catalog_types() {
+    use unica_bsl_types::{Method, Signature, TypeRef};
+    let signature = |returns| Signature {
+        name: String::new(),
+        params: Vec::new(),
+        returns,
+    };
+    let method = |name: &str, returns| Method {
+        ru: name.to_owned(),
+        en: String::new(),
+        variants: vec![signature(returns)],
+        contexts: Vec::new(),
+        server_call: false,
+    };
+    let ty = |name: &str, id: &str, methods| PlatformType {
+        id: id.into(),
+        ru: name.into(),
+        en: String::new(),
+        constructors: vec![signature(Vec::new())],
+        properties: Vec::new(),
+        methods,
+        events: Vec::new(),
+        collection_element: Vec::new(),
+        contexts: Vec::new(),
+    };
+    let mut sources = sources();
+    sources.catalog = Some(PlatformCatalog {
+        platform: "fixture".into(),
+        generator: 0,
+        types: vec![
+            ty(
+                "Набор",
+                "a",
+                vec![method(
+                    "Развернуть",
+                    vec![TypeRef {
+                        ty: TypeName::Context("b".into()),
+                        element: None,
+                    }],
+                )],
+            ),
+            ty("Снимок", "b", vec![method("Прочитать", Vec::new())]),
+        ],
+    });
+    for (expr, expected, absent) in [
+        ("Переменная = Новый Наб", "Набор", "Сообщить"),
+        (
+            "Переменная = Новый Набор;
+    Переменная.",
+            "Развернуть",
+            "Прочитать",
+        ),
+        (
+            "Переменная = Новый Набор;
+    Переменная.Развернуть().",
+            "Прочитать",
+            "Развернуть",
+        ),
+    ] {
+        let text = format!(
+            "Процедура Пример()
+    {expr}
+КонецПроцедуры"
+        );
+        let result = completion(&text, after(&text, expr), &sources).unwrap();
+        let labels = labels(&result);
+        assert!(labels.contains(&expected), "{expr}: {labels:?}");
         assert!(!labels.contains(&absent), "{expr}: {labels:?}");
     }
 }
