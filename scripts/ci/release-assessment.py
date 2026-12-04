@@ -526,7 +526,9 @@ def search_progress_snapshots(stdout: str, progress_token: str) -> list[dict[str
     return snapshots
 
 
-def parse_tool_payload(response: dict[str, Any]) -> tuple[dict[str, Any] | None, list[str]]:
+def parse_tool_payload(
+    response: dict[str, Any], *, receipt_exchange: bool = False, task_result: bool = False
+) -> tuple[dict[str, Any] | None, list[str]]:
     if "error" in response:
         error = response["error"]
         if isinstance(error, dict) and "code" in error:
@@ -538,8 +540,19 @@ def parse_tool_payload(response: dict[str, Any]) -> tuple[dict[str, Any] | None,
         payload = result.get("structuredContent")
         if not isinstance(payload, dict):
             return None, ["tool structuredContent is not a JSON object"]
-        if result.get("content") not in (None, []):
-            return None, ["canonical v0.13 tool response duplicates structuredContent"]
+        content = result.get("content")
+        if content not in (None, []):
+            expected = None
+            if receipt_exchange and payload.get("ok") is True:
+                pending = pending_v13_task(payload)
+                if pending is not None:
+                    task_id, _ = pending
+                    args = json.dumps({"taskId": task_id}, ensure_ascii=False, separators=(",", ":"))
+                    expected = f"Task is still working. Call unica.task.result with {args}."
+                elif task_result and isinstance(payload.get("summary"), str):
+                    expected = payload["summary"][:512]
+            if expected is None or content != [{"type": "text", "text": expected}]:
+                return None, ["canonical v0.13 tool response duplicates structuredContent"]
         return payload, []
     try:
         text = response["result"]["content"][0]["text"]
@@ -815,7 +828,9 @@ def run_v13_tool_scenario(
             errors.append(f"expected 1 JSON-RPC response, got {len(responses)}")
             payload = None
         elif not errors:
-            payload, payload_errors = parse_tool_payload(responses[0])
+            payload, payload_errors = parse_tool_payload(
+                responses[0], receipt_exchange=True, task_result=next_tool == "unica.task.result"
+            )
             errors.extend(payload_errors)
         total_output_bytes += response_output_size(stdout, stderr, payload)
         if errors:

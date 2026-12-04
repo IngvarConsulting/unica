@@ -41,6 +41,32 @@ def load_bsp_harvest_module():
 
 
 class ReleaseAssessmentTests(unittest.TestCase):
+    def test_accepts_only_expected_text_in_compatibility_task_exchange(self) -> None:
+        module = load_assessment_module()
+        task_id = "68d985cd-713d-4c6a-bef9-c85f6ba8314c"
+        pending = {
+            "ok": True,
+            "summary": "Task is still working",
+            "data": {"task": {"taskId": task_id, "status": "working", "pollIntervalMs": 100}},
+            "next": [{"tool": "unica.task.result", "args": {"taskId": task_id}}],
+        }
+        terminal = {"ok": True, "summary": "Passed", "data": {"observed": True}}
+
+        def wire(payload, text):
+            return {"result": {"structuredContent": payload, "content": [{"type": "text", "text": text}]}}
+
+        hint = f'Task is still working. Call unica.task.result with {{"taskId":"{task_id}"}}.'
+        self.assertEqual(module.parse_tool_payload(wire(pending, hint), receipt_exchange=True), (pending, []))
+        self.assertEqual(
+            module.parse_tool_payload(wire(terminal, "Passed"), receipt_exchange=True, task_result=True),
+            (terminal, []),
+        )
+        self.assertIsNone(module.parse_tool_payload(wire(terminal, "Passed"))[0])
+        self.assertIsNone(module.parse_tool_payload(wire(pending, hint.replace(task_id, "wrong")), receipt_exchange=True)[0])
+        self.assertIsNone(
+            module.parse_tool_payload(wire(terminal, json.dumps(terminal)), receipt_exchange=True, task_result=True)[0]
+        )
+
     def test_runtime_version_comes_from_the_candidate_tool_manifest(self) -> None:
         module = load_assessment_module()
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
