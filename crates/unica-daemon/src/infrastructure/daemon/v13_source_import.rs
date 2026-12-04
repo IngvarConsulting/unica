@@ -1098,8 +1098,9 @@ fn invoke_runner(
             cancellation,
         )?;
     }
-    let output = runner
-        .run_staged(&ProcessCommand {
+    let output = super::runner_progress::run(
+        runner,
+        ProcessCommand {
             program: tool.program.clone(),
             args,
             cwd: prepared.context.workspace_root.clone(),
@@ -1114,10 +1115,10 @@ fn invoke_runner(
             } else {
                 cancellation.protect_process_on_spawn()
             },
-        })
-        .map_err(|error| {
-            runner_start_rejection(Some(OPERATION.to_string()), &error, &tool.program)
-        })?;
+        },
+        !dry_run,
+    )
+    .map_err(|error| runner_start_rejection(Some(OPERATION.to_string()), &error, &tool.program))?;
     parse_runner_output(output).map_err(|(rejection, envelope)| {
         let mut result = exchange_refusal(prepared, inputs, rejection, &envelope["error"]);
         note_unapplied_load(prepared, inputs, &mut result, &envelope);

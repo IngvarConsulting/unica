@@ -740,6 +740,11 @@ enum ActorBoundCanonicalInvocationState {
         workspace_identity_hash: unica_execution_contract::invocation::SafeIdentityHash,
         delivery: RunnerCall,
     },
+    Yaxunit {
+        test: Arc<super::v13_yaxunit::PreparedYaxunit>,
+        workspace_identity_hash: unica_execution_contract::invocation::SafeIdentityHash,
+        delivery: RunnerCall,
+    },
     /// Создание базы: previewApply с забором, без аргументов, известно
     /// длинным по внешнему процессу.
     InfobaseCreate {
@@ -817,6 +822,10 @@ enum PreparedCanonicalInvocationState {
     },
     InfobaseCheck {
         check: Arc<super::v13_infobase_check::PreparedInfobaseCheck>,
+        delivery: RunnerCall,
+    },
+    Yaxunit {
+        test: Arc<super::v13_yaxunit::PreparedYaxunit>,
         delivery: RunnerCall,
     },
     InfobaseCreate {
@@ -1178,6 +1187,17 @@ impl V5CanonicalInvocationRuntime {
                 ));
             }
         }
+        if let Some(test) = super::v13_yaxunit::prepare(&request) {
+            let test = test.map_err(V5CanonicalPrepareError::Rejected)?;
+            let workspace_identity_hash = test.workspace_identity_hash();
+            return Ok(V5ActorBoundCanonicalInvocation(
+                ActorBoundCanonicalInvocationState::Yaxunit {
+                    test,
+                    workspace_identity_hash,
+                    delivery: run_delivery.clone(),
+                },
+            ));
+        }
         if let Some(check) = super::v13_infobase_check::prepare(&request) {
             let check = check.map_err(V5CanonicalPrepareError::Rejected)?;
             if check.dry_run {
@@ -1341,6 +1361,7 @@ impl V5ActorBoundCanonicalInvocation {
             | ActorBoundCanonicalInvocationState::InfobaseExport { .. }
             | ActorBoundCanonicalInvocationState::ClientRun { .. }
             | ActorBoundCanonicalInvocationState::InfobaseCheck { .. }
+            | ActorBoundCanonicalInvocationState::Yaxunit { .. }
             | ActorBoundCanonicalInvocationState::InfobaseCreate { .. }
             | ActorBoundCanonicalInvocationState::SourceImport { .. }
             | ActorBoundCanonicalInvocationState::SourceExport { .. }
@@ -1381,6 +1402,10 @@ impl V5ActorBoundCanonicalInvocation {
                 ..
             }
             | ActorBoundCanonicalInvocationState::InfobaseCheck {
+                workspace_identity_hash,
+                ..
+            }
+            | ActorBoundCanonicalInvocationState::Yaxunit {
                 workspace_identity_hash,
                 ..
             }
@@ -1461,6 +1486,11 @@ impl V5ActorBoundCanonicalInvocation {
             } => Ok(V5PreparedCanonicalInvocation(
                 PreparedCanonicalInvocationState::InfobaseCheck { check, delivery },
             )),
+            ActorBoundCanonicalInvocationState::Yaxunit { test, delivery, .. } => {
+                Ok(V5PreparedCanonicalInvocation(
+                    PreparedCanonicalInvocationState::Yaxunit { test, delivery },
+                ))
+            }
             ActorBoundCanonicalInvocationState::InfobaseCreate {
                 create, delivery, ..
             } => Ok(V5PreparedCanonicalInvocation(
@@ -1581,6 +1611,7 @@ impl V5PreparedCanonicalInvocation {
             | PreparedCanonicalInvocationState::InfobaseExport { .. }
             | PreparedCanonicalInvocationState::ClientRun { .. }
             | PreparedCanonicalInvocationState::InfobaseCheck { .. }
+            | PreparedCanonicalInvocationState::Yaxunit { .. }
             | PreparedCanonicalInvocationState::InfobaseCreate { .. }
             | PreparedCanonicalInvocationState::SourceImport { .. }
             | PreparedCanonicalInvocationState::SourceExport { .. }
@@ -1631,6 +1662,9 @@ impl V5PreparedCanonicalInvocation {
             }
             PreparedCanonicalInvocationState::InfobaseCheck { check, delivery } => {
                 Ok(delivery.execute(cancellation, |token| check.execute(token)))
+            }
+            PreparedCanonicalInvocationState::Yaxunit { test, delivery } => {
+                Ok(delivery.execute(cancellation, |token| test.execute(token)))
             }
             PreparedCanonicalInvocationState::InfobaseCreate { create, delivery } => {
                 Ok(delivery.execute(cancellation, |cancellation| create.execute(cancellation)))

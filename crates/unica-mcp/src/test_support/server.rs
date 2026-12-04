@@ -210,6 +210,7 @@ pub fn canonical_snapshot_at(
             version,
             cancel_requested,
             awaits_interrupted_work: false,
+            progress: None,
         },
         InvocationStatus::Completed => V5DaemonTaskSnapshot::Completed {
             choice_request: None,
@@ -493,7 +494,9 @@ pub async fn compatibility_receipts_case() {
         .await;
     let initial = client.receive().await;
     assert_ne!(initial["result"]["resultType"], "task", "{initial}");
-    assert_eq!(initial["result"]["content"], json!([]), "{initial}");
+    let text = initial["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("unica.task.result"));
+    assert!(text.contains(&task_id.to_string()));
     assert_eq!(
         initial["result"]["structuredContent"]["data"]["task"]["taskId"],
         task_id.to_string(),
@@ -739,9 +742,18 @@ pub async fn compatibility_terminal_result_case() {
         }})).await;
         let terminal = client.receive().await;
         assert_eq!(
-            serde_json::to_vec(&direct["result"]).unwrap(),
-            serde_json::to_vec(&terminal["result"]).unwrap()
+            direct["result"]["structuredContent"],
+            terminal["result"]["structuredContent"]
         );
+        assert_eq!(direct["result"]["isError"], terminal["result"]["isError"]);
+        if direct["result"]["content"] == json!([]) {
+            assert_eq!(
+                terminal["result"]["content"][0]["text"],
+                terminal["result"]["structuredContent"]["summary"]
+            );
+        } else {
+            assert_eq!(direct["result"]["content"], terminal["result"]["content"]);
+        }
         assert_eq!(executions.load(Ordering::SeqCst), 2);
         {
             let waits = waits.lock().unwrap();
