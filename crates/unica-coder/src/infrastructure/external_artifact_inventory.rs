@@ -37,7 +37,7 @@ pub fn read_inventory_with_limit(
     )
 }
 
-pub(crate) fn read_inventory_for_form_add(
+pub(crate) fn read_inventory_for_write(
     root: &SourceDirectory,
     source_kind: SourceSetKind,
     checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
@@ -180,6 +180,93 @@ pub(crate) fn staged_inventory(
         add_descriptor(&mut inventory, source_kind, &relative, &bytes).map_err(invalid)?;
     }
     Ok(inventory)
+}
+
+/// Select a single external payload from the preimages retained by a write plan.
+pub(crate) fn staged_write_owner(
+    staged: &mut ApplyProposal<'_>,
+    authority: &dyn unica_source_contract::proposal::ApplySourceAuthority,
+    target: &unica_address::source_target::MetadataAddress,
+    at: &str,
+) -> Result<ExternalArtifactBinding, ApplyPlanError> {
+    let invalid =
+        |message| ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(at);
+    let inventory = staged_inventory(staged, authority.source_kind(), at)?;
+    let format = authority.expected_format();
+    if let Some(binding) = inventory
+        .iter()
+        .find(|binding| binding.version() != Some(format))
+    {
+        return Err(invalid(format!(
+            "external write requires literal XML format {format}; {} has version {}",
+            binding.descriptor().portable(),
+            binding.version().unwrap_or("1.0")
+        )));
+    }
+    let (_, name, _) =
+        unica_source_designer::layout::external_owner_parts(target, authority.source_kind())
+            .map_err(invalid)?;
+    let root = authority.source_reader();
+    let comparator = root
+        .child_name_comparator()
+        .map_err(|error| invalid(error.to_string()))?;
+    let owner = inventory
+        .owner_with_exclusive_payload(name, |left, right| comparator.names_equivalent(left, right))
+        .map_err(invalid)?
+        .ok_or_else(|| {
+            ApplyPlanError::new(
+                ApplyPlanErrorKind::NotFound,
+                format!("external owner `{target}` was not found"),
+            )
+            .at_path(at)
+        })?;
+    if comparator
+        .names_equivalent(
+            owner.payload().as_os_str(),
+            OsStr::new(unica_workspace::paths::GENERATED_DIR_NAME),
+        )
+        .map_err(|error| invalid(error.to_string()))?
+    {
+        return Err(invalid(
+            "external owner uses the generated directory".to_string(),
+        ));
+    }
+    if shared_payload_directory(&root, &inventory, owner)
+        .map_err(|error| invalid(error.to_string()))?
+    {
+        return Err(invalid(format!(
+            "external owner `{name}` shares its physical payload directory with another owner"
+        )));
+    }
+    Ok(owner.clone())
+}
+
+pub(crate) fn shared_payload_directory(
+    root: &SourceDirectory,
+    inventory: &ExternalArtifactInventory,
+    owner: &ExternalArtifactBinding,
+) -> std::io::Result<bool> {
+    // Name comparison does not observe short DOS names on NTFS.
+    let directory = |binding: &ExternalArtifactBinding| match root
+        .retain_immediate_child_nofollow(binding.payload().as_os_str())
+    {
+        Ok(SourceEntry::Directory(directory)) => Ok(Some(directory)),
+        Ok(_) => Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    };
+    let Some(physical) = directory(owner)? else {
+        return Ok(false);
+    };
+    for other in inventory
+        .iter()
+        .filter(|other| other.name() != owner.name())
+    {
+        if directory(other)?.is_some_and(|other| other.identity() == physical.identity()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn add_descriptor(

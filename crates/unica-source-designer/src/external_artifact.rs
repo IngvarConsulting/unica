@@ -120,6 +120,21 @@ impl ExternalArtifactBinding {
         }
         Ok(self.payload.join(remainder))
     }
+    pub fn module_owner_plan(
+        &self,
+        target: &unica_address::source_target::MetadataAddress,
+        route: unica_address::module_routes::ModuleRouteKind,
+        source_kind: SourceSetKind,
+    ) -> Result<crate::owner::EventOwnerEvidencePlan, String> {
+        let descriptors =
+            crate::module_layout::module_descriptor_requirements(target, route, source_kind)?;
+        let mut plan = crate::owner::owner_evidence_plan(source_kind, target, &descriptors)?;
+        for descriptor in &mut plan.descriptors {
+            descriptor.relative = self.physical_path(&descriptor.relative)?;
+        }
+        Ok(plan)
+    }
+
     pub fn logical_path(&self, physical: &Path) -> Option<PathBuf> {
         if physical == self.descriptor {
             return Some(PathBuf::from(format!("{}.xml", self.name)));

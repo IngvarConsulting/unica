@@ -1032,10 +1032,9 @@ impl ApplyAdmission {
             ));
         }
         if binding.source_format() != SourceFormat::PlatformXml
-            || !matches!(
-                binding.source_kind(),
-                SourceSetKind::Configuration | SourceSetKind::Extension
-            )
+            || (binding.source_kind().is_external()
+                && binding.source_profile()
+                    != unica_source_contract::format_identity::INITIAL_DESIGNER_PROFILE)
         {
             return Err(ApplyPlanError::new(
                 ApplyPlanErrorKind::ProviderUnavailable,
