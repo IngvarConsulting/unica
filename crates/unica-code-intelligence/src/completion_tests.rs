@@ -13,13 +13,52 @@ impl CompletionSources for FixtureSources {
 
     fn metadata_names(&self, kind: &str) -> Vec<String> {
         match kind {
-            "CommonModule" => vec!["ОбщМод".to_owned()],
+            "CommonModule" => ["ОбщМод", "Factory", "Checks", "Selection"]
+                .map(str::to_owned)
+                .to_vec(),
             "Catalog" => vec!["Валюты".to_owned(), "Номенклатура".to_owned()],
             _ => Vec::new(),
         }
     }
 
     fn common_module_text(&self, name: &str) -> Option<String> {
+        let fixture = match name {
+            "Factory" => Some(
+                "Function Start(Value) Export
+Return Checks.Begin(Value);
+EndFunction
+Function Unknown(Flag) Export
+If Flag Then
+Return Checks;
+EndIf;
+Return Selection;
+EndFunction",
+            ),
+            "Checks" => Some(
+                "// Returns:
+// CommonModule.Checks - fluent context.
+Function Begin(Value) Export
+Return Checks;
+EndFunction
+Function Field(Name) Export
+Return Selection;
+EndFunction
+Procedure Stop() Export
+EndProcedure",
+            ),
+            "Selection" => Some(
+                "Function Equal(Expected) Export
+Return Selection;
+EndFunction
+Function Whole() Export
+Return Checks;
+EndFunction",
+            ),
+            _ => None,
+        };
+        if let Some(fixture) = fixture {
+            return Some(fixture.to_owned());
+        }
         (name == "ОбщМод").then(|| {
             "// Описание метода.\nПроцедура Метод(Первый) Экспорт\nКонецПроцедуры\nПроцедура Скрытый()\nКонецПроцедуры\n"
                 .to_owned()
@@ -204,4 +243,39 @@ fn an_item_names_its_method_and_resolves_its_description() {
         method_description(OBJECT_MODULE, &own).as_deref(),
         Some("Пересчитывает строки.")
     );
+}
+
+#[test]
+fn fluent_completion_follows_documented_and_inferred_common_module_results() {
+    let sources = sources();
+    for (expr, required, absent) in [
+        ("Factory.Start(Nested(1, \")\" )).", "Field", "Equal"),
+        (
+            "Factory.Start(1)
+    .Field(\"Rows[0].Value\").",
+            "Equal",
+            "Field",
+        ),
+        (
+            "Factory.Start(1).Field(\"Name\").Equal(1).Whole().",
+            "Field",
+            "Equal",
+        ),
+        ("Factory.Start(1).Stop().", "", "Field"),
+        ("Factory.Unknown(True).", "", "Equal"),
+    ] {
+        let text = format!(
+            "Procedure Probe()
+    {expr}
+EndProcedure"
+        );
+        let answer = completion(&text, after(&text, expr), &sources).unwrap();
+        let labels = labels(&answer);
+        if required.is_empty() {
+            assert!(labels.is_empty(), "{expr}: {labels:?}");
+        } else {
+            assert!(labels.contains(&required), "{expr}: {labels:?}");
+        }
+        assert!(!labels.contains(&absent), "{expr}: {labels:?}");
+    }
 }

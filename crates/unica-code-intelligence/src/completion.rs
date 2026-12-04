@@ -11,7 +11,7 @@ use unica_address::source_target::{
     metadata_collection_kind, metadata_collection_names, metadata_kind_has_objects,
     metadata_manager_kinds,
 };
-use unica_bsl_parser::{parse, EditorSymbol, EditorSymbolKind, ParsedModule};
+use unica_bsl_parser::{parse, EditorSymbol, EditorSymbolKind, ParsedModule, ReceiverSegment};
 
 pub use unica_code_model::completion::{
     Completion, CompletionItem, CompletionKind, CompletionMethod,
@@ -112,9 +112,19 @@ pub fn completion(
     let parsed = parse(text);
     let site = parsed.completion_site(offset)?;
     let mut items = Items::default();
-    match &site.receiver {
-        None => names_in_scope(&parsed, offset, sources, &mut items),
-        Some(path) => members_of(&parsed, offset, path, sources, &mut items),
+    if let Some(chain) = &site.call_receiver {
+        let resolver = ModuleReturnResolver {
+            sources,
+            module_names: sources.metadata_names("CommonModule"),
+        };
+        if let Some(module) = resolver.resolve(chain, &parsed, MAX_INFERENCE_DEPTH) {
+            common_module_items(sources, &module, &mut items);
+        }
+    } else {
+        match &site.receiver {
+            None => names_in_scope(&parsed, offset, sources, &mut items),
+            Some(path) => members_of(&parsed, offset, path, sources, &mut items),
+        }
     }
     if sources.cancelled() {
         return None;
@@ -248,27 +258,107 @@ fn members_of(
         .into_iter()
         .find(|module| module.to_lowercase() == lower);
     if let Some(module) = module {
-        if let Some(text) = sources.common_module_text(&module) {
-            for method in methods(&parse(&text).editor_symbols()) {
-                if method.is_export {
-                    items.push(
-                        &method.name,
-                        CompletionKind::Method,
-                        0,
-                        Some(signature_label(&method)),
-                        Some(CompletionMethod {
-                            name: method.name.clone(),
-                            common_module: Some(module.clone()),
-                        }),
-                    );
-                }
-            }
-        }
+        common_module_items(sources, &module, items);
         return;
     }
     if let Some(members) = object_of(parsed, offset, path, sources, MAX_INFERENCE_DEPTH) {
         object_items(&members, 0, items);
     }
+}
+
+fn common_module_items(sources: &dyn CompletionSources, module: &str, items: &mut Items) {
+    let Some(text) = sources.common_module_text(module) else {
+        return;
+    };
+    for method in methods(&parse(&text).editor_symbols())
+        .into_iter()
+        .filter(|method| method.is_export)
+    {
+        items.push(
+            &method.name,
+            CompletionKind::Method,
+            0,
+            Some(signature_label(&method)),
+            Some(CompletionMethod {
+                name: method.name.clone(),
+                common_module: Some(module.to_owned()),
+            }),
+        );
+    }
+}
+
+struct ModuleReturnResolver<'a> {
+    sources: &'a dyn CompletionSources,
+    module_names: Vec<String>,
+}
+
+impl ModuleReturnResolver<'_> {
+    fn registered(&self, name: &str) -> Option<String> {
+        let lower = name.to_lowercase();
+        self.module_names
+            .iter()
+            .find(|name| name.to_lowercase() == lower)
+            .cloned()
+    }
+
+    fn resolve(
+        &self,
+        chain: &[ReceiverSegment],
+        current: &ParsedModule<'_>,
+        depth: usize,
+    ) -> Option<String> {
+        let depth = depth.checked_sub(1)?;
+        let (first, rest) = chain.split_first()?;
+        let mut module = if first.call {
+            self.result(current, &first.name, false, depth)?
+        } else {
+            self.registered(&first.name)?
+        };
+        for step in rest {
+            if !step.call || self.sources.cancelled() {
+                return None;
+            }
+            let text = self.sources.common_module_text(&module)?;
+            module = self.result(&parse(&text), &step.name, true, depth)?;
+        }
+        Some(module)
+    }
+
+    fn result(
+        &self,
+        parsed: &ParsedModule<'_>,
+        name: &str,
+        exported: bool,
+        depth: usize,
+    ) -> Option<String> {
+        let method = find_method(&parsed.editor_symbols(), name, exported)?;
+        if method.kind != EditorSymbolKind::Function {
+            return None;
+        }
+        if let Some(module) = documented_return_module(method.description.as_deref().unwrap_or(""))
+        {
+            return self.registered(module);
+        }
+        let paths = parsed.return_receivers(&method)?;
+        let mut results = paths.iter().map(|chain| self.resolve(chain, parsed, depth));
+        let first = results.next()??;
+        results
+            .all(|result| result.as_deref() == Some(first.as_str()))
+            .then_some(first)
+    }
+}
+
+fn documented_return_module(description: &str) -> Option<&str> {
+    let mut lines = description.lines().map(str::trim);
+    lines.find(|line| {
+        matches!(
+            line.to_lowercase().as_str(),
+            "возвращаемое значение:" | "returns:"
+        )
+    })?;
+    let line = lines.find(|line| !line.is_empty())?;
+    let (kind, name) = line.split_whitespace().next()?.split_once('.')?;
+    (kind.eq_ignore_ascii_case("CommonModule") && !name.is_empty()).then_some(name)
 }
 
 /// The members `path` reaches, when it names an object or a row of a
