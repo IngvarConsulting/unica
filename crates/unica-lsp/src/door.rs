@@ -906,6 +906,9 @@ pub fn completion_item_json(item: &V5LspCompletionItem) -> Value {
             "commonModule": data.common_module,
         });
     }
+    if let Some(recommendation) = &item.recommendation {
+        json["data"]["unicaRecommendation"] = json!(recommendation);
+    }
     json
 }
 
@@ -923,6 +926,9 @@ pub fn completion_item(params: &Value) -> Option<V5LspCompletionItem> {
         label: text("label")?,
         kind,
         sort_text: text("sortText").unwrap_or_default(),
+        recommendation: data
+            .get("unicaRecommendation")
+            .and_then(|value| serde_json::from_value(value.clone()).ok()),
         detail: text("detail"),
         documentation: None,
         // Some editors put the resolved item in place of the offered one: it

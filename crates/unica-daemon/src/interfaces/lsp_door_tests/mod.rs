@@ -1024,6 +1024,7 @@ impl LspHost for HeldHost {
                         label: "Сумма".into(),
                         kind: V5LspCompletionKind::Method,
                         sort_text: "0сумма".into(),
+                        recommendation: None,
                         detail: None,
                         documentation: None,
                         text_edit: None,
