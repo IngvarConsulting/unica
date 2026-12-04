@@ -334,14 +334,14 @@ fn platform_constructor_and_call_chains_use_catalog_types() {
     for (expr, expected, absent) in [
         ("Переменная = Новый Наб", "Набор", "Сообщить"),
         (
-            "Переменная = Новый Набор;
-    Переменная.",
+            "ОбщМод = Новый Набор;
+    ОбщМод.",
             "Развернуть",
-            "Прочитать",
+            "Метод",
         ),
         (
-            "Переменная = Новый Набор;
-    Переменная.Развернуть().",
+            "ОбщМод = Новый Набор;
+    ОбщМод.Развернуть().",
             "Прочитать",
             "Развернуть",
         ),
@@ -356,4 +356,14 @@ fn platform_constructor_and_call_chains_use_catalog_types() {
         assert!(labels.contains(&expected), "{expr}: {labels:?}");
         assert!(!labels.contains(&absent), "{expr}: {labels:?}");
     }
+}
+
+#[test]
+fn a_comment_ending_in_new_does_not_hide_names_in_scope() {
+    let text = "Процедура Пример()
+    // Новый
+    Сообщ
+КонецПроцедуры";
+    let result = completion(text, after(text, "Сообщ"), &sources()).unwrap();
+    assert!(labels(&result).contains(&"Сообщить"));
 }

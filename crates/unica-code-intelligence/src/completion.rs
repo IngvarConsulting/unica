@@ -123,7 +123,7 @@ pub fn completion(
     let parsed = parse(text);
     let site = parsed.completion_site(offset)?;
     let mut items = Items::default();
-    if site.receiver.is_none() && constructor_position(text, site.prefix_range.start) {
+    if site.receiver.is_none() && parsed.follows_new_keyword(site.prefix_range.start) {
         if let Some(catalog) = sources.platform_catalog() {
             for ty in catalog
                 .types
@@ -276,6 +276,14 @@ fn members_of(
         }
         return;
     }
+    if let Some(ty) = sources.platform_catalog().and_then(|catalog| {
+        parsed
+            .assigned_constructor(offset, single)
+            .and_then(|name| catalog.type_by_name(&name))
+    }) {
+        platform_items(ty, items);
+        return;
+    }
     let lower = single.to_lowercase();
     let module = sources
         .metadata_names("CommonModule")
@@ -285,29 +293,9 @@ fn members_of(
         common_module_items(sources, &module, items);
         return;
     }
-    if let Some(ty) = sources.platform_catalog().and_then(|catalog| {
-        parsed
-            .assigned_constructor(offset, single)
-            .and_then(|name| catalog.type_by_name(&name))
-    }) {
-        platform_items(ty, items);
-        return;
-    }
     if let Some(members) = object_of(parsed, offset, path, sources, MAX_INFERENCE_DEPTH) {
         object_items(&members, 0, items);
     }
-}
-
-fn constructor_position(text: &str, offset: usize) -> bool {
-    let before = &text[..offset];
-    if !before.ends_with(|c: char| c.is_whitespace()) {
-        return false;
-    }
-    before
-        .trim_end()
-        .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .next()
-        .is_some_and(|word| matches!(word.to_lowercase().as_str(), "новый" | "new"))
 }
 
 fn platform_chain<'a>(

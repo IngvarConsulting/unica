@@ -477,6 +477,27 @@ impl ParsedModule<'_> {
             .collect()
     }
 
+    /// Whether a name beginning at this position follows the constructor keyword.
+    pub fn follows_new_keyword(&self, offset: usize) -> bool {
+        let Some(before) = self.source.get(..offset) else {
+            return false;
+        };
+        if !before.ends_with(char::is_whitespace) {
+            return false;
+        }
+        let Ok(at) = u32::try_from(offset) else {
+            return false;
+        };
+        self.parsed
+            .syntax_node()
+            .token_at_offset(at.into())
+            .find(|token| {
+                token.text_range().start() < at.into() && token.text_range().end() <= at.into()
+            })
+            .and_then(previous_code)
+            .is_some_and(|token| token.kind() == SyntaxKind::KW_NEW)
+    }
+
     fn in_text_token(&self, offset: usize) -> bool {
         let root = self.parsed.syntax_node();
         let Ok(at) = u32::try_from(offset) else {
