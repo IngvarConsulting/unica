@@ -265,11 +265,22 @@ fn members_of(
     sources: &dyn CompletionSources,
     items: &mut Items,
 ) {
+    let local_record = completion_records::record_items(parsed, offset, path, items);
     // `Объект.Товары.` gives no columns: a tabular section is a collection.
     // A loop variable over it does (see `object_of`).
     let [single] = path else {
         return;
     };
+    if local_record {
+        if let Some(ty) = sources.platform_catalog().and_then(|catalog| {
+            parsed
+                .assigned_constructor(offset, single)
+                .and_then(|name| catalog.type_by_name(&name))
+        }) {
+            platform_items(ty, items);
+        }
+        return;
+    }
     if let Some(kind) = manager_kind(single) {
         for name in sources.metadata_names(kind) {
             items.push(&name, CompletionKind::Class, 0, None, None);
@@ -297,6 +308,9 @@ fn members_of(
         object_items(&members, 0, items);
     }
 }
+
+#[path = "completion_records.rs"]
+mod completion_records;
 
 fn platform_chain<'a>(
     parsed: &ParsedModule<'_>,

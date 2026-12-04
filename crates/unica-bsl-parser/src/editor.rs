@@ -539,6 +539,43 @@ impl ParsedModule<'_> {
         names
     }
 
+    /// The document comment of the method containing the cursor.
+    pub fn method_description_at(&self, offset: usize) -> Option<String> {
+        let method = self.enclosing_method(offset)?;
+        description_above(self.source, usize::from(method.text_range().start()))
+    }
+
+    /// The collection of the enclosing row loop, stopping at its closing keyword.
+    pub fn active_loop_collection(
+        &self,
+        offset: usize,
+        variable: &str,
+    ) -> Option<(usize, Vec<String>)> {
+        let method = self.enclosing_method(offset)?;
+        method
+            .descendants()
+            .filter(|node| node.kind() == SyntaxKind::FOR_EACH_STMT)
+            .filter(|node| {
+                let range = byte_range(node.text_range());
+                range.start < offset
+                    && offset
+                        <= direct_token(node, SyntaxKind::KW_END_DO)
+                            .map_or(range.end, |token| usize::from(token.text_range().start()))
+                    && direct_token(node, SyntaxKind::IDENT)
+                        .is_some_and(|name| crate::symbols::same_name(name.text(), variable))
+            })
+            .last()
+            .and_then(|node| {
+                let collection = node
+                    .children()
+                    .find(|child| child.kind() == SyntaxKind::EXPR)?;
+                Some((
+                    usize::from(node.text_range().start()),
+                    receiver_path(collection.text().to_string().trim())?,
+                ))
+            })
+    }
+
     /// The collection the last `Для Каждого <variable> Из <collection>` loop
     /// before `offset` in its method walks, with the start of the loop;
     /// the path is empty when the collection is not a chain of names.
@@ -592,29 +629,48 @@ impl ParsedModule<'_> {
 
     pub fn assigned_constructor(&self, offset: usize, variable: &str) -> Option<String> {
         let assignment = self.latest_assignment(offset, variable)?;
-        let value = assignment
-            .children()
-            .find(|child| child.kind() == SyntaxKind::EXPR)?;
-        let expression = value
-            .descendants()
-            .find(|node| node.kind() != SyntaxKind::EXPR)?;
-        bsl_syntax::ast_utils::new_expr_type_name_token(&expression)
-            .map(|token| token.text().to_owned())
+        constructor_name(&assignment)
+    }
+
+    /// The last assignment visible in the cursor's statement lists. The offset
+    /// invalidates facts for a prior value even if the new type is unknown.
+    pub fn visible_assignment(
+        &self,
+        offset: usize,
+        variable: &str,
+    ) -> Option<(usize, Option<String>)> {
+        let node = self
+            .assignments(offset, variable)?
+            .filter(|node| crate::symbols::statement_list_visible(node, offset))
+            .last()?;
+        Some((
+            usize::from(node.text_range().start()),
+            constructor_name(&node),
+        ))
     }
 
     fn latest_assignment(&self, offset: usize, variable: &str) -> Option<SyntaxNode> {
+        self.assignments(offset, variable)?.last()
+    }
+
+    fn assignments(
+        &self,
+        offset: usize,
+        variable: &str,
+    ) -> Option<impl Iterator<Item = SyntaxNode>> {
         let variable = variable.to_lowercase();
-        self.enclosing_method(offset)?
-            .descendants()
-            .filter(|node| node.kind() == SyntaxKind::ASSIGN_STMT)
-            .filter(|node| usize::from(node.text_range().end()) <= offset)
-            .filter(|node| {
-                node.first_child().is_some_and(|target| {
-                    target.kind() == SyntaxKind::IDENT
-                        && target.text().to_string().trim().to_lowercase() == variable
-                })
-            })
-            .last()
+        Some(
+            self.enclosing_method(offset)?
+                .descendants()
+                .filter(|node| node.kind() == SyntaxKind::ASSIGN_STMT)
+                .filter(move |node| usize::from(node.text_range().end()) <= offset)
+                .filter(move |node| {
+                    node.first_child().is_some_and(|target| {
+                        target.kind() == SyntaxKind::IDENT
+                            && target.text().to_string().trim().to_lowercase() == variable
+                    })
+                }),
+        )
     }
 
     fn enclosing_method(&self, offset: usize) -> Option<SyntaxNode> {
@@ -627,6 +683,17 @@ impl ParsedModule<'_> {
 
 /// `А.Б.В` as `[А, Б, В]`, read backwards from the end of `chain`; `None`
 /// when the last segment is not a name (`Ф()`, `М[0]`, nothing).
+fn constructor_name(assignment: &SyntaxNode) -> Option<String> {
+    let value = assignment
+        .children()
+        .find(|child| child.kind() == SyntaxKind::EXPR)?;
+    let expression = value
+        .descendants()
+        .find(|node| node.kind() != SyntaxKind::EXPR)?;
+    bsl_syntax::ast_utils::new_expr_type_name_token(&expression)
+        .map(|token| token.text().to_owned())
+}
+
 fn previous_code(token: SyntaxToken) -> Option<SyntaxToken> {
     std::iter::successors(token.prev_token(), SyntaxToken::prev_token)
         .find(|token| !token.kind().is_trivia())
