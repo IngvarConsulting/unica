@@ -573,53 +573,14 @@ impl ProductCompletion {
             missed: std::cell::Cell::new(false),
         })
     }
-}
 
-fn completion_dependency_unavailable() -> ViewError {
-    ViewError::new(
-        RefusalCode::InvalidState,
-        "completion dependency is unavailable",
-    )
-}
-
-fn completion_dependency_checkpoint(cancellation: &CancellationToken) -> Result<(), ViewError> {
-    if cancellation.is_cancelled() {
-        Err(ViewError::new(
-            RefusalCode::Cancelled,
-            "completion was cancelled",
-        ))
-    } else {
-        Ok(())
-    }
-}
-
-#[derive(serde::Deserialize)]
-struct CompletionProject {
-    #[serde(default, rename = "source-set")]
-    source_sets: Option<CompletionSourceSets>,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(untagged)]
-enum CompletionSourceSets {
-    List(Vec<CompletionSourceSet>),
-    Map(HashMap<String, CompletionSourceSet>),
-}
-
-#[derive(serde::Deserialize)]
-struct CompletionSourceSet {
-    name: Option<String>,
-    #[serde(default, rename = "dependsOn")]
-    depends_on: Vec<String>,
-}
-
-impl LspCompletion for ProductCompletion {
-    fn complete(
+    fn with_completion_sources<T>(
         &self,
         request: LspCompletionRequest<'_>,
+        platform: Arc<PlatformCompletion>,
         cancellation: &CancellationToken,
-    ) -> Result<LspCompletionAnswer, V5LspFailure> {
-        let platform = self.platform();
+        answer: impl FnOnce(&SessionSources<'_>) -> T,
+    ) -> Result<(T, bool), V5LspFailure> {
         let levels = std::cell::OnceCell::new();
         let dependency_levels =
             || levels.get_or_init(|| self.dependency_levels(request.source_set));
@@ -675,7 +636,7 @@ impl LspCompletion for ProductCompletion {
             request.session,
             request.source_set,
             request.module.module(),
-            platform.clone().unwrap_or_default(),
+            platform,
             cancellation,
             DependencyModules {
                 text: &dependency_module,
@@ -683,8 +644,7 @@ impl LspCompletion for ProductCompletion {
                 api: &dependency_module_api,
             },
         )?;
-        let completion =
-            unica_code_intelligence::completion::completion(request.text, request.offset, &sources);
+        let value = answer(&sources);
         if !cancellation.is_cancelled() {
             self.warm_module_apis(
                 request.session,
@@ -692,10 +652,97 @@ impl LspCompletion for ProductCompletion {
                 sources.warm_names.take(),
             );
         }
+        Ok((value, sources.missed()))
+    }
+}
+
+fn completion_dependency_unavailable() -> ViewError {
+    ViewError::new(
+        RefusalCode::InvalidState,
+        "completion dependency is unavailable",
+    )
+}
+
+fn completion_dependency_checkpoint(cancellation: &CancellationToken) -> Result<(), ViewError> {
+    if cancellation.is_cancelled() {
+        Err(ViewError::new(
+            RefusalCode::Cancelled,
+            "completion was cancelled",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct CompletionProject {
+    #[serde(default, rename = "source-set")]
+    source_sets: Option<CompletionSourceSets>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum CompletionSourceSets {
+    List(Vec<CompletionSourceSet>),
+    Map(HashMap<String, CompletionSourceSet>),
+}
+
+#[derive(serde::Deserialize)]
+struct CompletionSourceSet {
+    name: Option<String>,
+    #[serde(default, rename = "dependsOn")]
+    depends_on: Vec<String>,
+}
+
+impl LspCompletion for ProductCompletion {
+    fn complete(
+        &self,
+        request: LspCompletionRequest<'_>,
+        cancellation: &CancellationToken,
+    ) -> Result<LspCompletionAnswer, V5LspFailure> {
+        let platform = self.platform();
+        let (completion, missed) = self.with_completion_sources(
+            request,
+            platform.clone().unwrap_or_default(),
+            cancellation,
+            |sources| {
+                unica_code_intelligence::completion::completion(
+                    request.text,
+                    request.offset,
+                    sources,
+                )
+            },
+        )?;
         Ok(LspCompletionAnswer {
-            complete: platform.is_some() && !sources.missed(),
+            complete: platform.is_some() && !missed,
             completion,
         })
+    }
+
+    fn signature_help(
+        &self,
+        request: LspCompletionRequest<'_>,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<unica_lsp_contract::protocol::V5LspSignature>, V5LspFailure> {
+        let (signature, _) = self.with_completion_sources(
+            request,
+            self.platform().unwrap_or_default(),
+            cancellation,
+            |sources| {
+                unica_code_intelligence::completion::signature_help(
+                    request.text,
+                    request.offset,
+                    sources,
+                )
+            },
+        )?;
+        Ok(
+            signature.map(|signature| unica_lsp_contract::protocol::V5LspSignature {
+                label: signature.label,
+                parameters: signature.parameters,
+                active_parameter: signature.active_parameter,
+            }),
+        )
     }
 
     fn describe(

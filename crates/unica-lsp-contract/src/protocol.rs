@@ -183,6 +183,11 @@ pub enum V5LspCall {
         uri: String,
         position: V5LspPosition,
     },
+    #[serde(rename = "textDocument/signatureHelp")]
+    SignatureHelp {
+        uri: String,
+        position: V5LspPosition,
+    },
     /// Описание элемента, который служба выдала в `Completion`.
     #[serde(rename = "completionItem/resolve")]
     CompletionResolve { item: Box<V5LspCompletionItem> },
@@ -201,6 +206,7 @@ impl V5LspCall {
             | Self::References { uri, .. }
             | Self::Diagnostic { uri }
             | Self::Completion { uri, .. }
+            | Self::SignatureHelp { uri, .. }
             | Self::TextDocumentContent { uri } => Some(uri),
             Self::CompletionResolve { item } => item.data.as_ref().map(|data| data.uri.as_str()),
         }
@@ -323,6 +329,8 @@ pub struct V5LspCapabilities {
     /// `textDocument/completion` и `completionItem/resolve`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub completion: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub signature_help: bool,
     /// `workspace/textDocumentContent` для адресов `unica://`.
     pub text_document_content: bool,
 }
@@ -339,6 +347,7 @@ impl V5LspCapabilities {
         references: false,
         diagnostics: false,
         completion: false,
+        signature_help: false,
         text_document_content: false,
     };
 }
@@ -553,6 +562,10 @@ pub enum V5LspOutcome {
         incomplete: bool,
         items: Vec<V5LspCompletionItem>,
     },
+    /// Сигнатура вызова у курсора; None означает, что вызов не разрешён.
+    SignatureHelp {
+        signature: Option<V5LspSignature>,
+    },
     /// Элемент с описанием.
     CompletionItem {
         item: Box<V5LspCompletionItem>,
@@ -575,6 +588,14 @@ pub enum V5LspMessageLevel {
     Error,
     Warning,
     Info,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct V5LspSignature {
+    pub label: String,
+    pub parameters: Vec<String>,
+    pub active_parameter: usize,
 }
 
 /// Уведомление демона редактору.

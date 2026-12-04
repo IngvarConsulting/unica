@@ -224,6 +224,7 @@ impl LspHost for UnicaLspHost {
                 references: true,
                 diagnostics: true,
                 completion: true,
+                signature_help: true,
                 text_document_content: true,
             },
             workspaces,
@@ -352,6 +353,9 @@ impl LspHost for UnicaLspHost {
             V5LspCall::Completion { uri, position } => {
                 completion_answer(&session, &uri, position, context).unwrap_or_else(failed)
             }
+            V5LspCall::SignatureHelp { uri, position } => {
+                signature_answer(&session, &uri, position, context).unwrap_or_else(failed)
+            }
             V5LspCall::CompletionResolve { item } => V5LspOutcome::CompletionItem {
                 item: Box::new(resolve_item(&session, *item, context)),
             },
@@ -473,6 +477,7 @@ fn answer(session: &Session, call: V5LspCall) -> Result<V5LspOutcome, V5LspFailu
         | V5LspCall::Definition { .. }
         | V5LspCall::References { .. }
         | V5LspCall::Diagnostic { .. }
+        | V5LspCall::SignatureHelp { .. }
         | V5LspCall::Completion { .. }
         | V5LspCall::CompletionResolve { .. } => Err(V5LspFailure::NotSupported),
     }
@@ -485,6 +490,7 @@ fn symbol_operation(call: &V5LspCall) -> Option<LspSymbolOperation> {
         V5LspCall::References { .. } => Some(LspSymbolOperation::References),
         V5LspCall::TextDocumentContent { .. }
         | V5LspCall::Diagnostic { .. }
+        | V5LspCall::SignatureHelp { .. }
         | V5LspCall::Completion { .. }
         | V5LspCall::CompletionResolve { .. } => None,
     }
@@ -543,6 +549,7 @@ fn symbol_answer(
         | V5LspCall::References { uri, position } => (uri, *position),
         V5LspCall::TextDocumentContent { .. }
         | V5LspCall::Diagnostic { .. }
+        | V5LspCall::SignatureHelp { .. }
         | V5LspCall::Completion { .. }
         | V5LspCall::CompletionResolve { .. } => return Err(V5LspFailure::NotSupported),
     };
@@ -863,6 +870,39 @@ fn completion_call(session: &Session, uri: &str) -> Result<CompletionCall, V5Lsp
         completion: Arc::clone(&space.completion),
         module,
     })
+}
+
+fn signature_answer(
+    session: &RwLock<Session>,
+    uri: &str,
+    position: V5LspPosition,
+    context: &LspCallContext,
+) -> Result<V5LspOutcome, V5LspFailure> {
+    let asked = completion_call(&read(session), uri)?;
+    let offset = LineIndex::new(&asked.text)
+        .offset(
+            &asked.text,
+            Utf16Position {
+                line: position.line,
+                character: position.character,
+            },
+        )
+        .map_err(|_| V5LspFailure::DocumentUnknown)?;
+    let signature = asked.completion.signature_help(
+        LspCompletionRequest {
+            session: &asked.session,
+            source_set: &asked.source_set,
+            module: &asked.module,
+            text: &asked.text,
+            offset,
+        },
+        context.cancellation(),
+    )?;
+    if cancelled(context) {
+        Ok(V5LspOutcome::Cancelled {})
+    } else {
+        Ok(V5LspOutcome::SignatureHelp { signature })
+    }
 }
 
 /// `textDocument/completion`: the names the code at `position` can use, in
