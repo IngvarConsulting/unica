@@ -104,6 +104,11 @@ impl PlatformContexts {
     }
 }
 
+pub(super) struct DependencyModules<'a> {
+    pub(super) text: &'a dyn Fn(&str) -> Result<Option<String>, ViewError>,
+    pub(super) names: &'a dyn Fn() -> Result<Vec<String>, ViewError>,
+}
+
 /// What completion of one module knows beyond its text, read as the session
 /// sees the source set: its buffers stand for their files.
 pub(super) struct SessionSources<'a> {
@@ -114,6 +119,7 @@ pub(super) struct SessionSources<'a> {
     pub(super) registrations: OnceCell<Option<Arc<RegistrationIndex>>>,
     pub(super) descriptors: ProviderReadAuthority,
     pub(super) view: LogicalViewReadAuthority<'a>,
+    pub(super) dependencies: DependencyModules<'a>,
     pub(super) platform: Arc<PlatformCompletion>,
     pub(super) cancellation: &'a CancellationToken,
     /// A source failed to answer: the list lacks what it would have given.
@@ -164,17 +170,38 @@ impl CompletionSources for SessionSources<'_> {
         let Some(index) = self.registrations() else {
             return Vec::new();
         };
-        let names = index.names_for_kind(kind, &|| self.checkpoint());
-        self.missed.set(self.missed.get() || names.is_err());
-        names.unwrap_or_default()
+        let local = index.names_for_kind(kind, &|| self.checkpoint());
+        self.missed.set(self.missed.get() || local.is_err());
+        let mut names = local.unwrap_or_default();
+        if kind == "CommonModule" {
+            match (self.dependencies.names)() {
+                Ok(dependencies) => {
+                    let mut seen: std::collections::HashSet<_> =
+                        names.iter().map(|name| name.to_lowercase()).collect();
+                    names.extend(
+                        dependencies
+                            .into_iter()
+                            .filter(|name| seen.insert(name.to_lowercase())),
+                    );
+                }
+                Err(_) => self.missed.set(true),
+            }
+        }
+        names
     }
 
     fn common_module_text(&self, name: &str) -> Option<String> {
         let module =
             QualifiedAddress::parse(&format!("{}:CommonModule.{name}", self.source_set)).ok()?;
-        let text = self.view.module_text(&module);
+        let text = match self.view.module_text(&module) {
+            Ok(text) => return Some(text),
+            Err(error) if error.code() == unica_refusal::RefusalCode::NotFound => {
+                (self.dependencies.text)(name)
+            }
+            Err(error) => Err(error),
+        };
         self.missed.set(self.missed.get() || text.is_err());
-        text.ok()
+        text.ok().flatten()
     }
 
     fn object_members(&self, kind: &str, name: &str) -> Option<ObjectMembers> {

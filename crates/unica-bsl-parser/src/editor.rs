@@ -735,7 +735,7 @@ fn chain_ending_at(mut token: SyntaxToken) -> Option<(usize, Vec<ReceiverSegment
 
 fn receiver_path(chain: &str) -> Option<Vec<String>> {
     let mut segments = Vec::new();
-    let mut rest = chain;
+    let mut rest = chain.trim_end();
     loop {
         let start = rest
             .char_indices()
@@ -753,7 +753,7 @@ fn receiver_path(chain: &str) -> Option<Vec<String>> {
         }
         segments.push(name.to_owned());
         match rest[..start].strip_suffix('.') {
-            Some(before) => rest = before,
+            Some(before) => rest = before.trim_end(),
             None => break,
         }
     }
@@ -1195,6 +1195,25 @@ mod tests {
         let parsed = parse(text);
         let call = parsed.call_at(text.find(", ").unwrap() + 2).unwrap();
         assert_eq!((call.name.as_str(), call.active_parameter), ("Сложить", 1));
+    }
+
+    #[test]
+    fn a_dot_on_the_next_line_retains_its_named_receiver() {
+        for text in [
+            "Процедура П()
+    ЮТТесты.Добав
+КонецПроцедуры",
+            "Процедура П()
+    ЮТТесты
+        .Добав
+КонецПроцедуры",
+        ] {
+            let offset = text.find("Добав").unwrap() + "Добав".len();
+            let parsed = parse(text);
+            let site = parsed.completion_site(offset).unwrap();
+            assert_eq!(site.receiver, Some(vec!["ЮТТесты".to_owned()]));
+            assert_eq!(&text[site.prefix_range], "Добав");
+        }
     }
 
     #[test]
