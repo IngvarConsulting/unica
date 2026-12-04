@@ -4312,14 +4312,21 @@ fn shared_apply_plan_error_and_effect_contract_is_complete() {
             &unica_work_control::cancellation::CancellationToken::new(),
         )
         .unwrap();
-    let provider = admission
-        .code_planning_authority(&binding)
-        .err()
-        .expect("unsupported admitted source unexpectedly issued Code planning authority");
+    let provider = plan_admitted_code(
+        &admission,
+        &binding,
+        &[staged_insert(
+            "main:CommonModule.Sample",
+            "Procedure Added()\nEndProcedure",
+            None,
+            None,
+        )],
+    )
+    .unwrap_err();
     assert_closed_code_error(
         &provider,
         ApplyPlanErrorKind::ProviderUnavailable,
-        None,
+        Some("ops[0].args.at"),
         &unsupported.root,
     );
     unsupported.cleanup();

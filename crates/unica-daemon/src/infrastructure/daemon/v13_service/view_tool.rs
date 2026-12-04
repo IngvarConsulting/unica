@@ -377,19 +377,32 @@ impl CanonicalV13ReadService {
             source.source_kind(),
             authority.platform_profile(),
         );
-        let external_owner = match address.segments() {
-            [owner]
-                if source.source_kind().is_external()
-                    && owner.kind()
-                        == unica_metadata::source_creation::anchor(source.source_kind()) =>
-            {
-                owner.name()
-            }
-            _ => None,
-        };
-        if let Some(name) = external_owner {
+        if let Some([owner, remaining @ ..]) = source
+            .source_kind()
+            .is_external()
+            .then_some(address.segments())
+            .filter(|segments| {
+                segments.first().is_some_and(|owner| {
+                    owner.kind() == unica_metadata::source_creation::anchor(source.source_kind())
+                        && owner.name().is_some()
+                })
+            })
+        {
+            let name = owner.name().expect("a named external owner");
             let format = unica_source_contract::format_identity::INITIAL_DESIGNER_FORMAT;
-            match authority.can_add_external_form(name, format) {
+            let writable = if remaining.is_empty() {
+                authority.can_add_external_form(name, format)
+            } else if remaining.last().is_some_and(|segment| {
+                matches!(
+                    segment.kind(),
+                    NodeKind::Module | NodeKind::Method | NodeKind::Body
+                )
+            }) {
+                authority.can_edit_external_code(&address, format)
+            } else {
+                Ok(true)
+            };
+            match writable {
                 Ok(true) => {}
                 Ok(false) => {
                     can_context = unica_source_contract::context::SourceSetTraits::from_profiles(

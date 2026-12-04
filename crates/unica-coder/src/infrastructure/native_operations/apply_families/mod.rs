@@ -2081,6 +2081,30 @@ fn plan_apply(
         .map(|(op_index, operation)| parse_apply_operation(op_index, operation, binding))
         .collect::<Result<Vec<_>, ApplyPlanError>>()?;
 
+    if binding.source_kind().is_external()
+        && parsed
+            .iter()
+            .any(|operation| matches!(operation, ParsedApplyOperation::Code(_)))
+    {
+        if let Some(index) = parsed
+            .iter()
+            .position(|operation| !matches!(operation, ParsedApplyOperation::Code(_)))
+        {
+            return Err(ApplyPlanError::new(
+                ApplyPlanErrorKind::BadValue,
+                "an external module edit must have a separate apply plan",
+            )
+            .at_path(format!("ops[{index}].op")));
+        }
+        if mode_raise.is_some() || !chosen_support.is_empty() || remove_support {
+            return Err(ApplyPlanError::new(
+                ApplyPlanErrorKind::BadValue,
+                "an external module edit cannot change configuration or support settings",
+            )
+            .at_path("ops"));
+        }
+    }
+
     let mut staged = admission
         .staged_state()
         .map_err(|error| ApplyPlanError::staging(error, "ops"))?;

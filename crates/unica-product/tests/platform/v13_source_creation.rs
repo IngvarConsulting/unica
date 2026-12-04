@@ -445,6 +445,309 @@ fn public_external_form_add_retains_the_alias_owner_and_its_neighbors() {
     mcp.finish();
 }
 
+/// rule: INV.SOURCE.EXTERNAL-ARTIFACT-CODE-WRITE
+/// rule: INV.SOURCE.BOUND-PREIMAGES
+/// rule: INV.SOURCE.WRITABLE-PROFILE
+/// rule: INV.WIRE.V13-CAN-DICTIONARY
+#[test]
+fn public_code_edits_publish_only_the_proved_external_module() {
+    for (kind, tag, extension, name) in [
+        (
+            "EXTERNAL_DATA_PROCESSORS",
+            "ExternalDataProcessor",
+            "epf",
+            "SyntheticProcessor",
+        ),
+        (
+            "EXTERNAL_REPORTS",
+            "ExternalReport",
+            "erf",
+            "SyntheticReport",
+        ),
+    ] {
+        let directory = source_fixture(kind, true);
+        let root = directory.path();
+        let target = root.join("source");
+        let native = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/formats/platform_xml/2.20/external_artifacts")
+            .join(extension);
+        let descriptor = std::fs::read_to_string(native.join(format!("{name}.xml"))).unwrap();
+        std::fs::write(target.join("alias.xml"), &descriptor).unwrap();
+        copy_tree(&native.join(name), &target.join("alias"));
+        let neighbor = target.join("neighbor.xml");
+        std::fs::write(&neighbor, descriptor.replace(name, "Neighbor")).unwrap();
+        let relative = Path::new("alias/Ext/ObjectModule.bsl");
+        let module_path = target.join(relative);
+        let native_text = std::fs::read_to_string(&module_path).unwrap();
+        std::fs::remove_file(&module_path).unwrap();
+        let original = files(&target);
+        let module = format!("seed:{tag}.{name}.Module.Object");
+        let body = format!("{module}.Body");
+        let neighbor_before = std::fs::read_to_string(&neighbor).unwrap();
+        std::fs::write(
+            &neighbor,
+            neighbor_before.replace("version=\"2.20\"", "version=\"2.21\""),
+        )
+        .unwrap();
+
+        let mut mcp = McpProcess::start(root);
+        initialize_body_mcp(&mut mcp);
+        let can = view(&mut mcp, 2, &format!("{module}.Can.code.insert"));
+        assert_eq!(can["ok"], false, "{can:#}");
+        let request = json!({
+            "at": module,
+            "ops": [{
+                "op": "code.insert",
+                "args": {"text": native_text.trim_start_matches('\u{feff}')}
+            }]
+        });
+        let mixed_before = files(&target);
+        let refused = apply(&mut mcp, 3, request.clone());
+        assert_eq!(refused["ok"], false, "{refused:#}");
+        assert_eq!(files(&target), mixed_before);
+
+        std::fs::write(&neighbor, &neighbor_before).unwrap();
+        let preview = apply(&mut mcp, 4, request);
+        let token = preview_token(&preview);
+        // A second descriptor changes the proved ownership while the target
+        // descriptor, destination and directory membership stay the same.
+        std::fs::write(&neighbor, &descriptor).unwrap();
+        let duplicate_before = files(&target);
+        let refused = apply(&mut mcp, 5, token);
+        assert_eq!(
+            refused["diagnostics"][0]["code"], "stale_revision",
+            "{refused:#}"
+        );
+        assert_eq!(files(&target), duplicate_before);
+        std::fs::write(&neighbor, &neighbor_before).unwrap();
+        let mut id = 5;
+        for (op, at, text) in [
+            (
+                "code.insert",
+                module.as_str(),
+                native_text.trim_start_matches('\u{feff}').to_string(),
+            ),
+            (
+                "code.replace",
+                body.as_str(),
+                format!(
+                    "// External module edit\r\n{}",
+                    native_text.trim_start_matches('\u{feff}')
+                ),
+            ),
+        ] {
+            id += 1;
+            let can = view(&mut mcp, id, &format!("{at}.Can.{op}"));
+            assert_eq!(can["data"]["props"]["op"], op, "{can:#}");
+            let before = files(&target);
+            id += 1;
+            let preview = apply(
+                &mut mcp,
+                id,
+                json!({"at": at, "ops": [{"op": op, "args": {"text": text}}]}),
+            );
+            let token = preview_token(&preview);
+            assert_eq!(files(&target), before);
+            id += 1;
+            let published = apply(&mut mcp, id, token);
+            assert_eq!(published["data"]["mode"], "published", "{published:#}");
+            let module_text = std::fs::read_to_string(&module_path).unwrap();
+            assert_eq!(
+                module_text
+                    .trim_start_matches('\u{feff}')
+                    .replace("\r\n", "\n"),
+                text.replace("\r\n", "\n"),
+            );
+            let mut after = files(&target);
+            assert!(after.remove(relative).is_some());
+            assert_eq!(after, original);
+        }
+        id += 1;
+        let opened = view(&mut mcp, id, &body);
+        assert_eq!(opened["ok"], true, "{opened:#}");
+        let before = files(&target);
+        let owner_at = format!("seed:{tag}.{name}");
+        let event = if extension == "epf" {
+            "FillCheckProcessing"
+        } else {
+            "OnComposeResult"
+        };
+        let event_at = format!("{module}.Event.{event}");
+        for (at, operation, args) in [
+            (
+                &owner_at,
+                "props.set",
+                json!({"values": {"Comment": "blocked"}}),
+            ),
+            (&event_at, "event.implement", json!({})),
+        ] {
+            id += 1;
+            let can = view(&mut mcp, id, &format!("{at}.Can.{operation}"));
+            assert_eq!(can["ok"], false, "{can:#}");
+            id += 1;
+            let refused = apply(
+                &mut mcp,
+                id,
+                json!({"at": at, "ops": [{"op": operation, "args": args}]}),
+            );
+            assert_eq!(
+                refused["diagnostics"][0]["detailCode"], "wrong_source_kind",
+                "{refused:#}"
+            );
+            assert_eq!(files(&target), before);
+        }
+        mcp.finish();
+    }
+}
+
+/// rule: INV.SOURCE.EXTERNAL-ARTIFACT-CODE-WRITE
+#[test]
+fn public_external_code_advertises_and_publishes_edits_for_only_one_proved_module() {
+    let directory = source_fixture("EXTERNAL_REPORTS", true);
+    let root = directory.path();
+    let target = root.join("source");
+    let native = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/formats/platform_xml/2.20/external_artifacts/erf");
+    copy_tree(&native, &target);
+    let owner = "seed:ExternalReport.SyntheticReport";
+    let object = format!("{owner}.Module.Object");
+    let form = format!("{owner}.Form.Main.Module.Form");
+    let relative = Path::new("SyntheticReport/Ext/ObjectModule.bsl");
+    let form_descriptor = target.join("SyntheticReport/Forms/Main.xml");
+    let original_form = std::fs::read_to_string(&form_descriptor).unwrap();
+    let incorrect_form = original_form.replace("<Name>Main</Name>", "<Name>Other</Name>");
+    assert_ne!(incorrect_form, original_form);
+
+    let operation = |at: &str, text: &str| json!({"op":"code.insert","args":{"at":at,"text":text}});
+    let mut mcp = McpProcess::start(root);
+    initialize_body_mcp(&mut mcp);
+    std::fs::write(&form_descriptor, incorrect_form).unwrap();
+    let before = files(&target);
+    let can = view(&mut mcp, 2, &format!("{form}.Can.code.insert"));
+    assert_eq!(can["ok"], false, "{can:#}");
+    let plan = apply(
+        &mut mcp,
+        3,
+        json!({"at":owner,"ops":[operation(&form, "// no write")]}),
+    );
+    assert_eq!(plan["ok"], false, "{plan:#}");
+    assert_eq!(files(&target), before);
+    std::fs::write(&form_descriptor, original_form).unwrap();
+
+    let link = root.join("module-witness.bsl");
+    std::fs::hard_link(target.join(relative), &link).unwrap();
+    let before = files(&target);
+    let can = view(&mut mcp, 4, &format!("{object}.Can.code.replace"));
+    assert_eq!(can["ok"], false, "{can:#}");
+    let plan = apply(
+        &mut mcp,
+        5,
+        json!({"at":owner,"ops":[{"op":"code.replace","args":{"at":format!("{object}.Body"),"text":"// no write"}}]}),
+    );
+    assert_eq!(plan["ok"], false, "{plan:#}");
+    assert_eq!(files(&target), before);
+    assert_eq!(std::fs::read(&link).unwrap(), before[relative]);
+    std::fs::remove_file(link).unwrap();
+
+    let before = files(&target);
+    for (id, second, rejected_at) in [
+        (6, operation(&form, "// other module"), "ops[1].args.at"),
+        (
+            7,
+            json!({"op":"form.add","args":{"at":owner,"items":[{"name":"Separate","type":"ObjectForm"}]}}),
+            "ops[1].op",
+        ),
+    ] {
+        let plan = apply(
+            &mut mcp,
+            id,
+            json!({"at":owner,"ops":[operation(&object, "// first"), second]}),
+        );
+        assert_eq!(plan["diagnostics"][0]["code"], "bad_value", "{plan:#}");
+        assert_eq!(plan["at"], rejected_at, "{plan:#}");
+        assert!(plan["data"].get("executionToken").is_none(), "{plan:#}");
+        assert_eq!(files(&target), before);
+    }
+    let body = format!("{object}.Body");
+    let first = "// one module, first operation";
+    let second = "// one module, second operation";
+    let plan = apply(
+        &mut mcp,
+        8,
+        json!({"at":owner,"ops":[operation(&object, first), operation(&body, second)]}),
+    );
+    let token = preview_token(&plan);
+    assert_eq!(files(&target), before);
+    let published = apply(&mut mcp, 9, token);
+    assert_eq!(published["data"]["mode"], "published", "{published:#}");
+    let after = files(&target);
+    for (path, bytes) in &before {
+        if path != relative {
+            assert_eq!(&after[path], bytes, "{}", path.display());
+        }
+    }
+    assert_eq!(before.len(), after.len());
+    let module = std::str::from_utf8(&after[relative]).unwrap();
+    assert!(
+        module.contains(first) && module.contains(second),
+        "{module}"
+    );
+    mcp.finish();
+}
+
+/// rule: INV.SOURCE.EXTERNAL-ARTIFACT-CODE-WRITE
+#[test]
+fn public_external_code_refuses_another_owner_at_its_payload() {
+    use std::io::Write;
+
+    let directory = source_fixture("EXTERNAL_DATA_PROCESSORS", true);
+    let root = directory.path();
+    let target = root.join("source");
+    let descriptor = external_processor_descriptor();
+    // Two descriptor filenames can resolve to a common payload directory.
+    // On case-insensitive volumes the second pair cannot coexist. The first
+    // pair still checks that a payload cannot occupy another descriptor path.
+    for (owner, neighbor) in [("alias.xml.xml", "alias.xml"), ("alias.xml", "alias.XML")] {
+        let owner = target.join(owner);
+        let neighbor = target.join(neighbor);
+        std::fs::write(&owner, &descriptor).unwrap();
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&neighbor)
+        {
+            Ok(mut file) => file
+                .write_all(
+                    descriptor
+                        .replace("SyntheticProcessor", "Neighbor")
+                        .as_bytes(),
+                )
+                .unwrap(),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                std::fs::remove_file(&owner).unwrap();
+                continue;
+            }
+            Err(error) => panic!("cannot create another external descriptor: {error}"),
+        }
+        let at = "seed:ExternalDataProcessor.SyntheticProcessor.Module.Object";
+        let before = files(&target);
+        let mut mcp = McpProcess::start(root);
+        initialize_body_mcp(&mut mcp);
+        let can = view(&mut mcp, 2, &format!("{at}.Can.code.insert"));
+        assert_eq!(can["ok"], false, "{can:#}");
+        let plan = apply(
+            &mut mcp,
+            3,
+            json!({"at": at, "ops": [{"op":"code.insert","args":{"text":"// not published"}}]}),
+        );
+        assert_eq!(plan["diagnostics"][0]["code"], "invalid_source", "{plan:#}");
+        assert_eq!(files(&target), before);
+        mcp.finish();
+        std::fs::remove_file(&owner).unwrap();
+        std::fs::remove_file(&neighbor).unwrap();
+    }
+}
+
 fn external_processor_descriptor() -> String {
     let native = include_str!("../../../../tests/fixtures/formats/platform_xml/2.20/external_artifacts/epf/SyntheticProcessor.xml");
     let (owner, _) = native.split_once("<ChildObjects>").unwrap();

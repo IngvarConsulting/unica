@@ -214,6 +214,24 @@ impl<'a> LogicalViewReadAuthority<'a> {
 
     /// The read profile is a fallback for external sources. Write discovery
     /// requires the literal version from the actual artifact descriptors.
+    pub fn can_edit_external_code(
+        &self,
+        at: &QualifiedAddress,
+        format: &str,
+    ) -> Result<bool, ViewError> {
+        let module =
+            unica_bsl::input::code_projection(at).map_or_else(|| at.clone(), |(module, _)| module);
+        let Some(capability) = self.profile.module_capability(&module) else {
+            return Ok(false);
+        };
+        self.read.can_edit_external_code(
+            &module_source_address(&module, capability)?,
+            capability.route_kind(),
+            format,
+            &mut || self.read_checkpoint(),
+        )
+    }
+
     pub fn can_add_external_form(&self, name: &str, format: &str) -> Result<bool, ViewError> {
         self.read
             .can_add_external_form(name, format, &mut || self.read_checkpoint())
