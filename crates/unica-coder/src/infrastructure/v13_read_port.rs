@@ -3,7 +3,7 @@ pub(crate) use child_resources::ChildResourceRevision;
 pub(crate) use editability::{attach_editability, own_rule, shows_editability};
 pub use editability::{NodeEditability, SupportReason};
 use metadata::identity_metadata_payload_from_evidence;
-pub use module::{
+pub use module_completion_api::{
     CompletionApiLookup, CompletionApiMethod, CompletionModuleApi, CompletionModuleApiCache,
     CompletionModuleApiReader,
 };

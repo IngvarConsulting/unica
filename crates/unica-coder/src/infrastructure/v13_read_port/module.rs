@@ -1,11 +1,3 @@
-#[path = "module/completion_api.rs"]
-mod completion_api;
-
-pub use completion_api::{
-    CompletionApiLookup, CompletionApiMethod, CompletionModuleApi, CompletionModuleApiCache,
-    CompletionModuleApiReader,
-};
-
 use super::{ProviderReadAuthority, ViewError};
 use crate::application::v13::source_text::{ModuleText, ModuleTextAccumulator};
 use unica_address::source_target::MetadataAddress;
