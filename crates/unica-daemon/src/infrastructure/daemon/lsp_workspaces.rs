@@ -321,7 +321,7 @@ impl LspCompletion for ProductCompletion {
             request.session,
             request.source_set,
             request.module.module(),
-            platform.clone().unwrap_or_else(|| Arc::default()),
+            platform.clone().unwrap_or_default(),
             cancellation,
         )?;
         let completion =
