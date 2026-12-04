@@ -15,6 +15,7 @@ pub fn supports_object_remove(kind: NodeKind, source: SourceSetKind) -> bool {
                 kind,
                 NodeKind::Role
                     | NodeKind::CommonForm
+                    | NodeKind::DocumentNumerator
                     | NodeKind::SettingsStorage
                     | NodeKind::Language
             ))
