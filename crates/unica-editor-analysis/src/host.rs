@@ -955,11 +955,22 @@ fn completion_answer(
         start: point(completion.replaces.start),
         end: point(completion.replaces.end),
     };
-    let items = completion
+    let mut items = completion
         .items
         .into_iter()
         .map(|item| V5LspCompletionItem {
-            sort_text: format!("{}{}", item.rank, item.label.to_lowercase()),
+            sort_text: format!(
+                "{}{}{}",
+                item.recommendation.map_or(0, |advice| advice.group),
+                item.rank,
+                item.label.to_lowercase()
+            ),
+            recommendation: item.recommendation.map(|advice| {
+                unica_lsp_contract::protocol::V5LspCompletionRecommendation {
+                    group: advice.group,
+                    reason: advice.reason.to_owned(),
+                }
+            }),
             kind: match item.kind {
                 CompletionKind::Method => V5LspCompletionKind::Method,
                 CompletionKind::Function => V5LspCompletionKind::Function,
@@ -983,7 +994,8 @@ fn completion_answer(
             documentation: None,
             label: item.label,
         })
-        .collect();
+        .collect::<Vec<_>>();
+    items.sort_by(|left, right| left.sort_text.cmp(&right.sort_text));
     Ok(V5LspOutcome::CompletionList {
         incomplete: !answer.complete,
         items,

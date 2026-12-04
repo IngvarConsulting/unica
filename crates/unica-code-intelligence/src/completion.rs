@@ -11,12 +11,13 @@ use unica_address::source_target::{
     metadata_collection_kind, metadata_collection_names, metadata_kind_has_objects,
     metadata_manager_kinds,
 };
+use unica_bsl::projection::MethodArea;
 use unica_bsl_parser::{parse, EditorSymbol, EditorSymbolKind, ParsedModule, ReceiverSegment};
 pub use unica_bsl_types::PlatformCatalog;
 use unica_bsl_types::{PlatformType, TypeName};
 
 pub use unica_code_model::completion::{
-    Completion, CompletionItem, CompletionKind, CompletionMethod,
+    Completion, CompletionItem, CompletionKind, CompletionMethod, CompletionRecommendation,
 };
 
 /// A method or property of the platform's global context.
@@ -52,6 +53,71 @@ pub struct ModuleOwner {
     pub form: bool,
 }
 
+/// Proved relationship to the common module that resolves at this site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiBoundary {
+    SameSubsystem,
+    SameLibrary,
+    Outside,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportedMethod {
+    pub name: String,
+    pub signature: String,
+    pub area: Option<MethodArea>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommonModuleApi {
+    pub boundary: ApiBoundary,
+    pub methods: Vec<ExportedMethod>,
+}
+
+pub fn module_recommendation(
+    boundary: ApiBoundary,
+    areas: &[Option<MethodArea>],
+) -> Option<CompletionRecommendation> {
+    if boundary == ApiBoundary::Unknown {
+        return None;
+    }
+    if areas.is_empty() {
+        return Some(CompletionRecommendation {
+            group: 2,
+            reason: "У модуля нет экспортных методов",
+        });
+    }
+    areas
+        .iter()
+        .map(|area| method_recommendation(*area, boundary))
+        .min_by_key(|advice| advice.map_or(0, |advice| advice.group))
+        .flatten()
+        .map(|advice| CompletionRecommendation {
+            group: advice.group,
+            reason: "У модуля нет рекомендуемых экспортных методов в этом контексте",
+        })
+}
+
+fn method_recommendation(
+    area: Option<MethodArea>,
+    boundary: ApiBoundary,
+) -> Option<CompletionRecommendation> {
+    use ApiBoundary::{SameLibrary, SameSubsystem, Unknown};
+    let (group, reason) = match (area, boundary) {
+        (_, Unknown) | (Some(MethodArea::Public), _) => return None,
+        (Some(MethodArea::Internal), SameSubsystem | SameLibrary) => return None,
+        (Some(MethodArea::Private) | None, SameSubsystem) => return None,
+        (Some(MethodArea::Internal), _) => (1, "Служебный API другой библиотеки"),
+        (Some(MethodArea::Private), _) => (2, "Внутренний метод другой подсистемы"),
+        (Some(MethodArea::CrossSubsystem), _) => (1, "Специальный интеграционный вызов"),
+        (Some(MethodArea::Override), _) => (1, "Точка переопределения"),
+        (Some(MethodArea::Deprecated), _) => (2, "Устаревший метод"),
+        (None, _) => (2, "Экспорт вне программного интерфейса"),
+    };
+    Some(CompletionRecommendation { group, reason })
+}
+
 /// What completion knows beyond the module text.
 pub trait CompletionSources {
     /// Members of the platform's global context; empty while they are not
@@ -64,6 +130,15 @@ pub trait CompletionSources {
     fn metadata_names(&self, kind: &str) -> Vec<String>;
     /// The text of a common module, by its registered name.
     fn common_module_text(&self, name: &str) -> Option<String>;
+    fn common_module_recommendations(
+        &self,
+        names: &[String],
+    ) -> Vec<Option<CompletionRecommendation>> {
+        vec![None; names.len()]
+    }
+    fn common_module_api(&self, _name: &str) -> Option<CommonModuleApi> {
+        None
+    }
     fn object_members(&self, kind: &str, name: &str) -> Option<ObjectMembers>;
     /// The object whose object module or form module is being edited.
     fn module_owner(&self) -> Option<ModuleOwner>;
@@ -100,16 +175,20 @@ impl Items {
         detail: Option<String>,
         method: Option<CompletionMethod>,
     ) {
-        if label.is_empty() || !self.seen.insert(label.to_lowercase()) {
-            return;
-        }
-        self.items.push(CompletionItem {
+        self.add(CompletionItem {
             label: label.to_owned(),
             kind,
             rank,
             detail,
             method,
+            recommendation: None,
         });
+    }
+
+    fn add(&mut self, item: CompletionItem) {
+        if !item.label.is_empty() && self.seen.insert(item.label.to_lowercase()) {
+            self.items.push(item);
+        }
     }
 }
 
@@ -327,7 +406,7 @@ fn names_in_scope(
             &method.name,
             kind,
             1,
-            Some(signature_label(&method)),
+            Some(method.signature_label()),
             Some(CompletionMethod {
                 name: method.name.clone(),
                 common_module: None,
@@ -343,14 +422,20 @@ fn names_in_scope(
     if sources.cancelled() {
         return;
     }
-    for module in sources.metadata_names("CommonModule") {
-        items.push(
-            &module,
-            CompletionKind::Module,
-            3,
-            Some("Общий модуль".to_owned()),
-            None,
-        );
+    let modules = sources.metadata_names("CommonModule");
+    let recommendations = sources.common_module_recommendations(&modules);
+    for (module, recommendation) in modules.into_iter().zip(recommendations) {
+        if sources.cancelled() {
+            return;
+        }
+        items.add(CompletionItem {
+            label: module,
+            kind: CompletionKind::Module,
+            rank: 3,
+            detail: Some("Общий модуль".to_owned()),
+            method: None,
+            recommendation,
+        });
     }
     for kind in metadata_manager_kinds() {
         // English first, then the Russian name code uses.
@@ -493,6 +578,23 @@ fn platform_items(ty: &PlatformType, items: &mut Items) {
 }
 
 fn common_module_items(sources: &dyn CompletionSources, module: &str, items: &mut Items) {
+    if let Some(api) = sources.common_module_api(module) {
+        for method in api.methods {
+            let recommendation = method_recommendation(method.area, api.boundary);
+            items.add(CompletionItem {
+                method: Some(CompletionMethod {
+                    name: method.name.clone(),
+                    common_module: Some(module.to_owned()),
+                }),
+                label: method.name,
+                kind: CompletionKind::Method,
+                rank: 0,
+                detail: Some(method.signature),
+                recommendation,
+            });
+        }
+        return;
+    }
     let Some(text) = sources.common_module_text(module) else {
         return;
     };
@@ -504,7 +606,7 @@ fn common_module_items(sources: &dyn CompletionSources, module: &str, items: &mu
             &method.name,
             CompletionKind::Method,
             0,
-            Some(signature_label(&method)),
+            Some(method.signature_label()),
             Some(CompletionMethod {
                 name: method.name.clone(),
                 common_module: Some(module.to_owned()),
@@ -713,21 +815,6 @@ fn find_method(symbols: &[EditorSymbol], name: &str, exported: bool) -> Option<E
                 .then(|| symbol.clone())
         }
     })
-}
-
-/// `Имя(Знач А, Б = 1) Экспорт`.
-fn signature_label(method: &EditorSymbol) -> String {
-    let parameters = method
-        .parameters
-        .iter()
-        .map(editor_parameter_label)
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut label = format!("{}({parameters})", method.name);
-    if method.is_export {
-        label.push_str(" Экспорт");
-    }
-    label
 }
 
 #[cfg(test)]

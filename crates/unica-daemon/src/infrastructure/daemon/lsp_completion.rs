@@ -5,7 +5,7 @@
 use crate::infrastructure::v13_large_configuration::RegistrationIndex;
 use crate::infrastructure::v13_read::LogicalViewReadAuthority;
 use crate::infrastructure::v13_read_port::ProviderReadAuthority;
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -104,12 +104,21 @@ impl PlatformContexts {
     }
 }
 
+use crate::infrastructure::v13_read_port::{
+    CompletionApiLookup, CompletionModuleApi, CompletionModuleApiCache, CompletionModuleApiReader,
+};
+use unica_code_intelligence::completion::{
+    module_recommendation, ApiBoundary, CommonModuleApi, CompletionRecommendation, ExportedMethod,
+};
+use unica_metadata::subsystem_topology::{SubsystemCompletionMembership, SubsystemMembershipIndex};
+
 type DependencyDescriptor<'a> = dyn Fn(&str, &str) -> Result<Option<Vec<u8>>, ViewError> + 'a;
 
 pub(super) struct DependencyModules<'a> {
     pub(super) text: &'a dyn Fn(&str) -> Result<Option<String>, ViewError>,
     pub(super) names: &'a dyn Fn(&str) -> Result<Vec<String>, ViewError>,
     pub(super) descriptor: &'a DependencyDescriptor<'a>,
+    pub(super) api: &'a dyn Fn(&str, bool) -> Result<CompletionApiLookup, ViewError>,
 }
 
 /// What completion of one module knows beyond its text, read as the session
@@ -121,6 +130,10 @@ pub(super) struct SessionSources<'a> {
     /// Read on the first question about metadata names.
     pub(super) registrations: OnceCell<Option<Arc<RegistrationIndex>>>,
     pub(super) descriptors: ProviderReadAuthority,
+    pub(super) api_cache: &'a CompletionModuleApiCache,
+    pub(super) warm_names: RefCell<Vec<String>>,
+    pub(super) memberships: OnceCell<Result<Arc<SubsystemMembershipIndex>, ViewError>>,
+    pub(super) caller_membership: OnceCell<Result<SubsystemCompletionMembership, ViewError>>,
     pub(super) view: LogicalViewReadAuthority<'a>,
     pub(super) dependencies: DependencyModules<'a>,
     pub(super) platform: Arc<PlatformCompletion>,
@@ -144,6 +157,94 @@ impl SessionSources<'_> {
         } else {
             Ok(())
         }
+    }
+
+    fn api_boundary(&self, target: &MetadataAddress) -> Result<ApiBoundary, ViewError> {
+        let document = QualifiedAddress::parse(self.module).ok();
+        let caller = document
+            .as_ref()
+            .and_then(|address| address.segments().first())
+            .filter(|segment| segment.name().is_some())
+            .and_then(|segment| {
+                MetadataAddress::parse_logical(&format!(
+                    "{}.{}",
+                    segment.kind().as_str(),
+                    segment.name()?
+                ))
+                .ok()
+            });
+        let Some(caller) = caller else {
+            return Ok(ApiBoundary::Outside);
+        };
+        if caller == *target {
+            return Ok(ApiBoundary::SameSubsystem);
+        }
+        let topology = self
+            .memberships
+            .get_or_init(|| {
+                self.descriptors
+                    .completion_memberships(&mut || self.checkpoint())
+            })
+            .as_ref()
+            .map_err(Clone::clone)?;
+        let caller = self
+            .caller_membership
+            .get_or_init(|| self.descriptors.completion_membership(topology, &caller))
+            .as_ref()
+            .map_err(Clone::clone)?;
+        let candidate = self.descriptors.completion_membership(topology, target)?;
+        if caller.same_subsystem(&candidate) {
+            Ok(ApiBoundary::SameSubsystem)
+        } else if caller.same_library(&candidate) {
+            Ok(ApiBoundary::SameLibrary)
+        } else {
+            Ok(ApiBoundary::Outside)
+        }
+    }
+
+    fn resolved_common_module_api(
+        &self,
+        reader: &CompletionModuleApiReader<'_>,
+        name: &str,
+        cached_only: bool,
+    ) -> Option<(Arc<CompletionModuleApi>, ApiBoundary)> {
+        let owner = MetadataAddress::parse_logical(&format!("CommonModule.{name}")).ok()?;
+        let target = MetadataAddress::parse_logical(&format!("CommonModule.{name}.Module")).ok()?;
+        let checkpoint = || self.checkpoint();
+        let local = if cached_only {
+            reader.cached(self.api_cache, &target, &checkpoint)
+        } else {
+            reader
+                .load(self.api_cache, &target, &checkpoint)
+                .map(|api| api.map_or(CompletionApiLookup::Missing, CompletionApiLookup::Ready))
+        };
+        match local {
+            Ok(CompletionApiLookup::Ready(api)) => {
+                let boundary = self.api_boundary(&owner).unwrap_or_else(|_| {
+                    self.missed.set(true);
+                    ApiBoundary::Unknown
+                });
+                Some((api, boundary))
+            }
+            Ok(CompletionApiLookup::Missing) => match (self.dependencies.api)(name, cached_only) {
+                Ok(CompletionApiLookup::Ready(api)) => Some((api, ApiBoundary::Outside)),
+                Ok(CompletionApiLookup::Missing) => None,
+                other => self.incomplete_module_api(name, other),
+            },
+            other => self.incomplete_module_api(name, other),
+        }
+    }
+
+    fn incomplete_module_api(
+        &self,
+        name: &str,
+        result: Result<CompletionApiLookup, ViewError>,
+    ) -> Option<(Arc<CompletionModuleApi>, ApiBoundary)> {
+        self.missed.set(true);
+        if matches!(result, Ok(CompletionApiLookup::Pending)) {
+            self.warm_names.borrow_mut().push(name.to_owned());
+        }
+        None
     }
 
     fn registrations(&self) -> Option<&Arc<RegistrationIndex>> {
@@ -205,6 +306,63 @@ impl CompletionSources for SessionSources<'_> {
         };
         self.missed.set(self.missed.get() || text.is_err());
         text.ok().flatten()
+    }
+
+    fn common_module_api(&self, name: &str) -> Option<CommonModuleApi> {
+        let reader = self
+            .descriptors
+            .completion_module_api_reader(&|| self.checkpoint())
+            .ok()?;
+        let (api, boundary) = self.resolved_common_module_api(&reader, name, false)?;
+        Some(CommonModuleApi {
+            boundary,
+            methods: api
+                .methods
+                .iter()
+                .map(|method| ExportedMethod {
+                    name: method.name.clone(),
+                    signature: method.signature.clone(),
+                    area: method.area,
+                })
+                .collect(),
+        })
+    }
+
+    fn common_module_recommendations(
+        &self,
+        names: &[String],
+    ) -> Vec<Option<CompletionRecommendation>> {
+        let Ok(reader) = self
+            .descriptors
+            .completion_module_api_reader(&|| self.checkpoint())
+        else {
+            self.missed.set(true);
+            return vec![None; names.len()];
+        };
+        // resource-limit: lsp.completion-inline-module-apis
+        // class: step
+        // unit: count
+        // scope: request
+        // value: 32
+        // resource: Число модулей, чей холодный индекс строится прямо в запросе.
+        // status: unproven
+        // origin: #2236
+        // problem: Широкий запрос может не уложиться в срок LSP.
+        // on-reach: Подтверждённые сводки используются, остальные греются в фоне.
+        // issue: #2236
+        const INLINE_MODULE_APIS: usize = 32;
+        let cached_only = names.len() > INLINE_MODULE_APIS;
+        names
+            .iter()
+            .map(|name| {
+                if self.cancelled() {
+                    return None;
+                }
+                let (api, boundary) =
+                    self.resolved_common_module_api(&reader, name, cached_only)?;
+                module_recommendation(boundary, &api.areas)
+            })
+            .collect()
     }
 
     fn object_members(&self, kind: &str, name: &str) -> Option<ObjectMembers> {

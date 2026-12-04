@@ -452,6 +452,30 @@ fn a_row_in_an_unfinished_loop_has_the_table_columns() {
 }
 
 #[test]
+fn exported_api_and_its_module_are_ranked_from_three_boundaries() {
+    use ApiBoundary::{Outside, SameLibrary, SameSubsystem};
+    use MethodArea::{Internal, Private, Public};
+
+    for (boundary, method_groups) in [
+        (SameSubsystem, [0, 0, 0]),
+        (SameLibrary, [0, 0, 2]),
+        (Outside, [0, 1, 2]),
+    ] {
+        for (area, group) in [Public, Internal, Private].into_iter().zip(method_groups) {
+            let advice = method_recommendation(Some(area), boundary);
+            assert_eq!(advice.map_or(0, |item| item.group), group);
+            assert_eq!(
+                module_recommendation(boundary, &[Some(area)]).map_or(0, |item| item.group),
+                group
+            );
+        }
+        assert!(module_recommendation(boundary, &[Some(Private), Some(Public)]).is_none());
+    }
+    assert!(module_recommendation(SameLibrary, &[]).is_some());
+    assert!(module_recommendation(ApiBoundary::Unknown, &[Some(Private)]).is_none());
+}
+
+#[test]
 fn signature_help_uses_the_live_argument_and_the_resolved_common_module() {
     let text = r#"Процедура Пример()
     Проверить(Число("1,2"),)

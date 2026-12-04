@@ -24,12 +24,20 @@ pub struct CompletionMethod {
     pub common_module: Option<String>,
 }
 
+/// A callable candidate that crosses an architectural boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompletionRecommendation {
+    pub group: u8,
+    pub reason: &'static str,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompletionItem {
     pub label: String,
     pub kind: CompletionKind,
     /// Orders items: the closer the name, the smaller.
     pub rank: u8,
+    pub recommendation: Option<CompletionRecommendation>,
     pub detail: Option<String>,
     pub method: Option<CompletionMethod>,
 }

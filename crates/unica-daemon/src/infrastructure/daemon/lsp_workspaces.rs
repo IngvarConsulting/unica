@@ -9,9 +9,12 @@ use crate::domain::source_capabilities::bsl_profile_for_source;
 use crate::infrastructure::source_workspace::{WorkspaceActor, WorkspaceActorRegistry};
 use crate::infrastructure::v13_large_configuration::RegistrationCache;
 use crate::infrastructure::v13_read::LogicalViewReadAuthority;
-use crate::infrastructure::v13_read_port::ProviderReadAuthority;
+use crate::infrastructure::v13_read_port::{
+    CompletionApiLookup, CompletionModuleApiCache, CompletionModuleApiReader, ProviderReadAuthority,
+};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Instant;
 use unica_address::address::QualifiedAddress;
@@ -159,6 +162,8 @@ impl LspWorkspaces for ProductLspWorkspaces {
                 space: Arc::clone(&space),
                 platform: Arc::clone(&self.platform),
                 installation,
+                api_cache: Arc::default(),
+                api_warming: Arc::default(),
             }),
             diagnostics: Arc::new(ProductDiagnostics {
                 space: Arc::clone(&space),
@@ -258,8 +263,11 @@ impl LspModuleReads for ProductModuleReads {
 
 /// Completion over the session's view of a source set and the global
 /// context of the project's platform installation.
+#[derive(Clone)]
 struct ProductCompletion {
     space: Arc<ProductSpace>,
+    api_cache: Arc<CompletionModuleApiCache>,
+    api_warming: Arc<AtomicBool>,
     platform: Arc<PlatformContexts>,
     /// `None`: the project has no installation, so nothing is to wait for.
     installation: Option<std::path::PathBuf>,
@@ -384,6 +392,121 @@ impl ProductCompletion {
         Ok(None)
     }
 
+    fn completion_api_authority(
+        &self,
+        session: &str,
+        source_set: &str,
+    ) -> Result<ProviderReadAuthority, ViewError> {
+        let (actor, binding, artifacts) = self
+            .space
+            .bound(source_set)
+            .map_err(|_| completion_dependency_unavailable())?;
+        let documents = actor
+            .documents()
+            .session_documents(session, source_set)
+            .map_err(|_| completion_dependency_unavailable())?;
+        Ok(self
+            .space
+            .saved_read(binding)
+            .with_artifacts(artifacts)
+            .with_documents(documents))
+    }
+
+    fn dependency_module_api(
+        &self,
+        levels: &[Vec<Result<CompletionModuleApiReader<'_>, ViewError>>],
+        name: &str,
+        cancellation: &CancellationToken,
+        cached_only: bool,
+    ) -> Result<CompletionApiLookup, ViewError> {
+        let target = MetadataAddress::parse_logical(&format!("CommonModule.{name}.Module"))
+            .map_err(|_| completion_dependency_unavailable())?;
+        let checkpoint = || completion_dependency_checkpoint(cancellation);
+        for level in levels {
+            let mut found = None;
+            let mut pending = false;
+            for reader in level {
+                checkpoint()?;
+                let reader = reader.as_ref().map_err(Clone::clone)?;
+                let candidate = if cached_only {
+                    reader.cached(&self.api_cache, &target, &checkpoint)?
+                } else {
+                    reader
+                        .load(&self.api_cache, &target, &checkpoint)?
+                        .map_or(CompletionApiLookup::Missing, CompletionApiLookup::Ready)
+                };
+                match candidate {
+                    CompletionApiLookup::Missing => {}
+                    CompletionApiLookup::Pending => pending = true,
+                    CompletionApiLookup::Ready(api) if found.is_none() => found = Some(api),
+                    CompletionApiLookup::Ready(_) => {
+                        return Err(ViewError::new(
+                            RefusalCode::InvalidState,
+                            "ambiguous common module in dependencies",
+                        ))
+                    }
+                }
+            }
+            if pending {
+                return Ok(CompletionApiLookup::Pending);
+            }
+            if let Some(api) = found {
+                return Ok(CompletionApiLookup::Ready(api));
+            }
+        }
+        Ok(CompletionApiLookup::Missing)
+    }
+
+    fn warm_module_apis(&self, session: &str, source_set: &str, names: Vec<String>) {
+        if names.is_empty() || self.api_warming.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let (worker, session, source_set) =
+            (self.clone(), session.to_owned(), source_set.to_owned());
+        let spawned = std::thread::Builder::new()
+            .name("unica-lsp-module-apis".into())
+            .spawn(move || {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    worker.load_module_apis(&session, &source_set, &names);
+                }));
+                worker.api_warming.store(false, Ordering::Release);
+            });
+        if spawned.is_err() {
+            self.api_warming.store(false, Ordering::Release);
+        }
+    }
+
+    fn load_module_apis(&self, session: &str, source_set: &str, names: &[String]) {
+        let levels = self.dependency_levels(source_set).unwrap_or_default();
+        let targets: Vec<_> = names
+            .iter()
+            .filter_map(|name| {
+                MetadataAddress::parse_logical(&format!("CommonModule.{name}.Module")).ok()
+            })
+            .collect();
+        let checkpoint = || {
+            self.space
+                .actor
+                .upgrade()
+                .map(|_| ())
+                .ok_or_else(completion_dependency_unavailable)
+        };
+        for set in std::iter::once(source_set).chain(levels.iter().flatten().map(String::as_str)) {
+            let Ok(read) = self.completion_api_authority(session, set) else {
+                continue;
+            };
+            let Ok(reader) = read.completion_module_api_reader(&checkpoint) else {
+                continue;
+            };
+            for target in &targets {
+                if checkpoint().is_err() {
+                    return;
+                }
+                let _ = reader.load(&self.api_cache, target, &checkpoint);
+            }
+        }
+    }
+
     fn dependency_metadata_names(
         &self,
         levels: &[Vec<String>],
@@ -451,7 +574,7 @@ impl ProductCompletion {
     }
 
     fn sources<'a>(
-        &self,
+        &'a self,
         session: &str,
         source_set: &'a str,
         module: &'a str,
@@ -469,7 +592,8 @@ impl ProductCompletion {
         let descriptors = self
             .space
             .saved_read(binding)
-            .with_artifacts(Arc::clone(&artifacts));
+            .with_artifacts(Arc::clone(&artifacts))
+            .with_documents(documents.clone());
         let view = LogicalViewReadAuthority::with_read_authority_and_registration_cache(
             cancellation,
             self.space.saved_read(binding).with_documents(documents),
@@ -481,6 +605,10 @@ impl ProductCompletion {
             source_set,
             module,
             registrations: std::cell::OnceCell::new(),
+            memberships: std::cell::OnceCell::new(),
+            caller_membership: std::cell::OnceCell::new(),
+            api_cache: &self.api_cache,
+            warm_names: std::cell::RefCell::default(),
             descriptors,
             view,
             dependencies,
@@ -523,6 +651,40 @@ impl ProductCompletion {
                 cancellation,
             )
         };
+        let api_authorities = std::cell::OnceCell::new();
+        let api_readers = std::cell::OnceCell::new();
+        let dependency_module_api = |name: &str, cached_only: bool| {
+            let levels = dependency_levels().as_ref().map_err(Clone::clone)?;
+            let authorities = api_authorities.get_or_init(|| {
+                levels
+                    .iter()
+                    .map(|level| {
+                        level
+                            .iter()
+                            .map(|set| self.completion_api_authority(request.session, set))
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>()
+            });
+            let readers = api_readers.get_or_init(|| {
+                authorities
+                    .iter()
+                    .map(|level| {
+                        level
+                            .iter()
+                            .map(|read| {
+                                read.as_ref()
+                                    .map_err(Clone::clone)?
+                                    .completion_module_api_reader(&|| {
+                                        completion_dependency_checkpoint(cancellation)
+                                    })
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>()
+            });
+            self.dependency_module_api(readers, name, cancellation, cached_only)
+        };
         let sources = self.sources(
             request.session,
             request.source_set,
@@ -533,9 +695,17 @@ impl ProductCompletion {
                 text: &dependency_module,
                 names: &dependency_names,
                 descriptor: &dependency_descriptor,
+                api: &dependency_module_api,
             },
         )?;
         let value = answer(&sources);
+        if !cancellation.is_cancelled() {
+            self.warm_module_apis(
+                request.session,
+                request.source_set,
+                sources.warm_names.take(),
+            );
+        }
         Ok((value, sources.missed()))
     }
 }
@@ -657,6 +827,7 @@ impl LspCompletion for ProductCompletion {
                     text: &dependency_module,
                     names: &|_| Ok(Vec::new()),
                     descriptor: &|_, _| Ok(None),
+                    api: &|_, _| Ok(CompletionApiLookup::Missing),
                 },
             )
             .ok()?;
