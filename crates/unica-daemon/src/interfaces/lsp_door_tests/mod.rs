@@ -315,6 +315,7 @@ fn capabilities_follow_what_the_lsp_service_declares() {
             "hoverProvider": true,
             "definitionProvider": true,
             "referencesProvider": true,
+            "signatureHelpProvider": {"triggerCharacters": ["(", ","], "retriggerCharacters": [")"]},
             "completionProvider": {"triggerCharacters": ["."], "resolveProvider": true},
             "diagnosticProvider": {"interFileDependencies": true, "workspaceDiagnostics": false},
             "workspace": {"textDocumentContent": {"schemes": ["unica"]}},
