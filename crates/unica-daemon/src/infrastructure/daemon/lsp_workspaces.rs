@@ -10,7 +10,7 @@ use crate::infrastructure::source_workspace::{WorkspaceActor, WorkspaceActorRegi
 use crate::infrastructure::v13_large_configuration::RegistrationCache;
 use crate::infrastructure::v13_read::LogicalViewReadAuthority;
 use crate::infrastructure::v13_read_port::{
-    CompletionApiLookup, CompletionModuleApiCache, ProviderReadAuthority,
+    CompletionApiLookup, CompletionModuleApiCache, CompletionModuleApiReader, ProviderReadAuthority,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -414,8 +414,7 @@ impl ProductCompletion {
 
     fn dependency_module_api(
         &self,
-        session: &str,
-        levels: &[Vec<String>],
+        levels: &[Vec<Result<CompletionModuleApiReader<'_>, ViewError>>],
         name: &str,
         cancellation: &CancellationToken,
         cached_only: bool,
@@ -426,10 +425,9 @@ impl ProductCompletion {
         for level in levels {
             let mut found = None;
             let mut pending = false;
-            for dependency in level {
+            for reader in level {
                 checkpoint()?;
-                let read = self.completion_api_authority(session, dependency)?;
-                let reader = read.completion_module_api_reader(&checkpoint)?;
+                let reader = reader.as_ref().map_err(Clone::clone)?;
                 let candidate = if cached_only {
                     reader.cached(&self.api_cache, &target, &checkpoint)?
                 } else {
@@ -639,14 +637,39 @@ impl LspCompletion for ProductCompletion {
                 cancellation,
             )
         };
+        let api_authorities = std::cell::OnceCell::new();
+        let api_readers = std::cell::OnceCell::new();
         let dependency_module_api = |name: &str, cached_only: bool| {
-            self.dependency_module_api(
-                request.session,
-                dependency_levels().as_ref().map_err(Clone::clone)?,
-                name,
-                cancellation,
-                cached_only,
-            )
+            let levels = dependency_levels().as_ref().map_err(Clone::clone)?;
+            let authorities = api_authorities.get_or_init(|| {
+                levels
+                    .iter()
+                    .map(|level| {
+                        level
+                            .iter()
+                            .map(|set| self.completion_api_authority(request.session, set))
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>()
+            });
+            let readers = api_readers.get_or_init(|| {
+                authorities
+                    .iter()
+                    .map(|level| {
+                        level
+                            .iter()
+                            .map(|read| {
+                                read.as_ref()
+                                    .map_err(Clone::clone)?
+                                    .completion_module_api_reader(&|| {
+                                        completion_dependency_checkpoint(cancellation)
+                                    })
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>()
+            });
+            self.dependency_module_api(readers, name, cancellation, cached_only)
         };
         let sources = self.sources(
             request.session,
