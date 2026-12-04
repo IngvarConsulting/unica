@@ -1523,7 +1523,7 @@ mod tests {
                 .iter()
                 .filter(|operation| operation.implemented)
                 .count()
-                == 18,
+                == 19,
             "the implemented dictionary includes all snapshot and runtime operations"
         );
     }
