@@ -1205,10 +1205,9 @@ fn stage_object_remove<R: MetadataPlanningRead>(
 ) -> Result<(), ApplyPlanError> {
     use crate::remove::{
         meta_remove_composition, meta_remove_composition_image, meta_remove_is_form,
-        meta_remove_references, meta_remove_referrer, meta_remove_search_patterns,
+        meta_remove_references, meta_remove_referrer, meta_remove_searches,
         meta_remove_should_skip_file, plan_meta_remove_subsystem_replacements,
         remove_composition_entries, remove_form_command_group_entries, MetaRemoveReference,
-        MetaRemoveSearch,
     };
     let at_path = format!("ops[{op_index}].args.at");
     unica_source_designer::registration::require_untouched_staged_state(
@@ -1234,52 +1233,12 @@ fn stage_object_remove<R: MetadataPlanningRead>(
     let files = staged
         .enumerate_tree(Path::new(""))
         .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?;
-    let code_patterns = meta_remove_search_patterns(kind, name, layout.directory);
-    // The bare `X.` of a common module is a call in code; in XML it would
-    // match a synonym such as «X.Печать» rather than the module.
-    let bare = format!("{name}.");
-    let mut metadata_patterns = code_patterns
-        .iter()
-        .filter(|pattern| **pattern != bare)
-        .cloned()
-        .collect::<Vec<_>>();
-    metadata_patterns.push(format!("{}.{name}", kind));
-    // A query names a table by the kind in either language: `Catalog.X`,
-    // `Справочник.X`.
-    let spellings =
-        unica_address::source_target::metadata_address_kind_spellings(kind).unwrap_or_default();
-    let mut query_patterns = metadata_patterns.clone();
-    query_patterns.extend(
-        spellings
-            .iter()
-            .map(|spelling| format!("{spelling}.{name}")),
-    );
-    // Module code names the object the same way and also by the Russian
-    // names of its derived types: `СправочникСсылка.X`,
-    // `РегистрСведенийНаборЗаписей.X`.
-    let mut code_patterns = code_patterns;
-    code_patterns.extend(query_patterns.iter().cloned());
-    if kind == "CommonTemplate" {
-        // Code takes a common template by its name in a string; in XML the
-        // same text is not a reference.
-        code_patterns.push(format!("ПолучитьОбщийМакет(\"{name}\")"));
-        code_patterns.push(format!("GetCommonTemplate(\"{name}\")"));
-    }
-    for derived in crate::remove::meta_remove_derived_type_names(kind) {
-        code_patterns.extend(
-            crate::remove::meta_remove_ru_derived_type_names(
-                kind,
-                &derived,
-                spellings.get(1..).unwrap_or_default(),
-            )
-            .into_iter()
-            .map(|spelling| format!("{spelling}.{name}")),
-        );
-    }
-    code_patterns.sort();
-    code_patterns.dedup();
-    let metadata_search = MetaRemoveSearch::new(name, &metadata_patterns, &query_patterns);
-    let code_search = MetaRemoveSearch::new(name, &code_patterns, &query_patterns);
+    let (metadata_search, code_search) =
+        meta_remove_searches(kind, name, layout.directory, &descriptor_preimage).map_err(
+            |message| {
+                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(&at_path)
+            },
+        )?;
     let source_set = authority.source_set_name();
     let removed = format!("{source_set}:{}", target.as_str());
     let qualified = format!("{}.{name}", kind);
