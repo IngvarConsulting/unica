@@ -289,7 +289,10 @@ impl Frontend {
             }
             (
                 Phase::Running(_),
-                "textDocument/hover" | "textDocument/definition" | "textDocument/references",
+                "textDocument/hover"
+                | "textDocument/definition"
+                | "textDocument/references"
+                | "textDocument/signatureHelp",
             ) => match position_call(method, &params) {
                 Some(call) => self.dispatch(id, call),
                 None => self.send(error_response(
@@ -665,6 +668,21 @@ pub fn call_daemon(
                 "items": items.iter().map(completion_item_json).collect::<Vec<_>>(),
             },
         }),
+        Ok(V5LspOutcome::SignatureHelp { signature }) => {
+            let result = signature.map(|signature| {
+                let parameters: Vec<_> = signature
+                    .parameters
+                    .into_iter()
+                    .map(|label| json!({"label": label}))
+                    .collect();
+                json!({
+                    "signatures": [{"label": signature.label, "parameters": parameters}],
+                    "activeSignature": 0,
+                    "activeParameter": signature.active_parameter
+                })
+            });
+            json!({"jsonrpc": "2.0", "id": id, "result": result})
+        }
         Ok(V5LspOutcome::CompletionItem { item }) => {
             json!({"jsonrpc": "2.0", "id": id, "result": completion_item_json(&item)})
         }
@@ -832,6 +850,12 @@ pub fn capabilities_json(opening: V5LspOpening) -> Value {
     }
     if capabilities.references {
         result.insert("referencesProvider".into(), json!(true));
+    }
+    if capabilities.signature_help {
+        result.insert(
+            "signatureHelpProvider".into(),
+            json!({"triggerCharacters": ["(", ","], "retriggerCharacters": [")"]}),
+        );
     }
     if capabilities.completion {
         result.insert(
@@ -1056,6 +1080,7 @@ pub fn position_call(method: &str, params: &Value) -> Option<V5LspCall> {
         "textDocument/hover" => Some(V5LspCall::Hover { uri, position }),
         "textDocument/definition" => Some(V5LspCall::Definition { uri, position }),
         "textDocument/references" => Some(V5LspCall::References { uri, position }),
+        "textDocument/signatureHelp" => Some(V5LspCall::SignatureHelp { uri, position }),
         "textDocument/completion" => Some(V5LspCall::Completion { uri, position }),
         _ => None,
     }

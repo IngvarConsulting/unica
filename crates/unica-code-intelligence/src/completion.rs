@@ -159,6 +159,117 @@ pub fn completion(
     })
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct CallSignature {
+    pub label: String,
+    pub parameters: Vec<String>,
+    pub active_parameter: usize,
+}
+
+/// The signature of the innermost call in the current editor buffer.
+pub fn signature_help(
+    text: &str,
+    offset: usize,
+    sources: &dyn CompletionSources,
+) -> Option<CallSignature> {
+    let parsed = parse(text);
+    let call = parsed.call_at(offset)?;
+    let (name, parameters) = match call.qualifier {
+        Some(qualifier) => {
+            if let Some(ty) = sources.platform_catalog().and_then(|catalog| {
+                parsed
+                    .assigned_constructor(offset, &qualifier)
+                    .and_then(|name| catalog.type_by_name(&name))
+            }) {
+                let method = ty.method(&call.name)?;
+                let variants = &method.variants;
+                let signature = variants
+                    .iter()
+                    .find(|variant| variant.params.len() > call.active_parameter)
+                    .or_else(|| variants.first())?;
+                let en = unica_bsl_parser::symbols::same_name(&call.name, &method.en);
+                let parameters = signature
+                    .params
+                    .iter()
+                    .map(|param| {
+                        parameter_label(
+                            if en && !param.en.is_empty() {
+                                &param.en
+                            } else {
+                                &param.ru
+                            },
+                            param.default.as_deref(),
+                        )
+                    })
+                    .collect();
+                (
+                    if en {
+                        method.en.clone()
+                    } else {
+                        method.ru.clone()
+                    },
+                    parameters,
+                )
+            } else {
+                let module = sources
+                    .metadata_names("CommonModule")
+                    .into_iter()
+                    .find(|module| unica_bsl_parser::symbols::same_name(module, &qualifier))?;
+                let text = sources.common_module_text(&module)?;
+                let method = find_method(&parse(&text).editor_symbols(), &call.name, true)?;
+                (
+                    method.name,
+                    method
+                        .parameters
+                        .iter()
+                        .map(editor_parameter_label)
+                        .collect(),
+                )
+            }
+        }
+        None => match find_method(&parsed.editor_symbols(), &call.name, false) {
+            Some(method) => (
+                method.name,
+                method
+                    .parameters
+                    .iter()
+                    .map(editor_parameter_label)
+                    .collect(),
+            ),
+            None => {
+                let member = sources.platform_members().iter().find(|member| {
+                    member.method && unica_bsl_parser::symbols::same_name(&member.name, &call.name)
+                })?;
+                (member.name.clone(), member.parameters.clone())
+            }
+        },
+    };
+    if sources.cancelled() {
+        return None;
+    }
+    let active_parameter = call
+        .active_parameter
+        .min(parameters.len().saturating_sub(1));
+    Some(CallSignature {
+        label: format!("{name}({})", parameters.join(", ")),
+        parameters,
+        active_parameter,
+    })
+}
+
+fn parameter_label(name: &str, default: Option<&str>) -> String {
+    default.map_or_else(|| name.to_owned(), |default| format!("{name} = {default}"))
+}
+
+fn editor_parameter_label(parameter: &unica_bsl_parser::EditorParameter) -> String {
+    let name = if parameter.by_value {
+        format!("Знач {}", parameter.name)
+    } else {
+        parameter.name.clone()
+    };
+    parameter_label(&name, parameter.default_value.as_deref())
+}
+
 /// The description of a method an item names: the comment above it in
 /// `module_text`, this module or the common module that exports it.
 pub fn method_description(module_text: &str, method: &CompletionMethod) -> Option<String> {
@@ -589,18 +700,7 @@ fn signature_label(method: &EditorSymbol) -> String {
     let parameters = method
         .parameters
         .iter()
-        .map(|parameter| {
-            let mut text = String::new();
-            if parameter.by_value {
-                text.push_str("Знач ");
-            }
-            text.push_str(&parameter.name);
-            if let Some(default) = &parameter.default_value {
-                text.push_str(" = ");
-                text.push_str(default);
-            }
-            text
-        })
+        .map(editor_parameter_label)
         .collect::<Vec<_>>()
         .join(", ");
     let mut label = format!("{}({parameters})", method.name);

@@ -37,6 +37,7 @@ impl LspHost for HeldHost {
                 references: false,
                 diagnostics: false,
                 completion: false,
+                signature_help: false,
                 text_document_content: false,
             },
             workspaces: folders
