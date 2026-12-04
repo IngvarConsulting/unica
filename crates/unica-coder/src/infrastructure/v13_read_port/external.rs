@@ -2,7 +2,7 @@ use super::{identity_metadata_payload_from_evidence, ProviderReadAuthority, View
 use serde_json::{json, Value};
 use std::ffi::OsStr;
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use unica_address::module_routes::ModuleRouteKind;
 use unica_address::source_target::MetadataAddress;
@@ -108,10 +108,11 @@ impl ProviderReadAuthority {
             }))
     }
 
-    pub(crate) fn can_edit_external_code(
+    pub(crate) fn can_write_external_module(
         &self,
         target: &MetadataAddress,
         route: ModuleRouteKind,
+        form_xml: Option<&Path>,
         format: &str,
         checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
     ) -> Result<bool, ViewError> {
@@ -133,21 +134,33 @@ impl ProviderReadAuthority {
         let plan = owner
             .module_owner_plan(target, route, self.source_set_kind)
             .map_err(unavailable)?;
+        let mut writable_read = |relative: &Path| {
+            checkpoint()?;
+            if !self
+                .root
+                .open_relative_regular_nofollow(relative)
+                .and_then(|file| file.hard_link_count())
+                .is_ok_and(|count| count == 1)
+            {
+                return Ok(None);
+            }
+            self.read_optional_relative_with_checkpoint(relative, checkpoint)
+        };
+        let form_descriptor = form_xml
+            .and_then(|_| plan.descriptors.last())
+            .map(|descriptor| descriptor.relative.as_path());
         let proof = unica_source_designer::event_owner::prove_observed_owner_plan(
             &plan,
             Some(format),
             |relative| {
-                checkpoint().map_err(Some)?;
-                if !self
-                    .root
-                    .open_relative_regular_nofollow(relative)
-                    .and_then(|file| file.hard_link_count())
-                    .is_ok_and(|count| count == 1)
-                {
-                    return Ok(None);
+                let bytes = writable_read(relative).map_err(Some)?;
+                if form_descriptor == Some(relative) {
+                    Ok(bytes.filter(|bytes| {
+                        crate::infrastructure::external_artifact_inventory::is_managed_form_descriptor(bytes)
+                    }))
+                } else {
+                    Ok(bytes)
                 }
-                self.read_optional_relative_with_checkpoint(relative, checkpoint)
-                    .map_err(Some)
             },
             |_| None,
         );
@@ -155,6 +168,17 @@ impl ProviderReadAuthority {
             Ok(()) => {}
             Err(Some(error)) => return Err(error),
             Err(None) => return Ok(false),
+        }
+        if let Some(form_xml) = form_xml {
+            let form = owner.physical_path(form_xml).map_err(unavailable)?;
+            let valid = writable_read(&form)?.is_some_and(|bytes| {
+                crate::infrastructure::external_artifact_inventory::has_literal_managed_form_format(
+                    &form, &bytes, format,
+                )
+            });
+            if !valid {
+                return Ok(false);
+            }
         }
         let logical =
             unica_source_designer::module_layout::module_relative(target, self.source_set_kind)

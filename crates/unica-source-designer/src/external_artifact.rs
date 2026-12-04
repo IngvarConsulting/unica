@@ -128,7 +128,17 @@ impl ExternalArtifactBinding {
     ) -> Result<crate::owner::EventOwnerEvidencePlan, String> {
         let descriptors =
             crate::module_layout::module_descriptor_requirements(target, route, source_kind)?;
-        let mut plan = crate::owner::owner_evidence_plan(source_kind, target, &descriptors)?;
+        self.physical_owner_plan(crate::owner::owner_evidence_plan(
+            source_kind,
+            target,
+            &descriptors,
+        )?)
+    }
+
+    pub fn physical_owner_plan(
+        &self,
+        mut plan: crate::owner::EventOwnerEvidencePlan,
+    ) -> Result<crate::owner::EventOwnerEvidencePlan, String> {
         for descriptor in &mut plan.descriptors {
             descriptor.relative = self.physical_path(&descriptor.relative)?;
         }

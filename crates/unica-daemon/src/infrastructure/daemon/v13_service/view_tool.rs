@@ -399,6 +399,11 @@ impl CanonicalV13ReadService {
                 )
             }) {
                 authority.can_edit_external_code(&address, format)
+            } else if remaining
+                .last()
+                .is_some_and(|segment| segment.kind() == NodeKind::Event)
+            {
+                authority.can_implement_external_event(&address, format)
             } else {
                 Ok(true)
             };
@@ -416,6 +421,30 @@ impl CanonicalV13ReadService {
         }
         let service = ViewService::with_shared_cursors(authority, Arc::clone(&self.cursors));
         let enrich_and_project = |mut data: Value| -> Result<Value, ViewError> {
+            let external_events =
+                source.source_kind().is_external() && data["kind"].as_str() == Some("Event");
+            if external_events && can_context.exact_writable_profile().is_none() {
+                if let Some(items) = data.get_mut("items").and_then(Value::as_array_mut) {
+                    for item in items {
+                        if let Some(can) = item.get_mut("can").and_then(Value::as_array_mut) {
+                            can.retain(|operation| operation["op"] != "event.implement");
+                        }
+                    }
+                }
+            }
+            let can_context = if external_events
+                && !matches!(
+                    data["props"]["state"].as_str(),
+                    Some("available" | "missing")
+                ) {
+                unica_source_contract::context::SourceSetTraits::from_profiles(
+                    source.source_kind(),
+                    None,
+                    can_context.classification_profile(),
+                )
+            } else {
+                can_context
+            };
             if source.source_kind() == unica_source_contract::SourceSetKind::Extension
                 && data
                     .get("props")

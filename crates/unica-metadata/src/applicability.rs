@@ -353,7 +353,7 @@ impl OperationApplicability {
                         // Событие объекта пишется в модуль платформы, которого
                         // у расширения нет.
                         RouteClass::Module | RouteClass::Metadata => {
-                            site.source().kind() == SourceSetKind::Configuration
+                            site.source().kind() != SourceSetKind::Extension
                         }
                         _ => false,
                     }

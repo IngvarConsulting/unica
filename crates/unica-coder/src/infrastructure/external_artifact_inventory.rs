@@ -269,6 +269,24 @@ pub(crate) fn shared_payload_directory(
     Ok(false)
 }
 
+pub(crate) fn is_managed_form_descriptor(bytes: &[u8]) -> bool {
+    crate::infrastructure::family_codecs::metadata_read_codec()
+        .form_profile(bytes)
+        .is_ok_and(|profile| {
+            profile == unica_metadata::validation_subject::MetadataChildProfile::Form
+        })
+}
+
+pub(crate) fn has_literal_managed_form_format(path: &Path, bytes: &[u8], format: &str) -> bool {
+    use unica_source_designer::owner::{parse_platform_xml_document, MANAGED_FORM_ROOT};
+    let Ok((text, document)) = parse_platform_xml_document(path, bytes) else {
+        return false;
+    };
+    let root = document.root_element();
+    root.has_tag_name((MANAGED_FORM_ROOT.namespace, MANAGED_FORM_ROOT.local_name))
+        && unica_source_designer::roots::root_version_literal(text, root).as_deref() == Some(format)
+}
+
 fn add_descriptor(
     inventory: &mut ExternalArtifactInventory,
     source_kind: SourceSetKind,

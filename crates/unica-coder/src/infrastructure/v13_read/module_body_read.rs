@@ -327,7 +327,7 @@ impl<'a> LogicalViewReadAuthority<'a> {
         };
         let (module_at, prefix_len) = module_prefix(route.at(), self.profile, capability)?;
         self.verify_module_owner(&module_at, capability, admitted)?;
-        if self.read.source_set_kind() == SourceSetKind::Configuration
+        if self.read.source_set_kind() != SourceSetKind::Extension
             && route.at().segments().last().is_some_and(|segment| {
                 segment.kind() == NodeKind::Event && segment.name().is_some()
             })
