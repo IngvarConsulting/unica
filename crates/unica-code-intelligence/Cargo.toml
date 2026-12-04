@@ -10,6 +10,7 @@ default = []
 test-support = ["unica-configuration/test-support"]
 
 [dependencies]
+unica-bsl-types = { path = "../unica-bsl-types" }
 unica-workspace = { path = "../unica-workspace" }
 unica-navigation = { path = "../unica-navigation" }
 unica-address = { path = "../unica-address" }

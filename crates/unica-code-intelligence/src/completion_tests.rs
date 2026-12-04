@@ -2,6 +2,7 @@ use super::*;
 
 struct FixtureSources {
     platform: Vec<PlatformMember>,
+    catalog: Option<PlatformCatalog>,
     stale: bool,
     form: bool,
 }
@@ -11,15 +12,58 @@ impl CompletionSources for FixtureSources {
         &self.platform
     }
 
+    fn platform_catalog(&self) -> Option<&PlatformCatalog> {
+        self.catalog.as_ref()
+    }
+
     fn metadata_names(&self, kind: &str) -> Vec<String> {
         match kind {
-            "CommonModule" => vec!["ОбщМод".to_owned()],
+            "CommonModule" => ["ОбщМод", "Factory", "Checks", "Selection"]
+                .map(str::to_owned)
+                .to_vec(),
             "Catalog" => vec!["Валюты".to_owned(), "Номенклатура".to_owned()],
             _ => Vec::new(),
         }
     }
 
     fn common_module_text(&self, name: &str) -> Option<String> {
+        let fixture = match name {
+            "Factory" => Some(
+                "Function Start(Value) Export
+Return Checks.Begin(Value);
+EndFunction
+Function Unknown(Flag) Export
+If Flag Then
+Return Checks;
+EndIf;
+Return Selection;
+EndFunction",
+            ),
+            "Checks" => Some(
+                "// Returns:
+// CommonModule.Checks - fluent context.
+Function Begin(Value) Export
+Return Checks;
+EndFunction
+Function Field(Name) Export
+Return Selection;
+EndFunction
+Procedure Stop() Export
+EndProcedure",
+            ),
+            "Selection" => Some(
+                "Function Equal(Expected) Export
+Return Selection;
+EndFunction
+Function Whole() Export
+Return Checks;
+EndFunction",
+            ),
+            _ => None,
+        };
+        if let Some(fixture) = fixture {
+            return Some(fixture.to_owned());
+        }
         (name == "ОбщМод").then(|| {
             "// Описание метода.\nПроцедура Метод(Первый) Экспорт\nКонецПроцедуры\nПроцедура Скрытый()\nКонецПроцедуры\n"
                 .to_owned()
@@ -74,6 +118,7 @@ fn sources() -> FixtureSources {
             method: true,
             parameters: vec!["ТекстСообщения".to_owned(), "Статус".to_owned()],
         }],
+        catalog: None,
         stale: false,
         form: false,
     }
@@ -204,4 +249,121 @@ fn an_item_names_its_method_and_resolves_its_description() {
         method_description(OBJECT_MODULE, &own).as_deref(),
         Some("Пересчитывает строки.")
     );
+}
+
+#[test]
+fn fluent_completion_follows_documented_and_inferred_common_module_results() {
+    let sources = sources();
+    for (expr, required, absent) in [
+        ("Factory.Start(Nested(1, \")\" )).", "Field", "Equal"),
+        (
+            "Factory.Start(1)
+    .Field(\"Rows[0].Value\").",
+            "Equal",
+            "Field",
+        ),
+        (
+            "Factory.Start(1).Field(\"Name\").Equal(1).Whole().",
+            "Field",
+            "Equal",
+        ),
+        ("Factory.Start(1).Stop().", "", "Field"),
+        ("Factory.Unknown(True).", "", "Equal"),
+    ] {
+        let text = format!(
+            "Procedure Probe()
+    {expr}
+EndProcedure"
+        );
+        let answer = completion(&text, after(&text, expr), &sources).unwrap();
+        let labels = labels(&answer);
+        if required.is_empty() {
+            assert!(labels.is_empty(), "{expr}: {labels:?}");
+        } else {
+            assert!(labels.contains(&required), "{expr}: {labels:?}");
+        }
+        assert!(!labels.contains(&absent), "{expr}: {labels:?}");
+    }
+}
+
+#[test]
+fn platform_constructor_and_call_chains_use_catalog_types() {
+    use unica_bsl_types::{Method, Signature, TypeRef};
+    let signature = |returns| Signature {
+        name: String::new(),
+        params: Vec::new(),
+        returns,
+    };
+    let method = |name: &str, returns| Method {
+        ru: name.to_owned(),
+        en: String::new(),
+        variants: vec![signature(returns)],
+        contexts: Vec::new(),
+        server_call: false,
+    };
+    let ty = |name: &str, id: &str, methods| PlatformType {
+        id: id.into(),
+        ru: name.into(),
+        en: String::new(),
+        constructors: vec![signature(Vec::new())],
+        properties: Vec::new(),
+        methods,
+        events: Vec::new(),
+        collection_element: Vec::new(),
+        contexts: Vec::new(),
+    };
+    let mut sources = sources();
+    sources.catalog = Some(PlatformCatalog {
+        platform: "fixture".into(),
+        generator: 0,
+        types: vec![
+            ty(
+                "Набор",
+                "a",
+                vec![method(
+                    "Развернуть",
+                    vec![TypeRef {
+                        ty: TypeName::Context("b".into()),
+                        element: None,
+                    }],
+                )],
+            ),
+            ty("Снимок", "b", vec![method("Прочитать", Vec::new())]),
+        ],
+    });
+    for (expr, expected, absent) in [
+        ("Переменная = Новый Наб", "Набор", "Сообщить"),
+        (
+            "ОбщМод = Новый Набор;
+    ОбщМод.",
+            "Развернуть",
+            "Метод",
+        ),
+        (
+            "ОбщМод = Новый Набор;
+    ОбщМод.Развернуть().",
+            "Прочитать",
+            "Развернуть",
+        ),
+    ] {
+        let text = format!(
+            "Процедура Пример()
+    {expr}
+КонецПроцедуры"
+        );
+        let result = completion(&text, after(&text, expr), &sources).unwrap();
+        let labels = labels(&result);
+        assert!(labels.contains(&expected), "{expr}: {labels:?}");
+        assert!(!labels.contains(&absent), "{expr}: {labels:?}");
+    }
+}
+
+#[test]
+fn a_comment_ending_in_new_does_not_hide_names_in_scope() {
+    let text = "Процедура Пример()
+    // Новый
+    Сообщ
+КонецПроцедуры";
+    let result = completion(text, after(text, "Сообщ"), &sources()).unwrap();
+    assert!(labels(&result).contains(&"Сообщить"));
 }

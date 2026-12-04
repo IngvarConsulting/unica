@@ -376,6 +376,14 @@ impl ParsedModule<'_> {
     }
 }
 
+/// A segment of a receiver expression. Arguments are irrelevant to resolving
+/// the declared result of a function.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ReceiverSegment {
+    pub name: String,
+    pub call: bool,
+}
+
 /// Where a completion is asked: the word being typed and what it follows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompletionSite {
@@ -386,6 +394,7 @@ pub struct CompletionSite {
     /// `None` for a plain name. An access whose receiver is not a chain of
     /// names (`Ф().`, `М[0].`) has an empty path.
     pub receiver: Option<Vec<String>>,
+    pub call_receiver: Option<Vec<ReceiverSegment>>,
 }
 
 /// Names the code at a point can use, as declared.
@@ -423,10 +432,70 @@ impl ParsedModule<'_> {
         let receiver = before[..start]
             .strip_suffix('.')
             .map(|chain| receiver_path(chain).unwrap_or_default());
+        let call_receiver = if receiver.as_ref().is_some_and(Vec::is_empty) {
+            let dot = u32::try_from(start.checked_sub(1)?).ok()?;
+            let root = self.parsed.syntax_node();
+            root.token_at_offset(dot.into())
+                .find(|token| {
+                    token.kind() == SyntaxKind::DOT && token.text_range().start() == dot.into()
+                })
+                .and_then(previous_code)
+                .and_then(chain_ending_at)
+                .map(|(_, segments)| segments)
+                .filter(|segments| segments.iter().any(|segment| segment.call))
+        } else {
+            None
+        };
         Some(CompletionSite {
             prefix_range: start..end,
             receiver,
+            call_receiver,
         })
+    }
+
+    /// All explicit returns of a function, if each expression is a name
+    /// or a call chain. Complex values and bare returns are unknown.
+    pub fn return_receivers(&self, function: &EditorSymbol) -> Option<Vec<Vec<ReceiverSegment>>> {
+        let method = self
+            .method_nodes()
+            .find(|node| byte_range(node.text_range()) == function.range)?;
+        method
+            .descendants()
+            .filter(|node| node.kind() == SyntaxKind::RETURN_STMT)
+            .map(|statement| {
+                let expression = statement
+                    .children()
+                    .find(|node| node.kind() == SyntaxKind::EXPR)?;
+                let last = expression
+                    .descendants_with_tokens()
+                    .filter_map(|element| element.into_token())
+                    .filter(|token| !token.kind().is_trivia())
+                    .last()?;
+                let (start, segments) = chain_ending_at(last)?;
+                (start == usize::from(expression.text_range().start())).then_some(segments)
+            })
+            .collect()
+    }
+
+    /// Whether a name beginning at this position follows the constructor keyword.
+    pub fn follows_new_keyword(&self, offset: usize) -> bool {
+        let Some(before) = self.source.get(..offset) else {
+            return false;
+        };
+        if !before.ends_with(char::is_whitespace) {
+            return false;
+        }
+        let Ok(at) = u32::try_from(offset) else {
+            return false;
+        };
+        self.parsed
+            .syntax_node()
+            .token_at_offset(at.into())
+            .find(|token| {
+                token.text_range().start() < at.into() && token.text_range().end() <= at.into()
+            })
+            .and_then(previous_code)
+            .is_some_and(|token| token.kind() == SyntaxKind::KW_NEW)
     }
 
     fn in_text_token(&self, offset: usize) -> bool {
@@ -501,6 +570,39 @@ impl ParsedModule<'_> {
     /// Справочники.Валюты.СоздатьЭлемент();` gives `[Справочники, Валюты,
     /// СоздатьЭлемент]`. Any other value gives an empty path.
     pub fn assigned_call(&self, offset: usize, variable: &str) -> Option<(usize, Vec<String>)> {
+        self.latest_assignment(offset, variable).map(|node| {
+            // The value is the call itself, not a call inside it.
+            let path = node
+                .children()
+                .find(|child| child.kind() == SyntaxKind::EXPR)
+                .and_then(|value| {
+                    value
+                        .descendants()
+                        .find(|child| child.kind() != SyntaxKind::EXPR)
+                        .filter(|child| child.kind() == SyntaxKind::CALL_EXPR)
+                })
+                .and_then(|call| call.first_child())
+                .and_then(|callee| {
+                    receiver_path(self.source[byte_range(callee.text_range())].trim())
+                })
+                .unwrap_or_default();
+            (usize::from(node.text_range().start()), path)
+        })
+    }
+
+    pub fn assigned_constructor(&self, offset: usize, variable: &str) -> Option<String> {
+        let assignment = self.latest_assignment(offset, variable)?;
+        let value = assignment
+            .children()
+            .find(|child| child.kind() == SyntaxKind::EXPR)?;
+        let expression = value
+            .descendants()
+            .find(|node| node.kind() != SyntaxKind::EXPR)?;
+        bsl_syntax::ast_utils::new_expr_type_name_token(&expression)
+            .map(|token| token.text().to_owned())
+    }
+
+    fn latest_assignment(&self, offset: usize, variable: &str) -> Option<SyntaxNode> {
         let variable = variable.to_lowercase();
         self.enclosing_method(offset)?
             .descendants()
@@ -513,24 +615,6 @@ impl ParsedModule<'_> {
                 })
             })
             .last()
-            .map(|node| {
-                // The value is the call itself, not a call inside it.
-                let path = node
-                    .children()
-                    .find(|child| child.kind() == SyntaxKind::EXPR)
-                    .and_then(|value| {
-                        value
-                            .descendants()
-                            .find(|child| child.kind() != SyntaxKind::EXPR)
-                            .filter(|child| child.kind() == SyntaxKind::CALL_EXPR)
-                    })
-                    .and_then(|call| call.first_child())
-                    .and_then(|callee| {
-                        receiver_path(self.source[byte_range(callee.text_range())].trim())
-                    })
-                    .unwrap_or_default();
-                (usize::from(node.text_range().start()), path)
-            })
     }
 
     fn enclosing_method(&self, offset: usize) -> Option<SyntaxNode> {
@@ -543,6 +627,45 @@ impl ParsedModule<'_> {
 
 /// `А.Б.В` as `[А, Б, В]`, read backwards from the end of `chain`; `None`
 /// when the last segment is not a name (`Ф()`, `М[0]`, nothing).
+fn previous_code(token: SyntaxToken) -> Option<SyntaxToken> {
+    std::iter::successors(token.prev_token(), SyntaxToken::prev_token)
+        .find(|token| !token.kind().is_trivia())
+}
+
+fn chain_ending_at(mut token: SyntaxToken) -> Option<(usize, Vec<ReceiverSegment>)> {
+    let mut segments = Vec::new();
+    loop {
+        let call = token.kind() == SyntaxKind::R_PAREN;
+        if call {
+            let mut depth = 1;
+            while depth != 0 {
+                token = previous_code(token)?;
+                match token.kind() {
+                    SyntaxKind::R_PAREN => depth += 1,
+                    SyntaxKind::L_PAREN => depth -= 1,
+                    _ => {}
+                }
+            }
+            token = previous_code(token)?;
+        }
+        if token.kind() != SyntaxKind::IDENT {
+            return None;
+        }
+        segments.push(ReceiverSegment {
+            name: token.text().to_owned(),
+            call,
+        });
+        let start = usize::from(token.text_range().start());
+        match previous_code(token) {
+            Some(dot) if dot.kind() == SyntaxKind::DOT => token = previous_code(dot)?,
+            _ => {
+                segments.reverse();
+                return Some((start, segments));
+            }
+        }
+    }
+}
+
 fn receiver_path(chain: &str) -> Option<Vec<String>> {
     let mut segments = Vec::new();
     let mut rest = chain;

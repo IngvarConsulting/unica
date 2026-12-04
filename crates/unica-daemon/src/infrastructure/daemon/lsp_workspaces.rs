@@ -14,7 +14,9 @@ use std::path::Path;
 use std::sync::{Arc, Weak};
 use std::time::Instant;
 use unica_address::address::QualifiedAddress;
-use unica_code_intelligence::completion::{CompletionMethod, PlatformMember};
+#[cfg(test)]
+use unica_code_intelligence::completion::PlatformMember;
+use unica_code_intelligence::completion::{CompletionMethod, PlatformCompletion};
 use unica_code_intelligence::symbols::SymbolRequestContext;
 use unica_diagnostics::model::DiagnosticProviderRegistry;
 use unica_editor_analysis::{
@@ -262,9 +264,9 @@ struct ProductCompletion {
 
 impl ProductCompletion {
     /// The members of the global context, or `None` while they load.
-    fn platform(&self) -> Option<Arc<[PlatformMember]>> {
+    fn platform(&self) -> Option<Arc<PlatformCompletion>> {
         match &self.installation {
-            None => Some(Arc::from(Vec::new())),
+            None => Some(Arc::default()),
             Some(root) => self.platform.members(root),
         }
     }
@@ -274,7 +276,7 @@ impl ProductCompletion {
         session: &str,
         source_set: &'a str,
         module: &'a str,
-        platform: Arc<[PlatformMember]>,
+        platform: Arc<PlatformCompletion>,
         cancellation: &'a CancellationToken,
     ) -> Result<SessionSources<'a>, V5LspFailure> {
         let (actor, binding, artifacts) = self.space.bound(source_set)?;
@@ -319,7 +321,7 @@ impl LspCompletion for ProductCompletion {
             request.session,
             request.source_set,
             request.module.module(),
-            platform.clone().unwrap_or_else(|| Arc::from(Vec::new())),
+            platform.clone().unwrap_or_default(),
             cancellation,
         )?;
         let completion =
@@ -344,7 +346,7 @@ impl LspCompletion for ProductCompletion {
                 session,
                 source_set,
                 module.module(),
-                Arc::from(Vec::new()),
+                Arc::default(),
                 cancellation,
             )
             .ok()?;
