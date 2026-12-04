@@ -267,21 +267,6 @@ fn lsp_lifecycle_declares_only_ready_capabilities_and_ends_with_exit() {
         error_code(&editor.request("initialize", json!({}))),
         INVALID_REQUEST
     );
-    let signature = editor.request(
-        "textDocument/signatureHelp",
-        hover_params("unica://work/main/Module.Body"),
-    );
-    assert_eq!(
-        signature["result"],
-        json!({
-            "signatures": [{
-                "label": "Method(First, Second)",
-                "parameters": [{"label": "First"}, {"label": "Second"}]
-            }],
-            "activeSignature": 0,
-            "activeParameter": 1
-        })
-    );
     // A file path names no document.
     let hover = editor.request("textDocument/hover", hover_params("file:///a.bsl"));
     assert_eq!(hover["error"]["message"], "unica: lsp_document_unknown");
@@ -400,6 +385,21 @@ fn capabilities_follow_what_the_lsp_service_declares() {
     assert_eq!(
         resolved["result"]["documentation"],
         json!({"kind": "plaintext", "value": "Описание."})
+    );
+    let signature = editor.request(
+        "textDocument/signatureHelp",
+        hover_params("file:///work/a.bsl"),
+    );
+    assert_eq!(
+        signature["result"],
+        json!({
+            "signatures": [{
+                "label": "Method(First, Second)",
+                "parameters": [{"label": "First"}, {"label": "Second"}]
+            }],
+            "activeSignature": 0,
+            "activeParameter": 1
+        })
     );
     // An item this server did not give comes back as it was.
     let foreign = json!({"label": "Чужой", "kind": 1});
