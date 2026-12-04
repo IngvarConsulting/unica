@@ -519,7 +519,7 @@ fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
                 "collection",
                 "CatalogsManager",
                 vec![property("<Имя>", "<Name>", "manager")],
-                vec![],
+                vec![method("ТипВсеСсылки", "AllRefsType", "type-description")],
             ),
             ty(
                 "manager",
@@ -545,10 +545,17 @@ fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
                 vec![],
                 vec![method("ПолучитьОбъект", "GetObject", "object")],
             ),
+            ty(
+                "type-description",
+                "TypeDescription",
+                vec![],
+                vec![method("СодержитТип", "ContainsType", "boolean")],
+            ),
         ],
     });
     for (expr, expected) in [
         ("Справочники.", "Номенклатура"),
+        ("Catalogs.AllRefsType().", "ContainsType"),
         ("Справочники.Номенклатура.", "НайтиПоКоду"),
         (r#"Catalogs.номенклатура.FindByCode("1")."#, "GetObject"),
         (

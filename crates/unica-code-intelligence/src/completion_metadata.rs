@@ -67,22 +67,31 @@ impl<'a> MetadataReceiver<'a> {
         let (root, false) = chain.next()? else {
             return None;
         };
-        let (object, false) = chain.next()? else {
-            return None;
-        };
+        let (second, is_call) = chain.next()?;
         let kind = manager_kind(root)?;
-        let object = sources
-            .metadata_names(kind)
-            .into_iter()
-            .find(|name| name.to_lowercase() == object.to_lowercase())?;
         let catalog = sources.platform_catalog()?;
         let collection = collection_type(catalog, root)?;
-        let manager = manager_template(catalog, collection)?;
-        let family = template_family(manager);
-        let mut receiver = Self {
-            ty: manager,
-            owner: Some((kind, object)),
+        let object = (!is_call)
+            .then(|| {
+                let wanted = second.to_lowercase();
+                sources
+                    .metadata_names(kind)
+                    .into_iter()
+                    .find(|name| name.to_lowercase() == wanted)
+            })
+            .flatten();
+        let mut receiver = match object {
+            Some(object) => Self {
+                ty: manager_template(catalog, collection)?,
+                owner: Some((kind, object)),
+            },
+            None if !placeholder(second) => Self {
+                ty: platform_member_type(catalog, collection, second, is_call)?,
+                owner: None,
+            },
+            None => return None,
         };
+        let family = template_family(receiver.ty);
         for (name, call) in chain {
             receiver.ty = platform_member_type(catalog, receiver.ty, name, call)?;
             if template_family(receiver.ty) != family || !is_applied_template(receiver.ty) {
@@ -115,7 +124,15 @@ fn manager_template<'a>(
         .properties
         .iter()
         .filter(|property| placeholder(&property.ru) || placeholder(&property.en))
-        .filter_map(|property| platform_member_type(catalog, collection, &property.ru, false))
+        .filter_map(|property| {
+            let [reference] = property.types.as_slice() else {
+                return None;
+            };
+            let unica_bsl_types::TypeName::Context(id) = &reference.ty else {
+                return None;
+            };
+            catalog.type_by_id(id)
+        })
         .filter(|ty| is_applied_template(ty));
     let template = templates.next()?;
     templates.next().is_none().then_some(template)

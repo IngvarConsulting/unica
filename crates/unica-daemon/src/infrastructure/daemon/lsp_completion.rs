@@ -104,10 +104,12 @@ impl PlatformContexts {
     }
 }
 
+type DependencyDescriptor<'a> = dyn Fn(&str, &str) -> Result<Option<Vec<u8>>, ViewError> + 'a;
+
 pub(super) struct DependencyModules<'a> {
     pub(super) text: &'a dyn Fn(&str) -> Result<Option<String>, ViewError>,
     pub(super) names: &'a dyn Fn(&str) -> Result<Vec<String>, ViewError>,
-    pub(super) descriptor: &'a dyn Fn(&str, &str) -> Result<Option<Vec<u8>>, ViewError>,
+    pub(super) descriptor: &'a DependencyDescriptor<'a>,
 }
 
 /// What completion of one module knows beyond its text, read as the session
@@ -215,10 +217,19 @@ impl CompletionSources for SessionSources<'_> {
             Ok(false) => (self.dependencies.descriptor)(kind, name),
             Err(error) => Err(error),
         };
-        let members = descriptor
-            .ok()
-            .flatten()
-            .and_then(|bytes| object_members(&bytes));
+        let members = descriptor.ok().flatten().and_then(|bytes| {
+            let evidence = unica_source_designer::owner::prove_already_read_metadata_owner(
+                Path::new(target.as_str()),
+                &bytes,
+            )
+            .ok()?;
+            if evidence.artifact_kind() != kind
+                || evidence.artifact_name()?.to_lowercase() != name.to_lowercase()
+            {
+                return None;
+            }
+            object_members(&bytes)
+        });
         self.missed.set(self.missed.get() || members.is_none());
         members
     }

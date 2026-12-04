@@ -414,8 +414,7 @@ impl ProductCompletion {
         name: &str,
         cancellation: &CancellationToken,
     ) -> Result<Option<Vec<u8>>, ViewError> {
-        let target = MetadataAddress::parse_logical(&format!("{kind}.{name}"))
-            .map_err(|_| completion_dependency_unavailable())?;
+        let wanted = name.to_lowercase();
         let checkpoint = || completion_dependency_checkpoint(cancellation);
         for level in levels {
             let mut found = None;
@@ -429,13 +428,18 @@ impl ProductCompletion {
                 let index = source
                     .artifacts()
                     .registrations(source.retained_root(), &checkpoint)?;
-                if index.contains(kind, name, &checkpoint)? {
+                for declared in index.names_for_kind(kind, &checkpoint)? {
+                    if declared.to_lowercase() != wanted {
+                        continue;
+                    }
                     if found.is_some() {
                         return Err(ViewError::new(
                             RefusalCode::InvalidState,
                             "ambiguous metadata object in dependencies",
                         ));
                     }
+                    let target = MetadataAddress::parse_logical(&format!("{kind}.{declared}"))
+                        .map_err(|_| completion_dependency_unavailable())?;
                     found = Some(source.metadata_descriptor(&target)?);
                 }
             }
