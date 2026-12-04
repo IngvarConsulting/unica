@@ -367,3 +367,86 @@ fn a_comment_ending_in_new_does_not_hide_names_in_scope() {
     let result = completion(text, after(text, "Сообщ"), &sources()).unwrap();
     assert!(labels(&result).contains(&"Сообщить"));
 }
+
+#[test]
+fn completion_combines_documented_keys_and_prior_structure_insertions() {
+    let text = r#"// Параметры:
+//  Заказ - Структура:
+//    * Номер - Строка - номер документа
+//    * Сумма - Число - итог
+Процедура Проверить(Заказ)
+    Заказ.Вставить("Скидка", 0);
+    Заказ.Вставить(ВычислитьИмя(), 1);
+    Если Условие Тогда
+        Заказ.Вставить("УсловноеПоле", 1);
+    КонецЕсли;
+    Заказ.
+    Заказ.Вставить("Позже", 2);
+КонецПроцедуры"#;
+    let answer = completion(text, after(text, "    Заказ.\n") - 1, &sources()).unwrap();
+    assert_eq!(labels(&answer), ["Номер", "Скидка", "Сумма"]);
+    assert!(answer
+        .items
+        .iter()
+        .any(|item| item.label == "Номер"
+            && item.detail.as_deref() == Some("Строка · номер документа")));
+}
+
+#[test]
+fn completion_reads_value_table_columns_and_rows_and_stops_at_reassignment() {
+    let text = r#"Procedure Verify()
+    Table = New ValueTable;
+    Table.Columns.Add("Stale");
+    Table = New ValueTable;
+    Table.Columns.Add("Article");
+    Table.Columns.Add("Price");
+    Table.Columns.
+    For Each Row In Table Do
+        Row.
+    EndDo;
+    Row.
+EndProcedure"#;
+    for (at, expected) in [
+        (
+            after(text, "    Table.Columns.\n") - 1,
+            vec!["Article", "Price"],
+        ),
+        (after(text, "        Row.\n") - 1, vec!["Article", "Price"]),
+        (text.rfind("Row.").unwrap() + "Row.".len(), vec![]),
+    ] {
+        let answer = completion(text, at, &sources()).unwrap();
+        assert_eq!(labels(&answer), expected, "at {at}");
+    }
+}
+
+#[test]
+fn record_completion_ignores_sibling_assignments_and_honors_local_parameters() {
+    let text = r#"// Параметры:
+//  ОбщМод - Структура:
+//    * Код - Строка
+Процедура Проверить(ОбщМод)
+    Запись = Новый Массив;
+    Если Условие Тогда
+        Запись = Новый Структура;
+    Иначе
+        Запись.Вставить("ЛожноеПоле", 1);
+        Запись.
+    КонецЕсли;
+    ОбщМод.
+КонецПроцедуры"#;
+    let first = completion(text, after(text, "        Запись.\n") - 1, &sources()).unwrap();
+    assert!(!labels(&first).contains(&"ЛожноеПоле"));
+    let second = completion(text, after(text, "    ОбщМод.\n") - 1, &sources()).unwrap();
+    assert_eq!(labels(&second), ["Код"]);
+}
+
+#[test]
+fn a_row_in_an_unfinished_loop_has_the_table_columns() {
+    let text = r#"Процедура Проверить()
+    Таблица = Новый ТаблицаЗначений;
+    Таблица.Колонки.Добавить("Цена");
+    Для Каждого Строка Из Таблица Цикл
+        Строка."#;
+    let answer = completion(text, text.len(), &sources()).unwrap();
+    assert_eq!(labels(&answer), ["Цена"]);
+}
