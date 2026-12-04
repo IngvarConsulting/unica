@@ -54,16 +54,16 @@ pub(super) fn prepare(
     if request.tool() != ToolIdentity::Run || arguments.get("op")?.as_str()? != OP {
         return None;
     }
-    Some(parse(request, arguments).map(Arc::new).map_err(Box::new))
+    Some(parse(request, arguments).map(Arc::new))
 }
 
 fn parse(
     request: &InvocationRequest,
     arguments: &serde_json::Map<String, Value>,
-) -> Result<PreparedYaxunit, DomainResult> {
+) -> Result<PreparedYaxunit, Box<DomainResult>> {
     let args: Args = serde_json::from_value(arguments.get("args").cloned().unwrap_or_default())
         .map_err(|_| {
-            refuse(
+            reject_arguments(
                 RefusalCode::BadValue,
                 "test.yaxunit requires infobase, sourceSet and scope",
             )
@@ -72,7 +72,7 @@ fn parse(
         .get("dryRun")
         .and_then(Value::as_bool)
         .ok_or_else(|| {
-            refuse(
+            reject_arguments(
                 RefusalCode::BadValue,
                 "test.yaxunit requires an explicit dryRun",
             )
@@ -82,7 +82,7 @@ fn parse(
         .as_deref()
         .map(|url| {
             DebugServerUrl::parse(url).ok_or_else(|| {
-                refuse(
+                reject_arguments(
                     RefusalCode::BadValue,
                     "debugUrl must be a canonical HTTP dbgs endpoint",
                 )
@@ -97,7 +97,7 @@ fn parse(
     };
     let root = discover_workspace(Some(PathBuf::from(request.workspace_hint())))
         .map_err(|_| {
-            refuse(
+            reject_arguments(
                 RefusalCode::InvalidState,
                 "the YAxUnit project could not be opened",
             )
@@ -110,7 +110,7 @@ fn parse(
         &scope,
         debug.as_ref(),
     )
-    .map_err(|error| refuse(RefusalCode::BadValue, error))?;
+    .map_err(|error| reject_arguments(RefusalCode::BadValue, error))?;
     if dry_run {
         argv.truncate(5);
         argv.extend([
@@ -127,6 +127,10 @@ fn parse(
         dry_run,
         argv,
     })
+}
+
+fn reject_arguments(code: RefusalCode, summary: &str) -> Box<DomainResult> {
+    Box::new(refuse(code, summary))
 }
 
 impl PreparedYaxunit {
@@ -284,8 +288,16 @@ mod tests {
 
     #[test]
     fn retains_cases_when_the_runner_exits_for_test_failures() {
+        let workspace = tempfile::tempdir().unwrap();
+        let run = workspace
+            .path()
+            .join(".build/v8-runner/temp/yaxunit/runs/fixture");
+        std::fs::create_dir_all(&run).unwrap();
+        let junit_path = run.join("report.xml");
+        let junit = r#"<testsuite tests="3"><testcase name="pass"/><testcase name="fail"><failure/></testcase><testcase name="error"><error/></testcase></testsuite>"#;
+        std::fs::write(&junit_path, junit).unwrap();
         let invocation = PreparedYaxunit {
-            root: PathBuf::new(),
+            root: workspace.path().to_owned(),
             infobase: "qa".into(),
             source_set: "Tests".into(),
             dry_run: false,
@@ -301,7 +313,10 @@ mod tests {
             stdout: json!({
                 "command":"test", "ok":false, "error":{"code":"runtime_failure"},
                 "steps":[{"name":"prepare_source_set","status":"succeeded"}],
-                "data":{"error_kind":"test_failures", "report":report},
+                "data":{
+                    "error_kind":"test_failures", "report":report,
+                    "retained_paths":{"run_dir":run,"junit_xml":junit_path}
+                },
             })
             .to_string(),
             stderr: String::new(),
@@ -316,6 +331,7 @@ mod tests {
             .data
             .expect("the failed tests must retain the report");
         assert_eq!(data["result"]["report"], report);
+        assert_eq!(data["junit"], junit);
         assert_eq!(data["steps"][0]["status"], "succeeded");
     }
 }
