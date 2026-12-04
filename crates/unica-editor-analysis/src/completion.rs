@@ -44,6 +44,14 @@ pub trait LspCompletion: Send + Sync {
         cancellation: &CancellationToken,
     ) -> Result<LspCompletionAnswer, V5LspFailure>;
 
+    fn signature_help(
+        &self,
+        _request: LspCompletionRequest<'_>,
+        _cancellation: &CancellationToken,
+    ) -> Result<Option<unica_lsp_contract::protocol::V5LspSignature>, V5LspFailure> {
+        Ok(None)
+    }
+
     /// Описание метода, который называет элемент: из этого модуля или из
     /// общего модуля, который его экспортирует.
     fn describe(

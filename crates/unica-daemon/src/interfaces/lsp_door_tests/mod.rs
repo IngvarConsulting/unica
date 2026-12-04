@@ -254,8 +254,8 @@ fn lsp_lifecycle_declares_only_ready_capabilities_and_ends_with_exit() {
         "completion is served, so declared"
     );
     assert!(
-        capabilities.get("signatureHelpProvider").is_none(),
-        "signature help is not served yet, so it is not declared"
+        capabilities["signatureHelpProvider"]["triggerCharacters"] == json!(["(", ","]),
+        "signature help is declared for opening calls and argument separators"
     );
     assert_eq!(
         capabilities["experimental"]["unica"]["workspaces"],
@@ -267,6 +267,21 @@ fn lsp_lifecycle_declares_only_ready_capabilities_and_ends_with_exit() {
         error_code(&editor.request("initialize", json!({}))),
         INVALID_REQUEST
     );
+    let signature = editor.request(
+        "textDocument/signatureHelp",
+        hover_params("unica://work/main/Module.Body"),
+    );
+    assert_eq!(
+        signature["result"],
+        json!({
+            "signatures": [{
+                "label": "Method(First, Second)",
+                "parameters": [{"label": "First"}, {"label": "Second"}]
+            }],
+            "activeSignature": 0,
+            "activeParameter": 1
+        })
+    );
     // A file path names no document.
     let hover = editor.request("textDocument/hover", hover_params("file:///a.bsl"));
     assert_eq!(hover["error"]["message"], "unica: lsp_document_unknown");
@@ -275,7 +290,7 @@ fn lsp_lifecycle_declares_only_ready_capabilities_and_ends_with_exit() {
         INVALID_PARAMS
     );
     assert_eq!(
-        error_code(&editor.request("textDocument/signatureHelp", json!({}))),
+        error_code(&editor.request("textDocument/typeDefinition", json!({}))),
         METHOD_NOT_FOUND
     );
 
@@ -947,6 +962,7 @@ impl LspHost for HeldHost {
                 references: true,
                 diagnostics: true,
                 completion: true,
+                signature_help: true,
                 text_document_content: true,
             },
             workspaces: folders
@@ -1033,6 +1049,15 @@ impl LspHost for HeldHost {
                             common_module: None,
                         }),
                     }],
+                };
+            }
+            V5LspCall::SignatureHelp { .. } => {
+                return V5LspOutcome::SignatureHelp {
+                    signature: Some(unica_lsp_contract::protocol::V5LspSignature {
+                        label: "Method(First, Second)".into(),
+                        parameters: vec!["First".into(), "Second".into()],
+                        active_parameter: 1,
+                    }),
                 };
             }
             V5LspCall::CompletionResolve { mut item } => {

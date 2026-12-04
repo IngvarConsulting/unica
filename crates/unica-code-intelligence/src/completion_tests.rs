@@ -450,3 +450,25 @@ fn a_row_in_an_unfinished_loop_has_the_table_columns() {
     let answer = completion(text, text.len(), &sources()).unwrap();
     assert_eq!(labels(&answer), ["Цена"]);
 }
+
+#[test]
+fn signature_help_uses_the_live_argument_and_the_resolved_common_module() {
+    let text = r#"Процедура Пример()
+    Проверить(Число("1,2"),)
+КонецПроцедуры
+
+Процедура Проверить(Первый, Второй = 2)
+КонецПроцедуры"#;
+    let sources = sources();
+    let common_text = "Процедура Пример()\n    ОбщМод.Метод()\nКонецПроцедуры";
+    let common =
+        signature_help(common_text, after(common_text, "ОбщМод.Метод("), &sources).unwrap();
+    assert_eq!(common.label, "Метод(Первый)");
+    assert_eq!(common.active_parameter, 0);
+    let first = signature_help(text, after(text, "Проверить("), &sources).unwrap();
+    let second = signature_help(text, after(text, "Число(\"1,2\"),"), &sources).unwrap();
+    assert_eq!(first.active_parameter, 0);
+    assert_eq!(second.active_parameter, 1);
+    assert_eq!(second.parameters, ["Первый", "Второй = 2"]);
+    assert!(signature_help(common_text, after(common_text, "ОбщМод.Метод()"), &sources).is_none());
+}
