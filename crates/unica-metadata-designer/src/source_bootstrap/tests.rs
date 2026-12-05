@@ -57,12 +57,41 @@ fn extension<'a>(
 
 #[test]
 fn extension_matches_the_native_configuration_and_adopted_language() {
-    let doc = Document::parse(CFE).unwrap();
+    let empty = CFE.replace(
+        "\r\n\t\t\t<CommonModule>CorpusExtension_OwnProbe</CommonModule>",
+        "",
+    );
+    assert_native_extension(CF, LANGUAGE, &empty, ADOPTED);
+}
+
+/// rule: INV.SOURCE.WRITABLE-PROFILE
+#[test]
+fn extension_matches_the_native_descriptors_of_each_newer_writable_dialect() {
+    for (base, language, configuration, adopted) in [
+        (
+            include_str!("../../../../tests/fixtures/formats/platform_xml/2.21/empty_configuration/src/Configuration.xml"),
+            include_str!("../../../../tests/fixtures/formats/platform_xml/2.21/empty_configuration/src/Languages/Русский.xml"),
+            include_str!("../../../../tests/fixtures/formats/platform_xml/2.21/empty_extension/ext/Configuration.xml"),
+            include_str!("../../../../tests/fixtures/formats/platform_xml/2.21/empty_extension/ext/Languages/Русский.xml"),
+        ),
+        (
+            include_str!("../../../../tests/fixtures/formats/platform_xml/2.22/empty_configuration/src/Configuration.xml"),
+            include_str!("../../../../tests/fixtures/formats/platform_xml/2.22/empty_configuration/src/Languages/Русский.xml"),
+            include_str!("../../../../tests/fixtures/formats/platform_xml/2.22/empty_extension/ext/Configuration.xml"),
+            include_str!("../../../../tests/fixtures/formats/platform_xml/2.22/empty_extension/ext/Languages/Русский.xml"),
+        ),
+    ] {
+        assert_native_extension(base, language, configuration, adopted);
+    }
+}
+
+fn assert_native_extension(base: &str, base_language: &str, configuration: &str, adopted: &str) {
+    let doc = Document::parse(configuration).unwrap();
     let owner = doc
         .descendants()
         .find(|n| n.has_tag_name((MD_CLASSES_NS, "Configuration")))
         .unwrap();
-    let language = Document::parse(ADOPTED).unwrap();
+    let language = Document::parse(adopted).unwrap();
     let language = language
         .descendants()
         .find(|n| n.has_tag_name((MD_CLASSES_NS, "Language")))
@@ -80,19 +109,22 @@ fn extension_matches_the_native_configuration_and_adopted_language() {
         .map(|s| Uuid::parse_str(s).unwrap());
     let files: BTreeMap<_, _> = emit(
         "CorpusExtension",
-        extension(CF, LANGUAGE, ExtensionPurpose::Customization),
+        extension(base, base_language, ExtensionPurpose::Customization),
         || ids.next().unwrap(),
     )
     .unwrap()
     .into_iter()
     .collect();
-    let empty = CFE.replace("Corpus extension", "CorpusExtension").replace(
-        "\r\n\t\t\t<CommonModule>CorpusExtension_OwnProbe</CommonModule>",
-        "",
-    );
     assert_eq!(files.len(), 2);
-    assert_eq!(files["Configuration.xml"], empty.as_bytes());
-    assert_eq!(files["Languages/Русский.xml"], ADOPTED.as_bytes());
+    let configuration = configuration.replace("Corpus extension", "CorpusExtension");
+    assert_eq!(
+        std::str::from_utf8(&files["Configuration.xml"]).unwrap(),
+        configuration
+    );
+    assert_eq!(
+        std::str::from_utf8(&files["Languages/Русский.xml"]).unwrap(),
+        adopted
+    );
     assert!(ids.next().is_none());
 }
 
@@ -142,7 +174,9 @@ fn extension_inherits_the_selected_main_configuration_and_language() {
 #[test]
 fn extension_requires_the_exact_profile_main_owner_and_registered_language() {
     for invalid in [
-        CF.replace("version=\"2.20\"", "version=\"2.21\""),
+        CF.replace("version=\"2.20\"", "version=\"2.19\""),
+        CF.replace("version=\"2.20\"", "version=\"2.23\""),
+        CF.replace("version=\"2.20\"", "version=\"2.20.0\""),
         CF.replace("version=\"2.20\"", "version=\"2.&#50;0\""),
         CF.replace("<Language>Русский</Language>", "<Language>Other</Language>"),
         CF.replace("Language.Русский", "Language.../Outside"),
@@ -156,6 +190,8 @@ fn extension_requires_the_exact_profile_main_owner_and_registered_language() {
     }
     for invalid in [
         LANGUAGE.replace("version=\"2.20\"", "version=\"2.21\""),
+        LANGUAGE.replace("version=\"2.20\"", "version=\"2.&#50;0\""),
+        LANGUAGE.replace(MD_CLASSES_NS, "http://example.org/foreign"),
         LANGUAGE.replace("<Name>Русский", "<Name>Other"),
         ADOPTED.to_owned(),
         LANGUAGE.replace(
@@ -174,6 +210,40 @@ fn extension_requires_the_exact_profile_main_owner_and_registered_language() {
         )
         .is_err());
     }
+}
+
+#[test]
+fn extension_inherits_the_modes_of_its_base_dialect() {
+    let base = CF
+        .replace("version=\"2.20\"", "version=\"2.22\"")
+        .replace(
+            "<CompatibilityMode>Version8_3_27",
+            "<CompatibilityMode>Version8_5_4",
+        )
+        .replace("TaxiEnableVersion8_2", "Version8_5");
+    let language = LANGUAGE.replace("version=\"2.20\"", "version=\"2.22\"");
+    let files = emit(
+        "Ext",
+        extension(&base, &language, ExtensionPurpose::Patch),
+        Uuid::new_v4,
+    )
+    .unwrap();
+    let configuration = std::str::from_utf8(&files[0].1).unwrap();
+    assert!(configuration.contains(
+        "<ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode>"
+    ));
+    assert!(configuration
+        .contains("<InterfaceCompatibilityMode>Version8_5</InterfaceCompatibilityMode>"));
+    assert!(emit(
+        "Ext",
+        extension(
+            &base.replace("version=\"2.22\"", "version=\"2.21\""),
+            &language.replace("version=\"2.22\"", "version=\"2.21\""),
+            ExtensionPurpose::Patch,
+        ),
+        Uuid::new_v4,
+    )
+    .is_err());
 }
 
 #[test]

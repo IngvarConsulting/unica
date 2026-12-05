@@ -111,9 +111,13 @@ pub(super) fn emit(name: &str, next_id: &mut impl FnMut() -> Uuid) -> Files {
 	</Language>"#
     );
     let interface = render_initial_panels(next_id(), next_id());
+    let version = root_version::writable();
     vec![
-        ("Configuration.xml".to_owned(), descriptor(&body)),
-        ("Languages/Русский.xml".to_owned(), descriptor(&language)),
+        ("Configuration.xml".to_owned(), descriptor(&body, version)),
+        (
+            "Languages/Русский.xml".to_owned(),
+            descriptor(&language, version),
+        ),
         (CLIENT_INTERFACE_RELATIVE.to_owned(), interface.into_bytes()),
     ]
 }
