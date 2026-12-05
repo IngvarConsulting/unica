@@ -2880,8 +2880,7 @@ async fn modern_partial_meta_opener_is_rejected_before_serving() {
         let (client_io, server_io) = tokio::io::duplex(4 * 1024 * 1024);
         let handle = tokio::spawn(async move {
             let (read, write) = tokio::io::split(server_io);
-            let transport = rmcp::transport::async_rw::AsyncRwTransport::new_server(read, write);
-            let transport = DiscoveryProbeTransport::new(transport, &server);
+            let transport = DiscoveryProbeTransport::new(read, write, &server);
             server
                 .serve(transport)
                 .await
@@ -3442,8 +3441,7 @@ fn admission_identifier_overflow_preserves_existing_call_ownership() {
         let state = registry.state.lock().unwrap();
         assert_eq!(state.next_id, u64::MAX);
         assert_eq!(state.running.len(), 1);
-        assert_eq!(state.running[0].0, existing.id);
-        assert!(!state.running[0].1.is_cancelled());
+        assert!(!state.running[&existing.id].is_cancelled());
     }
     registry.cancel_all();
     assert!(existing_token.is_cancelled());
@@ -4009,4 +4007,80 @@ async fn compatibility_recovers_same_task_after_partial_malformed_and_late_frame
         );
         client.shutdown().await;
     }
+}
+
+/// rule: INV.WIRE.COOPERATIVE-CANCELLATION
+#[tokio::test]
+async fn request_id_reuse_requires_complete_frame_but_not_flush() {
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, BufReader, DuplexStream};
+
+    struct HoldFlush(DuplexStream);
+
+    impl AsyncWrite for HoldFlush {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            bytes: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            Pin::new(&mut self.0).poll_write(cx, bytes)
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Pending
+        }
+
+        fn poll_shutdown(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.0).poll_shutdown(cx)
+        }
+    }
+
+    let (write, peer) = tokio::io::duplex(1);
+    let server = canonical_direct_server();
+    let calls = server.manual_calls.clone();
+    let mut transport = DiscoveryProbeTransport::new(tokio::io::empty(), HoldFlush(write), &server);
+    let id = rmcp::model::RequestId::Number(7);
+    assert!(calls.admit(id.clone(), true));
+    let mut sending = Box::pin(transport.send(ServerJsonRpcMessage::error(
+        ErrorData::invalid_request("test", None),
+        Some(id.clone()),
+    )));
+    assert!(
+        !calls.admit(id.clone(), true),
+        "an enqueued response must keep its request ID"
+    );
+    let mut peer = BufReader::new(peer);
+    let first_byte = timeout(Duration::from_secs(2), peer.read_u8())
+        .await
+        .expect("the frame prefix must reach the peer")
+        .unwrap();
+    assert_eq!(first_byte, b'{');
+    assert!(
+        !calls.admit(id.clone(), true),
+        "a partial frame must keep its request ID"
+    );
+    let mut frame = String::from("{");
+    tokio::time::timeout(Duration::from_secs(2), peer.read_line(&mut frame))
+        .await
+        .expect("a complete response frame must reach the peer")
+        .unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&frame).unwrap()["id"], 7);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(1), &mut sending)
+            .await
+            .is_err(),
+        "flush must still be pending"
+    );
+    assert!(
+        calls.admit(id, true),
+        "a complete frame allows reuse while flush is pending"
+    );
+    timeout(Duration::from_secs(2), transport.close())
+        .await
+        .expect("transport close must release the held flush")
+        .unwrap();
 }

@@ -10,6 +10,7 @@
 mod canonical_cancellation;
 mod catalog;
 mod daemon_router;
+mod frame_writer;
 mod human_choice;
 mod in_flight;
 mod surface;
@@ -152,9 +153,11 @@ pub fn run_stdio(connect: fn() -> Result<V5DaemonClient, String>) {
         }
     };
     runtime.block_on(async move {
-        let (stdin, stdout) = rmcp::transport::stdio();
-        let transport = rmcp::transport::async_rw::AsyncRwTransport::new_server(stdin, stdout);
-        let transport = DiscoveryProbeTransport::new(transport, &server);
+        let transport = DiscoveryProbeTransport::new(
+            tokio::io::stdin(),
+            frame_writer::ConfirmedStdout::default(),
+            &server,
+        );
         match ObservedServer(server).serve(transport).await {
             Ok(running) => {
                 let _ = running.waiting().await;

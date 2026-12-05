@@ -1288,11 +1288,8 @@ fn spawn_manual_flush_server(
     let in_flight = server.in_flight_registry();
     let server = tokio::spawn(async move {
         let (read, writer) = tokio::io::split(server_io);
-        let transport = rmcp::transport::async_rw::AsyncRwTransport::new_server(
-            read,
-            ManualFlushWriter { writer, gate },
-        );
-        let transport = DiscoveryProbeTransport::new(transport, &server);
+        let transport =
+            DiscoveryProbeTransport::new(read, ManualFlushWriter { writer, gate }, &server);
         match ObservedServer(server).serve(transport).await {
             Ok(running) => {
                 let _ = running.waiting().await;
@@ -1998,8 +1995,9 @@ async fn canonical_manual_cancellation_stdio_drain_does_not_cancel_held_daemon_a
         .lock()
         .unwrap()
         .running
-        .first()
-        .map(|(_, token)| token.clone());
+        .values()
+        .next()
+        .cloned();
     let McpClient {
         mut writer,
         reader,
