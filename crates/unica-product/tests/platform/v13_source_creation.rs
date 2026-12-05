@@ -6,6 +6,14 @@ const PLAN_ARGS: &str = r#"{"name":"Seed","formatVersion":"2.20"}"#;
 const PARENT_LANGUAGE: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 
 fn source_fixture(kind: &str, existing_root: bool) -> tempfile::TempDir {
+    source_fixture_with_parent_format(kind, existing_root, "2.20")
+}
+
+fn source_fixture_with_parent_format(
+    kind: &str,
+    existing_root: bool,
+    chosen_format: &str,
+) -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
     let workspace = root.path();
     if existing_root {
@@ -15,9 +23,20 @@ fn source_fixture(kind: &str, existing_root: bool) -> tempfile::TempDir {
         "# Prepared by the project editor.\nformat: DESIGNER\nsource-set:\n  - name: seed\n    type: {kind}\n    path: source\n"
     );
     if kind == "EXTENSION" {
-        let native = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/formats/platform_xml/2.20/empty_configuration/src");
-        for (name, path) in [("main", "main-base"), ("chosen", "chosen-base")] {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let native_2_20 =
+            repo.join("../../tests/fixtures/formats/platform_xml/2.20/empty_configuration/src");
+        let selected = match chosen_format {
+            "2.20" => native_2_20.clone(),
+            "2.22" => {
+                repo.join("../../tests/fixtures/formats/platform_xml/2.22/empty_configuration/src")
+            }
+            _ => panic!("no source creation fixture for {chosen_format}"),
+        };
+        for (name, path, native) in [
+            ("main", "main-base", native_2_20),
+            ("chosen", "chosen-base", selected),
+        ] {
             copy_tree(&native, &workspace.join(path));
             declaration.push_str(&format!(
                 "  - name: {name}\n    type: CONFIGURATION\n    path: {path}\n"
@@ -190,6 +209,83 @@ fn public_source_creation_publishes_each_declared_root_and_replays_the_same_toke
         assert_eq!(verify["data"]["discoveredReady"], true, "{verify:#}");
         mcp.finish();
     }
+}
+
+/// rule: INV.SOURCE.WRITABLE-PROFILE
+#[test]
+fn public_extension_creation_uses_the_selected_parent_format() {
+    let directory = source_fixture_with_parent_format("EXTENSION", true, "2.22");
+    let root = directory.path();
+    let base_xml = root.join("chosen-base/Configuration.xml");
+    let base_text = std::fs::read_to_string(&base_xml).unwrap();
+    std::fs::write(
+        &base_xml,
+        base_text
+            .replace(
+                "<CompatibilityMode>Version8_3_27</CompatibilityMode>",
+                "<CompatibilityMode>Version8_5_1</CompatibilityMode>",
+            )
+            .replace("TaxiEnableVersion8_2", "TaxiEnableVersion8_5"),
+    )
+    .unwrap();
+    let base = files(&root.join("chosen-base"));
+    let other_base = files(&root.join("main-base"));
+    let config = std::fs::read(root.join("v8project.yaml")).unwrap();
+    let local = std::fs::read(root.join("v8project.local.yaml")).unwrap();
+    let mut mcp = McpProcess::start(root);
+    initialize_body_mcp(&mut mcp);
+
+    let at = "seed:Configuration";
+    let plan = apply(
+        &mut mcp,
+        2,
+        request(
+            at,
+            "extension.create",
+            json!({"name":"Seed", "parent":"chosen:Configuration"}),
+        ),
+    );
+    assert_eq!(plan["data"]["mode"], "preview", "{plan:#}");
+    assert!(files(&root.join("source")).is_empty());
+    let token = json!({"executionToken": plan["data"]["executionToken"]});
+    let published = apply(&mut mcp, 3, token.clone());
+    assert_eq!(published["data"]["mode"], "published", "{published:#}");
+    assert_eq!(published["changed"][0]["at"], at);
+    let created = files(&root.join("source"));
+    assert_eq!(created.len(), 2);
+    for path in ["Configuration.xml", "Languages/Русский.xml"] {
+        let xml = std::str::from_utf8(&created[Path::new(path)]).unwrap();
+        let descriptor = roxmltree::Document::parse(xml).unwrap();
+        assert_eq!(descriptor.root_element().attribute("version"), Some("2.22"));
+        assert!(xml.contains("<ActionOnConfigurationObjectMissing>Auto"));
+    }
+    let descriptor = std::str::from_utf8(&created[Path::new("Configuration.xml")]).unwrap();
+    assert!(descriptor.contains(
+        "<ConfigurationExtensionCompatibilityMode>Version8_5_1</ConfigurationExtensionCompatibilityMode>"
+    ));
+    assert!(descriptor
+        .contains("<InterfaceCompatibilityMode>TaxiEnableVersion8_5</InterfaceCompatibilityMode>"));
+    let language = std::str::from_utf8(&created[Path::new("Languages/Русский.xml")]).unwrap();
+    assert!(language.contains(&format!(
+        "<ExtendedConfigurationObject>{PARENT_LANGUAGE}</ExtendedConfigurationObject>"
+    )));
+    assert_eq!(workspace_state(&mut mcp, 4), "supported");
+    let verify = mcp.completed_tool_call(call_tool(5, "unica.check", json!({"at": at})));
+    assert_eq!(verify["ok"], true, "{verify:#}");
+    let replay = apply(&mut mcp, 6, token);
+    for field in ["ok", "rev", "data", "changed"] {
+        assert_eq!(replay[field], published[field], "{replay:#}");
+    }
+    assert_eq!(files(&root.join("source")), created);
+
+    assert_eq!(files(&root.join("chosen-base")), base);
+    assert_eq!(files(&root.join("main-base")), other_base);
+    assert_eq!(std::fs::read(root.join("v8project.yaml")).unwrap(), config);
+    assert_eq!(
+        std::fs::read(root.join("v8project.local.yaml")).unwrap(),
+        local
+    );
+    mcp.finish();
 }
 
 /// rule: INV.SOURCE.MUTATION-PREVIEW-VALIDATION

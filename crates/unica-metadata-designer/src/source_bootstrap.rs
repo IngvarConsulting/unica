@@ -118,7 +118,10 @@ fn external(
 		<ChildObjects/>
 	</{tag}>"#
     );
-    Ok(vec![(format!("{name}.xml"), descriptor(&body))])
+    Ok(vec![(
+        format!("{name}.xml"),
+        descriptor(&body, root_version::writable()),
+    )])
 }
 
 fn contained_object(class: &str, id: Uuid) -> String {
@@ -133,8 +136,7 @@ fn configuration_objects(next_id: &mut impl FnMut() -> Uuid) -> String {
         .join("\n")
 }
 
-fn descriptor(body: &str) -> Vec<u8> {
-    let version = root_version::writable();
+fn descriptor(body: &str, version: &str) -> Vec<u8> {
     let namespaces = full_md_namespace_declarations(version);
     let xml = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<MetaDataObject {namespaces} version=\"{version}\">\n{body}\n</MetaDataObject>");
     utf8_bom_bytes(&xml.replace('\n', "\r\n"))
