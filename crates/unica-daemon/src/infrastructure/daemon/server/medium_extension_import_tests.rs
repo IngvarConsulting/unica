@@ -46,7 +46,7 @@ fn extension_import_previews_exact_cfe_metadata_and_refuses_a_replaced_input() {
     for dir in ["base", "first", "second", "imports"] {
         fs::create_dir_all(root.join(dir)).unwrap();
     }
-    let parent = include_bytes!("../../../../../../tests/fixtures/formats/platform_xml/2.22/empty_configuration/src/Configuration.xml");
+    let parent = include_bytes!("../../../../../../tests/fixtures/acceptance/workspace-cfe-file-import/base/Configuration.xml");
     fs::write(root.join("base/Configuration.xml"), parent).unwrap();
     let yaml = b"# Original project\nformat: DESIGNER\nsource-set:\n  - {name: main, type: CONFIGURATION, path: base}\n  - {name: Delivery, type: EXTENSION, path: first}\n  - {name: Other, type: EXTENSION, path: second}\n";
     let local =
