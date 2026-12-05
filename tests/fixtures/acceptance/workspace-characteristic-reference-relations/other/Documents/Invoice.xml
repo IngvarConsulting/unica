@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.20">
+  <Document uuid="559bca47-9206-5913-888d-20a654e86324">
+    <Properties><Name>Invoice</Name><RegisterRecords><xr:Item xsi:type="xr:MDObjectRef">InformationRegister.AttributeValues</xr:Item></RegisterRecords><Characteristics>
+      <xr:Characteristic>
+        <xr:CharacteristicTypes from="Catalog.Schema.TabularSection.Definitions">
+          <xr:KeyField>Catalog.Schema.TabularSection.Definitions.Attribute.Key</xr:KeyField>
+          <xr:TypesFilterField>Catalog.Schema.TabularSection.Definitions.Attribute.Key</xr:TypesFilterField>
+          <xr:TypesFilterValue xsi:type="xs:string">InformationRegister.AttributeValues.Resource.Value</xr:TypesFilterValue>
+          <xr:DataPathField>InformationRegister.AttributeValues.Resource.Value</xr:DataPathField>
+          <xr:MultipleValuesUseField>-1</xr:MultipleValuesUseField>
+        </xr:CharacteristicTypes>
+        <xr:CharacteristicValues from="InformationRegister.AttributeValues">
+          <xr:ObjectField>InformationRegister.AttributeValues.Dimension.Subject</xr:ObjectField>
+          <xr:TypeField>InformationRegister.AttributeValues.Dimension.Type</xr:TypeField>
+          <xr:ValueField>InformationRegister.AttributeValues.Resource.Value</xr:ValueField>
+          <xr:MultipleValuesKeyField>-1</xr:MultipleValuesKeyField>
+          <xr:MultipleValuesOrderField></xr:MultipleValuesOrderField>
+        </xr:CharacteristicValues>
+      </xr:Characteristic>
+      <xr:Characteristic>
+        <xr:CharacteristicTypes from="Catalog.Schema.TabularSection.Definitions">
+          <xr:KeyField>Catalog.Schema.TabularSection.Foreign.Attribute.Key</xr:KeyField>
+          <xr:TypesFilterField>Catalog.Schema.TabularSection.Definitions.Attribute.Forged</xr:TypesFilterField>
+          <xr:TypesFilterValue xsi:type="xs:string">InformationRegister.AttributeValues.Resource.Value</xr:TypesFilterValue>
+          <xr:DataPathField>InformationRegister.AttributeValues.Resource.Value</xr:DataPathField>
+          <xr:MultipleValuesUseField>-1</xr:MultipleValuesUseField>
+        </xr:CharacteristicTypes>
+        <xr:CharacteristicValues from="InformationRegister.AttributeValues">
+          <xr:ObjectField>InformationRegister.AttributeValues.Dimension.OnlyOther</xr:ObjectField>
+          <xr:TypeField>InformationRegister.AttributeValues.Dimension.DuplicateName</xr:TypeField>
+          <xr:ValueField>InformationRegister.AttributeValues.Resource.Value</xr:ValueField>
+          <xr:MultipleValuesKeyField>-1</xr:MultipleValuesKeyField>
+          <xr:MultipleValuesOrderField></xr:MultipleValuesOrderField>
+        </xr:CharacteristicValues>
+      </xr:Characteristic>
+      <xr:Characteristic>
+        <xr:CharacteristicTypes from="Catalog">
+          <xr:KeyField>-1</xr:KeyField>
+          <xr:TypesFilterField></xr:TypesFilterField>
+          <xr:TypesFilterValue xsi:type="xs:string">InformationRegister.AttributeValues.Resource.Value</xr:TypesFilterValue>
+          <xr:DataPathField>InformationRegister.AttributeValues.Resource.Value</xr:DataPathField>
+          <xr:MultipleValuesUseField>-1</xr:MultipleValuesUseField>
+        </xr:CharacteristicTypes>
+        <xr:CharacteristicValues from="other:InformationRegister.AttributeValues">
+          <xr:ObjectField>InformationRegister.AttributeValues.Dimension.Subject</xr:ObjectField>
+          <xr:TypeField>-1</xr:TypeField>
+          <xr:ValueField></xr:ValueField>
+          <xr:MultipleValuesKeyField>-1</xr:MultipleValuesKeyField>
+          <xr:MultipleValuesOrderField></xr:MultipleValuesOrderField>
+        </xr:CharacteristicValues>
+      </xr:Characteristic></Characteristics></Properties>
+    <ChildObjects></ChildObjects>
+  </Document>
+</MetaDataObject>

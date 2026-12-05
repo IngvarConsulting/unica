@@ -110,6 +110,9 @@ pub enum MetadataMutationCapability {
 #[serde(rename_all = "camelCase")]
 pub struct MetaElementData {
     pub name: String,
+    /// Exact inline identity, independent of unreadable property values.
+    #[serde(skip)]
+    pub identity_proved: bool,
     #[serde(skip_serializing_if = "is_false")]
     pub incomplete: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -189,9 +192,51 @@ pub struct MetaExchangeContentItem {
     pub auto_record: MetaExchangeAutoRecord,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocumentFormRole {
+    DefaultObject,
+    DefaultList,
+    DefaultChoice,
+    AuxiliaryObject,
+    AuxiliaryList,
+    AuxiliaryChoice,
+}
+
+impl DocumentFormRole {
+    pub const ALL: [Self; 6] = [
+        Self::DefaultObject,
+        Self::DefaultList,
+        Self::DefaultChoice,
+        Self::AuxiliaryObject,
+        Self::AuxiliaryList,
+        Self::AuxiliaryChoice,
+    ];
+
+    pub const fn names(self) -> (&'static str, &'static str) {
+        match self {
+            Self::DefaultObject => ("DefaultObjectForm", "defaultObjectForm"),
+            Self::DefaultList => ("DefaultListForm", "defaultListForm"),
+            Self::DefaultChoice => ("DefaultChoiceForm", "defaultChoiceForm"),
+            Self::AuxiliaryObject => ("AuxiliaryObjectForm", "auxiliaryObjectForm"),
+            Self::AuxiliaryList => ("AuxiliaryListForm", "auxiliaryListForm"),
+            Self::AuxiliaryChoice => ("AuxiliaryChoiceForm", "auxiliaryChoiceForm"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentFormAssignment {
+    pub role: DocumentFormRole,
+    /// Missing declaration. An explicitly empty declaration needs no relation or limit.
+    pub target: Option<MetadataAddress>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct MetaRelationsData {
+    /// Source observation only. The reader must prove each target before projecting it.
+    #[serde(skip)]
+    pub document_forms: Vec<DocumentFormAssignment>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<Option<Vec<MetaExchangeContentItem>>>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.20">
+  <Configuration uuid="1f167f32-de0c-56b6-90ab-8fb8105b859b">
+    <Properties><Name>CharacteristicLinks</Name></Properties>
+    <ChildObjects><Catalog>Schema</Catalog><InformationRegister>AttributeValues</InformationRegister><Document>Invoice</Document><Document>Absent</Document><Document>Empty</Document><Document>Damaged</Document></ChildObjects>
+  </Configuration>
+</MetaDataObject>

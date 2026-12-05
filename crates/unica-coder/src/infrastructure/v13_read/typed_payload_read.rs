@@ -3,6 +3,24 @@
 use super::*;
 
 impl<'a> LogicalViewReadAuthority<'a> {
+    /// The actual owner kind from the same configuration evidence as named reads.
+    pub fn configuration_is_extension(&self, at: &QualifiedAddress) -> Result<bool, ViewError> {
+        let admitted = self.snapshot(at)?;
+        if self.read.configuration_xml_requires_streaming() {
+            return self
+                .streamed_configuration_registration_index(&admitted)
+                .map(|index| index.is_configuration_extension());
+        }
+        self.configuration_payload(&admitted)?["configurationExtensionOwner"]
+            .as_bool()
+            .ok_or_else(|| {
+                ViewError::detailed(
+                    RefusalDetail::SourceUnreadable,
+                    "the configuration owner kind is unavailable",
+                )
+            })
+    }
+
     /// A capability comes from the same retained owner proof as its value,
     /// never from a truncated property projection or a guessed object name.
     pub fn style_item_properties_observation(
@@ -646,6 +664,16 @@ impl<'a> LogicalViewReadAuthority<'a> {
                 })
             })
             .collect::<Vec<_>>();
+        if !local.relations.document_forms.is_empty() {
+            self.attach_document_form_relations(
+                &local.relations.document_forms,
+                admitted,
+                payload
+                    .get_mut("relations")
+                    .expect("serialized metadata relations"),
+                &mut unreadable,
+            )?;
+        }
         // Без `WriteMode` неизвестно, подчинён ли регистр регистратору: список
         // документов-регистраторов не утверждается ни полным, ни пустым, и
         // узел с ветвью `Relation` называют это пределом. Повреждённое
@@ -712,6 +740,19 @@ impl<'a> LogicalViewReadAuthority<'a> {
                     .push(json!({"field": "relations.subsystems", "message": error.to_string()}));
             }
             Err(error) => return Err(error),
+        }
+        if local.kind == MetadataKind::Document {
+            let (rows, unavailable) =
+                self.characteristic_relations(route.at().source_set(), &local, admitted)?;
+            if !rows.is_empty() {
+                payload["relations"]["characteristicReferences"] = Value::Array(rows);
+            }
+            if unavailable != 0 {
+                unreadable.push(json!({
+                    "field": "relations.characteristicReferences",
+                    "message": format!("{unavailable} declared target(s) could not be verified in the source set and its declared owner"),
+                }));
+            }
         }
         if !unreadable.is_empty() {
             payload.insert("unreadable".to_string(), Value::Array(unreadable));

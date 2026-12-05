@@ -510,6 +510,35 @@ impl CanonicalV13ReadService {
                         .and_then(Value::as_str)
                         .unwrap_or_default()
                         .to_string();
+                    use unica_metadata::apply_operations::MetadataOperation;
+                    let accounting_member_set = matches!(
+                        address.segments(),
+                        [owner, member]
+                            if owner.kind() == NodeKind::AccountingRegister
+                                && owner.name().is_some()
+                                && member.name().is_some()
+                                && ((member.kind() == NodeKind::Dimension && op == MetadataOperation::DimensionSet.name())
+                                    || (member.kind() == NodeKind::Resource && op == MetadataOperation::ResourceSet.name()))
+                    );
+                    let can_context = if accounting_member_set
+                        && source.source_kind() == SourceSetKind::Configuration
+                        && source
+                            .logical_view_read_authority(cancellation)
+                            .map_err(|message| {
+                                ViewError::detailed(RefusalDetail::ProviderAbsent, message)
+                            })?
+                            .configuration_is_extension(&address)?
+                    {
+                        // An actual extension cannot edit Balance, even when
+                        // the project declared the source as Configuration.
+                        unica_source_contract::context::SourceSetTraits::from_profiles(
+                            SourceSetKind::Extension,
+                            can_context.exact_writable_profile(),
+                            can_context.classification_profile(),
+                        )
+                    } else {
+                        can_context
+                    };
                     operation_node_with(&data, op, &owner_at, can_context, &color).map_err(
                         |error| {
                             let mut refused = ViewError::new(error.code(), error.to_string());
