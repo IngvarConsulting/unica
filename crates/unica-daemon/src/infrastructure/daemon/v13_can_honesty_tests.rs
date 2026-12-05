@@ -14,6 +14,7 @@
 //!   `at` и его ресурсам, а не другому узлу.
 
 mod address_coverage;
+mod catalog_rename_scope;
 
 use super::server::V5CanonicalInvocationRuntime;
 use super::v13_service::{preflight_apply_operations, CanonicalV13ReadService};
@@ -42,6 +43,7 @@ use std::time::Duration;
 use unica_address::address::{NodeKind, QualifiedAddress};
 use unica_execution_contract::invocation::DomainResult;
 use unica_source_contract::portable_path::PortablePathExt;
+use unica_source_contract::proposal::StagedApplyChange;
 use unica_source_contract::workspace::WorkspaceContext;
 use unica_source_designer::external_artifact::ExternalArtifactBinding;
 use unica_work_control::cancellation::CancellationToken;
@@ -1254,9 +1256,9 @@ fn check_node(checked: &Checked<'_>, at: &str, plan_writes: bool, mismatches: &m
         // The full extension plan runs through public apply above. Its writes
         // are checked by the extension update integration test.
         if plan_writes && listed && family == Ok(true) && op != "extension.update" {
-            if let Ok(paths) = plan(checked, &request) {
+            if let Ok(changes) = plan(checked, &request) {
                 WRITES_CHECKED.with(|done| done.borrow_mut().insert(write_key(descriptor)));
-                check_written_paths(checked, &address, route, op, &paths, mismatches);
+                check_written_paths(checked, &address, route, &request, &changes, mismatches);
             }
         }
     }
@@ -1418,7 +1420,7 @@ fn plan_error(checked: &Checked<'_>, request: &ApplyRequest) -> Option<DomainRes
 }
 
 /// План операции на настоящем наборе: изменённые файлы или текст отказа.
-fn plan(checked: &Checked<'_>, request: &ApplyRequest) -> Result<Vec<PathBuf>, String> {
+fn plan(checked: &Checked<'_>, request: &ApplyRequest) -> Result<Vec<StagedApplyChange>, String> {
     let admission = checked
         .actor
         .admit_apply(
@@ -1431,11 +1433,7 @@ fn plan(checked: &Checked<'_>, request: &ApplyRequest) -> Result<Vec<PathBuf>, S
         .map_err(|error| format!("{error:?}"))?;
     let (staged, _) = plan_hidden_v13_apply(request, checked.binding, &admission)
         .map_err(|error| error.to_string())?;
-    Ok(staged
-        .planned_changes()
-        .into_iter()
-        .map(|change| change.relative_path)
-        .collect())
+    Ok(staged.planned_changes())
 }
 
 /// Файлы плана принадлежат объекту `at`; узлы формы и макета не выходят за
@@ -1444,10 +1442,27 @@ fn check_written_paths(
     checked: &Checked<'_>,
     at: &QualifiedAddress,
     route: RouteClass,
-    op: &str,
-    paths: &[PathBuf],
+    request: &ApplyRequest,
+    changes: &[StagedApplyChange],
     mismatches: &mut Vec<String>,
 ) {
+    let operation = &request.ops()[0];
+    let op = operation.name();
+    if op == "object.rename" {
+        let new_name = operation.args()["values"]["newName"]
+            .as_str()
+            .expect("accepted rename has a destination name");
+        for change in changes {
+            if !catalog_rename_scope::permits(at, new_name, changes, change) {
+                mismatches.push(format!(
+                    "{at}: `{op}` writes {:?} outside the rename scope",
+                    change.relative_path
+                ));
+            }
+        }
+        return;
+    }
+    let paths = changes.iter().map(|change| &change.relative_path);
     if route == RouteClass::Configuration || WRITES_BEYOND_NODE.iter().any(|(name, _)| *name == op)
     {
         return;
