@@ -189,9 +189,20 @@ pub struct MetaExchangeContentItem {
     pub auto_record: MetaExchangeAutoRecord,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DocumentNumeratorDeclaration {
+    Absent,
+    Empty,
+    Target(MetadataAddress),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct MetaRelationsData {
+    // The logical source reader checks local registration and the descriptor
+    // before exposing a declared target in a Relation response.
+    #[serde(skip)]
+    pub document_numerator: Option<DocumentNumeratorDeclaration>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<Option<Vec<MetaExchangeContentItem>>>,
     #[serde(skip_serializing_if = "Option::is_none")]

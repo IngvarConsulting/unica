@@ -1,0 +1,1201 @@
+{
+  "id": "S-1640-accounting-member-facts",
+  "issue": 1640,
+  "name": "accounting-member-facts",
+  "area": "Регистр бухгалтерии",
+  "task": "Прочитать объявленные Balance и признаки учёта измерений и ресурсов. Проверить страницы, детали, известную пустоту и границы профиля.",
+  "workspace": "tests/fixtures/acceptance/workspace-accounting-member-facts",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/effectiveSourceSet",
+          "eq": "main"
+        }
+      ],
+      "captures": {
+        "file0": {
+          "file": "src/AccountingRegisters/Ledger.xml",
+          "kind": "sha256"
+        },
+        "file1": {
+          "file": "src/AccountingRegisters/Limits.xml",
+          "kind": "sha256"
+        },
+        "file2": {
+          "file": "src/AccumulationRegisters/Other.xml",
+          "kind": "sha256"
+        },
+        "file3": {
+          "file": "src/Catalogs/DimensionItems.xml",
+          "kind": "sha256"
+        },
+        "file4": {
+          "file": "src/ChartsOfAccounts/Ledger.xml",
+          "kind": "sha256"
+        },
+        "file5": {
+          "file": "src/Configuration.xml",
+          "kind": "sha256"
+        },
+        "file6": {
+          "file": "src/InformationRegisters/Other.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:AccountingRegister"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:AccountingRegister.Ledger"
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "main:AccountingRegister.Limits"
+        }
+      ],
+      "captures": {
+        "ledger": {
+          "pointer": "/data/items/0/at"
+        },
+        "limitsOwner": {
+          "pointer": "/data/items/1/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.ledger"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Correspondence",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/ChartOfAccounts",
+          "eq": "ChartOfAccounts.Ledger"
+        },
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "main:AccountingRegister.Ledger.Dimension"
+        },
+        {
+          "pointer": "/data/branches/0/count",
+          "eq": 3
+        },
+        {
+          "pointer": "/data/branches/1/at",
+          "eq": "main:AccountingRegister.Ledger.Resource"
+        },
+        {
+          "pointer": "/data/branches/1/count",
+          "eq": 6
+        }
+      ],
+      "captures": {
+        "dimension": {
+          "pointer": "/data/branches/0/at"
+        },
+        "resource": {
+          "pointer": "/data/branches/1/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.dimension",
+        "limit": 2
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 3
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:AccountingRegister.Ledger.Dimension.Organization"
+        },
+        {
+          "pointer": "/data/items/0/props/Balance",
+          "eq": true
+        },
+        {
+          "pointer": "/data/items/0/props/AccountingFlag",
+          "eq": ""
+        },
+        {
+          "pointer": "/data/items/0/props/required",
+          "eq": false
+        },
+        {
+          "pointer": "/data/items/0/props/synonym",
+          "eq": "ru = 'Organization title'"
+        },
+        {
+          "pointer": "/data/items/0/props/type/variants/0/kind",
+          "eq": "reference"
+        },
+        {
+          "pointer": "/data/items/0/props/type/variants/0/metadataPath",
+          "eq": "Catalog.DimensionItems"
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "main:AccountingRegister.Ledger.Dimension.Currency"
+        },
+        {
+          "pointer": "/data/items/1/props/Balance",
+          "eq": false
+        },
+        {
+          "pointer": "/data/items/1/props/AccountingFlag",
+          "eq": "ChartOfAccounts.Ledger.AccountingFlag.Currency"
+        },
+        {
+          "pointer": "/data/items/1/props/required",
+          "eq": false
+        },
+        {
+          "pointer": "/data/items/1/props/synonym",
+          "eq": "ru = 'Currency title'"
+        },
+        {
+          "pointer": "/data/items/1/props/type/variants/0/kind",
+          "eq": "reference"
+        },
+        {
+          "pointer": "/data/items/1/props/type/variants/0/metadataPath",
+          "eq": "Catalog.DimensionItems"
+        }
+      ],
+      "captures": {
+        "dimensionOrganization": {
+          "pointer": "/data/items/0/at"
+        },
+        "dimensionCurrency": {
+          "pointer": "/data/items/1/at"
+        },
+        "dimensionCursor0": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.dimension",
+        "limit": 2,
+        "cursor": "$capture.dimensionCursor0"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 3
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:AccountingRegister.Ledger.Dimension.Subdivision"
+        },
+        {
+          "pointer": "/data/items/0/props/Balance",
+          "eq": false
+        },
+        {
+          "pointer": "/data/items/0/props/AccountingFlag",
+          "eq": "ChartOfAccounts.Ledger.AccountingFlag.TaxAccounting"
+        },
+        {
+          "pointer": "/data/items/0/props/required",
+          "eq": false
+        },
+        {
+          "pointer": "/data/items/0/props/synonym",
+          "eq": "ru = 'Subdivision title'"
+        },
+        {
+          "pointer": "/data/items/0/props/type/variants/0/kind",
+          "eq": "reference"
+        },
+        {
+          "pointer": "/data/items/0/props/type/variants/0/metadataPath",
+          "eq": "Catalog.DimensionItems"
+        },
+        {
+          "pointer": "/cursor",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "dimensionSubdivision": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.dimensionOrganization"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Balance",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/AccountingFlag",
+          "eq": ""
+        },
+        {
+          "pointer": "/data/props/required",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/synonym",
+          "eq": "ru = 'Organization title'"
+        },
+        {
+          "pointer": "/data/props/type/variants/0/kind",
+          "eq": "reference"
+        },
+        {
+          "pointer": "/data/props/type/variants/0/metadataPath",
+          "eq": "Catalog.DimensionItems"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.dimensionCurrency"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Balance",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/AccountingFlag",
+          "eq": "ChartOfAccounts.Ledger.AccountingFlag.Currency"
+        },
+        {
+          "pointer": "/data/props/required",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/synonym",
+          "eq": "ru = 'Currency title'"
+        },
+        {
+          "pointer": "/data/props/type/variants/0/kind",
+          "eq": "reference"
+        },
+        {
+          "pointer": "/data/props/type/variants/0/metadataPath",
+          "eq": "Catalog.DimensionItems"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.dimensionSubdivision"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Balance",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/AccountingFlag",
+          "eq": "ChartOfAccounts.Ledger.AccountingFlag.TaxAccounting"
+        },
+        {
+          "pointer": "/data/props/required",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/synonym",
+          "eq": "ru = 'Subdivision title'"
+        },
+        {
+          "pointer": "/data/props/type/variants/0/kind",
+          "eq": "reference"
+        },
+        {
+          "pointer": "/data/props/type/variants/0/metadataPath",
+          "eq": "Catalog.DimensionItems"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.resource",
+        "limit": 2
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 6
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:AccountingRegister.Ledger.Resource.Amount"
+        },
+        {
+          "pointer": "/data/items/0/props/Balance",
+          "eq": true
+        },
+        {
+          "pointer": "/data/items/0/props/AccountingFlag",
+          "eq": ""
+        },
+        {
+          "pointer": "/data/items/0/props/ExtDimensionAccountingFlag",
+          "eq": "ChartOfAccounts.Ledger.ExtDimensionAccountingFlag.Amount"
+        },
+        {
+          "pointer": "/data/items/0/props/required",
+          "eq": false
+        },
+        {
+          "pointer": "/data/items/0/props/synonym",
+          "eq": "ru = 'Amount title'"
+        },
+        {
+          "pointer": "/data/items/0/props/type/variants/0/kind",
+          "eq": "number"
+        },
+        {
+          "pointer": "/data/items/0/props/type/variants/0/digits",
+          "eq": 15
+        },
+        {
+          "pointer": "/data/items/0/props/type/variants/0/fraction",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/items/0/props/type/variants/0/sign",
+          "eq": "any"
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "main:AccountingRegister.Ledger.Resource.ForeignAmount"
+        },
+        {
+          "pointer": "/data/items/1/props/Balance",
+          "eq": false
+        },
+        {
+          "pointer": "/data/items/1/props/AccountingFlag",
+          "eq": "ChartOfAccounts.Ledger.AccountingFlag.Currency"
+        },
+        {
+          "pointer": "/data/items/1/props/ExtDimensionAccountingFlag",
+          "eq": "ChartOfAccounts.Ledger.ExtDimensionAccountingFlag.Currency"
+        },
+        {
+          "pointer": "/data/items/1/props/required",
+          "eq": false
+        },
+        {
+          "pointer": "/data/items/1/props/synonym",
+          "eq": "ru = 'ForeignAmount title'"
+        },
+        {
+          "pointer": "/data/items/1/props/type/variants/0/kind",
+          "eq": "number"
+        },
+        {
+          "pointer": "/data/items/1/props/type/variants/0/digits",
+          "eq": 15
+        },
+        {
+          "pointer": "/data/items/1/props/type/variants/0/fraction",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/items/1/props/type/variants/0/sign",
+          "eq": "any"
+        }
+      ],
+      "captures": {
+        "resourceAmount": {
+          "pointer": "/data/items/0/at"
+        },
+        "resourceForeignAmount": {
+          "pointer": "/data/items/1/at"
+        },
+        "resourceCursor0": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.resource",
+        "limit": 2,
+        "cursor": "$capture.resourceCursor0"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 6
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:AccountingRegister.Ledger.Resource.Count"
+        },
+        {
+          "pointer": "/data/items/0/props/Balance",
+          "eq": false
+        },
+        {
+          "pointer": "/data/items/0/props/AccountingFlag",
+          "eq": "ChartOfAccounts.Ledger.AccountingFlag.Quantity"
+        },
+        {
+          "pointer": "/data/items/0/props/ExtDimensionAccountingFlag",
+          "eq": "ChartOfAccounts.Ledger.ExtDimensionAccountingFlag.Amount"
+        },
+        {
+          "pointer": "/data/items/0/props/required",
+          "eq": false
+        },
+        {
+          "pointer": "/data/items/0/props/synonym",
+          "eq": "ru = 'Count title'"
+        },
+        {
+          "pointer": "/data/items/0/props/type/variants/0/kind",
+          "eq": "number"
+        },
+        {
+          "pointer": "/data/items/0/props/type/variants/0/digits",
+          "eq": 15
+        },
+        {
+          "pointer": "/data/items/0/props/type/variants/0/fraction",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/items/0/props/type/variants/0/sign",
+          "eq": "any"
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "main:AccountingRegister.Ledger.Resource.TaxAmount"
+        },
+        {
+          "pointer": "/data/items/1/props/Balance",
+          "eq": false
+        },
+        {
+          "pointer": "/data/items/1/props/AccountingFlag",
+          "eq": "ChartOfAccounts.Ledger.AccountingFlag.TaxAccounting"
+        },
+        {
+          "pointer": "/data/items/1/props/ExtDimensionAccountingFlag",
+          "eq": "ChartOfAccounts.Ledger.ExtDimensionAccountingFlag.Amount"
+        },
+        {
+          "pointer": "/data/items/1/props/required",
+          "eq": false
+        },
+        {
+          "pointer": "/data/items/1/props/synonym",
+          "eq": "ru = 'TaxAmount title'"
+        },
+        {
+          "pointer": "/data/items/1/props/type/variants/0/kind",
+          "eq": "number"
+        },
+        {
+          "pointer": "/data/items/1/props/type/variants/0/digits",
+          "eq": 15
+        },
+        {
+          "pointer": "/data/items/1/props/type/variants/0/fraction",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/items/1/props/type/variants/0/sign",
+          "eq": "any"
+        }
+      ],
+      "captures": {
+        "resourceCount": {
+          "pointer": "/data/items/0/at"
+        },
+        "resourceTaxAmount": {
+          "pointer": "/data/items/1/at"
+        },
+        "resourceCursor2": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.resource",
+        "limit": 2,
+        "cursor": "$capture.resourceCursor2"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 6
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:AccountingRegister.Ledger.Resource.FixedDiff"
+        },
+        {
+          "pointer": "/data/items/0/props/Balance",
+          "eq": false
+        },
+        {
+          "pointer": "/data/items/0/props/AccountingFlag",
+          "eq": "ChartOfAccounts.Ledger.AccountingFlag.TaxAccounting"
+        },
+        {
+          "pointer": "/data/items/0/props/ExtDimensionAccountingFlag",
+          "eq": "ChartOfAccounts.Ledger.ExtDimensionAccountingFlag.Amount"
+        },
+        {
+          "pointer": "/data/items/0/props/required",
+          "eq": false
+        },
+        {
+          "pointer": "/data/items/0/props/synonym",
+          "eq": "ru = 'FixedDiff title'"
+        },
+        {
+          "pointer": "/data/items/0/props/type/variants/0/kind",
+          "eq": "number"
+        },
+        {
+          "pointer": "/data/items/0/props/type/variants/0/digits",
+          "eq": 15
+        },
+        {
+          "pointer": "/data/items/0/props/type/variants/0/fraction",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/items/0/props/type/variants/0/sign",
+          "eq": "any"
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "main:AccountingRegister.Ledger.Resource.TemporaryDiff"
+        },
+        {
+          "pointer": "/data/items/1/props/Balance",
+          "eq": false
+        },
+        {
+          "pointer": "/data/items/1/props/AccountingFlag",
+          "eq": "ChartOfAccounts.Ledger.AccountingFlag.TaxAccounting"
+        },
+        {
+          "pointer": "/data/items/1/props/ExtDimensionAccountingFlag",
+          "eq": "ChartOfAccounts.Ledger.ExtDimensionAccountingFlag.Amount"
+        },
+        {
+          "pointer": "/data/items/1/props/required",
+          "eq": false
+        },
+        {
+          "pointer": "/data/items/1/props/synonym",
+          "eq": "ru = 'TemporaryDiff title'"
+        },
+        {
+          "pointer": "/data/items/1/props/type/variants/0/kind",
+          "eq": "number"
+        },
+        {
+          "pointer": "/data/items/1/props/type/variants/0/digits",
+          "eq": 15
+        },
+        {
+          "pointer": "/data/items/1/props/type/variants/0/fraction",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/items/1/props/type/variants/0/sign",
+          "eq": "any"
+        },
+        {
+          "pointer": "/cursor",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "resourceFixedDiff": {
+          "pointer": "/data/items/0/at"
+        },
+        "resourceTemporaryDiff": {
+          "pointer": "/data/items/1/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.resourceAmount"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Balance",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/AccountingFlag",
+          "eq": ""
+        },
+        {
+          "pointer": "/data/props/ExtDimensionAccountingFlag",
+          "eq": "ChartOfAccounts.Ledger.ExtDimensionAccountingFlag.Amount"
+        },
+        {
+          "pointer": "/data/props/required",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/synonym",
+          "eq": "ru = 'Amount title'"
+        },
+        {
+          "pointer": "/data/props/type/variants/0/kind",
+          "eq": "number"
+        },
+        {
+          "pointer": "/data/props/type/variants/0/digits",
+          "eq": 15
+        },
+        {
+          "pointer": "/data/props/type/variants/0/fraction",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/props/type/variants/0/sign",
+          "eq": "any"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.resourceForeignAmount"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Balance",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/AccountingFlag",
+          "eq": "ChartOfAccounts.Ledger.AccountingFlag.Currency"
+        },
+        {
+          "pointer": "/data/props/ExtDimensionAccountingFlag",
+          "eq": "ChartOfAccounts.Ledger.ExtDimensionAccountingFlag.Currency"
+        },
+        {
+          "pointer": "/data/props/required",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/synonym",
+          "eq": "ru = 'ForeignAmount title'"
+        },
+        {
+          "pointer": "/data/props/type/variants/0/kind",
+          "eq": "number"
+        },
+        {
+          "pointer": "/data/props/type/variants/0/digits",
+          "eq": 15
+        },
+        {
+          "pointer": "/data/props/type/variants/0/fraction",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/props/type/variants/0/sign",
+          "eq": "any"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.resourceCount"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Balance",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/AccountingFlag",
+          "eq": "ChartOfAccounts.Ledger.AccountingFlag.Quantity"
+        },
+        {
+          "pointer": "/data/props/ExtDimensionAccountingFlag",
+          "eq": "ChartOfAccounts.Ledger.ExtDimensionAccountingFlag.Amount"
+        },
+        {
+          "pointer": "/data/props/required",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/synonym",
+          "eq": "ru = 'Count title'"
+        },
+        {
+          "pointer": "/data/props/type/variants/0/kind",
+          "eq": "number"
+        },
+        {
+          "pointer": "/data/props/type/variants/0/digits",
+          "eq": 15
+        },
+        {
+          "pointer": "/data/props/type/variants/0/fraction",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/props/type/variants/0/sign",
+          "eq": "any"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.resourceTaxAmount"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Balance",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/AccountingFlag",
+          "eq": "ChartOfAccounts.Ledger.AccountingFlag.TaxAccounting"
+        },
+        {
+          "pointer": "/data/props/ExtDimensionAccountingFlag",
+          "eq": "ChartOfAccounts.Ledger.ExtDimensionAccountingFlag.Amount"
+        },
+        {
+          "pointer": "/data/props/required",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/synonym",
+          "eq": "ru = 'TaxAmount title'"
+        },
+        {
+          "pointer": "/data/props/type/variants/0/kind",
+          "eq": "number"
+        },
+        {
+          "pointer": "/data/props/type/variants/0/digits",
+          "eq": 15
+        },
+        {
+          "pointer": "/data/props/type/variants/0/fraction",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/props/type/variants/0/sign",
+          "eq": "any"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.resourceFixedDiff"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Balance",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/AccountingFlag",
+          "eq": "ChartOfAccounts.Ledger.AccountingFlag.TaxAccounting"
+        },
+        {
+          "pointer": "/data/props/ExtDimensionAccountingFlag",
+          "eq": "ChartOfAccounts.Ledger.ExtDimensionAccountingFlag.Amount"
+        },
+        {
+          "pointer": "/data/props/required",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/synonym",
+          "eq": "ru = 'FixedDiff title'"
+        },
+        {
+          "pointer": "/data/props/type/variants/0/kind",
+          "eq": "number"
+        },
+        {
+          "pointer": "/data/props/type/variants/0/digits",
+          "eq": 15
+        },
+        {
+          "pointer": "/data/props/type/variants/0/fraction",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/props/type/variants/0/sign",
+          "eq": "any"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.resourceTemporaryDiff"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Balance",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/AccountingFlag",
+          "eq": "ChartOfAccounts.Ledger.AccountingFlag.TaxAccounting"
+        },
+        {
+          "pointer": "/data/props/ExtDimensionAccountingFlag",
+          "eq": "ChartOfAccounts.Ledger.ExtDimensionAccountingFlag.Amount"
+        },
+        {
+          "pointer": "/data/props/required",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/synonym",
+          "eq": "ru = 'TemporaryDiff title'"
+        },
+        {
+          "pointer": "/data/props/type/variants/0/kind",
+          "eq": "number"
+        },
+        {
+          "pointer": "/data/props/type/variants/0/digits",
+          "eq": 15
+        },
+        {
+          "pointer": "/data/props/type/variants/0/fraction",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/props/type/variants/0/sign",
+          "eq": "any"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:AccountingRegister.Limits.Dimension.OnlyAccounting"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Balance",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/AccountingFlag",
+          "eq": "ChartOfAccounts.Ledger.AccountingFlag.Currency"
+        },
+        {
+          "pointer": "/data/props/ExtDimensionAccountingFlag",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:AccountingRegister.Limits.Resource.ExplicitEmpty"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Balance",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/AccountingFlag",
+          "eq": ""
+        },
+        {
+          "pointer": "/data/props/ExtDimensionAccountingFlag",
+          "eq": ""
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:AccountingRegister.Limits.Resource.Damaged"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Balance",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/required",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/AccountingFlag",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/ExtDimensionAccountingFlag",
+          "absent": true
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "collections.resources[1].properties.AccountingFlag is malformed, duplicated, or has a foreign namespace"
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "collections.resources[1].properties.ExtDimensionAccountingFlag is malformed, duplicated, or has a foreign namespace"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:AccountingRegister.Limits.Resource.Absent"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Balance",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/required",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/AccountingFlag",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/ExtDimensionAccountingFlag",
+          "absent": true
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "collections.resources[2].properties.AccountingFlag is absent"
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "collections.resources[2].properties.ExtDimensionAccountingFlag is absent"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:AccountingRegister.Limits.Resource.DeclaredOnly"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/AccountingFlag",
+          "eq": "ChartOfAccounts.Missing.AccountingFlag.Currency"
+        },
+        {
+          "pointer": "/data/branches",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:InformationRegister.Other.Resource.Amount"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/required",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/Balance",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/AccountingFlag",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/ExtDimensionAccountingFlag",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:AccumulationRegister.Other.Resource.Amount"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/required",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/Balance",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/AccountingFlag",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/ExtDimensionAccountingFlag",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/AccountingRegisters/Ledger.xml",
+          "kind": "sha256",
+          "eq": "$capture.file0"
+        },
+        {
+          "path": "src/AccountingRegisters/Limits.xml",
+          "kind": "sha256",
+          "eq": "$capture.file1"
+        },
+        {
+          "path": "src/AccumulationRegisters/Other.xml",
+          "kind": "sha256",
+          "eq": "$capture.file2"
+        },
+        {
+          "path": "src/Catalogs/DimensionItems.xml",
+          "kind": "sha256",
+          "eq": "$capture.file3"
+        },
+        {
+          "path": "src/ChartsOfAccounts/Ledger.xml",
+          "kind": "sha256",
+          "eq": "$capture.file4"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.file5"
+        },
+        {
+          "path": "src/InformationRegisters/Other.xml",
+          "kind": "sha256",
+          "eq": "$capture.file6"
+        }
+      ]
+    }
+  ]
+}

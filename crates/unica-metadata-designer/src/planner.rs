@@ -2275,6 +2275,52 @@ fn stage_descriptor_properties(
             })?;
             (NodeKind::DocumentNumerator, text)
         }
+        DescriptorPropertyChanges::IntegrationService { address, comment } => {
+            let invalid = |message: String| {
+                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
+                    .at_path(at_path.clone())
+            };
+            let root_path = Path::new("Configuration.xml");
+            let root = staged
+                .read(root_path)
+                .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?
+                .ok_or_else(|| invalid("configuration descriptor was not found".to_string()))?;
+            let root = unica_source_designer::owner::prove_already_read_source_set_owner(
+                root_path,
+                &root,
+                source_kind,
+            )
+            .map_err(|error| invalid(error.message))?;
+            let owner = unica_source_designer::owner::prove_already_read_metadata_owner(
+                relative, &preimage,
+            )
+            .map_err(|error| invalid(error.message))?;
+            if source_kind != SourceSetKind::Configuration
+                || root.is_configuration_extension()
+                || !root_version::is_writable(root.version())
+                || root.version() != Some(authority.expected_format())
+                || owner.version() != root.version()
+                || !root.registers("IntegrationService", name)
+                || owner.artifact_kind() != "IntegrationService"
+                || owner.artifact_name() != Some(name)
+            {
+                return Err(invalid("IntegrationService must match an existing registered configuration descriptor in the same writable format".to_string()));
+            }
+            let text = crate::integration_service::patch_address(&source, name, address)
+                .map_err(invalid)?;
+            let text = if let Some(comment) = comment {
+                crate::descriptor_comment::set_comment(
+                    &text,
+                    NodeKind::IntegrationService,
+                    name,
+                    comment,
+                )
+                .map_err(invalid)?
+            } else {
+                text
+            };
+            (NodeKind::IntegrationService, text)
+        }
         DescriptorPropertyChanges::WSReference(values) => {
             let invalid = |message: String| {
                 ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
@@ -2813,6 +2859,7 @@ fn stage_descriptor_properties(
             | DescriptorPropertyChanges::PaletteColor(_)
             | DescriptorPropertyChanges::Queue(_)
             | DescriptorPropertyChanges::WSReference(_)
+            | DescriptorPropertyChanges::IntegrationService { .. }
     ) || matches!(changes, DescriptorPropertyChanges::FunctionalOption(values) if values.comment.is_some())
         || contains_in_place_edit
         || matches!(changes, DescriptorPropertyChanges::Configuration(configuration)

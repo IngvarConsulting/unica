@@ -14,6 +14,33 @@ use unica_source_designer::owner::{
 };
 
 impl ProviderReadAuthority {
+    pub(crate) fn verify_document_numerator_descriptor(
+        &self,
+        target: &MetadataAddress,
+        checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
+    ) -> Result<(), ViewError> {
+        let descriptor = match self.metadata_descriptor_with_checkpoint(target, checkpoint) {
+            Err(error) if error.code() == RefusalCode::NotFound => {
+                return Err(ViewError::detailed(
+                    RefusalDetail::SourceUnreadable,
+                    "descriptor is absent",
+                ));
+            }
+            result => result?,
+        };
+        let observed = crate::infrastructure::family_codecs::metadata_read_codec()
+            .numerator(&descriptor)
+            .map_err(|message| ViewError::detailed(RefusalDetail::SourceUnreadable, message))?;
+        checkpoint()?;
+        if observed.name.as_deref() != target.segments().nth(1) {
+            return Err(ViewError::detailed(
+                RefusalDetail::SourceUnreadable,
+                "descriptor identity does not match",
+            ));
+        }
+        Ok(())
+    }
+
     /// Локальное чтение объекта: разбор дескриптора и заимствование берутся из
     /// одних и тех же байтов.
     ///

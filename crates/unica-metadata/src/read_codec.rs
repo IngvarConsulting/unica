@@ -362,6 +362,7 @@ pub struct FunctionalOptionFacts {
 /// Свойства нумератора документов и поля, которые не удалось прочитать.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NumeratorFacts {
+    pub name: Option<String>,
     pub properties: Vec<MetaObservedProperty>,
     pub unreadable: Vec<ReadFinding>,
 }

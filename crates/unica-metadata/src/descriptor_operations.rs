@@ -61,6 +61,7 @@ pub enum PropertiesSite {
     CommonCommand,
     Role,
     WSReference,
+    IntegrationService,
     Subsystem,
     Language,
     StyleItem,
@@ -88,6 +89,8 @@ pub enum PropertiesSite {
         line: Option<PlatformLine>,
     },
 }
+
+pub const EXTERNAL_INTEGRATION_SERVICE_ADDRESS: &str = "ExternalIntegrationServiceAddress";
 
 /// The descriptor property a form type change would need: it changes
 /// together with the form content, so `props.set` only reads it.
@@ -234,7 +237,7 @@ macro_rules! descriptor_properties {
                         }
                     }
                     PropertiesSite::DocumentNumerator => self == Self::Comment,
-                    PropertiesSite::CommentOnly(_) | PropertiesSite::Language | PropertiesSite::CommonCommand => self == Self::Comment,
+                    PropertiesSite::CommentOnly(_) | PropertiesSite::Language | PropertiesSite::CommonCommand | PropertiesSite::IntegrationService => self == Self::Comment,
                     PropertiesSite::FunctionalOption => matches!(self, Self::Location | Self::PrivilegedGetMode | Self::Comment),
                     PropertiesSite::StyleItem | PropertiesSite::PaletteColor | PropertiesSite::Queue => self == Self::Comment,
                     PropertiesSite::WSReference => matches!(self, Self::LocationUrl | Self::Comment),
@@ -603,6 +606,9 @@ impl PropertiesSite {
             NodeKind::Role => Some(Self::Role),
             NodeKind::Language => Some(Self::Language),
             NodeKind::WsReference => Some(Self::WSReference),
+            NodeKind::IntegrationService if source_kind == SourceSetKind::Configuration => {
+                Some(Self::IntegrationService)
+            }
             NodeKind::Subsystem => Some(Self::Subsystem),
             NodeKind::CommonAttribute
             | NodeKind::FunctionalOptionsParameter
@@ -671,6 +677,12 @@ impl PropertiesSite {
                 json!({"type":"integer", "minimum":1}),
             );
         }
+        if self == Self::IntegrationService {
+            properties.insert(
+                EXTERNAL_INTEGRATION_SERVICE_ADDRESS.into(),
+                json!({"type":"string"}),
+            );
+        }
         if self == Self::CommonCommand {
             properties.insert(
                 "Group".into(),
@@ -722,6 +734,7 @@ impl PropertiesSite {
             | Self::PaletteColor
             | Self::Queue
             | Self::WSReference
+            | Self::IntegrationService
             | Self::FunctionalOption
             | Self::CommonCommand
             | Self::Language
@@ -989,6 +1002,7 @@ impl PropertiesOperation {
                     PropertiesSite::FormDescriptor { .. } => "The existing descriptor of a form of a metadata object at `<set>:Kind.Name.Form.Name.Metadata`.",
                     PropertiesSite::CatalogOwner => "The standard Owner attribute at `<set>:Catalog.Name.StandardAttribute.Owner` in a configuration source.",
                     PropertiesSite::ExternalDataSource(_) => "The registered external data source object or member at its full logical address in an ordinary configuration.",
+                    PropertiesSite::IntegrationService => "The existing named IntegrationService registered in an ordinary configuration: `<set>:IntegrationService.<name>`.",
                     PropertiesSite::CommentOnly(_) => "The existing named root metadata descriptor at `<set>:Kind.Name`. This profile changes only Comment.",
                     PropertiesSite::CommonCommand => "The named CommonCommand registered in a configuration source set. It may be created by an earlier operation in the same apply.",
                     _ => "The existing named top-level metadata object, role or subsystem, or a nested subsystem, at its full address. The address selects the property profile.",
@@ -996,6 +1010,7 @@ impl PropertiesOperation {
                 effect: "Change the supplied descriptor properties, preserving identity, other properties, translations and companion files.",
                 notes: match site {
                     PropertiesSite::Language => "Comment/comment is an exact string; an empty string clears it. LanguageCode is a nonempty string without the platform's reserved characters; custom codes are allowed. A LanguageCode change requires an unused additional language, no code collision, and no texts or embedded help bound to either the old or new code. XML and literal NStr/НСтр dependencies are checked in original and final sources; an unprovable dependency refuses the change. No translation migration is performed. An equivalent value preserves bytes. In an extension a language is adopted: its code is set in the main configuration and only Comment changes. Preview writes nothing; execute only the saved execution token.",
+                    PropertiesSite::IntegrationService => "ExternalIntegrationServiceAddress is an exact XML string. An empty string clears the existing field; a missing or damaged field is refused. Comment/comment remains independently editable. The module and channels are preserved. Preview writes nothing; publish only its execution token.",
                     PropertiesSite::WSReference => "LocationURL and optional Comment/comment are exact strings; an empty string clears the supplied field. Comment-only edits do not validate LocationURL; mixed edits validate both fields before publication. Missing or damaged fields are refused. Editing preserves identity, registration and the local WSDL; it does not download WSDL/imports or generate a client. Preview writes nothing; publish only its execution token. Changes to the descriptor or configuration registration invalidate the saved plan.",
                     PropertiesSite::Queue => "Transactioned, AutoProcessing, ProcessingPortionSize and Comment/comment are accepted, at least one of them. Transactioned and AutoProcessing are JSON booleans; ProcessingPortionSize is a whole number above zero. An empty Comment clears the comment, and simultaneous Comment/comment aliases are refused. Name, synonym, dimensions, attributes, identity and bytes outside the supplied properties stay. The same value is a byte-preserving no-op. Arguments are checked before descriptor state. Preview writes nothing; execute only its saved executionToken.",
                     PropertiesSite::PaletteColor => "Color and Comment/comment are accepted, at least one of them. Color is #RRGGBB; other color forms, an empty string and null are refused. An empty Comment clears the comment, and simultaneous Comment/comment aliases are refused. Name, synonym, identity and bytes outside the supplied Color/Comment stay. The same color in another letter case is a byte-preserving no-op. Arguments are checked before descriptor state. Preview writes nothing; execute only its saved executionToken.",
@@ -1012,6 +1027,7 @@ impl PropertiesOperation {
                     PropertiesSite::FunctionalOption => json!({"values":{"Location":"Constant.UseGoods","PrivilegedGetMode":true}}),
                     PropertiesSite::CommonCommand => json!({"values":{"Group":"NavigationPanelOrdinary"}}),
                     PropertiesSite::Configuration { .. } => json!({"values":{"Version":"1.0.0.2"}}),
+                    PropertiesSite::IntegrationService => json!({"values":{EXTERNAL_INTEGRATION_SERVICE_ADDRESS:"https://example.invalid/service"}}),
                     PropertiesSite::StyleItem => json!({"values":{"Value":"#F0F0F0"}}),
                     PropertiesSite::PaletteColor => json!({"values":{"Color":"#1A2B3C"}}),
                     PropertiesSite::Queue => json!({"values":{"ProcessingPortionSize":500}}),
@@ -1020,7 +1036,7 @@ impl PropertiesOperation {
                     _ => json!({"values":{"Comment":"Updated comment"}}),
                 },
                 help: match site {
-                    PropertiesSite::ExternalDataSource(_) | PropertiesSite::WSReference | PropertiesSite::Metadata { .. } | PropertiesSite::DocumentNumerator | PropertiesSite::CommentOnly(_) | PropertiesSite::FormDescriptor { .. } | PropertiesSite::FunctionalOption | PropertiesSite::CommonCommand | PropertiesSite::StyleItem | PropertiesSite::PaletteColor | PropertiesSite::Queue | PropertiesSite::Language | PropertiesSite::CatalogOwner => "skills/meta-edit/SKILL.md",
+                    PropertiesSite::ExternalDataSource(_) | PropertiesSite::WSReference | PropertiesSite::IntegrationService | PropertiesSite::Metadata { .. } | PropertiesSite::DocumentNumerator | PropertiesSite::CommentOnly(_) | PropertiesSite::FormDescriptor { .. } | PropertiesSite::FunctionalOption | PropertiesSite::CommonCommand | PropertiesSite::StyleItem | PropertiesSite::PaletteColor | PropertiesSite::Queue | PropertiesSite::Language | PropertiesSite::CatalogOwner => "skills/meta-edit/SKILL.md",
                     PropertiesSite::Role => "skills/role-edit/SKILL.md",
                     PropertiesSite::Subsystem => "skills/subsystem-edit/SKILL.md",
                     PropertiesSite::Configuration { .. } => "skills/cf-edit/SKILL.md",
@@ -1477,6 +1493,56 @@ mod tests {
     }
 
     #[test]
+    fn integration_service_address_is_an_exact_configuration_only_property() {
+        let at = QualifiedAddress::parse("main:IntegrationService.Probe").unwrap();
+        let op = PropertiesOperation::Set;
+        let profile = PropertiesSite::from_address(&at, SourceSetKind::Configuration).unwrap();
+        let schema = op.contract(profile).schema;
+        let oracle = jsonschema::validator_for(&schema).unwrap();
+        let value = "  https://example.invalid/?п=<&x='1'\r ";
+        let valid =
+            json!({"values": {EXTERNAL_INTEGRATION_SERVICE_ADDRESS:value,"comment":"kept"}});
+        assert!(oracle.is_valid(&valid));
+        assert_eq!(
+            crate::property_input::decode_properties(op, profile, &valid, "args").unwrap(),
+            crate::property_input::PropertiesIntent::IntegrationService {
+                address: value.into(),
+                comment: Some("kept".into()),
+            }
+        );
+        let comment = json!({"values":{"Comment":"independent"}});
+        assert_eq!(
+            crate::property_input::decode_properties(op, profile, &comment, "args").unwrap(),
+            crate::property_input::PropertiesIntent::CommentOnly {
+                kind: NodeKind::IntegrationService,
+                comment: "independent".into(),
+            }
+        );
+        let extension = PropertiesSite::from_address(&at, SourceSetKind::Extension).unwrap();
+        let extension_oracle = jsonschema::validator_for(&op.contract(extension).schema).unwrap();
+        assert!(extension_oracle.is_valid(&comment));
+        assert!(!extension_oracle.is_valid(&valid));
+        let module =
+            QualifiedAddress::parse("main:IntegrationService.Probe.Module.IntegrationService")
+                .unwrap();
+        assert!(PropertiesSite::from_address(&module, SourceSetKind::Configuration).is_none());
+        assert!(!oracle.is_valid(&json!({"values":{"Name":"Other"}})));
+        assert!(!oracle.is_valid(&json!({"values":{EXTERNAL_INTEGRATION_SERVICE_ADDRESS:false}})));
+        let error = crate::property_input::decode_properties(
+            op,
+            profile,
+            &json!({"values":{EXTERNAL_INTEGRATION_SERVICE_ADDRESS:"\u{1}"}}),
+            "args",
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.path,
+            format!("args.values.{EXTERNAL_INTEGRATION_SERVICE_ADDRESS}")
+        );
+        assert!(error.message.contains("XML 1.0"));
+    }
+
+    #[test]
     fn ws_reference_location_url_has_a_closed_existing_descriptor_contract() {
         let address = QualifiedAddress::parse("main:WSReference.Probe").unwrap();
         let site = PropertiesSite::from_address(&address, SourceSetKind::Configuration)
@@ -1815,8 +1881,8 @@ mod tests {
             } else {
                 format!("main:{kind}.Probe")
             };
-            // A form or common command of an extension keeps the Comment-only profile.
-            let source = if matches!(kind, "CommonForm" | "CommonCommand") {
+            // An extension keeps the Comment-only profile for these kinds.
+            let source = if matches!(kind, "CommonForm" | "CommonCommand" | "IntegrationService") {
                 SourceSetKind::Extension
             } else {
                 SourceSetKind::Configuration

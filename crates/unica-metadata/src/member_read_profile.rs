@@ -12,6 +12,7 @@ pub enum MetaMemberReadProfile {
     InformationRegisterDimension220,
     AccumulationRegisterDimension220,
     DocumentJournalColumn220,
+    AccountingRegisterMembers,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +23,8 @@ pub enum MetaMemberReadContext {
     InformationRegisterDimension,
     AccumulationRegisterDimension,
     DocumentJournalColumn,
+    AccountingRegisterDimension,
+    AccountingRegisterResource,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -31,6 +34,7 @@ pub enum MetaMemberValueKind {
     CommandGroup,
     Text(&'static [&'static str]),
     LocalizedString,
+    AccountingFlagReference(NodeKind),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -142,6 +146,39 @@ const JOURNAL_COLUMN_PROPERTIES: &[MetaMemberPropertySpec] = &[MetaMemberPropert
     kind: MetaMemberValueKind::Text(&["DontIndex", "Index", "IndexWithAdditionalOrder"]),
 }];
 
+const ACCOUNTING_DIMENSION_BALANCE: MetaMemberPropertySpec = MetaMemberPropertySpec {
+    name: "Balance",
+    public_name: "Balance",
+    context: MetaMemberReadContext::AccountingRegisterDimension,
+    kind: MetaMemberValueKind::Boolean,
+};
+
+const ACCOUNTING_DIMENSION_FLAG: MetaMemberPropertySpec = MetaMemberPropertySpec {
+    name: "AccountingFlag",
+    public_name: "AccountingFlag",
+    context: MetaMemberReadContext::AccountingRegisterDimension,
+    kind: MetaMemberValueKind::AccountingFlagReference(NodeKind::AccountingFlag),
+};
+
+const ACCOUNTING_MEMBER_PROPERTIES: &[MetaMemberPropertySpec] = &[
+    ACCOUNTING_DIMENSION_BALANCE,
+    ACCOUNTING_DIMENSION_FLAG,
+    MetaMemberPropertySpec {
+        context: MetaMemberReadContext::AccountingRegisterResource,
+        ..ACCOUNTING_DIMENSION_BALANCE
+    },
+    MetaMemberPropertySpec {
+        context: MetaMemberReadContext::AccountingRegisterResource,
+        ..ACCOUNTING_DIMENSION_FLAG
+    },
+    MetaMemberPropertySpec {
+        name: "ExtDimensionAccountingFlag",
+        public_name: "ExtDimensionAccountingFlag",
+        context: MetaMemberReadContext::AccountingRegisterResource,
+        kind: MetaMemberValueKind::AccountingFlagReference(NodeKind::ExtDimensionAccountingFlag),
+    },
+];
+
 impl MetaMemberReadProfile {
     /// The member profile of an `owner` read from a source set of
     /// `source_kind`; `writable_format` is whether the codec found the
@@ -160,6 +197,7 @@ impl MetaMemberReadProfile {
             MetadataKind::InformationRegister => Some(Self::InformationRegisterDimension220),
             MetadataKind::AccumulationRegister => Some(Self::AccumulationRegisterDimension220),
             MetadataKind::DocumentJournal => Some(Self::DocumentJournalColumn220),
+            MetadataKind::AccountingRegister => Some(Self::AccountingRegisterMembers),
             _ => None,
         }
     }
@@ -171,6 +209,7 @@ impl MetaMemberReadProfile {
             Self::InformationRegisterDimension220 => MetadataKind::InformationRegister,
             Self::AccumulationRegisterDimension220 => MetadataKind::AccumulationRegister,
             Self::DocumentJournalColumn220 => MetadataKind::DocumentJournal,
+            Self::AccountingRegisterMembers => MetadataKind::AccountingRegister,
         }
     }
 
@@ -184,6 +223,7 @@ impl MetaMemberReadProfile {
             Self::InformationRegisterDimension220 => INFORMATION_DIMENSION_PROPERTIES,
             Self::AccumulationRegisterDimension220 => ACCUMULATION_DIMENSION_PROPERTIES,
             Self::DocumentJournalColumn220 => JOURNAL_COLUMN_PROPERTIES,
+            Self::AccountingRegisterMembers => ACCOUNTING_MEMBER_PROPERTIES,
         };
         properties
             .iter()
@@ -209,6 +249,24 @@ impl MetaMemberReadProfile {
                 "collections.columns[",
                 MetaMemberReadContext::DocumentJournalColumn,
             )),
+            Self::AccountingRegisterMembers => {
+                return [
+                    (
+                        "collections.dimensions[",
+                        MetaMemberReadContext::AccountingRegisterDimension,
+                    ),
+                    (
+                        "collections.resources[",
+                        MetaMemberReadContext::AccountingRegisterResource,
+                    ),
+                ]
+                .into_iter()
+                .find_map(|(prefix, context)| {
+                    indexed_field_suffix(field, prefix)?
+                        .is_empty()
+                        .then_some(context)
+                });
+            }
         };
         if let Some((prefix, context)) = direct {
             return indexed_field_suffix(field, prefix)?
@@ -249,6 +307,11 @@ impl MetaMemberReadProfile {
                     MetaMemberReadContext::AccumulationRegisterDimension
                 }
                 Self::DocumentJournalColumn220 => MetaMemberReadContext::DocumentJournalColumn,
+                Self::AccountingRegisterMembers => match kind {
+                    NodeKind::Dimension => MetaMemberReadContext::AccountingRegisterDimension,
+                    NodeKind::Resource => MetaMemberReadContext::AccountingRegisterResource,
+                    _ => return None,
+                },
                 Self::CatalogTabularSection220 => unreachable!(),
             };
             return (context.xml_tag() == kind.as_str()).then_some(context);
@@ -298,7 +361,10 @@ impl MetaMemberReadContext {
             Self::TabularSection => "TabularSection",
             Self::TabularAttribute => "Attribute",
             Self::DocumentCommand => "Command",
-            Self::InformationRegisterDimension | Self::AccumulationRegisterDimension => "Dimension",
+            Self::InformationRegisterDimension
+            | Self::AccumulationRegisterDimension
+            | Self::AccountingRegisterDimension => "Dimension",
+            Self::AccountingRegisterResource => "Resource",
             Self::DocumentJournalColumn => "Column",
         }
     }
@@ -332,6 +398,11 @@ impl MetaMemberPropertySpec {
                         value: value.into(),
                     })
             }
+            MetaMemberValueKind::AccountingFlagReference(kind) => {
+                accounting_flag_reference(value, kind).then(|| MetaObservedPropertyValue::Text {
+                    value: value.into(),
+                })
+            }
             MetaMemberValueKind::LocalizedString => None,
         }
     }
@@ -350,6 +421,10 @@ impl MetaMemberPropertySpec {
                 values.contains(&value.as_str())
             }
             (
+                MetaMemberValueKind::AccountingFlagReference(kind),
+                MetaObservedPropertyValue::Text { value },
+            ) => accounting_flag_reference(value, kind),
+            (
                 MetaMemberValueKind::LocalizedString,
                 MetaObservedPropertyValue::LocalizedString { values },
             ) => {
@@ -359,6 +434,20 @@ impl MetaMemberPropertySpec {
             _ => false,
         }
     }
+}
+
+fn accounting_flag_reference(value: &str, kind: NodeKind) -> bool {
+    if value.is_empty() {
+        return true;
+    }
+    let mut parts = value.split('.');
+    matches!(
+        (parts.next(), parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some("ChartOfAccounts"), Some(chart), Some(flag_kind), Some(flag), None)
+            if flag_kind == kind.as_str()
+                && crate::identifier::is_1c_identifier(chart)
+                && crate::identifier::is_1c_identifier(flag)
+    )
 }
 
 // The eleven StandardCommandsGroup values of the platform (since 8.2).

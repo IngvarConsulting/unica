@@ -12,6 +12,7 @@ use crate::info_projection::{
 };
 use roxmltree::{Document, Node};
 use serde_json::{json, Value};
+use unica_metadata::descriptor_operations::EXTERNAL_INTEGRATION_SERVICE_ADDRESS;
 use unica_metadata::{MetaInfoPropertyValueKind, MetaObservedPropertyValue};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +24,7 @@ enum Fact {
     /// Непустое слово без вложенных элементов.
     Text,
     ExactText,
+    ExternalServiceAddress,
     /// Одно из значений перечисления платформы.
     Enum(&'static [&'static str]),
     /// Описание типа в форме, которую читает и `Type` константы; контейнер
@@ -87,7 +89,16 @@ const PROFILE: &[(&str, &[(&str, Fact)])] = &[
             ("NumberLength", Fact::UnsignedInteger),
         ],
     ),
-    ("IntegrationService", &[("Synonym", Fact::Localized)]),
+    (
+        "IntegrationService",
+        &[
+            ("Synonym", Fact::Localized),
+            (
+                EXTERNAL_INTEGRATION_SERVICE_ADDRESS,
+                Fact::ExternalServiceAddress,
+            ),
+        ],
+    ),
     ("WSReference", &[("Synonym", Fact::Localized)]),
     ("ExternalDataSource", &[("Synonym", Fact::Localized)]),
     (
@@ -131,6 +142,15 @@ fn observe(
         return localized_property_as_nstr(properties, kind, name)
             .map(|value| value.map(|value| json!(MetaObservedPropertyValue::Text { value })));
     }
+    if fact == Fact::ExternalServiceAddress {
+        return crate::integration_service::address_field(properties).map(|node| {
+            node.map(|node| {
+                json!(MetaObservedPropertyValue::Text {
+                    value: direct_text_content(node)
+                })
+            })
+        });
+    }
     let Some(node) =
         direct_meta_info_property(properties, kind, name).map_err(|error| error.message)?
     else {
@@ -138,7 +158,7 @@ fn observe(
     };
     let malformed = || format!("{kind} contains a malformed {name}");
     match fact {
-        Fact::Localized => unreachable!("handled above"),
+        Fact::Localized | Fact::ExternalServiceAddress => unreachable!("handled above"),
         Fact::Boolean => {
             if !meta_info_property_value_is_valid(node, MetaInfoPropertyValueKind::Boolean) {
                 return Err(malformed());

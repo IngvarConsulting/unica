@@ -99,6 +99,7 @@ impl MetadataReadCodec for DesignerMetadataReadCodec {
 
     fn numerator(&self, descriptor: &[u8]) -> Result<NumeratorFacts, String> {
         crate::numerator_read::read(descriptor).map(|facts| NumeratorFacts {
+            name: facts.name,
             properties: facts.properties,
             unreadable: facts
                 .unreadable
