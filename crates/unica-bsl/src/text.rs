@@ -4,6 +4,8 @@ use diffy::{apply, DiffOptions, Patch};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
+use std::cell::OnceCell;
+use std::collections::HashMap;
 use unica_address::address::QualifiedAddress;
 use unica_address::source_target::TargetKind;
 use unica_source_contract::proposal::{ApplyPlanError, ApplyPlanErrorKind};
@@ -353,7 +355,7 @@ pub fn plan_code_postimage(
         )
         .at_path(&text_path)
     })?;
-    let post = analyze_module(postimage).map_err(|_| {
+    let (post, syntax) = analyze_module_with_syntax(postimage).map_err(|_| {
         ApplyPlanError::new(
             ApplyPlanErrorKind::Postcondition,
             "patched BSL module cannot be analyzed",
@@ -372,17 +374,16 @@ pub fn plan_code_postimage(
         )
         .at_path(&text_path));
     }
-    if let CodePlanOperation::Replace(args) = operation {
-        if replace_target
+    if !no_op
+        && replace_target
             .as_ref()
             .is_some_and(|target| replaces_whole_method(&target.at))
-        {
-            reject_redeclared_methods(&args.text, &indexed.methods, &post.methods).map_err(
-                |message| {
-                    ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message).at_path(&text_path)
-                },
-            )?;
-        }
+    {
+        reject_redeclared_methods(&syntax, written.0, &indexed.methods, &post.methods).map_err(
+            |message| {
+                ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message).at_path(&text_path)
+            },
+        )?;
     }
     let repeat = match operation {
         CodePlanOperation::Replace(args) if args.anchor.is_none() => {
@@ -1455,37 +1456,56 @@ pub fn relocate_selected_method(
     }
 }
 
-/// A whole-method replacement may declare methods besides the one it
-/// addresses, but never one the rest of the module already defines: the
-/// result would carry two methods with one name, which no repeat can undo.
-///
-/// Same-named methods in `#Если … #Иначе` branches are legitimate and the
-/// parser does not tell them apart from duplicates, so twins already in the
-/// module or wholly inside the replacement stay allowed; only a name whose
-/// count grows while the rest of the module also declares it is refused.
-pub fn reject_redeclared_methods(
-    replacement: &str,
+/// A whole-method replacement may extract helpers, but it must not
+/// introduce a conflicting declaration. Compare scopes in the full
+/// postimage: its conditional directives may surround the replacement.
+fn reject_redeclared_methods(
+    syntax: &unica_bsl_parser::ParsedModule<'_>,
+    written: std::ops::Range<usize>,
     pre: &[Method],
     post: &[Method],
 ) -> Result<(), String> {
-    let Ok(declared) = analyze_module(replacement) else {
-        return Ok(());
-    };
+    let start = post.partition_point(|method| method.start < written.start);
+    let end = post.partition_point(|method| method.start < written.end);
+    let declared = &post[start..end];
     let count = |methods: &[Method], folded: &str| {
         methods
             .iter()
             .filter(|candidate| candidate.name.to_lowercase() == folded)
             .count()
     };
-    for method in &declared.methods {
+    let branches = OnceCell::new();
+    let mut seen_scopes: HashMap<_, Vec<Vec<usize>>> = HashMap::new();
+    for method in declared {
         let folded = method.name.to_lowercase();
-        let in_text = count(&declared.methods, &folded);
+        let in_text = count(declared, &folded);
         let after = count(post, &folded);
         if after > in_text && after > count(pre, &folded) {
             return Err(format!(
                 "replacement declares method `{}` that the module already defines elsewhere",
                 method.name
             ));
+        }
+        if in_text > 1 {
+            let branches = branches.get_or_init(|| syntax.conditional_branches());
+            let scope = branches
+                .iter()
+                .filter(|branch| branch.range.contains(&method.start))
+                .map(|branch| branch.range.start)
+                .collect::<Vec<_>>();
+            let previous = seen_scopes.entry(folded).or_default();
+            // A declaration in an enclosing scope is also visible in
+            // its nested branches. Other paths require context analysis.
+            if previous
+                .iter()
+                .any(|other| scope.starts_with(other) || other.starts_with(&scope))
+            {
+                return Err(format!(
+                    "replacement declares method `{}` more than once in the same conditional compilation scope",
+                    method.name
+                ));
+            }
+            previous.push(scope);
         }
     }
     Ok(())
@@ -1505,6 +1525,12 @@ pub struct ModuleAnalysis {
 }
 
 pub fn analyze_module(text: &str) -> Result<ModuleAnalysis, String> {
+    analyze_module_with_syntax(text).map(|(analysis, _)| analysis)
+}
+
+fn analyze_module_with_syntax(
+    text: &str,
+) -> Result<(ModuleAnalysis, unica_bsl_parser::ParsedModule<'_>), String> {
     if text.len() > u32::MAX as usize {
         return Err("BSL module is too large for the analyzer parser".to_string());
     }
@@ -1529,10 +1555,13 @@ pub fn analyze_module(text: &str) -> Result<ModuleAnalysis, String> {
         })
         .collect::<Vec<_>>();
     methods.sort_by_key(|method| method.start);
-    Ok(ModuleAnalysis {
-        methods,
-        diagnostics,
-    })
+    Ok((
+        ModuleAnalysis {
+            methods,
+            diagnostics,
+        },
+        parsed,
+    ))
 }
 
 pub fn validation_diagnostic(
@@ -1947,7 +1976,7 @@ pub fn validate_legacy_patch(
         }
     };
     let post_hash = hash(&plan.after);
-    let analysis = match analyze_module(postimage) {
+    let (analysis, syntax) = match analyze_module_with_syntax(postimage) {
         Ok(analysis) => analysis,
         Err(error) => return Err(CodePatchFailure::new(error, None)),
     };
@@ -1980,14 +2009,21 @@ pub fn validate_legacy_patch(
             Some(data),
         ));
     }
-    if matches!(plan.site, PatchSite::Replacement(_))
+    if !plan.no_op
+        && matches!(plan.site, PatchSite::Replacement(_))
         && matches!(plan.selector, Some(Selector::Method(_)))
     {
         let pre = std::str::from_utf8(&plan.before)
             .map_err(|_| "original BSL module is not UTF-8".to_string())
             .and_then(analyze_module);
         let checked = pre.and_then(|pre| {
-            reject_redeclared_methods(&plan.content, &pre.methods, &analysis.methods)
+            let start = plan.site.changed_start();
+            reject_redeclared_methods(
+                &syntax,
+                start..start + plan.insertion.len(),
+                &pre.methods,
+                &analysis.methods,
+            )
         });
         if let Err(error) = checked {
             return Err(CodePatchFailure::new(error, Some(data)));
@@ -2294,6 +2330,86 @@ mod tests {
             assert!(repeated.no_op);
             assert_eq!(repeated.after, post.after);
         }
+    }
+
+    #[test]
+    fn whole_method_replacement_refuses_case_insensitive_duplicate_helpers_in_one_branch() {
+        let operation = CodePlanOperation::Replace(CodeReplaceArgs {
+            if_rev: None,
+            at: QualifiedAddress::parse("main:CommonModule.Sample.Method.Base").unwrap(),
+            text: concat!(
+                "Procedure Base()\nEndProcedure\n\n",
+                "#If Server Then\n",
+                "Procedure Helper()\nEndProcedure\n\n",
+                "Procedure helper()\nEndProcedure\n",
+                "#EndIf",
+            )
+            .to_owned(),
+            anchor: None,
+        });
+
+        let error = plan_code_postimage(b"Procedure Base()\nEndProcedure\n", &operation, 0)
+            .err()
+            .expect("one compilation branch must not declare the same helper twice");
+        assert_eq!(error.kind(), ApplyPlanErrorKind::BadValue);
+        assert_eq!(error.path(), Some("ops[0].args.text"));
+        assert!(error.to_string().contains("`helper`"), "{error}");
+    }
+
+    #[test]
+    fn whole_method_replacement_refuses_helpers_visible_from_a_nested_branch() {
+        let helpers = concat!(
+            "Procedure Helper()\nEndProcedure\n\n",
+            "#If ThinClient Then\n",
+            "Procedure helper()\nEndProcedure\n",
+            "#EndIf",
+        );
+        for methods in [
+            helpers.to_owned(),
+            format!("#If Client Then\n{helpers}\n#EndIf"),
+        ] {
+            let operation = CodePlanOperation::Replace(CodeReplaceArgs {
+                if_rev: None,
+                at: QualifiedAddress::parse("main:CommonModule.Sample.Method.Base").unwrap(),
+                text: format!("Procedure Base()\nEndProcedure\n\n{methods}"),
+                anchor: None,
+            });
+
+            let error = plan_code_postimage(b"Procedure Base()\nEndProcedure\n", &operation, 0)
+                .err()
+                .unwrap_or_else(|| {
+                    panic!("both helpers are visible under the same guard: {methods}")
+                });
+            assert_eq!(error.kind(), ApplyPlanErrorKind::BadValue);
+            assert!(error.to_string().contains("`helper`"), "{error}");
+        }
+    }
+
+    #[test]
+    fn repeating_a_replacement_with_a_leading_helper_ignores_existing_neighbors() {
+        let before = concat!(
+            "\u{feff}Procedure Base()\r\nEndProcedure\r\n\r\n",
+            "Procedure Existing()\r\nEndProcedure\r\n",
+            "Procedure Existing()\r\nEndProcedure\r\n",
+        );
+        let operation = CodePlanOperation::Replace(CodeReplaceArgs {
+            if_rev: None,
+            at: QualifiedAddress::parse("main:CommonModule.Sample.Method.Base").unwrap(),
+            text: concat!(
+                "Procedure ExtractedHelper()\n",
+                "    Message(\"This leading helper is longer than either adjacent declaration.\");\n",
+                "EndProcedure\n\n",
+                "Procedure Base()\nEndProcedure",
+            )
+            .to_owned(),
+            anchor: None,
+        });
+
+        let written = plan_code_postimage(before.as_bytes(), &operation, 0).unwrap();
+        assert!(!written.no_op);
+        let repeated = plan_code_postimage(&written.after, &operation, 0).unwrap();
+        assert!(repeated.no_op);
+        assert_eq!(repeated.after, written.after);
     }
 
     #[test]

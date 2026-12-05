@@ -1599,7 +1599,7 @@ mod tests {
             platform_event_write: PlatformEventWriteCapability::Proven,
         })
         .unwrap_err();
-        assert!(error.contains("common-module flags"), "{error}");
+        assert!(error.to_string().contains("common-module flags"), "{error}");
     }
 
     /// rule: INV.SOURCE.MODULE-METHOD-DECLARATION

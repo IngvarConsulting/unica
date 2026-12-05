@@ -163,7 +163,7 @@ pub fn project_property_event_implementation(
         extension_targets: &[],
         platform_event_write: PlatformEventWriteCapability::Proven,
     })
-    .map_err(EventProjectionError::invalid_source)?;
+    .map_err(|error| EventProjectionError::invalid_source(error.to_string()))?;
     let methods = form_method_facts(&module);
     let owner_at = owner_chain
         .last()
@@ -361,7 +361,7 @@ pub fn project_platform_event(
         extension_targets: &[],
         platform_event_write: PlatformEventWriteCapability::Proven,
     })
-    .map_err(EventProjectionError::invalid_source)?;
+    .map_err(|error| EventProjectionError::invalid_source(error.to_string()))?;
     project_platform_event_from_projection(event_at, &projection)
 }
 
@@ -407,7 +407,7 @@ pub fn project_property_events(
         extension_targets: &[],
         platform_event_write: PlatformEventWriteCapability::Proven,
     })
-    .map_err(EventProjectionError::invalid_source)?;
+    .map_err(|error| EventProjectionError::invalid_source(error.to_string()))?;
     project_property_events_from_projection(evidence, &inputs, &module)
 }
 

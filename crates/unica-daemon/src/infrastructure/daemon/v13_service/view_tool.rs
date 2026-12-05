@@ -421,9 +421,24 @@ impl CanonicalV13ReadService {
         }
         let service = ViewService::with_shared_cursors(authority, Arc::clone(&self.cursors));
         let enrich_and_project = |mut data: Value| -> Result<Value, ViewError> {
-            let external_events =
-                source.source_kind().is_external() && data["kind"].as_str() == Some("Event");
-            if external_events && can_context.exact_writable_profile().is_none() {
+            let format_refusal = if property.is_none()
+                && matches!(
+                    source.source_kind(),
+                    SourceSetKind::Configuration | SourceSetKind::Extension
+                ) {
+                source
+                    .logical_view_read_authority(cancellation)
+                    .map_err(|message| ViewError::detailed(RefusalDetail::ProviderAbsent, message))?
+                    .configuration_write_format_refusal()?
+            } else {
+                None
+            };
+            let events = data["kind"].as_str() == Some("Event");
+            let external_events = source.source_kind().is_external() && events;
+            if events
+                && (format_refusal.is_some()
+                    || (external_events && can_context.exact_writable_profile().is_none()))
+            {
                 if let Some(items) = data.get_mut("items").and_then(Value::as_array_mut) {
                     for item in items {
                         if let Some(can) = item.get_mut("can").and_then(Value::as_array_mut) {
@@ -510,20 +525,40 @@ impl CanonicalV13ReadService {
                         .and_then(Value::as_str)
                         .unwrap_or_default()
                         .to_string();
-                    operation_node_with(&data, op, &owner_at, can_context, &color).map_err(
-                        |error| {
-                            let mut refused = ViewError::new(error.code(), error.to_string());
-                            refused.set_next(json!({
-                                "tool": "unica.view",
-                                "args": {"at": owner_at},
-                                "reason": "операции, применимые к этому узлу",
-                            }));
-                            refused
-                        },
-                    )
+                    let contract = operation_node_with(&data, op, &owner_at, can_context, &color);
+                    let (code, message) = match (contract, format_refusal) {
+                        (Err(error), _) => (error.code(), error.to_string()),
+                        (Ok(_), Some(reason)) => (RefusalCode::BadValue, reason),
+                        (Ok(contract), None) => return Ok(contract),
+                    };
+                    let mut refused = ViewError::new(code, message);
+                    refused.set_next(json!({
+                        "tool": "unica.view",
+                        "args": {"at": owner_at},
+                        "reason": "операции, применимые к этому узлу",
+                    }));
+                    Err(refused)
                 }
                 None => {
+                    let can_context = if format_refusal.is_some() {
+                        unica_source_contract::context::SourceSetTraits::from_profiles(
+                            source.source_kind(),
+                            None,
+                            can_context.classification_profile(),
+                        )
+                    } else {
+                        can_context
+                    };
                     attach_can_with_color(&mut data, can_context, &color);
+                    if let (Some(reason), Some(node)) = (format_refusal, data.as_object_mut()) {
+                        if let Some(limits) = node
+                            .entry("limits")
+                            .or_insert_with(|| json!([]))
+                            .as_array_mut()
+                        {
+                            limits.push(json!(reason));
+                        }
+                    }
                     if extension_update_unavailable {
                         if let Some(entries) = data.get_mut("can").and_then(Value::as_array_mut) {
                             entries.retain(|entry| entry["op"] != update_op);

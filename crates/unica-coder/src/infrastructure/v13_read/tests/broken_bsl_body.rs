@@ -75,6 +75,61 @@ fn broken_bsl_structure_refuses_and_routes_back_to_body() {
 
 #[test]
 // rule: INV.SOURCE.BSL-SYNTAX-ERROR-READING
+fn oversized_bsl_error_at_eof_routes_to_the_last_readable_line() {
+    let fixture = RealReaderFixture::new();
+    let padding = "// padding\r\n";
+    let last_line = crate::application::v13::source_text::MAX_SOURCE_TEXT_BYTES / padding.len() + 2;
+    let broken_line = "Procedure Broken(\r\n";
+    let text = format!("{}{broken_line}", padding.repeat(last_line - 1));
+    write(
+        &fixture
+            .source
+            .join("CommonModules/РеактивныйСервер/Ext/Module.bsl"),
+        &text,
+    );
+
+    let service = fixture.view_service();
+    let result =
+        service.view(ViewRequest::new("main:CommonModule.РеактивныйСервер.Method").unwrap());
+    assert!(!result.ok, "{result:?}");
+    assert_eq!(result.diagnostics[0]["outcome"], "fixSource");
+    let message = result.diagnostics[0]["message"].as_str().unwrap();
+    assert!(
+        message.contains(&format!("at line {}, column 1", last_line + 1)),
+        "{message}"
+    );
+
+    let next = result.next[0]["args"]["at"].as_str().unwrap();
+    assert_eq!(next, format!("{BODY}#L{last_line}"));
+    let selected = service.view(ViewRequest::new(next).unwrap());
+    assert_eq!(selected.source_text.as_deref(), Some(broken_line));
+}
+
+#[test]
+// rule: INV.WIRE.SOURCE-TEXT-RESPONSE-BUDGET
+fn syntax_error_on_an_oversized_line_has_no_unreadable_body_continuation() {
+    let fixture = RealReaderFixture::new();
+    let padding = " ".repeat(crate::application::v13::source_text::MAX_SOURCE_TEXT_BYTES);
+    let text = format!("Procedure Broken()\n    Result = {padding}+;\nEndProcedure\n");
+    write(
+        &fixture
+            .source
+            .join("CommonModules/РеактивныйСервер/Ext/Module.bsl"),
+        &text,
+    );
+
+    let result = fixture
+        .view_service()
+        .view(ViewRequest::new("main:CommonModule.РеактивныйСервер.Method").unwrap());
+    assert!(!result.ok, "{result:?}");
+    assert_eq!(result.diagnostics[0]["outcome"], "fixSource");
+    let message = result.diagnostics[0]["message"].as_str().unwrap();
+    assert!(message.contains("at line 2"), "{message}");
+    assert!(result.next.is_empty(), "{:?}", result.next);
+}
+
+#[test]
+// rule: INV.SOURCE.BSL-SYNTAX-ERROR-READING
 fn broken_bsl_range_uses_full_source_coordinates_and_reports_the_unshown_count() {
     let fixture = RealReaderFixture::new();
     let text = format!(
