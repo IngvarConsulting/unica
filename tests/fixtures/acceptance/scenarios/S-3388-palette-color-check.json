@@ -1,0 +1,34 @@
+{
+  "id": "S-3388-palette-color-check",
+  "issue": 3388,
+  "area": "Проверки качества",
+  "task": "Проверить читаемость именованного цвета палитры в выгрузках 2.21 и 2.22.",
+  "workspace": "tests/fixtures/acceptance/workspace-all-kinds",
+  "formats": [
+    "2.21",
+    "2.22"
+  ],
+  "wire": [
+    {
+      "tool": "unica.check",
+      "args": {
+        "at": "main:PaletteColor.Probe"
+      },
+      "expect": [
+        "ok"
+      ],
+      "status": "readable",
+      "validators": [],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:PaletteColor.Probe"
+        },
+        {
+          "pointer": "/data/diagnosticCount",
+          "eq": 0
+        }
+      ]
+    }
+  ]
+}

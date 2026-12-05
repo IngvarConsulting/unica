@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 use unica_source_contract::read::{
     BoundSourceArtifactPolicy, RevisionArtifactDisposition, SourceArtifactClassifier,
+    SourceMapDiscoveryError,
 };
 #[cfg(any(test, feature = "test-support"))]
 use unica_source_contract::workspace::WorkspaceContext;
@@ -61,8 +62,11 @@ pub fn new_actor(
 pub fn discover_project_source_admission(
     workspace: &Path,
     checkpoint: &mut dyn FnMut() -> Result<(), String>,
-) -> Result<unica_workspace::selection_evidence::ResolvedProjectSourceAdmission, String> {
-    unica_workspace::selection_evidence::discover_project_source_admission(
+) -> Result<
+    unica_workspace::selection_evidence::ResolvedProjectSourceAdmission,
+    SourceMapDiscoveryError,
+> {
+    unica_workspace::selection_evidence::discover_project_source_admission_detailed(
         workspace,
         Arc::new(ActorSourceMapDiscovery::new(
             unica_workspace::paths::host_path_text,

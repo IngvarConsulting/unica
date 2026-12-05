@@ -55,6 +55,131 @@ WIRE_CHECKS = (
     ("S-1860-role-local-eol", "Role", 8, "main:Role.Reader", "role"),
     ("S-1721-xdto-agent", "XDTOPackage", 8, "main:XDTOPackage.EnterpriseData_1_17_3", "xdto"),
 )
+OBJECT_CHECKS = (
+    ("S-3387-application-object-check", "AccountingRegister", 1, "main:AccountingRegister.Бухгалтерский",
+     "meta", "passed",
+     {"/data/diagnosticCount": 1,
+      "/data/diagnostics/0/metadataPath": "AccountingRegister.Бухгалтерский",
+      "/data/diagnostics/0/validator": "meta",
+      "/data/diagnostics/0/code": "validation_warning",
+      "/data/diagnostics/0/severity": "warning",
+      "/data/diagnostics/0/field": "properties"}),
+    ("S-3387-application-object-check", "BusinessProcess", 2, "main:BusinessProcess.Approval",
+     "meta", "passed",
+     {"/data/diagnosticCount": 0}),
+    ("S-3387-application-object-check", "CalculationRegister", 3, "main:CalculationRegister.Начисления",
+     "meta", "passed",
+     {"/data/diagnosticCount": 1,
+      "/data/diagnostics/0/metadataPath": "CalculationRegister.Начисления",
+      "/data/diagnostics/0/validator": "meta",
+      "/data/diagnostics/0/code": "validation_warning",
+      "/data/diagnostics/0/severity": "warning",
+      "/data/diagnostics/0/field": "properties"}),
+    ("S-3387-application-object-check", "ChartOfAccounts", 4, "main:ChartOfAccounts.Хозрасчетный",
+     "meta", "passed",
+     {"/data/diagnosticCount": 0}),
+    ("S-3387-application-object-check", "ChartOfCalculationTypes", 5, "main:ChartOfCalculationTypes.ВидыРасчета",
+     "meta", "passed",
+     {"/data/diagnosticCount": 0}),
+    ("S-3387-application-object-check", "ChartOfCharacteristicTypes", 6, "main:ChartOfCharacteristicTypes.Codes",
+     "meta", "passed",
+     {"/data/diagnosticCount": 0}),
+    ("S-3387-application-object-check", "DataProcessor", 7, "main:DataProcessor.Обработка",
+     "meta", "passed",
+     {"/data/diagnosticCount": 0}),
+    ("S-3387-application-object-check", "DocumentNumerator", 8, "main:DocumentNumerator.Sales",
+     None, "readable",
+     {"/data/diagnosticCount": 0}),
+    ("S-3387-application-object-check", "ExchangePlan", 9, "main:ExchangePlan.Codes",
+     "meta", "passed",
+     {"/data/diagnosticCount": 1,
+      "/data/diagnostics/0/metadataPath": "ExchangePlan.Codes",
+      "/data/diagnostics/0/validator": "meta",
+      "/data/diagnostics/0/code": "validation_warning",
+      "/data/diagnostics/0/severity": "warning",
+      "/data/diagnostics/0/field": "standardAttributes"}),
+    ("S-3387-application-object-check", "ExternalDataSource", 10, "main:ExternalDataSource.AllKindsExternalSource",
+     None, "readable",
+     {"/data/diagnosticCount": 0}),
+    ("S-3387-application-object-check", "FilterCriterion", 11, "main:FilterCriterion.Probe",
+     None, "readable",
+     {"/data/diagnosticCount": 0}),
+    ("S-3387-application-object-check", "Sequence", 12, "main:Sequence.Probe",
+     None, "readable",
+     {"/data/diagnosticCount": 0}),
+    ("S-3387-application-object-check", "Task", 13, "main:Task.Work",
+     "meta", "passed",
+     {"/data/diagnosticCount": 0}),
+    ("S-3388-addressed-common-kinds", "Bot", 1, "main:Bot.AllKindsBot",
+     None, "readable",
+     {"/data/diagnosticCount": 0}),
+    ("S-3388-addressed-common-kinds", "CommandGroup", 2, "main:CommandGroup.Probe",
+     "meta", "passed",
+     {"/data/diagnosticCount": 0}),
+    ("S-3388-addressed-common-kinds", "CommonAttribute", 3, "main:CommonAttribute.Probe",
+     None, "readable",
+     {"/data/diagnosticCount": 0}),
+    ("S-3388-addressed-common-kinds", "CommonCommand", 4, "main:CommonCommand.Probe",
+     None, "readable",
+     {"/data/diagnosticCount": 0}),
+    ("S-3388-addressed-common-kinds", "CommonForm", 5, "main:CommonForm.MainA",
+     "form", "passed",
+     {"/data/diagnosticCount": 0}),
+    ("S-3388-addressed-common-kinds", "CommonPicture", 6, "main:CommonPicture.Probe",
+     None, "readable",
+     {"/data/diagnosticCount": 0}),
+    ("S-1566-common-template-read-check", "CommonTemplate", 9, "main:CommonTemplate.Print",
+     "mxl", "passed",
+     {"/data/diagnosticCount": 0}),
+    ("S-3388-addressed-common-kinds", "DefinedType", 7, "main:DefinedType.Inner",
+     "meta", "passed",
+     {"/data/diagnosticCount": 0}),
+    ("S-3388-addressed-common-kinds", "FunctionalOption", 8, "main:FunctionalOption.ByConstant",
+     None, "readable",
+     {"/data/diagnosticCount": 0}),
+    ("S-3388-addressed-common-kinds", "FunctionalOptionsParameter", 9, "main:FunctionalOptionsParameter.Probe",
+     None, "readable",
+     {"/data/diagnosticCount": 0}),
+    ("S-3388-addressed-common-kinds", "HTTPService", 10, "main:HTTPService.ПроверкаСвязи",
+     "meta", "passed",
+     {"/data/diagnosticCount": 0}),
+    ("S-3388-addressed-common-kinds", "IntegrationService", 11, "main:IntegrationService.Probe",
+     None, "readable",
+     {"/data/diagnosticCount": 0}),
+    ("S-3388-addressed-common-kinds", "Language", 12, "main:Language.Русский",
+     None, "readable",
+     {"/data/diagnosticCount": 0}),
+    ("S-3388-palette-color-check", "PaletteColor", 1, "main:PaletteColor.Probe",
+     None, "readable",
+     {"/data/diagnosticCount": 0}),
+    ("S-3388-queue-check", "Queue", 1, "main:Queue.Probe",
+     None, "readable",
+     {"/data/diagnosticCount": 0}),
+    ("S-3388-addressed-common-kinds", "ScheduledJob", 13, "main:ScheduledJob.KeyProbe",
+     "meta", "passed",
+     {"/data/diagnosticCount": 0}),
+    ("S-3388-addressed-common-kinds", "SessionParameter", 14, "main:SessionParameter.SessionProbe",
+     None, "readable",
+     {"/data/diagnosticCount": 0}),
+    ("S-3388-addressed-common-kinds", "SettingsStorage", 15, "main:SettingsStorage.Probe",
+     None, "readable",
+     {"/data/diagnosticCount": 0}),
+    ("S-3388-addressed-common-kinds", "Style", 16, "main:Style.Probe",
+     None, "readable",
+     {"/data/diagnosticCount": 0}),
+    ("S-3388-addressed-common-kinds", "StyleItem", 17, "main:StyleItem.Probe",
+     None, "readable",
+     {"/data/diagnosticCount": 0}),
+    ("S-1662-wsreference-location-url", "WSReference", 10, "main:WSReference.Probe",
+     None, "readable",
+     {}),
+    ("S-3388-addressed-common-kinds", "WebService", 18, "main:WebService.ОбменДанными",
+     "meta", "passed",
+     {"/data/diagnosticCount": 0}),
+    ("S-3388-addressed-common-kinds", "WebSocketClient", 19, "main:WebSocketClient.AllKindsWebSocketClient",
+     None, "readable",
+     {"/data/diagnosticCount": 0}),
+)
 SCENARIO_DIR = Path("tests/fixtures/acceptance/scenarios")
 MANIFEST_DIR = Path("tests/fixtures/acceptance/scenario-manifest")
 ROOT_TEST = "native_configuration_root_address_table_matches_published_branches"
@@ -238,15 +363,27 @@ def check_evidence(repo: Path, roots: list[str], selections: tuple, *, wire_cont
         if not 1 <= check_step <= len(data["wire"]):
             raise ValueError(f"invalid check step: {path}:{check_step}")
         step = data["wire"][check_step - 1]
-        if (step["tool"] != "unica.check" or step.get("expect") != ["ok"]
-                or step.get("args") != {"at": at}):
+        args = step.get("args", {})
+        requested = args.get("at")
+        capture = re.fullmatch(r"\$capture\.([\w-]+)", requested) if isinstance(requested, str) else None
+        producer = next((earlier for earlier in reversed(data["wire"][:check_step - 1])
+                         if capture[1] in earlier.get("captures", {})), None) if capture else None
+        binding = producer["captures"][capture[1]].get("pointer") if producer else None
+        captured_address = (isinstance(binding, str)
+                            and re.fullmatch(r"/data(?:/items/(0|[1-9]\d*))?/at", binding)
+                            and producer["tool"] == "unica.view" and producer.get("expect") == ["ok"])
+        if (step["tool"] != "unica.check" or step.get("expect") != ["ok"] or set(args) != {"at"}
+                or (requested != at and not captured_address)):
             raise ValueError(f"check witness must target the exact object: {path}:{check_step}")
-        if outcome not in {"passed", "failed", "warning"}:
+        if outcome not in {"passed", "failed", "warning", "readable"}:
             raise ValueError(f"unsupported check outcome: {outcome}")
+        if (outcome == "readable") != (validator is None):
+            raise ValueError(f"validator does not match check outcome: {path}:{check_step}")
         status = "passed" if outcome == "warning" else outcome
+        validators = [] if validator is None else [validator]
         assertions = step.get("assertions", [])
         for metadata, pointer, expected in (("status", "/data/status", status),
-                                            ("validators", "/data/validators", [validator])):
+                                            ("validators", "/data/validators", validators)):
             if metadata in step and canonical(step[metadata]) != canonical(expected):
                 raise ValueError(f"conflicting check {metadata}: {path}:{check_step}")
             asserted = any(a.get("pointer") == pointer for a in assertions)
@@ -257,11 +394,11 @@ def check_evidence(repo: Path, roots: list[str], selections: tuple, *, wire_cont
             if outcome == "warning" and metadata not in step and not asserted:
                 raise ValueError(f"unconfirmed warning {metadata}: {path}:{check_step}")
         required_assertions = dict(extra_assertions)
-        if outcome in {"passed", "failed"} and not wire_contract:
-            required_assertions.update({"/data/status": outcome, "/data/validators": [validator]})
+        if outcome in {"passed", "failed", "readable"} and not wire_contract:
+            required_assertions.update({"/data/status": outcome, "/data/validators": validators})
         # Exact named requests bind the direct cases. A response address, when
         # asserted, must agree; Subsystem separately requires its presence.
-        if any(a.get("pointer") == "/data/at" for a in assertions):
+        if captured_address or any(a.get("pointer") == "/data/at" for a in assertions):
             required_assertions["/data/at"] = at
         require_result_assertions(assertions, required_assertions, path)
         if outcome == "warning":
@@ -478,7 +615,7 @@ def generate_report(repo: Path = REPO, address_report: dict | None = None,
 def repository_report(address_report: dict | None) -> dict:
     report = generate_report(address_report=address_report)
     kinds = [row["kind"] for row in report["rows"]]
-    wire_checks = tuple((*selection, "passed", {}) for selection in WIRE_CHECKS)
+    wire_checks = tuple((*selection, "passed", {}) for selection in WIRE_CHECKS) + OBJECT_CHECKS
     checks = check_evidence(REPO, kinds, wire_checks, wire_contract=True)
     writes = PUBLICATION["creation_tests"](REPO, kinds)
     writes.update(PUBLICATION["published_creations"](lambda name: load_scenario(REPO, name)))
@@ -491,7 +628,7 @@ def repository_report(address_report: dict | None) -> dict:
     report["scope"]["write_operations"] = ["object.create", "role.create", "subsystem.create"]
     del report["scope"]["write_operation"]
     report["scope"]["check_scenarios"] = sorted(set(report["scope"]["check_scenarios"])
-                                                | {selection[0] for selection in WIRE_CHECKS})
+                                                | {selection[0] for selection in wire_checks})
     PUBLICATION["assign_gaps"](report["rows"], complete=address_report is not None)
     del report["scope"]["complete"]
     report["scope"]["matrix_complete"] = address_report is not None

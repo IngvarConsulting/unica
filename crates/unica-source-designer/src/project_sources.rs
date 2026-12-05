@@ -18,7 +18,7 @@ use unica_source_contract::discovery::{
 use unica_source_contract::read::ReadFile;
 use unica_source_contract::read::{
     SelectionDirectoryObservation, SelectionRegularObservation, SourceDirectory,
-    SourceMapDiscovery, SourceSelectionReadPass,
+    SourceMapDiscovery, SourceMapDiscoveryError, SourceSelectionReadPass,
 };
 use unica_source_contract::{
     ProjectSourceMap, ProjectSourceSet, SourceFormat, SourceSetKind, SourceSetState,
@@ -119,6 +119,7 @@ struct ConfigSourceSet {
     name: String,
     kind: SourceSetKind,
     path: String,
+    declared: bool,
     default_format: Option<SourceFormat>,
     depends_on: Option<Vec<String>>,
 }
@@ -423,11 +424,19 @@ pub fn discover_project_source_map(
         &mut || Ok(()),
         &mut SourceMapDiscoveryState::ordinary(reader),
     )
+    .map_err(Into::into)
 }
 pub fn discover_project_source_map_controlled(
     reader: &dyn ProjectDiscoveryRead,
     checkpoint: &mut dyn FnMut() -> Result<(), String>,
 ) -> Result<ProjectSourceMap, String> {
+    discover_project_source_map_controlled_detailed(reader, checkpoint).map_err(Into::into)
+}
+
+pub fn discover_project_source_map_controlled_detailed(
+    reader: &dyn ProjectDiscoveryRead,
+    checkpoint: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<ProjectSourceMap, SourceMapDiscoveryError> {
     discover_project_source_map_internal(
         reader.workspace_root(),
         checkpoint,
@@ -443,6 +452,7 @@ pub fn discover_project_source_map_with_provenance(
         &mut || Ok(()),
         &mut SourceMapDiscoveryState::transactional(reader, provenance),
     )
+    .map_err(Into::into)
 }
 pub struct ActorSourceMapDiscovery {
     host_text_fn: fn(String) -> String,
@@ -457,7 +467,7 @@ impl SourceMapDiscovery for ActorSourceMapDiscovery {
         &self,
         pass: &mut dyn SourceSelectionReadPass,
         checkpoint: &mut dyn FnMut() -> Result<(), String>,
-    ) -> Result<ProjectSourceMap, String> {
+    ) -> Result<ProjectSourceMap, SourceMapDiscoveryError> {
         discover_project_source_map_actor_pass(pass, checkpoint, self.host_text_fn)
     }
 }
@@ -465,7 +475,7 @@ pub fn discover_project_source_map_actor_pass(
     pass: &mut dyn SourceSelectionReadPass,
     checkpoint: &mut dyn FnMut() -> Result<(), String>,
     host_text_fn: fn(String) -> String,
-) -> Result<ProjectSourceMap, String> {
+) -> Result<ProjectSourceMap, SourceMapDiscoveryError> {
     let workspace_root = pass.workspace_path().to_path_buf();
     discover_project_source_map_internal(
         &workspace_root,
@@ -486,11 +496,27 @@ fn source_set_candidates(
     workspace_root: &Path,
     state: &mut SourceMapDiscoveryState,
     checkpoint: &mut dyn FnMut() -> Result<(), String>,
-) -> Result<SourceSetCandidates, String> {
+) -> Result<SourceSetCandidates, SourceMapDiscoveryError> {
     checkpoint()?;
     let project_config = workspace_root.join("v8project.yaml");
-    let project_config_raw = snapshot_project_map_input(&project_config, true, state, checkpoint)?;
+    let project_config_raw = snapshot_project_map_input(&project_config, true, state, checkpoint)
+        .map_err(|error| match error {
+        SourceMapInputError::WrongKind(message) => {
+            SourceMapDiscoveryError::InvalidProjectConfig(message)
+        }
+        SourceMapInputError::Observation(message) => SourceMapDiscoveryError::Discovery(message),
+    })?;
     let config_path = project_config_raw.as_ref().map(|_| project_config.clone());
+
+    let interrupted = std::cell::Cell::new(false);
+    let mut config_checkpoint = || checkpoint().inspect_err(|_| interrupted.set(true));
+    let config_error = |message| {
+        if interrupted.get() {
+            SourceMapDiscoveryError::Discovery(message)
+        } else {
+            SourceMapDiscoveryError::InvalidProjectConfig(message)
+        }
+    };
     let (mut source_sets, configured_format_raw) = if let Some(raw) = &project_config_raw {
         read_config_source_sets(
             workspace_root,
@@ -498,9 +524,10 @@ fn source_set_candidates(
             raw,
             state.read_grammar,
             state.max_source_sets,
-            checkpoint,
+            &mut config_checkpoint,
             state.host_text_fn,
-        )?
+        )
+        .map_err(config_error)?
     } else {
         (Vec::new(), None)
     };
@@ -554,7 +581,7 @@ fn discover_project_source_map_internal(
     workspace_root: &Path,
     checkpoint: &mut dyn FnMut() -> Result<(), String>,
     state: &mut SourceMapDiscoveryState,
-) -> Result<ProjectSourceMap, String> {
+) -> Result<ProjectSourceMap, SourceMapDiscoveryError> {
     let SourceSetCandidates {
         config_path,
         declaration_revision,
@@ -888,12 +915,33 @@ fn validate_health_yaml_anchor_availability(
     }
 }
 
+enum SourceMapInputError {
+    WrongKind(String),
+    Observation(String),
+}
+
+impl From<String> for SourceMapInputError {
+    fn from(message: String) -> Self {
+        Self::Observation(message)
+    }
+}
+
+impl From<SourceMapInputError> for String {
+    fn from(error: SourceMapInputError) -> Self {
+        match error {
+            SourceMapInputError::WrongKind(message) | SourceMapInputError::Observation(message) => {
+                message
+            }
+        }
+    }
+}
+
 fn snapshot_project_map_input(
     path: &Path,
     read_contents: bool,
     state: &mut SourceMapDiscoveryState,
     checkpoint: &mut dyn FnMut() -> Result<(), String>,
-) -> Result<Option<Vec<u8>>, String> {
+) -> Result<Option<Vec<u8>>, SourceMapInputError> {
     checkpoint()?;
     if state.captures_actor_evidence() {
         let actor_pass = state
@@ -925,21 +973,24 @@ fn snapshot_project_map_input(
                 }
             }
             SelectionRegularObservation::Present if !read_contents => Ok(Some(Vec::new())),
-            SelectionRegularObservation::Present => Err(format!(
+            SelectionRegularObservation::Present => Err(SourceMapInputError::Observation(format!(
                 "project source-map input bytes were not retained: {}",
                 path.display()
+            ))),
+            SelectionRegularObservation::Oversized => Err(SourceMapInputError::Observation(
+                match state.max_input_bytes {
+                    Some(limit) => format!("project source-map input exceeds {limit} bytes"),
+                    None => {
+                        "unbounded project source-map read unexpectedly reported oversized input"
+                            .into()
+                    }
+                },
             )),
-            SelectionRegularObservation::Oversized => Err(match state.max_input_bytes {
-                Some(limit) => format!("project source-map input exceeds {limit} bytes"),
-                None => {
-                    "unbounded project source-map read unexpectedly reported oversized input".into()
-                }
-            }),
             SelectionRegularObservation::Absent => Ok(None),
-            SelectionRegularObservation::WrongKind => Err(format!(
+            SelectionRegularObservation::WrongKind => Err(SourceMapInputError::WrongKind(format!(
                 "project source-map input is not a retained regular file: {}",
                 path.display()
-            )),
+            ))),
         };
     }
     if state.require_nofollow_source_probe_route {
@@ -953,23 +1004,23 @@ fn snapshot_project_map_input(
             return Ok(None);
         }
         Err(error) => {
-            return Err(format!(
+            return Err(SourceMapInputError::Observation(format!(
                 "failed to inspect project source-map input {}: {error}",
                 path.display()
-            ));
+            )));
         }
     };
     if metadata.is_link_or_reparse() {
-        return Err(format!(
+        return Err(SourceMapInputError::WrongKind(format!(
             "project source-map input must not be a symbolic link or reparse point: {}",
             path.display()
-        ));
+        )));
     }
     if !metadata.is_file() {
-        return Err(format!(
+        return Err(SourceMapInputError::WrongKind(format!(
             "project source-map input is not a regular file: {}",
             path.display()
-        ));
+        )));
     }
     if !read_contents && !state.captures_provenance() {
         return Ok(Some(Vec::new()));
@@ -979,7 +1030,8 @@ fn snapshot_project_map_input(
             return Err(format!(
                 "project source-map input {} exceeds {limit} bytes",
                 path.display()
-            ));
+            )
+            .into());
         }
     }
     let mut file = state.reader().open_input(path).map_err(|error| {
@@ -1010,7 +1062,8 @@ fn snapshot_project_map_input(
                 "project source-map input {} exceeds {} bytes",
                 path.display(),
                 state.max_input_bytes.expect("checked above")
-            ));
+            )
+            .into());
         }
         checkpoint()?;
     }
@@ -1024,7 +1077,7 @@ fn snapshot_health_project_map_input(
     read_contents: bool,
     state: &mut SourceMapDiscoveryState,
     checkpoint: &mut dyn FnMut() -> Result<(), String>,
-) -> Result<Option<Vec<u8>>, String> {
+) -> Result<Option<Vec<u8>>, SourceMapInputError> {
     let parent = path.parent().ok_or_else(|| {
         format!(
             "project source-map input has no parent directory: {}",
@@ -1048,7 +1101,8 @@ fn snapshot_health_project_map_input(
             return Err(format!(
                 "failed to open project source-map input parent {} safely: {error}",
                 parent.display()
-            ));
+            )
+            .into());
         }
     };
     let mut file = match directory.open_regular_child(file_name) {
@@ -1058,10 +1112,15 @@ fn snapshot_health_project_map_input(
             return Ok(None);
         }
         Err(error) => {
-            return Err(format!(
+            let message = format!(
                 "failed to open project source-map input {} safely: {error}",
                 path.display()
-            ));
+            );
+            return Err(if open_failure_is_wrong_kind(state.reader(), &error) {
+                SourceMapInputError::WrongKind(message)
+            } else {
+                SourceMapInputError::Observation(message)
+            });
         }
     };
     let metadata = file.metadata().map_err(|error| {
@@ -1071,10 +1130,10 @@ fn snapshot_health_project_map_input(
         )
     })?;
     if !metadata.is_file() {
-        return Err(format!(
+        return Err(SourceMapInputError::WrongKind(format!(
             "project source-map input is not a regular file: {}",
             path.display()
-        ));
+        )));
     }
     if !read_contents && !state.captures_provenance() {
         return Ok(Some(Vec::new()));
@@ -1087,7 +1146,8 @@ fn snapshot_health_project_map_input(
             "project source-map input {} exceeds {} bytes",
             path.display(),
             state.max_input_bytes.expect("checked above")
-        ));
+        )
+        .into());
     }
     let mut raw = Vec::with_capacity(metadata.len() as usize);
     let mut chunk = [0_u8; PROJECT_SOURCE_MAP_READ_CHUNK_BYTES];
@@ -1111,7 +1171,8 @@ fn snapshot_health_project_map_input(
                 "project source-map input {} exceeds {} bytes",
                 path.display(),
                 state.max_input_bytes.expect("checked above")
-            ));
+            )
+            .into());
         }
     }
     state.record_exact_file(state.reader().normalize_identity(path)?, &raw)?;
@@ -1140,6 +1201,7 @@ fn config_source_set_from_named_yaml(
         name: name.to_string(),
         kind,
         path,
+        declared: true,
         default_format,
         depends_on: match yaml_mapping_get(entry, "dependsOn") {
             None => Some(Vec::new()),
@@ -1186,6 +1248,7 @@ fn autodetect_source_sets(
                 name: BASE_CONFIGURATION_SOURCE_SET.to_string(),
                 kind: SourceSetKind::Configuration,
                 path: (*path).to_string(),
+                declared: false,
                 default_format: None,
                 depends_on: Some(Vec::new()),
             });
@@ -1309,6 +1372,7 @@ fn push_autodetected_extension(
         name,
         kind: SourceSetKind::Extension,
         path,
+        declared: false,
         default_format: None,
         depends_on: Some(Vec::new()),
     });
@@ -1332,6 +1396,7 @@ fn open_probe_directory(
                 directory,
             })),
             SelectionDirectoryObservation::AbsentOrWrongKind => Ok(None),
+            SelectionDirectoryObservation::PermissionDenied(reason) => Err(reason),
         };
     }
     if state.require_nofollow_source_probe_route {
@@ -1369,6 +1434,7 @@ fn open_extension_container(
                 directory,
             })),
             SelectionDirectoryObservation::AbsentOrWrongKind => Ok(None),
+            SelectionDirectoryObservation::PermissionDenied(reason) => Err(reason),
         };
     }
     if !state.require_nofollow_source_probe_route {
@@ -1620,17 +1686,11 @@ fn detect_source_set_format(
     source_set: ConfigSourceSet,
     state: &mut SourceMapDiscoveryState,
     checkpoint: &mut dyn FnMut() -> Result<(), String>,
-) -> Result<ProjectSourceSet, String> {
+) -> Result<ProjectSourceSet, SourceMapDiscoveryError> {
     let source_root = workspace_root.join(&source_set.path);
     let mut format_probe_error = None;
     let (platform_evidence, edt_evidence) = if state.captures_actor_evidence() {
-        actor_format_evidence(
-            workspace_root,
-            &source_root,
-            source_set.kind,
-            state,
-            checkpoint,
-        )?
+        actor_format_evidence(workspace_root, &source_root, &source_set, state, checkpoint)?
     } else if state.require_nofollow_source_probe_route {
         match health_format_evidence(
             workspace_root,
@@ -1710,10 +1770,10 @@ fn detect_source_set_format(
 fn actor_format_evidence(
     workspace_root: &Path,
     source_root: &Path,
-    kind: SourceSetKind,
+    source_set: &ConfigSourceSet,
     state: &mut SourceMapDiscoveryState,
     checkpoint: &mut dyn FnMut() -> Result<(), String>,
-) -> Result<(Vec<String>, Vec<String>), String> {
+) -> Result<(Vec<String>, Vec<String>), SourceMapDiscoveryError> {
     checkpoint()?;
     let configured_path = PathBuf::from(path_relative_to(
         workspace_root,
@@ -1729,6 +1789,17 @@ fn actor_format_evidence(
             SelectionDirectoryObservation::Present(directory) => directory,
             SelectionDirectoryObservation::AbsentOrWrongKind => {
                 return Ok((Vec::new(), Vec::new()));
+            }
+            SelectionDirectoryObservation::PermissionDenied(reason) => {
+                return Err(if source_set.declared {
+                    SourceMapDiscoveryError::DeclaredSourceRootUnreadable {
+                        source_set: source_set.name.clone(),
+                        path: source_set.path.clone(),
+                        reason,
+                    }
+                } else {
+                    SourceMapDiscoveryError::Discovery(reason)
+                });
             }
         }
     };
@@ -1776,6 +1847,7 @@ fn actor_format_evidence(
         }
     }
 
+    let kind = source_set.kind;
     if matches!(
         kind,
         SourceSetKind::ExternalProcessor | SourceSetKind::ExternalReport
@@ -2382,7 +2454,7 @@ pub mod test_support {
             root: &Path,
             checkpoint: &mut dyn FnMut() -> Result<(), String>,
         ) -> Result<ProjectSourceMap, String> {
-            discover_project_source_map_internal(root, checkpoint, &mut self.0)
+            discover_project_source_map_internal(root, checkpoint, &mut self.0).map_err(Into::into)
         }
         pub fn snapshot_input(
             &mut self,
@@ -2391,6 +2463,7 @@ pub mod test_support {
             checkpoint: &mut dyn FnMut() -> Result<(), String>,
         ) -> Result<Option<Vec<u8>>, String> {
             snapshot_project_map_input(path, read_contents, &mut self.0, checkpoint)
+                .map_err(Into::into)
         }
     }
 }

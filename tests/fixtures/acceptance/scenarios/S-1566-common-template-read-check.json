@@ -296,6 +296,10 @@
       ],
       "assertions": [
         {
+          "pointer": "/data/at",
+          "eq": "main:CommonTemplate.Print"
+        },
+        {
           "pointer": "/data/diagnosticCount",
           "eq": 0
         }

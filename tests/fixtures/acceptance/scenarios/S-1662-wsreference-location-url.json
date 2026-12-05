@@ -269,6 +269,10 @@
       ],
       "assertions": [
         {
+          "pointer": "/data/at",
+          "eq": "main:WSReference.Probe"
+        },
+        {
           "pointer": "/data/status",
           "eq": "readable"
         },

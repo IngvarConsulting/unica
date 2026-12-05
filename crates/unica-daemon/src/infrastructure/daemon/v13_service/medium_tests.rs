@@ -2225,6 +2225,7 @@ fn a_text_search_hit_opens_the_narrowest_body_line_address() {
 /// right after apply does not refuse the search. An unreadable entry the
 /// search does need is named in the refusal.
 /// rule: INV.APP.LITERAL-SEARCH
+/// rule: INV.WIRE.SEARCH-IO-DIAGNOSTIC
 #[test]
 fn literal_search_skips_publication_artifacts_and_names_an_unreadable_entry() {
     use unica_execution::invocation_store::ToolIdentity;
@@ -2235,7 +2236,7 @@ fn literal_search_skips_publication_artifacts_and_names_an_unreadable_entry() {
     struct Unlocked(Vec<std::path::PathBuf>);
     impl Drop for Unlocked {
         fn drop(&mut self) {
-            for path in &self.0 {
+            for path in self.0.iter().rev() {
                 let _ = set_unix_mode_for_test(path, 0o755);
             }
         }
@@ -2306,6 +2307,8 @@ fn literal_search_skips_publication_artifacts_and_names_an_unreadable_entry() {
     ] {
         let refused = search(engine);
         assert!(!refused.ok, "{engine:?}: {refused:?}");
+        assert!(refused.data.is_none(), "{engine:?}: {refused:?}");
+        assert_eq!(refused.diagnostics.len(), 1, "{engine:?}: {refused:?}");
         assert_eq!(refused.diagnostics[0]["code"], "provider_unavailable");
         assert!(
             refused.diagnostics[0]["message"]
@@ -2314,6 +2317,20 @@ fn literal_search_skips_publication_artifacts_and_names_an_unreadable_entry() {
             "{engine:?}: {refused:?}"
         );
     }
+
+    let scope_directory = ext.parent().unwrap().to_path_buf();
+    set_unix_mode_for_test(&scope_directory, 0o000).unwrap();
+    unlocked.0.push(scope_directory);
+    let refused = search(TextEngine::Walk);
+    assert!(!refused.ok, "{refused:?}");
+    assert!(refused.data.is_none(), "{refused:?}");
+    assert_eq!(refused.diagnostics[0]["code"], "provider_unavailable");
+    assert!(
+        refused.diagnostics[0]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("could not open the scope subtree")),
+        "{refused:?}"
+    );
 }
 
 /// rule: INV.WIRE.RESOLVED-SOURCE-LOCATION
