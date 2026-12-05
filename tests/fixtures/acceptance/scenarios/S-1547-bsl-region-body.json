@@ -1,0 +1,696 @@
+{
+  "id": "S-1547-bsl-region-body",
+  "issue": 1547,
+  "area": "Код BSL",
+  "task": "Открыть текст области BSL по опубликованной ветви, сверить абсолютные строки и CRLF с исходным файлом, проверить вложенность и границы.",
+  "workspace": "tests/fixtures/acceptance/workspace-region-body",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Module.ManagedApplication.Region"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Module.ManagedApplication.Region.ОписаниеПеременных"
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "main:Module.ManagedApplication.Region.Обработчики"
+        },
+        {
+          "pointer": "/data/items/3/at",
+          "eq": "main:Module.ManagedApplication.Region.Пустая"
+        },
+        {
+          "pointer": "/data/items/4/addressable",
+          "eq": false
+        },
+        {
+          "pointer": "/data/items/5/addressable",
+          "eq": false
+        }
+      ],
+      "captures": {
+        "vars": {
+          "pointer": "/data/items/0/at"
+        },
+        "outer": {
+          "pointer": "/data/items/1/at"
+        },
+        "empty": {
+          "pointer": "/data/items/3/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.vars"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Module.ManagedApplication.Region.ОписаниеПеременных"
+        },
+        {
+          "pointer": "/data/props/line",
+          "eq": 9
+        },
+        {
+          "pointer": "/data/props/endLine",
+          "eq": 38
+        },
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "main:Module.ManagedApplication.Region.ОписаниеПеременных.Body"
+        },
+        {
+          "pointer": "/data/branches/0/count",
+          "eq": 30
+        },
+        {
+          "pointer": "/data/can",
+          "eq": []
+        },
+        {
+          "pointer": "/data/props/methods",
+          "eq": []
+        },
+        {
+          "pointer": "/data/items",
+          "eq": []
+        }
+      ],
+      "captures": {
+        "varsBody": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.varsBody"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Module.ManagedApplication.Region.ОписаниеПеременных.Body"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Body"
+        },
+        {
+          "pointer": "/data/can",
+          "eq": []
+        },
+        {
+          "pointer": "/sourceText",
+          "eq": "#Область ОписаниеПеременных\r\n\t// Переменные приложения.\r\n\r\nПерем ТекущееЗначение;\r\nПерем Состояние;\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\t// Последняя строка данных области.\r\n#КонецОбласти\r\n"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Ext/ManagedApplicationModule.bsl",
+          "kind": "sha256",
+          "eq": "17db29b3e2b5bb0873e51b4421aee1e1e154e6d98a5008443089001822a5bd3e"
+        }
+      ]
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "at": "$capture.vars"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Module.ManagedApplication.Region.ОписаниеПеременных"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Region"
+        },
+        {
+          "pointer": "/data/path",
+          "eq": "Ext/ManagedApplicationModule.bsl"
+        },
+        {
+          "pointer": "/data/lines",
+          "eq": {
+            "state": "range",
+            "from": 9,
+            "to": 38
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "at": "$capture.varsBody"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Module.ManagedApplication.Region.ОписаниеПеременных.Body"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Body"
+        },
+        {
+          "pointer": "/data/path",
+          "eq": "Ext/ManagedApplicationModule.bsl"
+        },
+        {
+          "pointer": "/data/lines",
+          "eq": {
+            "state": "range",
+            "from": 9,
+            "to": 38
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Module.ManagedApplication.Region.ОписаниеПеременных.Body#L11"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Module.ManagedApplication.Region.ОписаниеПеременных.Body#L11"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Body"
+        },
+        {
+          "pointer": "/data/can",
+          "eq": []
+        },
+        {
+          "pointer": "/sourceText",
+          "eq": "\r\n"
+        },
+        {
+          "pointer": "/data/props/lines",
+          "eq": {
+            "state": "range",
+            "from": 11,
+            "to": 11
+          }
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Ext/ManagedApplicationModule.bsl",
+          "kind": "sha256",
+          "eq": "17db29b3e2b5bb0873e51b4421aee1e1e154e6d98a5008443089001822a5bd3e"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Module.ManagedApplication.Region.ОписаниеПеременных.Body#L10-L12"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Module.ManagedApplication.Region.ОписаниеПеременных.Body#L10-L12"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Body"
+        },
+        {
+          "pointer": "/data/can",
+          "eq": []
+        },
+        {
+          "pointer": "/sourceText",
+          "eq": "\t// Переменные приложения.\r\n\r\nПерем ТекущееЗначение;\r\n"
+        },
+        {
+          "pointer": "/data/props/lines",
+          "eq": {
+            "state": "range",
+            "from": 10,
+            "to": 12
+          }
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Ext/ManagedApplicationModule.bsl",
+          "kind": "sha256",
+          "eq": "17db29b3e2b5bb0873e51b4421aee1e1e154e6d98a5008443089001822a5bd3e"
+        }
+      ]
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "at": "main:Module.ManagedApplication.Region.ОписаниеПеременных.Body#L10-L12"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Module.ManagedApplication.Region.ОписаниеПеременных.Body#L10-L12"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Body"
+        },
+        {
+          "pointer": "/data/path",
+          "eq": "Ext/ManagedApplicationModule.bsl"
+        },
+        {
+          "pointer": "/data/lines",
+          "eq": {
+            "state": "range",
+            "from": 10,
+            "to": 12
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Module.ManagedApplication.Region.ОписаниеПеременных.Body#L8-L9"
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: Body line selector is outside this Body; use absolute file lines within its bounds"
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "at": "main:Module.ManagedApplication.Region.ОписаниеПеременных.Body#L38-L39"
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: Body line selector is outside this Body; use absolute file lines within its bounds"
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.outer"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Module.ManagedApplication.Region.Обработчики"
+        },
+        {
+          "pointer": "/data/props/line",
+          "eq": 41
+        },
+        {
+          "pointer": "/data/props/endLine",
+          "eq": 51
+        },
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "main:Module.ManagedApplication.Region.Обработчики.Body"
+        },
+        {
+          "pointer": "/data/branches/0/count",
+          "eq": 11
+        },
+        {
+          "pointer": "/data/can",
+          "eq": []
+        }
+      ],
+      "captures": {
+        "outerBody": {
+          "pointer": "/data/branches/0/at"
+        },
+        "inner": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.outerBody"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Module.ManagedApplication.Region.Обработчики.Body"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Body"
+        },
+        {
+          "pointer": "/data/can",
+          "eq": []
+        },
+        {
+          "pointer": "/sourceText",
+          "eq": "#Область Обработчики\r\nПроцедура Первый()\r\n\tВозврат;\r\nКонецПроцедуры\r\n\r\n#Область Вложенная\r\n\t// Вложенный комментарий.\r\nПроцедура Второй()\r\nКонецПроцедуры\r\n#КонецОбласти\r\n#КонецОбласти\r\n"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Ext/ManagedApplicationModule.bsl",
+          "kind": "sha256",
+          "eq": "17db29b3e2b5bb0873e51b4421aee1e1e154e6d98a5008443089001822a5bd3e"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.inner"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Module.ManagedApplication.Region.Обработчики.Region.Вложенная"
+        },
+        {
+          "pointer": "/data/props/line",
+          "eq": 46
+        },
+        {
+          "pointer": "/data/props/endLine",
+          "eq": 50
+        },
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "main:Module.ManagedApplication.Region.Обработчики.Region.Вложенная.Body"
+        },
+        {
+          "pointer": "/data/branches/0/count",
+          "eq": 5
+        },
+        {
+          "pointer": "/data/can",
+          "eq": []
+        }
+      ],
+      "captures": {
+        "innerBody": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.innerBody"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Module.ManagedApplication.Region.Обработчики.Region.Вложенная.Body"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Body"
+        },
+        {
+          "pointer": "/data/can",
+          "eq": []
+        },
+        {
+          "pointer": "/sourceText",
+          "eq": "#Область Вложенная\r\n\t// Вложенный комментарий.\r\nПроцедура Второй()\r\nКонецПроцедуры\r\n#КонецОбласти\r\n"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Ext/ManagedApplicationModule.bsl",
+          "kind": "sha256",
+          "eq": "17db29b3e2b5bb0873e51b4421aee1e1e154e6d98a5008443089001822a5bd3e"
+        }
+      ]
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "at": "$capture.innerBody"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Module.ManagedApplication.Region.Обработчики.Region.Вложенная.Body"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Body"
+        },
+        {
+          "pointer": "/data/path",
+          "eq": "Ext/ManagedApplicationModule.bsl"
+        },
+        {
+          "pointer": "/data/lines",
+          "eq": {
+            "state": "range",
+            "from": 46,
+            "to": 50
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.empty"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Module.ManagedApplication.Region.Пустая"
+        },
+        {
+          "pointer": "/data/props/line",
+          "eq": 52
+        },
+        {
+          "pointer": "/data/props/endLine",
+          "eq": 53
+        },
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "main:Module.ManagedApplication.Region.Пустая.Body"
+        },
+        {
+          "pointer": "/data/branches/0/count",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/can",
+          "eq": []
+        },
+        {
+          "pointer": "/data/props/methods",
+          "eq": []
+        },
+        {
+          "pointer": "/data/items",
+          "eq": []
+        }
+      ],
+      "captures": {
+        "emptyBody": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.emptyBody"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Module.ManagedApplication.Region.Пустая.Body"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Body"
+        },
+        {
+          "pointer": "/data/can",
+          "eq": []
+        },
+        {
+          "pointer": "/sourceText",
+          "eq": "#Область Пустая\r\n#КонецОбласти\r\n"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Ext/ManagedApplicationModule.bsl",
+          "kind": "sha256",
+          "eq": "17db29b3e2b5bb0873e51b4421aee1e1e154e6d98a5008443089001822a5bd3e"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Module.ManagedApplication.Region.Последняя.Body"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Module.ManagedApplication.Region.Последняя.Body"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Body"
+        },
+        {
+          "pointer": "/data/can",
+          "eq": []
+        },
+        {
+          "pointer": "/sourceText",
+          "eq": "#Область Последняя\r\n#КонецОбласти"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Ext/ManagedApplicationModule.bsl",
+          "kind": "sha256",
+          "eq": "17db29b3e2b5bb0873e51b4421aee1e1e154e6d98a5008443089001822a5bd3e"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Module.ManagedApplication.Region.Повтор.Body"
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "not_found: region `main:Module.ManagedApplication.Region.Повтор` was not found"
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "at": "main:Module.ManagedApplication.Region.Повтор.Body"
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "not_found: region `main:Module.ManagedApplication.Region.Повтор` was not found"
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Module.ExternalConnection.Region.Missing.Body"
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "not_found: region `main:Module.ExternalConnection.Region.Missing` was not found"
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Module.Session.Region.Незакрытая.Body"
+      },
+      "expect": [
+        "provider"
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/detailCode",
+          "eq": "source_unreadable"
+        },
+        {
+          "pointer": "/next/0/args/at",
+          "eq": "main:Module.Session.Body"
+        },
+        {
+          "pointer": "/sourceText",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Module.Session.Body"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/sourceText",
+          "eq": "#Область Незакрытая\n\t// Нет закрывающей директивы.\n"
+        }
+      ]
+    }
+  ]
+}

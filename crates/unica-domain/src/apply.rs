@@ -2124,6 +2124,16 @@ mod tests {
                 "main:Document.Order.Module.Object.Region.Main",
                 false,
             ),
+            (
+                "code.replace",
+                "main:Document.Order.Module.Object.Region.Main.Region.Nested.Body",
+                false,
+            ),
+            (
+                "code.insert",
+                "main:Module.ManagedApplication.Region.Main.Body",
+                false,
+            ),
             // Метод HTTP-сервиса — член метаданных, не метод модуля.
             (
                 "code.replace",

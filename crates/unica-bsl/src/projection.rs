@@ -569,7 +569,12 @@ impl ModuleProjectionSet {
     /// Текст `Method.<имя>.Body`: строки от документирующего комментария до
     /// строки окончания метода включительно, каждая со своим разделителем.
     pub fn method_text(&self, method: &MethodProjection) -> &str {
-        line_span(&self.source, method.text_from_line, method.to_line)
+        self.source_line_span(method.text_from_line, method.to_line)
+    }
+
+    /// Абсолютные строки исходника включительно, каждая со своим разделителем.
+    pub fn source_line_span(&self, from: usize, to: usize) -> &str {
+        line_span(&self.source, from, to)
     }
 
     pub const fn summary(&self) -> &ModuleSummary {

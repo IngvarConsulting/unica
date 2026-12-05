@@ -104,6 +104,13 @@ pub struct FormatReexport {
 pub enum FormatReexportKind {
     /// The set is exported in `actual`, older than every writable format.
     Old { actual: String },
+    /// An addressed owner's XML is old, but the retained set root proves a
+    /// writable format. Re-exporting the set keeps that format.
+    OldOwner {
+        actual: String,
+        owner: unica_address::source_target::MetadataAddress,
+        set_format: String,
+    },
     /// The roots of the set record two writable formats: the set's own and
     /// `other`.
     Mixed { set_format: String, other: String },

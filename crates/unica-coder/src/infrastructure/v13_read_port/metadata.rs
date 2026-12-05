@@ -4,7 +4,9 @@ use super::{
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::Arc;
+use unica_address::address::QualifiedAddress;
 use unica_address::source_target::MetadataAddress;
+use unica_metadata::read_codec::{FunctionalLinkFacts, FunctionalLinkKind, ReadFinding};
 use unica_metadata::{MetaPredefinedItemsData, MetadataKind};
 use unica_refusal::{RefusalCode, RefusalDetail};
 use unica_source_contract::SourceSetKind;
@@ -381,6 +383,33 @@ impl ProviderReadAuthority {
                     } else {
                         payload["unreadable"] = json!([finding]);
                     }
+                }
+            }
+        }
+        if let Some(kind) = FunctionalLinkKind::from_owner(evidence.artifact_kind()) {
+            let key = kind.payload_key();
+            let facts = crate::infrastructure::family_codecs::metadata_read_codec()
+                .functional_links(&descriptor, target, &self.source_set)
+                .unwrap_or_else(|message| FunctionalLinkFacts {
+                    targets: None,
+                    unreadable: vec![ReadFinding {
+                        field: format!("relations.{key}"),
+                        message,
+                    }],
+                });
+            let targets = facts.targets.map(|targets| {
+                targets
+                    .iter()
+                    .map(QualifiedAddress::logical_path)
+                    .collect::<Vec<_>>()
+            });
+            payload["relations"][key] = json!(targets);
+            for finding in facts.unreadable {
+                let finding = json!({"field": finding.field, "message": finding.message});
+                if let Some(unreadable) = payload["unreadable"].as_array_mut() {
+                    unreadable.push(finding);
+                } else {
+                    payload["unreadable"] = json!([finding]);
                 }
             }
         }

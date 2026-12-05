@@ -1143,11 +1143,11 @@ fn canonical_apply_refuses_inexact_export_format_and_offers_platform_reexport() 
             assert_eq!(choice.code, "source.format_old");
             assert_eq!(
                 choice.question,
-                "Набор «main» выгружен в формате 2.19. Правки доступны с формата 2.20 (платформа 8.3.27)."
+                "XML владельца «main:Catalog.Products» записан в формате 2.19. Текущий формат набора «main» — 2.20 (платформа 8.3.27)."
             );
             assert_eq!(choice.options.len(), 1);
             let option = &choice.options[0];
-            assert_eq!(option.title, "Перевыгрузить набор в формате 2.20");
+            assert_eq!(option.title, "Перевыгрузить весь набор в формате 2.20");
             assert_eq!(
                 option.description,
                 "файлы набора перезапишутся, несохранённые правки в них пропадут"
@@ -1213,6 +1213,94 @@ fn canonical_apply_refuses_inexact_export_format_and_offers_platform_reexport() 
             "{raw}"
         );
     }
+}
+
+/// rule: INV.SOURCE.WRITABLE-PROFILE
+/// rule: INV.MCP.HUMAN-CHOICE
+#[test]
+fn old_owner_reexport_choice_keeps_the_proved_set_format() {
+    let fixture = Fixture::new("workspace-old-xml-owner");
+    let edit = |name| {
+        json!({
+            "at": format!("main:Catalog.{name}.Module.Manager"),
+            "ops": [{"op":"code.insert","args":{
+                "text":"\nProcedure PreparedProcedure()\nEndProcedure\n"
+            }}],
+        })
+    };
+    let args = edit("OldOwner");
+    let before = unica_workspace::test_support::tree_snapshot(&fixture.source);
+    let daemon = runtime();
+    let refused = call(&daemon, &fixture, ToolIdentity::Apply, args.clone());
+    assert!(!refused.ok, "{refused:?}");
+    assert_eq!(refused.diagnostics[0]["code"], "invalid_source");
+    assert!(refused.diagnostics[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("Catalogs/OldOwner.xml"));
+    assert!(refused.data.is_none(), "{refused:?}");
+    assert!(refused.changed.is_empty() && refused.artifacts.is_empty());
+    let choice = refused.human_choice.as_deref().expect("offered choice");
+    assert_eq!(choice.code, "source.format_old");
+    assert_eq!(
+        choice.data,
+        Some(json!({
+            "sourceSet":"main",
+            "owner":"main:Catalog.OldOwner",
+            "format":"2.7",
+            "targetFormat":"2.21",
+            "platformLine":"8.5.1",
+            "scope":"sourceSet",
+        }))
+    );
+    assert!(choice.question.contains("main:Catalog.OldOwner"));
+    assert!(!choice.question.contains("Catalogs/OldOwner.xml"));
+    assert!(!choice.proceeds_unasked);
+    let [option] = choice.options.as_slice() else {
+        panic!("one target format: {choice:?}");
+    };
+    assert!(option.title.contains("весь набор"));
+    assert!(option.title.contains("2.21"));
+    assert!(option.description.contains("файлы набора перезапишутся"));
+    assert_eq!(option.tool, "unica.apply");
+    assert!(option.then.is_empty());
+    let mut args_with_consent = option.arguments.clone();
+    assert_eq!(
+        args_with_consent.remove(unica_execution_contract::invocation::HUMAN_REEXPORT_KEY),
+        Some(json!({"sourceSet":"main","format":"2.21"})),
+    );
+    assert_eq!(Value::Object(args_with_consent), args);
+
+    let preview = call(&daemon, &fixture, ToolIdentity::Apply, edit("CurrentOwner"));
+    assert!(preview.ok, "{preview:?}");
+    assert!(preview.human_choice.is_none());
+    let preview = preview.data.expect("saved plan");
+    assert_eq!(preview["mode"], "preview");
+    assert!(preview["executionToken"].is_string());
+    assert_eq!(
+        unica_workspace::test_support::tree_snapshot(&fixture.source),
+        before
+    );
+
+    rewrite(
+        &fixture.source.join("Configuration.xml"),
+        r#"version="2.21""#,
+        r#"version="2.19""#,
+    );
+    let before = unica_workspace::test_support::tree_snapshot(&fixture.source);
+    let old_root = call(&runtime(), &fixture, ToolIdentity::Apply, args);
+    let choice = old_root.human_choice.as_deref().expect("old set choice");
+    assert_eq!(choice.code, "source.format_old");
+    assert_eq!(
+        choice.data,
+        Some(
+            json!({"sourceSet":"main","format":"2.19","targetFormat":"2.20","platformLine":"8.3.27"})
+        ),
+    );
+    assert_eq!(
+        unica_workspace::test_support::tree_snapshot(&fixture.source),
+        before
+    );
 }
 
 /// The answer to the format question is one call that re-exports the set and

@@ -9,6 +9,8 @@ pub(crate) mod form_resource;
 pub(crate) mod metadata;
 
 use crate::domain::apply::ApplyRequest;
+use std::path::{Path, PathBuf};
+use unica_address::source_target::MetadataAddress;
 use unica_operations::OperationDescriptor;
 use unica_operations::OperationFamily;
 use unica_source_contract::proposal::{
@@ -58,6 +60,8 @@ fn raised_compatibility_mode(
     raised
 }
 
+const SET_ROOT_DESCRIPTOR: &str = "Configuration.xml";
+
 fn refuse_targets_outside_writable_profile(
     request: &ApplyRequest,
     binding: &ProviderRootBinding,
@@ -74,13 +78,13 @@ fn refuse_targets_outside_writable_profile(
     for target in
         std::iter::once(request.at()).chain(request.ops().iter().map(|operation| operation.at()))
     {
-        for relative in writable_profile_owner_chain(target, binding.source_kind()) {
+        for (relative, owner) in writable_profile_owner_chain(target, binding.source_kind()) {
             if seen.insert(relative.clone()) {
-                owner_chain.push(relative);
+                owner_chain.push((relative, owner));
             }
         }
     }
-    for relative in owner_chain {
+    for (relative, owner) in owner_chain {
         let Some(bytes) = staged
             .read(&relative)
             .map_err(|error| ApplyPlanError::staging(error, at.clone()))?
@@ -91,7 +95,21 @@ fn refuse_targets_outside_writable_profile(
         let finding = crate::infrastructure::format_guard::classify_staged_platform_xml_root_in_set(
             &relative, &bytes, set_format,
         );
-        require_writable_root(finding, binding.source_set_name(), set_format, &at)?;
+        let old_owner = owner.as_ref().and_then(|owner| {
+            (finding.as_ref()?.code == "formatMigrationAvailable")
+                .then(|| staged.original_image(Path::new(SET_ROOT_DESCRIPTOR)))
+                .flatten()
+                .and_then(crate::infrastructure::format_guard::writable_staged_configuration_format)
+                .filter(|format| Some(*format) == set_format)
+                .map(|format| (owner, format))
+        });
+        require_writable_root(
+            finding,
+            binding.source_set_name(),
+            set_format,
+            old_owner,
+            &at,
+        )?;
     }
     Ok(())
 }
@@ -100,15 +118,23 @@ pub(crate) fn require_writable_root(
     finding: Option<crate::infrastructure::format_guard::StagedRootFormatFinding>,
     source_set: &str,
     set_format: Option<&str>,
+    old_owner: Option<(&MetadataAddress, &str)>,
     at: &str,
 ) -> Result<(), ApplyPlanError> {
     if let Some(finding) = finding {
         // An older or mixed export the person may re-export in a writable
         // format (INV.SOURCE.WRITABLE-PROFILE); other findings have no way out.
-        let reexport = match (finding.code, finding.actual.clone(), set_format) {
-            ("formatMigrationAvailable", Some(actual), _) => {
-                Some(unica_source_contract::proposal::FormatReexportKind::Old { actual })
-            }
+        let reexport = match (finding.code, finding.actual, set_format) {
+            ("formatMigrationAvailable", Some(actual), _) => Some(match old_owner {
+                Some((owner, format)) => {
+                    unica_source_contract::proposal::FormatReexportKind::OldOwner {
+                        actual,
+                        owner: owner.clone(),
+                        set_format: format.to_owned(),
+                    }
+                }
+                None => unica_source_contract::proposal::FormatReexportKind::Old { actual },
+            }),
             ("formatVersionMixed", Some(other), Some(set_format)) => {
                 Some(unica_source_contract::proposal::FormatReexportKind::Mixed {
                     set_format: set_format.to_string(),
@@ -1202,9 +1228,8 @@ pub(crate) fn support_owner_relative(
 fn writable_profile_owner_chain(
     at: &unica_address::address::QualifiedAddress,
     source_kind: SourceSetKind,
-) -> Vec<std::path::PathBuf> {
+) -> Vec<(PathBuf, Option<MetadataAddress>)> {
     use unica_address::address::NodeKind;
-    use unica_address::source_target::MetadataAddress;
     use unica_source_designer::layout::{attached_resource_relative, metadata_descriptor_relative};
 
     let mut chain = Vec::new();
@@ -1212,7 +1237,7 @@ fn writable_profile_owner_chain(
         source_kind,
         SourceSetKind::Configuration | SourceSetKind::Extension
     ) {
-        chain.push(std::path::PathBuf::from("Configuration.xml"));
+        chain.push((PathBuf::from(SET_ROOT_DESCRIPTOR), None));
     }
     let segments = at.segments();
     let Some(owner) = segments.first() else {
@@ -1229,7 +1254,7 @@ fn writable_profile_owner_chain(
         return chain;
     };
     if let Ok(descriptor) = metadata_descriptor_relative(&owner_address, source_kind) {
-        chain.push(descriptor);
+        chain.push((descriptor, Some(owner_address.clone())));
     }
     let owner_resource = match owner.kind() {
         NodeKind::Role => Some("Rights.xml"),
@@ -1239,7 +1264,7 @@ fn writable_profile_owner_chain(
     };
     if let Some(resource) = owner_resource {
         if let Ok(content) = attached_resource_relative(&owner_address, resource, source_kind) {
-            chain.push(content);
+            chain.push((content, Some(owner_address.clone())));
         }
     }
     if let Some(nested) = segments.get(1) {
@@ -1252,12 +1277,12 @@ fn writable_profile_owner_chain(
             let nested_path = format!("{owner_path}.{}.{nested_name}", nested.kind().as_str());
             if let Ok(nested_address) = MetadataAddress::parse_logical(&nested_path) {
                 if let Ok(wrapper) = metadata_descriptor_relative(&nested_address, source_kind) {
-                    chain.push(wrapper);
+                    chain.push((wrapper, Some(nested_address.clone())));
                 }
                 if let Ok(content) =
                     attached_resource_relative(&nested_address, resource, source_kind)
                 {
-                    chain.push(content);
+                    chain.push((content, Some(nested_address)));
                 }
             }
         }

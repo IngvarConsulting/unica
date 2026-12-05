@@ -41,8 +41,9 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use unica_address::address::{AddressSegment, NodeKind, QualifiedAddress};
-use unica_address::module_routes::ModuleRole;
-use unica_address::module_routes::ModuleRouteKind;
+use unica_address::module_routes::{
+    is_named_region_path, is_region_body, ModuleRole, ModuleRouteKind,
+};
 use unica_address::source_target::MetadataAddress;
 #[cfg(any(test, feature = "test-support"))]
 use unica_address::source_target::SourceTarget;
@@ -1714,10 +1715,17 @@ fn module_projection_view_data(
                 .map(region_item_value)
                 .collect(),
         ),
+        (NodeKind::Region, _, _) if is_region_body(suffix) => {
+            let (from, to) = region_body_bounds(requested, projections)?;
+            module_text(
+                requested,
+                projections.source_line_span(from, to),
+                from,
+                projections.source_text(),
+            )
+        }
         (NodeKind::Region, _, _) => {
-            let region = projections
-                .region(&requested.to_string())
-                .map_err(|error| ViewError::new(RefusalCode::NotFound, error.to_string()))?;
+            let region = find_region(projections, requested)?;
             Ok(NodeViewData::Collection(region_contents(
                 requested,
                 region,
@@ -1983,8 +1991,39 @@ fn method_node_value(method: &MethodProjection, binding_count: usize, notify: bo
     serde_json::to_value(method_node(method, binding_count, notify)).unwrap_or(Value::Null)
 }
 
+// resource-limit-excluded: объяснение недоказанной границы области, не ресурсный предел
+const UNCLOSED_REGION_LIMIT: &str =
+    "region Body is unavailable because its closing directive was not found";
+
+fn find_region<'a>(
+    projections: &'a ModuleProjectionSet,
+    at: &QualifiedAddress,
+) -> Result<&'a RegionProjection, ViewError> {
+    projections
+        .region(&at.to_string())
+        .map_err(|error| ViewError::new(RefusalCode::NotFound, error.to_string()))
+}
+
+fn region_body_bounds(
+    requested: &QualifiedAddress,
+    projections: &ModuleProjectionSet,
+) -> Result<(usize, usize), ViewError> {
+    let region_at = requested.prefix(requested.segments().len() - 1);
+    let region = find_region(projections, &region_at)?;
+    let end = region.end_line.ok_or_else(|| {
+        let mut error = ViewError::detailed(RefusalDetail::SourceUnreadable, UNCLOSED_REGION_LIMIT);
+        error.set_next(json!({
+            "tool": "unica.view",
+            "args": {"at": format!("{}.Body", projections.summary().at)},
+            "reason": "Read the module source around the unclosed region"
+        }));
+        error
+    })?;
+    Ok((region.line, end))
+}
+
 fn region_node(requested: &QualifiedAddress, region: &RegionProjection) -> NodeView {
-    NodeView::new(
+    let node = NodeView::new(
         requested.to_string(),
         NodeKind::Region.as_str(),
         region.name.as_deref().unwrap_or("Region"),
@@ -1994,7 +2033,14 @@ fn region_node(requested: &QualifiedAddress, region: &RegionProjection) -> NodeV
             ("methods".to_string(), json!(region.methods)),
             ("children".to_string(), json!(region.children)),
         ]),
-    )
+    );
+    match region.end_line {
+        Some(end) => node.with_branch(BranchRef::new(
+            format!("{requested}.Body"),
+            end - region.line + 1,
+        )),
+        None => node.with_limits(vec![UNCLOSED_REGION_LIMIT.to_string()]),
+    }
 }
 
 fn region_contents(
@@ -2024,7 +2070,10 @@ fn region_contents(
             limits.insert(format!("method address `{at}` is ambiguous"));
         }
     }
-    CollectionView::new(node.with_limits(limits.into_iter().collect()), items)
+    CollectionView::new(
+        node.with_additional_limits(limits.into_iter().collect()),
+        items,
+    )
 }
 
 fn region_item_value(region: &RegionProjection) -> Value {
