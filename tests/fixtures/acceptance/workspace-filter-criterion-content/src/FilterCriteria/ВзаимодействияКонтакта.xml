@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"
+    xmlns:xr="http://v8.1c.ru/8.3/xcf/readable"
+    xmlns:v8="http://v8.1c.ru/8.1/data/core"
+    xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.20">
+<FilterCriterion uuid="d6fd598e-d3ed-52e4-8c05-263e29af7ed1">
+    <Properties>
+        <Name>ВзаимодействияКонтакта</Name>
+        <Synonym>
+            <v8:item>
+                <v8:lang>ru</v8:lang>
+                <v8:content>Взаимодействия контакта</v8:content>
+            </v8:item>
+        </Synonym>
+        <Type>
+            <v8:Type>xs:string</v8:Type>
+        </Type>
+        <UseStandardCommands>true</UseStandardCommands>
+        <Content>
+            <xr:Item xsi:type="xr:MDObjectRef">Document.Встреча.TabularSection.Участники.Attribute.Контакт</xr:Item>
+            <xr:Item xsi:type="xr:MDObjectRef">Document.ЗапланированноеВзаимодействие.TabularSection.Участники.Attribute.Контакт</xr:Item>
+            <xr:Item xsi:type="xr:MDObjectRef">Document.ТелефонныйЗвонок.Attribute.АбонентКонтакт</xr:Item>
+            <xr:Item xsi:type="xr:MDObjectRef">Document.ЭлектронноеПисьмоВходящее.Attribute.ОтправительКонтакт</xr:Item>
+            <xr:Item xsi:type="xr:MDObjectRef">Document.ЭлектронноеПисьмоИсходящее.TabularSection.ПолучателиПисьма.Attribute.Контакт</xr:Item>
+        </Content>
+    </Properties>
+    <ChildObjects/>
+</FilterCriterion>
+</MetaDataObject>

@@ -1,0 +1,80 @@
+{
+  "id": "S-1615-filter-criterion-native-empty",
+  "issue": 1615,
+  "area": "Метаданные",
+  "workspace": "tests/fixtures/acceptance/workspace-all-kinds",
+  "task": "В нативной выгрузке с явным <Content/> прочитать UseStandardCommands и открыть обнаруженную пустую Relation, сохранив Synonym, Type и ветвь Module.",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:FilterCriterion.Probe"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Synonym",
+          "eq": "ru = 'Взаимодействия контакта'"
+        },
+        {
+          "pointer": "/data/props/Type/variants/0",
+          "eq": {
+            "kind": "string",
+            "length": 20,
+            "allowedLength": "variable"
+          }
+        },
+        {
+          "pointer": "/data/props/UseStandardCommands",
+          "eq": true
+        },
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "main:FilterCriterion.Probe.Relation"
+        },
+        {
+          "pointer": "/data/branches/0/count",
+          "eq": 0
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        },
+        {
+          "pointer": "/data/branches/1/at",
+          "eq": "main:FilterCriterion.Probe.Module"
+        }
+      ],
+      "captures": {
+        "relation": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.relation"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:FilterCriterion.Probe.Relation"
+        },
+        {
+          "pointer": "/data/items",
+          "eq": []
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ]
+    }
+  ]
+}

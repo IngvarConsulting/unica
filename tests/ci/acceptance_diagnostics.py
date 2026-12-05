@@ -44,6 +44,10 @@ def configure_case(source: Path, case: str) -> None:
     elif case == "precedence":
         (source / CONFIG_NAMES[0]).write_text("[analysis]\n", encoding="utf-8")
         (source / CONFIG_NAMES[1]).write_text(json.dumps({"analysis": {"ignoredAuthors": [AUTHOR]}}), encoding="utf-8")
+    elif case == "source-exclusion":
+        (source / CONFIG_NAMES[0]).write_text(
+            '[source]\nexclude_globs = ["CommonModules/**/Module.bsl"]\n', encoding="utf-8"
+        )
     else:
         raise ValueError(f"unsupported diagnostic case {case!r}")
 

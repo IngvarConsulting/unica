@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"
+    xmlns:xr="http://v8.1c.ru/8.3/xcf/readable"
+    xmlns:v8="http://v8.1c.ru/8.1/data/core"
+    xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.20">
+<FilterCriterion uuid="6bcc4909-0544-56de-96e9-a079b923c3c9">
+    <Properties>
+        <Name>OnlyDamaged</Name>
+        <Type>
+            <v8:Type>xs:string</v8:Type>
+        </Type>
+        <UseStandardCommands>invalid</UseStandardCommands>
+        <Content>
+            <xr:Item xsi:type="wrong:MDObjectRef">Catalog.СделкиСКлиентами.Attribute.Партнер</xr:Item>
+        </Content>
+    </Properties>
+    <ChildObjects/>
+</FilterCriterion>
+</MetaDataObject>

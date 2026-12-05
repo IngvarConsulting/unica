@@ -1,5 +1,6 @@
 //! Базовые факты корня у видов без собственного профиля чтения: синоним
-//! и выбранные свойства платформы (#1568), настройки общей команды (#1616).
+//! и выбранные свойства платформы (#1568), настройки общей команды (#1616)
+//! и состав критерия отбора (#1615).
 //!
 //! Вид без записи в профиле не получает здесь ничего. Каждое свойство
 //! читается независимо: порча одного не скрывает остальные и не становится
@@ -7,11 +8,13 @@
 
 use crate::info_projection::{
     direct_meta_info_property, direct_text_content, localized_property_as_nstr,
-    meta_info_property_value_is_valid, node_is_empty_placeholder,
-    observed_type_container_is_strict_but_unmodelled, parse_observed_metadata_type_container_node,
+    meta_info_property_value_is_valid, metadata_object_ref_text, node_has_only_whitespace_text,
+    node_is_empty_placeholder, observed_type_container_is_strict_but_unmodelled,
+    parse_observed_metadata_type_container_node,
 };
 use roxmltree::{Document, Node};
 use serde_json::{json, Value};
+use unica_metadata::identifier::is_1c_identifier;
 use unica_metadata::{MetaInfoPropertyValueKind, MetaObservedPropertyValue};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,6 +212,67 @@ fn observe_type(container: Node<'_, '_>, kind: &str, name: &str) -> Result<Optio
     }
 }
 
+fn filter_criterion_content(properties: Node<'_, '_>, unreadable: &mut Vec<Value>) -> Value {
+    const FIELD: &str = "relations.content";
+    let container = match direct_meta_info_property(properties, "FilterCriterion", "Content") {
+        Ok(Some(container)) => container,
+        Ok(None) => return Value::Null,
+        Err(error) => {
+            unreadable.push(json!({"field": FIELD, "message": error.message}));
+            return Value::Null;
+        }
+    };
+    if container.attributes().len() != 0 || !node_has_only_whitespace_text(container) {
+        unreadable.push(json!({
+            "field": FIELD,
+            "message": "FilterCriterion Content has unexpected attributes or mixed text",
+        }));
+    }
+
+    let mut content = Vec::new();
+    for (index, item) in container.children().filter(Node::is_element).enumerate() {
+        let field = format!("{FIELD}[{index}]");
+        let target = match metadata_object_ref_text(item, &field) {
+            Ok(target) => target,
+            Err(error) => {
+                unreadable.push(json!({"field": field, "message": error.message}));
+                continue;
+            }
+        };
+        let target = target.trim();
+        if filter_criterion_attribute_path(target) {
+            content.push(json!({"target": target}));
+        } else {
+            unreadable.push(json!({
+                "field": field,
+                "message": "FilterCriterion Content must reference an attribute of a metadata object or tabular section",
+            }));
+        }
+    }
+    Value::Array(content)
+}
+
+/// Content хранит путь к встроенному члену описания, без имени набора исходников.
+fn filter_criterion_attribute_path(target: &str) -> bool {
+    let parts = target.split('.').collect::<Vec<_>>();
+    let (owner, child) = match parts.as_slice() {
+        [owner, _, child @ "Attribute", _]
+        | [owner, _, child @ "TabularSection", _, "Attribute", _] => (owner, child),
+        _ => return false,
+    };
+    unica_address::kinds::declared(owner).is_some_and(|(_, declaration)| {
+        declaration.root.is_some()
+            && declaration
+                .child_order
+                .is_some_and(|order| order.contains(child))
+            && parts
+                .iter()
+                .skip(1)
+                .step_by(2)
+                .all(|name| is_1c_identifier(name))
+    })
+}
+
 /// Добавляет в `payload` факты профиля вида `kind`. Вид вне профиля
 /// оставляет `payload` как есть.
 pub fn enrich_identity_root_facts(
@@ -225,7 +289,9 @@ pub fn enrich_identity_root_facts(
     let properties = crate::descriptor_comment::descriptor_properties(&document, kind)?;
     let mut observed = Vec::new();
     let mut unreadable = Vec::new();
-    for &(name, fact) in *facts {
+    let filter_criterion = kind == "FilterCriterion";
+    let filter_criterion_facts = filter_criterion.then_some(("UseStandardCommands", Fact::Boolean));
+    for (name, fact) in facts.iter().copied().chain(filter_criterion_facts) {
         match observe(properties, kind, name, fact) {
             Ok(Some(value)) => observed.push(json!({"key": name, "value": value})),
             Ok(None) => {}
@@ -234,6 +300,9 @@ pub fn enrich_identity_root_facts(
                 "message": message,
             })),
         }
+    }
+    if filter_criterion {
+        payload["relations"]["content"] = filter_criterion_content(properties, &mut unreadable);
     }
     for (key, values) in [("properties", observed), ("unreadable", unreadable)] {
         if values.is_empty() {

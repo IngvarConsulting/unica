@@ -2,19 +2,26 @@
 //! JSONL has no out-of-scope/author counters. Configuration precedence and
 //! scope precedence below mirror bsl-analyzer 0.2.86; a module diff-filter
 //! overrides configured diff_base, but never overrides ignored_authors.
+use bsl_analyzer_stdx::path_exclusion::{ExcludedPaths, ResolvedDirs};
 use serde::Deserialize;
-use std::path::Path;
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
 use unica_diagnostics::model::DiagnosticError;
 use unica_diagnostics::model::DiagnosticObservation;
 use unica_diagnostics::model::DiagnosticObservationLocation;
 use unica_diagnostics::model::DiagnosticProviderOutcome;
 use unica_diagnostics::model::DiagnosticProviderStatus;
 use unica_diagnostics::model::BSL_ANALYZER_PROVIDER;
+use unica_workspace::paths::{
+    metadata_is_link_or_reparse_point, normalize_path_identity, path_starts_with_host_root,
+    same_host_path,
+};
 
 #[derive(Default, Deserialize)]
 struct TomlConfig {
     #[serde(default)]
     analysis: TomlAnalysis,
+    source: Option<toml::Value>,
     extends: Option<toml::Value>,
 }
 #[derive(Default, Deserialize)]
@@ -52,6 +59,27 @@ pub(crate) fn cli_filter_errors_with_scope(
     whole_module_scope: bool,
     composed: bool,
 ) -> Vec<DiagnosticError> {
+    assess_cli_filters(source, explicit_config, whole_module_scope, composed, None).errors
+}
+
+pub(crate) struct CliFilterAssessment {
+    pub(crate) errors: Vec<DiagnosticError>,
+    pub(crate) module_exclusion: Option<ModuleExclusionEvidence>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct ModuleExclusionEvidence {
+    config_path: PathBuf,
+    config_revision: [u8; 32],
+}
+
+pub(crate) fn assess_cli_filters(
+    source: &Path,
+    explicit_config: Option<&Path>,
+    whole_module_scope: bool,
+    composed: bool,
+    requested_module: Option<(&Path, &Path)>,
+) -> CliFilterAssessment {
     let config_at = |directory: &Path| {
         [
             "bsl-analyzer.toml",
@@ -62,7 +90,7 @@ pub(crate) fn cli_filter_errors_with_scope(
         .map(|name| directory.join(name))
         .find(|path| path.exists())
     };
-    let read = || -> Result<(bool, bool), ()> {
+    let read = || -> Result<(bool, bool, Option<ModuleExclusionEvidence>), ()> {
         let path = explicit_config.map(Path::to_path_buf).or_else(|| {
             if composed {
                 // CLI 0.4.7 discovers its nearest settings file upwards from
@@ -73,7 +101,7 @@ pub(crate) fn cli_filter_errors_with_scope(
             }
         });
         let Some(path) = path else {
-            return Ok((false, false));
+            return Ok((false, false, None));
         };
         let text = std::fs::read_to_string(&path).map_err(|_| ())?;
         if path
@@ -84,15 +112,22 @@ pub(crate) fn cli_filter_errors_with_scope(
             if composed && config.extends.is_some() {
                 return Err(());
             }
+            let module_exclusion = requested_module
+                .filter(|_| explicit_config.is_none())
+                .and_then(|(workspace, module)| {
+                    glob_exclusion(source, &path, &text, &config, workspace, module)
+                });
             Ok((
                 config.analysis.diff_base.is_some(),
                 !config.analysis.ignored_authors.is_empty(),
+                module_exclusion,
             ))
         } else {
             let config: JsonConfig = serde_json::from_str(&text).map_err(|_| ())?;
             Ok((
                 config.analysis.diff_base.is_some(),
                 !config.analysis.ignored_authors.is_empty(),
+                None,
             ))
         }
     };
@@ -102,11 +137,14 @@ pub(crate) fn cli_filter_errors_with_scope(
         retryable: false,
     };
     match read() {
-        Err(()) => vec![error(
-            "analysis_config_unproven",
-            "the analyzer's effective filtering configuration could not be established",
-        )],
-        Ok((diff, authors)) => {
+        Err(()) => CliFilterAssessment {
+            errors: vec![error(
+                "analysis_config_unproven",
+                "the analyzer's effective filtering configuration could not be established",
+            )],
+            module_exclusion: None,
+        },
+        Ok((diff, authors, module_exclusion)) => {
             let mut errors = Vec::new();
             if diff && !whole_module_scope {
                 errors.push(error("analysis_scope_unproven", "CLI diff filtering is configured; this analyzer does not prove coverage of the selected resources"));
@@ -114,9 +152,58 @@ pub(crate) fn cli_filter_errors_with_scope(
             if authors {
                 errors.push(error("analysis_filter_unproven", "CLI author filtering is configured; this analyzer does not report which findings it hid"));
             }
-            errors
+            CliFilterAssessment {
+                errors,
+                module_exclusion,
+            }
         }
     }
+}
+
+fn glob_exclusion(
+    source: &Path,
+    config_path: &Path,
+    config_text: &str,
+    config: &TomlConfig,
+    workspace: &Path,
+    module: &Path,
+) -> Option<ModuleExclusionEvidence> {
+    let patterns = config.source.as_ref()?.get("exclude_globs")?.as_array()?;
+    let patterns = patterns
+        .iter()
+        .map(toml::Value::as_str)
+        .collect::<Option<Vec<_>>>()?;
+    if patterns.is_empty() || config.extends.is_some() {
+        return None;
+    }
+    let workspace = normalize_path_identity(workspace).ok()?;
+    if !path_starts_with_host_root(source, &workspace)
+        || !same_host_path(source, &normalize_path_identity(source).ok()?)
+    {
+        return None;
+    }
+    for path in [config_path, module] {
+        if !path_starts_with_host_root(path, &workspace) {
+            return None;
+        }
+        let metadata = std::fs::symlink_metadata(path).ok()?;
+        if !metadata.is_file()
+            || metadata_is_link_or_reparse_point(&metadata)
+            || !same_host_path(path, &normalize_path_identity(path).ok()?)
+        {
+            return None;
+        }
+    }
+
+    let exclusions = ExcludedPaths::default()
+        .with_patterns(config_path.parent()?, patterns)
+        .ok()?;
+    exclusions
+        .excludes_walked_file(module, &mut ResolvedDirs::default())
+        .then(|| ModuleExclusionEvidence {
+            config_path: config_path.to_path_buf(),
+            config_revision: Sha256::digest(config_text.as_bytes()).into(),
+        })
 }
 
 /// Preserve proven findings and baseline facts; lack of filter evidence adds

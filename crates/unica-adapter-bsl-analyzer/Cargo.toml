@@ -30,6 +30,7 @@ fs2.workspace = true
 tempfile.workspace = true
 url.workspace = true
 toml.workspace = true
+bsl-analyzer-stdx.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

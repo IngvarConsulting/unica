@@ -16,6 +16,7 @@ base64 = "0.22.1"
 # Keep these revisions aligned with the bundled analyzer in tools.lock.json.
 bsl-parser = { package = "parser", git = "https://github.com/itrous/bsl-analyzer", rev = "c6a79df039efbcc4465ed05539ff136fae9c31db" }
 bsl-syntax = { package = "syntax", git = "https://github.com/itrous/bsl-analyzer", rev = "c6a79df039efbcc4465ed05539ff136fae9c31db" }
+bsl-analyzer-stdx = { package = "stdx", git = "https://github.com/itrous/bsl-analyzer", rev = "c6a79df039efbcc4465ed05539ff136fae9c31db" }
 diffy = "0.5.0"
 fs2 = "0.4"
 jsonschema = { version = "0.30", default-features = false }

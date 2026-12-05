@@ -162,7 +162,14 @@ impl DiagnosticsJsonlParser {
         }
     }
 
-    pub fn finish(mut self) -> AnalyzerDiagnosticsBatch {
+    pub fn finish(self) -> AnalyzerDiagnosticsBatch {
+        self.finish_with_exclusion_proof(false)
+    }
+
+    pub(crate) fn finish_with_exclusion_proof(
+        mut self,
+        excluded_by_glob: bool,
+    ) -> AnalyzerDiagnosticsBatch {
         if let Some((line, reason)) = self.first_error.take() {
             return self.failure(
                 DiagnosticProviderStatus::Failed,
@@ -199,6 +206,19 @@ impl DiagnosticsJsonlParser {
 
         let failed = self.done_failures.expect("validated done event");
         let discovered = self.discovered.expect("validated start event");
+        if self.expected_module.is_some()
+            && discovered == 0
+            && self.baseline.intact
+            && excluded_by_glob
+            && self.version.as_deref() == Some("0.4.7")
+        {
+            return self.failure(
+                DiagnosticProviderStatus::Failed,
+                "analysis_out_of_scope",
+                false,
+                "selected resource is outside the analyzer's configured analysis scope".to_string(),
+            );
+        }
         if self
             .expected_module
             .as_ref()

@@ -3361,6 +3361,91 @@ analyze_timeout_seconds = 900
         cleanup_context(&context);
     }
 
+    /// rule: INV.APP.DIAGNOSTIC-PROVIDERS
+    #[test]
+    fn scoped_analysis_names_an_exclusion_only_after_a_complete_successful_stream() {
+        let context = temp_context("scoped-exclusion");
+        let root = normalize_path_identity(&context.cwd).unwrap();
+        let module = root.join("CommonModules/Probe/Ext/Module.bsl");
+        let config = root.join("bsl-analyzer.toml");
+        fs::create_dir_all(module.parent().unwrap()).unwrap();
+        fs::write(&module, "// Fixture\n").unwrap();
+
+        let glob = "[source]\nexclude_globs = ['CommonModules/**/Module.bsl']\n";
+        let literal_file = "[source]\nexclude = ['CommonModules/Probe/Ext/Module.bsl']\n";
+        let start = "{\"type\":\"start\",\"total_files\":0,\"version\":\"0.4.7\"}\n";
+        let empty = ANALYZE_JSONL_EMPTY.replace("0.2.62", "0.4.7");
+        let old = ANALYZE_JSONL_EMPTY.replace("0.2.62", "0.4.6");
+        let missing_done = format!(
+            "{}{}\n",
+            start.replace("\"total_files\":0", "\"total_files\":1"),
+            json!({"type":"file", "path":module, "diagnostics":[]}),
+        );
+        let analyze = |runner: &dyn ProcessRunner| {
+            BslAnalyzerMcpAdapter::with_process_runner(
+                runner,
+                crate::infrastructure::analysis_composition::environment(),
+            )
+            .analyze_diagnostic_batch(
+                &context,
+                &root,
+                Some(&module),
+                None,
+                &CancellationToken::new(),
+            )
+        };
+        for (settings, stdout, expected) in [
+            (glob, empty.as_str(), "analysis_out_of_scope"),
+            (glob, old.as_str(), "diagnostics_incomplete"),
+            (glob, start, "diagnostics_pending"),
+            (glob, missing_done.as_str(), "diagnostics_incomplete"),
+            (glob, "malformed\n", "diagnostics_invalid"),
+            (literal_file, empty.as_str(), "diagnostics_incomplete"),
+            ("[source]\n", empty.as_str(), "diagnostics_incomplete"),
+            (
+                "extends=['base.toml']\n[source]\nexclude_globs=['**/Module.bsl']\n",
+                empty.as_str(),
+                "diagnostics_incomplete",
+            ),
+        ] {
+            fs::write(&config, settings).unwrap();
+            let runner = FakeProcessRunner {
+                output: analyze_process_output(stdout),
+            };
+            let outcome = analyze(&runner).unwrap().outcome;
+            assert!(!outcome.complete, "{settings}: {outcome:?}");
+            assert_eq!(outcome.error.unwrap().code, expected, "{settings}");
+        }
+
+        struct ChangeConfig<'a>(&'a Path);
+        impl ProcessRunner for ChangeConfig<'_> {
+            fn run(&self, _: &ProcessCommand) -> Result<ProcessOutput, String> {
+                fs::write(self.0, "[source]\nexclude_globs=['**/Module.bsl']\n").unwrap();
+                Ok(analyze_process_output(
+                    &ANALYZE_JSONL_EMPTY.replace("0.2.62", "0.4.7"),
+                ))
+            }
+        }
+
+        fs::write(&config, glob).unwrap();
+        let changed = analyze(&ChangeConfig(&config)).unwrap().outcome;
+        assert_eq!(changed.error.unwrap().code, "diagnostics_incomplete");
+
+        fs::write(&config, glob).unwrap();
+        for expected in [
+            AnalyzerRunFailureKind::Exited,
+            AnalyzerRunFailureKind::Cancelled,
+        ] {
+            let mut output = analyze_process_output(&empty);
+            output.status_success = false;
+            output.cancelled = expected == AnalyzerRunFailureKind::Cancelled;
+            let runner = FakeProcessRunner { output };
+            let refused = analyze(&runner).unwrap_err();
+            assert_eq!(refused.kind, expected, "{refused:?}");
+        }
+        cleanup_context(&context);
+    }
+
     #[test]
     fn composed_diagnostic_check_confines_a_whole_set_to_its_two_modules() {
         enum Report {
