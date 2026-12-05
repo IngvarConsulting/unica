@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.20">
+  <InformationRegister uuid="319f4374-d28e-5ad6-9c39-6f411541afeb">
+    <Properties><Name>AttributeValues</Name><WriteMode>Independent</WriteMode></Properties>
+    <ChildObjects><Dimension uuid="04417810-afa2-5c72-b197-9ce6e3b705d1"><Properties><Name>Subject</Name></Properties></Dimension><Dimension uuid="515da358-5362-5be6-afe1-6d0150958fb8"><Properties><Name>Type</Name></Properties></Dimension><Dimension uuid="2cf7111c-2594-50bb-9956-e8305a602b70"><Properties><Name>OnlyOther</Name></Properties></Dimension><Dimension uuid="a371e121-0239-5625-ad50-650b1f746e73"><Properties><Name>DuplicateName</Name><Name>Alternate</Name></Properties></Dimension><Resource uuid="ecdd1b87-bcca-559d-8c6e-e1edc1b83228"><Properties><Name>Value</Name></Properties></Resource></ChildObjects>
+  </InformationRegister>
+</MetaDataObject>

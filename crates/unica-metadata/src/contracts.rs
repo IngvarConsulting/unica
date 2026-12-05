@@ -315,6 +315,17 @@ fn metadata_element_schema(
     }
     if update
         && site.is_some_and(|site| {
+            crate::operations::metadata_accounting_balance_is_allowed(
+                site.owner,
+                collection,
+                site.in_section,
+            )
+        })
+    {
+        fields.insert("balance".into(), json!({"type":"boolean"}));
+    }
+    if update
+        && site.is_some_and(|site| {
             crate::operations::metadata_tool_tip_is_allowed(site.owner, collection, site.in_section)
         })
     {

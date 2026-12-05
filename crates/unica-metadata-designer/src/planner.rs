@@ -542,6 +542,9 @@ pub fn plan_metadata_batch<R: MetadataPlanningRead>(
                 )?;
             }
         }
+        crate::accounting_balance::guard(
+            staged, authority, target, &relative, &preimage, edit, op_index,
+        )?;
         crate::edit_type::guard(
             staged,
             authority.source_kind(),

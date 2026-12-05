@@ -166,6 +166,7 @@ struct OwnerEdgeCacheKey {
 }
 
 mod body_syntax_read;
+mod characteristic_relations;
 mod diagnostic_scope;
 mod editability_view;
 mod exchange_membership;

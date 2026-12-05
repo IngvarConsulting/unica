@@ -2561,29 +2561,35 @@ pub(crate) fn boolean_text_edits(
     (!edits.is_empty()).then_some(edits)
 }
 
-struct DimensionBooleanEdit {
+struct MemberBooleanEdit {
     properties_range: std::ops::Range<usize>,
     replacements: Vec<(std::ops::Range<usize>, &'static str)>,
 }
 
 // Read the original document so inherited namespace bindings remain authoritative.
 // Replace only the boolean text; markup and unrelated bytes stay unchanged.
-fn dimension_boolean_edit(
+fn member_boolean_edit(
     xml: &str,
     element_range: std::ops::Range<usize>,
     tag: &str,
     field: &str,
     value: bool,
-) -> Result<DimensionBooleanEdit, MetaDiagnostic> {
+) -> Result<MemberBooleanEdit, MetaDiagnostic> {
     const MD: &str = "http://v8.1c.ru/8.3/MDClasses";
-    let refused =
-        || {
-            typed_diagnostic(
-        MetaDiagnosticCode::InvalidArguments,
-        format!("the dimension's {tag} must be one metadata element containing only true or false"),
-        Some(field),
-    )
-        };
+    let member = if tag == "Balance" {
+        "accounting register member"
+    } else {
+        "dimension"
+    };
+    let refused = || {
+        typed_diagnostic(
+            MetaDiagnosticCode::InvalidArguments,
+            format!(
+                "the {member}'s {tag} must be one metadata element containing only true or false"
+            ),
+            Some(field),
+        )
+    };
     let document = Document::parse(xml).map_err(|_| refused())?;
     let element = document
         .descendants()
@@ -2616,7 +2622,7 @@ fn dimension_boolean_edit(
         let replacement = if value { "true" } else { "false" };
         boolean_text_edits(xml, *flag, replacement).ok_or_else(refused)?
     };
-    Ok(DimensionBooleanEdit {
+    Ok(MemberBooleanEdit {
         properties_range: properties.range(),
         replacements,
     })
@@ -2629,7 +2635,11 @@ pub fn update_typed_element(
     update: &MetaElementUpdate,
 ) -> Result<(), MetaDiagnostic> {
     let tag = collection_tag(collection);
-    let range = find_typed_element_range(xml_text, tag, scope, &update.name)?;
+    let range = if update.balance.is_some() {
+        crate::accounting_balance::member_range(xml_text, tag, &update.name)?
+    } else {
+        find_typed_element_range(xml_text, tag, scope, &update.name)?
+    };
     if let Some(new_name) = update
         .new_name
         .as_deref()
@@ -2643,6 +2653,7 @@ pub fn update_typed_element(
     for (tag, field, value) in [
         ("Master", "master", update.master),
         ("MainFilter", "mainFilter", update.main_filter),
+        ("Balance", "balance", update.balance),
         (
             "DenyIncompleteValues",
             "denyIncompleteValues",
@@ -2650,7 +2661,7 @@ pub fn update_typed_element(
         ),
     ] {
         if let Some(value) = value {
-            let edit = dimension_boolean_edit(xml_text, range.clone(), tag, field, value)?;
+            let edit = member_boolean_edit(xml_text, range.clone(), tag, field, value)?;
             flag_properties_range.get_or_insert(edit.properties_range);
             flag_edits.extend(
                 edit.replacements

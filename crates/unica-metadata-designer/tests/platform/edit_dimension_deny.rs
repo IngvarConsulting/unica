@@ -29,6 +29,7 @@ fn deny(name: &str, value: bool) -> MetaEditOperation {
             master: None,
             main_filter: None,
             type_reduction_mode: None,
+            balance: None,
             color: None,
         }],
     }

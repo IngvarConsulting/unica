@@ -1,0 +1,1134 @@
+{
+  "id": "S-1630-document-form-relations",
+  "issue": 1630,
+  "area": "Связи документов",
+  "task": "Прочитать шесть назначений форм документа в ветви Relation в двух наборах и открыть подтверждённые цели. Формы и модули скопированы побайтно из платформенных или существующих контрольных фикстур проекта.",
+  "workspace": "tests/fixtures/acceptance/workspace-document-form-relations",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": [
+        "ok"
+      ],
+      "assertions": [],
+      "captures": {
+        "file2": {
+          "file": "other/AccumulationRegisters/Остатки.xml",
+          "kind": "sha256"
+        },
+        "file3": {
+          "file": "other/Configuration.xml",
+          "kind": "sha256"
+        },
+        "file10": {
+          "file": "other/Documents/Orders/Forms/AddressProbeDocumentForm/Ext/Form/Module.bsl",
+          "kind": "sha256"
+        },
+        "file11": {
+          "file": "other/Documents/Orders/Forms/AddressProbeDocumentForm/Ext/Form.xml",
+          "kind": "sha256"
+        },
+        "file12": {
+          "file": "other/Documents/Orders/Forms/AddressProbeDocumentForm.xml",
+          "kind": "sha256"
+        },
+        "file13": {
+          "file": "other/Documents/Orders.xml",
+          "kind": "sha256"
+        },
+        "file15": {
+          "file": "other/Languages/Русский.xml",
+          "kind": "sha256"
+        },
+        "file18": {
+          "file": "src/AccumulationRegisters/Остатки.xml",
+          "kind": "sha256"
+        },
+        "file19": {
+          "file": "src/Configuration.xml",
+          "kind": "sha256"
+        },
+        "file21": {
+          "file": "src/Documents/Absent.xml",
+          "kind": "sha256"
+        },
+        "file22": {
+          "file": "src/Documents/Broken.xml",
+          "kind": "sha256"
+        },
+        "file23": {
+          "file": "src/Documents/Duplicate.xml",
+          "kind": "sha256"
+        },
+        "file24": {
+          "file": "src/Documents/Empty.xml",
+          "kind": "sha256"
+        },
+        "file25": {
+          "file": "src/Documents/Foreign.xml",
+          "kind": "sha256"
+        },
+        "file26": {
+          "file": "src/Documents/Malformed.xml",
+          "kind": "sha256"
+        },
+        "file32": {
+          "file": "src/Documents/Orders/Forms/AddressProbeDocumentForm/Ext/Form/Module.bsl",
+          "kind": "sha256"
+        },
+        "file33": {
+          "file": "src/Documents/Orders/Forms/AddressProbeDocumentForm/Ext/Form.xml",
+          "kind": "sha256"
+        },
+        "file34": {
+          "file": "src/Documents/Orders/Forms/AddressProbeDocumentForm.xml",
+          "kind": "sha256"
+        },
+        "file35": {
+          "file": "src/Documents/Orders.xml",
+          "kind": "sha256"
+        },
+        "file40": {
+          "file": "src/Documents/Ordinary/Forms/Main/Ext/Form.bin",
+          "kind": "sha256"
+        },
+        "file41": {
+          "file": "src/Documents/Ordinary/Forms/Main.xml",
+          "kind": "sha256"
+        },
+        "file42": {
+          "file": "src/Documents/Ordinary.xml",
+          "kind": "sha256"
+        },
+        "file43": {
+          "file": "src/Documents/OtherBroken.xml",
+          "kind": "sha256"
+        },
+        "file46": {
+          "file": "src/Documents/Unregistered/Forms/AddressProbeDocumentForm.xml",
+          "kind": "sha256"
+        },
+        "file47": {
+          "file": "src/Documents/Unregistered.xml",
+          "kind": "sha256"
+        },
+        "file49": {
+          "file": "src/Languages/Русский.xml",
+          "kind": "sha256"
+        },
+        "file50": {
+          "file": "v8project.yaml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "path": "src/Documents/Orders.xml"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Document.Orders"
+        }
+      ],
+      "captures": {
+        "maindoc": {
+          "pointer": "/data/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.maindoc"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/DefaultObjectForm",
+          "eq": "Document.Orders.Form.AddressProbeDocumentForm"
+        },
+        {
+          "pointer": "/data/props/DefaultListForm",
+          "eq": "Document.Orders.Form.AddressProbeDocumentForm"
+        },
+        {
+          "pointer": "/data/props/DefaultChoiceForm",
+          "eq": "Document.Orders.Form.AddressProbeDocumentForm"
+        },
+        {
+          "pointer": "/data/props/AuxiliaryObjectForm",
+          "eq": "Document.Orders.Form.AddressProbeDocumentForm"
+        },
+        {
+          "pointer": "/data/props/AuxiliaryListForm",
+          "eq": "Document.Orders.Form.AddressProbeDocumentForm"
+        },
+        {
+          "pointer": "/data/props/AuxiliaryChoiceForm",
+          "eq": "Document.Orders.Form.AddressProbeDocumentForm"
+        },
+        {
+          "pointer": "/data/branches/6/at",
+          "eq": "main:Document.Orders.Relation"
+        },
+        {
+          "pointer": "/data/branches/6/count",
+          "eq": 8
+        }
+      ],
+      "captures": {
+        "mainrelation": {
+          "pointer": "/data/branches/6/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.mainrelation",
+        "limit": 2
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 8
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "registerRecord",
+              "at": "main:AccumulationRegister.Остатки",
+              "kind": "AccumulationRegister"
+            },
+            {
+              "relation": "inputByString",
+              "at": "main:Document.Orders.StandardAttribute.Number",
+              "kind": "StandardAttribute"
+            }
+          ]
+        }
+      ],
+      "captures": {
+        "maincursor1": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.mainrelation",
+        "limit": 2,
+        "cursor": "$capture.maincursor1"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 8
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "defaultObjectForm",
+              "at": "main:Document.Orders.Form.AddressProbeDocumentForm",
+              "kind": "Form"
+            },
+            {
+              "relation": "defaultListForm",
+              "at": "main:Document.Orders.Form.AddressProbeDocumentForm",
+              "kind": "Form"
+            }
+          ]
+        }
+      ],
+      "captures": {
+        "maincursor2": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.mainrelation",
+        "limit": 2,
+        "cursor": "$capture.maincursor2"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 8
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "defaultChoiceForm",
+              "at": "main:Document.Orders.Form.AddressProbeDocumentForm",
+              "kind": "Form"
+            },
+            {
+              "relation": "auxiliaryObjectForm",
+              "at": "main:Document.Orders.Form.AddressProbeDocumentForm",
+              "kind": "Form"
+            }
+          ]
+        }
+      ],
+      "captures": {
+        "maincursor3": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.mainrelation",
+        "limit": 2,
+        "cursor": "$capture.maincursor3"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 8
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "auxiliaryListForm",
+              "at": "main:Document.Orders.Form.AddressProbeDocumentForm",
+              "kind": "Form"
+            },
+            {
+              "relation": "auxiliaryChoiceForm",
+              "at": "main:Document.Orders.Form.AddressProbeDocumentForm",
+              "kind": "Form"
+            }
+          ]
+        },
+        {
+          "pointer": "/cursor",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "mainform": {
+          "pointer": "/data/items/1/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.mainform"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Document.Orders.Form.AddressProbeDocumentForm"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Form"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Orders.Form.AddressProbeDocumentForm.Metadata"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Name",
+          "eq": "AddressProbeDocumentForm"
+        },
+        {
+          "pointer": "/data/props/FormType",
+          "eq": "Managed"
+        }
+      ]
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "path": "other/Documents/Orders.xml"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "other:Document.Orders"
+        }
+      ],
+      "captures": {
+        "otherdoc": {
+          "pointer": "/data/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.otherdoc"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/DefaultObjectForm",
+          "eq": "Document.Orders.Form.AddressProbeDocumentForm"
+        },
+        {
+          "pointer": "/data/props/DefaultListForm",
+          "eq": "Document.Orders.Form.AddressProbeDocumentForm"
+        },
+        {
+          "pointer": "/data/props/DefaultChoiceForm",
+          "eq": "Document.Orders.Form.AddressProbeDocumentForm"
+        },
+        {
+          "pointer": "/data/props/AuxiliaryObjectForm",
+          "eq": "Document.Orders.Form.AddressProbeDocumentForm"
+        },
+        {
+          "pointer": "/data/props/AuxiliaryListForm",
+          "eq": "Document.Orders.Form.AddressProbeDocumentForm"
+        },
+        {
+          "pointer": "/data/props/AuxiliaryChoiceForm",
+          "eq": "Document.Orders.Form.AddressProbeDocumentForm"
+        },
+        {
+          "pointer": "/data/branches/6/at",
+          "eq": "other:Document.Orders.Relation"
+        },
+        {
+          "pointer": "/data/branches/6/count",
+          "eq": 8
+        }
+      ],
+      "captures": {
+        "otherrelation": {
+          "pointer": "/data/branches/6/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.otherrelation",
+        "limit": 2
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 8
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "registerRecord",
+              "at": "other:AccumulationRegister.Остатки",
+              "kind": "AccumulationRegister"
+            },
+            {
+              "relation": "inputByString",
+              "at": "other:Document.Orders.StandardAttribute.Number",
+              "kind": "StandardAttribute"
+            }
+          ]
+        }
+      ],
+      "captures": {
+        "othercursor1": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.otherrelation",
+        "limit": 2,
+        "cursor": "$capture.othercursor1"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 8
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "defaultObjectForm",
+              "at": "other:Document.Orders.Form.AddressProbeDocumentForm",
+              "kind": "Form"
+            },
+            {
+              "relation": "defaultListForm",
+              "at": "other:Document.Orders.Form.AddressProbeDocumentForm",
+              "kind": "Form"
+            }
+          ]
+        }
+      ],
+      "captures": {
+        "othercursor2": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.otherrelation",
+        "limit": 2,
+        "cursor": "$capture.othercursor2"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 8
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "defaultChoiceForm",
+              "at": "other:Document.Orders.Form.AddressProbeDocumentForm",
+              "kind": "Form"
+            },
+            {
+              "relation": "auxiliaryObjectForm",
+              "at": "other:Document.Orders.Form.AddressProbeDocumentForm",
+              "kind": "Form"
+            }
+          ]
+        }
+      ],
+      "captures": {
+        "othercursor3": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.otherrelation",
+        "limit": 2,
+        "cursor": "$capture.othercursor3"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 8
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "auxiliaryListForm",
+              "at": "other:Document.Orders.Form.AddressProbeDocumentForm",
+              "kind": "Form"
+            },
+            {
+              "relation": "auxiliaryChoiceForm",
+              "at": "other:Document.Orders.Form.AddressProbeDocumentForm",
+              "kind": "Form"
+            }
+          ]
+        },
+        {
+          "pointer": "/cursor",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "otherform": {
+          "pointer": "/data/items/1/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.otherform"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "other:Document.Orders.Form.AddressProbeDocumentForm"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Form"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "other:Document.Orders.Form.AddressProbeDocumentForm.Metadata"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Name",
+          "eq": "AddressProbeDocumentForm"
+        },
+        {
+          "pointer": "/data/props/FormType",
+          "eq": "Managed"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Empty.Relation"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "registerRecord",
+              "at": "main:AccumulationRegister.Остатки",
+              "kind": "AccumulationRegister"
+            },
+            {
+              "relation": "inputByString",
+              "at": "main:Document.Empty.StandardAttribute.Number",
+              "kind": "StandardAttribute"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Absent.Relation"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "registerRecord",
+              "at": "main:AccumulationRegister.Остатки",
+              "kind": "AccumulationRegister"
+            },
+            {
+              "relation": "inputByString",
+              "at": "main:Document.Absent.StandardAttribute.Number",
+              "kind": "StandardAttribute"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.defaultObjectForm is absent; the relation list may be incomplete"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Malformed.Relation"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 3
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "registerRecord",
+              "at": "main:AccumulationRegister.Остатки",
+              "kind": "AccumulationRegister"
+            },
+            {
+              "relation": "inputByString",
+              "at": "main:Document.Malformed.StandardAttribute.Number",
+              "kind": "StandardAttribute"
+            },
+            {
+              "relation": "auxiliaryObjectForm",
+              "at": "main:Document.Orders.Form.AddressProbeDocumentForm",
+              "kind": "Form"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.defaultObjectForm не прочитано: Document.DefaultObjectForm declaration is malformed"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Foreign.Relation"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "registerRecord",
+              "at": "main:AccumulationRegister.Остатки",
+              "kind": "AccumulationRegister"
+            },
+            {
+              "relation": "inputByString",
+              "at": "main:Document.Foreign.StandardAttribute.Number",
+              "kind": "StandardAttribute"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.defaultObjectForm не прочитано: Document.DefaultObjectForm declaration is malformed"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Duplicate.Relation"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "registerRecord",
+              "at": "main:AccumulationRegister.Остатки",
+              "kind": "AccumulationRegister"
+            },
+            {
+              "relation": "inputByString",
+              "at": "main:Document.Duplicate.StandardAttribute.Number",
+              "kind": "StandardAttribute"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.defaultObjectForm не прочитано: Document.DefaultObjectForm declaration is malformed"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Unregistered.Relation"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "registerRecord",
+              "at": "main:AccumulationRegister.Остатки",
+              "kind": "AccumulationRegister"
+            },
+            {
+              "relation": "inputByString",
+              "at": "main:Document.Unregistered.StandardAttribute.Number",
+              "kind": "StandardAttribute"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.defaultObjectForm не прочитано: metadata owner `Document.Unregistered` does not register `Form.AddressProbeDocumentForm`"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.OtherBroken.Relation"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 3
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "registerRecord",
+              "at": "main:AccumulationRegister.Остатки",
+              "kind": "AccumulationRegister"
+            },
+            {
+              "relation": "inputByString",
+              "at": "main:Document.OtherBroken.StandardAttribute.Number",
+              "kind": "StandardAttribute"
+            },
+            {
+              "relation": "auxiliaryObjectForm",
+              "at": "main:Document.Orders.Form.AddressProbeDocumentForm",
+              "kind": "Form"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.defaultObjectForm не прочитано: registered metadata owner `Document.Broken.Form.AddressProbeDocumentForm` has no descriptor"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Ordinary.Relation"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 3
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "registerRecord",
+              "at": "main:AccumulationRegister.Остатки",
+              "kind": "AccumulationRegister"
+            },
+            {
+              "relation": "inputByString",
+              "at": "main:Document.Ordinary.StandardAttribute.Number",
+              "kind": "StandardAttribute"
+            },
+            {
+              "relation": "defaultObjectForm",
+              "at": "main:Document.Ordinary.Form.Main",
+              "kind": "Form"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Ordinary.Form.Main.Metadata"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/FormType",
+          "eq": "Ordinary"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Broken"
+      },
+      "expect": [
+        "provider"
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "provider_unavailable"
+        },
+        {
+          "pointer": "/diagnostics/0/detailCode",
+          "eq": "source_unreadable"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Broken.Relation"
+      },
+      "expect": [
+        "provider"
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "provider_unavailable"
+        },
+        {
+          "pointer": "/diagnostics/0/detailCode",
+          "eq": "source_unreadable"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Orders.Relation.Missing"
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "not_found: the relation branch lists targets; read the target at its own address",
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "not_found"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "other/AccumulationRegisters/Остатки.xml",
+          "kind": "sha256",
+          "eq": "$capture.file2"
+        },
+        {
+          "path": "other/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.file3"
+        },
+        {
+          "path": "other/Documents/Orders/Forms/AddressProbeDocumentForm/Ext/Form/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.file10"
+        },
+        {
+          "path": "other/Documents/Orders/Forms/AddressProbeDocumentForm/Ext/Form.xml",
+          "kind": "sha256",
+          "eq": "$capture.file11"
+        },
+        {
+          "path": "other/Documents/Orders/Forms/AddressProbeDocumentForm.xml",
+          "kind": "sha256",
+          "eq": "$capture.file12"
+        },
+        {
+          "path": "other/Documents/Orders.xml",
+          "kind": "sha256",
+          "eq": "$capture.file13"
+        },
+        {
+          "path": "other/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.file15"
+        },
+        {
+          "path": "src/AccumulationRegisters/Остатки.xml",
+          "kind": "sha256",
+          "eq": "$capture.file18"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.file19"
+        },
+        {
+          "path": "src/Documents/Absent.xml",
+          "kind": "sha256",
+          "eq": "$capture.file21"
+        },
+        {
+          "path": "src/Documents/Broken.xml",
+          "kind": "sha256",
+          "eq": "$capture.file22"
+        },
+        {
+          "path": "src/Documents/Duplicate.xml",
+          "kind": "sha256",
+          "eq": "$capture.file23"
+        },
+        {
+          "path": "src/Documents/Empty.xml",
+          "kind": "sha256",
+          "eq": "$capture.file24"
+        },
+        {
+          "path": "src/Documents/Foreign.xml",
+          "kind": "sha256",
+          "eq": "$capture.file25"
+        },
+        {
+          "path": "src/Documents/Malformed.xml",
+          "kind": "sha256",
+          "eq": "$capture.file26"
+        },
+        {
+          "path": "src/Documents/Orders/Forms/AddressProbeDocumentForm/Ext/Form/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.file32"
+        },
+        {
+          "path": "src/Documents/Orders/Forms/AddressProbeDocumentForm/Ext/Form.xml",
+          "kind": "sha256",
+          "eq": "$capture.file33"
+        },
+        {
+          "path": "src/Documents/Orders/Forms/AddressProbeDocumentForm.xml",
+          "kind": "sha256",
+          "eq": "$capture.file34"
+        },
+        {
+          "path": "src/Documents/Orders.xml",
+          "kind": "sha256",
+          "eq": "$capture.file35"
+        },
+        {
+          "path": "src/Documents/Ordinary/Forms/Main/Ext/Form.bin",
+          "kind": "sha256",
+          "eq": "$capture.file40"
+        },
+        {
+          "path": "src/Documents/Ordinary/Forms/Main.xml",
+          "kind": "sha256",
+          "eq": "$capture.file41"
+        },
+        {
+          "path": "src/Documents/Ordinary.xml",
+          "kind": "sha256",
+          "eq": "$capture.file42"
+        },
+        {
+          "path": "src/Documents/OtherBroken.xml",
+          "kind": "sha256",
+          "eq": "$capture.file43"
+        },
+        {
+          "path": "src/Documents/Unregistered/Forms/AddressProbeDocumentForm.xml",
+          "kind": "sha256",
+          "eq": "$capture.file46"
+        },
+        {
+          "path": "src/Documents/Unregistered.xml",
+          "kind": "sha256",
+          "eq": "$capture.file47"
+        },
+        {
+          "path": "src/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.file49"
+        },
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.file50"
+        }
+      ]
+    }
+  ]
+}

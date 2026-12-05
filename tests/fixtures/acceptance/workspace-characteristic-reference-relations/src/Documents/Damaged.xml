@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.20">
+  <Document uuid="86a61f69-61be-559c-bd0b-e7d2e0e03702">
+    <Properties><Name>Damaged</Name><RegisterRecords><xr:Item xsi:type="xr:MDObjectRef">InformationRegister.AttributeValues</xr:Item></RegisterRecords><Characteristics><xr:Unknown/></Characteristics></Properties>
+    <ChildObjects></ChildObjects>
+  </Document>
+</MetaDataObject>

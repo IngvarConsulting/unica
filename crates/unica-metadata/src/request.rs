@@ -886,6 +886,19 @@ pub fn parse_element_update(
         })?,
     })
 }
+/// The addressed member operation already proved its accounting register role.
+pub fn parse_accounting_member_balance_update(
+    mut values: Map<String, Value>,
+    field: &str,
+) -> Result<(MetaElementUpdateInput, bool), MetaDiagnostic> {
+    let path = format!("{field}.balance");
+    let balance = optional_bool_at(&values, "balance", &path)?
+        .ok_or_else(|| invalid(&path, "balance is required"))?;
+    values.remove("balance");
+    let update = parse_element_update(&Value::Object(values), field)?;
+    Ok((update, balance))
+}
+
 pub fn parse_position(value: &Value, field: &str) -> Result<MetaPosition, MetaDiagnostic> {
     let object = value
         .as_object()

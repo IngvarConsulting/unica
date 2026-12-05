@@ -228,6 +228,11 @@ pub fn typed_relations(
         Err(_) => Default::default(),
     };
     MetaRelationsData {
+        document_forms: if owner_kind == MetadataKind::Document {
+            crate::document_form_relations::read(properties, target, diagnostics)
+        } else {
+            Vec::new()
+        },
         content: (owner_kind == MetadataKind::ExchangePlan).then_some(None),
         owners,
         register_records,
@@ -328,6 +333,7 @@ pub fn typed_element(
         }
         return Some(MetaElementData {
             name,
+            identity_proved: false,
             incomplete: !simple_reference,
             synonym: None,
             comment: None,
@@ -580,6 +586,7 @@ pub fn typed_element(
         .then(|| crate::info_projection::direct_md_child_text(properties, "Color"))
         .flatten();
     Some(MetaElementData {
+        identity_proved: inline_identity_is_proved(node, properties, &name),
         name,
         incomplete,
         synonym,
@@ -598,6 +605,47 @@ pub fn typed_element(
         attributes,
     })
 }
+fn inline_identity_is_proved(
+    node: roxmltree::Node<'_, '_>,
+    properties: roxmltree::Node<'_, '_>,
+    name: &str,
+) -> bool {
+    use crate::info_projection::{
+        direct_meta_info_property, direct_text_content, ensure_unique_direct_md_children,
+        strict_text_leaf_is_valid,
+    };
+
+    let allowed = match node.tag_name().name() {
+        "Attribute" | "Dimension" | "Resource" => &["Properties"][..],
+        "TabularSection" => &["InternalInfo", "Properties", "ChildObjects"],
+        _ => return false,
+    };
+    if !unica_metadata::identifier::is_1c_identifier(name)
+        || ensure_unique_direct_md_children(node, allowed, "identity").is_err()
+    {
+        return false;
+    }
+    let Some(container) = node.parent() else {
+        return false;
+    };
+    let canonical_parent = container.parent().and_then(|owner| {
+        direct_meta_info_property(owner, owner.tag_name().name(), "ChildObjects")
+            .ok()
+            .flatten()
+    });
+    if canonical_parent != Some(container) {
+        return false;
+    }
+    direct_meta_info_property(properties, node.tag_name().name(), "Name")
+        .ok()
+        .flatten()
+        .is_some_and(|leaf| {
+            strict_text_leaf_is_valid(leaf)
+                && !leaf.children().any(|child| child.is_pi())
+                && direct_text_content(leaf) == name
+        })
+}
+
 /// Предел элемента по его диагностике: поле, код и сообщение. Код отличает
 /// предупреждение о немоделируемом типе от повреждённой записи.
 fn element_diagnostic_limit(diagnostic: &MetaDiagnostic) -> String {
