@@ -58,7 +58,7 @@ fn extension_import_previews_exact_cfe_metadata_and_refuses_a_replaced_input() {
     fs::write(root.join("imports/Another.cfe"), b"package-two").unwrap();
     fs::write(root.join("imports/Malformed.cfe"), b"broken-package").unwrap();
     fs::write(root.join("imports/Unowned.cfe"), b"unowned-picture").unwrap();
-    let daemon = LiveV5Daemon::start(canonical_v13_service());
+    let daemon = LiveV5Daemon::start_with_owned_stop(canonical_v13_service());
     let owner = daemon.owner();
     let submit = |args| apply(&daemon, &owner, &root, args);
     let request = |at, input| json!({"at":at,"ops":[{"op":"extension.import","args":{"values":{"input":input,"parent":"main:Configuration"}}}]});
