@@ -245,7 +245,7 @@ class ToolSurfaceLedgerTests(unittest.TestCase):
             "unica.diff": {"left", "right", "limit", "executionToken", "cursor"},
             "unica.run": {"op", "args", "dryRun", "infobase"},
             "unica.docs": {"query", "source", "limit", "cursor"},
-            "unica.dependencies.install": {"components"},
+            "unica.dependencies.install": {"components", "version"},
         }
         for name, properties in expected_properties.items():
             with self.subTest(tool=name):

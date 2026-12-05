@@ -74,24 +74,31 @@ pub(super) fn plan(
         .map_err(|error| error.at_path(BASELINE))?;
         sources::require_extension_package_tree(&baseline.files, BASELINE)?;
         require_same_extension(&current, &baseline.details, BASELINE)?;
-        sources::require_extension_update_baseline(&current_tree, &baseline.files)?;
+        sources::require_extension_update_baseline(&current_tree, &baseline.files)
+            .map_err(|error| with_baseline_diagnostic(error, "extension_source_conflict"))?;
     } else {
         let expected = admission
             .read_extension_baseline(current.uuid)
             .map_err(|error| error.at_path(BASELINE))?
             .ok_or_else(|| {
-                ApplyPlanError::new(
-                    ApplyPlanErrorKind::InvalidState,
-                    "no confirmed baseline is available; provide the installed CFE as baseline",
+                with_baseline_diagnostic(
+                    ApplyPlanError::new(
+                        ApplyPlanErrorKind::InvalidState,
+                        "no confirmed baseline is available; provide the installed CFE as baseline",
+                    )
+                    .at_path(BASELINE),
+                    "baseline_required",
                 )
-                .at_path(BASELINE)
             })?;
         if !sources::extension_source_matches_stamp(&current_tree, expected)? {
-            return Err(ApplyPlanError::new(
-                ApplyPlanErrorKind::Conflict,
-                "the installed extension has changed since its confirmed publication",
-            )
-            .at_path(BASELINE));
+            return Err(with_baseline_diagnostic(
+                ApplyPlanError::new(
+                    ApplyPlanErrorKind::Conflict,
+                    "the installed extension has changed since its confirmed publication",
+                )
+                .at_path(BASELINE),
+                "extension_source_conflict",
+            ));
         }
     }
     let mut replacement = v13_extension_import::prepare_package(
@@ -163,6 +170,13 @@ pub(super) fn plan(
         sources::extension_source_stamp(&replacement.files)?,
     )?;
     Ok((staged, effects, details))
+}
+
+fn with_baseline_diagnostic(error: ApplyPlanError, code: &str) -> ApplyPlanError {
+    let cause = serde_json::json!({"code": code, "at": BASELINE, "message": error.to_string()});
+    let mut diagnostics = error.diagnostics().to_vec();
+    diagnostics.insert(0, cause);
+    error.with_diagnostics(diagnostics)
 }
 
 fn with_installed_mode(error: ApplyPlanError, mode: Option<CompatibilityMode>) -> ApplyPlanError {

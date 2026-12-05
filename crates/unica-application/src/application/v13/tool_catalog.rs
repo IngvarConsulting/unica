@@ -546,7 +546,10 @@ pub fn catalog_for(release: SurfaceRelease) -> Option<V13Catalog> {
                     name: "dependencies.install",
                     description: "Install selected pinned dependencies in the managed cache and return their verified versions. Discover project dependencies with unica.view.",
                     input_schema: schema(
-                        json!({"components": super::dependencies::components_input()}),
+                        json!({
+                            "components": super::dependencies::components_input(),
+                            "version": {"type": "string", "description": "Exact YAxUnit release version on record in this Unica package. Only accepted with components [\"yaxunit\"]. Omit to install the default pinned version."},
+                        }),
                         json!(["components"]),
                     ),
                 },
