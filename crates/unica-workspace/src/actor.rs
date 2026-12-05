@@ -45,6 +45,7 @@ use unica_work_control::provider_deadline::ProviderDeadline;
 mod apply_workspace_files;
 use apply_workspace_files::ApplyWorkspaceFiles;
 mod extension_baseline;
+pub use extension_baseline::{ExtensionBaselineStamp, ExtensionBaselineVersion};
 
 #[cfg(not(any(test, feature = "test-support")))]
 fn actor_retention_now() -> Instant {

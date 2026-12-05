@@ -12,6 +12,7 @@ use unica_source_contract::proposal::{
     ProvisionalApplyEffect,
 };
 use unica_workspace::actor::{ApplyAdmission, ProviderRootBinding};
+use unica_workspace::actor::{ExtensionBaselineStamp, ExtensionBaselineVersion};
 use unica_workspace::apply::ApplyStagedState;
 use unica_workspace::paths::same_host_path;
 
@@ -90,8 +91,28 @@ pub fn require_extension_update_baseline(
     })
 }
 
-pub fn extension_source_stamp(tree: &ExtensionTree) -> Result<[u8; 32], ApplyPlanError> {
-    tree::stamp(tree).map_err(|error| {
+pub fn extension_source_stamp(
+    tree: &ExtensionTree,
+) -> Result<ExtensionBaselineStamp, ApplyPlanError> {
+    let version = ExtensionBaselineVersion::V2;
+    Ok(ExtensionBaselineStamp {
+        version,
+        digest: extension_tree_digest(tree, version)?,
+    })
+}
+
+pub fn extension_source_matches_stamp(
+    tree: &ExtensionTree,
+    stamp: ExtensionBaselineStamp,
+) -> Result<bool, ApplyPlanError> {
+    Ok(extension_tree_digest(tree, stamp.version)? == stamp.digest)
+}
+
+fn extension_tree_digest(
+    tree: &ExtensionTree,
+    version: ExtensionBaselineVersion,
+) -> Result<[u8; 32], ApplyPlanError> {
+    tree::stamp(tree, version).map_err(|error| {
         ApplyPlanError::new(
             ApplyPlanErrorKind::InvalidSource,
             format!("extension tree has an invalid path: {}", error.0.portable()),
