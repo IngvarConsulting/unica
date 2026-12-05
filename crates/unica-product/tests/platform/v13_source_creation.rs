@@ -211,6 +211,18 @@ fn public_source_creation_publishes_each_declared_root_and_replays_the_same_toke
 fn public_extension_creation_uses_the_selected_parent_format() {
     let directory = source_fixture_with_parent_format("EXTENSION", true, "2.22");
     let root = directory.path();
+    let base_xml = root.join("chosen-base/Configuration.xml");
+    let base_text = std::fs::read_to_string(&base_xml).unwrap();
+    std::fs::write(
+        &base_xml,
+        base_text
+            .replace(
+                "<CompatibilityMode>Version8_3_27</CompatibilityMode>",
+                "<CompatibilityMode>Version8_5_1</CompatibilityMode>",
+            )
+            .replace("TaxiEnableVersion8_2", "TaxiEnableVersion8_5"),
+    )
+    .unwrap();
     let base = files(&root.join("chosen-base"));
     let other_base = files(&root.join("main-base"));
     let config = std::fs::read(root.join("v8project.yaml")).unwrap();
@@ -230,11 +242,8 @@ fn public_extension_creation_uses_the_selected_parent_format() {
     );
     assert_eq!(plan["data"]["mode"], "preview", "{plan:#}");
     assert!(files(&root.join("source")).is_empty());
-    let published = apply(
-        &mut mcp,
-        3,
-        json!({"executionToken": plan["data"]["executionToken"]}),
-    );
+    let token = json!({"executionToken": plan["data"]["executionToken"]});
+    let published = apply(&mut mcp, 3, token.clone());
     assert_eq!(published["data"]["mode"], "published", "{published:#}");
     assert_eq!(published["changed"][0]["at"], at);
     let created = files(&root.join("source"));
@@ -245,6 +254,12 @@ fn public_extension_creation_uses_the_selected_parent_format() {
         assert_eq!(descriptor.root_element().attribute("version"), Some("2.22"));
         assert!(xml.contains("<ActionOnConfigurationObjectMissing>Auto"));
     }
+    let descriptor = std::str::from_utf8(&created[Path::new("Configuration.xml")]).unwrap();
+    assert!(descriptor.contains(
+        "<ConfigurationExtensionCompatibilityMode>Version8_5_1</ConfigurationExtensionCompatibilityMode>"
+    ));
+    assert!(descriptor
+        .contains("<InterfaceCompatibilityMode>TaxiEnableVersion8_5</InterfaceCompatibilityMode>"));
     let language = std::str::from_utf8(&created[Path::new("Languages/Русский.xml")]).unwrap();
     assert!(language.contains(&format!(
         "<ExtendedConfigurationObject>{PARENT_LANGUAGE}</ExtendedConfigurationObject>"
@@ -252,6 +267,11 @@ fn public_extension_creation_uses_the_selected_parent_format() {
     assert_eq!(workspace_state(&mut mcp, 4), "supported");
     let verify = mcp.completed_tool_call(call_tool(5, "unica.check", json!({"at": at})));
     assert_eq!(verify["ok"], true, "{verify:#}");
+    let replay = apply(&mut mcp, 6, token);
+    for field in ["ok", "rev", "data", "changed"] {
+        assert_eq!(replay[field], published[field], "{replay:#}");
+    }
+    assert_eq!(files(&root.join("source")), created);
 
     assert_eq!(files(&root.join("chosen-base")), base);
     assert_eq!(files(&root.join("main-base")), other_base);

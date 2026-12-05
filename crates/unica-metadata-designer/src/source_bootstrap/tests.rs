@@ -246,6 +246,35 @@ fn extension_inherits_the_modes_of_its_base_dialect() {
     .is_err());
 }
 
+/// rule: INV.SOURCE.PROFILE-CAPABILITIES
+#[test]
+fn extension_preserves_the_taxi_transition_mode_on_8_5_and_refuses_it_on_8_3() {
+    for (format, supported) in [("2.20", false), ("2.21", true), ("2.22", true)] {
+        let version = format!("version=\"{format}\"");
+        let base = CF
+            .replace("version=\"2.20\"", &version)
+            .replace("TaxiEnableVersion8_2", "TaxiEnableVersion8_5");
+        let language = LANGUAGE.replace("version=\"2.20\"", &version);
+        let result = emit(
+            "Ext",
+            extension(&base, &language, ExtensionPurpose::Patch),
+            Uuid::new_v4,
+        );
+        if supported {
+            let files = result.unwrap();
+            let configuration = std::str::from_utf8(&files[0].1).unwrap();
+            assert!(configuration.contains(
+                "<InterfaceCompatibilityMode>TaxiEnableVersion8_5</InterfaceCompatibilityMode>"
+            ));
+        } else {
+            assert_eq!(
+                result.unwrap_err(),
+                "unsupported InterfaceCompatibilityMode in the base configuration"
+            );
+        }
+    }
+}
+
 #[test]
 fn external_descriptor_preserves_the_native_class_type_and_property_order() {
     for (name, kind, native, tag) in [
