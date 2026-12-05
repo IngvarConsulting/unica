@@ -219,12 +219,15 @@ fn public_catalog_rename_refuses_opaque_forms_and_nonliteral_or_split_references
         (6, &query, "<Form xmlns=\"http://v8.1c.ru/8.3/xcf/logform\"><QueryText>SELECT Ref FROM Catalog&#32;.&#32;Items</QueryText></Form>".as_bytes()),
         (7, &module, "Managers = Catalogs; Result = Managers[UnknownName];".as_bytes()),
         (8, &module, "Query.Text = \"SELECT Ref FROM Cata\" + \"log.It\" + \"ems\";".as_bytes()),
+        (12, &module, r#"Result = Metadata.Catalogs.Find("Items");"#.as_bytes()),
+        (13, &module, r#"Result = Метаданные.Справочники.Найти("it" + "ems");"#.as_bytes()),
+        (14, &module, r#"Result = Metadata.Catalogs.Find(Name);"#.as_bytes()),
     ] {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, bytes).unwrap();
         let before = snapshot(&source);
         let result = rename(&mut mcp, id, NEW);
-        assert_eq!(result["ok"], false, "{result:#}");
+        assert_eq!(result["ok"], false, "rename refusal case {id}");
         assert_eq!(result["diagnostics"][0]["code"], "invalid_state");
         assert!(result["data"].get("executionToken").is_none());
         assert_eq!(before, snapshot(&source));
@@ -254,7 +257,7 @@ fn public_catalog_rename_refuses_opaque_forms_and_nonliteral_or_split_references
     std::fs::write(&document, default_namespace).unwrap();
     std::fs::write(
         &module,
-        "Catalogs[\"It\" + \"emsExtended\"];\nText = \"Cata\"\"\" + \"log.Items\";",
+        "Catalogs[\"It\" + \"emsExtended\"];\nText = \"Cata\"\"\" + \"log.Items\";\nResult = Metadata.Catalogs.Find(\"ItemsExtended\");",
     )
     .unwrap();
     let preview = rename(&mut mcp, 10, NEW);

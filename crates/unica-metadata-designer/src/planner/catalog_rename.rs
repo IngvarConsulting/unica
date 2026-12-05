@@ -11,9 +11,28 @@ use unica_source_designer::registration::{
 use unica_xml_format::{read::direct_text, text::split_utf8_bom_prefix};
 
 const CFG: &str = "http://v8.1c.ru/8.1/data/enterprise/current-config";
-// resource: XML parsing holds one input image and its parsed nodes. The
-// retained proposal also keeps the preimages and postimages of changed files.
+// resource-limit: metadata.catalog-rename-file-bytes
+// class: step
+// unit: bytes
+// scope: file
+// value: 33554432
+// resource: Входной или выходной образ файла при предпросмотре переименования.
+// status: unproven
+// origin: PR #3480
+// problem: Разбор XML удерживает байты файла и дерево разобранных узлов.
+// on-reach: Предпросмотр отклоняется без записи исходников.
 const MAX_RENAME_FILE_BYTES: usize = 32 * 1024 * 1024;
+
+// resource-limit: metadata.catalog-rename-change-bytes
+// class: retention
+// unit: bytes
+// scope: operation
+// value: 134217728
+// resource: Суммарный размер исходных и новых образов файлов плана переименования.
+// status: unproven
+// origin: PR #3480
+// problem: Сохранённый план удерживает содержимое файлов до и после изменения.
+// on-reach: Предпросмотр отклоняется без выдачи токена исполнения.
 const MAX_RENAME_CHANGE_BYTES: usize = 128 * 1024 * 1024;
 struct Edits {
     replacements: Vec<(Range<usize>, String)>,
@@ -409,6 +428,7 @@ struct CatalogLookupScan<'a> {
     manager: regex::Regex,
     qualified: regex::Regex,
     index: regex::Regex,
+    metadata_find: regex::Regex,
     literal: regex::Regex,
 }
 
@@ -429,7 +449,10 @@ impl<'a> CatalogLookupScan<'a> {
                 r"\b(?:Catalogs|Справочники)\s*\.\s*{identifier}\b"
             )),
             index: compile(r"\b(?:Catalogs|Справочники)\s*\["),
-            literal: regex::Regex::new(r#"^\s*"((?:""|[^"\r\n])*)"\s*(\+|\])"#)
+            metadata_find: compile(
+                r"\b(?:Metadata|Метаданные)\s*\.\s*(?:Catalogs|Справочники)\s*\.\s*(?:Find|Найти)\s*\(",
+            ),
+            literal: regex::Regex::new(r#"^\s*"((?:""|[^"\r\n])*)"\s*(\+|\]|\))"#)
                 .expect("constant index string"),
         }
     }
@@ -479,7 +502,13 @@ impl<'a> CatalogLookupScan<'a> {
                     .starts_with(['.', '['])
             })
             || self.index.find_iter(executable).any(|index| {
-                self.constant_key(&characters[index.end()..])
+                self.constant_key(&characters[index.end()..], "]")
+                    .is_none_or(|key| {
+                        cf_edit_child_name_key(&key) == cf_edit_child_name_key(self.old)
+                    })
+            })
+            || self.metadata_find.find_iter(executable).any(|lookup| {
+                self.constant_key(&characters[lookup.end()..], ")")
                     .is_none_or(|key| {
                         cf_edit_child_name_key(&key) == cf_edit_child_name_key(self.old)
                     })
@@ -487,13 +516,14 @@ impl<'a> CatalogLookupScan<'a> {
             || joined_strings_mention_catalog(characters, &strings, search, spaced_table)
     }
 
-    fn constant_key(&self, mut expression: &str) -> Option<String> {
+    fn constant_key(&self, mut expression: &str, closing: &str) -> Option<String> {
         let mut value = String::new();
         loop {
             let part = self.literal.captures(expression)?;
             value.push_str(&part.get(1)?.as_str().replace("\"\"", "\""));
-            if part.get(2)?.as_str() == "]" {
-                return Some(value);
+            let next = part.get(2)?.as_str();
+            if next != "+" {
+                return (next == closing).then_some(value);
             }
             expression = &expression[part.get(0)?.end()..];
         }
