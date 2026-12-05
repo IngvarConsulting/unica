@@ -486,6 +486,7 @@ mod runner_one_tests {
             ("cf.import", json!({"input":"x.cf"})),
             ("extension.create", json!({"name":"X"})),
             ("extension.import", json!({"input":"imports/X.cfe"})),
+            ("extension.update", json!({"input":"x.cfe"})),
             ("extension.info", json!({"name":"X"})),
         ] {
             let request = InvocationRequest::new(

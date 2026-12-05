@@ -1,5 +1,6 @@
 mod borrow;
 mod compatibility_warnings;
+pub mod extension_update;
 mod source_creation;
 pub use source_creation::{plan_source_creation, stage_created_sources};
 pub(crate) mod dcs_mxl;

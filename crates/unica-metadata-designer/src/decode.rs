@@ -310,6 +310,13 @@ pub fn parse_metadata_plan_operation_in(
                 )
                 .at_path(format!("ops[{op_index}]")));
             }
+            RegisteredMetadataOperation::ExtensionUpdate => {
+                return Err(ApplyPlanError::new(
+                    ApplyPlanErrorKind::InvalidState,
+                    "extension update requires a whole-extension apply plan",
+                )
+                .at_path(format!("ops[{op_index}]")));
+            }
             RegisteredMetadataOperation::ExternalTableAdd
             | RegisteredMetadataOperation::ExternalCubeAdd
             | RegisteredMetadataOperation::ExternalFunctionAdd

@@ -57,6 +57,7 @@ metadata_operations!(
     ConfigurationCreate => ("configuration.create", DeclaredConfigurationRoot, Values),
     ExtensionCreate => ("extension.create", DeclaredExtensionRoot, Values),
     ExtensionImport => ("extension.import", DeclaredExtensionRoot, Values),
+    ExtensionUpdate => ("extension.update", ExtensionRoot, Values),
     ExternalCreate => ("external.create", DeclaredExternalRoot, Values),
     ObjectBorrow => ("object.borrow", ExtensionRoot, From),
     ObjectCreate => ("object.create", Configuration, Values),
@@ -172,6 +173,7 @@ impl MetadataOperation {
             | Self::ConfigurationCreate
             | Self::ExtensionCreate
             | Self::ExtensionImport
+            | Self::ExtensionUpdate
             | Self::ExternalCreate
             | Self::ObjectBorrow
             | Self::ObjectCreate
@@ -236,6 +238,7 @@ impl MetadataOperation {
             | Self::ColumnRemove
             | Self::CommandRemove => crate::contracts::metadata_member_remove(),
             Self::AttributeCopy => crate::contracts::metadata_attribute_copy(),
+            Self::ExtensionUpdate => crate::contracts::metadata_extension_update(),
             Self::ObjectBorrow => crate::contracts::metadata_object_borrow(),
             Self::ObjectCreate => crate::contracts::metadata_object_create(),
             Self::ObjectCopy => crate::contracts::metadata_object_copy(None),
