@@ -23,7 +23,10 @@ use limits::{
 };
 pub use props::borrowing_props;
 use props::{metadata_detail_props, metadata_property_props};
-use relations::{metadata_missing_relation_limits, metadata_relation_limits, metadata_relations};
+use relations::{
+    common_attribute_relation_applies, metadata_missing_relation_limits, metadata_relation_limits,
+    metadata_relations,
+};
 
 pub(super) const PAYLOAD_KEYS: &[&str] = &[
     "name",
@@ -221,7 +224,7 @@ fn project_metadata(
         if matches!(address.segments(), [owner] if owner.kind() == NodeKind::ScheduledJob) {
             branches.push(BranchRef::new(format!("{address}.Schedule"), 1));
         }
-        if !relations.is_empty() {
+        if !relations.is_empty() || common_attribute_relation_applies(payload) {
             branches.push(BranchRef::new(
                 format!("{}.{}", address, NodeKind::Relation.as_str()),
                 relations.len(),
