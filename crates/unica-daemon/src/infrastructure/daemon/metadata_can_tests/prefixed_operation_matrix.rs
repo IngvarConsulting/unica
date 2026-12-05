@@ -137,6 +137,12 @@ fn medium_every_metadata_write_keeps_the_owner_prefix() {
             ]}),
         ),
         (
+            "object.rename",
+            json!({"at":"main:Catalog.RenameSample","ops":[
+                {"op":"object.rename","args":{"values":{"newName":"RenamedSample"}}}
+            ]}),
+        ),
+        (
             "object.copy",
             json!({"at":"main:Document","ops":[
                 {"op":"object.copy","args":{"values":{"from":"main:Document.D","name":"DCopy"}}}
@@ -399,6 +405,7 @@ fn medium_every_metadata_write_keeps_the_owner_prefix() {
         json!({"at":"main:Configuration","ops":[
             {"op":"object.create","args":{"values":{"kind":"Catalog","name":"A"}}},
             {"op":"object.create","args":{"values":{"kind":"Catalog","name":"B"}}},
+            {"op":"object.create","args":{"values":{"kind":"Catalog","name":"RenameSample"}}},
             {"op":"object.create","args":{"values":{"kind":"Document","name":"D"}}},
             {"op":"object.create","args":{"values":{"kind":"Enum","name":"E"}}},
             {"op":"object.create","args":{"values":{"kind":"ExchangePlan","name":"X"}}},
@@ -481,6 +488,11 @@ fn medium_every_metadata_write_keeps_the_owner_prefix() {
         plain_failures.join("\n")
     );
     let (with_prefix, prefix_failures) = run(true);
+    let renamed = Path::new("Catalogs/RenamedSample.xml");
+    let former = Path::new("Catalogs/RenameSample.xml");
+    assert!(plain.contains_key(renamed));
+    assert!(!plain.contains_key(former));
+    assert!(!with_prefix.contains_key(former));
     let mut problems = prefix_failures;
     for (path, bytes) in &plain {
         let Some(prefixed_bytes) = with_prefix.get(path) else {
@@ -498,8 +510,13 @@ fn medium_every_metadata_write_keeps_the_owner_prefix() {
         if roxmltree::Document::parse(plain_text.trim_start_matches('\u{feff}')).is_err() {
             continue;
         }
+        let original_path = if path == renamed {
+            former
+        } else {
+            path.as_path()
+        };
         let was_prefixed = original
-            .get(path)
+            .get(original_path)
             .and_then(|bytes| std::str::from_utf8(bytes).ok())
             .is_some_and(|text| prefixed(text) != text);
         if was_prefixed && prefixed(&unprefixed(&prefixed_text)) != prefixed_text {

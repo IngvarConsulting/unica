@@ -715,6 +715,7 @@ operation_descriptors!(
     (unica_metadata::apply_operations::MetadataOperation::ObjectBorrow),
     (unica_metadata::apply_operations::MetadataOperation::ObjectCreate),
     (unica_metadata::apply_operations::MetadataOperation::ObjectCopy),
+    (unica_metadata::apply_operations::MetadataOperation::ObjectRename),
     (unica_metadata::apply_operations::MetadataOperation::ObjectRemove),
     (unica_metadata::apply_operations::MetadataOperation::ExternalTableAdd),
     (unica_metadata::apply_operations::MetadataOperation::ExternalCubeAdd),
@@ -1635,6 +1636,7 @@ mod tests {
             "object.borrow",
             "object.create",
             "object.copy",
+            "object.rename",
             "object.remove",
             "table.add",
             "cube.add",
@@ -1772,7 +1774,7 @@ mod tests {
             "event.implement",
         ];
         let registry = crate::apply::operation_registry();
-        assert_eq!(expected.len(), 143);
+        assert_eq!(expected.len(), 144);
         assert_eq!(registry.names(), expected);
         // Семейство одноимённых операций выбирается по каноническому адресу.
         const SHARED_NAMES: &[(&str, OperationFamily, OperationFamily)] = &[
@@ -1820,7 +1822,7 @@ mod tests {
         }
         assert_eq!(
             unica_metadata::apply_operations::MetadataOperation::ALL.len(),
-            47
+            48
         );
         assert_eq!(
             registry

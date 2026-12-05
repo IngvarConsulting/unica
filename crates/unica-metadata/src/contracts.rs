@@ -581,6 +581,27 @@ pub fn metadata_object_copy(kind: Option<NodeKind>) -> OperationContract {
     }
 }
 
+pub fn metadata_object_rename() -> OperationContract {
+    OperationContract {
+        schema: object(
+            &[
+                ("at", text(true)),
+                ("values", object(
+                    &[("newName", json!({"type":"string", "pattern": IDENTIFIER_PATTERN}))],
+                    &["newName"],
+                )),
+            ],
+            &["values"],
+        ),
+        target: "An existing Catalog in an ordinary Designer XML 2.20 configuration.",
+        effect: "Rename the catalog, its registration and owned resources, preserving its identifiers. Update recognized XML references to its type in the same source set.",
+        notes: "Choose an unused 1C identifier and preview this operation by itself. The selected source set is checked for XML and BSL references. A change of letter case only, an unsupported dependency or a ConfigDumpInfo.xml file refuses the plan. The existing vendor support policy applies to the catalog and the changed references. Publishing the execution token applies all edits together.",
+        example_args: json!({"values":{"newName":"NewName"}}),
+        help: METADATA_HELP,
+        format_validators: &[],
+    }
+}
+
 pub fn metadata_object_remove() -> OperationContract {
     OperationContract {
         schema: metadata_object_remove_input_schema().clone(),

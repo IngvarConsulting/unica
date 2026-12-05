@@ -109,8 +109,10 @@ DTD/сущности и неверный селектор проваливают
 в `ChildObjects`, который тексты узлов не показывают.
 
 `captures` сохраняет наблюдение успешного шага для дальнейших вызовов:
-`{"objectAt":{"pointer":"/at"}}` из ответа `unica.view` либо
-`{"before":{"file":"src/Enum.xml","kind":"sha256"}}`.
+`{"objectAt":{"pointer":"/at"}}` из ответа `unica.view`,
+`{"before":{"file":"src/Enum.xml","kind":"sha256"}}` для хеша файла
+или `{"types":{"file":"src/Enum.xml","kind":"xml","select":".//{http://v8.1c.ru/8.3/xcf/readable}TypeId"}}`
+для списка текстов XML-узлов. Пустая XML-выборка проваливает захват.
 Следующий аргумент или ожидаемое значение может ссылаться на
 `"$capture.objectAt"`/`"$capture.before"`. Имена не переопределяются, ссылки
 на будущий или отсутствующий capture отклоняются. Для проверки preview
