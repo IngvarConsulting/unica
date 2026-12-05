@@ -187,6 +187,17 @@ impl<'a> LogicalViewReadAuthority<'a> {
                 self.verify_registered_owner(target, admitted)?;
                 // The companion has its own changing bytes; an owner payload
                 // cached by admission identity cannot describe this observation.
+                if route.reader() == LogicalReader::Metadata
+                    && route
+                        .at()
+                        .segments()
+                        .first()
+                        .is_some_and(|owner| owner.kind() == NodeKind::Style)
+                {
+                    return self
+                        .read
+                        .style_content_payload(target, &mut || self.read_checkpoint());
+                }
                 if matches!(route.at().segments(), [owner, schedule]
                     if owner.kind() == NodeKind::ScheduledJob && schedule.kind() == NodeKind::Schedule)
                 {

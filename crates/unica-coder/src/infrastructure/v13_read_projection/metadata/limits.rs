@@ -5,8 +5,20 @@ use unica_address::address::{NodeKind, QualifiedAddress};
 pub(super) fn metadata_limits(payload: &Value) -> Vec<String> {
     let mut limits = unreadable_limits(payload);
     limits.extend(metadata_missing_relation_limits(payload));
+    limits.extend(style_contents_limits(payload));
     limits.extend(wsdl_limits(payload));
     limits
+}
+
+pub(super) fn style_contents_limits(payload: &Value) -> Vec<String> {
+    payload
+        .pointer("/styleContents/limits")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
 }
 
 pub(super) fn wsdl_limits(payload: &Value) -> Vec<String> {

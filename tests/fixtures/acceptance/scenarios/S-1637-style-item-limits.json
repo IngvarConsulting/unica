@@ -1,0 +1,564 @@
+{
+  "id": "S-1637-style-item-limits",
+  "issue": 1637,
+  "area": "Метаданные",
+  "workspace": "tests/fixtures/acceptance/workspace-style-content",
+  "task": "Различить пустой список, неизвестное содержимое и частичные факты стиля. Проверить явные пределы отсутствующего, повреждённого и неподтверждённого XML, неизвестную форму значения, ошибочные значения и записи с одинаковым именем.",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/effectiveSourceSet",
+          "eq": "main"
+        }
+      ],
+      "captures": {
+        "xml0": {
+          "file": "src/Configuration.xml",
+          "kind": "sha256"
+        },
+        "xml1": {
+          "file": "src/Styles/Broken/Ext/Style.xml",
+          "kind": "sha256"
+        },
+        "xml2": {
+          "file": "src/Styles/Broken.xml",
+          "kind": "sha256"
+        },
+        "xml3": {
+          "file": "src/Styles/Empty/Ext/Style.xml",
+          "kind": "sha256"
+        },
+        "xml4": {
+          "file": "src/Styles/Empty.xml",
+          "kind": "sha256"
+        },
+        "xml5": {
+          "file": "src/Styles/Future/Ext/Style.xml",
+          "kind": "sha256"
+        },
+        "xml6": {
+          "file": "src/Styles/Future.xml",
+          "kind": "sha256"
+        },
+        "xml7": {
+          "file": "src/Styles/Missing.xml",
+          "kind": "sha256"
+        },
+        "xml8": {
+          "file": "src/Styles/Mixed/Ext/Style.xml",
+          "kind": "sha256"
+        },
+        "xml9": {
+          "file": "src/Styles/Mixed.xml",
+          "kind": "sha256"
+        },
+        "xml10": {
+          "file": "src/Styles/Probe/Ext/Style.xml",
+          "kind": "sha256"
+        },
+        "xml11": {
+          "file": "src/Styles/Probe.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Configuration"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/26/at",
+          "eq": "main:Style"
+        }
+      ],
+      "captures": {
+        "styleList": {
+          "pointer": "/data/branches/26/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.styleList"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Style.Broken"
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "main:Style.Empty"
+        },
+        {
+          "pointer": "/data/items/2/at",
+          "eq": "main:Style.Future"
+        },
+        {
+          "pointer": "/data/items/3/at",
+          "eq": "main:Style.Missing"
+        },
+        {
+          "pointer": "/data/items/4/at",
+          "eq": "main:Style.Mixed"
+        },
+        {
+          "pointer": "/data/items/5/at",
+          "eq": "main:Style.Probe"
+        }
+      ],
+      "captures": {
+        "ownerBroken": {
+          "pointer": "/data/items/0/at"
+        },
+        "ownerEmpty": {
+          "pointer": "/data/items/1/at"
+        },
+        "ownerFuture": {
+          "pointer": "/data/items/2/at"
+        },
+        "ownerMissing": {
+          "pointer": "/data/items/3/at"
+        },
+        "ownerMixed": {
+          "pointer": "/data/items/4/at"
+        },
+        "ownerProbe": {
+          "pointer": "/data/items/5/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.ownerMissing"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Style.Missing"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Style"
+        },
+        {
+          "pointer": "/data/props/Synonym",
+          "eq": "ru = 'Стиль Missing'"
+        },
+        {
+          "pointer": "/data/props/Comment",
+          "eq": ""
+        },
+        {
+          "pointer": "/data/branches",
+          "absent": true
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "collections.styleItems не прочитано: local companion Style.xml is absent"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Style.Missing.Item"
+      },
+      "expect": [
+        "provider"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data",
+          "absent": true
+        },
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "provider_unavailable"
+        },
+        {
+          "pointer": "/diagnostics/0/detailCode",
+          "eq": "source_unreadable"
+        },
+        {
+          "pointer": "/diagnostics/0/outcome",
+          "eq": "fixSource"
+        },
+        {
+          "pointer": "/diagnostics/0/message",
+          "eq": "local companion Style.xml is absent"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.ownerBroken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Style.Broken"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Style"
+        },
+        {
+          "pointer": "/data/props/Synonym",
+          "eq": "ru = 'Стиль Broken'"
+        },
+        {
+          "pointer": "/data/props/Comment",
+          "eq": ""
+        },
+        {
+          "pointer": "/data/branches",
+          "absent": true
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "collections.styleItems не прочитано: Style.xml is not valid XML"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Style.Broken.Item"
+      },
+      "expect": [
+        "provider"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data",
+          "absent": true
+        },
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "provider_unavailable"
+        },
+        {
+          "pointer": "/diagnostics/0/detailCode",
+          "eq": "source_unreadable"
+        },
+        {
+          "pointer": "/diagnostics/0/outcome",
+          "eq": "fixSource"
+        },
+        {
+          "pointer": "/diagnostics/0/message",
+          "eq": "Style.xml is not valid XML"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.ownerFuture"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Style.Future"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Style"
+        },
+        {
+          "pointer": "/data/props/Synonym",
+          "eq": "ru = 'Стиль Future'"
+        },
+        {
+          "pointer": "/data/props/Comment",
+          "eq": ""
+        },
+        {
+          "pointer": "/data/branches",
+          "absent": true
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "collections.styleItems не прочитано: formatVersionUnverified: Style.xml format 2.30 has no verified dialect. Closest dialect: 2.22"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Style.Future.Item"
+      },
+      "expect": [
+        "provider"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data",
+          "absent": true
+        },
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "provider_unavailable"
+        },
+        {
+          "pointer": "/diagnostics/0/detailCode",
+          "eq": "source_unreadable"
+        },
+        {
+          "pointer": "/diagnostics/0/outcome",
+          "eq": "fixSource"
+        },
+        {
+          "pointer": "/diagnostics/0/message",
+          "eq": "formatVersionUnverified: Style.xml format 2.30 has no verified dialect. Closest dialect: 2.22"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.ownerEmpty"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Style.Empty"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Style"
+        },
+        {
+          "pointer": "/data/props/Synonym",
+          "eq": "ru = 'Стиль Empty'"
+        },
+        {
+          "pointer": "/data/props/Comment",
+          "eq": ""
+        },
+        {
+          "pointer": "/data/branches/0",
+          "eq": {
+            "at": "main:Style.Empty.Item",
+            "count": 0
+          }
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "emptyItems": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.emptyItems"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": []
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 0
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.ownerMixed"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Style.Mixed"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Style"
+        },
+        {
+          "pointer": "/data/props/Synonym",
+          "eq": "ru = 'Стиль Mixed'"
+        },
+        {
+          "pointer": "/data/props/Comment",
+          "eq": ""
+        },
+        {
+          "pointer": "/data/branches/0",
+          "eq": {
+            "at": "main:Style.Mixed.Item",
+            "count": 4
+          }
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "Style.xml contains an Item without a valid name"
+        }
+      ],
+      "captures": {
+        "mixedItems": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.mixedItems"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "name": "Repeat",
+              "kind": "Color",
+              "value": "web:Cream",
+              "limits": [
+                "duplicate Style Item name"
+              ]
+            },
+            {
+              "name": "Repeat",
+              "kind": "Color",
+              "value": "#010203",
+              "limits": [
+                "duplicate Style Item name"
+              ]
+            },
+            {
+              "name": "UnknownValue",
+              "limits": [
+                "unsupported Style Item value type"
+              ]
+            },
+            {
+              "name": "BrokenColor",
+              "limits": [
+                "malformed Style Item Color value"
+              ]
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "Style.xml contains an Item without a valid name"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.xml0"
+        },
+        {
+          "path": "src/Styles/Broken/Ext/Style.xml",
+          "kind": "sha256",
+          "eq": "$capture.xml1"
+        },
+        {
+          "path": "src/Styles/Broken.xml",
+          "kind": "sha256",
+          "eq": "$capture.xml2"
+        },
+        {
+          "path": "src/Styles/Empty/Ext/Style.xml",
+          "kind": "sha256",
+          "eq": "$capture.xml3"
+        },
+        {
+          "path": "src/Styles/Empty.xml",
+          "kind": "sha256",
+          "eq": "$capture.xml4"
+        },
+        {
+          "path": "src/Styles/Future/Ext/Style.xml",
+          "kind": "sha256",
+          "eq": "$capture.xml5"
+        },
+        {
+          "path": "src/Styles/Future.xml",
+          "kind": "sha256",
+          "eq": "$capture.xml6"
+        },
+        {
+          "path": "src/Styles/Missing.xml",
+          "kind": "sha256",
+          "eq": "$capture.xml7"
+        },
+        {
+          "path": "src/Styles/Mixed/Ext/Style.xml",
+          "kind": "sha256",
+          "eq": "$capture.xml8"
+        },
+        {
+          "path": "src/Styles/Mixed.xml",
+          "kind": "sha256",
+          "eq": "$capture.xml9"
+        },
+        {
+          "path": "src/Styles/Probe/Ext/Style.xml",
+          "kind": "sha256",
+          "eq": "$capture.xml10"
+        },
+        {
+          "path": "src/Styles/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.xml11"
+        }
+      ]
+    }
+  ]
+}

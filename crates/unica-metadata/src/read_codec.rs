@@ -23,6 +23,7 @@ use crate::{
     MetaElementData, MetaExchangeContentItem, MetaInfoPropertyValue, MetaObservedProperty,
     MetaPredefinedItemsData, MetaSupportStatus, MetadataKind,
 };
+use serde::Serialize;
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 use unica_address::source_target::MetadataAddress;
@@ -106,6 +107,9 @@ pub trait MetadataReadCodec: Send + Sync {
         kind: &str,
         payload: &mut Value,
     ) -> Result<(), String>;
+
+    /// Явные факты фиксированного XML-содержимого стиля.
+    fn style_contents(&self, bytes: &[u8]) -> Result<StyleContents, String>;
 
     /// Комментарий и цвет элемента стиля `name`. `relative` — путь
     /// дескриптора в источнике: по нему кодек узнаёт профиль записи.
@@ -371,4 +375,46 @@ pub struct NumeratorFacts {
 pub struct ReadFinding {
     pub field: String,
     pub message: String,
+}
+
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub struct StyleContents {
+    pub items: Vec<StyleRecord>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub limits: Vec<String>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct StyleRecord {
+    pub name: String,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub value: Option<StyleRecordValue>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub limits: Vec<String>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum StyleRecordValue {
+    Color(String),
+    FontRef(StyleFontRef),
+    BorderRef {
+        #[serde(rename = "ref")]
+        reference: String,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct StyleFontRef {
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bold: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub italic: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub underline: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strikeout: Option<bool>,
 }

@@ -1,0 +1,796 @@
+{
+  "id": "S-1658-exchange-extensions",
+  "issue": 1658,
+  "area": "Свойства метаданных",
+  "task": "Изменить IncludeConfigurationExtensions у плана обмена с проверкой итоговой пары с DistributedInfoBase, публикацией токена предпросмотра и сохранением UUID, соседних свойств, состава обмена и модуля.",
+  "workspace": "tests/fixtures/acceptance/workspace-exchange-content",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:ExchangePlan.CorpusExchangePlan.Can.props.set"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/additionalProperties",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/IncludeConfigurationExtensions/type",
+          "eq": "boolean"
+        }
+      ],
+      "captures": {
+        "before": {
+          "file": "src/ExchangePlans/CorpusExchangePlan.xml",
+          "kind": "sha256"
+        },
+        "content": {
+          "file": "src/ExchangePlans/CorpusExchangePlan/Ext/Content.xml",
+          "kind": "sha256"
+        },
+        "module": {
+          "file": "src/ExchangePlans/CorpusExchangePlan/Ext/ObjectModule.bsl",
+          "kind": "sha256"
+        },
+        "sibling": {
+          "file": "src/Catalogs/Пример.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:ExchangePlan.CorpusExchangePlan"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/DistributedInfoBase",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/IncludeConfigurationExtensions",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Пример.Can.props.set"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/IncludeConfigurationExtensions",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:ExchangePlan.CorpusExchangePlan",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "IncludeConfigurationExtensions": true
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: IncludeConfigurationExtensions can be true only when DistributedInfoBase is true",
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "bad_value"
+        },
+        {
+          "pointer": "/at",
+          "eq": "ops[0].args.values.IncludeConfigurationExtensions"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan.xml",
+          "kind": "sha256",
+          "eq": "$capture.before"
+        },
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan/Ext/Content.xml",
+          "kind": "sha256",
+          "eq": "$capture.content"
+        },
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan/Ext/ObjectModule.bsl",
+          "kind": "sha256",
+          "eq": "$capture.module"
+        },
+        {
+          "path": "src/Catalogs/Пример.xml",
+          "kind": "sha256",
+          "eq": "$capture.sibling"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:ExchangePlan.CorpusExchangePlan",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "IncludeConfigurationExtensions": "true"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: property value must be a boolean",
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "bad_value"
+        },
+        {
+          "pointer": "/at",
+          "eq": "ops[0].args.values.IncludeConfigurationExtensions"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan.xml",
+          "kind": "sha256",
+          "eq": "$capture.before"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Catalog.Пример",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "IncludeConfigurationExtensions": true
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: property `IncludeConfigurationExtensions` is not supported for Catalog",
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "bad_value"
+        },
+        {
+          "pointer": "/at",
+          "eq": "ops[0].args.values.IncludeConfigurationExtensions"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan.xml",
+          "kind": "sha256",
+          "eq": "$capture.before"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:ExchangePlan.CorpusExchangePlan",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "DistributedInfoBase": true
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan.xml",
+          "kind": "sha256",
+          "eq": "$capture.before"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}ExchangePlan/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}DistributedInfoBase",
+          "eq": [
+            "true"
+          ]
+        },
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}ExchangePlan/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}IncludeConfigurationExtensions",
+          "eq": [
+            "false"
+          ]
+        }
+      ],
+      "captures": {
+        "distributed": {
+          "file": "src/ExchangePlans/CorpusExchangePlan.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:ExchangePlan.CorpusExchangePlan",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "IncludeConfigurationExtensions": true
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan.xml",
+          "kind": "sha256",
+          "eq": "$capture.distributed"
+        },
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan/Ext/Content.xml",
+          "kind": "sha256",
+          "eq": "$capture.content"
+        },
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan/Ext/ObjectModule.bsl",
+          "kind": "sha256",
+          "eq": "$capture.module"
+        },
+        {
+          "path": "src/Catalogs/Пример.xml",
+          "kind": "sha256",
+          "eq": "$capture.sibling"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}ExchangePlan/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}DistributedInfoBase",
+          "eq": [
+            "true"
+          ]
+        },
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}ExchangePlan/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}IncludeConfigurationExtensions",
+          "eq": [
+            "true"
+          ]
+        },
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan/Ext/Content.xml",
+          "kind": "sha256",
+          "eq": "$capture.content"
+        },
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan/Ext/ObjectModule.bsl",
+          "kind": "sha256",
+          "eq": "$capture.module"
+        },
+        {
+          "path": "src/Catalogs/Пример.xml",
+          "kind": "sha256",
+          "eq": "$capture.sibling"
+        }
+      ],
+      "captures": {
+        "enabled": {
+          "file": "src/ExchangePlans/CorpusExchangePlan.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:ExchangePlan.CorpusExchangePlan"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/DistributedInfoBase",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/IncludeConfigurationExtensions",
+          "eq": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:ExchangePlan.CorpusExchangePlan",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "DistributedInfoBase": false
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: IncludeConfigurationExtensions can be true only when DistributedInfoBase is true",
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "bad_value"
+        },
+        {
+          "pointer": "/at",
+          "eq": "ops[0].args.values.DistributedInfoBase"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan.xml",
+          "kind": "sha256",
+          "eq": "$capture.enabled"
+        },
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan/Ext/Content.xml",
+          "kind": "sha256",
+          "eq": "$capture.content"
+        },
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan/Ext/ObjectModule.bsl",
+          "kind": "sha256",
+          "eq": "$capture.module"
+        },
+        {
+          "path": "src/Catalogs/Пример.xml",
+          "kind": "sha256",
+          "eq": "$capture.sibling"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:ExchangePlan.CorpusExchangePlan",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "IncludeConfigurationExtensions": false
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan.xml",
+          "kind": "sha256",
+          "eq": "$capture.enabled"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}ExchangePlan/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}DistributedInfoBase",
+          "eq": [
+            "true"
+          ]
+        },
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}ExchangePlan/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}IncludeConfigurationExtensions",
+          "eq": [
+            "false"
+          ]
+        }
+      ],
+      "captures": {
+        "disabled": {
+          "file": "src/ExchangePlans/CorpusExchangePlan.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:ExchangePlan.CorpusExchangePlan"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/DistributedInfoBase",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/IncludeConfigurationExtensions",
+          "eq": false
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan.xml",
+          "kind": "sha256",
+          "eq": "$capture.distributed"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:ExchangePlan.CorpusExchangePlan",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "DistributedInfoBase": false
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan.xml",
+          "kind": "sha256",
+          "eq": "$capture.disabled"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}ExchangePlan/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}DistributedInfoBase",
+          "eq": [
+            "false"
+          ]
+        },
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}ExchangePlan/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}IncludeConfigurationExtensions",
+          "eq": [
+            "false"
+          ]
+        }
+      ],
+      "captures": {
+        "reset": {
+          "file": "src/ExchangePlans/CorpusExchangePlan.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:ExchangePlan.CorpusExchangePlan",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "DistributedInfoBase": true
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "captures": {
+        "stalePlan": {
+          "pointer": "/data/executionToken"
+        }
+      },
+      "fileAssertions": [
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan.xml",
+          "kind": "sha256",
+          "eq": "$capture.reset"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:ExchangePlan.CorpusExchangePlan",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "IncludeConfigurationExtensions": true
+              }
+            }
+          },
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "DistributedInfoBase": true
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan.xml",
+          "kind": "sha256",
+          "eq": "$capture.reset"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}ExchangePlan/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}DistributedInfoBase",
+          "eq": [
+            "true"
+          ]
+        },
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}ExchangePlan/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}IncludeConfigurationExtensions",
+          "eq": [
+            "true"
+          ]
+        }
+      ],
+      "captures": {
+        "combined": {
+          "file": "src/ExchangePlans/CorpusExchangePlan.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.stalePlan"
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "stale_revision: retained apply preimage changed: ExchangePlans/CorpusExchangePlan.xml; input `ExchangePlans/CorpusExchangePlan.xml`: source write target; the plan retains its o",
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "stale_revision"
+        },
+        {
+          "pointer": "/diagnostics/0/message",
+          "eq": "retained apply preimage changed: ExchangePlans/CorpusExchangePlan.xml; input `ExchangePlans/CorpusExchangePlan.xml`: source write target; the plan retains its original state to prevent overwriting changes; request a fresh plan with apply(at, ops)"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan.xml",
+          "kind": "sha256",
+          "eq": "$capture.combined"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:ExchangePlan.CorpusExchangePlan",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "DistributedInfoBase": false
+              }
+            }
+          },
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "IncludeConfigurationExtensions": false
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan.xml",
+          "kind": "sha256",
+          "eq": "$capture.combined"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}ExchangePlan/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}DistributedInfoBase",
+          "eq": [
+            "false"
+          ]
+        },
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}ExchangePlan/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}IncludeConfigurationExtensions",
+          "eq": [
+            "false"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:ExchangePlan.CorpusExchangePlan"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/DistributedInfoBase",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/IncludeConfigurationExtensions",
+          "eq": false
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan.xml",
+          "kind": "sha256",
+          "eq": "$capture.before"
+        },
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan/Ext/Content.xml",
+          "kind": "sha256",
+          "eq": "$capture.content"
+        },
+        {
+          "path": "src/ExchangePlans/CorpusExchangePlan/Ext/ObjectModule.bsl",
+          "kind": "sha256",
+          "eq": "$capture.module"
+        },
+        {
+          "path": "src/Catalogs/Пример.xml",
+          "kind": "sha256",
+          "eq": "$capture.sibling"
+        }
+      ]
+    }
+  ]
+}

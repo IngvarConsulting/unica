@@ -1,0 +1,432 @@
+{
+  "id": "S-1637-style-items",
+  "issue": 1637,
+  "area": "Метаданные",
+  "workspace": "tests/fixtures/acceptance/workspace-style-content",
+  "task": "Пройти от конфигурации к зарегистрированному стилю и прочитать все страницы его Item в порядке XML. Сверить Color, FontRef, BorderRef, имена с точками, явные флаги, свойства владельца и неизменность источников.",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/effectiveSourceSet",
+          "eq": "main"
+        }
+      ],
+      "captures": {
+        "xml0": {
+          "file": "src/Configuration.xml",
+          "kind": "sha256"
+        },
+        "xml1": {
+          "file": "src/Styles/Broken/Ext/Style.xml",
+          "kind": "sha256"
+        },
+        "xml2": {
+          "file": "src/Styles/Broken.xml",
+          "kind": "sha256"
+        },
+        "xml3": {
+          "file": "src/Styles/Empty/Ext/Style.xml",
+          "kind": "sha256"
+        },
+        "xml4": {
+          "file": "src/Styles/Empty.xml",
+          "kind": "sha256"
+        },
+        "xml5": {
+          "file": "src/Styles/Future/Ext/Style.xml",
+          "kind": "sha256"
+        },
+        "xml6": {
+          "file": "src/Styles/Future.xml",
+          "kind": "sha256"
+        },
+        "xml7": {
+          "file": "src/Styles/Missing.xml",
+          "kind": "sha256"
+        },
+        "xml8": {
+          "file": "src/Styles/Mixed/Ext/Style.xml",
+          "kind": "sha256"
+        },
+        "xml9": {
+          "file": "src/Styles/Mixed.xml",
+          "kind": "sha256"
+        },
+        "xml10": {
+          "file": "src/Styles/Probe/Ext/Style.xml",
+          "kind": "sha256"
+        },
+        "xml11": {
+          "file": "src/Styles/Probe.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Configuration"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/26/at",
+          "eq": "main:Style"
+        }
+      ],
+      "captures": {
+        "styleList": {
+          "pointer": "/data/branches/26/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.styleList"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Style.Broken"
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "main:Style.Empty"
+        },
+        {
+          "pointer": "/data/items/2/at",
+          "eq": "main:Style.Future"
+        },
+        {
+          "pointer": "/data/items/3/at",
+          "eq": "main:Style.Missing"
+        },
+        {
+          "pointer": "/data/items/4/at",
+          "eq": "main:Style.Mixed"
+        },
+        {
+          "pointer": "/data/items/5/at",
+          "eq": "main:Style.Probe"
+        }
+      ],
+      "captures": {
+        "ownerBroken": {
+          "pointer": "/data/items/0/at"
+        },
+        "ownerEmpty": {
+          "pointer": "/data/items/1/at"
+        },
+        "ownerFuture": {
+          "pointer": "/data/items/2/at"
+        },
+        "ownerMissing": {
+          "pointer": "/data/items/3/at"
+        },
+        "ownerMixed": {
+          "pointer": "/data/items/4/at"
+        },
+        "ownerProbe": {
+          "pointer": "/data/items/5/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.ownerProbe"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Style.Probe"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Style"
+        },
+        {
+          "pointer": "/data/props/Synonym",
+          "eq": "ru = 'Стиль Probe'"
+        },
+        {
+          "pointer": "/data/props/Comment",
+          "eq": ""
+        },
+        {
+          "pointer": "/data/branches/0",
+          "eq": {
+            "at": "main:Style.Probe.Item",
+            "count": 5
+          }
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "styleItems": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "at": "$capture.styleItems"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Style.Probe.Item"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Item"
+        },
+        {
+          "pointer": "/data/path",
+          "eq": "Styles/Probe/Ext/Style.xml"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.styleItems",
+        "limit": 2
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Style.Probe.Item"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Item"
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 5
+        },
+        {
+          "pointer": "/data/offset",
+          "eq": 0
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "name": "FormBackColor",
+              "kind": "Color",
+              "value": "web:Cream"
+            },
+            {
+              "name": "FormTextColor",
+              "kind": "Color",
+              "value": "style:FormTextColor"
+            }
+          ]
+        },
+        {
+          "pointer": "/page/stoppedBy",
+          "eq": "limit"
+        }
+      ],
+      "captures": {
+        "cursor0": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.styleItems",
+        "limit": 2,
+        "cursor": "$capture.cursor0"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Style.Probe.Item"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Item"
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 5
+        },
+        {
+          "pointer": "/data/offset",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "name": "ControlBorder",
+              "kind": "BorderRef",
+              "value": {
+                "ref": "style:ControlBorder"
+              }
+            },
+            {
+              "name": "StyleItem.ЗаголовкиСтрокШрифт",
+              "kind": "FontRef",
+              "value": {
+                "ref": "style:TextFont",
+                "kind": "StyleItem",
+                "bold": true,
+                "italic": false,
+                "underline": false,
+                "strikeout": false
+              }
+            }
+          ]
+        },
+        {
+          "pointer": "/page/stoppedBy",
+          "eq": "limit"
+        }
+      ],
+      "captures": {
+        "cursor2": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.styleItems",
+        "limit": 2,
+        "cursor": "$capture.cursor2"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Style.Probe.Item"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Item"
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 5
+        },
+        {
+          "pointer": "/data/offset",
+          "eq": 4
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "name": "StyleItem.ВыполненнаяЗадача",
+              "kind": "Color",
+              "value": "#F2f2F2"
+            }
+          ]
+        },
+        {
+          "pointer": "/page/stoppedBy",
+          "eq": "complete"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.xml0"
+        },
+        {
+          "path": "src/Styles/Broken/Ext/Style.xml",
+          "kind": "sha256",
+          "eq": "$capture.xml1"
+        },
+        {
+          "path": "src/Styles/Broken.xml",
+          "kind": "sha256",
+          "eq": "$capture.xml2"
+        },
+        {
+          "path": "src/Styles/Empty/Ext/Style.xml",
+          "kind": "sha256",
+          "eq": "$capture.xml3"
+        },
+        {
+          "path": "src/Styles/Empty.xml",
+          "kind": "sha256",
+          "eq": "$capture.xml4"
+        },
+        {
+          "path": "src/Styles/Future/Ext/Style.xml",
+          "kind": "sha256",
+          "eq": "$capture.xml5"
+        },
+        {
+          "path": "src/Styles/Future.xml",
+          "kind": "sha256",
+          "eq": "$capture.xml6"
+        },
+        {
+          "path": "src/Styles/Missing.xml",
+          "kind": "sha256",
+          "eq": "$capture.xml7"
+        },
+        {
+          "path": "src/Styles/Mixed/Ext/Style.xml",
+          "kind": "sha256",
+          "eq": "$capture.xml8"
+        },
+        {
+          "path": "src/Styles/Mixed.xml",
+          "kind": "sha256",
+          "eq": "$capture.xml9"
+        },
+        {
+          "path": "src/Styles/Probe/Ext/Style.xml",
+          "kind": "sha256",
+          "eq": "$capture.xml10"
+        },
+        {
+          "path": "src/Styles/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.xml11"
+        }
+      ]
+    }
+  ]
+}

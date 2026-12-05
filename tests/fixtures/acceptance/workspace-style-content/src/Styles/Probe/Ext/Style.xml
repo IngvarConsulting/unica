@@ -1,0 +1,7 @@
+<Style xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" xmlns:style="http://v8.1c.ru/8.1/data/ui/style" xmlns:web="http://v8.1c.ru/8.1/data/ui/colors/web" version="2.20">
+  <Item name="FormBackColor"><Color>web:Cream</Color></Item>
+  <Item name="FormTextColor"><Color>style:FormTextColor</Color></Item>
+  <Item name="ControlBorder"><Border ref="style:ControlBorder"/></Item>
+  <Item name="StyleItem.ЗаголовкиСтрокШрифт"><Font ref="style:TextFont" kind="StyleItem" bold="true" italic="false" underline="false" strikeout="false"/></Item>
+  <Item name="StyleItem.ВыполненнаяЗадача"><Color>#F2f2F2</Color></Item>
+</Style>
