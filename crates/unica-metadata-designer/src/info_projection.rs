@@ -3174,52 +3174,9 @@ pub fn parse_metadata_object_refs(
         .enumerate()
         .map(|(index, item)| {
             let field = format!("{public_field}[{index}]");
-            if item.tag_name().namespace() != Some(READABLE_NAMESPACE)
-                || item.tag_name().name() != "Item"
-            {
-                return Err(ProjectionError::unsupported(
-                    field,
-                    "metadata reference entry is not xr:Item",
-                ));
-            }
-            if item.children().any(|child| child.is_element()) {
-                return Err(ProjectionError::malformed(
-                    field,
-                    "metadata reference entry must contain text only".to_string(),
-                ));
-            }
-            let xsi_type = item
-                .attributes()
-                .find(|attribute| {
-                    attribute.namespace() == Some(XML_SCHEMA_INSTANCE_NAMESPACE)
-                        && attribute.name() == "type"
-                })
-                .map(|attribute| attribute.value())
-                .ok_or_else(|| {
-                    ProjectionError::malformed(
-                        field.clone(),
-                        "metadata reference has no xsi:type".to_string(),
-                    )
-                })?;
-            if item.attributes().len() != 1 {
-                return Err(ProjectionError::unsupported(
-                    field,
-                    "metadata reference entry has unexpected attributes",
-                ));
-            }
-            let expanded_type = expand_qname(item, xsi_type, &field)?;
-            if expanded_type.namespace != READABLE_NAMESPACE
-                || expanded_type.local_name != "MDObjectRef"
-            {
-                return Err(ProjectionError::malformed(
-                    field,
-                    "metadata reference has the wrong typed value".to_string(),
-                ));
-            }
-            let raw_value = direct_text_content(item);
-            let raw = raw_value.trim();
-            let address = MetadataAddress::parse_logical(raw).map_err(|_| {
-                ProjectionError::malformed(field.clone(), "metadata reference is malformed")
+            let value = metadata_object_ref_text(item, &field)?;
+            let address = MetadataAddress::parse_logical(value.trim()).map_err(|_| {
+                ProjectionError::malformed(&field, "metadata reference is malformed")
             })?;
             if address.segments().next() != Some(expected_kind) || address.segments().count() != 2 {
                 return Err(ProjectionError::malformed(
@@ -3230,6 +3187,48 @@ pub fn parse_metadata_object_refs(
             Ok(address)
         })
         .collect()
+}
+
+pub(crate) fn metadata_object_ref_text(
+    item: roxmltree::Node<'_, '_>,
+    field: &str,
+) -> Result<String, ProjectionError> {
+    if item.tag_name().namespace() != Some(READABLE_NAMESPACE) || item.tag_name().name() != "Item" {
+        return Err(ProjectionError::unsupported(
+            field,
+            "metadata reference entry is not xr:Item",
+        ));
+    }
+    if item.children().any(|child| child.is_element()) {
+        return Err(ProjectionError::malformed(
+            field,
+            "metadata reference entry must contain text only".to_string(),
+        ));
+    }
+    let xsi_type = item
+        .attributes()
+        .find(|attribute| {
+            attribute.namespace() == Some(XML_SCHEMA_INSTANCE_NAMESPACE)
+                && attribute.name() == "type"
+        })
+        .map(|attribute| attribute.value())
+        .ok_or_else(|| {
+            ProjectionError::malformed(field, "metadata reference has no xsi:type".to_string())
+        })?;
+    if item.attributes().len() != 1 {
+        return Err(ProjectionError::unsupported(
+            field,
+            "metadata reference entry has unexpected attributes",
+        ));
+    }
+    let expanded_type = expand_qname(item, xsi_type, field)?;
+    if expanded_type.namespace != READABLE_NAMESPACE || expanded_type.local_name != "MDObjectRef" {
+        return Err(ProjectionError::malformed(
+            field,
+            "metadata reference has the wrong typed value".to_string(),
+        ));
+    }
+    Ok(direct_text_content(item))
 }
 
 pub fn parse_web_operation(

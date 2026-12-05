@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"
+    xmlns:xr="http://v8.1c.ru/8.3/xcf/readable"
+    xmlns:v8="http://v8.1c.ru/8.1/data/core"
+    xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.20">
+<Catalog uuid="35d0d43e-c507-54bd-b3af-c3664466d0d7">
+    <Properties>
+        <Name>СделкиСКлиентами</Name>
+    </Properties>
+    <ChildObjects>
+        <Attribute uuid="8c460738-9657-5a6e-a426-0fa1b88e8634">
+            <Properties>
+                <Name>Партнер</Name>
+                <Type>
+                    <v8:Type>xs:string</v8:Type>
+                </Type>
+            </Properties>
+        </Attribute>
+        <TabularSection uuid="d6ba3c2f-389b-5e6e-8224-13d1bb7a3ad5">
+            <Properties>
+                <Name>ПартнерыИКонтактныеЛица</Name>
+            </Properties>
+            <ChildObjects>
+                <Attribute uuid="484fb7e9-86e9-5128-897a-57d1c1452700">
+                    <Properties>
+                        <Name>Партнер</Name>
+                        <Type>
+                            <v8:Type>xs:string</v8:Type>
+                        </Type>
+                    </Properties>
+                </Attribute>
+                <Attribute uuid="28a4a60b-8ab7-58ac-b9ad-f820930beeb2">
+                    <Properties>
+                        <Name>КонтактноеЛицо</Name>
+                        <Type>
+                            <v8:Type>xs:string</v8:Type>
+                        </Type>
+                    </Properties>
+                </Attribute>
+            </ChildObjects>
+        </TabularSection>
+    </ChildObjects>
+</Catalog>
+</MetaDataObject>
