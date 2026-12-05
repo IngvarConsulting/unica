@@ -252,7 +252,11 @@ fn public_catalog_rename_refuses_opaque_forms_and_nonliteral_or_split_references
         "<v8:Type xmlns=\"http://v8.1c.ru/8.1/data/enterprise/current-config\">CatalogRef.Items<",
     );
     std::fs::write(&document, default_namespace).unwrap();
-    std::fs::write(&module, "Catalogs[\"It\" + \"emsExtended\"];").unwrap();
+    std::fs::write(
+        &module,
+        "Catalogs[\"It\" + \"emsExtended\"];\nText = \"Cata\"\"\" + \"log.Items\";",
+    )
+    .unwrap();
     let preview = rename(&mut mcp, 10, NEW);
     let published = execute(&mut mcp, 11, &preview);
     assert_metadata_event(&published);

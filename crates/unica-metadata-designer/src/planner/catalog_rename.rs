@@ -17,20 +17,27 @@ const MAX_RENAME_FILE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_RENAME_CHANGE_BYTES: usize = 128 * 1024 * 1024;
 struct Edits {
     replacements: Vec<(Range<usize>, String)>,
+    replacement_bytes: usize,
     output_bytes: usize,
     limit: usize,
 }
 
 impl Edits {
     fn push(&mut self, range: Range<usize>, replacement: String) -> Result<(), String> {
+        self.replacement_bytes = self
+            .replacement_bytes
+            .checked_add(replacement.len())
+            .ok_or("invalid XML replacement size")?;
+        // Even if later edits shorten the remaining input, every stored
+        // replacement contributes its full length to the postimage.
+        if self.replacement_bytes > self.limit {
+            return Err("XML postimage exceeds the rename preview size limit".into());
+        }
         self.output_bytes = self
             .output_bytes
             .checked_sub(range.len())
             .and_then(|remaining| remaining.checked_add(replacement.len()))
             .ok_or("invalid XML postimage size")?;
-        if self.output_bytes > self.limit {
-            return Err("XML postimage exceeds the rename preview size limit".into());
-        }
         self.replacements.push((range, replacement));
         Ok(())
     }
@@ -501,26 +508,42 @@ fn joined_strings_mention_catalog(
 ) -> bool {
     let mut tokens = strings.iter().peekable();
     while let Some(first) = tokens.next() {
+        if !tokens
+            .peek()
+            .is_some_and(|next| characters[first.end..next.start].trim() == "+")
+        {
+            continue;
+        }
+        let Some(mut joined) = decode_bsl_string(&characters[first.clone()]) else {
+            continue;
+        };
         let mut end = first.end;
-        let mut joined = String::new();
         while let Some(next) = tokens.peek() {
             if characters[end..next.start].trim() != "+" {
                 break;
             }
-            if joined.is_empty() {
-                joined.push_str(characters[first.clone()].trim_matches('"'));
-            }
-            joined.push_str(characters[(*next).clone()].trim_matches('"'));
+            let Some(piece) = decode_bsl_string(&characters[(*next).clone()]) else {
+                break;
+            };
+            joined.push_str(&piece);
             end = next.end;
             tokens.next();
         }
-        if !joined.is_empty()
-            && (search.mentions_xml_value(&joined) || spaced_table.is_match(&joined))
+        if end > first.end && (search.mentions_xml_value(&joined) || spaced_table.is_match(&joined))
         {
             return true;
         }
     }
     false
+}
+
+fn decode_bsl_string(token: &str) -> Option<String> {
+    Some(
+        token
+            .strip_prefix('"')?
+            .strip_suffix('"')?
+            .replace("\"\"", "\""),
+    )
 }
 
 fn xml_residual_reference(
@@ -704,12 +727,16 @@ fn edit_xml(
     let doc = Document::parse(text).map_err(|err| err.to_string())?;
     let mut edits = Edits {
         replacements: Vec::new(),
+        replacement_bytes: 0,
         output_bytes: bytes.len(),
         limit: postimage_limit,
     };
     edit(text, &doc, &mut edits)?;
     if edits.replacements.is_empty() {
         return Ok(bytes.to_vec());
+    }
+    if edits.output_bytes > postimage_limit {
+        return Err("XML postimage exceeds the rename preview size limit".into());
     }
     edits
         .replacements
@@ -771,7 +798,7 @@ fn replace_literal(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn catalog_rename_bounds_xml_growth_while_collecting_replacements() {
+    fn catalog_rename_bounds_xml_growth_before_allocating_a_postimage() {
         let input = b"<Root><Name>A</Name><Name>A</Name></Root>";
         let result = super::edit_xml(input, input.len() + 6, |text, xml, edits| {
             for node in xml
@@ -787,5 +814,22 @@ mod tests {
             result.unwrap_err(),
             "XML postimage exceeds the rename preview size limit"
         );
+    }
+
+    #[test]
+    fn catalog_rename_combines_all_shrinking_edits_before_checking_output_size() {
+        let input = b"<Root><Name>ABCDE</Name><Name>ABCDE</Name></Root>";
+        let result = super::edit_xml(input, input.len() - 6, |text, xml, edits| {
+            for node in xml
+                .root_element()
+                .children()
+                .filter(roxmltree::Node::is_element)
+            {
+                super::replace_literal(text, node, "A", edits)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(result, b"<Root><Name>A</Name><Name>A</Name></Root>");
     }
 }
