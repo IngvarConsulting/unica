@@ -925,17 +925,17 @@ impl ApplyAdmission {
             .collect()
     }
 
-    /// Read a workspace-relative input through the authority retained at
-    /// admission. The saved plan rechecks its presence, identity and bytes.
-    pub fn read_apply_workspace_file(
+    /// Copy a workspace-relative input through retained read authority. The
+    /// saved plan rechecks its presence, identity and bytes.
+    pub fn copy_apply_workspace_file(
         &mut self,
         relative: &Path,
-        maximum_bytes: usize,
-    ) -> Result<Option<Vec<u8>>, ApplyPlanError> {
-        self.workspace_inputs.read(
+        output: &mut impl std::io::Write,
+    ) -> Result<Option<u64>, ApplyPlanError> {
+        self.workspace_inputs.copy(
             self.source_selection.workspace_directory(),
             relative,
-            maximum_bytes,
+            output,
             self.deadline,
             &self.cancellation,
         )

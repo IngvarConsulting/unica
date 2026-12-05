@@ -3,7 +3,7 @@ use super::{
     ApplyPublicationErrorKind,
 };
 use crate::platform::filesystem::{
-    file_stamp, stable_path_identity_bytes, RetainedDirectoryCapability,
+    file_stamp, hard_link_count, stable_path_identity_bytes, RetainedDirectoryCapability,
 };
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -19,31 +19,26 @@ use unica_work_control::provider_deadline::ProviderDeadline;
 /// Inputs read outside the declared source sets. The project source-selection
 /// evidence supplies their retained workspace root at all publication gates.
 #[derive(Default)]
-pub(crate) struct ApplyWorkspaceFiles(BTreeMap<PathBuf, FileRead>);
-
-struct FileRead {
-    limit: usize,
-    image: Option<FileImage>,
-}
+pub(crate) struct ApplyWorkspaceFiles(BTreeMap<PathBuf, Option<FileImage>>);
 
 #[derive(PartialEq, Eq)]
 struct FileImage {
     stamp: FileStamp,
     sha256: [u8; 32],
+    length: u64,
 }
 
 impl ApplyWorkspaceFiles {
-    pub(crate) fn read(
+    pub(crate) fn copy(
         &mut self,
         root: &RetainedDirectoryCapability,
         relative: &Path,
-        limit: usize,
+        output: &mut impl io::Write,
         deadline: ProviderDeadline,
         cancellation: &CancellationToken,
-    ) -> Result<Option<Vec<u8>>, ApplyPlanError> {
-        let mut bytes = Vec::new();
+    ) -> Result<Option<u64>, ApplyPlanError> {
         let mut stopped = None;
-        let image = read_file(root, relative, limit, &mut bytes, || {
+        let image = read_file(root, relative, output, || {
             apply_staging_checkpoint(deadline, cancellation, "apply workspace input read").map_err(
                 |error| {
                     stopped = Some(error);
@@ -63,17 +58,16 @@ impl ApplyWorkspaceFiles {
         if self
             .0
             .get(relative)
-            .is_some_and(|previous| previous.image != image)
+            .is_some_and(|previous| previous != &image)
         {
             return Err(ApplyPlanError::new(
                 ApplyPlanErrorKind::InvalidSource,
                 "workspace input changed while preparing apply",
             ));
         }
-        let output = image.as_ref().map(|_| bytes);
-        self.0
-            .insert(relative.to_owned(), FileRead { limit, image });
-        Ok(output)
+        let length = image.as_ref().map(|image| image.length);
+        self.0.insert(relative.to_owned(), image);
+        Ok(length)
     }
 
     pub(crate) fn fingerprint(&self, hash: &mut Sha256) -> Result<(), ApplyStagingError> {
@@ -88,7 +82,7 @@ impl ApplyWorkspaceFiles {
             })?;
             hash.update((path.len() as u64).to_be_bytes());
             hash.update(path);
-            if let Some(image) = &read.image {
+            if let Some(image) = read {
                 hash.update([1]);
                 hash.update(image.sha256);
             } else {
@@ -106,7 +100,7 @@ impl ApplyWorkspaceFiles {
     ) -> Result<(), ApplyPublicationError> {
         for (relative, expected) in &self.0 {
             let mut stopped = None;
-            let image = read_file(root, relative, expected.limit, &mut io::sink(), || {
+            let image = read_file(root, relative, &mut io::sink(), || {
                 apply_publication_checkpoint(
                     deadline,
                     cancellation,
@@ -120,7 +114,7 @@ impl ApplyWorkspaceFiles {
             if let Some(error) = stopped {
                 return Err(error);
             }
-            if !image.is_ok_and(|image| image == expected.image) {
+            if !image.is_ok_and(|image| &image == expected) {
                 return Err(ApplyPublicationError::new(
                     ApplyPublicationErrorKind::ConcurrentRevision,
                     "a workspace input used to prepare apply changed",
@@ -134,13 +128,12 @@ impl ApplyWorkspaceFiles {
 fn read_file(
     root: &RetainedDirectoryCapability,
     relative: &Path,
-    limit: usize,
     output: &mut impl io::Write,
     mut checkpoint: impl FnMut() -> io::Result<()>,
 ) -> io::Result<Option<FileImage>> {
     checkpoint()?;
     root.validate_named_identity()?;
-    let file = match root.open_relative_regular_nofollow(relative) {
+    let mut file = match root.open_relative_regular_nofollow(relative) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             root.validate_named_identity()?;
@@ -149,31 +142,31 @@ fn read_file(
         }
         Err(error) => return Err(error),
     };
+    if hard_link_count(&file)? != 1 {
+        return Err(io::Error::other("workspace input has multiple names"));
+    }
     let stamp = file_stamp(&file)?;
-    let mut bounded = file.take((limit as u64).saturating_add(1));
     let mut hash = Sha256::new();
-    let mut count = 0_usize;
+    let mut length = 0_u64;
     let mut buffer = [0_u8; 64 * 1024];
     loop {
         checkpoint()?;
-        let size = match bounded.read(&mut buffer) {
+        let size = match file.read(&mut buffer) {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             result => result?,
         };
         if size == 0 {
             break;
         }
-        count += size;
-        if count > limit {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "workspace input exceeds its read limit",
-            ));
-        }
+        length = length
+            .checked_add(size as u64)
+            .ok_or_else(|| io::Error::other("workspace input length overflow"))?;
         output.write_all(&buffer[..size])?;
         hash.update(&buffer[..size]);
     }
-    if file_stamp(bounded.get_ref())? != stamp || root.relative_file_stamp(relative)? != Some(stamp)
+    if file_stamp(&file)? != stamp
+        || hard_link_count(&file)? != 1
+        || root.relative_file_stamp(relative)? != Some(stamp)
     {
         return Err(io::Error::other("workspace input changed while reading"));
     }
@@ -182,5 +175,6 @@ fn read_file(
     Ok(Some(FileImage {
         stamp,
         sha256: hash.finalize().into(),
+        length,
     }))
 }

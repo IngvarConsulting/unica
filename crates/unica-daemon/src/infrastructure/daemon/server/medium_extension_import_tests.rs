@@ -85,6 +85,15 @@ fn extension_import_previews_exact_cfe_metadata_and_refuses_a_replaced_input() {
     assert!(!malformed.ok, "{malformed:?}");
     let unowned = submit(request("Other:Configuration", "imports/Unowned.cfe"));
     assert!(!unowned.ok, "{unowned:?}");
+    let outside = submit(request("Other:Configuration", "../package.cfe"));
+    assert!(!outside.ok, "{outside:?}");
+    assert_eq!(outside.diagnostics[0]["code"], "bad_value");
+    let other_name = root.join("imports/Hardlinked.cfe");
+    fs::hard_link(root.join("imports/Another.cfe"), &other_name).unwrap();
+    let linked = submit(request("Other:Configuration", "imports/Hardlinked.cfe"));
+    assert!(!linked.ok, "{linked:?}");
+    assert_eq!(linked.diagnostics[0]["code"], "invalid_source");
+    fs::remove_file(other_name).unwrap();
     assert!(fs::read_dir(root.join("second")).unwrap().next().is_none());
     fs::write(&package, b"package-one").unwrap();
     for (at, dir, path, name, version) in [
@@ -109,6 +118,9 @@ fn extension_import_previews_exact_cfe_metadata_and_refuses_a_replaced_input() {
         assert_eq!(plan["extensionImport"]["name"], name);
         assert_eq!(plan["extensionImport"]["version"], version);
         assert!(fs::read_dir(root.join(dir)).unwrap().next().is_none());
+        let pending = submit(request(at, path));
+        assert!(pending.ok, "{pending:?}");
+        let pending_token = pending.data.unwrap()["executionToken"].clone();
         let token = json!({"executionToken":plan["executionToken"]});
         let published = submit(token.clone());
         assert!(published.ok, "{published:?}");
@@ -118,6 +130,8 @@ fn extension_import_previews_exact_cfe_metadata_and_refuses_a_replaced_input() {
         let replay = submit(token);
         assert!(replay.ok, "{replay:?}");
         assert_eq!(replay.data, Some(data));
+        let pending = submit(json!({"executionToken": pending_token}));
+        assert!(!pending.ok, "{pending:?}");
         let descriptor = fs::read_to_string(root.join(dir).join("Configuration.xml")).unwrap();
         assert!(descriptor.contains(&format!("<Name>{name}</Name>")));
         assert_eq!(

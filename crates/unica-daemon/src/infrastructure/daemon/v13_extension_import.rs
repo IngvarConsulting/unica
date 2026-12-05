@@ -5,9 +5,8 @@ use super::v13_infobase_exports::{resolve_bundled_runner, RUNNER_OUTPUT_LIMIT};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
-use std::io::{self, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 use unica_address::address::QualifiedAddress;
 use unica_process::runner::{ProcessCommand, ProcessRunner, SystemProcessRunner};
 use unica_source_contract::proposal::{
@@ -24,17 +23,11 @@ use unica_work_control::cancellation::CancellationToken;
 use unica_workspace::actor::ApplyAdmission;
 use unica_workspace::apply::ApplyStagedState;
 use unica_workspace::paths::{normalize_path_identity, strip_windows_extended_length_prefix};
-use unica_workspace::read::{
-    open_directory_reader, open_source_directory, DirectoryReader, SourceDirectory,
-};
+use unica_workspace::read::open_directory_reader;
 
 const DESCRIPTOR: &str = "Configuration.xml";
 const INPUT: &str = "ops[0].args.values.input";
 const PARENT: &str = "ops[0].args.values.parent";
-const PACKAGE_BYTES: usize = 64 * 1024 * 1024;
-const SOURCE_BYTES: usize = 128 * 1024 * 1024;
-const SOURCE_ENTRIES: usize = 16_384;
-const SOURCE_DEPTH: usize = 32;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -90,21 +83,8 @@ pub(super) fn prepare_package(
     profile: SourceProfile,
     cancellation: &CancellationToken,
 ) -> Result<PreparedExtensionPackage, ApplyPlanError> {
-    let package = admission
-        .read_apply_workspace_file(input, PACKAGE_BYTES)
-        .map_err(|error| error.at_path(INPUT))?
-        .ok_or_else(|| {
-            ApplyPlanError::new(ApplyPlanErrorKind::NotFound, "CFE input was not found")
-                .at_path(INPUT)
-        })?;
-    if package.is_empty() {
-        return Err(
-            ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, "CFE input is empty")
-                .at_path(INPUT),
-        );
-    }
     let platform = isolated_platform_settings(context, admission, profile)?;
-    let files = convert_extension_package(context, &package, platform, cancellation)?;
+    let files = convert_extension_package(context, admission, input, platform, cancellation)?;
     let details = validate_export(&files, profile)?;
     Ok(PreparedExtensionPackage { files, details })
 }
@@ -138,11 +118,13 @@ fn isolated_platform_settings(
     };
     let mut platform = Map::new();
     for path in ["v8project.yaml", "v8project.local.yaml"] {
-        let Some(raw) =
-            admission.read_apply_workspace_file(Path::new(path), RUNNER_OUTPUT_LIMIT)?
-        else {
+        let mut raw = Vec::new();
+        if admission
+            .copy_apply_workspace_file(Path::new(path), &mut raw)?
+            .is_none()
+        {
             continue;
-        };
+        }
         let document: Value = serde_yaml::from_slice(&raw).map_err(|_| invalid())?;
         if let Some(settings) = document["tools"]["platform"].as_object() {
             for key in ["version", "path", "strict"] {
@@ -173,7 +155,8 @@ fn isolated_platform_settings(
 /// settings. Its own temporary platform work stays in this separate project.
 fn convert_extension_package(
     context: &WorkspaceContext,
-    package: &[u8],
+    admission: &mut ApplyAdmission,
+    input_path: &Path,
     platform: Map<String, Value>,
     cancellation: &CancellationToken,
 ) -> Result<BTreeMap<PathBuf, Vec<u8>>, ApplyPlanError> {
@@ -183,12 +166,6 @@ fn convert_extension_package(
             "could not prepare isolated CFE conversion",
         )
     };
-    let runner = resolve_bundled_runner(&context.cwd).map_err(|_| {
-        ApplyPlanError::new(
-            ApplyPlanErrorKind::ProviderUnavailable,
-            "CFE conversion requires the bundled v8-runner",
-        )
-    })?;
     let scratch = tempfile::Builder::new()
         .prefix("unica-cfe-import-")
         .tempdir()
@@ -212,11 +189,33 @@ fn convert_extension_package(
     .map_err(|_| unavailable())?;
     {
         let mut copy = std::fs::File::create_new(&input).map_err(|_| unavailable())?;
-        for bytes in package.chunks(64 * 1024) {
-            check_cancelled(cancellation)?;
-            copy.write_all(bytes).map_err(|_| unavailable())?;
+        match admission
+            .copy_apply_workspace_file(input_path, &mut copy)
+            .map_err(|error| error.at_path(INPUT))?
+        {
+            None => {
+                return Err(ApplyPlanError::new(
+                    ApplyPlanErrorKind::NotFound,
+                    "CFE input was not found",
+                )
+                .at_path(INPUT))
+            }
+            Some(0) => {
+                return Err(ApplyPlanError::new(
+                    ApplyPlanErrorKind::InvalidSource,
+                    "CFE input is empty",
+                )
+                .at_path(INPUT))
+            }
+            Some(_) => (),
         }
     }
+    let runner = resolve_bundled_runner(&context.cwd).map_err(|_| {
+        ApplyPlanError::new(
+            ApplyPlanErrorKind::ProviderUnavailable,
+            "CFE conversion requires the bundled v8-runner",
+        )
+    })?;
     let cli = |path: &Path| {
         strip_windows_extended_length_prefix(path)
             .display()
@@ -239,7 +238,7 @@ fn convert_extension_package(
         env: vec![],
         env_remove: vec![],
         capture_limits: Some((RUNNER_OUTPUT_LIMIT, RUNNER_OUTPUT_LIMIT)),
-        timeout: Some(Duration::from_secs(180)),
+        timeout: None,
         cancellation: cancellation.clone(),
     };
     let response = SystemProcessRunner
@@ -268,21 +267,9 @@ fn convert_extension_package(
     {
         return Err(invalid_export());
     }
-    let root = open_source_directory(&output).map_err(|_| invalid_export())?;
-    let directory = open_directory_reader(&output).map_err(|_| invalid_export())?;
-    let mut collection = ExportCollection {
-        root: &root,
-        remaining_bytes: SOURCE_BYTES,
-        remaining_entries: SOURCE_ENTRIES,
-        files: BTreeMap::new(),
-        cancellation,
-    };
-    let collected = collection.read_directory(&directory, Path::new(""));
+    let collected = read_export_tree(&output, cancellation);
     check_cancelled(cancellation)?;
-    collected.map_err(|_| invalid_export())?;
-    root.validate_named_identity()
-        .map_err(|_| invalid_export())?;
-    Ok(collection.files)
+    collected.map_err(|_| invalid_export())
 }
 
 fn check_cancelled(cancellation: &CancellationToken) -> Result<(), ApplyPlanError> {
@@ -295,45 +282,58 @@ fn check_cancelled(cancellation: &CancellationToken) -> Result<(), ApplyPlanErro
     Ok(())
 }
 
-struct ExportCollection<'a> {
-    root: &'a SourceDirectory,
-    remaining_bytes: usize,
-    remaining_entries: usize,
-    files: BTreeMap<PathBuf, Vec<u8>>,
-    cancellation: &'a CancellationToken,
-}
-
-impl ExportCollection<'_> {
-    fn read_directory(&mut self, directory: &DirectoryReader, parent: &Path) -> io::Result<()> {
-        let cancellation = self.cancellation;
-        let checkpoint = || {
-            if cancellation.is_cancelled() {
-                return Err(io::Error::from(io::ErrorKind::Interrupted));
-            }
-            Ok(())
-        };
-        for name in directory.read_names_with_limit(Some(self.remaining_entries), checkpoint)? {
+fn read_export_tree(
+    root: &Path,
+    cancellation: &CancellationToken,
+) -> io::Result<BTreeMap<PathBuf, Vec<u8>>> {
+    let checkpoint = || {
+        if cancellation.is_cancelled() {
+            return Err(io::Error::from(io::ErrorKind::Interrupted));
+        }
+        Ok(())
+    };
+    let anchor = open_directory_reader(root)?;
+    let names = anchor.read_names_with_limit(None, checkpoint)?.into_iter();
+    let mut stack = vec![(PathBuf::new(), anchor, names)];
+    let mut files = BTreeMap::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    while let Some((parent, directory, names)) = stack.last_mut() {
+        if let Some(name) = names.next() {
             checkpoint()?;
             let relative = parent.join(&name);
-            if self.remaining_entries == 0 || relative.components().count() > SOURCE_DEPTH {
-                return Err(io::Error::from(io::ErrorKind::InvalidData));
-            }
-            self.remaining_entries -= 1;
             if let Some(child) = directory
                 .open_directory_candidate(&name)
                 .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?
             {
-                self.read_directory(&child, &relative)?;
+                let children = child.read_names_with_limit(None, checkpoint)?.into_iter();
+                stack.push((relative, child, children));
             } else {
-                let bytes = self
-                    .root
-                    .read_relative_regular_bounded(&relative, self.remaining_bytes)?;
-                self.remaining_bytes -= bytes.len();
-                self.files.insert(relative, bytes);
+                let mut file = directory.open_regular_child(&name)?;
+                if file.hard_link_count()? != 1 {
+                    return Err(io::Error::from(io::ErrorKind::InvalidData));
+                }
+                let mut bytes = Vec::new();
+                loop {
+                    checkpoint()?;
+                    let count = match file.read(&mut buffer) {
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                        result => result?,
+                    };
+                    if count == 0 {
+                        break;
+                    }
+                    bytes.try_reserve(count).map_err(io::Error::other)?;
+                    bytes.extend_from_slice(&buffer[..count]);
+                }
+                if files.insert(relative, bytes).is_some() {
+                    return Err(io::Error::from(io::ErrorKind::InvalidData));
+                }
             }
+        } else {
+            stack.pop();
         }
-        Ok(())
     }
+    Ok(files)
 }
 
 fn validate_export(
