@@ -1,0 +1,218 @@
+{
+  "id": "S-2548-resolve-owner-resources",
+  "area": "Навигация по исходникам",
+  "issue": 2548,
+  "task": "Разрешить принадлежащие зарегистрированному объекту файлы Predefined.xml и встроенной справки, сохраняя физический ресурс и порядок пакета. Посторонние и отсутствующие страницы не размещать.",
+  "workspace": "tests/fixtures/acceptance/workspace-predefined-data-update",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": [
+        "ok"
+      ],
+      "captures": {
+        "file0": {
+          "file": "src/Ext/Help.xml",
+          "kind": "sha256"
+        },
+        "file1": {
+          "file": "src/Ext/Help/ja.html",
+          "kind": "sha256"
+        },
+        "file2": {
+          "file": "src/Catalogs/Codes/Ext/Help.xml",
+          "kind": "sha256"
+        },
+        "file3": {
+          "file": "src/Catalogs/Codes/Ext/Help/ja.html",
+          "kind": "sha256"
+        },
+        "file4": {
+          "file": "src/Catalogs/Codes/Ext/Predefined.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "path": "src/Catalogs/Codes/Ext/Predefined.xml"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Catalog.Codes"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Catalog"
+        },
+        {
+          "pointer": "/data/path",
+          "eq": "Catalogs/Codes/Ext/Predefined.xml"
+        },
+        {
+          "pointer": "/data/lines/state",
+          "eq": "notLineBased"
+        }
+      ]
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "path": "$workspace/src/Catalogs/Codes/Ext/Help/ja.html"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Catalog.Codes"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Catalog"
+        },
+        {
+          "pointer": "/data/path",
+          "eq": "Catalogs/Codes/Ext/Help/ja.html"
+        },
+        {
+          "pointer": "/data/lines/state",
+          "eq": "notLineBased"
+        }
+      ]
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "path": "Ext/Help.xml"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Configuration"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Configuration"
+        },
+        {
+          "pointer": "/data/path",
+          "eq": "Ext/Help.xml"
+        },
+        {
+          "pointer": "/data/lines/state",
+          "eq": "notLineBased"
+        }
+      ]
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "paths": [
+          "src/Ext/Help/ja.html:3",
+          "src/Catalogs/Codes/Ext/Help.xml",
+          "src/ChartsOfAccounts/Codes/Ext/Predefined.xml",
+          "src/ChartsOfCalculationTypes/Codes/Ext/Predefined.xml",
+          "src/ChartsOfCharacteristicTypes/Codes/Ext/Predefined.xml",
+          "src/Catalogs/Codes/Ext/Help/unused.html",
+          "src/Catalogs/Codes/Ext/Help/de.html",
+          "src/Catalogs/Codes/Ext/Predefined.xml",
+          "src/Ext/Help/ja.html:3"
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Configuration"
+        },
+        {
+          "pointer": "/data/items/0/line",
+          "eq": "notLineBased"
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "main:Catalog.Codes"
+        },
+        {
+          "pointer": "/data/items/2/at",
+          "eq": "main:ChartOfAccounts.Codes"
+        },
+        {
+          "pointer": "/data/items/3/at",
+          "eq": "main:ChartOfCalculationTypes.Codes"
+        },
+        {
+          "pointer": "/data/items/4/at",
+          "eq": "main:ChartOfCharacteristicTypes.Codes"
+        },
+        {
+          "pointer": "/data/items/5/code",
+          "eq": "not_found"
+        },
+        {
+          "pointer": "/data/items/6/code",
+          "eq": "not_found"
+        },
+        {
+          "pointer": "/data/items/7/at",
+          "eq": "main:Catalog.Codes"
+        },
+        {
+          "pointer": "/data/items/8/at",
+          "eq": "main:Configuration"
+        },
+        {
+          "pointer": "/data/items/8/line",
+          "eq": "notLineBased"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Ext/Help.xml",
+          "kind": "sha256",
+          "eq": "$capture.file0"
+        },
+        {
+          "path": "src/Ext/Help/ja.html",
+          "kind": "sha256",
+          "eq": "$capture.file1"
+        },
+        {
+          "path": "src/Catalogs/Codes/Ext/Help.xml",
+          "kind": "sha256",
+          "eq": "$capture.file2"
+        },
+        {
+          "path": "src/Catalogs/Codes/Ext/Help/ja.html",
+          "kind": "sha256",
+          "eq": "$capture.file3"
+        },
+        {
+          "path": "src/Catalogs/Codes/Ext/Predefined.xml",
+          "kind": "sha256",
+          "eq": "$capture.file4"
+        }
+      ]
+    }
+  ]
+}

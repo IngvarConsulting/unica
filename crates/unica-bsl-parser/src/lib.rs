@@ -283,6 +283,28 @@ impl ParsedModule<'_> {
         markers
     }
 
+    /// Directive token coordinates, including alternate case and whitespace.
+    pub fn region_token_markers(&self) -> Vec<RegionMarker> {
+        let mut markers = self
+            .parsed
+            .syntax_node()
+            .descendants()
+            .filter(|node| node.kind() == SyntaxKind::PRE_REGION_DIR)
+            .filter_map(|node| {
+                let token = outline::region_marker(&node)?;
+                let is_start = token.kind() == SyntaxKind::PRE_REGION;
+                Some(RegionMarker {
+                    range: byte_range(token.text_range()),
+                    is_start,
+                    is_end: !is_start,
+                    name: is_start.then(|| outline::region_name(&node)).flatten(),
+                })
+            })
+            .collect::<Vec<_>>();
+        markers.sort_by_key(|marker| marker.range.start);
+        markers
+    }
+
     pub fn conditional_branches(&self) -> Vec<ConditionalBranch> {
         let mut nodes = self
             .parsed
