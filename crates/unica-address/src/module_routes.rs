@@ -261,6 +261,7 @@ fn module_projection_suffix_is_valid(suffix: &[AddressSegment], role: ModuleRole
         {
             true
         }
+        suffix if is_region_body(suffix) => true,
         regions
             if regions.iter().enumerate().all(|(index, region)| {
                 region.kind() == NodeKind::Region
@@ -271,6 +272,18 @@ fn module_projection_suffix_is_valid(suffix: &[AddressSegment], role: ModuleRole
         }
         _ => false,
     }
+}
+
+pub fn is_named_region_path(segments: &[AddressSegment]) -> bool {
+    !segments.is_empty()
+        && segments
+            .iter()
+            .all(|segment| segment.kind() == NodeKind::Region && segment.name().is_some())
+}
+
+pub fn is_region_body(suffix: &[AddressSegment]) -> bool {
+    matches!(suffix, [regions @ .., body]
+        if body.kind() == NodeKind::Body && body.name().is_none() && is_named_region_path(regions))
 }
 
 pub(crate) fn module_route_for_segments(segments: &[AddressSegment]) -> Option<ModuleRoute> {

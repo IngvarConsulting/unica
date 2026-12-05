@@ -237,7 +237,7 @@ impl QualifiedAddress {
                     if crate::module_routes::module_prefix_route(&body).is_none() {
                         return Err(AddressError::new(
                             AddressErrorCode::InvalidName,
-                            "line selectors address only a BSL module Body or Method Body",
+                            "line selectors address only the Body of a BSL module, method or region",
                         ));
                     }
                     body.line_range = Some(BodyLineRange::parse(selector)?);

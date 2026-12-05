@@ -23,7 +23,10 @@ use limits::{
 };
 pub use props::borrowing_props;
 use props::{metadata_detail_props, metadata_property_props};
-use relations::{metadata_missing_relation_limits, metadata_relation_limits, metadata_relations};
+use relations::{
+    functional_links, metadata_missing_relation_limits, metadata_relation_limits,
+    metadata_relations,
+};
 
 pub(super) const PAYLOAD_KEYS: &[&str] = &[
     "name",
@@ -221,7 +224,9 @@ fn project_metadata(
         if matches!(address.segments(), [owner] if owner.kind() == NodeKind::ScheduledJob) {
             branches.push(BranchRef::new(format!("{address}.Schedule"), 1));
         }
-        if !relations.is_empty() {
+        let known_functional_links =
+            functional_links(payload).is_some_and(|(_, value)| value.is_array());
+        if !relations.is_empty() || known_functional_links {
             branches.push(BranchRef::new(
                 format!("{}.{}", address, NodeKind::Relation.as_str()),
                 relations.len(),
@@ -322,6 +327,19 @@ fn project_metadata(
                 "the relation branch lists targets; read the target at its own address",
             ));
         }
+        let relations = metadata_relations(address, payload);
+        let limits = metadata_relation_limits(payload);
+        if relations.is_empty()
+            && functional_links(payload).is_some_and(|(_, value)| value.is_null())
+        {
+            return Err(ViewError::detailed(
+                RefusalDetail::SourceUnreadable,
+                limits
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "functional relations are unreadable".into()),
+            ));
+        }
         return Ok(NodeViewData::Collection(CollectionView::new(
             NodeView::new(
                 address.to_string(),
@@ -329,8 +347,8 @@ fn project_metadata(
                 "Relations",
                 Map::new(),
             )
-            .with_limits(metadata_relation_limits(payload)),
-            metadata_relations(address, payload),
+            .with_limits(limits),
+            relations,
         )));
     }
     if first.kind() == NodeKind::AddressingAttribute {

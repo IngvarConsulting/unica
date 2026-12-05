@@ -419,6 +419,31 @@ pub(super) fn format_choice(
                 proceeds_unasked: false,
             }
         }
+        FormatReexportKind::OldOwner { actual, owner, set_format } => {
+            let owner = format!("{set}:{owner}");
+            HumanChoice {
+                code: FORMAT_OLD_CODE.to_string(),
+                question: format!(
+                    "XML владельца «{owner}» записан в формате {actual}. Текущий формат набора «{set}» — {set_format} (платформа {}).",
+                    line(set_format)
+                ),
+                data: Some(json!({
+                    "sourceSet": set,
+                    "owner": owner,
+                    "format": actual,
+                    "targetFormat": set_format,
+                    "platformLine": line(set_format),
+                    "scope": "sourceSet",
+                })),
+                options: vec![answer(
+                    "reexport".to_string(),
+                    format!("Перевыгрузить весь набор в формате {set_format}"),
+                    set_format,
+                )],
+                cancel_description: None,
+                proceeds_unasked: false,
+            }
+        }
         FormatReexportKind::Mixed { set_format, other } => HumanChoice {
             code: FORMAT_MIXED_CODE.to_string(),
             question: format!(

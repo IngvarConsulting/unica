@@ -1,0 +1,156 @@
+{
+  "id": "S-3463-old-xml-owner",
+  "issue": 3463,
+  "area": "Формат исходников",
+  "workspace": "tests/fixtures/acceptance/workspace-old-xml-owner",
+  "task": "В наборе формата 2.21 проверить отказ предпросмотра на одном дескрипторе 2.7 и обычный план у соседнего объекта. Сравнить байты корня, дескрипторов и модулей до и после вызовов.",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": [
+        "ok"
+      ],
+      "captures": {
+        "root": {
+          "kind": "sha256",
+          "file": "src/Configuration.xml"
+        },
+        "oldOwner": {
+          "kind": "sha256",
+          "file": "src/Catalogs/OldOwner.xml"
+        },
+        "oldModule": {
+          "kind": "sha256",
+          "file": "src/Catalogs/OldOwner/Ext/ManagerModule.bsl"
+        },
+        "currentOwner": {
+          "kind": "sha256",
+          "file": "src/Catalogs/CurrentOwner.xml"
+        },
+        "currentModule": {
+          "kind": "sha256",
+          "file": "src/Catalogs/CurrentOwner/Ext/ManagerModule.bsl"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Catalog.OldOwner.Module.Manager",
+        "ops": [
+          {
+            "op": "code.insert",
+            "args": {
+              "text": "\nProcedure PreparedProcedure()\nEndProcedure\n"
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "invalid_source: Catalogs/OldOwner.xml: export format 2.7 is older than the oldest writable format 2.20 for 1C 8.3.27; re-export the sources with the platform before editing the",
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/message",
+          "eq": "Catalogs/OldOwner.xml: export format 2.7 is older than the oldest writable format 2.20 for 1C 8.3.27; re-export the sources with the platform before editing them"
+        },
+        {
+          "pointer": "/diagnostics/0/outcome",
+          "eq": "fixSource"
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        },
+        {
+          "pointer": "/changed",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Configuration.xml",
+          "eq": "$capture.root"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/OldOwner.xml",
+          "eq": "$capture.oldOwner"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/OldOwner/Ext/ManagerModule.bsl",
+          "eq": "$capture.oldModule"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/CurrentOwner.xml",
+          "eq": "$capture.currentOwner"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/CurrentOwner/Ext/ManagerModule.bsl",
+          "eq": "$capture.currentModule"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Catalog.CurrentOwner.Module.Manager",
+        "ops": [
+          {
+            "op": "code.insert",
+            "args": {
+              "text": "\nProcedure PreparedProcedure()\nEndProcedure\n"
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        }
+      ],
+      "captures": {
+        "token": {
+          "pointer": "/data/executionToken"
+        }
+      },
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Configuration.xml",
+          "eq": "$capture.root"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/OldOwner.xml",
+          "eq": "$capture.oldOwner"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/OldOwner/Ext/ManagerModule.bsl",
+          "eq": "$capture.oldModule"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/CurrentOwner.xml",
+          "eq": "$capture.currentOwner"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/CurrentOwner/Ext/ManagerModule.bsl",
+          "eq": "$capture.currentModule"
+        }
+      ]
+    }
+  ]
+}

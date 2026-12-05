@@ -1,0 +1,593 @@
+{
+  "id": "S-1600-functional-option-links",
+  "issue": 1600,
+  "area": "Навигация по исходникам",
+  "workspace": "tests/fixtures/acceptance/workspace-functional-option-links",
+  "task": "Открыть Relation функциональных опций и параметров. Прочитать 13 объявлений по их владельцам, включая вложенные команды и измерения. Проверить страницы, повторы, неизвестную полноту и объявления с отсутствующей целью.",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/effectiveSourceSet", "eq": "main"}
+      ]
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "path": "src/FunctionalOptions/ВестиСведенияДляДекларацийАлкоВРознице.xml"
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "main:FunctionalOption.ВестиСведенияДляДекларацийАлкоВРознице"}
+      ],
+      "captures": {
+        "alcoholOwner": {"pointer": "/data/at"},
+        "alcoholXml": {"kind": "sha256", "file": "src/FunctionalOptions/ВестиСведенияДляДекларацийАлкоВРознице.xml"}
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.alcoholOwner"
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "main:FunctionalOption.ВестиСведенияДляДекларацийАлкоВРознице"},
+        {"pointer": "/data/props/kind", "eq": "FunctionalOption"},
+        {"pointer": "/data/props/Content", "absent": true},
+        {
+          "pointer": "/data/branches/0",
+          "eq": {"at": "main:FunctionalOption.ВестиСведенияДляДекларацийАлкоВРознице.Relation", "count": 3}
+        },
+        {"pointer": "/data/props/Use", "absent": true}
+      ],
+      "captures": {"alcoholRelation": {"pointer": "/data/branches/0/at"}}
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.alcoholRelation",
+        "limit": 2
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "main:FunctionalOption.ВестиСведенияДляДекларацийАлкоВРознице.Relation"},
+        {"pointer": "/data/total", "eq": 3},
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {"relation": "content", "at": "main:Catalog.ЛицензииПоставщиковАлкогольнойПродукции", "kind": "Catalog"},
+            {
+              "relation": "content",
+              "at": "main:CommonCommand.ОтчетЖурналУчетаРозничнойПродажиАлкогольнойПродукции",
+              "kind": "CommonCommand"
+            }
+          ]
+        }
+      ],
+      "captures": {"alcoholNext0": {"pointer": "/cursor"}}
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.alcoholRelation",
+        "limit": 2,
+        "cursor": "$capture.alcoholNext0"
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "main:FunctionalOption.ВестиСведенияДляДекларацийАлкоВРознице.Relation"},
+        {"pointer": "/data/total", "eq": 3},
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {"relation": "content", "at": "main:Report.ЖурналУчетаРозничнойПродажиАлкогольнойПродукции", "kind": "Report"}
+          ]
+        },
+        {"pointer": "/cursor", "absent": true}
+      ]
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "path": "src/FunctionalOptions/ИспользованиеКаталогаРасширенийВМоделиСервиса.xml"
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "main:FunctionalOption.ИспользованиеКаталогаРасширенийВМоделиСервиса"}
+      ],
+      "captures": {
+        "extensionsOwner": {"pointer": "/data/at"},
+        "extensionsXml": {"kind": "sha256", "file": "src/FunctionalOptions/ИспользованиеКаталогаРасширенийВМоделиСервиса.xml"}
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.extensionsOwner"
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "main:FunctionalOption.ИспользованиеКаталогаРасширенийВМоделиСервиса"},
+        {"pointer": "/data/props/kind", "eq": "FunctionalOption"},
+        {"pointer": "/data/props/Content", "absent": true},
+        {
+          "pointer": "/data/branches/0",
+          "eq": {"at": "main:FunctionalOption.ИспользованиеКаталогаРасширенийВМоделиСервиса.Relation", "count": 1}
+        },
+        {"pointer": "/data/props/Use", "absent": true}
+      ],
+      "captures": {"extensionsRelation": {"pointer": "/data/branches/0/at"}}
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.extensionsRelation",
+        "limit": 1
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "main:FunctionalOption.ИспользованиеКаталогаРасширенийВМоделиСервиса.Relation"},
+        {"pointer": "/data/total", "eq": 1},
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {"relation": "content", "at": "main:CommonCommand.ОткрытьКаталогРасширений", "kind": "CommonCommand"}
+          ]
+        },
+        {"pointer": "/cursor", "absent": true}
+      ]
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "path": "src/FunctionalOptions/ИспользоватьДанныеКонтрагентаФизическогоЛицаКонтекст.xml"
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "main:FunctionalOption.ИспользоватьДанныеКонтрагентаФизическогоЛицаКонтекст"}
+      ],
+      "captures": {
+        "documentsOwner": {"pointer": "/data/at"},
+        "documentsXml": {"kind": "sha256", "file": "src/FunctionalOptions/ИспользоватьДанныеКонтрагентаФизическогоЛицаКонтекст.xml"}
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.documentsOwner"
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "main:FunctionalOption.ИспользоватьДанныеКонтрагентаФизическогоЛицаКонтекст"},
+        {"pointer": "/data/props/kind", "eq": "FunctionalOption"},
+        {"pointer": "/data/props/Content", "absent": true},
+        {
+          "pointer": "/data/branches/0",
+          "eq": {"at": "main:FunctionalOption.ИспользоватьДанныеКонтрагентаФизическогоЛицаКонтекст.Relation", "count": 2}
+        },
+        {"pointer": "/data/props/Use", "absent": true}
+      ],
+      "captures": {"documentsRelation": {"pointer": "/data/branches/0/at"}}
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.documentsRelation",
+        "limit": 2
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "main:FunctionalOption.ИспользоватьДанныеКонтрагентаФизическогоЛицаКонтекст.Relation"},
+        {"pointer": "/data/total", "eq": 2},
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "content",
+              "at": "main:InformationRegister.ДокументыФизическихЛиц.Command.ДокументыКонтрагентаФизическогоЛица",
+              "kind": "Command"
+            },
+            {
+              "relation": "content",
+              "at": "main:InformationRegister.ДокументыФизическихЛиц.Command.ДокументыПартнераФизическогоЛица",
+              "kind": "Command"
+            }
+          ]
+        },
+        {"pointer": "/cursor", "absent": true}
+      ],
+      "captures": {"documentsTarget": {"pointer": "/data/items/0/at"}}
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "path": "src/FunctionalOptionsParameters/Склад.xml"
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "main:FunctionalOptionsParameter.Склад"}
+      ],
+      "captures": {
+        "warehouseOwner": {"pointer": "/data/at"},
+        "warehouseXml": {"kind": "sha256", "file": "src/FunctionalOptionsParameters/Склад.xml"}
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.warehouseOwner"
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "main:FunctionalOptionsParameter.Склад"},
+        {"pointer": "/data/props/kind", "eq": "FunctionalOptionsParameter"},
+        {"pointer": "/data/props/Content", "absent": true},
+        {"pointer": "/data/branches/0", "eq": {"at": "main:FunctionalOptionsParameter.Склад.Relation", "count": 2}},
+        {"pointer": "/data/props/Use", "absent": true}
+      ],
+      "captures": {"warehouseRelation": {"pointer": "/data/branches/0/at"}}
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.warehouseRelation",
+        "limit": 2
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "main:FunctionalOptionsParameter.Склад.Relation"},
+        {"pointer": "/data/total", "eq": 2},
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {"relation": "use", "at": "main:Catalog.Склады", "kind": "Catalog"},
+            {"relation": "use", "at": "main:InformationRegister.НастройкиАдресныхСкладов.Dimension.Склад", "kind": "Dimension"}
+          ]
+        },
+        {"pointer": "/cursor", "absent": true}
+      ],
+      "captures": {"warehouseTarget": {"pointer": "/data/items/1/at"}}
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "path": "src/FunctionalOptionsParameters/Организация.xml"
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "main:FunctionalOptionsParameter.Организация"}
+      ],
+      "captures": {
+        "organizationOwner": {"pointer": "/data/at"},
+        "organizationXml": {"kind": "sha256", "file": "src/FunctionalOptionsParameters/Организация.xml"}
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.organizationOwner"
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "main:FunctionalOptionsParameter.Организация"},
+        {"pointer": "/data/props/kind", "eq": "FunctionalOptionsParameter"},
+        {"pointer": "/data/props/Content", "absent": true},
+        {"pointer": "/data/branches/0", "eq": {"at": "main:FunctionalOptionsParameter.Организация.Relation", "count": 5}},
+        {"pointer": "/data/props/Use", "absent": true}
+      ],
+      "captures": {"organizationRelation": {"pointer": "/data/branches/0/at"}}
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.organizationRelation",
+        "limit": 2
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "main:FunctionalOptionsParameter.Организация.Relation"},
+        {"pointer": "/data/total", "eq": 5},
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {"relation": "use", "at": "main:Catalog.Организации", "kind": "Catalog"},
+            {
+              "relation": "use",
+              "at": "main:InformationRegister.УчетнаяПолитикаФинансовогоУчета.Dimension.Организация",
+              "kind": "Dimension"
+            }
+          ]
+        }
+      ],
+      "captures": {"organizationNext0": {"pointer": "/cursor"}}
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.organizationRelation",
+        "limit": 2,
+        "cursor": "$capture.organizationNext0"
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "main:FunctionalOptionsParameter.Организация.Relation"},
+        {"pointer": "/data/total", "eq": 5},
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "use",
+              "at": "main:InformationRegister.НастройкиСистемыНалогообложения.Dimension.Организация",
+              "kind": "Dimension"
+            },
+            {"relation": "use", "at": "main:InformationRegister.НастройкиУчетаНДС.Dimension.Организация", "kind": "Dimension"}
+          ]
+        }
+      ],
+      "captures": {"organizationNext1": {"pointer": "/cursor"}}
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.organizationRelation",
+        "limit": 2,
+        "cursor": "$capture.organizationNext1"
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "main:FunctionalOptionsParameter.Организация.Relation"},
+        {"pointer": "/data/total", "eq": 5},
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {"relation": "use", "at": "main:InformationRegister.НастройкиУчетаУСН.Dimension.Организация", "kind": "Dimension"}
+          ]
+        },
+        {"pointer": "/cursor", "absent": true}
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.documentsTarget"
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "main:InformationRegister.ДокументыФизическихЛиц.Command.ДокументыКонтрагентаФизическогоЛица"},
+        {"pointer": "/data/kind", "eq": "Command"}
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.warehouseTarget"
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "main:InformationRegister.НастройкиАдресныхСкладов.Dimension.Склад"},
+        {"pointer": "/data/kind", "eq": "Dimension"}
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:FunctionalOption.Repeat.Relation"
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {"relation": "content", "at": "main:Catalog.ЛицензииПоставщиковАлкогольнойПродукции", "kind": "Catalog"},
+            {"relation": "content", "at": "main:Catalog.ЛицензииПоставщиковАлкогольнойПродукции", "kind": "Catalog"}
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:FunctionalOptionsParameter.Repeat.Relation"
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {"relation": "use", "at": "main:Catalog.Склады", "kind": "Catalog"},
+            {"relation": "use", "at": "main:Catalog.Склады", "kind": "Catalog"}
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:FunctionalOption.Empty"
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/branches/0", "eq": {"at": "main:FunctionalOption.Empty.Relation", "count": 0}}
+      ],
+      "captures": {"emptyContent": {"pointer": "/data/branches/0/at"}}
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.emptyContent"
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/total", "eq": 0},
+        {"pointer": "/data/items", "eq": []},
+        {"pointer": "/data/limits", "absent": true}
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:FunctionalOption.Missing"
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/props/kind", "eq": "FunctionalOption"},
+        {"pointer": "/data/branches", "absent": true},
+        {"pointer": "/data/limits/0", "notEq": ""}
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:FunctionalOptionsParameter.Empty"
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/props/kind", "eq": "FunctionalOptionsParameter"},
+        {"pointer": "/data/branches", "absent": true},
+        {"pointer": "/data/limits/0", "notEq": ""}
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:FunctionalOptionsParameter.Missing"
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/props/kind", "eq": "FunctionalOptionsParameter"},
+        {"pointer": "/data/branches", "absent": true},
+        {"pointer": "/data/limits/0", "notEq": ""}
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:FunctionalOption.Partial.Relation"
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/items", "eq": [{"relation": "content", "at": "main:Catalog.Склады", "kind": "Catalog"}]},
+        {"pointer": "/data/limits/0", "notEq": ""}
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:FunctionalOptionsParameter.Partial.Relation"
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/items", "eq": [{"relation": "use", "at": "main:Catalog.Склады", "kind": "Catalog"}]},
+        {"pointer": "/data/limits/0", "notEq": ""}
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:FunctionalOption.Dangling.Relation"
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/items", "eq": [{"relation": "content", "at": "main:CommonCommand.Gone", "kind": "CommonCommand"}]},
+        {"pointer": "/data/limits", "absent": true}
+      ],
+      "captures": {"danglingContent": {"pointer": "/data/items/0/at"}}
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:FunctionalOptionsParameter.Dangling.Relation"
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {"relation": "use", "at": "main:InformationRegister.Gone.Dimension.Missing", "kind": "Dimension"}
+          ]
+        },
+        {"pointer": "/data/limits", "absent": true}
+      ],
+      "fileAssertions": [
+        {"path": "src/FunctionalOptions/ВестиСведенияДляДекларацийАлкоВРознице.xml", "kind": "sha256", "eq": "$capture.alcoholXml"},
+        {
+          "path": "src/FunctionalOptions/ИспользованиеКаталогаРасширенийВМоделиСервиса.xml",
+          "kind": "sha256",
+          "eq": "$capture.extensionsXml"
+        },
+        {
+          "path": "src/FunctionalOptions/ИспользоватьДанныеКонтрагентаФизическогоЛицаКонтекст.xml",
+          "kind": "sha256",
+          "eq": "$capture.documentsXml"
+        },
+        {"path": "src/FunctionalOptionsParameters/Склад.xml", "kind": "sha256", "eq": "$capture.warehouseXml"},
+        {"path": "src/FunctionalOptionsParameters/Организация.xml", "kind": "sha256", "eq": "$capture.organizationXml"}
+      ],
+      "captures": {"danglingUse": {"pointer": "/data/items/0/at"}}
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:FunctionalOption.Missing.Relation"
+      },
+      "expect": ["provider"],
+      "assertions": [
+        {"pointer": "/diagnostics/0/code", "eq": "provider_unavailable"},
+        {"pointer": "/diagnostics/0/detailCode", "eq": "source_unreadable"},
+        {"pointer": "/diagnostics/0/outcome", "eq": "fixSource"},
+        {"pointer": "/data", "absent": true}
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:FunctionalOptionsParameter.Empty.Relation"
+      },
+      "expect": ["provider"],
+      "assertions": [
+        {"pointer": "/diagnostics/0/code", "eq": "provider_unavailable"},
+        {"pointer": "/diagnostics/0/detailCode", "eq": "source_unreadable"},
+        {"pointer": "/diagnostics/0/outcome", "eq": "fixSource"},
+        {"pointer": "/data", "absent": true}
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:FunctionalOptionsParameter.Missing.Relation"
+      },
+      "expect": ["provider"],
+      "assertions": [
+        {"pointer": "/diagnostics/0/code", "eq": "provider_unavailable"},
+        {"pointer": "/diagnostics/0/detailCode", "eq": "source_unreadable"},
+        {"pointer": "/diagnostics/0/outcome", "eq": "fixSource"},
+        {"pointer": "/data", "absent": true}
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.danglingContent"
+      },
+      "expect": ["refused"],
+      "refusal": "not_found: metadata owner `CommonCommand.Gone` is not registered",
+      "assertions": [
+        {"pointer": "/diagnostics/0/code", "eq": "not_found"}
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.danglingUse"
+      },
+      "expect": ["refused"],
+      "refusal": "not_found: metadata owner `InformationRegister.Gone` is not registered",
+      "assertions": [
+        {"pointer": "/diagnostics/0/code", "eq": "not_found"}
+      ]
+    }
+  ]
+}

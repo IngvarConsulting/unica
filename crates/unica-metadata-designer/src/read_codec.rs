@@ -6,9 +6,9 @@ use unica_address::source_target::MetadataAddress;
 use unica_metadata::borrowing::MetaBorrowing;
 use unica_metadata::configuration::{CfHomePageData, CfInfoData, CfInterfaceData};
 use unica_metadata::read_codec::{
-    ExchangeContentFacts, ExternalInlineMembers, ExternalInlineReadError, FunctionalOptionFacts,
-    MetaPropertySource, MetadataReadCodec, NumeratorFacts, ObjectMemberNames, ReadFinding,
-    ReadStopped, SupportStateStream,
+    ExchangeContentFacts, ExternalInlineMembers, ExternalInlineReadError, FunctionalLinkFacts,
+    FunctionalOptionFacts, MetaPropertySource, MetadataReadCodec, NumeratorFacts,
+    ObjectMemberNames, ReadFinding, ReadStopped, SupportStateStream,
 };
 use unica_metadata::request::MetaFailure;
 use unica_metadata::style_color::StyleItemPropertiesObservation;
@@ -95,6 +95,15 @@ impl MetadataReadCodec for DesignerMetadataReadCodec {
                 privileged_get_mode,
             }
         })
+    }
+
+    fn functional_links(
+        &self,
+        descriptor: &[u8],
+        owner: &MetadataAddress,
+        source_set: &str,
+    ) -> Result<FunctionalLinkFacts, String> {
+        crate::functional_option_links::read(descriptor, owner, source_set)
     }
 
     fn numerator(&self, descriptor: &[u8]) -> Result<NumeratorFacts, String> {

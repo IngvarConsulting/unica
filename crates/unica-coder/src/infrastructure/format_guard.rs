@@ -558,6 +558,26 @@ const DCS_SCHEMA_NS: &str = "http://v8.1c.ru/8.1/data-composition-system/schema"
 const SPREADSHEET_NS: &str = "http://v8.1c.ru/8.2/data/spreadsheet";
 const MD_CLASSES_NS_GATE: &str = "http://v8.1c.ru/8.3/MDClasses";
 
+/// The exact writable format proved by an already retained Configuration.xml
+/// image. An actor profile can fall back to the oldest writable version when
+/// the root cannot be read, so its label alone is insufficient here.
+pub(crate) fn writable_staged_configuration_format(bytes: &[u8]) -> Option<&'static str> {
+    let text = std::str::from_utf8(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)).ok()?;
+    let document = Document::parse(text).ok()?;
+    let root = document.root_element();
+    if !root.has_tag_name((MD_CLASSES_NS_GATE, "MetaDataObject")) {
+        return None;
+    }
+    let mut artifacts = root.children().filter(roxmltree::Node::is_element);
+    let owner = artifacts.next()?;
+    if !owner.has_tag_name((MD_CLASSES_NS_GATE, "Configuration")) || artifacts.next().is_some() {
+        return None;
+    }
+    unica_source_designer::format_profile::writable_platform_xml_version(
+        root_version_literal(text, root).as_deref(),
+    )
+}
+
 /// Classifies the root of one staged platform XML document against the active
 /// writable profile. Versioned roots (`MetaDataObject`, managed `Form`,
 /// `Rights`, `CommandInterface`, `GraphicalSchema`) must carry exactly the

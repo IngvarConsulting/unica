@@ -6,8 +6,9 @@ impl<'a> LogicalViewReadAuthority<'a> {
     /// Resolve names the node's kind and its own source lines. In a BSL
     /// module `Method` spans the whole declaration through its closing line,
     /// and its `Body` the lines `view` returns as its text: the doc comment
-    /// above the method through the closing line. The module `Body` counts the
-    /// file stream like the view fast path, without projecting the module.
+    /// above the method through the closing line. A region and its `Body` use
+    /// the same bounds, including both directives. The module `Body` counts
+    /// the file stream like the view fast path, without projecting the module.
     pub fn source_lines(
         &self,
         at: &QualifiedAddress,
@@ -35,11 +36,9 @@ impl<'a> LogicalViewReadAuthority<'a> {
             suffix,
             [method, body] if is_named(method, NodeKind::Method) && is_branch(body, NodeKind::Body)
         );
-        let region = !suffix.is_empty()
-            && suffix
-                .iter()
-                .all(|segment| is_named(segment, NodeKind::Region));
-        if !(module_body || method || method_body || region || variable) {
+        let region = is_named_region_path(suffix);
+        let region_body = is_region_body(suffix);
+        if !(module_body || method || method_body || region || region_body || variable) {
             let projected = self.read_exact(at, admitted)?;
             return Ok((projected.kind().to_string(), ResolvedLines::NotLineBased));
         }
@@ -76,10 +75,11 @@ impl<'a> LogicalViewReadAuthority<'a> {
                 NodeKind::Variable,
                 line_range(variable.from_line, variable.to_line),
             )
+        } else if region_body {
+            let (from, to) = region_body_bounds(at, &projections)?;
+            (NodeKind::Body, line_range(from, to))
         } else if region {
-            let region = projections
-                .region(&at.to_string())
-                .map_err(|error| ViewError::new(RefusalCode::NotFound, error.to_string()))?;
+            let region = find_region(&projections, at)?;
             (
                 NodeKind::Region,
                 region.end_line.map_or(ResolvedLines::NotLineBased, |end| {
