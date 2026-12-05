@@ -25,7 +25,7 @@ impl NonblockingStdoutPipe {
                 .custom_flags(libc::O_NONBLOCK)
                 .open(format!("/proc/self/fd/{}", file.as_raw_fd()))
                 .unwrap_or(file);
-            return Self::new(file);
+            Self::new(file)
         }
         #[cfg(not(target_os = "linux"))]
         Self::new(file)
