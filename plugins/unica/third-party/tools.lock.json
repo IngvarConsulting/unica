@@ -58,12 +58,12 @@
     },
     {
       "name": "v8-runner",
-      "version": "0.19.11",
+      "version": "0.19.13",
       "repository": "https://github.com/IngvarConsulting/v8-runner-rust",
-      "sourceTag": "v0.19.11",
-      "sourceCommit": "12787710b8b86ea39dd6173dc482d7033bc0cf8d",
+      "sourceTag": "v0.19.13",
+      "sourceCommit": "004f4aac56a1345539231608d1242d971172d163",
       "assetRepository": "https://github.com/IngvarConsulting/v8-runner-rust",
-      "assetTag": "v0.19.11",
+      "assetTag": "v0.19.13",
       "license": "AGPL-3.0-only",
       "assetStrategy": "upstream-archive-release-asset",
       "binaryName": "v8-runner",
@@ -71,20 +71,20 @@
         "darwin-arm64": {
           "assetName": "v8-runner-macos-aarch64.tar.gz",
           "archiveBinary": "v8-runner-macos-aarch64/v8-runner",
-          "sha256": "34f16090aa0df812275bc51ab92b652f7f9d22b372223e98ad14cd260533b84d",
-          "size": 5635662
+          "sha256": "b4b4461c062112faaf74898481ab01c34ad25582c4baf1a20fda759bdbde85d1",
+          "size": 5629373
         },
         "linux-x64": {
           "assetName": "v8-runner-linux-x86_64-musl.tar.gz",
           "archiveBinary": "v8-runner-linux-x86_64-musl/v8-runner",
-          "sha256": "335f043fc5272334cf94d4477e390e830b083efb44fd711fe601679f36072e74",
-          "size": 6488166
+          "sha256": "d54a011b4af3bffd2ce43b731f6ca66093fbb94b10ca4690ff0e2ed7363736e1",
+          "size": 6438845
         },
         "win-x64": {
           "assetName": "v8-runner-windows-x86_64.zip",
           "archiveBinary": "v8-runner-windows-x86_64/v8-runner.exe",
-          "sha256": "ea28c766f832f4231ab56e7aec342c5ea40bffc4216eaa5e60f171a92e91871d",
-          "size": 5148028
+          "sha256": "4915c7d567657691c4bc04d2d9bee2af8032fe4feca2eb2bcba0b76eea5b23cc",
+          "size": 5117039
         }
       }
     },

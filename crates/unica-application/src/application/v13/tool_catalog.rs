@@ -348,7 +348,7 @@ pub const DEBUG_SERVER_START_CONTRACT_VERSION: u8 = 2;
 pub const YAXUNIT_RUNNER_VERSION: &str = PINNED_RUNNER.version;
 
 pub const PINNED_RUNNER: RunnerContract = RunnerContract {
-    version: "0.19.11",
+    version: "0.19.13",
     interactive_login: true,
     debug_server_start_v2: true,
     read_only_snapshots: true,
