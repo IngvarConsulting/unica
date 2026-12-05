@@ -70,6 +70,10 @@ pub enum MetadataPlanKind {
         from: MetadataAddress,
         name: String,
     },
+    CatalogRename {
+        old_name: String,
+        new_name: String,
+    },
     Remove {
         target: MetadataAddress,
         /// Physical descriptor and payload layout of the named root object.
@@ -526,6 +530,9 @@ pub fn parse_metadata_plan_operation_in(
                 parse_object_create(object, op_index, binding)?
             }
             RegisteredMetadataOperation::ObjectCopy => parse_object_copy(args, op_index, binding)?,
+            RegisteredMetadataOperation::ObjectRename => {
+                parse_catalog_rename(args, op_index, binding)?
+            }
             RegisteredMetadataOperation::ObjectRemove => {
                 parse_object_remove(object, op_index, binding)?
             }
@@ -1061,6 +1068,44 @@ fn parse_object_copy(
             .expect("object.copy name")
             .to_owned(),
     })
+}
+
+fn parse_catalog_rename(
+    args: &Value,
+    op_index: usize,
+    binding: &MetadataDecodeContext<'_>,
+) -> Result<MetadataPlanKind, ApplyPlanError> {
+    let path = format!("ops[{op_index}].args");
+    let validated = unica_metadata::contracts::metadata_object_rename()
+        .normalize(args, &path)
+        .map_err(|error| {
+            ApplyPlanError::new(ApplyPlanErrorKind::BadValue, error.message).at_path(error.path)
+        })?;
+    let at = unica_source_contract::proposal::input::qualified_target(
+        validated.as_object().expect("object.rename args"),
+        op_index,
+        binding.source_set_name(),
+    )?;
+    if let [catalog] = at.segments() {
+        if catalog.kind() == NodeKind::Catalog
+            && binding.source_kind == unica_source_contract::SourceSetKind::Configuration
+        {
+            if let Some(old_name) = catalog.name() {
+                return Ok(MetadataPlanKind::CatalogRename {
+                    old_name: old_name.to_owned(),
+                    new_name: validated["values"]["newName"]
+                        .as_str()
+                        .expect("object.rename newName")
+                        .to_owned(),
+                });
+            }
+        }
+    }
+    Err(ApplyPlanError::new(
+        ApplyPlanErrorKind::BadValue,
+        "object.rename targets an existing Catalog in an ordinary configuration",
+    )
+    .at_path(format!("{path}.at")))
 }
 
 pub fn parse_object_remove(

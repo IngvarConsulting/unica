@@ -60,6 +60,7 @@ metadata_operations!(
     ObjectBorrow => ("object.borrow", ExtensionRoot, From),
     ObjectCreate => ("object.create", Configuration, Values),
     ObjectCopy => ("object.copy", ObjectCopyCollection, Values),
+    ObjectRename => ("object.rename", RenamableCatalog, Values),
     ObjectRemove => ("object.remove", RemovableObject, Target),
     ExternalTableAdd => ("table.add", ExternalDataSourceRoot, Items),
     ExternalCubeAdd => ("cube.add", ExternalDataSourceRoot, Items),
@@ -171,6 +172,7 @@ impl MetadataOperation {
             | Self::ObjectBorrow
             | Self::ObjectCreate
             | Self::ObjectCopy
+            | Self::ObjectRename
             | Self::ObjectRemove
             | Self::RelationAdd
             | Self::RelationRemove
@@ -233,6 +235,7 @@ impl MetadataOperation {
             Self::ObjectBorrow => crate::contracts::metadata_object_borrow(),
             Self::ObjectCreate => crate::contracts::metadata_object_create(),
             Self::ObjectCopy => crate::contracts::metadata_object_copy(None),
+            Self::ObjectRename => crate::contracts::metadata_object_rename(),
             Self::ExternalTableAdd
             | Self::ExternalCubeAdd
             | Self::ExternalFunctionAdd

@@ -1,4 +1,5 @@
 //! Canonical metadata descriptor/resource planning over an issued proposal and read observations.
+mod catalog_rename;
 mod document_copy;
 mod predefined_code_type_plan;
 pub use predefined_code_type_plan::PredefinedCodeTypePlan;
@@ -53,6 +54,12 @@ pub trait MetadataPlanningRead {
         consume: CreationSourceConsumer<'_, Self::Guard>,
     ) -> Result<(), ApplyPlanError>;
     fn ordinary_read(&self) -> &dyn ProjectDiscoveryRead;
+    fn check_rename_support(
+        &self,
+        staged: &mut ApplyProposal<'_>,
+        at: &unica_address::address::QualifiedAddress,
+        include_owned_nodes: bool,
+    ) -> Result<Option<Value>, ApplyPlanError>;
     fn removal_observations(&self) -> crate::remove::RemoveObservationHooks {
         crate::remove::RemoveObservationHooks::NONE
     }
@@ -395,6 +402,12 @@ pub fn plan_metadata_batch<R: MetadataPlanningRead>(
             MetadataPlanKind::ObjectCopy { kind, from, name } => {
                 provisional.push(document_copy::stage(
                     reader, staged, authority, *kind, from, name, op_index,
+                )?);
+                continue;
+            }
+            MetadataPlanKind::CatalogRename { old_name, new_name } => {
+                provisional.extend(catalog_rename::stage(
+                    reader, staged, authority, old_name, new_name, op_index,
                 )?);
                 continue;
             }

@@ -38,6 +38,12 @@
       "skeleton": "Values"
     },
     {
+      "variant": "ObjectRename",
+      "operation": "object.rename",
+      "applicability": "RenamableCatalog",
+      "skeleton": "Values"
+    },
+    {
       "variant": "ObjectRemove",
       "operation": "object.remove",
       "applicability": "RemovableObject",
