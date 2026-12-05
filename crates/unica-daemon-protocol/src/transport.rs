@@ -1445,6 +1445,7 @@ fn daemon_error_code(error: &ReceiptLedgerError) -> V5DaemonErrorCode {
         | ReceiptLedgerError::TerminalMismatch
         | ReceiptLedgerError::ReceiptRowPresentUnsupported => V5DaemonErrorCode::InvalidRequest,
         ReceiptLedgerError::RecordTooLarge
+        | ReceiptLedgerError::TaskRecordCorrupt
         | ReceiptLedgerError::TimestampOverflow
         | ReceiptLedgerError::ReceiptVersionMismatch { .. }
         | ReceiptLedgerError::ReceiptMutationSequenceMismatch { .. }

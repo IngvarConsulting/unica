@@ -971,6 +971,43 @@ impl V5TaskProjection {
         Ok(())
     }
 
+    fn ensure_task_not_isolated(
+        &self,
+        task_id: unica_execution_contract::invocation::TaskId,
+        claimed_key: Option<&ReceiptKey>,
+        deadline: Instant,
+    ) -> Result<(), V5TaskProjectionFailure> {
+        let Some(error) = self.task_store.isolated_record_error(task_id) else {
+            return Ok(());
+        };
+        if Instant::now() >= deadline {
+            return Err(ReceiptLedgerError::DeadlineExceeded.into());
+        }
+        self.task_store.verify_store_authority().map_err(|_| {
+            V5TaskProjectionFailure::fail_stop(ReceiptLedgerError::StoreUnavailable)
+        })?;
+        let provider_deadline =
+            unica_work_control::provider_deadline::ProviderDeadline::new(deadline);
+        match self
+            .lifecycle_links
+            .read_task_entry(task_id, provider_deadline)
+        {
+            Ok(entry) if claimed_key.is_some_and(|key| key != entry.key()) => {
+                return Err(ReceiptLedgerError::InvocationIdentityMismatch.into());
+            }
+            Ok(_) | Err(TaskLifecycleLinkStoreError::NotFound { .. }) => {}
+            Err(error) => return Err(V5TaskProjectionFailure::from_link_store(error)),
+        }
+        if Instant::now() >= deadline {
+            return Err(ReceiptLedgerError::DeadlineExceeded.into());
+        }
+        Err(match error {
+            V5TaskStoreError::RecordTooLarge { .. } => ReceiptLedgerError::RecordTooLarge.into(),
+            V5TaskStoreError::Corrupt(_) => ReceiptLedgerError::TaskRecordCorrupt.into(),
+            _ => V5TaskProjectionFailure::fail_stop(ReceiptLedgerError::StoreUnavailable),
+        })
+    }
+
     fn reconcile_materialized_startup(
         &self,
         deadline: Instant,
@@ -1028,6 +1065,9 @@ impl V5TaskProjection {
                 return Err(Self::startup_fail_stop(
                     "Task has more than one lifecycle link",
                 ));
+            }
+            if self.task_store.isolated_record_error(task_id).is_some() {
+                continue;
             }
             let receipt_key_digest = match link {
                 TaskLifecycleLinkRecord::TaskBound(expected) => expected.key_digest(),
@@ -1142,6 +1182,13 @@ impl V5TaskProjection {
             let TaskLifecycleLinkCatalogEntry::Record(record) = entry else {
                 continue;
             };
+            if self
+                .task_store
+                .isolated_record_error(lifecycle_entry_task_id(entry))
+                .is_some()
+            {
+                continue;
+            }
             match record {
                 TaskLifecycleLinkRecord::TaskTerminalBound(terminal)
                     if observed_at_epoch_ms >= terminal.expires_at_epoch_ms() =>
@@ -2191,6 +2238,7 @@ impl V5TaskProjection {
         task_id: unica_execution_contract::invocation::TaskId,
         deadline: Instant,
     ) -> Result<Option<V5StoredInvocationRecord>, V5TaskProjectionFailure> {
+        self.ensure_task_not_isolated(task_id, None, deadline)?;
         let provider_deadline =
             unica_work_control::provider_deadline::ProviderDeadline::new(deadline);
         let link = match self
@@ -2431,12 +2479,57 @@ fn exact_handoff_task_bound<'a>(
 fn lifecycle_entry_task_id(
     entry: &TaskLifecycleLinkCatalogEntry,
 ) -> unica_execution_contract::invocation::TaskId {
-    match entry {
-        TaskLifecycleLinkCatalogEntry::Reservation(reservation) => {
-            reservation.key().reserved_task_id()
-        }
-        TaskLifecycleLinkCatalogEntry::Record(record) => record.key().reserved_task_id(),
+    entry.key().reserved_task_id()
+}
+
+/// Preserve both authorities when the Task body cannot corroborate them.
+fn validate_isolated_startup_link(
+    key: &ReceiptKey,
+    state: &ReceiptState,
+    entry: &TaskLifecycleLinkCatalogEntry,
+) -> Result<(), String> {
+    let expected_link = match state {
+        ReceiptState::TaskPromisedActorBound(receipt) => Some(receipt.link()),
+        ReceiptState::TaskHandoffActorBound(receipt) => Some(receipt.link()),
+        ReceiptState::TaskReceiptOwnedActorBound(receipt) => Some(receipt.link()),
+        _ => None,
+    };
+    if entry.key() != key || expected_link.is_some_and(|expected| expected != entry.link()) {
+        return Err("isolated Task lifecycle link contradicts its receipt identity".to_owned());
     }
+    if let ReceiptState::TaskHandoffActorBound(handoff) = state {
+        let same_stage = match (entry, handoff.terminal_stage()) {
+            (TaskLifecycleLinkCatalogEntry::Reservation(_), _) => true,
+            (
+                TaskLifecycleLinkCatalogEntry::Record(TaskLifecycleLinkRecord::TaskBound(bound)),
+                _,
+            ) => bound.phase() == handoff.phase(),
+            (
+                TaskLifecycleLinkCatalogEntry::Record(TaskLifecycleLinkRecord::TaskTerminalBound(
+                    bound,
+                )),
+                HandoffTerminalStage::Staged {
+                    terminal,
+                    terminal_epoch_ms,
+                    ..
+                },
+            ) => {
+                let terminal_status = match terminal.outcome() {
+                    ReceiptTerminalOutcome::Completed { .. } => ClosedTerminalStatus::Completed,
+                    ReceiptTerminalOutcome::Failed { .. } => ClosedTerminalStatus::Failed,
+                    ReceiptTerminalOutcome::Cancelled => ClosedTerminalStatus::Cancelled,
+                };
+                bound.terminal_digest() == terminal.digest()
+                    && bound.terminal_epoch_ms() == *terminal_epoch_ms
+                    && bound.terminal_status() == terminal_status
+            }
+            _ => false,
+        };
+        if !same_stage {
+            return Err("isolated Task lifecycle link contradicts its receipt state".to_owned());
+        }
+    }
+    Ok(())
 }
 
 fn staged_record_from_durable_projection(
@@ -2908,6 +3001,25 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                 .receipt_ledger
                 .recover(key.clone(), deadline)
                 .map_err(|error| format!("inspect protocol-v5 startup handoff receipt: {error}"))?;
+            if self
+                .task_projection
+                .task_store
+                .isolated_record_error(key.reserved_task_id())
+                .is_some()
+            {
+                match self
+                    .task_projection
+                    .lifecycle_links
+                    .read_task_entry(key.reserved_task_id(), provider_deadline)
+                {
+                    Ok(entry) => validate_isolated_startup_link(key, &state, &entry)?,
+                    Err(TaskLifecycleLinkStoreError::NotFound { .. }) => {}
+                    Err(error) => {
+                        return Err(format!("inspect isolated Task lifecycle link: {error}"))
+                    }
+                }
+                continue;
+            }
             let ReceiptState::TaskHandoffActorBound(handoff) = state else {
                 continue;
             };
@@ -3053,6 +3165,14 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
     ) -> Result<(), String> {
         let terminal_epoch_ms = self.epoch_ms();
         for key in recovery_keys {
+            if self
+                .task_projection
+                .task_store
+                .isolated_record_error(key.reserved_task_id())
+                .is_some()
+            {
+                continue;
+            }
             let state =
                 match self
                     .receipt_ledger
@@ -3594,7 +3714,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
         epoch_ms: u64,
         deadline: Instant,
     ) -> Result<ReceiptReply, ReceiptLedgerError> {
-        self.validate_receipt_key(&key)?;
+        self.validate_receipt_key(&key, deadline)?;
         let task_id = key.reserved_task_id();
         // Match the full live holder context before changing its interest.
         // Joined calls reserve no ledger row of their own.
@@ -3825,6 +3945,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
             .map_err(|_| ReceiptLedgerError::InvocationIdentityMismatch)?;
         let invocation = strict.invocation().clone();
         let (key, response_budget_ms) = strict.into_parts();
+        self.validate_receipt_key(&key, deadline)?;
         let cutoff = OriginalCutoffDescriptor::new(epoch_ms, response_budget_ms)
             .map_err(|_| ReceiptLedgerError::TimestampOverflow)?;
         // A frame whose sender already gave up on it and fenced its key never
@@ -6190,7 +6311,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
         epoch_ms: u64,
         deadline: Instant,
     ) -> Result<ReceiptReply, ReceiptLedgerError> {
-        self.validate_receipt_key(&key)?;
+        self.validate_receipt_key(&key, deadline)?;
         let digest = crate::receipt_ledger::receipt_key_digest(&key);
         let _stripe = self.submit_fences.stripe(&digest);
         match self.recover_invocation_canonical(key.clone(), epoch_ms, deadline) {
@@ -6226,7 +6347,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
         epoch_ms: u64,
         deadline: Instant,
     ) -> Result<ReceiptReply, ReceiptLedgerError> {
-        self.validate_receipt_key(&key)?;
+        self.validate_receipt_key(&key, deadline)?;
         // A joined call has no receipt of its own: its alias answers.
         if let Some(alias) = self.joins.alias(key.reserved_task_id()) {
             if !alias.holder.matches(&key) {
@@ -6285,7 +6406,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
         epoch_ms: u64,
         deadline: Instant,
     ) -> Result<ReceiptReply, ReceiptLedgerError> {
-        self.validate_receipt_key(&key)?;
+        self.validate_receipt_key(&key, deadline)?;
         let task_id = key.reserved_task_id();
         let acknowledged =
             self.receipt_ledger
@@ -6721,6 +6842,9 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
         task_id: unica_execution_contract::invocation::TaskId,
         deadline: Instant,
     ) -> Result<response::V5DaemonTaskSnapshot, ReceiptLedgerError> {
+        self.task_projection
+            .ensure_task_not_isolated(task_id, None, deadline)
+            .map_err(|failure| self.project_task_failure(failure))?;
         let before = self.joins.capture_reply(task_id);
         let snapshot = self.cancel_task_canonical(task_id, deadline)?;
         let reply = self.project_holder_reply(
@@ -7158,11 +7282,17 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
         }
     }
 
-    fn validate_receipt_key(&self, key: &ReceiptKey) -> Result<(), ReceiptLedgerError> {
+    fn validate_receipt_key(
+        &self,
+        key: &ReceiptKey,
+        deadline: Instant,
+    ) -> Result<(), ReceiptLedgerError> {
         if key.core_identity_digest() != &self.core_identity_digest {
             return Err(ReceiptLedgerError::InvocationIdentityMismatch);
         }
-        Ok(())
+        self.task_projection
+            .ensure_task_not_isolated(key.reserved_task_id(), Some(key), deadline)
+            .map_err(|failure| self.project_task_failure(failure))
     }
 
     pub fn hooks(&self) -> &Arc<dyn V5RuntimeHooks<H>> {

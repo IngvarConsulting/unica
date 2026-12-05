@@ -370,6 +370,70 @@ fn a_read_only_mode_asks_the_person_and_the_answer_raises_it_with_the_edit() {
     assert!(document.contains("local"), "{document}");
 }
 
+/// rule: INV.APP.APPLY-OPERATION-INDEX
+/// rule: INV.SOURCE.WRITABLE-PROFILE
+#[test]
+fn a_chosen_mode_raise_preserves_the_original_index_of_late_refusals() {
+    let runtime = runtime();
+    let workspace = workspace_in_mode(1, "Version8_2_13");
+    let source = workspace.path().join("src");
+    let module = source.join("Documents/First/Ext/ObjectModule.bsl");
+    std::fs::create_dir_all(module.parent().unwrap()).unwrap();
+    std::fs::write(&module, "Procedure Existing()\nEndProcedure\n").unwrap();
+    let before = unica_workspace::test_support::tree_snapshot(&source);
+    let cases = [
+        (
+            serde_json::json!({"op": "code.replace", "args": {
+                "at": "main:Document.First.Module.Object.Method.Missing",
+                "text": "Procedure Missing()\nEndProcedure\n"
+            }}),
+            "ops[1].args.at",
+            "not_found",
+        ),
+        (
+            serde_json::json!({"op": "event.implement", "args": {
+                "at": "main:Document.First.Module.Object.Event.BeforeWrite", "callType": "After"
+            }}),
+            "ops[1].args",
+            "bad_value",
+        ),
+    ];
+
+    for (operation, at, diagnostic_code) in cases {
+        let requested = apply(
+            &runtime,
+            workspace.path(),
+            serde_json::json!({"at": "main:Document.First", "ops": [
+                {"op": "props.set", "args": {"values": {"Comment": "staged only"}}},
+                operation
+            ]}),
+        );
+        assert!(!requested.ok && requested.data.is_none(), "{requested:?}");
+        let choice = requested.human_choice.expect("the person is asked");
+        assert_eq!(choice.code, "source.compatibility_mode");
+        let [raise] = choice.options.as_slice() else {
+            panic!("expected one mode raise option");
+        };
+        assert_eq!(raise.id, "raise");
+
+        let refused = apply(
+            &runtime,
+            workspace.path(),
+            serde_json::Value::Object(raise.arguments.clone()),
+        );
+        assert!(!refused.ok && refused.data.is_none(), "{refused:?}");
+        assert_eq!(refused.at.as_deref(), Some(at), "{refused:?}");
+        assert_eq!(
+            refused.diagnostics[0]["code"], diagnostic_code,
+            "{refused:?}"
+        );
+        assert_eq!(
+            unica_workspace::test_support::tree_snapshot(&source),
+            before
+        );
+    }
+}
+
 /// A set both read-only by its mode and locked by vendor support asks two
 /// questions one after another; the second keeps the first answer, and the
 /// answers make one plan that raises the mode, unlocks the object and edits
