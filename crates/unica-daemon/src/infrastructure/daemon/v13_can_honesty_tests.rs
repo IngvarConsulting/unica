@@ -433,10 +433,8 @@ fn walk(workspace: &Path, root: &str) -> Walk {
         let Some(data) = result.data else {
             continue;
         };
-        // Узел, который `view` прочитал, `check` тоже принимает: выбор
-        // валидатора по виду не должен отвечать `bad_value`/`fixCall` на
-        // адрес, который сервер сам выдал (#1467). Отказ поставщика или
-        // отсутствие движка — другой исход.
+        // Адрес из view должен приниматься валидатором check (#1467).
+        // Логический модуль может оставаться видимым без исходного файла.
         let checked = invoke(workspace, ToolIdentity::Check, json!({"at": at}));
         if address.is_configuration_relation() {
             // This computed branch has a view-only address. Its targets are
@@ -450,6 +448,7 @@ fn walk(workspace: &Path, root: &str) -> Walk {
         } else if !checked.ok
             && (refusal_field(&checked, "code") == Some("bad_value")
                 || refusal_field(&checked, "outcome") == Some("fixCall"))
+            && !missing_module_source(workspace, &address, &checked)
         {
             unroutable.push(format!("{at}: check: {}", checked.summary));
         }
@@ -511,6 +510,33 @@ fn dangling_reference(
         .join(layout.directory)
         .join(format!("{name}.xml"));
     !descriptor.exists()
+}
+
+/// У видимого Module или его Body может отсутствовать файл BSL.
+/// Resolve подтверждает отсутствие файла отдельным запросом.
+fn missing_module_source(
+    workspace: &Path,
+    address: &QualifiedAddress,
+    checked: &DomainResult,
+) -> bool {
+    let module = match address.segments() {
+        [.., module, body] if body.kind() == NodeKind::Body && body.name().is_none() => module,
+        [.., module] => module,
+        [] => return false,
+    };
+    if !matches!(module.kind(), NodeKind::Module | NodeKind::CommonModule)
+        || refusal_field(checked, "code") != Some("not_found")
+    {
+        return false;
+    }
+    let resolved = invoke(
+        workspace,
+        ToolIdentity::Resolve,
+        json!({"at": address.to_string()}),
+    );
+    refusal_field(&resolved, "code") == Some("not_found")
+        && resolved.summary == "the BSL module source file does not exist"
+        && checked.summary == resolved.summary
 }
 
 /// Форма адреса: маршрут и виды сегментов с признаком имени.
