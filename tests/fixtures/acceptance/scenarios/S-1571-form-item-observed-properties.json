@@ -1,0 +1,1095 @@
+{
+  "id": "S-1571-form-item-observed-properties",
+  "issue": 1571,
+  "area": "Формы",
+  "workspace": "tests/fixtures/acceptance/workspace-form-item-observed-properties",
+  "task": "Прочитать типизированные свойства элементов формы по выданным адресам, включая частичные списки выбора и повреждённые единичные свойства, проверить paging и неизменность XML.",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Items.Form.Main"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "main:Catalog.Items.Form.Main.Item"
+        },
+        {
+          "pointer": "/data/branches/0/count",
+          "eq": 11
+        }
+      ],
+      "captures": {
+        "items": {
+          "pointer": "/data/branches/0/at"
+        },
+        "input0": {
+          "kind": "sha256",
+          "file": "v8project.yaml"
+        },
+        "input1": {
+          "kind": "sha256",
+          "file": "src/Configuration.xml"
+        },
+        "input2": {
+          "kind": "sha256",
+          "file": "src/Catalogs/Items.xml"
+        },
+        "input3": {
+          "kind": "sha256",
+          "file": "src/Catalogs/Items/Forms/Main.xml"
+        },
+        "input4": {
+          "kind": "sha256",
+          "file": "src/Catalogs/Items/Forms/Main/Ext/Form.xml"
+        },
+        "input5": {
+          "kind": "sha256",
+          "file": "src/Catalogs/Items/Forms/Main/Ext/Form/Module.bsl"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.items",
+        "limit": 6
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 11
+        },
+        {
+          "pointer": "/data/items/0/props/Autofill",
+          "eq": false
+        },
+        {
+          "pointer": "/data/items/1/props/ShowTitle",
+          "eq": false
+        },
+        {
+          "pointer": "/data/items/1/props/tag",
+          "eq": "[Group:V,collapse]"
+        },
+        {
+          "pointer": "/data/items/2/props/AutoRefreshPeriod",
+          "eq": 0
+        }
+      ],
+      "captures": {
+        "cursor": {
+          "pointer": "/cursor"
+        },
+        "toolbar": {
+          "pointer": "/data/items/0/at"
+        },
+        "layout": {
+          "pointer": "/data/items/1/at"
+        },
+        "rows": {
+          "pointer": "/data/items/2/at"
+        },
+        "pages": {
+          "pointer": "/data/items/3/at"
+        },
+        "button": {
+          "pointer": "/data/items/4/at"
+        },
+        "label": {
+          "pointer": "/data/items/5/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.items",
+        "limit": 6,
+        "cursor": "$capture.cursor"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/offset",
+          "eq": 6
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 11
+        }
+      ],
+      "captures": {
+        "badge": {
+          "pointer": "/data/items/0/at"
+        },
+        "preview": {
+          "pointer": "/data/items/1/at"
+        },
+        "mode": {
+          "pointer": "/data/items/2/at"
+        },
+        "actions": {
+          "pointer": "/data/items/3/at"
+        },
+        "labelValue": {
+          "pointer": "/data/items/4/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.layout"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Group",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/tag",
+          "eq": "[Group:V,collapse]"
+        },
+        {
+          "pointer": "/data/props/title",
+          "eq": "ru = 'Точная подпись'; en = 'Exact label'"
+        },
+        {
+          "pointer": "/data/props/Representation",
+          "eq": "None"
+        },
+        {
+          "pointer": "/data/props/ShowTitle",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/ChildItemsWidth",
+          "eq": "Equal"
+        },
+        {
+          "pointer": "/data/props/HorizontalSpacing",
+          "eq": "Half"
+        },
+        {
+          "pointer": "/data/props/GroupHorizontalAlign",
+          "eq": "Right"
+        },
+        {
+          "pointer": "/data/props/GroupVerticalAlign",
+          "eq": "Center"
+        },
+        {
+          "pointer": "/data/props/VerticalAlign",
+          "eq": "Bottom"
+        },
+        {
+          "pointer": "/data/props/United",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/Width",
+          "eq": 0
+        },
+        {
+          "pointer": "/data/props/BackColor",
+          "eq": "style:ControlBackColor"
+        },
+        {
+          "pointer": "/data/props/EnableContentChange",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/ToolTipRepresentation",
+          "eq": "Button"
+        }
+      ],
+      "captures": {
+        "layoutItems": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.layoutItems"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/items/0/props/MinValue",
+          "eq": {
+            "type": "xs:decimal",
+            "value": "-99.00"
+          }
+        }
+      ],
+      "captures": {
+        "price": {
+          "pointer": "/data/items/0/at"
+        },
+        "damaged": {
+          "pointer": "/data/items/1/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.price"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/title",
+          "eq": "Price"
+        },
+        {
+          "pointer": "/data/props/VendorOnly",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/AutoRefresh",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/ToolTip",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/InputHint",
+          "absent": true
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "ChoiceList is incomplete: entry 2: unexpected collection member"
+        },
+        {
+          "pointer": "/data/props/title",
+          "eq": "ru = 'Price'"
+        },
+        {
+          "pointer": "/data/props/tooltip",
+          "eq": "ru = 'Точная подсказка'"
+        },
+        {
+          "pointer": "/data/props/inputHint",
+          "eq": "en = 'Input preview'"
+        },
+        {
+          "pointer": "/data/props/DataPath",
+          "eq": "Record.Price"
+        },
+        {
+          "pointer": "/data/props/visible",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/enabled",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/readOnly",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/Width",
+          "eq": 19
+        },
+        {
+          "pointer": "/data/props/Height",
+          "eq": 0
+        },
+        {
+          "pointer": "/data/props/MaxWidth",
+          "eq": 32
+        },
+        {
+          "pointer": "/data/props/AutoMaxWidth",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/HorizontalAlign",
+          "eq": "Right"
+        },
+        {
+          "pointer": "/data/props/HorizontalStretch",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/VerticalStretch",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/DropListButton",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/DropListWidth",
+          "eq": 0
+        },
+        {
+          "pointer": "/data/props/ChoiceButton",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/ChoiceButtonRepresentation",
+          "eq": "ShowInInputField"
+        },
+        {
+          "pointer": "/data/props/ChoiceHistoryOnInput",
+          "eq": "DontUse"
+        },
+        {
+          "pointer": "/data/props/ChoiceListButton",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/ChooseType",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/ClearButton",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/OpenButton",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/QuickChoice",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/ListChoiceMode",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/AutoMarkIncomplete",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/TypeDomainEnabled",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/AvailableTypes",
+          "eq": "string(11,fixed) | DocumentRef"
+        },
+        {
+          "pointer": "/data/props/MinValue",
+          "eq": {
+            "type": "xs:decimal",
+            "value": "-99.00"
+          }
+        },
+        {
+          "pointer": "/data/props/MaxValue",
+          "eq": {
+            "type": "xs:decimal",
+            "value": "100"
+          }
+        },
+        {
+          "pointer": "/data/props/SpinButton",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/EditMode",
+          "eq": "EnterOnInput"
+        },
+        {
+          "pointer": "/data/props/EditTextUpdate",
+          "eq": "OnValueChange"
+        },
+        {
+          "pointer": "/data/props/Format",
+          "eq": "ru = 'ЧДЦ=2'; en = 'ND=2'"
+        },
+        {
+          "pointer": "/data/props/EditFormat",
+          "eq": "en = 'ND=3'"
+        },
+        {
+          "pointer": "/data/props/ExtendedEdit",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/MultiLine",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/TextEdit",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/MarkNegatives",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/Wrap",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/SkipOnInput",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/ShowInHeader",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/TitleHeight",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/props/TitleLocation",
+          "eq": "Right"
+        },
+        {
+          "pointer": "/data/props/BorderColor",
+          "eq": "#123ABC"
+        },
+        {
+          "pointer": "/data/props/FooterHorizontalAlign",
+          "eq": "Left"
+        },
+        {
+          "pointer": "/data/props/FooterDataPath",
+          "eq": "Record.Total"
+        },
+        {
+          "pointer": "/data/props/FooterFont",
+          "eq": {
+            "ref": "style:NormalTextFont",
+            "kind": "StyleItem",
+            "bold": false,
+            "italic": true,
+            "underline": false,
+            "strikeout": false
+          }
+        },
+        {
+          "pointer": "/data/props/UserVisible",
+          "eq": {
+            "common": false,
+            "roles": [
+              {
+                "name": "Role.Reader",
+                "value": true
+              }
+            ]
+          }
+        },
+        {
+          "pointer": "/data/props/ChoiceList",
+          "eq": [
+            {
+              "checkState": 0,
+              "value": {
+                "presentation": "en = 'Preferred'",
+                "value": {
+                  "type": "xr:DesignTimeRef",
+                  "value": "Enum.Rate.Preferred"
+                }
+              },
+              "presentation": "Display label"
+            },
+            {
+              "value": {
+                "value": {
+                  "type": "xs:string",
+                  "value": ""
+                }
+              }
+            }
+          ]
+        },
+        {
+          "pointer": "/data/props/ChoiceParameters",
+          "eq": [
+            {
+              "name": "Filter.Active",
+              "value": {
+                "value": {
+                  "type": "xs:boolean",
+                  "value": false
+                }
+              }
+            },
+            {
+              "name": "Filter.Set",
+              "value": {
+                "value": {
+                  "type": "v8:FixedArray",
+                  "value": [
+                    {
+                      "value": {
+                        "type": "xs:decimal",
+                        "value": "0.50"
+                      }
+                    },
+                    {
+                      "value": {
+                        "type": "xs:string",
+                        "value": "0.50"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "pointer": "/data/props/ChoiceParameterLinks",
+          "eq": [
+            {
+              "name": "Filter.Organization",
+              "dataPaths": [
+                "Record.Organization"
+              ],
+              "valueChange": "DontChange"
+            }
+          ]
+        }
+      ],
+      "captures": {
+        "priceEvents": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.priceEvents"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Catalog.Items.Form.Main.Item.Layout.Item.Price.Event"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Items.Form.Main.Item.Layout.Item.Price.Event.OnChange"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/handler",
+          "eq": "PriceChanged"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Items.Form.Main.Item.Layout.Item.Price.Props.MinValue"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/MinValue",
+          "eq": {
+            "type": "xs:decimal",
+            "value": "-99.00"
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.damaged"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/title",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/MinValue",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/SpinButton",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/ChoiceHistoryOnInput",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/AvailableTypes",
+          "absent": true
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "MinValue is unreadable: expected a unique direct declaration in the form namespace"
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "SpinButton is unreadable: invalid XML boolean"
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "ChoiceHistoryOnInput is unreadable: unsupported value"
+        },
+        {
+          "pointer": "/data/props/TitleHeight",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/props/MaxValue",
+          "eq": {
+            "type": "xs:string",
+            "value": "100"
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.rows"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/RowFilter",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/TopLevelParent",
+          "absent": true
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/DataPath",
+          "eq": "Rows"
+        },
+        {
+          "pointer": "/data/props/AllowGettingCurrentRowURL",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/AllowRootChoice",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/AutoAddIncomplete",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/AutoInsertNewRow",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/AutoRefresh",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/AutoRefreshPeriod",
+          "eq": 0
+        },
+        {
+          "pointer": "/data/props/CommandBarLocation",
+          "eq": "None"
+        },
+        {
+          "pointer": "/data/props/ChoiceFoldersAndItems",
+          "eq": "Items"
+        },
+        {
+          "pointer": "/data/props/FileDragMode",
+          "eq": "AsFile"
+        },
+        {
+          "pointer": "/data/props/HeightInTableRows",
+          "eq": 0
+        },
+        {
+          "pointer": "/data/props/RestoreCurrentRow",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/RowPictureDataPath",
+          "eq": "Rows.Picture"
+        },
+        {
+          "pointer": "/data/props/ShowRoot",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/Period",
+          "eq": {
+            "variant": "Custom",
+            "startDate": "2026-01-01T00:00:00",
+            "endDate": "2026-01-31T23:59:59"
+          }
+        },
+        {
+          "pointer": "/data/props/UpdateOnDataChange",
+          "eq": "Auto"
+        },
+        {
+          "pointer": "/data/props/UseAlternationRowColor",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/UserSettingsGroup",
+          "eq": "RowsSettings"
+        },
+        {
+          "pointer": "/data/props/VerticalLines",
+          "eq": false
+        }
+      ],
+      "captures": {
+        "rowItems": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.rowItems"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/props/Group",
+          "eq": "InCell"
+        }
+      ],
+      "captures": {
+        "columns": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.columns"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Group",
+          "eq": "InCell"
+        },
+        {
+          "pointer": "/data/props/ShowTitle",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/ShowInHeader",
+          "eq": true
+        }
+      ],
+      "captures": {
+        "columnItems": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.columnItems"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/props/CheckBoxType",
+          "eq": "Switcher"
+        },
+        {
+          "pointer": "/data/items/0/props/WarningOnEdit",
+          "eq": "en = 'Confirm edit'"
+        },
+        {
+          "pointer": "/data/items/0/props/WarningOnEditRepresentation",
+          "eq": "Show"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.pages"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/PagesRepresentation",
+          "eq": "TabsOnTop"
+        }
+      ],
+      "captures": {
+        "pageItems": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.pageItems"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/props/Group",
+          "eq": "Horizontal"
+        },
+        {
+          "pointer": "/data/items/0/props/TitleDataPath",
+          "eq": "Record.PageTitle"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.button"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/SpinButton",
+          "absent": true
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/Type",
+          "eq": "CommandBarButton"
+        },
+        {
+          "pointer": "/data/props/DefaultButton",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/LocationInCommandBar",
+          "eq": "InAdditionalSubmenu"
+        },
+        {
+          "pointer": "/data/props/Representation",
+          "eq": "Picture"
+        },
+        {
+          "pointer": "/data/props/CommandName",
+          "eq": "Form.Command.Update"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.label"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Hyperlink",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/TextColor",
+          "eq": "web:FireBrick"
+        },
+        {
+          "pointer": "/data/props/AutoMaxHeight",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.badge"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/MaxHeight",
+          "eq": 0
+        },
+        {
+          "pointer": "/data/props/Picture",
+          "eq": {
+            "reference": "StdPicture.Refresh",
+            "loadTransparent": false
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.preview"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/HeaderPicture",
+          "eq": {
+            "reference": "CommonPicture.Header",
+            "loadTransparent": false
+          }
+        },
+        {
+          "pointer": "/data/props/ValuesPicture",
+          "eq": {
+            "reference": "CommonPicture.Value",
+            "loadTransparent": true
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.mode"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/RadioButtonType",
+          "eq": "Auto"
+        },
+        {
+          "pointer": "/data/props/ColumnsCount",
+          "eq": 2
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.actions"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/CommandSource",
+          "eq": "Form.Command.Update"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.labelValue"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Hiperlink",
+          "eq": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "v8project.yaml",
+          "eq": "$capture.input0"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Configuration.xml",
+          "eq": "$capture.input1"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Items.xml",
+          "eq": "$capture.input2"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Items/Forms/Main.xml",
+          "eq": "$capture.input3"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Items/Forms/Main/Ext/Form.xml",
+          "eq": "$capture.input4"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Items/Forms/Main/Ext/Form/Module.bsl",
+          "eq": "$capture.input5"
+        }
+      ]
+    }
+  ]
+}
