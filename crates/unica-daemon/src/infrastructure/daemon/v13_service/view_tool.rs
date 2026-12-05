@@ -488,8 +488,23 @@ impl CanonicalV13ReadService {
                     None
                 }
             };
+            let update_op =
+                unica_metadata::apply_operations::MetadataOperation::ExtensionUpdate.name();
+            let extension_update_unavailable = source.source_kind() == SourceSetKind::Extension
+                && unica_metadata::source_creation::is_anchor(
+                    address.segments(),
+                    SourceSetKind::Extension,
+                )
+                && operation.as_deref().is_none_or(|op| op == update_op)
+                && !invocation.can_update_extension_source(address.source_set());
             match operation.as_deref() {
                 Some(op) => {
+                    if extension_update_unavailable && op == update_op {
+                        return Err(ViewError::new(
+                            RefusalCode::InvalidState,
+                            "extension update requires a separate declared extension directory",
+                        ));
+                    }
                     let owner_at = data
                         .get("at")
                         .and_then(Value::as_str)
@@ -509,6 +524,11 @@ impl CanonicalV13ReadService {
                 }
                 None => {
                     attach_can_with_color(&mut data, can_context, &color);
+                    if extension_update_unavailable {
+                        if let Some(entries) = data.get_mut("can").and_then(Value::as_array_mut) {
+                            entries.retain(|entry| entry["op"] != update_op);
+                        }
+                    }
                     // Возможность правки узла — ответ того же гейта поддержки,
                     // что спросит `apply`, при политике проекта (#2877).
                     let policy = || {

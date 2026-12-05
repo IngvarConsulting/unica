@@ -44,6 +44,7 @@ use unica_work_control::provider_deadline::ProviderDeadline;
 #[path = "actor_apply_workspace_files.rs"]
 mod apply_workspace_files;
 use apply_workspace_files::ApplyWorkspaceFiles;
+mod extension_baseline;
 
 #[cfg(not(any(test, feature = "test-support")))]
 fn actor_retention_now() -> Instant {
@@ -514,6 +515,7 @@ pub struct ApplyAdmission {
     cancellation: CancellationToken,
     writer_authority: ApplyWriterAuthority,
     workspace_cache: WorkspaceCachePublicationAuthority,
+    extension_baseline: Option<extension_baseline::ExtensionBaseline>,
     support_policy: RetainedSupportPolicyEvidence,
     source_selection: RetainedSourceSelectionEvidence,
     artifact_classifier: Arc<dyn unica_source_contract::read::SourceArtifactClassifier>,
@@ -876,6 +878,9 @@ impl ApplyAdmission {
             format!("{:?}", self.support_policy.mode()).as_bytes(),
         );
         field(&mut hash, &self.request_identity);
+        if let Some(baseline) = &self.extension_baseline {
+            baseline.fingerprint(&mut hash);
+        }
         state.fingerprint_inputs(&mut hash)?;
         hash.update((self.read_dependencies.len() as u64).to_be_bytes());
         for dependency in &self.read_dependencies {
@@ -1037,6 +1042,54 @@ impl ApplyAdmission {
             self.writer_authority.clone(),
         )
         .forbid_generated_subtree())
+    }
+
+    /// Whole-tree extension updates require an independently declared destination.
+    pub fn require_extension_update_scope(
+        &self,
+        package_inputs: &[(&Path, &str)],
+    ) -> Result<(), ApplyPlanError> {
+        apply_staging_checkpoint(self.deadline, &self.cancellation, "extension update scope")
+            .map_err(|error| ApplyPlanError::staging(error, self.source_set.name.clone()))?;
+        let invalid_scope = || {
+            ApplyPlanError::new(
+                ApplyPlanErrorKind::InvalidState,
+                "extension update requires a separate declared Designer extension directory",
+            )
+            .at_path(format!("{}:Configuration", self.source_set.name))
+        };
+        if self
+            .source_selection
+            .extension_update_root(
+                &self.source_set.name,
+                self.source_root.path(),
+                self.source_root.identity(),
+            )
+            .map_err(|_| invalid_scope())?
+            .is_none()
+        {
+            return Err(invalid_scope());
+        }
+        for (input, at) in package_inputs {
+            let outside = self
+                .source_selection
+                .extension_update_input_outside_root(&self.source_root, input)
+                .map_err(|_| {
+                    ApplyPlanError::new(
+                        ApplyPlanErrorKind::InvalidSource,
+                        "CFE input parent must be an ordinary workspace directory",
+                    )
+                    .at_path(*at)
+                })?;
+            if !outside {
+                return Err(ApplyPlanError::new(
+                    ApplyPlanErrorKind::InvalidSource,
+                    "CFE input must be outside the extension source directory",
+                )
+                .at_path(*at));
+            }
+        }
+        Ok(())
     }
 
     pub const fn support_policy_mode(&self) -> SupportPolicyMode {
@@ -1337,12 +1390,10 @@ impl ApplyAdmission {
         }
         let no_op = source_artifact_paths.is_empty() && events.is_empty();
         let source_transaction = state.finalize()?;
-        let mut cache_state = ApplyStagedState::from_retained_root(
-            Arc::clone(&self.workspace_cache.anchor),
-            self.deadline,
-            self.cancellation.clone(),
-            self.writer_authority.clone(),
-        );
+        let mut cache_state = self.workspace_cache_state();
+        if let Some(baseline) = &self.extension_baseline {
+            baseline.stage(&mut cache_state, !source_artifact_paths.is_empty())?;
+        }
         let projected_cache_report = crate::state::WorkspaceStateRepository::new(&self.context)
             .stage_report_in_retained_apply(
                 &mut cache_state,
@@ -2207,6 +2258,7 @@ impl<R, C> WorkspaceActor<R, C> {
         )
         .map_err(|error| error.to_string())?;
         Ok(ApplyAdmission {
+            extension_baseline: None,
             actor_identity: self.identity.clone(),
             actor_instance: self.instance_id.clone(),
             source_set: binding.source_set.clone(),

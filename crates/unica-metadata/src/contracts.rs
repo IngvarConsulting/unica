@@ -593,6 +593,31 @@ pub fn metadata_object_remove() -> OperationContract {
     }
 }
 
+pub(crate) fn metadata_extension_update() -> OperationContract {
+    let values = object(
+        &[
+            (
+                "input",
+                json!({"type":"string", "minLength":1, "description":"Workspace-relative path to the new .cfe file."}),
+            ),
+            (
+                "baseline",
+                json!({"type":"string", "minLength":1, "description":"Workspace-relative path to the installed .cfe when a confirmed baseline is unavailable."}),
+            ),
+        ],
+        &["input"],
+    );
+    OperationContract {
+        schema: object(&[("at", text(true)), ("values", values)], &["values"]),
+        target: "The Configuration root of an existing Designer extension set.",
+        effect: "Prepare replacement of the selected extension from a CFE package after checking the baseline.",
+        notes: "The packages must match the extension's name, UUID and Designer format. Apply publishes only this source set; applying it to the infobase is a separate operation.",
+        example_args: json!({"values":{"input":"imports/Delivery-1.1.cfe","baseline":"imports/Delivery-1.0.cfe"}}),
+        help: "skills/cfe-init/SKILL.md",
+        format_validators: &[],
+    }
+}
+
 pub fn metadata_object_borrow() -> OperationContract {
     OperationContract {
         schema: metadata_borrow_input_schema().clone(),

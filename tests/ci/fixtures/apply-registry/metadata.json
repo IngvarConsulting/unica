@@ -20,6 +20,12 @@
       "skeleton": "Values"
     },
     {
+      "variant": "ExtensionUpdate",
+      "operation": "extension.update",
+      "applicability": "ExtensionRoot",
+      "skeleton": "Values"
+    },
+    {
       "variant": "ExternalCreate",
       "operation": "external.create",
       "applicability": "DeclaredExternalRoot",

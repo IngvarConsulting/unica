@@ -238,6 +238,52 @@ impl ApplyRequest {
         self.if_rev.as_deref()
     }
 
+    pub fn extension_update(&self) -> Result<Option<ExtensionUpdate>, ApplyValidationError> {
+        use unica_metadata::apply_operations::MetadataOperation;
+
+        let update = MetadataOperation::ExtensionUpdate;
+        if !self
+            .ops()
+            .iter()
+            .any(|operation| operation.name() == update.name())
+        {
+            return Ok(None);
+        }
+        let [op] = self.ops() else {
+            return Err(ApplyValidationError::bad_value(
+                "ops",
+                "updating an extension requires a single operation",
+            ));
+        };
+        if op.at() != self.at()
+            || op.at().line_range().is_some()
+            || !unica_metadata::source_creation::is_anchor(
+                op.at().segments(),
+                SourceSetKind::Extension,
+            )
+        {
+            return Err(ApplyValidationError::bad_value(
+                "ops[0].args.at",
+                "extension.update targets the selected extension's Configuration root",
+            ));
+        }
+        let normalized = update
+            .contract_at(None)
+            .normalize(&Value::Object(op.args().clone()), "ops[0].args")
+            .map_err(|error| ApplyValidationError::bad_value(error.path, error.message))?;
+        let values = &normalized["values"];
+        let input =
+            parse_extension_package_path(values["input"].as_str().expect("normalized input"))?;
+        let baseline = values["baseline"]
+            .as_str()
+            .map(parse_extension_package_path)
+            .transpose()
+            .map_err(|error| {
+                ApplyValidationError::bad_value("ops[0].args.values.baseline", error.message)
+            })?;
+        Ok(Some(ExtensionUpdate { input, baseline }))
+    }
+
     pub fn source_creation(&self) -> Result<Option<SourceCreation>, ApplyValidationError> {
         use unica_metadata::apply_operations::MetadataOperation;
         use unica_metadata::source_creation::ExternalSourceKind;
@@ -350,6 +396,12 @@ fn parse_extension_package_path(input: &str) -> Result<std::path::PathBuf, Apply
         ));
     }
     Ok(path.to_path_buf())
+}
+
+#[derive(Debug)]
+pub struct ExtensionUpdate {
+    pub input: std::path::PathBuf,
+    pub baseline: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug)]
@@ -658,6 +710,7 @@ operation_descriptors!(
     (unica_metadata::apply_operations::MetadataOperation::ConfigurationCreate),
     (unica_metadata::apply_operations::MetadataOperation::ExtensionCreate),
     (unica_metadata::apply_operations::MetadataOperation::ExtensionImport),
+    (unica_metadata::apply_operations::MetadataOperation::ExtensionUpdate),
     (unica_metadata::apply_operations::MetadataOperation::ExternalCreate),
     (unica_metadata::apply_operations::MetadataOperation::ObjectBorrow),
     (unica_metadata::apply_operations::MetadataOperation::ObjectCreate),
@@ -1577,6 +1630,7 @@ mod tests {
             "configuration.create",
             "extension.create",
             "extension.import",
+            "extension.update",
             "external.create",
             "object.borrow",
             "object.create",
@@ -1718,7 +1772,7 @@ mod tests {
             "event.implement",
         ];
         let registry = crate::apply::operation_registry();
-        assert_eq!(expected.len(), 142);
+        assert_eq!(expected.len(), 143);
         assert_eq!(registry.names(), expected);
         // Семейство одноимённых операций выбирается по каноническому адресу.
         const SHARED_NAMES: &[(&str, OperationFamily, OperationFamily)] = &[
@@ -1766,7 +1820,7 @@ mod tests {
         }
         assert_eq!(
             unica_metadata::apply_operations::MetadataOperation::ALL.len(),
-            46
+            47
         );
         assert_eq!(
             registry

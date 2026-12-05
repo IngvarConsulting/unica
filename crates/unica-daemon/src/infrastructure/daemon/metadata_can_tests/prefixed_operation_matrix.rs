@@ -106,6 +106,10 @@ const NOT_IN_MATRIX: &[(&str, &str)] = &[
         "publishes the complete converted tree in an empty declared extension set",
     ),
     (
+        "extension.update",
+        "prepares replacement of one existing extension from a verified CFE baseline",
+    ),
+    (
         "external.create",
         "creates the first external descriptor in an empty set",
     ),

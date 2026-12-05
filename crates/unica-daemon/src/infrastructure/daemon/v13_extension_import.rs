@@ -67,6 +67,8 @@ pub(super) fn plan(
         .filter(|profile| profile.is_writable_platform_xml() && !base.is_configuration_extension())
         .ok_or_else(parent_unavailable)?;
     let prepared = prepare_package(context, admission, input, profile, cancellation)?;
+    let baseline = crate::infrastructure::native_operations::apply_families::extension_update::extension_source_stamp(&prepared.files)?;
+    admission.set_extension_baseline(prepared.details.uuid, baseline)?;
     let (staged, effects) =
         crate::infrastructure::native_operations::apply_families::stage_created_sources(
             admission,
@@ -336,7 +338,7 @@ fn read_export_tree(
     Ok(files)
 }
 
-fn validate_export(
+pub(super) fn validate_export(
     files: &BTreeMap<PathBuf, Vec<u8>>,
     expected: SourceProfile,
 ) -> Result<ExtensionImportDetails, ApplyPlanError> {
@@ -350,7 +352,7 @@ fn validate_export(
     if owner.version() != Some(format_version) {
         return Err(ApplyPlanError::new(
             ApplyPlanErrorKind::InvalidSource,
-            "the converted CFE format must match the parent Designer XML format",
+            "the converted CFE format must match the admitted Designer XML format",
         )
         .at_path(INPUT));
     }

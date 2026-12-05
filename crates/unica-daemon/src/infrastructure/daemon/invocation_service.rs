@@ -604,6 +604,26 @@ impl ActorBoundExecution {
         )
     }
 
+    pub(in crate::infrastructure::daemon) fn can_update_extension_source(
+        &self,
+        name: &str,
+    ) -> bool {
+        let ActorExecutionRevision::LogicalRead(lease) = &self.revision else {
+            return false;
+        };
+        let Some(source) = lease
+            .sources
+            .iter()
+            .find(|source| source.binding.source_set_name() == name)
+        else {
+            return false;
+        };
+        self.invocation
+            .parent_source_selection
+            .can_update_extension_source(&source.binding)
+            .unwrap_or(false)
+    }
+
     fn original_body_line_targets(&self) -> Vec<QualifiedAddress> {
         let names = self.admitted_source_set_names();
         let mut arguments = self.arguments().clone();
@@ -751,18 +771,20 @@ impl ActorBoundExecution {
             "configurationExtensionCompatibilityMode",
         ];
         let compares_modes = request.ops().iter().any(|operation| {
-            operation.name() == "props.set"
-                && matches!(
-                    operation.at().segments(),
-                    [root] if root.kind() == unica_address::address::NodeKind::Configuration
-                )
-                && operation
-                    .args()
-                    .get("values")
-                    .and_then(serde_json::Value::as_object)
-                    .is_some_and(|values| {
-                        values.keys().any(|key| MODE_KEYS.contains(&key.as_str()))
-                    })
+            operation.name()
+                == unica_metadata::apply_operations::MetadataOperation::ExtensionUpdate.name()
+                || (operation.name() == "props.set"
+                    && matches!(
+                        operation.at().segments(),
+                        [root] if root.kind() == unica_address::address::NodeKind::Configuration
+                    )
+                    && operation
+                        .args()
+                        .get("values")
+                        .and_then(serde_json::Value::as_object)
+                        .is_some_and(|values| {
+                            values.keys().any(|key| MODE_KEYS.contains(&key.as_str()))
+                        }))
         });
         let compared = match binding.source_kind() {
             unica_source_contract::SourceSetKind::Extension => {

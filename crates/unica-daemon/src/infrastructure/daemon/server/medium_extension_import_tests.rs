@@ -9,22 +9,26 @@ use unica_daemon_protocol::client_v5::V5DaemonProcessOwner;
 use unica_execution::invocation_store::ToolIdentity;
 use unica_execution::receipt_runtime::response::V5DaemonTaskSnapshot;
 
-const PROBE: &str =
+pub(super) const PROBE: &str =
     include_str!("../../../../../../tests/fixtures/acceptance/runner-probes/cfe-import.rs");
 
-fn apply(
+pub(super) fn apply(
     daemon: &LiveV5Daemon,
     owner: &V5DaemonProcessOwner,
     root: &Path,
     arguments: Value,
 ) -> DomainResult {
-    let request = InvocationRequest::new(
-        ToolIdentity::Apply,
-        arguments,
-        root.to_string_lossy(),
-        7_000,
-    )
-    .unwrap();
+    call(daemon, owner, root, ToolIdentity::Apply, arguments)
+}
+
+pub(super) fn call(
+    daemon: &LiveV5Daemon,
+    owner: &V5DaemonProcessOwner,
+    root: &Path,
+    tool: ToolIdentity,
+    arguments: Value,
+) -> DomainResult {
+    let request = InvocationRequest::new(tool, arguments, root.to_string_lossy(), 7_000).unwrap();
     match daemon.submit(owner, &request) {
         V5Submission::Direct(result) => *result,
         V5Submission::Task(task) => {
