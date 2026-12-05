@@ -1,16 +1,20 @@
 //! The extension adopts its parent's default language by the metadata UUID.
 use super::{configuration_objects, descriptor, ExtensionPurpose, Files};
-use crate::dialect::root_version;
+use crate::configuration::configuration_root_enum_is_allowed;
+use crate::dialect::{self, AdoptedNode, MetadataDialect};
 use crate::info_projection::{
     direct_meta_info_property, direct_text_content, meta_info_property_value_is_valid,
 };
 use roxmltree::{Document, Node};
 use std::path::Path;
-use unica_metadata::configuration::{cf_validate_enum_allowed, cf_validate_guid};
+use unica_metadata::configuration::cf_validate_guid;
 use unica_metadata::identifier::is_1c_identifier;
 use unica_metadata::language_code::validate_language_code;
 use unica_metadata::source_creation::validate_descriptor_basename;
 use unica_metadata::MetaInfoPropertyValueKind;
+use unica_source_designer::format_profile::{
+    writable_export_formats_text, writable_platform_xml_version,
+};
 use unica_source_designer::owner::{
     is_configuration_extension_artifact, parse_platform_xml_document, MD_CLASSES_NS,
 };
@@ -18,19 +22,20 @@ use unica_source_designer::roots::root_version_literal;
 use unica_xml_format::text::escape_xml;
 use uuid::Uuid;
 
-fn document<'a>(bytes: &'a [u8], label: &str) -> Result<Document<'a>, String> {
+fn document<'a>(bytes: &'a [u8], label: &str) -> Result<(Document<'a>, &'static str), String> {
     let (source, doc) =
         parse_platform_xml_document(Path::new(label), bytes).map_err(|e| e.message)?;
     let root = doc.root_element();
-    let version = root_version::writable();
-    if !root.has_tag_name((MD_CLASSES_NS, "MetaDataObject"))
-        || root_version_literal(source, root).as_deref() != Some(version)
-    {
-        return Err(format!(
-            "{label} must be a Designer MetaDataObject of format {version}"
-        ));
-    }
-    Ok(doc)
+    let version = root_version_literal(source, root);
+    let version = writable_platform_xml_version(version.as_deref())
+        .filter(|_| root.has_tag_name((MD_CLASSES_NS, "MetaDataObject")))
+        .ok_or_else(|| {
+            format!(
+                "{label} must be a Designer MetaDataObject of format {}",
+                writable_export_formats_text()
+            )
+        })?;
+    Ok((doc, version))
 }
 
 fn owner<'a, 'i>(doc: &'a Document<'i>, tag: &str) -> Result<Node<'a, 'i>, String> {
@@ -84,13 +89,17 @@ fn parent_language(cfg: Node<'_, '_>) -> Result<String, String> {
 /// The registered metadata name for the caller's second tracked read
 /// (`Languages/<name>.xml`).
 pub fn base_language_name(base_configuration: &[u8]) -> Result<String, String> {
-    let doc = document(base_configuration, "Configuration.xml")?;
+    let (doc, _) = document(base_configuration, "Configuration.xml")?;
     parent_language(owner(&doc, "Configuration")?)
 }
 
-fn enum_property(properties: Node<'_, '_>, tag: &str) -> Result<String, String> {
+fn enum_property(
+    properties: Node<'_, '_>,
+    tag: &str,
+    dialect: &MetadataDialect,
+) -> Result<String, String> {
     let value = scalar(properties, tag)?;
-    if !cf_validate_enum_allowed(tag).contains(&value.as_str()) {
+    if !configuration_root_enum_is_allowed(dialect, tag, &value) {
         return Err(format!("unsupported {tag} in the base configuration"));
     }
     Ok(value)
@@ -104,15 +113,21 @@ pub(super) fn emit(
     base_language: &[u8],
     next_id: &mut impl FnMut() -> Uuid,
 ) -> Result<Files, String> {
-    let cfg = document(base_configuration, "Configuration.xml")?;
+    let (cfg, version) = document(base_configuration, "Configuration.xml")?;
+    let dialect = dialect::for_version(Some(version));
     let cfg = owner(&cfg, "Configuration")?;
     let language_name = parent_language(cfg)?;
     let props = field(cfg, "Properties")?;
-    let compatibility = enum_property(props, "CompatibilityMode")?;
-    let interface = enum_property(props, "InterfaceCompatibilityMode")?;
+    let compatibility = enum_property(props, "CompatibilityMode", dialect)?;
+    let interface = enum_property(props, "InterfaceCompatibilityMode", dialect)?;
 
     let language_path = format!("Languages/{language_name}.xml");
-    let language = document(base_language, &language_path)?;
+    let (language, language_version) = document(base_language, &language_path)?;
+    if language_version != version {
+        return Err(format!(
+            "{language_path} uses Designer format {language_version}, expected {version} from Configuration.xml"
+        ));
+    }
     let language = owner(&language, "Language")?;
     let props = field(language, "Properties")?;
     if props.children().any(|node| {
@@ -135,6 +150,12 @@ pub(super) fn emit(
     let id = next_id();
     let contained = configuration_objects(next_id);
     let purpose = purpose.as_str();
+    let layout = &dialect.extension_bootstrap;
+    let after_purpose = layout
+        .after_purpose
+        .map_or_else(String::new, |property| format!("\n\t\t\t{property}"));
+    let after_keep_mapping = layout.after_keep_mapping;
+    let after_version = layout.after_version;
     let body = format!(
         r#"	<Configuration uuid="{id}">
 		<InternalInfo>
@@ -150,8 +171,8 @@ pub(super) fn emit(
 				</v8:item>
 			</Synonym>
 			<Comment/>
-			<ConfigurationExtensionPurpose>{purpose}</ConfigurationExtensionPurpose>
-			<KeepMappingToExtendedConfigurationObjectsByIDs>true</KeepMappingToExtendedConfigurationObjectsByIDs>
+			<ConfigurationExtensionPurpose>{purpose}</ConfigurationExtensionPurpose>{after_purpose}
+			<KeepMappingToExtendedConfigurationObjectsByIDs>true</KeepMappingToExtendedConfigurationObjectsByIDs>{after_keep_mapping}
 			<NamePrefix>{name_prefix}</NamePrefix>
 			<ConfigurationExtensionCompatibilityMode>{compatibility}</ConfigurationExtensionCompatibilityMode>
 			<DefaultRunMode>ManagedApplication</DefaultRunMode>
@@ -161,7 +182,7 @@ pub(super) fn emit(
 			<ScriptVariant>Russian</ScriptVariant>
 			<DefaultRoles/>
 			<Vendor/>
-			<Version/>
+			<Version/>{after_version}
 			<DefaultLanguage>Language.{language_name}</DefaultLanguage>
 			<BriefInformation/>
 			<DetailedInformation/>
@@ -176,6 +197,10 @@ pub(super) fn emit(
 	</Configuration>"#
     );
     let id = next_id();
+    let adopted_properties: String = (dialect.adopted_properties)(AdoptedNode::Object)
+        .iter()
+        .map(|property| format!("\n\t\t\t{property}"))
+        .collect();
     let borrowed = format!(
         r#"	<Language uuid="{id}">
 		<InternalInfo/>
@@ -183,13 +208,13 @@ pub(super) fn emit(
 			<ObjectBelonging>Adopted</ObjectBelonging>
 			<Name>{language_name}</Name>
 			<Comment/>
-			<ExtendedConfigurationObject>{base_uuid}</ExtendedConfigurationObject>
+			<ExtendedConfigurationObject>{base_uuid}</ExtendedConfigurationObject>{adopted_properties}
 			<LanguageCode>{code}</LanguageCode>
 		</Properties>
 	</Language>"#
     );
     Ok(vec![
-        ("Configuration.xml".to_owned(), descriptor(&body)),
-        (language_path, descriptor(&borrowed)),
+        ("Configuration.xml".to_owned(), descriptor(&body, version)),
+        (language_path, descriptor(&borrowed, version)),
     ])
 }

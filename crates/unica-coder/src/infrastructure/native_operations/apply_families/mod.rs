@@ -1,7 +1,8 @@
 mod borrow;
 mod compatibility_warnings;
+pub mod extension_update;
 mod source_creation;
-pub use source_creation::plan_source_creation;
+pub use source_creation::{plan_source_creation, stage_created_sources};
 pub(crate) mod dcs_mxl;
 pub(crate) mod form_resource;
 #[cfg(any(test, feature = "test-support"))]
@@ -2407,18 +2408,11 @@ fn plan_apply(
                     .into_iter()
                     .map(|change| change.relative_path)
                     .collect::<Vec<_>>();
-                let authority = admission.metadata_planning_authority(binding)?;
+                let authority = admission.event_planning_authority(binding)?;
                 let planned =
                     crate::infrastructure::native_operations::event_implementation::plan_event_implement_batch(
                         &mut staged.proposal(),
-                        authority.source_set_name(),
-                        authority.source_kind(),
-                        crate::domain::source_capabilities::bsl_profile_for_source(
-                            authority.source_profile(),
-                        )
-                        .expect(
-                            "an issued metadata authority has the exact writable source profile",
-                        ),
+                        &authority,
                         &operations,
                         cursor,
                     )?;

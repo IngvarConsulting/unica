@@ -11,7 +11,7 @@ fn plan_events(
     admission: &ApplyAdmission,
     targets: &[String],
 ) -> Result<(ApplyStagedState, PlannedApplyEffects), ApplyPlanError> {
-    use super::native_operations::event_implementation::plan_event_implement_batch;
+    use super::native_operations::event_implementation::plan_event_implement_batch_owned_for_test;
     use unica_bsl::profile::PlatformProfile;
     use unica_metadata::event_input::EventImplementArgs;
     let operations = targets
@@ -21,18 +21,16 @@ fn plan_events(
             call_type: None,
         })
         .collect::<Vec<_>>();
-    let mut state = admission
+    let state = admission
         .staged_state()
         .expect("actor admission did not produce a plannable staged state");
-    let effects = plan_event_implement_batch(
-        &mut state.proposal(),
+    plan_event_implement_batch_owned_for_test(
+        state,
         "main",
         unica_source_contract::SourceSetKind::Configuration,
         PlatformProfile::v8_3_27(),
         &operations,
-        0,
-    )?;
-    Ok((state, effects))
+    )
 }
 /// Каталог состояния поставщика: у привязанной к актору работы он свой на область.
 fn index_state_root(

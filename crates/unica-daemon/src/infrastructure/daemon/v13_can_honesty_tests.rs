@@ -671,7 +671,16 @@ fn apply_request(at: &str, op: &str, mut args: Value) -> ApplyRequest {
 /// Вердикт разбора семейства в обход реестра: `Some(false)` — адрес отвергнут,
 /// `Some(true)` — вызов принят целиком, `None` — отказ по аргументам.
 fn family_verdict(request: &ApplyRequest, binding: &ProviderRootBinding) -> Result<bool, String> {
-    match parse_family_operation_for_test(0, &request.ops()[0], binding) {
+    let operation = &request.ops()[0];
+    // This operation is decoded as a whole apply request before the XML family.
+    if operation.name() == "extension.update" {
+        return match request.extension_update() {
+            Ok(update) => Ok(update.is_some() && binding.source_kind() == SourceSetKind::Extension),
+            Err(error) if error.location() == "ops[0].args.at" => Ok(false),
+            Err(error) => Err(error.to_string()),
+        };
+    }
+    match parse_family_operation_for_test(0, operation, binding) {
         Ok(()) => Ok(true),
         Err(error)
             if error
@@ -1106,6 +1115,24 @@ fn check_node(checked: &Checked<'_>, at: &str, plan_writes: bool, mismatches: &m
             validator.is_valid(example),
             "{at}.{op} has no schema-valid argument witness: {example}; schema: {schema}"
         );
+        if op == "extension.update" {
+            // The corpus has no baseline CFE. Check that the published example
+            // reaches the whole-extension planner and identifies that input.
+            let result = invoke_on(
+                &checked.runtime,
+                checked.workspace,
+                ToolIdentity::Apply,
+                json!({"at": at, "ops": [{"op": op, "args": example}]}),
+            );
+            if result.ok
+                || result.at.as_deref() != Some("ops[0].args.values.baseline")
+                || refusal_field(&result, "code") != Some("not_found")
+            {
+                mismatches.push(format!(
+                    "{at}: `{op}` did not reach the missing baseline: {result:?}"
+                ));
+            }
+        }
     }
     let can = data["can"]
         .as_array()
@@ -1224,7 +1251,9 @@ fn check_node(checked: &Checked<'_>, at: &str, plan_writes: bool, mismatches: &m
         if listed && (family == Ok(true) || ARGUMENT_DEPENDENT.iter().any(|(name, _)| *name == op)) {
             check_unknown_argument_is_named(checked, at, descriptor, &address, mismatches);
         }
-        if plan_writes && listed && family == Ok(true) {
+        // The full extension plan runs through public apply above. Its writes
+        // are checked by the extension update integration test.
+        if plan_writes && listed && family == Ok(true) && op != "extension.update" {
             if let Ok(paths) = plan(checked, &request) {
                 WRITES_CHECKED.with(|done| done.borrow_mut().insert(write_key(descriptor)));
                 check_written_paths(checked, &address, route, op, &paths, mismatches);
@@ -1254,22 +1283,33 @@ fn check_unknown_argument_is_named(
     };
     object.insert(KEY.to_string(), json!(true));
     let request = apply_request(at, op, args);
-    let refusal = match preflight_apply_operations(&request, checked.traits, &|_| None) {
-        Err(refusal) => *refusal,
-        Ok(_) => match parse_family_operation_for_test(0, &request.ops()[0], checked.binding) {
-            // Разбор семейства пропустил ключ: отказать обязан планировщик.
-            Ok(()) => match plan_error(checked, &request) {
-                None => {
-                    mismatches.push(format!("{at}: `{op}` accepts the unknown argument `{KEY}`"));
-                    return;
-                }
-                Some(error) => error,
+    let is_whole_extension_update = op == "extension.update";
+    let refusal = if is_whole_extension_update {
+        invoke_on(
+            &checked.runtime,
+            checked.workspace,
+            ToolIdentity::Apply,
+            json!({"at": at, "ops": [{"op": op, "args": request.ops()[0].args()}]}),
+        )
+    } else {
+        match preflight_apply_operations(&request, checked.traits, &|_| None) {
+            Err(refusal) => *refusal,
+            Ok(_) => match parse_family_operation_for_test(0, &request.ops()[0], checked.binding) {
+                // Разбор семейства пропустил ключ: отказать обязан планировщик.
+                Ok(()) => match plan_error(checked, &request) {
+                    None => {
+                        mismatches
+                            .push(format!("{at}: `{op}` accepts the unknown argument `{KEY}`"));
+                        return;
+                    }
+                    Some(error) => error,
+                },
+                Err(error) => super::v13_service::apply_plan_error_result(&error),
             },
-            Err(error) => super::v13_service::apply_plan_error_result(&error),
-        },
+        }
     };
     let expected = format!("ops[0].args.{KEY}");
-    if refusal.at.as_deref() != Some(expected.as_str()) {
+    if refusal.ok || refusal.at.as_deref() != Some(expected.as_str()) {
         mismatches.push(format!(
             "{at}: `{op}` refuses an unknown argument at {:?}, not `{expected}`: {}",
             refusal.at, refusal.diagnostics[0]
@@ -1277,8 +1317,11 @@ fn check_unknown_argument_is_named(
         return;
     }
     // Ответ `apply` ведёт к контракту операции на адресованном узле.
-    let routed =
-        super::v13_service::with_unknown_argument_contract(refusal, &request, checked.traits);
+    let routed = if is_whole_extension_update {
+        refusal
+    } else {
+        super::v13_service::with_unknown_argument_contract(refusal, &request, checked.traits)
+    };
     // Без подробного контракта на узле лишний ключ не отличить от плохого
     // значения: такой отказ продолжения не получает.
     let Some(site) = crate::domain::apply::operation_site(address, checked.traits) else {

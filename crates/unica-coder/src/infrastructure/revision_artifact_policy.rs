@@ -54,6 +54,11 @@ impl RevisionArtifactPolicy {
             source_kind,
             SourceSetKind::Configuration | SourceSetKind::Extension
         );
+        if owns_configuration_collections
+            && unica_source_designer::layout::common_picture_resource_owner(relative).is_some()
+        {
+            return RevisionArtifactDisposition::Content;
+        }
 
         // Ordinary document forms are a platform-owned named binary body.
         // Mutation planning separately proves registration, form type and bytes.
@@ -241,6 +246,8 @@ pub(crate) mod tests {
             "Catalogs/Items/Ext/Help/ru.html",
             "Catalogs/Items/Forms/Main/Ext/Form/Items/icon.png",
             "CommonForms/Main/Ext/Form/Items/icon.png",
+            "CommonPictures/Mark/Ext/Picture/Picture.png",
+            "CommonPictures/Mark/Ext/Picture/Picture.svg",
             "CommonForms/Main/Ext/Help/ru.html",
             "CommonTemplates/Logo/Ext/Template.bin",
             "Subsystems/Sales/Subsystems/Retail/Ext/Help/ru.html",
@@ -258,6 +265,9 @@ pub(crate) mod tests {
         for ignored in [
             "scratch.bin",
             "Loose/Package.bin",
+            "Loose/CommonPictures/Mark/Ext/Picture/Picture.png",
+            "CommonPictures/Mark/Ext/Picture/Untracked.png",
+            "CommonPictures/Mark/Ext/Picture/Picture.bin",
             "Ext/Nested/ParentConfigurations/Vendor.cf",
             "XDTOPackages/Sample/Package.bin",
             "Loose/Templates/Junk/Ext/Template.bin",

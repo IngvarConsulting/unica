@@ -399,6 +399,11 @@ impl CanonicalV13ReadService {
                 )
             }) {
                 authority.can_edit_external_code(&address, format)
+            } else if remaining
+                .last()
+                .is_some_and(|segment| segment.kind() == NodeKind::Event)
+            {
+                authority.can_implement_external_event(&address, format)
             } else {
                 Ok(true)
             };
@@ -416,6 +421,30 @@ impl CanonicalV13ReadService {
         }
         let service = ViewService::with_shared_cursors(authority, Arc::clone(&self.cursors));
         let enrich_and_project = |mut data: Value| -> Result<Value, ViewError> {
+            let external_events =
+                source.source_kind().is_external() && data["kind"].as_str() == Some("Event");
+            if external_events && can_context.exact_writable_profile().is_none() {
+                if let Some(items) = data.get_mut("items").and_then(Value::as_array_mut) {
+                    for item in items {
+                        if let Some(can) = item.get_mut("can").and_then(Value::as_array_mut) {
+                            can.retain(|operation| operation["op"] != "event.implement");
+                        }
+                    }
+                }
+            }
+            let can_context = if external_events
+                && !matches!(
+                    data["props"]["state"].as_str(),
+                    Some("available" | "missing")
+                ) {
+                unica_source_contract::context::SourceSetTraits::from_profiles(
+                    source.source_kind(),
+                    None,
+                    can_context.classification_profile(),
+                )
+            } else {
+                can_context
+            };
             if source.source_kind() == unica_source_contract::SourceSetKind::Extension
                 && data
                     .get("props")
@@ -459,8 +488,23 @@ impl CanonicalV13ReadService {
                     None
                 }
             };
+            let update_op =
+                unica_metadata::apply_operations::MetadataOperation::ExtensionUpdate.name();
+            let extension_update_unavailable = source.source_kind() == SourceSetKind::Extension
+                && unica_metadata::source_creation::is_anchor(
+                    address.segments(),
+                    SourceSetKind::Extension,
+                )
+                && operation.as_deref().is_none_or(|op| op == update_op)
+                && !invocation.can_update_extension_source(address.source_set());
             match operation.as_deref() {
                 Some(op) => {
+                    if extension_update_unavailable && op == update_op {
+                        return Err(ViewError::new(
+                            RefusalCode::InvalidState,
+                            "extension update requires a separate declared extension directory",
+                        ));
+                    }
                     let owner_at = data
                         .get("at")
                         .and_then(Value::as_str)
@@ -480,6 +524,11 @@ impl CanonicalV13ReadService {
                 }
                 None => {
                     attach_can_with_color(&mut data, can_context, &color);
+                    if extension_update_unavailable {
+                        if let Some(entries) = data.get_mut("can").and_then(Value::as_array_mut) {
+                            entries.retain(|entry| entry["op"] != update_op);
+                        }
+                    }
                     // Возможность правки узла — ответ того же гейта поддержки,
                     // что спросит `apply`, при политике проекта (#2877).
                     let policy = || {

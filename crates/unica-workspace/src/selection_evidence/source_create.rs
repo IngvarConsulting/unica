@@ -99,39 +99,16 @@ impl RetainedSourceSelectionEvidence {
                 "source creation requires one declared DESIGNER source set",
             ));
         }
-        let root = binding
-            .source_root()
-            .strip_prefix(self.workspace.path())
-            .map_err(|_| {
-                SourceSelectionEvidenceError::changed(
-                    "source creation target is outside its workspace",
-                )
-            })?
-            .to_path_buf();
-        let retained = self.directories.get(&root).ok_or_else(|| {
-            SourceSelectionEvidenceError::changed("declared source directory was not retained")
-        })?;
-        if binding.retained_root().identity() != retained.identity() {
-            return Err(SourceSelectionEvidenceError::changed(
-                "declared source directory identity changed",
-            ));
-        }
-        if root.as_os_str().is_empty()
-            || self.workspace.path().join(&row.path) != binding.source_root()
-            || semantic
-                .source_sets
-                .iter()
-                .filter(|set| set.name != row.name)
-                .any(|set| {
-                    let peer = Path::new(&set.path);
-                    self.source_contains_route(&root, peer)
-                        || self.source_contains_route(peer, &root)
-                })
-        {
+        let Some((root, retained)) = self.separate_source_root(
+            row,
+            binding.source_root(),
+            binding.retained_root().identity(),
+        )?
+        else {
             return Ok(CreateTarget::Unavailable(
                 "source creation requires a separate declared directory",
             ));
-        }
+        };
         // Each observation reads the local settings through the retained workspace handle.
         let local_path = Path::new("v8project.local.yaml");
         let mut checkpoint =
@@ -195,6 +172,108 @@ impl RetainedSourceSelectionEvidence {
             },
             local,
         })
+    }
+
+    pub fn can_update_extension_source(
+        &self,
+        binding: &ProviderRootBinding,
+    ) -> Result<bool, SourceSelectionEvidenceError> {
+        self.extension_update_root(
+            binding.source_set_name(),
+            binding.source_root(),
+            binding.retained_root().identity(),
+        )
+        .map(|root| root.is_some())
+    }
+
+    pub(crate) fn extension_update_root(
+        &self,
+        name: &str,
+        source_root: &Path,
+        identity: FileIdentity,
+    ) -> Result<Option<PathBuf>, SourceSelectionEvidenceError> {
+        let semantic = &self.admitted_semantic;
+        let mut selected = semantic.source_sets.iter().filter(|set| set.name == name);
+        let Some(row) = selected.next() else {
+            return Ok(None);
+        };
+        if selected.next().is_some()
+            || !semantic.config_present
+            || row.kind != SourceSetKind::Extension
+            || row.source_state != SourceSetState::Supported
+            || row.source_format != SourceFormat::PlatformXml
+            || row.format_probe_error.is_some()
+        {
+            return Ok(None);
+        }
+        self.separate_source_root(row, source_root, identity)
+            .map(|separate| separate.map(|(path, _)| path))
+    }
+
+    pub(crate) fn extension_update_input_outside_root(
+        &self,
+        directory: &RetainedDirectoryCapability,
+        relative: &Path,
+    ) -> Result<bool, SourceSelectionEvidenceError> {
+        let parent = relative.parent().ok_or_else(|| {
+            SourceSelectionEvidenceError::provider("expected a workspace-relative CFE input")
+        })?;
+        let mut retained = self.workspace.clone();
+        let components =
+            normal_components(parent).map_err(SourceSelectionEvidenceError::provider)?;
+        for name in components {
+            retained = match retained.retain_immediate_child_nofollow(&name) {
+                Ok(RetainedChildCapability::Directory(child)) => child,
+                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(true),
+                Ok(_) | Err(_) => {
+                    return Err(SourceSelectionEvidenceError::changed(
+                        "CFE input parent must be an ordinary workspace directory",
+                    ));
+                }
+            };
+            if retained.identity() == directory.identity() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn separate_source_root(
+        &self,
+        row: &CompleteSourceSetSelection,
+        source_root: &Path,
+        identity: FileIdentity,
+    ) -> Result<Option<(PathBuf, &RetainedDirectoryCapability)>, SourceSelectionEvidenceError> {
+        let root = source_root
+            .strip_prefix(self.workspace.path())
+            .map_err(|_| {
+                SourceSelectionEvidenceError::changed("source target is outside its workspace")
+            })?
+            .to_path_buf();
+        let retained = self.directories.get(&root).ok_or_else(|| {
+            SourceSelectionEvidenceError::changed("declared source directory was not retained")
+        })?;
+        if identity != retained.identity() {
+            return Err(SourceSelectionEvidenceError::changed(
+                "declared source directory identity changed",
+            ));
+        }
+        if root.as_os_str().is_empty()
+            || self.workspace.path().join(&row.path) != source_root
+            || self
+                .admitted_semantic
+                .source_sets
+                .iter()
+                .filter(|set| set.name != row.name)
+                .any(|set| {
+                    let peer = Path::new(&set.path);
+                    self.source_contains_route(&root, peer)
+                        || self.source_contains_route(peer, &root)
+                })
+        {
+            return Ok(None);
+        }
+        Ok(Some((root, retained)))
     }
 
     fn source_contains_route(&self, parent: &Path, route: &Path) -> bool {

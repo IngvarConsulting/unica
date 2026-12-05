@@ -306,10 +306,18 @@ pub fn parse_metadata_plan_operation_in(
         let kind = match operation {
             RegisteredMetadataOperation::ConfigurationCreate
             | RegisteredMetadataOperation::ExtensionCreate
+            | RegisteredMetadataOperation::ExtensionImport
             | RegisteredMetadataOperation::ExternalCreate => {
                 return Err(ApplyPlanError::new(
                     ApplyPlanErrorKind::InvalidState,
                     "source creation requires a declared-root admission",
+                )
+                .at_path(format!("ops[{op_index}]")));
+            }
+            RegisteredMetadataOperation::ExtensionUpdate => {
+                return Err(ApplyPlanError::new(
+                    ApplyPlanErrorKind::InvalidState,
+                    "extension update requires a whole-extension apply plan",
                 )
                 .at_path(format!("ops[{op_index}]")));
             }

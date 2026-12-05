@@ -6,6 +6,14 @@ const PLAN_ARGS: &str = r#"{"name":"Seed","formatVersion":"2.20"}"#;
 const PARENT_LANGUAGE: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 
 fn source_fixture(kind: &str, existing_root: bool) -> tempfile::TempDir {
+    source_fixture_with_parent_format(kind, existing_root, "2.20")
+}
+
+fn source_fixture_with_parent_format(
+    kind: &str,
+    existing_root: bool,
+    chosen_format: &str,
+) -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
     let workspace = root.path();
     if existing_root {
@@ -15,9 +23,20 @@ fn source_fixture(kind: &str, existing_root: bool) -> tempfile::TempDir {
         "# Prepared by the project editor.\nformat: DESIGNER\nsource-set:\n  - name: seed\n    type: {kind}\n    path: source\n"
     );
     if kind == "EXTENSION" {
-        let native = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/formats/platform_xml/2.20/empty_configuration/src");
-        for (name, path) in [("main", "main-base"), ("chosen", "chosen-base")] {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let native_2_20 =
+            repo.join("../../tests/fixtures/formats/platform_xml/2.20/empty_configuration/src");
+        let selected = match chosen_format {
+            "2.20" => native_2_20.clone(),
+            "2.22" => {
+                repo.join("../../tests/fixtures/formats/platform_xml/2.22/empty_configuration/src")
+            }
+            _ => panic!("no source creation fixture for {chosen_format}"),
+        };
+        for (name, path, native) in [
+            ("main", "main-base", native_2_20),
+            ("chosen", "chosen-base", selected),
+        ] {
             copy_tree(&native, &workspace.join(path));
             declaration.push_str(&format!(
                 "  - name: {name}\n    type: CONFIGURATION\n    path: {path}\n"
@@ -135,7 +154,12 @@ fn public_source_creation_publishes_each_declared_root_and_replays_the_same_toke
         let declared = view(&mut mcp, 3, &at);
         assert_eq!(declared["ok"], true, "{declared:#}");
         assert_eq!(declared["data"]["props"]["state"], "declared");
-        assert_eq!(declared["data"]["can"], json!([{"op":op,"args":"values"}]));
+        let expected_can = if kind == "EXTENSION" {
+            json!([{"op":op,"args":"values"},{"op":"extension.import","args":"values"}])
+        } else {
+            json!([{"op":op,"args":"values"}])
+        };
+        assert_eq!(declared["data"]["can"], expected_can);
         let contract = view(&mut mcp, 4, &format!("{at}.Can.{op}"));
         assert_eq!(contract["ok"], true, "{contract:#}");
         assert_eq!(contract["data"]["props"]["op"], op);
@@ -185,6 +209,83 @@ fn public_source_creation_publishes_each_declared_root_and_replays_the_same_toke
         assert_eq!(verify["data"]["discoveredReady"], true, "{verify:#}");
         mcp.finish();
     }
+}
+
+/// rule: INV.SOURCE.WRITABLE-PROFILE
+#[test]
+fn public_extension_creation_uses_the_selected_parent_format() {
+    let directory = source_fixture_with_parent_format("EXTENSION", true, "2.22");
+    let root = directory.path();
+    let base_xml = root.join("chosen-base/Configuration.xml");
+    let base_text = std::fs::read_to_string(&base_xml).unwrap();
+    std::fs::write(
+        &base_xml,
+        base_text
+            .replace(
+                "<CompatibilityMode>Version8_3_27</CompatibilityMode>",
+                "<CompatibilityMode>Version8_5_1</CompatibilityMode>",
+            )
+            .replace("TaxiEnableVersion8_2", "TaxiEnableVersion8_5"),
+    )
+    .unwrap();
+    let base = files(&root.join("chosen-base"));
+    let other_base = files(&root.join("main-base"));
+    let config = std::fs::read(root.join("v8project.yaml")).unwrap();
+    let local = std::fs::read(root.join("v8project.local.yaml")).unwrap();
+    let mut mcp = McpProcess::start(root);
+    initialize_body_mcp(&mut mcp);
+
+    let at = "seed:Configuration";
+    let plan = apply(
+        &mut mcp,
+        2,
+        request(
+            at,
+            "extension.create",
+            json!({"name":"Seed", "parent":"chosen:Configuration"}),
+        ),
+    );
+    assert_eq!(plan["data"]["mode"], "preview", "{plan:#}");
+    assert!(files(&root.join("source")).is_empty());
+    let token = json!({"executionToken": plan["data"]["executionToken"]});
+    let published = apply(&mut mcp, 3, token.clone());
+    assert_eq!(published["data"]["mode"], "published", "{published:#}");
+    assert_eq!(published["changed"][0]["at"], at);
+    let created = files(&root.join("source"));
+    assert_eq!(created.len(), 2);
+    for path in ["Configuration.xml", "Languages/Русский.xml"] {
+        let xml = std::str::from_utf8(&created[Path::new(path)]).unwrap();
+        let descriptor = roxmltree::Document::parse(xml).unwrap();
+        assert_eq!(descriptor.root_element().attribute("version"), Some("2.22"));
+        assert!(xml.contains("<ActionOnConfigurationObjectMissing>Auto"));
+    }
+    let descriptor = std::str::from_utf8(&created[Path::new("Configuration.xml")]).unwrap();
+    assert!(descriptor.contains(
+        "<ConfigurationExtensionCompatibilityMode>Version8_5_1</ConfigurationExtensionCompatibilityMode>"
+    ));
+    assert!(descriptor
+        .contains("<InterfaceCompatibilityMode>TaxiEnableVersion8_5</InterfaceCompatibilityMode>"));
+    let language = std::str::from_utf8(&created[Path::new("Languages/Русский.xml")]).unwrap();
+    assert!(language.contains(&format!(
+        "<ExtendedConfigurationObject>{PARENT_LANGUAGE}</ExtendedConfigurationObject>"
+    )));
+    assert_eq!(workspace_state(&mut mcp, 4), "supported");
+    let verify = mcp.completed_tool_call(call_tool(5, "unica.check", json!({"at": at})));
+    assert_eq!(verify["ok"], true, "{verify:#}");
+    let replay = apply(&mut mcp, 6, token);
+    for field in ["ok", "rev", "data", "changed"] {
+        assert_eq!(replay[field], published[field], "{replay:#}");
+    }
+    assert_eq!(files(&root.join("source")), created);
+
+    assert_eq!(files(&root.join("chosen-base")), base);
+    assert_eq!(files(&root.join("main-base")), other_base);
+    assert_eq!(std::fs::read(root.join("v8project.yaml")).unwrap(), config);
+    assert_eq!(
+        std::fs::read(root.join("v8project.local.yaml")).unwrap(),
+        local
+    );
+    mcp.finish();
 }
 
 /// rule: INV.SOURCE.MUTATION-PREVIEW-VALIDATION
@@ -567,19 +668,14 @@ fn public_code_edits_publish_only_the_proved_external_module() {
         assert_eq!(opened["ok"], true, "{opened:#}");
         let before = files(&target);
         let owner_at = format!("seed:{tag}.{name}");
-        let event = if extension == "epf" {
-            "FillCheckProcessing"
-        } else {
-            "OnComposeResult"
-        };
-        let event_at = format!("{module}.Event.{event}");
+        let form = format!("{owner_at}.Form.Main");
         for (at, operation, args) in [
             (
                 &owner_at,
                 "props.set",
                 json!({"values": {"Comment": "blocked"}}),
             ),
-            (&event_at, "event.implement", json!({})),
+            (&form, "form.remove", json!({})),
         ] {
             id += 1;
             let can = view(&mut mcp, id, &format!("{at}.Can.{operation}"));
@@ -745,6 +841,215 @@ fn public_external_code_refuses_another_owner_at_its_payload() {
         mcp.finish();
         std::fs::remove_file(&owner).unwrap();
         std::fs::remove_file(&neighbor).unwrap();
+    }
+}
+
+/// rule: INV.SOURCE.EVENT-IMPLEMENTATION-PAIR
+/// rule: INV.SOURCE.FORM-EVENT-HANDLER-PARAMETERS
+/// rule: INV.WIRE.V13-CAN-DICTIONARY
+#[test]
+fn public_events_use_the_proved_external_form_owner_and_publish_the_pair() {
+    for (kind, tag, extension, name, form_event, object_event) in [
+        (
+            "EXTERNAL_DATA_PROCESSORS",
+            "ExternalDataProcessor",
+            "epf",
+            "SyntheticProcessor",
+            "OnCreateAtServer",
+            "FillCheckProcessing",
+        ),
+        (
+            "EXTERNAL_REPORTS",
+            "ExternalReport",
+            "erf",
+            "SyntheticReport",
+            "OnLoadVariantAtServer",
+            "OnComposeResult",
+        ),
+    ] {
+        let directory = source_fixture(kind, true);
+        let root = directory.path();
+        let target = root.join("source");
+        let native = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/formats/platform_xml/2.20/external_artifacts")
+            .join(extension);
+        std::fs::copy(
+            native.join(format!("{name}.xml")),
+            target.join("physical.xml"),
+        )
+        .unwrap();
+        copy_tree(&native.join(name), &target.join("physical"));
+
+        let form_at = format!("seed:{tag}.{name}.Form.Main");
+        let event_at = format!("{form_at}.Event.{form_event}");
+        let form = Path::new("physical/Forms/Main/Ext/Form.xml");
+        let form_module = Path::new("physical/Forms/Main/Ext/Form/Module.bsl");
+        let module_at = format!("seed:{tag}.{name}.Module.Object");
+        let platform_event_at = format!("{module_at}.Event.{object_event}");
+        let object_module = Path::new("physical/Ext/ObjectModule.bsl");
+        let form_fixture = std::fs::read_to_string(target.join(form)).unwrap();
+        // The report control preserves the existing binding. The processor
+        // control removes the binding and expects the token to publish a pair.
+        if extension == "epf" {
+            let removed = "<Event name=\"OnCreateAtServer\">OnCreateAtServer</Event>";
+            assert!(form_fixture.contains(removed));
+            std::fs::write(target.join(form), form_fixture.replace(removed, "")).unwrap();
+        }
+        let module_fixture = std::fs::read_to_string(target.join(form_module)).unwrap();
+        let declaration = format!("Процедура {form_event}(");
+        let method = module_fixture.find(&declaration).unwrap();
+        let start = module_fixture[..method].rfind("&НаСервере").unwrap();
+        let terminal = "КонецПроцедуры";
+        let end = method + module_fixture[method..].find(terminal).unwrap() + terminal.len();
+        let initial_module = format!("{}{}", &module_fixture[..start], &module_fixture[end..]);
+        std::fs::write(target.join(form_module), initial_module).unwrap();
+        let before = files(&target);
+
+        let operation =
+            |at: &str| json!({"at":at,"ops":[{"op":"event.implement","args":{"at":at}}]});
+        let mut mcp = McpProcess::start(root);
+        initialize_body_mcp(&mut mcp);
+        let mut id = 1;
+        if extension == "epf" {
+            let unsupported = format!("{form_at}.Event.OnLoadVariantAtServer");
+            id += 1;
+            let can = view(&mut mcp, id, &format!("{unsupported}.Can.event.implement"));
+            assert_eq!(can["ok"], false, "{can:#}");
+            id += 1;
+            let refused = apply(&mut mcp, id, operation(&unsupported));
+            assert_eq!(refused["ok"], false, "{refused:#}");
+            assert!(refused["data"].get("executionToken").is_none());
+            assert_eq!(files(&target), before);
+        } else {
+            let wrong_format = form_fixture.replace("version=\"2.20\"", "version=\"2.21\"");
+            assert_ne!(wrong_format, form_fixture);
+            std::fs::write(target.join(form), wrong_format).unwrap();
+            let bad_source = files(&target);
+            id += 1;
+            let can = view(&mut mcp, id, &format!("{event_at}.Can.event.implement"));
+            assert_eq!(can["ok"], false, "{can:#}");
+            id += 1;
+            let events = mcp.completed_tool_call(call_tool(
+                id,
+                "unica.view",
+                json!({"at":format!("{form_at}.Event"),"limit":50}),
+            ));
+            let report_event = events["data"]["items"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|event| event["at"] == event_at))
+                .expect("the incompatible format still has a readable report event");
+            assert!(report_event["can"]
+                .as_array()
+                .is_none_or(|ops| ops.iter().all(|op| op["op"] != "event.implement")));
+            id += 1;
+            let refused = apply(&mut mcp, id, operation(&event_at));
+            assert_eq!(
+                refused["diagnostics"][0]["code"], "invalid_source",
+                "{refused:#}"
+            );
+            assert_eq!(files(&target), bad_source);
+            std::fs::write(target.join(form), &form_fixture).unwrap();
+
+            let wrapper = target.join("physical/Forms/Main.xml");
+            let managed = std::fs::read_to_string(&wrapper).unwrap();
+            let ordinary = managed.replace(
+                "<FormType>Managed</FormType>",
+                "<FormType>Ordinary</FormType>",
+            );
+            assert_ne!(ordinary, managed);
+            std::fs::write(&wrapper, ordinary).unwrap();
+            let ineligible = files(&target);
+            id += 1;
+            let can = view(&mut mcp, id, &format!("{event_at}.Can.event.implement"));
+            assert_eq!(can["ok"], false, "{can:#}");
+            id += 1;
+            let refused = apply(&mut mcp, id, operation(&event_at));
+            assert_eq!(
+                refused["diagnostics"][0]["code"], "invalid_source",
+                "{refused:#}"
+            );
+            assert_eq!(files(&target), ineligible);
+            std::fs::write(&wrapper, managed).unwrap();
+
+            let descriptor = target.join("physical.xml");
+            let original = std::fs::read(&descriptor).unwrap();
+            let mut changed = original.clone();
+            changed.push(b'\n');
+            id += 1;
+            let preview = apply(&mut mcp, id, operation(&event_at));
+            let token = preview_token(&preview);
+            assert_eq!(files(&target), before);
+            std::fs::write(&descriptor, changed).unwrap();
+            let stale_before = files(&target);
+            id += 1;
+            let stale = apply(&mut mcp, id, token);
+            assert_eq!(
+                stale["diagnostics"][0]["code"], "stale_revision",
+                "{stale:#}"
+            );
+            assert_eq!(files(&target), stale_before);
+            std::fs::write(&descriptor, original).unwrap();
+        }
+        id += 1;
+        let event = view(&mut mcp, id, &event_at);
+        assert_eq!(event["ok"], true, "{event:#}");
+        assert_eq!(
+            event["data"]["props"]["state"],
+            if extension == "epf" {
+                "available"
+            } else {
+                "missing"
+            },
+            "{event:#}"
+        );
+        for at in [&event_at, &platform_event_at] {
+            id += 1;
+            let can = view(&mut mcp, id, &format!("{at}.Can.event.implement"));
+            assert_eq!(can["data"]["props"]["op"], "event.implement", "{can:#}");
+            let preimage = files(&target);
+            id += 1;
+            let preview = apply(&mut mcp, id, operation(at));
+            let token = preview_token(&preview);
+            assert_eq!(files(&target), preimage);
+            id += 1;
+            let result = apply(&mut mcp, id, token);
+            assert_eq!(result["data"]["mode"], "published", "{result:#}");
+            id += 1;
+            let event = view(&mut mcp, id, at);
+            assert_eq!(event["data"]["props"]["state"], "implemented", "{event:#}");
+            assert!(
+                event["data"]["props"]["implementationAt"].is_string(),
+                "{event:#}"
+            );
+            id += 1;
+            let can = view(&mut mcp, id, &format!("{at}.Can.event.implement"));
+            assert_eq!(can["ok"], false, "{can:#}");
+        }
+        let after = files(&target);
+        assert_ne!(after.get(object_module), before.get(object_module));
+        assert_ne!(after.get(form_module), before.get(form_module));
+        assert!(std::str::from_utf8(&after[form_module])
+            .unwrap()
+            .contains("Процедура TextValueOnChange(Элемент)"));
+        let body = std::str::from_utf8(&after[form]).unwrap();
+        assert!(
+            body.contains(&format!("<Event name=\"{form_event}\">")),
+            "{body}"
+        );
+        if extension == "erf" {
+            assert_eq!(after[form], before[form]);
+        } else {
+            assert_ne!(after[form], before[form]);
+        }
+        for (path, bytes) in before {
+            if path != form && path != object_module && path != form_module {
+                assert_eq!(&after[&path], &bytes, "{}", path.display());
+            }
+        }
+        id += 1;
+        let check = mcp.completed_tool_call(call_tool(id, "unica.check", json!({"at":form_at})));
+        assert_eq!(check["data"]["status"], "passed", "{check:#}");
+        mcp.finish();
     }
 }
 

@@ -56,6 +56,8 @@ macro_rules! metadata_operations {
 metadata_operations!(
     ConfigurationCreate => ("configuration.create", DeclaredConfigurationRoot, Values),
     ExtensionCreate => ("extension.create", DeclaredExtensionRoot, Values),
+    ExtensionImport => ("extension.import", DeclaredExtensionRoot, Values),
+    ExtensionUpdate => ("extension.update", ExtensionRoot, Values),
     ExternalCreate => ("external.create", DeclaredExternalRoot, Values),
     ObjectBorrow => ("object.borrow", ExtensionRoot, From),
     ObjectCreate => ("object.create", Configuration, Values),
@@ -106,7 +108,10 @@ impl MetadataOperation {
     pub const fn creates_source_root(self) -> bool {
         matches!(
             self,
-            Self::ConfigurationCreate | Self::ExtensionCreate | Self::ExternalCreate
+            Self::ConfigurationCreate
+                | Self::ExtensionCreate
+                | Self::ExtensionImport
+                | Self::ExternalCreate
         )
     }
 
@@ -168,6 +173,8 @@ impl MetadataOperation {
             | Self::ExternalFieldAdd
             | Self::ConfigurationCreate
             | Self::ExtensionCreate
+            | Self::ExtensionImport
+            | Self::ExtensionUpdate
             | Self::ExternalCreate
             | Self::ObjectBorrow
             | Self::ObjectCreate
@@ -201,9 +208,10 @@ impl MetadataOperation {
     pub fn contract_at(self, site: Option<MetadataSite>) -> OperationContract {
         let owner = site.map(|site| site.owner);
         match self {
-            Self::ConfigurationCreate | Self::ExtensionCreate | Self::ExternalCreate => {
-                crate::source_creation::contract(self)
-            }
+            Self::ConfigurationCreate
+            | Self::ExtensionCreate
+            | Self::ExtensionImport
+            | Self::ExternalCreate => crate::source_creation::contract(self),
             Self::AttributeAdd
             | Self::TabularSectionAdd
             | Self::DimensionAdd
@@ -232,6 +240,7 @@ impl MetadataOperation {
             | Self::ColumnRemove
             | Self::CommandRemove => crate::contracts::metadata_member_remove(),
             Self::AttributeCopy => crate::contracts::metadata_attribute_copy(),
+            Self::ExtensionUpdate => crate::contracts::metadata_extension_update(),
             Self::ObjectBorrow => crate::contracts::metadata_object_borrow(),
             Self::ObjectCreate => crate::contracts::metadata_object_create(),
             Self::ObjectCopy => crate::contracts::metadata_object_copy(None),

@@ -111,6 +111,85 @@ fn assert_metadata_event(result: &Value) {
     );
 }
 
+/// rule: INV.WIRE.V13-CAN-DICTIONARY
+/// rule: INV.WIRE.APPLY-REQUIRES-THE-FENCE
+#[test]
+fn public_document_numerator_remove_refuses_references_and_preserves_neighbors() {
+    let root = tempfile::tempdir().unwrap();
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/acceptance/workspace-numerator-write"),
+        root.path(),
+    );
+    let source = root.path().join("src");
+    let numerator = Path::new("DocumentNumerators/Sales.xml");
+    let configuration = Path::new("Configuration.xml");
+    let at = "main:DocumentNumerator.Sales";
+    let request = json!({"at":at,"ops":[{"op":"object.remove","args":{}}]});
+    let mut mcp = McpProcess::start(root.path());
+    initialize_body_mcp(&mut mcp);
+
+    let before = snapshot(&source);
+    let can = mcp.completed_tool_call(call_tool(
+        2,
+        "unica.view",
+        json!({"at":format!("{at}.Can.object.remove")}),
+    ));
+    assert_eq!(can["data"]["props"]["op"], "object.remove", "{can:#}");
+    let refused = mcp.completed_tool_call(call_tool(3, "unica.apply", request.clone()));
+    assert_eq!(
+        refused["diagnostics"][0]["code"], "invalid_state",
+        "{refused:#}"
+    );
+    assert!(
+        refused["diagnostics"][0]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("`main:Document.Linked` → Numerator")),
+        "{refused:#}"
+    );
+    assert!(
+        refused["data"].get("executionToken").is_none(),
+        "{refused:#}"
+    );
+    assert_eq!(snapshot(&source), before);
+
+    // Model the operator clearing the reference before asking to remove its target.
+    let document = source.join("Documents/Linked.xml");
+    let text = std::fs::read_to_string(&document).unwrap();
+    let reference = "<Numerator>DocumentNumerator.Sales</Numerator>";
+    assert_eq!(text.matches(reference).count(), 1);
+    std::fs::write(document, text.replace(reference, "<Numerator/>")).unwrap();
+
+    let free = snapshot(&source);
+    let plan = mcp.completed_tool_call(call_tool(4, "unica.apply", request));
+    assert_eq!(plan["data"]["mode"], "preview", "{plan:#}");
+    assert!(plan["data"]["executionToken"].is_string(), "{plan:#}");
+    assert_eq!(snapshot(&source), free);
+    let published = execute(&mut mcp, 5, &plan);
+    assert_metadata_event(&published);
+    assert_eq!(published["data"]["mode"], "published", "{published:#}");
+    assert_eq!(published["changed"][0]["at"], at, "{published:#}");
+
+    let mut expected = free;
+    assert!(expected.remove(numerator).flatten().is_some());
+    let registration = "<DocumentNumerator>Sales</DocumentNumerator>";
+    let bytes = expected.get_mut(configuration).unwrap().as_mut().unwrap();
+    let text = std::str::from_utf8(bytes).unwrap();
+    assert_eq!(text.matches(registration).count(), 1);
+    *bytes = text.replacen(registration, "", 1).into_bytes();
+    let mut after = snapshot(&source);
+    expected.retain(|_, bytes| bytes.is_some());
+    after.retain(|_, bytes| bytes.is_some());
+    assert_eq!(after, expected);
+
+    let missing = mcp.completed_tool_call(call_tool(6, "unica.view", json!({"at":at})));
+    assert_eq!(
+        missing["diagnostics"][0]["code"], "not_found",
+        "{missing:#}"
+    );
+    mcp.finish();
+}
+
 fn member_range(text: &str, leaf: &str, name: &str) -> std::ops::Range<usize> {
     let body = text.trim_start_matches('\u{feff}');
     let shift = text.len() - body.len();

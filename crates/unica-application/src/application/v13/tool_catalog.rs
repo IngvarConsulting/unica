@@ -348,7 +348,7 @@ pub const DEBUG_SERVER_START_CONTRACT_VERSION: u8 = 2;
 pub const YAXUNIT_RUNNER_VERSION: &str = PINNED_RUNNER.version;
 
 pub const PINNED_RUNNER: RunnerContract = RunnerContract {
-    version: "0.19.11",
+    version: "0.19.14",
     interactive_login: true,
     debug_server_start_v2: true,
     read_only_snapshots: true,
@@ -546,7 +546,10 @@ pub fn catalog_for(release: SurfaceRelease) -> Option<V13Catalog> {
                     name: "dependencies.install",
                     description: "Install selected pinned dependencies in the managed cache and return their verified versions. Discover project dependencies with unica.view.",
                     input_schema: schema(
-                        json!({"components": super::dependencies::components_input()}),
+                        json!({
+                            "components": super::dependencies::components_input(),
+                            "version": {"type": "string", "description": "Exact YAxUnit release version on record in this Unica package. Only accepted with components [\"yaxunit\"]. Omit to install the default pinned version."},
+                        }),
                         json!(["components"]),
                     ),
                 },

@@ -15,6 +15,7 @@ pub fn supports_object_remove(kind: NodeKind, source: SourceSetKind) -> bool {
                 kind,
                 NodeKind::Role
                     | NodeKind::CommonForm
+                    | NodeKind::DocumentNumerator
                     | NodeKind::SettingsStorage
                     | NodeKind::Language
             ))
@@ -362,7 +363,7 @@ impl OperationApplicability {
                         // Событие объекта пишется в модуль платформы, которого
                         // у расширения нет.
                         RouteClass::Module | RouteClass::Metadata => {
-                            site.source().kind() == SourceSetKind::Configuration
+                            site.source().kind() != SourceSetKind::Extension
                         }
                         _ => false,
                     }

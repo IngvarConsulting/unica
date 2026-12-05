@@ -6,7 +6,8 @@ use super::v13_infobase_exports::{
     RunnerAbsence, RUNNER_OUTPUT_LIMIT,
 };
 use crate::application::v13::dependencies::{
-    install_action, parse_request, Component, FrameworkPin,
+    install_action, parse_request, Component, FrameworkPin, InstallRequestError,
+    RequestedDependency,
 };
 use crate::application::v13::tool_catalog::PINNED_RUNNER;
 use crate::domain::engine::MissingEngineRefusal;
@@ -32,13 +33,13 @@ pub(super) struct PreparedDependenciesInstall {
     context: WorkspaceContext,
     identity: SafeIdentityHash,
     directory: PathBuf,
-    components: Vec<Component>,
+    components: Vec<RequestedDependency>,
 }
 
 impl PreparedDependenciesInstall {
     pub(super) fn prepare(request: &InvocationRequest) -> Result<Self, Box<DomainResult>> {
-        let components = parse_request(request.arguments())
-            .map_err(|message| Box::new(refuse(RefusalCode::BadValue, message)))?;
+        let components =
+            parse_request(request.arguments()).map_err(|error| Box::new(request_refusal(error)))?;
         let context = workspace::discover_workspace(Some(PathBuf::from(request.workspace_hint())))
             .map_err(|_| Box::new(refuse(RefusalCode::InvalidState, "workspace unavailable")))?;
         let (identity, directory) = location(&context).ok_or_else(|| {
@@ -65,14 +66,14 @@ impl PreparedDependenciesInstall {
         cancellation: CancellationToken,
     ) -> DomainResult {
         let mut receipts = Vec::new();
-        for &component in &self.components {
+        for &RequestedDependency { component, pin } in &self.components {
             if cancellation.is_cancelled() {
                 return with_receipts(
                     refuse(RefusalCode::Cancelled, "dependency installation cancelled"),
                     receipts,
                 );
             }
-            let result = match component.framework() {
+            let result = match pin {
                 Some(pin) => self.install_framework(desk, component, &pin, &cancellation),
                 None => install_engine(desk, &self.context.cwd, component, &cancellation),
             };
@@ -465,15 +466,22 @@ fn read_runner_result(
     }
     let wire: Value = serde_json::from_str(&output.stdout).map_err(|_| invalid())?;
     if wire["ok"] == false {
-        return Err(Box::new(runner_rejection(
+        let error = &wire["error"];
+        let mut result = runner_rejection(
             None,
-            wire["error"]["code"].as_str().unwrap_or("unknown"),
+            error["code"].as_str().unwrap_or("unknown"),
             None,
             format!(
                 "the pinned {} dependency could not be installed",
                 component.name()
             ),
-        )));
+        );
+        if wire["command"] == "tools download" {
+            result
+                .diagnostics
+                .extend(download_failure_diagnostic(error));
+        }
+        return Err(Box::new(result));
     }
     if !output.status_success || wire["ok"] != true || wire["command"] != "tools download" {
         return Err(invalid());
@@ -510,6 +518,53 @@ fn artifact_result(component: Component, pin: &FrameworkPin, path: PathBuf, reus
     })
 }
 
+fn download_failure_diagnostic(error: &Value) -> Option<Value> {
+    let (code, message) = match error["download_reason"].as_str()? {
+        "release_not_found" | "asset_not_found" => (
+            "dependency_release_not_found",
+            "The provider could not find the pinned release or its artifact",
+        ),
+        "download_unavailable" => (
+            "dependency_download_unavailable",
+            "The provider could not download the pinned artifact",
+        ),
+        "checksum_mismatch" => (
+            "dependency_checksum_mismatch",
+            "The downloaded artifact did not match the confirmed checksum",
+        ),
+        _ => return None,
+    };
+    Some(json!({"code": code, "at": "components", "message": message}))
+}
+
+fn request_refusal(error: InstallRequestError) -> DomainResult {
+    let at = Some("version".to_owned());
+    match error {
+        InstallRequestError::BadComponents(message) => refuse(RefusalCode::BadValue, message),
+        InstallRequestError::BadVersion => {
+            DomainResult::canonical_rejection(at, RefusalCode::BadValue, "version must be a string")
+        }
+        InstallRequestError::UnsupportedVersionSelection => DomainResult::canonical_rejection(
+            at,
+            RefusalCode::UnsupportedOperation,
+            "version can only select a release of the single component yaxunit",
+        ),
+        InstallRequestError::PinUnavailable => {
+            let mut result = DomainResult::canonical_rejection(
+                at,
+                RefusalCode::UnsupportedOperation,
+                "this Unica package has no confirmed pin for the requested YAxUnit version",
+            );
+            result.diagnostics.push(json!({
+                "code": "dependency_pin_unavailable",
+                "at": "version",
+                "message": "Only release versions confirmed by this Unica package can be installed",
+            }));
+            result
+        }
+    }
+}
+
 fn refuse(code: RefusalCode, message: impl Into<String>) -> DomainResult {
     DomainResult::canonical_rejection(None, code, message)
 }
@@ -526,6 +581,61 @@ fn with_receipts(mut result: DomainResult, receipts: Vec<Value>) -> DomainResult
 #[cfg(test)]
 mod tests {
     use super::*;
+    use unica_execution::invocation_store::ToolIdentity;
+
+    /// rule: CTR.WIRE.DEPENDENCY-INSTALL
+    #[test]
+    fn unsupported_dependency_versions_are_refused_before_cache_access() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().join("absent-workspace");
+        for (arguments, code, cause) in [
+            (
+                json!({"components":["yaxunit"],"version":"latest"}),
+                "unsupported_operation",
+                Some("dependency_pin_unavailable"),
+            ),
+            (
+                json!({"components":["vanessa"],"version":"1.2.043.1"}),
+                "unsupported_operation",
+                None,
+            ),
+            (
+                json!({"components":["yaxunit","v8-runner"],"version":"25.04"}),
+                "unsupported_operation",
+                None,
+            ),
+            (
+                json!({"components":["yaxunit"],"version":25}),
+                "bad_value",
+                None,
+            ),
+        ] {
+            let request = InvocationRequest::new(
+                ToolIdentity::DependenciesInstall,
+                arguments,
+                workspace.to_string_lossy(),
+                0,
+            )
+            .unwrap();
+            let refusal = PreparedDependenciesInstall::prepare(&request)
+                .err()
+                .expect("the selector must be rejected during admission");
+            assert_eq!(refusal.at.as_deref(), Some("version"), "{refusal:?}");
+            assert_eq!(refusal.diagnostics[0]["code"], code);
+            assert_eq!(
+                refusal
+                    .diagnostics
+                    .get(1)
+                    .and_then(|entry| entry["code"].as_str()),
+                cause
+            );
+            if cause.is_some() {
+                assert_eq!(refusal.diagnostics[1]["at"], "version");
+            }
+            assert!(refusal.data.is_none());
+        }
+        assert!(!workspace.exists());
+    }
 
     fn successful_output(wire: &Value) -> ProcessOutput {
         ProcessOutput {
@@ -539,6 +649,63 @@ mod tests {
             stderr_truncated: false,
             stdout_had_invalid_utf8: false,
             stderr_had_invalid_utf8: false,
+        }
+    }
+
+    /// rule: CTR.WIRE.DEPENDENCY-INSTALL
+    #[test]
+    fn pinned_download_accepts_only_known_reported_failure_reasons() {
+        let directory = Path::new("unused-cache");
+        let pin = Component::Yaxunit.framework().unwrap();
+        for (command, reason, expected) in [
+            (
+                "tools download",
+                Some("release_not_found"),
+                Some("dependency_release_not_found"),
+            ),
+            (
+                "tools download",
+                Some("asset_not_found"),
+                Some("dependency_release_not_found"),
+            ),
+            (
+                "tools download",
+                Some("download_unavailable"),
+                Some("dependency_download_unavailable"),
+            ),
+            (
+                "tools download",
+                Some("checksum_mismatch"),
+                Some("dependency_checksum_mismatch"),
+            ),
+            ("tools download", Some("unknown_reason"), None),
+            ("tools download", None, None),
+            ("convert", Some("checksum_mismatch"), None),
+        ] {
+            let mut wire = json!({
+                "ok": false,
+                "command": command,
+                "error": {"code": "runtime_failure", "message": "synthetic provider text"}
+            });
+            if let Some(reason) = reason {
+                wire["error"]["download_reason"] = json!(reason);
+            }
+            let mut output = successful_output(&wire);
+            output.status_success = false;
+            let result = read_runner_result(&output, Component::Yaxunit, directory, &pin)
+                .expect_err("the provider refused the download");
+            assert_eq!(result.diagnostics[0]["code"], "provider_failed");
+            assert_eq!(
+                result
+                    .diagnostics
+                    .get(1)
+                    .and_then(|entry| entry["code"].as_str()),
+                expected
+            );
+            if expected.is_some() {
+                assert_eq!(result.diagnostics[1]["at"], "components");
+            }
+            assert!(!result.summary.contains("synthetic provider text"));
         }
     }
 
