@@ -6,6 +6,15 @@ use std::thread;
 /// rule: INV.WIRE.APPLY-REQUIRES-THE-FENCE
 #[test]
 fn completed_creation_receipt_crosses_only_its_own_live_source_profile() {
+    let (_workspace, _registry, _actor, _receipt) = verified_creation_receipt();
+}
+
+fn verified_creation_receipt() -> (
+    tempfile::TempDir,
+    WorkspaceActorRegistry<()>,
+    Arc<WorkspaceActor>,
+    SavedSourceCreationReceipt,
+) {
     let registry = WorkspaceActorRegistry::<()>::default();
     let original = tempfile::tempdir().unwrap();
     let sibling = tempfile::tempdir().unwrap();
@@ -156,21 +165,36 @@ fn completed_creation_receipt_crosses_only_its_own_live_source_profile() {
         "completed after replay started"
     );
     assert_eq!(std::fs::read_dir(&source).unwrap().count(), 0);
+    (original, registry, new, proof)
+}
+
+/// rule: INV.WIRE.APPLY-REQUIRES-THE-FENCE
+#[test]
+fn completed_creation_receipt_refuses_a_replaced_destination() {
     use crate::platform::testing::{
         attempt_retained_directory_replacement_for_test, RetainedDirectoryReplacementOutcome,
     };
+    use unica_process::test_support::{skip_without_host_capability, HostCapability};
+
+    let (original, registry, new, proof) = verified_creation_receipt();
+    let source = original.path().join("src");
     let displaced = original.path().join("displaced");
     if attempt_retained_directory_replacement_for_test(&source, &displaced).unwrap()
-        == RetainedDirectoryReplacementOutcome::Replaced
+        == RetainedDirectoryReplacementOutcome::PreventedByRetainedHandle
     {
-        std::fs::create_dir(&source).unwrap();
-        assert!(
-            matches!(proof.replay(deadline, &alive), Err(SavedApplyExecutionError::Publication(error)) if error.kind() == ApplyPublicationErrorKind::ContainmentIdentity)
+        skip_without_host_capability(
+            HostCapability::RenameUnderOpenHandle,
+            "replaying a receipt after replacement requires renaming the retained destination",
         );
-        assert!(registry
-            .source_creation_receipt(&new, "published")
-            .is_none());
+        return;
     }
+    std::fs::create_dir(&source).unwrap();
+    assert!(
+        matches!(proof.replay(ProviderDeadline::no_deadline(), &CancellationToken::new()), Err(SavedApplyExecutionError::Publication(error)) if error.kind() == ApplyPublicationErrorKind::ContainmentIdentity)
+    );
+    assert!(registry
+        .source_creation_receipt(&new, "published")
+        .is_none());
 }
 
 /// rule: INV.APP.DAEMON-ACTOR-CAPACITY
