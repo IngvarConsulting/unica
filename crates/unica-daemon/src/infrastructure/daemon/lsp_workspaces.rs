@@ -127,8 +127,53 @@ impl LspWorkspaces for ProductLspWorkspaces {
             });
     }
 
+    fn declaration_file(&self, folder: &Path) -> std::path::PathBuf {
+        self.root_of(folder)
+            .unwrap_or_else(|| folder.to_path_buf())
+            .join("v8project.yaml")
+    }
+
+    fn declaration_revision(
+        &self,
+        folder: &Path,
+        deadline: Instant,
+    ) -> Result<Option<[u8; 32]>, V5LspFailure> {
+        let root = self
+            .root_of(folder)
+            .ok_or(V5LspFailure::WorkspaceUnavailable)?;
+        unica_coder::infrastructure::analysis_composition::project_declaration_revision(
+            &root,
+            &mut || {
+                if Instant::now() >= deadline {
+                    Err("project declaration check expired".into())
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .map_err(|_| V5LspFailure::WorkspaceUnavailable)
+    }
+
+    fn refresh_diagnostic_sessions(&self, folder: &Path) {
+        let Some(root) = self.root_of(folder) else {
+            return;
+        };
+        let _ = std::thread::Builder::new()
+            .name("unica-refresh-diagnostic-model".into())
+            .spawn(move || {
+                if let Ok(context) =
+                    unica_coder::infrastructure::workspace::discover_workspace(Some(root))
+                {
+                    unica_coder::infrastructure::analysis_composition::refresh_diagnostic_sessions(
+                        &context,
+                    );
+                }
+            });
+    }
+
     fn admit(&self, folder: &Path, deadline: Instant) -> Option<AdmittedWorkspace> {
         let admitted = admit_editor_folder(folder, &self.actors, deadline)?;
+        let declaration_revision = admitted.declaration_revision();
         let (actor, bindings, identity) = (admitted.actor, admitted.bindings, admitted.identity);
         self.roots
             .lock()
@@ -145,6 +190,14 @@ impl LspWorkspaces for ProductLspWorkspaces {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
+        let source_roots_revision = {
+            use sha2::{Digest, Sha256};
+            let mut digest = Sha256::new();
+            for binding in &bindings {
+                digest.update(binding.retained_root().identity().stable_bytes());
+            }
+            digest.finalize().into()
+        };
         let space = Arc::new(ProductSpace {
             actor: Arc::downgrade(&actor),
             bindings,
@@ -177,6 +230,8 @@ impl LspWorkspaces for ProductLspWorkspaces {
             }),
             source_sets,
             actor,
+            declaration_revision,
+            source_roots_revision,
         })
     }
 }

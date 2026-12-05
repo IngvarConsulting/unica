@@ -166,6 +166,117 @@ fn a_saved_document_gets_its_own_and_its_analysis_findings() {
     assert_eq!(workspaces.diagnostics.runs.load(Ordering::SeqCst), 1);
 }
 
+#[test]
+fn project_declaration_change_reuses_the_buffer_and_publishes_fresh_diagnostics() {
+    let workspace = workspace();
+    let project = workspace.path().join("v8project.yaml");
+    fs::write(&project, "source-set: [before]\n").unwrap();
+    let (host, workspaces) = service();
+    *workspaces.diagnostics.answer.lock().unwrap() = analysis_finding();
+    let session = open(&host, workspace.path(), "Work");
+    open_buffer(&host, &session, BODY_URI, DISK);
+    let report = || {
+        items(diagnostic(
+            &host,
+            &session,
+            &LspCallContext::for_test(soon()),
+        ))
+    };
+    assert_eq!(codes(&report()), ["bsl.style.line_length"]);
+    let replace_buffer = |version, text: &str| {
+        host.notify(
+            &session,
+            V5LspNotification::DidChange {
+                uri: BODY_URI.into(),
+                version,
+                changes: vec![V5LspContentChange {
+                    range: None,
+                    text: text.into(),
+                }],
+            },
+            soon(),
+        )
+        .unwrap();
+    };
+    let unsaved = "Procedure Unsaved() EndProcedure\nBad\n";
+    replace_buffer(2, unsaved);
+
+    write_module(workspace.path(), "new-src", "Main", DISK);
+    fs::write(workspace.path().join("source-root"), "new-src").unwrap();
+    fs::write(&project, "source-set: [after]\n").unwrap();
+    *workspaces.diagnostics.answer.lock().unwrap() = LspAnalysis::default();
+    let uri = url::Url::from_file_path(&project).unwrap().to_string();
+    host.notify(
+        &session,
+        V5LspNotification::ProjectDeclarationChanged { uri },
+        soon(),
+    )
+    .unwrap();
+    assert_eq!(
+        codes(&report()),
+        ["unica.own", "unica.diagnostics_incomplete"]
+    );
+    assert_eq!(workspaces.diagnostics.runs.load(Ordering::SeqCst), 1);
+    assert!(
+        matches!(content(&host, &session, BODY_URI), V5LspOutcome::Text { text } if text == unsaved)
+    );
+    assert_eq!(
+        fs::read_to_string(
+            workspace
+                .path()
+                .join("new-src/CommonModules/Main/Ext/Module.bsl")
+        )
+        .unwrap(),
+        DISK
+    );
+
+    replace_buffer(3, DISK);
+    assert!(report().is_empty());
+    assert_eq!(workspaces.diagnostics.runs.load(Ordering::SeqCst), 2);
+
+    // An editor with no watched-files registration still sees a saved YAML change.
+    fs::write(project, "source-set: [again]\n").unwrap();
+    *workspaces.diagnostics.answer.lock().unwrap() = analysis_finding();
+    assert_eq!(codes(&report()), ["bsl.style.line_length"]);
+    assert_eq!(workspaces.diagnostics.runs.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn project_declaration_change_does_not_return_an_in_flight_old_answer() {
+    let workspace = workspace();
+    let project = workspace.path().join("v8project.yaml");
+    fs::write(&project, "source-set: [before]\n").unwrap();
+    let (host, workspaces) = service();
+    *workspaces.diagnostics.answer.lock().unwrap() = analysis_finding();
+    let release = workspaces.diagnostics.hold();
+    let session = open(&host, workspace.path(), "Work");
+    std::thread::scope(|threads| {
+        let pending =
+            threads.spawn(|| diagnostic(&host, &session, &LspCallContext::for_test(soon())));
+        let until = soon();
+        while workspaces.diagnostics.runs.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < until);
+            std::thread::yield_now();
+        }
+        fs::write(project, "source-set: [after]\n").unwrap();
+        release.send(()).unwrap();
+        assert!(matches!(
+            pending.join().unwrap(),
+            V5LspOutcome::Failed {
+                failure: V5LspFailure::Unavailable
+            }
+        ));
+    });
+    *workspaces.diagnostics.answer.lock().unwrap() = LspAnalysis::default();
+    assert!(items(diagnostic(
+        &host,
+        &session,
+        &LspCallContext::for_test(soon())
+    ))
+    .is_empty());
+    assert_eq!(workspaces.diagnostics.runs.load(Ordering::SeqCst), 2);
+}
+
 /// rule: INV.LSP.PARTIAL-ANSWERS
 #[test]
 fn an_unsaved_buffer_gets_its_own_findings_and_says_the_analysis_is_of_the_file() {

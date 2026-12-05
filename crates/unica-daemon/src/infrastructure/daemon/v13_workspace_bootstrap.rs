@@ -1617,6 +1617,8 @@ mod medium_tests {
             effective_source_root: None,
             source_selection_error: None,
             configured_format_raw: None,
+            declaration_revision: None,
+            declared_dependencies: Vec::new(),
         };
 
         let recipe = project_config_recipe(&source_map).unwrap();
@@ -1644,6 +1646,8 @@ mod medium_tests {
             effective_source_root: Some("src".to_string()),
             source_selection_error: None,
             configured_format_raw: None,
+            declaration_revision: None,
+            declared_dependencies: Vec::new(),
         };
 
         let parsed: serde_yaml::Value =

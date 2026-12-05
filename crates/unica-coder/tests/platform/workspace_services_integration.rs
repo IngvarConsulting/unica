@@ -5878,6 +5878,7 @@ fn main() {
             | ServiceRequestKind::Cancel { .. }
             | ServiceRequestKind::Expire { .. }
             | ServiceRequestKind::Invalidate { .. }
+            | ServiceRequestKind::RefreshDiagnosticModel
             | ServiceRequestKind::Shutdown => ServiceDeadlineClass::Control,
             ServiceRequestKind::BslMcpStart { .. } | ServiceRequestKind::BslMcpStop { .. } => {
                 ServiceDeadlineClass::AdmissionPhase
@@ -5926,6 +5927,7 @@ fn main() {
                 operation_id: "cancel".into(),
             },
             ServiceRequestKind::Invalidate { events: vec![] },
+            ServiceRequestKind::RefreshDiagnosticModel,
             ServiceRequestKind::Shutdown,
         ];
         let tags = work
@@ -5950,6 +5952,7 @@ fn main() {
                 "cancel",
                 "invalidate",
                 "ping",
+                "refresh-diagnostic-model",
                 "shutdown"
             ]
             .into_iter()

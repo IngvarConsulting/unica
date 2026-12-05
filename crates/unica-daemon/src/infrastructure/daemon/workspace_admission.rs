@@ -45,6 +45,12 @@ pub(in crate::infrastructure::daemon) struct AdmittedActor {
     pub(super) workspace_root: PathBuf,
 }
 
+impl AdmittedActor {
+    pub(in crate::infrastructure::daemon) fn declaration_revision(&self) -> Option<[u8; 32]> {
+        self.source_admission.map().declaration_revision
+    }
+}
+
 /// Допустить рабочую область, найденную от `hint`.
 ///
 /// `stop` вызывается на шагах обхода с корнем рабочей области; `true`
