@@ -98,8 +98,7 @@ pub fn spawn_unica_server(server: UnicaServer) -> (McpClient, Arc<InFlightRegist
     let in_flight = server.in_flight();
     let server = tokio::spawn(async move {
         let (read, write) = tokio::io::split(server_io);
-        let transport = rmcp::transport::async_rw::AsyncRwTransport::new_server(read, write);
-        let transport = DiscoveryProbeTransport::new(transport, &server);
+        let transport = DiscoveryProbeTransport::new(read, write, &server);
         match ObservedServer(server).serve(transport).await {
             Ok(running) => {
                 let _ = running.waiting().await;

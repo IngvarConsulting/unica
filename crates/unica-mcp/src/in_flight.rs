@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::HashMap;
 
 // resource-limit: mcp.eof-cancellation-grace
 // class: deadline
@@ -51,7 +52,7 @@ pub struct InFlightRegistry {
 
 #[derive(Debug, Default)]
 pub struct InFlightState {
-    pub running: Vec<(u64, CancellationToken)>,
+    pub running: HashMap<u64, CancellationToken>,
     pub next_id: u64,
 }
 
@@ -67,7 +68,7 @@ impl InFlightRegistry {
             .ok_or_else(|| "in-flight call identifier overflow".to_string())?;
         state.next_id = id;
         let token = CancellationToken::new();
-        state.running.push((id, token.clone()));
+        state.running.insert(id, token.clone());
         Ok(InFlightGuard {
             registry: Arc::clone(self),
             id,
@@ -85,7 +86,7 @@ impl InFlightRegistry {
 
     pub fn cancel_all(&self) {
         if let Ok(state) = self.state.lock() {
-            for (_, token) in state.running.iter() {
+            for token in state.running.values() {
                 token.cancel();
             }
         }
@@ -111,7 +112,7 @@ impl InFlightRegistry {
 
     pub fn release(&self, id: u64) {
         if let Ok(mut state) = self.state.lock() {
-            state.running.retain(|(entry, _)| *entry != id);
+            state.running.remove(&id);
         }
         self.changed.notify_all();
     }
