@@ -45,4 +45,5 @@ pub fn project_declarative_binding(
         extension_targets: &[],
         platform_event_write: PlatformEventWriteCapability::Proven,
     })
+    .map_err(|error| error.to_string())
 }

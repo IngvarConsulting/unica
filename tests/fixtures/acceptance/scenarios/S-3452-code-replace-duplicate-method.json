@@ -1,0 +1,166 @@
+{
+  "id": "S-3452-code-replace-duplicate-method",
+  "issue": 3452,
+  "area": "Код BSL",
+  "task": "Отклонить два одноимённых метода в тексте замены и сохранить возможность объявить метод в разных ветвях одного условия препроцессора",
+  "workspace": "tests/fixtures/acceptance/workspace-method-documentation",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:CommonModule.Probe.Method.Target"
+      },
+      "expect": [
+        "ok"
+      ],
+      "captures": {
+        "before": {
+          "file": "src/CommonModules/Probe/Ext/Module.bsl",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:CommonModule.Probe.Method.Target",
+        "ops": [
+          {
+            "op": "code.replace",
+            "args": {
+              "text": "Function Target() Export\n    Return 2;\nEndFunction\n\nProcedure NewHelper()\nEndProcedure\n\nProcedure newhelper()\nEndProcedure"
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "bad_value"
+        },
+        {
+          "pointer": "/diagnostics/0/outcome",
+          "eq": "fixCall"
+        },
+        {
+          "pointer": "/diagnostics/0/message",
+          "contains": "`newhelper`"
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/CommonModules/Probe/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.before"
+        }
+      ],
+      "refusal": "bad_value: replacement declares method `newhelper` more than once in the same conditional compilation scope"
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:CommonModule.Probe.Method.Target",
+        "ops": [
+          {
+            "op": "code.replace",
+            "args": {
+              "text": "Function Target() Export\n    Return 2;\nEndFunction\n\nProcedure neighbor()\nEndProcedure"
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "bad_value"
+        },
+        {
+          "pointer": "/diagnostics/0/message",
+          "contains": "`neighbor` that the module already defines elsewhere"
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/CommonModules/Probe/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.before"
+        }
+      ],
+      "refusal": "bad_value: replacement declares method `neighbor` that the module already defines elsewhere"
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:CommonModule.Probe.Method.Target",
+        "ops": [
+          {
+            "op": "code.replace",
+            "args": {
+              "text": "Function Target() Export\n    Return 2;\nEndFunction\n\n#If Server Or Client Then\nProcedure NewHelper()\nEndProcedure\n#ElsIf ExternalConnection Or MobileAppServer Then\nProcedure newhelper()\nEndProcedure\n#Else\nProcedure NewHelper()\nEndProcedure\n#EndIf"
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/CommonModules/Probe/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.before"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:CommonModule.Probe.Method.Target",
+        "ops": [
+          {
+            "op": "code.replace",
+            "args": {
+              "text": "Function Target() Export\n    Return 2;\nEndFunction\n\n#If Server Then\nProcedure NewHelper()\nEndProcedure\n#EndIf\n#If Not Server Then\nProcedure newhelper()\nEndProcedure\n#EndIf"
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/CommonModules/Probe/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.before"
+        }
+      ]
+    }
+  ]
+}

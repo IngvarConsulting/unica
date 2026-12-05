@@ -13,6 +13,7 @@ use unica_address::address::{NodeKind, QualifiedAddress};
 use unica_address::module_routes::ModuleRole;
 use unica_bsl::event_catalog::module_event_catalog;
 use unica_bsl::profile::{ModuleCapability, PlatformProfile};
+use unica_bsl::text::{validation_diagnostic, ValidationDiagnostic};
 use unica_bsl_parser::{
     parse as parse_bsl_syntax, AnnotationFact, CodeOutlineMethodKind, ExtensionAnnotationKind,
     ParsedModule,
@@ -300,7 +301,30 @@ impl std::fmt::Display for DirectiveRuleError {
 
 impl std::error::Error for DirectiveRuleError {}
 
-pub fn project_module(request: ModuleProjectionRequest<'_>) -> Result<ModuleProjectionSet, String> {
+#[derive(Debug)]
+pub enum ModuleProjectionError {
+    Syntax {
+        first: ValidationDiagnostic,
+        total: usize,
+    },
+    Unavailable(String),
+}
+
+impl std::fmt::Display for ModuleProjectionError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Syntax { total, .. } => write!(
+                formatter,
+                "BSL module projection failed because the parser reported {total} diagnostic(s)"
+            ),
+            Self::Unavailable(message) => formatter.write_str(message),
+        }
+    }
+}
+
+pub fn project_module(
+    request: ModuleProjectionRequest<'_>,
+) -> Result<ModuleProjectionSet, ModuleProjectionError> {
     let specs = module_event_catalog(request.platform, request.capability);
     project_module_with_specs(request, specs)
 }
@@ -311,7 +335,7 @@ pub fn project_module_event_record(
 ) -> Result<PlatformEventProjectionRecord, PlatformEventProjectionRecordError> {
     let specs = module_event_catalog(request.platform, request.capability);
     let projection = project_module_with_specs(request, specs)
-        .map_err(PlatformEventProjectionRecordError::InvalidSource)?;
+        .map_err(|error| PlatformEventProjectionRecordError::InvalidSource(error.to_string()))?;
     let index = projection
         .events()
         .iter()
@@ -341,11 +365,11 @@ pub fn project_module_event_record(
 fn project_module_with_specs(
     request: ModuleProjectionRequest<'_>,
     possible_events: &'static [PlatformEventSpec],
-) -> Result<ModuleProjectionSet, String> {
+) -> Result<ModuleProjectionSet, ModuleProjectionError> {
     if request.capability.role() == ModuleRole::Common && request.common_module.is_none() {
-        return Err(
+        return Err(ModuleProjectionError::Unavailable(
             "common-module flags are required to build the normalized module summary".to_string(),
-        );
+        ));
     }
     let props = request.common_module.clone().map_or_else(
         || ModuleProperties::new(request.capability.owner_kind(), request.capability.role()),
@@ -375,14 +399,17 @@ fn project_module_with_specs(
     };
 
     if source.len() > u32::MAX as usize {
-        return Err("BSL module is too large for the analyzer parser".to_string());
+        return Err(ModuleProjectionError::Unavailable(
+            "BSL module is too large for the analyzer parser".to_string(),
+        ));
     }
     let parsed = parse_bsl_syntax(source);
-    if !parsed.errors().is_empty() {
-        return Err(format!(
-            "BSL module projection failed because the parser reported {} diagnostic(s)",
-            parsed.errors().len()
-        ));
+    if let Some(first) = parsed.errors().first() {
+        return Err(ModuleProjectionError::Syntax {
+            first: validation_diagnostic(source, first)
+                .map_err(ModuleProjectionError::Unavailable)?,
+            total: parsed.errors().len(),
+        });
     }
     let root = parsed;
     let lines = LineIndex::new(source);
@@ -404,7 +431,8 @@ fn project_module_with_specs(
         request.handles,
         request.declarative_bindings,
         request.extension_targets,
-    )?;
+    )
+    .map_err(ModuleProjectionError::Unavailable)?;
     let regions = region_projections(&root, &lines, request.at, &methods);
     let variables = variables::project(&root, &lines, request.at, &regions);
     assign_method_areas(&mut methods, &regions);

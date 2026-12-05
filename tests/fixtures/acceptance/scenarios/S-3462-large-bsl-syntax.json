@@ -1,0 +1,114 @@
+{
+  "id": "S-3462-large-bsl-syntax",
+  "issue": 3462,
+  "area": "BSL",
+  "task": "Назвать место синтаксической ошибки в BSL-модуле за пределом ответа Body, дать читаемую строку и сохранить исходник.",
+  "workspace": "tests/fixtures/acceptance/workspace-large-broken-bsl",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:CommonModule.Probe.Body#L1002"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/sourceText",
+          "eq": "    Result = +;\r\n"
+        }
+      ],
+      "captures": {
+        "source": {
+          "file": "src/CommonModules/Probe/Ext/Module.bsl",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:CommonModule.Probe.Method.First"
+      },
+      "expect": [
+        "provider"
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/detailCode",
+          "eq": "source_unreadable"
+        },
+        {
+          "pointer": "/diagnostics/0/outcome",
+          "eq": "fixSource"
+        },
+        {
+          "pointer": "/diagnostics/0/message",
+          "contains": "Неожиданный токен ';'"
+        },
+        {
+          "pointer": "/diagnostics/0/message",
+          "contains": "at line 1002, column 15"
+        },
+        {
+          "pointer": "/next/0/args/at",
+          "eq": "main:CommonModule.Probe.Body#L1002"
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "eq": "$capture.source",
+          "path": "src/CommonModules/Probe/Ext/Module.bsl"
+        }
+      ]
+    },
+    {
+      "tool": "unica.check",
+      "args": {
+        "at": "main:CommonModule.Probe"
+      },
+      "expect": [
+        "provider"
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/detailCode",
+          "eq": "source_unreadable"
+        },
+        {
+          "pointer": "/diagnostics/0/outcome",
+          "eq": "fixSource"
+        },
+        {
+          "pointer": "/diagnostics/0/message",
+          "contains": "Неожиданный токен ';'"
+        },
+        {
+          "pointer": "/diagnostics/0/message",
+          "contains": "at line 1002, column 15"
+        },
+        {
+          "pointer": "/next/0/args/at",
+          "eq": "main:CommonModule.Probe.Body#L1002"
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "eq": "$capture.source",
+          "path": "src/CommonModules/Probe/Ext/Module.bsl"
+        }
+      ]
+    }
+  ]
+}

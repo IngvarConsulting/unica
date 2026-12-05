@@ -6,6 +6,35 @@ use crate::infrastructure::v13_read_port::{attach_editability, own_rule, shows_e
 use unica_source_contract::proposal::SupportPolicyMode;
 
 impl<'a> LogicalViewReadAuthority<'a> {
+    /// Why the recorded Designer export format of the set prevents writing.
+    pub fn configuration_write_format_refusal(&self) -> Result<Option<String>, ViewError> {
+        let relative = std::path::Path::new("Configuration.xml");
+        let root = self.read.retained_root();
+        let stamp = || {
+            root.relative_file_stamp(relative).map_err(|error| {
+                ViewError::detailed(RefusalDetail::SourceUnreadable, error.to_string())
+            })
+        };
+        self.read_checkpoint()?;
+        let before = stamp()?;
+        let version = self
+            .read
+            .configuration_root_version_literal(&|| self.read_checkpoint())?;
+        if stamp()? != before {
+            return Err(ViewError::new(
+                RefusalCode::ConcurrentChange,
+                "Configuration.xml changed while its export format was read",
+            ));
+        }
+        Ok(
+            unica_source_designer::format_profile::writable_profile_refusal(
+                relative.display(),
+                version.as_deref(),
+            )
+            .map(|refusal| refusal.message),
+        )
+    }
+
     /// Publishes the node's own support facts or explains an inherited lock and
     /// marks the `can` entries that `apply`
     /// would refuse without a support change. A node outside an object of a

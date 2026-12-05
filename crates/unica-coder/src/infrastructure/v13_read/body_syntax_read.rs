@@ -1,5 +1,9 @@
 //! A Body keeps its text even when the same source has no proven structure.
 use super::*;
+use crate::application::v13::source_text::MAX_SOURCE_TEXT_BYTES;
+use unica_bindings::projection::ModuleProjectionError;
+use unica_bootstrap::DEFAULT_RESPONSE_BUDGET;
+use unica_bsl::text::{line_end, safe_line_start};
 
 impl LogicalViewReadAuthority<'_> {
     pub(super) fn body_syntax_observation(
@@ -46,32 +50,39 @@ impl LogicalViewReadAuthority<'_> {
         &self,
         module: &QualifiedAddress,
         source: Option<&str>,
-        message: String,
+        error: ModuleProjectionError,
     ) -> ViewError {
         if let Err(error) = self.read_checkpoint() {
             return error;
         }
-        let analysis = source
-            .filter(|source| {
-                source.len() <= crate::application::v13::source_text::MAX_SOURCE_TEXT_BYTES
-            })
-            .and_then(|source| unica_bsl::text::analyze_module(source).ok());
-        if let Err(error) = self.read_checkpoint() {
-            return error;
+        let ModuleProjectionError::Syntax { first, total } = error else {
+            return ViewError::new(RefusalCode::ProviderUnavailable, error.to_string());
+        };
+        let mut message = format!(
+            "BSL structure is unavailable: {} at line {}, column {}",
+            first.message, first.start_line, first.start_column
+        );
+        if total > 1 {
+            message.push_str(&format!("; {total} syntax errors in all"));
         }
-        if let Some(analysis) = analysis {
-            if let Some(first) = analysis.diagnostics.first() {
-                let mut error = ViewError::detailed(
-                    RefusalDetail::SourceUnreadable,
-                    format!(
-                        "BSL structure is unavailable: {} at line {}, column {}",
-                        first.message, first.start_line, first.start_column
-                    ),
-                );
-                error.set_next(json!({"tool":"unica.view", "args":{"at":format!("{module}.Body")}, "reason":"Read the exact module text and its syntax diagnostic before restoring a confirmed working state"}));
+        let mut error = ViewError::detailed(RefusalDetail::SourceUnreadable, message);
+        let mut at = format!("{module}.Body");
+        if let Some(source) = source.filter(|source| source.len() > DEFAULT_RESPONSE_BUDGET) {
+            // A diagnostic at EOF after a final newline points past the last
+            // readable Body line. Keep the continuation on a physical line.
+            let after_last_line = first.start_byte == source.len() && source.ends_with('\n');
+            let offset = first.start_byte - usize::from(after_last_line);
+            if line_end(source, offset) - safe_line_start(source, offset) >= MAX_SOURCE_TEXT_BYTES {
                 return error;
             }
+            let line = first.start_line - usize::from(after_last_line);
+            at.push_str(&format!("#L{line}"));
         }
-        ViewError::new(RefusalCode::ProviderUnavailable, message)
+        error.set_next(json!({
+            "tool": "unica.view",
+            "args": {"at": at},
+            "reason": "Read the source at the syntax error before restoring a confirmed working state"
+        }));
+        error
     }
 }

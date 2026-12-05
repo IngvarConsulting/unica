@@ -1,0 +1,292 @@
+{
+  "id": "S-3426-read-only-xml-can",
+  "issue": 3426,
+  "area": "Форматы выгрузки",
+  "task": "Проверить Can и предпросмотр создания справочника в читаемых выгрузках старого, нового и записываемого форматов.",
+  "workspace": "tests/fixtures/acceptance/workspace-format",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "newer:Configuration"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "newer:Configuration"
+        },
+        {
+          "pointer": "/data/can",
+          "eq": []
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "Configuration.xml: export format 2.23 is newer than the newest writable format 2.22 for 1C 8.5.4; Unica does not edit this export yet"
+        }
+      ],
+      "captures": {
+        "newer": {
+          "file": "src-newer/Configuration.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "newer:Configuration.Can.object.create"
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: Configuration.xml: export format 2.23 is newer than the newest writable format 2.22 for 1C 8.5.4; Unica does not edit this export yet",
+      "assertions": [
+        {
+          "pointer": "/next/0/tool",
+          "eq": "unica.view"
+        },
+        {
+          "pointer": "/next/0/args/at",
+          "eq": "newer:Configuration"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "newer:Configuration.Can.code.replace"
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: operation `code.replace` does not apply to Configuration",
+      "assertions": [
+        {
+          "pointer": "/next/0/args/at",
+          "eq": "newer:Configuration"
+        }
+      ]
+    },
+    {
+      "tool": "unica.check",
+      "args": {
+        "at": "newer:Configuration"
+      },
+      "expect": [
+        "ok"
+      ],
+      "status": "passed",
+      "diagnostic": "formatVersionUnverified",
+      "validators": [
+        "cf"
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "newer:Configuration",
+        "ops": [
+          {
+            "op": "object.create",
+            "args": {
+              "values": {
+                "kind": "Catalog",
+                "name": "ПроверкаФормата"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "invalid_source: Configuration.xml: export format 2.23 is newer than the newest writable format 2.22 for 1C 8.5.4; Unica does not edit this export yet",
+      "assertions": [
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src-newer/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.newer"
+        },
+        {
+          "path": "src-newer/Catalogs/ПроверкаФормата.xml",
+          "kind": "exists",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "older:Configuration"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "older:Configuration"
+        },
+        {
+          "pointer": "/data/can",
+          "eq": []
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "Configuration.xml: export format 2.17 is older than the oldest writable format 2.20 for 1C 8.3.27; re-export the sources with the platform before editing them"
+        }
+      ],
+      "captures": {
+        "older": {
+          "file": "src-older/Configuration.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "older:Configuration.Can.object.create"
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: Configuration.xml: export format 2.17 is older than the oldest writable format 2.20 for 1C 8.3.27; re-export the sources with the platform before editing them",
+      "assertions": [
+        {
+          "pointer": "/next/0/tool",
+          "eq": "unica.view"
+        },
+        {
+          "pointer": "/next/0/args/at",
+          "eq": "older:Configuration"
+        }
+      ]
+    },
+    {
+      "tool": "unica.check",
+      "args": {
+        "at": "older:Configuration"
+      },
+      "expect": [
+        "ok"
+      ],
+      "status": "passed",
+      "diagnostic": "formatVersionUnverified",
+      "validators": [
+        "cf"
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "older:Configuration",
+        "ops": [
+          {
+            "op": "object.create",
+            "args": {
+              "values": {
+                "kind": "Catalog",
+                "name": "ПроверкаФормата"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "invalid_source: Configuration.xml: export format 2.17 is older than the oldest writable format 2.20 for 1C 8.3.27; re-export the sources with the platform before editing them",
+      "assertions": [
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src-older/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.older"
+        },
+        {
+          "path": "src-older/Catalogs/ПроверкаФормата.xml",
+          "kind": "exists",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "nosupport:Configuration"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/can",
+          "contains": {
+            "op": "object.create",
+            "args": "values"
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "nosupport:Configuration.Can.object.create"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "Can"
+        },
+        {
+          "pointer": "/data/props/op",
+          "eq": "object.create"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "nosupport:Configuration",
+        "ops": [
+          {
+            "op": "object.create",
+            "args": {
+              "values": {
+                "kind": "Catalog",
+                "name": "ПроверкаФормата"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/validated",
+          "eq": true
+        }
+      ]
+    }
+  ]
+}
