@@ -147,6 +147,44 @@ fn the_command_interface_shows_every_order_it_holds() {
     assert_eq!(missing.diagnostics[0]["code"], "not_found");
 }
 
+/// rule: INV.SOURCE.COMMAND-INTERFACE-TARGET
+#[test]
+fn the_implicit_command_group_survives_an_unproved_catalog() {
+    let fixture = RealReaderFixture::new();
+    let catalog = fixture.source.join("Catalogs/Items.xml");
+    let source = fs::read_to_string(&catalog).unwrap();
+    write(
+        &catalog,
+        &source.replace(
+            "<Name>Items</Name>",
+            "<Name>Items</Name><UseStandardCommands>true</UseStandardCommands>",
+        ),
+    );
+    write(&fixture.source.join("Catalogs/Владельцы.xml"), "<broken>");
+    write(
+        &fixture.source.join("Subsystems/Sales.xml"),
+        &subsystem_descriptor("Sales", &["Catalog.Владельцы", "Catalog.Items"], &[]),
+    );
+    fs::remove_file(
+        fixture
+            .source
+            .join("Subsystems/Sales/Ext/CommandInterface.xml"),
+    )
+    .unwrap();
+    let service = fixture.view_service();
+
+    let subsystem = service.view(ViewRequest::new("main:Subsystem.Sales").unwrap());
+    assert!(subsystem.ok, "{:?}", refusal_codes(&subsystem));
+    let members = service.view(ViewRequest::new("main:Subsystem.Sales.Relation").unwrap());
+    assert_eq!(view_items(&members).len(), 2);
+
+    let group = service.view(
+        ViewRequest::new("main:Subsystem.Sales.Interface.Group.NavigationPanelOrdinary").unwrap(),
+    );
+    assert!(group.ok, "{:?}", refusal_codes(&group));
+    assert!(view_items(&group).is_empty());
+}
+
 /// rule: INV.APP.SUPPORT-STATE
 #[test]
 fn canonical_subsystem_view_preserves_support_for_own_and_nested_descriptors() {

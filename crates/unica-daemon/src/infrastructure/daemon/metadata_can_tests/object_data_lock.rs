@@ -77,7 +77,7 @@ fn verify_owners(owners: &[(&str, &str, &str)]) {
                 mode
             );
         }
-        if *kind == "Catalog" {
+        if matches!(*kind, "Catalog" | "InformationRegister") {
             let root_search = "\n\t\t\t<FullTextSearch>Use</FullTextSearch>";
             assert_eq!(initial.matches(root_search).count(), 1);
             let expected_xml = initial

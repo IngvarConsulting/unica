@@ -132,6 +132,101 @@ impl<E> From<SubsystemTopologyError> for CommandInterfaceSectionsError<E> {
     }
 }
 
+/// The default navigation group for standard catalog list commands.
+pub const DEFAULT_CATALOG_LIST_GROUP: &str = "NavigationPanelOrdinary";
+
+/// Lists local standard OpenList commands which are available before the
+/// subsystem has a command interface document of its own.
+pub fn initial_catalog_list_commands<E>(
+    subsystem_names: &[String],
+    source_kind: unica_source_contract::SourceSetKind,
+    maximum: Option<std::num::NonZeroUsize>,
+    mut read: impl FnMut(&Path) -> Result<Option<Vec<u8>>, E>,
+) -> Result<Vec<String>, E> {
+    let Some((root_name, nested)) = subsystem_names.split_first() else {
+        return Ok(Vec::new());
+    };
+    let configuration = Path::new("Configuration.xml");
+    let Some(bytes) = read(configuration)? else {
+        return Ok(Vec::new());
+    };
+    let Ok(root) = unica_source_designer::owner::prove_already_read_source_set_owner(
+        configuration,
+        &bytes,
+        source_kind,
+    ) else {
+        return Ok(Vec::new());
+    };
+    if !root.registers("Subsystem", root_name) {
+        return Ok(Vec::new());
+    }
+
+    let mut previous = None::<DescriptorFacts>;
+    for (depth, name) in std::iter::once(root_name).chain(nested).enumerate() {
+        if previous.as_ref().is_some_and(|parent| {
+            !parent.children.contains(name) || !parent.include || !parent.allows_command_order
+        }) {
+            return Ok(Vec::new());
+        }
+        let path = descriptor_logical_path(&subsystem_names[..=depth]);
+        let Some(bytes) = read(Path::new(&path))? else {
+            return Ok(Vec::new());
+        };
+        let Ok(facts) = parse_subsystem_descriptor(&bytes, name, &path) else {
+            return Ok(Vec::new());
+        };
+        previous = Some(facts);
+    }
+
+    let Some(subsystem) = previous.filter(|facts| facts.include && facts.allows_command_order)
+    else {
+        return Ok(Vec::new());
+    };
+    let mut eligible = Vec::new();
+    for reference in subsystem.content {
+        let ContentReference::MetadataAddress(catalog) = reference else {
+            continue;
+        };
+        let mut segments = catalog.segments();
+        let (Some("Catalog"), Some(name), None) =
+            (segments.next(), segments.next(), segments.next())
+        else {
+            continue;
+        };
+        if !root.registers("Catalog", name) {
+            continue;
+        }
+        let Ok(relative) =
+            unica_source_designer::layout::metadata_descriptor_relative(&catalog, source_kind)
+        else {
+            continue;
+        };
+        let Some(bytes) = read(&relative)? else {
+            continue;
+        };
+        let relative = relative.to_string_lossy();
+        let proved = parse_document(&bytes, &relative).and_then(|document| {
+            let owner = single_object(&document, "Catalog", &relative)?;
+            let props = single_child(owner, "Properties", &relative)?;
+            Ok(
+                single_text_child(props, "Name", &relative)?.as_str() == name
+                    && single_text_child(props, "UseStandardCommands", &relative)?.as_str()
+                        == "true",
+            )
+        });
+        if proved == Ok(true) {
+            eligible.push(format!(
+                "{catalog}.StandardCommand.OpenList",
+                catalog = catalog.as_str()
+            ));
+            if maximum.is_some_and(|max| eligible.len() == max.get()) {
+                break;
+            }
+        }
+    }
+    Ok(eligible)
+}
+
 fn parse_configuration_registrations(bytes: &[u8]) -> Result<Vec<String>, SubsystemTopologyError> {
     let document = parse_document(bytes, "Configuration.xml")?;
     let configuration = single_object(&document, "Configuration", "Configuration.xml")?;
@@ -141,6 +236,7 @@ fn parse_configuration_registrations(bytes: &[u8]) -> Result<Vec<String>, Subsys
 
 struct DescriptorFacts {
     include: bool,
+    allows_command_order: bool,
     content: Vec<ContentReference>,
     children: Vec<String>,
 }
@@ -182,6 +278,9 @@ fn parse_subsystem_descriptor(
     let children = registered_children(child_objects, logical_path)?;
     Ok(DescriptorFacts {
         include,
+        allows_command_order: single_text_child(properties, "UseOneCommand", logical_path)
+            .as_deref()
+            == Ok("false"),
         content,
         children,
     })

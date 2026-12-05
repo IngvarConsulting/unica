@@ -94,12 +94,25 @@ pub fn spawn_server(handler: Arc<ToolCallHandler>) -> (McpClient, Arc<InFlightRe
 }
 
 pub fn spawn_unica_server(server: UnicaServer) -> (McpClient, Arc<InFlightRegistry>) {
+    spawn_unica_server_wrapping(server, std::convert::identity)
+}
+
+type InMemoryTransport = rmcp::transport::async_rw::AsyncRwTransport<
+    RoleServer,
+    tokio::io::ReadHalf<tokio::io::DuplexStream>,
+    tokio::io::WriteHalf<tokio::io::DuplexStream>,
+>;
+
+pub(crate) fn spawn_unica_server_wrapping<T: Transport<RoleServer> + 'static>(
+    server: UnicaServer,
+    wrap: impl FnOnce(InMemoryTransport) -> T + Send + 'static,
+) -> (McpClient, Arc<InFlightRegistry>) {
     let (client_io, server_io) = tokio::io::duplex(4 * 1024 * 1024);
     let in_flight = server.in_flight();
     let server = tokio::spawn(async move {
         let (read, write) = tokio::io::split(server_io);
         let transport = rmcp::transport::async_rw::AsyncRwTransport::new_server(read, write);
-        let transport = DiscoveryProbeTransport::new(transport, &server);
+        let transport = DiscoveryProbeTransport::new(wrap(transport), &server);
         match ObservedServer(server).serve(transport).await {
             Ok(running) => {
                 let _ = running.waiting().await;

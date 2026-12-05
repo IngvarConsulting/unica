@@ -162,6 +162,7 @@ fn computed_can_entries(
                 )
             })
             .filter(|descriptor| !inherited || descriptor.content_resource().is_none())
+            .filter(|descriptor| !missing_interface_document(data, descriptor.name()))
             .map(|descriptor| {
                 json!({
                     "op": descriptor.name(),
@@ -170,6 +171,16 @@ fn computed_can_entries(
             })
             .collect(),
     )
+}
+
+fn missing_interface_document(node: &Map<String, Value>, operation: &str) -> bool {
+    operation == unica_metadata::interface_operations::InterfaceOperation::GroupOrderSet.name()
+        && node.get("kind").and_then(Value::as_str) == Some("Interface")
+        && node
+            .get("props")
+            .and_then(|props| props.get("hasCommandInterface"))
+            .and_then(Value::as_bool)
+            == Some(false)
 }
 
 /// Every `view` answer of a node with a computed dictionary carries `can`:
@@ -231,6 +242,11 @@ pub(super) fn operation_node_with(
             "unknown operation `{operation}`; inspect the node can dictionary"
         )));
     };
+    if missing_interface_document(data, operation) {
+        return Err(ReadModeError::bad_value(format!(
+            "operation `{operation}` requires the command interface document"
+        )));
+    }
     if inherited_node(data) && descriptor.content_resource().is_some() {
         return Err(ReadModeError::bad_value(format!(
             "operation `{operation}` writes content this borrowed node inherits from the parent; read the parent named by props.extends"

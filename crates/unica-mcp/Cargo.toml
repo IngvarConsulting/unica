@@ -36,6 +36,7 @@ tempfile = { workspace = true, optional = true }
 unica-workspace = { path = "../unica-workspace", optional = true }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 unica-daemon-protocol = { path = "../unica-daemon-protocol", features = ["test-support"] }
 unica-code-intelligence = { path = "../unica-code-intelligence", features = ["test-support"] }
 unica-workspace = { path = "../unica-workspace", features = ["test-support"] }

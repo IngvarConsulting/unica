@@ -1770,20 +1770,49 @@ fn task_input_not_supported() -> ErrorData {
 }
 
 /// Ask the person by an `elicitation/create` request (sessions before
-/// `2026-07-28`). A failed exchange, an expired wait and a cancelled call are
-/// no answer.
+/// `2026-07-28`). The deadline covers queueing and waiting for the answer.
 async fn elicit_choice(
     context: &RequestContext<RoleServer>,
     choice: &unica_execution_contract::invocation::HumanChoice,
 ) -> Option<rmcp::model::ElicitResult> {
-    let asked = context.peer.create_elicitation_with_timeout(
-        human_choice::elicitation_params(choice),
-        Some(human_choice::ELICITATION_TIMEOUT),
-    );
-    tokio::select! {
-        answer = asked => answer.ok(),
-        () = context.ct.cancelled() => None,
+    use rmcp::model::{ClientResult, ElicitRequest, ServerRequest};
+    use rmcp::service::{PeerRequestOptions, RequestHandle};
+
+    let mut pending = None;
+    let asked = async {
+        let request = ServerRequest::ElicitRequest(ElicitRequest::new(
+            human_choice::elicitation_params(choice),
+        ));
+        let sent = context
+            .peer
+            .send_cancellable_request(request, PeerRequestOptions::no_options())
+            .await
+            .ok()?;
+        let request = pending.insert(sent);
+        match (&mut request.rx).await.ok()?.ok()? {
+            ClientResult::ElicitResult(answer) => Some(answer),
+            _ => None,
+        }
+    };
+    let reason = tokio::select! {
+        biased;
+        () = context.ct.cancelled() => "tool call cancelled",
+        () = tokio::time::sleep(human_choice::ELICITATION_TIMEOUT) => {
+            RequestHandle::<RoleServer>::REQUEST_TIMEOUT_REASON
+        },
+        answer = asked => return answer,
+    };
+
+    if let Some(request) = pending {
+        // Give the SDK a chance to queue cancellation without holding the
+        // original refusal until the transport acknowledges the notice.
+        tokio::select! {
+            biased;
+            _ = request.cancel(Some(reason.to_owned())) => (),
+            () = std::future::ready(()) => (),
+        }
     }
+    None
 }
 
 struct McpProgressForwarding {

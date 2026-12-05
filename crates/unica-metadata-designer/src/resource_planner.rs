@@ -9,6 +9,7 @@ use crate::interface::{
     interface_text_do_show, interface_text_do_subsystem_order, interface_text_group_command_order,
     normalize_interface_command_name, platform_empty_command_interface,
 };
+use crate::subsystem_topology::{initial_catalog_list_commands, DEFAULT_CATALOG_LIST_GROUP};
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 use unica_address::address::{NodeKind, QualifiedAddress};
@@ -1401,16 +1402,15 @@ pub fn stage_metadata_resource_plan(
                 .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?;
             // Пустой интерфейс платформа не выгружает, и у новой подсистемы
             // файла нет: цель подтверждает дескриптор владельца, он же даёт
-            // версию формата, а файл создаёт первая правка видимости или
-            // размещения либо первый порядок разделов корня. Порядок команд
-            // и групп переставляет хранимый состав, и без файла переставлять
-            // нечего.
+            // версию формата, а файл создаёт первая правка видимости,
+            // размещения, допустимого порядка команд или разделов корня.
             let seed = match &existing {
                 Some(bytes) => bytes.clone(),
                 None if !matches!(
                     edit,
                     InterfaceEdit::Visibility(_)
                         | InterfaceEdit::Placement(_)
+                        | InterfaceEdit::CommandOrder { .. }
                         | InterfaceEdit::SubsystemOrder(_)
                 ) =>
                 {
@@ -1501,20 +1501,21 @@ pub fn stage_metadata_resource_plan(
                     }
                 }
                 InterfaceEdit::CommandOrder { group, commands } => {
-                    // Группа — узел адреса, а `*.set` правит только
-                    // существующий узел: группа объявлена в `GroupsOrder`,
-                    // как её видит чтение. Порядок не создаёт группу.
-                    if !interface_text_direct_item_values(&text, "GroupsOrder", "Group")
-                        .iter()
-                        .any(|declared| declared == group)
+                    let missing_group = || {
+                        ApplyPlanError::new(
+                            ApplyPlanErrorKind::NotFound,
+                            format!(
+                                "the command interface declares no group `{group}`; read its groups at `…Interface.Group`"
+                            ),
+                        )
+                        .at_path(at_path.clone())
+                    };
+                    if existing.is_some()
+                        && !interface_text_direct_item_values(&text, "GroupsOrder", "Group")
+                            .iter()
+                            .any(|declared| declared == group)
                     {
-                        return Err(ApplyPlanError::new(
-                                ApplyPlanErrorKind::NotFound,
-                                format!(
-                                    "the command interface declares no group `{group}`; read its groups at `…Interface.Group`"
-                                ),
-                            )
-                            .at_path(at_path.clone()));
+                        return Err(missing_group());
                     }
                     let commands = commands
                         .iter()
@@ -1526,6 +1527,41 @@ pub fn stage_metadata_resource_plan(
                         &format!("commands of group `{group}`"),
                     )
                     .map_err(|message| order_refusal(message, "commands"))?;
+
+                    if existing.is_none() {
+                        if group != DEFAULT_CATALOG_LIST_GROUP {
+                            return Err(missing_group());
+                        }
+                        let interface = QualifiedAddress::parse(address)
+                            .expect("staging uses a canonical subsystem interface address");
+                        let names = interface
+                            .segments()
+                            .iter()
+                            .filter_map(|segment| segment.name().map(str::to_string))
+                            .collect::<Vec<_>>();
+                        let available = initial_catalog_list_commands(
+                            &names,
+                            authority.source_kind(),
+                            None,
+                            |path| {
+                                staged.read(path).map_err(|error| {
+                                    ApplyPlanError::staging(error, at_path.clone())
+                                })
+                            },
+                        )?;
+                        if available.is_empty() {
+                            return Err(missing_group());
+                        }
+                        if let Some(command) =
+                            commands.iter().find(|name| !available.contains(name))
+                        {
+                            return Err(order_refusal(
+                                format!("command `{command}` is not available in group `{group}` of this subsystem"),
+                                "commands",
+                            ));
+                        }
+                    }
+
                     interface_text_do_order(
                         &mut text,
                         &json!({"group": group, "commands": commands}),
@@ -1533,6 +1569,15 @@ pub fn stage_metadata_resource_plan(
                         &mut log,
                     )
                     .map_err(fail)?;
+                    if existing.is_none() {
+                        interface_text_do_group_order(
+                            &mut text,
+                            &json!([group]),
+                            &mut counters,
+                            &mut log,
+                        )
+                        .map_err(fail)?;
+                    }
                 }
                 InterfaceEdit::GroupOrder(groups) => {
                     interface_order_membership(

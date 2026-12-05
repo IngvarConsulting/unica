@@ -9,6 +9,7 @@
 use super::*;
 use crate::test_support::*;
 use serde_json::json;
+use std::future::Future;
 use unica_execution_contract::invocation::{
     DomainResult, HumanChoice, HumanChoiceCall, HumanChoiceOption,
 };
@@ -210,6 +211,102 @@ async fn no_choice_keeps_the_refusal() {
         assert_eq!(calls.lock().unwrap().len(), 1, "{answer}");
         client.shutdown().await;
     }
+}
+
+/// Simulate a transport that writes a cancellation frame but has not
+/// acknowledged its delivery to the SDK.
+struct UnacknowledgedCancellation<T> {
+    inner: T,
+    acknowledgement: Arc<tokio::sync::Semaphore>,
+}
+
+impl<T: Transport<RoleServer>> Transport<RoleServer> for UnacknowledgedCancellation<T> {
+    type Error = T::Error;
+
+    fn send(
+        &mut self,
+        message: ServerJsonRpcMessage,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'static {
+        let delayed = matches!(&message, ServerJsonRpcMessage::Notification(notice)
+            if matches!(notice.notification, rmcp::model::ServerNotification::CancelledNotification(_)));
+        let send = self.inner.send(message);
+        let acknowledgement = Arc::clone(&self.acknowledgement);
+        async move {
+            send.await?;
+            if delayed {
+                let _ = acknowledgement.acquire().await;
+            }
+            Ok(())
+        }
+    }
+
+    async fn receive(&mut self) -> Option<ClientJsonRpcMessage> {
+        self.inner.receive().await
+    }
+
+    async fn close(&mut self) -> Result<(), Self::Error> {
+        self.inner.close().await
+    }
+}
+
+/// rule: INV.MCP.HUMAN-CHOICE
+#[tokio::test(start_paused = true)]
+async fn unanswered_legacy_choice_expires_even_if_cancellation_is_not_acknowledged() {
+    use tokio::time::{advance, timeout};
+
+    let acknowledgement = Arc::new(tokio::sync::Semaphore::new(0));
+    let (server, calls) = choosing_server();
+    let transport_acknowledgement = Arc::clone(&acknowledgement);
+    let (mut client, _) =
+        spawn_unica_server_wrapping(server, move |inner| UnacknowledgedCancellation {
+            inner,
+            acknowledgement: transport_acknowledgement,
+        });
+    initialize_with(&mut client, json!({"elicitation": {"form": {}}})).await;
+
+    client.send(call_push(1)).await;
+    let asked = client.receive().await;
+    assert_eq!(asked["method"], "elicitation/create", "{asked}");
+    let before_deadline = human_choice::ELICITATION_TIMEOUT - Duration::from_secs(1);
+    assert!(
+        timeout(before_deadline, client.reader.next_line())
+            .await
+            .is_err(),
+        "the original call must still be waiting for an answer"
+    );
+    advance(Duration::from_secs(1)).await;
+
+    let first = client.receive().await;
+    let second = timeout(Duration::from_secs(1), client.receive())
+        .await
+        .unwrap_or_else(|_| panic!("only {first} arrived after the question's deadline"));
+    let messages = [first, second];
+    let refusal = messages
+        .iter()
+        .find(|message| message["id"] == 1 && message.get("result").is_some())
+        .expect("the original call must return a tool result");
+    let cancelled = messages
+        .iter()
+        .find(|message| message["method"] == "notifications/cancelled")
+        .expect("the elicitation must be cancelled");
+    assert_eq!(cancelled["params"]["requestId"], asked["id"]);
+    assert_eq!(refusal["result"]["isError"], true, "{refusal}");
+    assert!(texts(refusal).contains(REFUSAL), "{refusal}");
+
+    client
+        .send(json!({
+            "jsonrpc": "2.0", "id": asked["id"],
+            "result": {"action": "accept", "content": {"choice": "overwrite"}}
+        }))
+        .await;
+    client
+        .send(json!({"jsonrpc": "2.0", "id": 2, "method": "ping"}))
+        .await;
+    assert_eq!(client.receive().await["id"], 2);
+    assert_eq!(*calls.lock().unwrap(), [push_call(false)]);
+
+    acknowledgement.add_permits(1);
+    client.shutdown().await;
 }
 
 /// A `2026-07-28` client gets `input_required`; the retry repeats the call

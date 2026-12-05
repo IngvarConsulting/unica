@@ -1,0 +1,209 @@
+{
+  "id": "S-3422-information-register-full-text-search",
+  "issue": 3422,
+  "area": "Свойства объектов",
+  "task": "Отключить полнотекстовый поиск у независимого регистра сведений, сохранив режим блокировок и состав регистра.",
+  "workspace": "tests/fixtures/acceptance/workspace-search-input-settings",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:InformationRegister.Цены"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/FullTextSearch",
+          "eq": "Use"
+        },
+        {
+          "pointer": "/data/props/WriteMode",
+          "eq": "Independent"
+        },
+        {
+          "pointer": "/data/props/DataLockControlMode",
+          "eq": "Automatic"
+        }
+      ],
+      "captures": {
+        "ownerBefore": {
+          "file": "src/InformationRegisters/Цены.xml",
+          "kind": "sha256"
+        },
+        "configBefore": {
+          "file": "src/Configuration.xml",
+          "kind": "sha256"
+        },
+        "otherBefore": {
+          "file": "src/AccumulationRegisters/Остатки.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:InformationRegister.Цены.Can.props.set"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/FullTextSearch/enum",
+          "eq": [
+            "Use",
+            "DontUse"
+          ]
+        },
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/DataLockControlMode/enum",
+          "eq": [
+            "Automatic",
+            "Managed"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:InformationRegister.Цены",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "FullTextSearch": "Unknown"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: property `FullTextSearch` value `Unknown` is invalid; expected one of: Use, DontUse",
+      "fileAssertions": [
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "sha256",
+          "eq": "$capture.ownerBefore"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:InformationRegister.Цены",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "FullTextSearch": "DontUse"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/validated",
+          "eq": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "sha256",
+          "eq": "$capture.ownerBefore"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.configBefore"
+        },
+        {
+          "path": "src/AccumulationRegisters/Остатки.xml",
+          "kind": "sha256",
+          "eq": "$capture.otherBefore"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "xml",
+          "select": "./{*}InformationRegister/{*}Properties/{*}FullTextSearch",
+          "eq": [
+            "DontUse"
+          ]
+        },
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "xml",
+          "select": "./{*}InformationRegister/{*}Properties/{*}DataLockControlMode",
+          "eq": [
+            "Automatic"
+          ]
+        },
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "xml",
+          "select": "./{*}InformationRegister/{*}ChildObjects/*/{*}Properties/{*}Name",
+          "eq": [
+            "Цена",
+            "Товар"
+          ]
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.configBefore"
+        },
+        {
+          "path": "src/AccumulationRegisters/Остатки.xml",
+          "kind": "sha256",
+          "eq": "$capture.otherBefore"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:InformationRegister.Цены"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/FullTextSearch",
+          "eq": "DontUse"
+        },
+        {
+          "pointer": "/data/props/WriteMode",
+          "eq": "Independent"
+        },
+        {
+          "pointer": "/data/props/DataLockControlMode",
+          "eq": "Automatic"
+        }
+      ]
+    }
+  ]
+}

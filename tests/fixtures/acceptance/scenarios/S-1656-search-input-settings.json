@@ -66,6 +66,10 @@
         "unchanged2": {
           "file": "src/Documents/Приход.xml",
           "kind": "sha256"
+        },
+        "accumulationRegisterBefore": {
+          "file": "src/AccumulationRegisters/Остатки.xml",
+          "kind": "sha256"
         }
       }
     },
@@ -4264,7 +4268,7 @@
     {
       "tool": "unica.apply",
       "args": {
-        "at": "main:InformationRegister.Цены",
+        "at": "main:AccumulationRegister.Остатки",
         "ops": [
           {
             "op": "props.set",
@@ -4279,12 +4283,17 @@
       "expect": [
         "refused"
       ],
-      "refusal": "bad_value: property `FullTextSearch` is not supported for InformationRegister",
+      "refusal": "bad_value: property `FullTextSearch` is not supported for AccumulationRegister",
       "fileAssertions": [
         {
           "path": "src/Catalogs/Codes.xml",
           "kind": "sha256",
           "eq": "$capture.changed"
+        },
+        {
+          "path": "src/AccumulationRegisters/Остатки.xml",
+          "kind": "sha256",
+          "eq": "$capture.accumulationRegisterBefore"
         }
       ]
     }
