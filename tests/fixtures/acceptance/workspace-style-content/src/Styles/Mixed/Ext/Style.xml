@@ -1,0 +1,7 @@
+<Style xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" xmlns:style="http://v8.1c.ru/8.1/data/ui/style" xmlns:web="http://v8.1c.ru/8.1/data/ui/colors/web" version="2.20">
+  <Item name="Repeat"><Color>web:Cream</Color></Item>
+  <Item name="Repeat"><Color>#010203</Color></Item>
+  <Item name="UnknownValue"><Future><Width>2</Width></Future></Item>
+  <Item name="BrokenColor"><Color>unknown:Cream</Color></Item>
+  <Item><Color>web:Cream</Color></Item>
+</Style>

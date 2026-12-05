@@ -2065,6 +2065,87 @@ pub(crate) mod medium_tests {
         assert_eq!(fs::read(&fixture.descriptor).unwrap(), preview);
     }
 
+    /// rule: INV.SOURCE.MUTATION-PREVIEW-VALIDATION
+    #[test]
+    fn legacy_metadata_edit_refuses_invalid_native_web_service_postimages_in_both_modes() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().canonicalize().unwrap();
+        let source = root.join("src");
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+        crate::infrastructure::test_fixtures::copy_tree(
+            &fixtures.join("formats/platform_xml/2.20/all_kinds/src"),
+            &source,
+        );
+        fs::copy(
+            fixtures.join("acceptance/workspace-all-kinds/v8project.yaml"),
+            root.join("v8project.yaml"),
+        )
+        .unwrap();
+        let application = UnicaApplication::with_ports(Arc::new(FixedWorkspaceApplicationPorts {
+            context: WorkspaceContext {
+                cwd: root.clone(),
+                cache_root: root.join(".build/unica"),
+                workspace_root: root,
+                workspace_epoch: 0,
+            },
+            inner: InfrastructureApplicationPorts::new(),
+        }));
+        let target = "WebService.ОбменДанными";
+        let before = unica_workspace::test_support::tree_snapshot(&source);
+        let edit = |dry_run, operations| {
+            application
+                .call_tool(
+                    "unica.meta.edit",
+                    &Map::from_iter([
+                        ("sourceSet".to_string(), json!("main")),
+                        ("metadataPath".to_string(), json!(target)),
+                        ("operations".to_string(), operations),
+                        ("dryRun".to_string(), json!(dry_run)),
+                    ]),
+                )
+                .unwrap()
+        };
+        let clear_namespace = json!({"op":"setProperties","values":{"Namespace":"   "}});
+
+        for dry_run in [true, false] {
+            let refused = edit(dry_run, json!([clear_namespace]));
+            assert!(!refused.ok, "{refused:?}");
+            assert!(
+                refused.changes.is_empty() && refused.artifacts.is_empty(),
+                "{refused:?}"
+            );
+            let diagnostics = refused.diagnostics.unwrap();
+            assert_eq!(diagnostics[0]["code"], "validation_failed", "{diagnostics}");
+            assert_eq!(diagnostics[0]["metadataPath"], target, "{diagnostics}");
+            assert!(
+                diagnostics[0]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Empty name space"),
+                "{diagnostics}"
+            );
+            assert_eq!(
+                unica_workspace::test_support::tree_snapshot(&source),
+                before
+            );
+        }
+
+        let repaired = edit(
+            true,
+            json!([
+                clear_namespace,
+                {"op":"setProperties","values":{"Namespace":"urn:example:exchange:verified"}},
+            ]),
+        );
+        assert!(repaired.ok, "{repaired:?}");
+        let preview = repaired.data.unwrap();
+        assert_eq!(preview["validation"]["status"], "passed", "{preview}");
+        assert_eq!(
+            unica_workspace::test_support::tree_snapshot(&source),
+            before
+        );
+    }
+
     fn help_parity_form_xml() -> Vec<u8> {
         br#"<?xml version="1.0" encoding="UTF-8"?>
 <MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">
@@ -2107,6 +2188,104 @@ pub(crate) mod medium_tests {
             context: fixture.context.clone(),
             inner: InfrastructureApplicationPorts::new(),
         }))
+    }
+
+    fn legacy_exchange_plan_operations(distributed: Option<bool>) -> serde_json::Value {
+        let include = json!({
+            "op": "setProperties", "values": {"IncludeConfigurationExtensions": true}
+        });
+        if let Some(distributed) = distributed {
+            json!([include, {
+                "op": "setProperties", "values": {"DistributedInfoBase": distributed}
+            }])
+        } else {
+            json!([include])
+        }
+    }
+
+    /// rule: INV.SOURCE.OBJECT-INTEGRITY-AT-PUBLICATION
+    /// rule: INV.SOURCE.MUTATION-PREVIEW-VALIDATION
+    #[test]
+    fn legacy_exchange_plan_add_checks_pair_before_publication() {
+        let fixture = Fixture::new("exchange-flags-add");
+        let application = fixture_application(&fixture);
+        let descriptor = fixture.root.join("src/ExchangePlans/Probe.xml");
+        let configuration = fs::read(&fixture.owner).unwrap();
+        let args = |dry_run, distributed| {
+            Map::from_iter([
+                ("sourceSet".to_string(), json!("main")),
+                ("kind".to_string(), json!("ExchangePlan")),
+                ("name".to_string(), json!("Probe")),
+                ("dryRun".to_string(), json!(dry_run)),
+                (
+                    "operations".to_string(),
+                    legacy_exchange_plan_operations(distributed),
+                ),
+            ])
+        };
+
+        for dry_run in [true, false] {
+            let result = application
+                .call_tool("unica.meta.add", &args(dry_run, None))
+                .unwrap();
+            assert!(!result.ok, "incompatible pair was accepted: {result:?}");
+            assert!(
+                format!("{result:?}").contains("can be true only when DistributedInfoBase is true")
+            );
+            assert!(!descriptor.exists());
+            assert_eq!(fs::read(&fixture.owner).unwrap(), configuration);
+        }
+        let result = application
+            .call_tool("unica.meta.add", &args(false, Some(true)))
+            .unwrap();
+        assert!(result.ok, "{result:?}");
+        let image = fs::read_to_string(&descriptor).unwrap();
+        assert!(image.contains("<DistributedInfoBase>true</DistributedInfoBase>"));
+        assert!(
+            image.contains("<IncludeConfigurationExtensions>true</IncludeConfigurationExtensions>")
+        );
+    }
+
+    /// rule: INV.SOURCE.OBJECT-INTEGRITY-AT-PUBLICATION
+    /// rule: INV.SOURCE.MUTATION-PREVIEW-VALIDATION
+    #[test]
+    fn legacy_exchange_plan_edit_checks_pair_before_publication() {
+        let fixture = Fixture::new("exchange-flags-edit");
+        fixture.add_object(MetadataKind::ExchangePlan, "Probe");
+        let application = fixture_application(&fixture);
+        let descriptor = fixture.root.join("src/ExchangePlans/Probe.xml");
+        let original = fs::read(&descriptor).unwrap();
+        let args = |dry_run, distributed| {
+            Map::from_iter([
+                ("sourceSet".to_string(), json!("main")),
+                ("metadataPath".to_string(), json!("ExchangePlan.Probe")),
+                ("dryRun".to_string(), json!(dry_run)),
+                (
+                    "operations".to_string(),
+                    legacy_exchange_plan_operations(distributed),
+                ),
+            ])
+        };
+
+        for dry_run in [true, false] {
+            let result = application
+                .call_tool("unica.meta.edit", &args(dry_run, None))
+                .unwrap();
+            assert!(!result.ok, "incompatible pair was accepted: {result:?}");
+            assert!(
+                format!("{result:?}").contains("can be true only when DistributedInfoBase is true")
+            );
+            assert_eq!(fs::read(&descriptor).unwrap(), original);
+        }
+        let result = application
+            .call_tool("unica.meta.edit", &args(false, Some(true)))
+            .unwrap();
+        assert!(result.ok, "{result:?}");
+        let image = fs::read_to_string(&descriptor).unwrap();
+        assert!(image.contains("<DistributedInfoBase>true</DistributedInfoBase>"));
+        assert!(
+            image.contains("<IncludeConfigurationExtensions>true</IncludeConfigurationExtensions>")
+        );
     }
 
     /// `addHelp` writes Help.xml and the language page from the help

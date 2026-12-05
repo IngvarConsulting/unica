@@ -8,7 +8,7 @@ use unica_metadata::configuration::{CfHomePageData, CfInfoData, CfInterfaceData}
 use unica_metadata::read_codec::{
     ExchangeContentFacts, ExternalInlineMembers, ExternalInlineReadError, FunctionalOptionFacts,
     MetaPropertySource, MetadataReadCodec, NumeratorFacts, ObjectMemberNames, ReadFinding,
-    ReadStopped, SupportStateStream,
+    ReadStopped, StyleContents, SupportStateStream,
 };
 use unica_metadata::request::MetaFailure;
 use unica_metadata::style_color::StyleItemPropertiesObservation;
@@ -155,6 +155,10 @@ impl MetadataReadCodec for DesignerMetadataReadCodec {
         payload: &mut Value,
     ) -> Result<(), String> {
         crate::identity_root_facts::enrich_identity_root_facts(descriptor, kind, payload)
+    }
+
+    fn style_contents(&self, bytes: &[u8]) -> Result<StyleContents, String> {
+        crate::style_contents_read::read(bytes)
     }
 
     fn style_properties(

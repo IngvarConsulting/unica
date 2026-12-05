@@ -38,6 +38,7 @@ const PARAMETER_USE_MODE: Fact = Fact::Enum(&["Single", "Multiple"]);
 
 /// Закрытый профиль: вид, затем его свойства в порядке XML.
 const PROFILE: &[(&str, &[(&str, Fact)])] = &[
+    ("Style", &[("Synonym", Fact::Localized)]),
     (
         "CommonPicture",
         &[

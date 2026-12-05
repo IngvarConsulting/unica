@@ -387,6 +387,38 @@ impl ProviderReadAuthority {
         Ok(payload)
     }
 
+    pub(crate) fn style_content_payload(
+        &self,
+        target: &MetadataAddress,
+        checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
+    ) -> Result<Value, ViewError> {
+        let mut payload = self.identity_metadata_payload(target)?;
+        let relative = self.attached_resource_relative(target, "Style.xml")?;
+        let contents = match self.read_optional_relative_with_checkpoint(&relative, checkpoint) {
+            Ok(Some(bytes)) => {
+                crate::infrastructure::family_codecs::metadata_read_codec().style_contents(&bytes)
+            }
+            Ok(None) => Err("local companion Style.xml is absent".to_string()),
+            Err(error) if error.detail() == Some(RefusalDetail::SourceUnreadable) => {
+                Err("local companion Style.xml could not be read".to_string())
+            }
+            Err(error) => return Err(error),
+        };
+        checkpoint()?;
+        match contents {
+            Ok(contents) => payload["styleContents"] = json!(contents),
+            Err(message) => {
+                let finding = json!({"field": "collections.styleItems", "message": message});
+                if let Some(unreadable) = payload["unreadable"].as_array_mut() {
+                    unreadable.push(finding);
+                } else {
+                    payload["unreadable"] = json!([finding]);
+                }
+            }
+        }
+        Ok(payload)
+    }
+
     pub(crate) fn metadata_owner_evidence(
         &self,
         target: &MetadataAddress,

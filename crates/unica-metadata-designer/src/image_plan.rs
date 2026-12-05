@@ -203,6 +203,28 @@ pub fn build_typed_operation_post_image<G>(
             }
             failure
         })?;
+    let last_flag_edit = operations
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(index, operation)| {
+            let MetaEditOperation::SetProperties { values } = operation else {
+                return None;
+            };
+            crate::exchange_plan_flags::edited_field(values).map(|field| (index, field))
+        });
+    if let Some((index, field)) = last_flag_edit {
+        crate::exchange_plan_flags::validate_final(xml.as_bytes(), field).map_err(
+            |diagnostic| {
+                unica_metadata::request::MetaFailure::from(
+                    diagnostic
+                        .with_operation_index(index)
+                        .with_field(format!("operations[{index}].values.{field}"))
+                        .with_metadata_path(target.clone()),
+                )
+            },
+        )?;
+    }
     restore_initial_empty_top_child_objects(&normalized_preimage, &mut xml);
     let (object_kind, object_name) =
         crate::edit::meta_edit_object_identity(&xml).map_err(|_| {

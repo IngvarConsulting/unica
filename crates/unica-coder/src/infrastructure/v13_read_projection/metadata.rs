@@ -18,8 +18,9 @@ mod relations;
 use collections::{metadata_branch_kinds, metadata_collection, metadata_details};
 use items::{metadata_item_with_context, metadata_items, tabular_standard_attribute_limits};
 use limits::{
-    external_data_source_collection_limits, metadata_limits, task_addressing_applies,
-    task_addressing_issue, unreadable_collection, unreadable_entries, wsdl_limits,
+    external_data_source_collection_limits, metadata_limits, style_contents_limits,
+    task_addressing_applies, task_addressing_issue, unreadable_collection, unreadable_entries,
+    wsdl_limits,
 };
 pub use props::borrowing_props;
 use props::{metadata_detail_props, metadata_property_props};
@@ -49,6 +50,7 @@ pub(super) const PAYLOAD_KEYS: &[&str] = &[
     "libraryRoots",
     // Поля, которые читатель не смог спроецировать (см. `metadata_payload`).
     "unreadable",
+    "styleContents",
     "wsdlDefinition",
 ];
 
@@ -218,6 +220,14 @@ fn project_metadata(
                 branches.push(BranchRef::new(format!("{address}.Definition"), rows.len()));
             }
         }
+        if matches!(address.segments(), [owner] if owner.kind() == NodeKind::Style) {
+            if let Some(rows) = payload
+                .pointer("/styleContents/items")
+                .and_then(Value::as_array)
+            {
+                branches.push(BranchRef::new(format!("{address}.Item"), rows.len()));
+            }
+        }
         if matches!(address.segments(), [owner] if owner.kind() == NodeKind::ScheduledJob) {
             branches.push(BranchRef::new(format!("{address}.Schedule"), 1));
         }
@@ -361,6 +371,31 @@ fn project_metadata(
         return Ok(NodeViewData::Collection(CollectionView::new(
             NodeView::new(address.to_string(), "Definition", "Local WSDL", Map::new())
                 .with_limits(wsdl_limits(payload)),
+            rows.clone(),
+        )));
+    }
+    if matches!(address.segments(), [owner, item] if owner.kind() == NodeKind::Style
+        && item.kind() == NodeKind::Item && item.name().is_none())
+    {
+        let rows = payload
+            .pointer("/styleContents/items")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                let reason = unreadable_entries(payload)
+                    .find_map(|(field, message)| {
+                        (field == "collections.styleItems").then_some(message)
+                    })
+                    .unwrap_or("Style.xml observation is unavailable");
+                ViewError::detailed(RefusalDetail::SourceUnreadable, reason)
+            })?;
+        return Ok(NodeViewData::Collection(CollectionView::new(
+            NodeView::new(
+                address.to_string(),
+                NodeKind::Item.as_str(),
+                "Style items",
+                Map::new(),
+            )
+            .with_limits(style_contents_limits(payload)),
             rows.clone(),
         )));
     }
