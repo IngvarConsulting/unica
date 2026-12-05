@@ -200,6 +200,9 @@ impl MetaInfoPropertyProfile {
             (MetadataKind::Catalog | MetadataKind::ChartOfCalculationTypes, "CodeType") => {
                 Some(&["String", "Number"])
             }
+            (MetadataKind::Task, "TaskNumberAutoPrefix") => {
+                Some(crate::TASK_NUMBER_AUTO_PREFIX_MODES)
+            }
             (MetadataKind::InformationRegister, "WriteMode") => {
                 Some(&["Independent", "RecorderSubordinate"])
             }
@@ -348,6 +351,7 @@ fn mutation_compatible_read_key(xml_name: &str) -> Option<(&'static str, MetaPro
         "ServerCall" => ("ServerCall", ServerCall),
         "SessionMaxAge" => ("SessionMaxAge", SessionMaxAge),
         "SubordinationUse" => ("SubordinationUse", SubordinationUse),
+        "TaskNumberAutoPrefix" => ("TaskNumberAutoPrefix", TaskNumberAutoPrefix),
         "UnpostInPrivilegedMode" => ("UnpostInPrivilegedMode", UnpostInPrivilegedMode),
         "Use" => ("Use", Use),
         "WriteMode" => ("WriteMode", WriteMode),
@@ -447,6 +451,7 @@ fn mutation_property_is_observable(kind: MetadataKind, key: MetaPropertyKey) -> 
             matches!(kind, Catalog | Document | InformationRegister)
         }
         CreateTaskInPrivilegedMode => kind == BusinessProcess,
+        TaskNumberAutoPrefix => kind == Task,
         FullTextSearch
         | SearchStringModeOnInputByString
         | FullTextSearchOnInputByString
@@ -764,7 +769,6 @@ fn additional_property_is_observable(kind: MetadataKind, name: &str) -> bool {
         Task => matches!(
             name,
             "NumberAllowedLength"
-                | "TaskNumberAutoPrefix"
                 | "DefaultPresentation"
                 | "EditType"
                 | "Addressing"

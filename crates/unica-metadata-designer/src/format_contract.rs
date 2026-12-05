@@ -87,12 +87,21 @@ pub fn validate_metadata_boolean_contract(xml_text: &str, context: &str) -> Resu
                         ));
                     }
                 } else {
+                    // This typed root flag may contain split text or an XML
+                    // character reference. Its unchanged value keeps those bytes.
+                    let quick_choice = property_name == "QuickChoice"
+                        && unica_metadata::MetadataKind::parse(object_type)
+                            .is_ok_and(unica_metadata::has_addressed_quick_choice);
+                    let observed = quick_choice
+                        .then(|| crate::quick_choice::observed_flag(property))
+                        .flatten()
+                        .map(|value| if value { "true" } else { "false" });
                     validate_boolean_property_value(
                         dialect,
                         context,
                         object_type,
                         property_name,
-                        property.text().unwrap_or(""),
+                        observed.or_else(|| property.text()).unwrap_or(""),
                     )?;
                 }
             }

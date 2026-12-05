@@ -7,6 +7,7 @@ use crate::decode::*;
 use crate::dialect::root_version;
 use crate::edit::apply_typed_operations_to_image_with_seed;
 use crate::layout::creatable_layout;
+use crate::task_number_auto_prefix;
 use crate::template_catalog::MetadataTemplateSource;
 use serde_json::{json, Map, Value};
 use sha2::Digest;
@@ -154,6 +155,51 @@ pub fn validate_final_object_integrity(
     Ok(())
 }
 
+/// Check every task that requested a prefix change in the final overlay,
+/// including equivalent requests with no descriptor change of their own.
+pub fn validate_final_task_number_auto_prefix<'a>(
+    staged: &mut ApplyProposal<'_>,
+    source_kind: SourceSetKind,
+    operations: impl IntoIterator<Item = (usize, &'a MetadataPlanOperation)>,
+) -> Result<(), ApplyPlanError> {
+    let mut targets = std::collections::BTreeMap::new();
+    for (index, operation) in operations {
+        if let MetadataPlanKind::Edit {
+            target, operation, ..
+        } = &operation.kind
+        {
+            if task_number_auto_prefix::affects(operation) {
+                targets.insert(target.as_str(), (target, index));
+            }
+        }
+    }
+    for (target, index) in targets.into_values() {
+        let at = format!("ops[{index}].args.values.TaskNumberAutoPrefix");
+        let relative = metadata_descriptor_relative(target, source_kind).map_err(|message| {
+            ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message).at_path(&at)
+        })?;
+        let image = staged
+            .read(&relative)
+            .map_err(|error| ApplyPlanError::staging(error, &at))?
+            .ok_or_else(|| {
+                ApplyPlanError::new(
+                    ApplyPlanErrorKind::NotFound,
+                    "Task descriptor was not found",
+                )
+                .at_path(&at)
+            })?;
+        task_number_auto_prefix::validate(
+            staged,
+            source_kind,
+            target,
+            &image,
+            index,
+            ApplyPlanErrorKind::BadValue,
+        )?;
+    }
+    Ok(())
+}
+
 /// All addressed numerator edits are checked after every family has staged
 /// its contribution, including equivalent edits that stage no changed file.
 pub fn validate_final_numerators<'a>(
@@ -185,6 +231,49 @@ pub fn validate_final_numerators<'a>(
             })?;
         crate::numerator_write::validate(&bytes, name).map_err(|message| {
             ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message).at_path(path)
+        })?;
+    }
+    Ok(())
+}
+
+/// A later operation can change the mode after a QuickChoice edit was staged.
+pub fn validate_final_quick_choice<'a>(
+    staged: &mut ApplyProposal<'_>,
+    source_kind: SourceSetKind,
+    operations: impl IntoIterator<Item = (usize, &'a MetadataPlanOperation)>,
+) -> Result<(), ApplyPlanError> {
+    let mut targets = std::collections::BTreeMap::new();
+    for (index, operation) in operations {
+        if let MetadataPlanKind::Edit {
+            target, operation, ..
+        } = &operation.kind
+        {
+            if let Some(kind) = crate::quick_choice::edit_kind(target, operation) {
+                targets.insert(target.as_str(), (target, kind, index));
+            }
+        }
+    }
+    for (target, kind, index) in targets.into_values() {
+        let at = format!("ops[{index}].args.values.QuickChoice");
+        let relative = metadata_descriptor_relative(target, source_kind).map_err(|message| {
+            ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message).at_path(at.clone())
+        })?;
+        let image = staged
+            .read(&relative)
+            .map_err(|error| ApplyPlanError::staging(error, at.clone()))?
+            .ok_or_else(|| {
+                ApplyPlanError::new(
+                    ApplyPlanErrorKind::NotFound,
+                    "the final metadata descriptor was not found",
+                )
+                .at_path(at.clone())
+            })?;
+        let name = target
+            .segments()
+            .nth(1)
+            .expect("QuickChoice has a named root owner");
+        crate::quick_choice::validate(&image, kind, name).map_err(|message| {
+            ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message).at_path(at)
         })?;
     }
     Ok(())
@@ -542,6 +631,15 @@ pub fn plan_metadata_batch<R: MetadataPlanningRead>(
                 )?;
             }
         }
+        if let Some(kind) = crate::quick_choice::edit_kind(target, edit) {
+            let name = target
+                .segments()
+                .nth(1)
+                .expect("QuickChoice has a named root owner");
+            crate::quick_choice::guard(
+                staged, authority, &relative, &preimage, kind, name, op_index,
+            )?;
+        }
         crate::edit_type::guard(
             staged,
             authority.source_kind(),
@@ -550,6 +648,16 @@ pub fn plan_metadata_batch<R: MetadataPlanningRead>(
             edit,
             op_index,
         )?;
+        if task_number_auto_prefix::affects(edit) {
+            task_number_auto_prefix::validate(
+                staged,
+                authority.source_kind(),
+                target,
+                &preimage,
+                op_index,
+                ApplyPlanErrorKind::InvalidSource,
+            )?;
+        }
         let mut postimage = source.to_string();
         let (actual_kind, actual_name) = crate::edit::meta_edit_object_identity(&postimage)
             .map_err(|message| {
@@ -2089,6 +2197,35 @@ fn stage_descriptor_properties(
     let contains_in_place_edit = matches!(changes, DescriptorPropertyChanges::Configuration(configuration)
         if configuration.changes.iter().any(edits_configuration_xml_in_place));
     let (kind, postimage_text) = match changes {
+        DescriptorPropertyChanges::RegisterSliceTotals(changes) => {
+            let root_path = Path::new("Configuration.xml");
+            let invalid = |message| {
+                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(&at_path)
+            };
+            let root = staged
+                .read(root_path)
+                .map_err(|error| ApplyPlanError::staging(error, &at_path))?
+                .ok_or_else(|| invalid("configuration descriptor was not found".to_string()))?;
+            let owner = unica_source_designer::owner::prove_already_read_source_set_owner(
+                root_path,
+                &root,
+                source_kind,
+            )
+            .map_err(|error| invalid(error.message))?;
+            let kind = NodeKind::InformationRegister;
+            if source_kind != SourceSetKind::Configuration
+                || owner.is_configuration_extension()
+                || !crate::register_slice_totals::supports_version(owner.version())
+                || owner.version() != Some(authority.expected_format())
+                || !owner.registers(kind.as_str(), name)
+            {
+                return Err(invalid("slice totals require a registered InformationRegister in the confirmed ordinary configuration profile".into()));
+            }
+            (
+                kind,
+                crate::register_slice_totals::patch(&source, name, *changes).map_err(invalid)?,
+            )
+        }
         DescriptorPropertyChanges::LanguageCode { code, comment } => {
             let invalid = |message: String| {
                 ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
@@ -2813,6 +2950,7 @@ fn stage_descriptor_properties(
             | DescriptorPropertyChanges::PaletteColor(_)
             | DescriptorPropertyChanges::Queue(_)
             | DescriptorPropertyChanges::WSReference(_)
+            | DescriptorPropertyChanges::RegisterSliceTotals(_)
     ) || matches!(changes, DescriptorPropertyChanges::FunctionalOption(values) if values.comment.is_some())
         || contains_in_place_edit
         || matches!(changes, DescriptorPropertyChanges::Configuration(configuration)
@@ -2851,6 +2989,41 @@ fn stage_descriptor_properties(
         ),
         op_index,
     ));
+    Ok(())
+}
+
+/// A later metadata operation can change the register's period or write mode.
+/// Recheck every requested slice field against the batch's final image.
+pub fn validate_final_slice_totals<'a>(
+    staged: &mut ApplyProposal<'_>,
+    operations: impl Iterator<Item = &'a IndexedPlanOperation<MetadataPlanOperation>>,
+) -> Result<(), ApplyPlanError> {
+    for op in operations {
+        let MetadataPlanKind::DescriptorProperties {
+            name,
+            relative,
+            changes: DescriptorPropertyChanges::RegisterSliceTotals(changes),
+        } = &op.operation().kind
+        else {
+            continue;
+        };
+        let path = format!("ops[{}].args.at", op.index());
+        let postimage = staged
+            .read(relative)
+            .map_err(|error| ApplyPlanError::staging(error, &path))?
+            .ok_or_else(|| {
+                ApplyPlanError::new(
+                    ApplyPlanErrorKind::NotFound,
+                    "InformationRegister descriptor is absent in the final batch",
+                )
+                .at_path(&path)
+            })?;
+        crate::register_slice_totals::check_postimage(&postimage, name, *changes).map_err(
+            |message| {
+                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(&path)
+            },
+        )?;
+    }
     Ok(())
 }
 

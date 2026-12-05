@@ -66,6 +66,23 @@ pub trait MetadataReadCodec: Send + Sync {
     /// чтение остальных и попадает в `unreadable`.
     fn numerator(&self, descriptor: &[u8]) -> Result<NumeratorFacts, String>;
 
+    /// Existing editable prefix declaration on a named Task of the selected format.
+    fn task_number_auto_prefix_is_editable(
+        &self,
+        descriptor: &[u8],
+        name: &str,
+        configuration_version: Option<&str>,
+    ) -> bool;
+
+    /// Proof for the existing Boolean QuickChoice slot of a named owner.
+    fn quick_choice_is_editable(
+        &self,
+        descriptor: &[u8],
+        kind: MetadataKind,
+        name: &str,
+        configuration_version: Option<&str>,
+    ) -> bool;
+
     /// Флаги индексирования, истории и ввода общего реквизита.
     /// Нечитаемые поля попадают в `unreadable`, остальные сохраняются.
     fn common_attribute(&self, descriptor: &[u8], payload: &mut Value) -> Result<(), String>;
@@ -115,6 +132,13 @@ pub trait MetadataReadCodec: Send + Sync {
         name: &str,
         relative: &Path,
     ) -> Result<StyleItemPropertiesObservation, String>;
+
+    /// Existing writable slice totals fields on a registered ordinary register.
+    fn register_slice_totals(
+        &self,
+        descriptor: &[u8],
+        name: &str,
+    ) -> crate::property_input::RegisterSliceTotals;
 
     /// Основные формы сохранения и загрузки хранилища настроек как адреса
     /// текущего набора. Повреждённые назначения попадают в `unreadable`.
