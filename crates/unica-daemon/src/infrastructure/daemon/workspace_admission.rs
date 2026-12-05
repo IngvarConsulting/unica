@@ -2,7 +2,6 @@
 //! редактора. Оба получают актор из общего реестра по одним входам, поэтому
 //! на одной рабочей области это один актор (`actor-identity`).
 
-use super::super::super::v13_workspace_bootstrap::project_config_present;
 use super::{
     closed_daemon_source_relative_path, UnadmittedCause, WorkspaceAdmissionError,
     WORKSPACE_ACTOR_SCOPE,
@@ -16,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 use unica_execution_contract::invocation::SafeIdentityHash;
-use unica_source_contract::read::FileIdentity;
+use unica_source_contract::read::{FileIdentity, SourceMapDiscoveryError};
 use unica_source_contract::{ProjectSourceSet, SourceFormat, SourceProfile, SourceSetKind};
 use unica_workspace::actor::{
     ProviderRootBinding, WorkspaceActorRegistryError, WorkspaceSourceSetInput,
@@ -88,10 +87,24 @@ pub(super) fn admit_workspace_actor(
             |reason| {
                 if stopped.get() {
                     unadmitted(UnadmittedCause::AdmissionCancelled)
-                } else if project_config_present(&context.workspace_root) {
-                    unadmitted(UnadmittedCause::ProjectConfigInvalid(reason))
                 } else {
-                    unadmitted(UnadmittedCause::SourceDiscoveryFailed(reason))
+                    unadmitted(match reason {
+                        SourceMapDiscoveryError::InvalidProjectConfig(message) => {
+                            UnadmittedCause::ProjectConfigInvalid(message)
+                        }
+                        SourceMapDiscoveryError::DeclaredSourceRootUnreadable {
+                            source_set,
+                            path,
+                            reason,
+                        } => UnadmittedCause::SourceRootUnreadable {
+                            source_set,
+                            path,
+                            reason,
+                        },
+                        SourceMapDiscoveryError::Discovery(message) => {
+                            UnadmittedCause::SourceDiscoveryFailed(message)
+                        }
+                    })
                 }
             },
         )?;
@@ -111,11 +124,11 @@ pub(super) fn admit_workspace_actor(
                     .is_none())
         })
         .map(|source| {
-            let unreadable = |reason| {
+            let unreadable = |reason: &str| {
                 unadmitted(UnadmittedCause::SourceRootUnreadable {
                     source_set: source.name.clone(),
                     path: source.path.clone(),
-                    reason,
+                    reason: reason.into(),
                 })
             };
             let relative = closed_daemon_source_relative_path(&source.path)

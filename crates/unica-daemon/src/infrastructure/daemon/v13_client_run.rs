@@ -19,7 +19,7 @@ use super::v13_infobase_exports::{
     runner_envelope_refusal, runner_rejection, runner_start_rejection, RunnerAbsence, CONFIG_NAME,
     RUNNER_OUTPUT_LIMIT,
 };
-use crate::application::v13::tool_catalog::PINNED_RUNNER;
+use crate::application::v13::tool_catalog::{LAUNCH_CLIENT_MODES, PINNED_RUNNER};
 use crate::infrastructure::workspace::discover_workspace;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -261,7 +261,10 @@ fn parse_launch_arguments_for_runner(
         .ok_or_else(|| {
             reject(
                 RefusalCode::BadValue,
-                "launch clientMode must be one of designer, thin, thick, ordinary",
+                format!(
+                    "launch clientMode must be one of {}",
+                    LAUNCH_CLIENT_MODES.join(", ")
+                ),
             )
         })?;
     let interactive_login = match args.get("interactiveLogin") {

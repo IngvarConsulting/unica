@@ -1689,7 +1689,7 @@ pub(super) enum UnadmittedCause {
     SourceRootUnreadable {
         source_set: String,
         path: String,
-        reason: &'static str,
+        reason: String,
     },
     /// Наборы отобраны, но актор их не связал.
     ActorBindingFailed { stage: &'static str },

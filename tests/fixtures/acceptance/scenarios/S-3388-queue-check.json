@@ -1,0 +1,33 @@
+{
+  "id": "S-3388-queue-check",
+  "issue": 3388,
+  "area": "Проверки качества",
+  "task": "Проверить читаемость именованной очереди в выгрузке 2.22.",
+  "workspace": "tests/fixtures/acceptance/workspace-all-kinds",
+  "formats": [
+    "2.22"
+  ],
+  "wire": [
+    {
+      "tool": "unica.check",
+      "args": {
+        "at": "main:Queue.Probe"
+      },
+      "expect": [
+        "ok"
+      ],
+      "status": "readable",
+      "validators": [],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Queue.Probe"
+        },
+        {
+          "pointer": "/data/diagnosticCount",
+          "eq": 0
+        }
+      ]
+    }
+  ]
+}

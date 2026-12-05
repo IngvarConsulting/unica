@@ -214,6 +214,41 @@ class KindCoverageTests(unittest.TestCase):
                 if outcome == "warning":
                     self.assertEqual(witness["assertions"][0]["contains"]["severity"], "warning")
 
+    def test_readable_captured_check_requires_the_exact_object_and_no_validator(self) -> None:
+        scenario = "S-Fixture-readable-check"
+        target = "main:Beta.Checked"
+        view = {"tool": "unica.view", "args": {"at": "main:Beta"}, "expect": ["ok"],
+                "captures": {"node": {"pointer": "/data/items/0/at"}}}
+        check = {"tool": "unica.check", "args": {"at": "$capture.node"}, "expect": ["ok"],
+                 "status": "readable", "validators": [],
+                 "assertions": [{"pointer": "/data/at", "eq": target},
+                                {"pointer": "/data/status", "eq": "readable"},
+                                {"pointer": "/data/validators", "eq": []}]}
+        selection = ((scenario, "Beta", 2, target, None, "readable", {}),)
+        self.write(GENERATOR.MANIFEST_DIR / f"{scenario}.steps", "unica.view\nunica.check\n")
+
+        def measure(wire: list[dict]) -> dict:
+            self.write(GENERATOR.SCENARIO_DIR / f"{scenario}.json", json.dumps({
+                "id": scenario, "workspace": "tests/fixtures/workspace", "wire": wire,
+            }))
+            return GENERATOR.check_evidence(self.repo, ["Beta"], selection)
+
+        witness = measure([view, check])["Beta"][0]
+        self.assertEqual(witness["at"], target)
+        self.assertEqual(witness["outcome"], "readable")
+        self.assertIsNone(witness["validator"])
+        for field in ("binding", "address", "validators"):
+            with self.subTest(field=field):
+                broken_view, broken_check = deepcopy([view, check])
+                if field == "binding":
+                    broken_view["captures"].clear()
+                elif field == "address":
+                    broken_check["assertions"][0]["eq"] = "main:Beta.Other"
+                else:
+                    broken_check["validators"] = ["meta"]
+                with self.assertRaises(ValueError):
+                    measure([broken_view, broken_check])
+
     def test_check_requires_exact_object_result_and_validator_assertions(self) -> None:
         for field, value in (("args", {}), ("args", {"at": "main:Beta"}),
                              ("args", {"at": "main:Alpha.Checked"}),

@@ -1,0 +1,33 @@
+{
+  "id": "S-3388-queue-absent",
+  "issue": 3388,
+  "area": "Проверки качества",
+  "task": "Получить адресный отказ поиска очереди в выгрузках 2.20 и 2.21.",
+  "workspace": "tests/fixtures/acceptance/workspace-all-kinds",
+  "formats": [
+    "2.20",
+    "2.21"
+  ],
+  "wire": [
+    {
+      "tool": "unica.check",
+      "args": {
+        "at": "main:Queue.Probe"
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "not_found: metadata owner `Queue.Probe` is not registered",
+      "assertions": [
+        {
+          "pointer": "/at",
+          "eq": "main:Queue.Probe"
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ]
+    }
+  ]
+}
