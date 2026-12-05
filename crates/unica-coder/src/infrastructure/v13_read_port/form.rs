@@ -6,13 +6,50 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use unica_address::address::NodeKind;
 use unica_address::source_target::MetadataAddress;
-use unica_forms::facts::{FormInfoData, FormSupportDetails, FormSupportRuleReason};
+use unica_forms::facts::{
+    FormInfoData, FormInfoElement, FormSupportDetails, FormSupportRuleReason,
+};
 use unica_forms_designer::codec::parse_form_info_xml;
 use unica_metadata::support_state::ObjectSupportState;
 use unica_metadata::support_state::SupportState;
 use unica_metadata::validation_subject::MetadataChildProfile;
 use unica_refusal::{RefusalCode, RefusalDetail};
 use unica_source_contract::SourceSetKind;
+
+pub(crate) fn form_view_payload(data: &FormInfoData) -> serde_json::Result<Value> {
+    let mut payload = serde_json::to_value(data)?;
+    let Some(kinds) = &data.known_empty_branches else {
+        return Ok(payload);
+    };
+    attach_empty_branches(&mut payload, kinds);
+    if let Some(items) = payload["elements"].as_array_mut() {
+        for (value, item) in items.iter_mut().zip(&data.elements) {
+            attach_item_branches(value, item);
+        }
+    }
+    if let Some(attributes) = payload["attributes"].as_array_mut() {
+        for (value, attribute) in attributes.iter_mut().zip(&data.attributes) {
+            attach_empty_branches(value, &attribute.known_empty_branches);
+        }
+    }
+    Ok(payload)
+}
+
+fn attach_item_branches(value: &mut Value, item: &FormInfoElement) {
+    attach_empty_branches(value, &item.known_empty_branches);
+    if let Some(children) = value["children"].as_array_mut() {
+        for (value, item) in children.iter_mut().zip(&item.children) {
+            attach_item_branches(value, item);
+        }
+    }
+}
+
+fn attach_empty_branches(value: &mut Value, kinds: &[NodeKind]) {
+    if !kinds.is_empty() {
+        value["knownEmptyBranches"] =
+            json!(kinds.iter().map(|kind| kind.as_str()).collect::<Vec<_>>());
+    }
+}
 
 impl ProviderReadAuthority {
     pub(crate) fn form_metadata_payload(
@@ -44,7 +81,7 @@ impl ProviderReadAuthority {
         platform_line: Option<unica_source_contract::format_identity::PlatformLine>,
         checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
     ) -> Result<Value, ViewError> {
-        serde_json::to_value(self.form_data(target, platform_line, checkpoint)?)
+        form_view_payload(&self.form_data(target, platform_line, checkpoint)?)
             .map_err(|error| ViewError::new(RefusalCode::ProviderUnavailable, error.to_string()))
     }
 
@@ -55,10 +92,9 @@ impl ProviderReadAuthority {
         checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
     ) -> Result<FormInfoData, ViewError> {
         let descriptor = self.metadata_descriptor(target)?;
-        if crate::infrastructure::family_codecs::metadata_read_codec()
-            .form_profile(&descriptor)
-            .is_ok_and(|profile| profile == MetadataChildProfile::OrdinaryForm)
-        {
+        let codec = crate::infrastructure::family_codecs::metadata_read_codec();
+        let profile = codec.form_profile(&descriptor);
+        if matches!(profile, Ok(MetadataChildProfile::OrdinaryForm)) {
             return Err(ViewError::new(RefusalCode::UnsupportedSource, format!(
                 "ordinary Form.bin content is not supported; read `{}:{}.Metadata` for the form declaration",
                 self.source_set(), target.as_str(),
@@ -111,6 +147,14 @@ impl ProviderReadAuthority {
         };
         let mut data = parse_form_info_xml(text, form_name, object_context, support, platform_line)
             .map_err(|error| ViewError::detailed(RefusalDetail::SourceUnreadable, error))?;
+        if !matches!(profile, Ok(MetadataChildProfile::Form))
+            || (self.source_set_kind == SourceSetKind::Extension
+                && !codec
+                    .borrowing(&descriptor)
+                    .is_ok_and(|borrowing| borrowing.extends.is_none()))
+        {
+            data.known_empty_branches = None;
+        }
         data.support_details = Some(FormSupportDetails {
             support_rule: own_rule,
             support_rule_reason,

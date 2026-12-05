@@ -26,6 +26,7 @@ mod command_properties;
 mod conditional_appearance;
 mod description_keys;
 mod dynamic_list;
+mod empty_branches;
 
 pub const FORM_V8_NS: &str = "http://v8.1c.ru/8.1/data/core";
 
@@ -1347,13 +1348,16 @@ fn form_info_binding(
 /// Typed counterpart of [`form_build_tree`]. The report collapsed deep pages
 /// behind `-Expand`; data has no reason to hide them, so the whole tree is
 /// always walked.
-fn form_info_tree(child_items: roxmltree::Node<'_, '_>) -> Vec<FormInfoElement> {
+fn form_info_tree(
+    child_items: roxmltree::Node<'_, '_>,
+    owners: Option<&empty_branches::Owners>,
+) -> Vec<FormInfoElement> {
     child_items
         .children()
         .filter(|child| {
             child.is_element() && !form_skip_elements().contains(&child.tag_name().name())
         })
-        .map(form_info_element)
+        .map(|item| form_info_element(item, owners))
         .collect()
 }
 
@@ -1361,20 +1365,26 @@ fn form_info_tree(child_items: roxmltree::Node<'_, '_>) -> Vec<FormInfoElement> 
 /// панель (у формы и таблицы), затем `ChildItems`. Панель — место кнопок,
 /// которые добавляет `item.add` по её адресу (#1355); остальные
 /// companions (`ContextMenu`, `ExtendedTooltip`, …) в дерево не входят.
-fn form_info_children(owner: roxmltree::Node<'_, '_>) -> Vec<FormInfoElement> {
+fn form_info_children(
+    owner: roxmltree::Node<'_, '_>,
+    owners: Option<&empty_branches::Owners>,
+) -> Vec<FormInfoElement> {
     form_child(owner, "AutoCommandBar")
         .filter(|bar| bar.attribute("name").is_some_and(|name| !name.is_empty()))
-        .map(form_info_element)
+        .map(|item| form_info_element(item, owners))
         .into_iter()
         .chain(
             form_child(owner, "ChildItems")
-                .map(form_info_tree)
+                .map(|items| form_info_tree(items, owners))
                 .unwrap_or_default(),
         )
         .collect()
 }
 
-fn form_info_element(child: roxmltree::Node<'_, '_>) -> FormInfoElement {
+fn form_info_element(
+    child: roxmltree::Node<'_, '_>,
+    owners: Option<&empty_branches::Owners>,
+) -> FormInfoElement {
     let name = child.attribute("name").unwrap_or("").to_string();
     let mut binding_limits = Vec::new();
     let data_path = form_info_binding_property(child, "DataPath", &mut binding_limits);
@@ -1399,14 +1409,18 @@ fn form_info_element(child: roxmltree::Node<'_, '_>) -> FormInfoElement {
         visible: form_child_text(child, "Visible").as_deref() != Some("false"),
         enabled: form_child_text(child, "Enabled").as_deref() != Some("false"),
         read_only: form_child_text(child, "ReadOnly").as_deref() == Some("true"),
+        known_empty_branches: owners.map_or_else(Vec::new, |owners| owners.item(child)),
         events: form_child(child, "Events")
             .map(form_info_events_section)
             .unwrap_or_default(),
-        children: form_info_children(child),
+        children: form_info_children(child, owners),
     }
 }
 
-fn form_info_attributes(attrs: roxmltree::Node<'_, '_>) -> Vec<FormInfoAttribute> {
+fn form_info_attributes(
+    attrs: roxmltree::Node<'_, '_>,
+    owners: Option<&empty_branches::Owners>,
+) -> Vec<FormInfoAttribute> {
     form_children(attrs, "Attribute")
         .into_iter()
         .map(|attr| {
@@ -1457,6 +1471,7 @@ fn form_info_attributes(attrs: roxmltree::Node<'_, '_>) -> Vec<FormInfoAttribute
                 is_main: form_child_text(attr, "MainAttribute").as_deref() == Some("true"),
                 main_table,
                 dynamic_list,
+                known_empty_branches: owners.map_or_else(Vec::new, |owners| owners.attribute(attr)),
                 columns,
             }
         })
@@ -1486,13 +1501,14 @@ fn form_info_commands(commands: roxmltree::Node<'_, '_>) -> Vec<FormInfoCommand>
 fn form_event_evidence_from_root(
     root: roxmltree::Node<'_, '_>,
     platform_line: Option<PlatformLine>,
+    owners: Option<&empty_branches::Owners>,
 ) -> FormEventEvidence {
     FormEventEvidence {
         context: context_from_root(root, platform_line),
         events: form_child(root, "Events")
             .map(form_info_events_section)
             .unwrap_or_default(),
-        elements: form_info_children(root),
+        elements: form_info_children(root, owners),
         commands: form_child(root, "Commands")
             .map(form_info_commands)
             .unwrap_or_default(),
@@ -1506,7 +1522,7 @@ pub fn parse_form_attributes_xml(text: &str) -> Result<Vec<FormInfoAttribute>, S
     let root = doc.root_element();
     require_form_root(root)?;
     Ok(form_child(root, "Attributes")
-        .map(form_info_attributes)
+        .map(|attributes| form_info_attributes(attributes, None))
         .unwrap_or_default())
 }
 
@@ -1518,7 +1534,7 @@ pub fn parse_form_event_evidence_xml(
         .map_err(|err| format!("Form XML parse error: {err}"))?;
     let root = doc.root_element();
     require_form_root(root)?;
-    Ok(form_event_evidence_from_root(root, platform_line))
+    Ok(form_event_evidence_from_root(root, platform_line, None))
 }
 
 /// The address kinds a form reader accepts: a nested `Catalog.X.Form.Y` and a
@@ -1565,7 +1581,8 @@ pub fn parse_form_info_xml(
     } else {
         Vec::new()
     };
-    let event_evidence = form_event_evidence_from_root(root, platform_line);
+    let owners = empty_branches::Owners::from_form(root);
+    let event_evidence = form_event_evidence_from_root(root, platform_line, Some(&owners));
     Ok(FormInfoData {
         name: form_name,
         title: form_title,
@@ -1577,12 +1594,13 @@ pub fn parse_form_info_xml(
         support,
         support_details: None,
         properties,
+        known_empty_branches: empty_branches::form(root),
         events: event_evidence.events,
         auto_command_bar,
         command_bar_location,
         elements: event_evidence.elements,
         attributes: form_child(root, "Attributes")
-            .map(form_info_attributes)
+            .map(|attributes| form_info_attributes(attributes, Some(&owners)))
             .unwrap_or_default(),
         parameters: form_child(root, "Parameters")
             .map(form_info_parameters)
