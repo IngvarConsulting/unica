@@ -123,7 +123,7 @@ pub(super) fn admit_workspace_actor(
             let retained_identity = source_admission
                 .source_root_identity(&relative)
                 .ok_or_else(|| unreadable("its declared root is absent or cannot be retained"))?;
-            let root = context.workspace_root.join(&relative);
+            let root = source_admission.workspace_path().join(&relative);
             Ok(DiscoveredActorSource {
                 name: source.name.clone(),
                 kind: source.kind,

@@ -172,6 +172,7 @@ mod tests {
         apply_writer_authority_for_test, workspace_cache_participant_authority_for_test,
     };
     use crate::platform::filesystem::RetainedDirectoryCapability;
+    use crate::test_support::canonical_path;
     use std::fs;
     use std::path::Path;
     use unica_work_control::cancellation::CancellationToken;
@@ -180,9 +181,10 @@ mod tests {
     /// rule: INV.WIRE.APPLY-REQUIRES-THE-FENCE
     #[test]
     fn extension_baseline_rolls_back_with_the_published_extension_files() {
-        let root = tempfile::tempdir().unwrap();
-        let source = root.path().join("source");
-        let cache = root.path().join("cache");
+        let temp = tempfile::tempdir().unwrap();
+        let root = canonical_path(temp.path());
+        let source = root.join("source");
+        let cache = root.join("cache");
         fs::create_dir(&source).unwrap();
         fs::create_dir(&cache).unwrap();
         let descriptor = Path::new("Ext/Module.bsl");
