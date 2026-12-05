@@ -10,15 +10,38 @@ use unica_source_contract::proposal::{
 use unica_source_contract::SourceSetKind;
 use uuid::Uuid;
 
-const RECORD_PREFIX: &[u8] = b"unica-extension-baseline-v1\0";
-// resource-limit-excluded: точный размер записи v1 из префикса и 32 байтов SHA-256
+const LEGACY_RECORD_PREFIX: &[u8] = b"unica-extension-baseline-v1\0";
+const RECORD_PREFIX: &[u8; LEGACY_RECORD_PREFIX.len()] = b"unica-extension-baseline-v2\0";
+// resource-limit-excluded: точный размер записи из префикса и 32 байтов SHA-256
 const RECORD_BYTES: usize = RECORD_PREFIX.len() + 32;
+
+/// The comparison used by a confirmed extension baseline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExtensionBaselineVersion {
+    V1,
+    V2,
+}
+
+impl ExtensionBaselineVersion {
+    fn record_prefix(self) -> &'static [u8] {
+        match self {
+            Self::V1 => LEGACY_RECORD_PREFIX,
+            Self::V2 => RECORD_PREFIX,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExtensionBaselineStamp {
+    pub version: ExtensionBaselineVersion,
+    pub digest: [u8; 32],
+}
 
 pub(super) struct ExtensionBaseline {
     uuid: Uuid,
     relative: PathBuf,
     preimage: Option<Vec<u8>>,
-    published_stamp: Option<[u8; 32]>,
+    published_stamp: Option<ExtensionBaselineStamp>,
 }
 
 impl ExtensionBaseline {
@@ -36,7 +59,8 @@ impl ExtensionBaseline {
         match self.published_stamp {
             Some(stamp) => {
                 hash.update([1]);
-                hash.update(stamp);
+                hash.update(stamp.version.record_prefix());
+                hash.update(stamp.digest);
             }
             None => hash.update([0]),
         }
@@ -57,8 +81,8 @@ impl ExtensionBaseline {
         let Some(stamp) = self.published_stamp.filter(|_| source_changed) else {
             return Ok(());
         };
-        let mut bytes = RECORD_PREFIX.to_vec();
-        bytes.extend_from_slice(&stamp);
+        let mut bytes = stamp.version.record_prefix().to_vec();
+        bytes.extend_from_slice(&stamp.digest);
         if let Some(preimage) = &self.preimage {
             cache.replace(&self.relative, preimage, bytes)
         } else {
@@ -66,14 +90,21 @@ impl ExtensionBaseline {
         }
     }
 
-    fn read_stamp(&self) -> Result<Option<[u8; 32]>, ApplyPlanError> {
+    fn read_stamp(&self) -> Result<Option<ExtensionBaselineStamp>, ApplyPlanError> {
         self.preimage
             .as_deref()
             .map(|bytes| {
-                bytes
-                    .strip_prefix(RECORD_PREFIX)
-                    .and_then(|stamp| stamp.try_into().ok())
-                    .ok_or_else(invalid_record)
+                let (version, digest) = if let Some(digest) = bytes.strip_prefix(RECORD_PREFIX) {
+                    (ExtensionBaselineVersion::V2, digest)
+                } else if let Some(digest) = bytes.strip_prefix(LEGACY_RECORD_PREFIX) {
+                    (ExtensionBaselineVersion::V1, digest)
+                } else {
+                    return Err(invalid_record());
+                };
+                Ok(ExtensionBaselineStamp {
+                    version,
+                    digest: digest.try_into().map_err(|_| invalid_record())?,
+                })
             })
             .transpose()
     }
@@ -101,7 +132,7 @@ impl ApplyAdmission {
     pub fn read_extension_baseline(
         &mut self,
         uuid: Uuid,
-    ) -> Result<Option<[u8; 32]>, ApplyPlanError> {
+    ) -> Result<Option<ExtensionBaselineStamp>, ApplyPlanError> {
         self.observe_extension_baseline(uuid)?.read_stamp()
     }
 
@@ -109,7 +140,7 @@ impl ApplyAdmission {
     pub fn set_extension_baseline(
         &mut self,
         uuid: Uuid,
-        stamp: [u8; 32],
+        stamp: ExtensionBaselineStamp,
     ) -> Result<(), ApplyPlanError> {
         self.observe_extension_baseline(uuid)?.published_stamp = Some(stamp);
         Ok(())
@@ -191,9 +222,15 @@ mod tests {
         fs::create_dir(source.join("Ext")).unwrap();
         fs::write(source.join(descriptor), b"old").unwrap();
         let record = PathBuf::from("extension.baseline");
-        let old_stamp = [1; 32];
-        let next_stamp = [2; 32];
-        let old_record = [RECORD_PREFIX, &old_stamp].concat();
+        let old_stamp = ExtensionBaselineStamp {
+            version: ExtensionBaselineVersion::V1,
+            digest: [1; 32],
+        };
+        let next_stamp = ExtensionBaselineStamp {
+            version: ExtensionBaselineVersion::V2,
+            digest: [2; 32],
+        };
+        let old_record = [LEGACY_RECORD_PREFIX, &old_stamp.digest].concat();
         fs::write(cache.join(&record), &old_record).unwrap();
         let baseline = ExtensionBaseline {
             uuid: Uuid::nil(),
@@ -234,7 +271,7 @@ mod tests {
                 )
                 .unwrap()
         };
-        let new_record = [RECORD_PREFIX, &next_stamp].concat();
+        let new_record = [RECORD_PREFIX.as_slice(), &next_stamp.digest].concat();
         assert!(transaction()
             .commit_retained_apply_with(
                 authority.clone(),

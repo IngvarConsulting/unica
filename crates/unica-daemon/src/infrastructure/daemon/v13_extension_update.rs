@@ -86,7 +86,7 @@ pub(super) fn plan(
                 )
                 .at_path(BASELINE)
             })?;
-        if sources::extension_source_stamp(&current_tree)? != expected {
+        if !sources::extension_source_matches_stamp(&current_tree, expected)? {
             return Err(ApplyPlanError::new(
                 ApplyPlanErrorKind::Conflict,
                 "the installed extension has changed since its confirmed publication",

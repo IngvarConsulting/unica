@@ -5,9 +5,12 @@ use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
+use unica_source_designer::layout::common_picture_resource_owner;
 use unica_source_designer::owner::MD_CLASSES_NS;
+use unica_workspace::actor::ExtensionBaselineVersion;
 
 const CONFIGURATION_XML: &str = "Configuration.xml";
+const SVG_NS: &str = "http://www.w3.org/2000/svg";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum BaselineMismatch<'a> {
@@ -40,7 +43,10 @@ pub(super) struct InvalidTreePath<'a>(pub &'a Path);
 
 /// Both the import postimage and update comparisons use the same versioned
 /// digest. Relative paths are framed separately from the file content.
-pub(super) fn stamp(tree: &ExtensionTree) -> Result<[u8; 32], InvalidTreePath<'_>> {
+pub(super) fn stamp(
+    tree: &ExtensionTree,
+    version: ExtensionBaselineVersion,
+) -> Result<[u8; 32], InvalidTreePath<'_>> {
     let mut canonical = BTreeMap::new();
     for (path, bytes) in tree {
         let name = canonical_relative(path).ok_or(InvalidTreePath(path))?;
@@ -49,9 +55,12 @@ pub(super) fn stamp(tree: &ExtensionTree) -> Result<[u8; 32], InvalidTreePath<'_
         }
     }
     let mut digest = Sha256::new();
-    digest.update(b"unica-extension-source-tree-v1\0");
+    digest.update(match version {
+        ExtensionBaselineVersion::V1 => b"unica-extension-source-tree-v1\0",
+        ExtensionBaselineVersion::V2 => b"unica-extension-source-tree-v2\0",
+    });
     for (name, (path, bytes)) in canonical {
-        let bytes = comparable_bytes(path, bytes);
+        let bytes = comparable_bytes(path, bytes, version);
         digest.update((name.len() as u64).to_be_bytes());
         digest.update(name.as_bytes());
         digest.update((bytes.len() as u64).to_be_bytes());
@@ -117,13 +126,24 @@ fn canonical_relative(path: &Path) -> Option<String> {
 }
 
 fn same_bytes(path: &Path, left: &[u8], right: &[u8]) -> bool {
-    left == right || comparable_bytes(path, left) == comparable_bytes(path, right)
+    let version = ExtensionBaselineVersion::V2;
+    left == right || comparable_bytes(path, left, version) == comparable_bytes(path, right, version)
 }
 
-fn comparable_bytes<'a>(path: &Path, bytes: &'a [u8]) -> Cow<'a, [u8]> {
+fn comparable_bytes<'a>(
+    path: &Path,
+    bytes: &'a [u8],
+    version: ExtensionBaselineVersion,
+) -> Cow<'a, [u8]> {
     let Some(extension) = path.extension().and_then(|extension| extension.to_str()) else {
         return Cow::Borrowed(bytes);
     };
+    if version == ExtensionBaselineVersion::V2
+        && extension == "svg"
+        && common_picture_resource_owner(path).is_some()
+    {
+        return comparable_svg_bytes(bytes);
+    }
     if !extension.eq_ignore_ascii_case("xml") && !extension.eq_ignore_ascii_case("bsl") {
         return Cow::Borrowed(bytes);
     }
@@ -144,6 +164,23 @@ fn comparable_bytes<'a>(path: &Path, bytes: &'a [u8]) -> Cow<'a, [u8]> {
     match text {
         Cow::Borrowed(text) => Cow::Borrowed(text.as_bytes()),
         Cow::Owned(text) => Cow::Owned(text.into_bytes()),
+    }
+}
+
+// Keep the BOM and every character other than CRLF. The layout proves the
+// resource role and the SVG namespace proves that the payload is XML text.
+fn comparable_svg_bytes(bytes: &[u8]) -> Cow<'_, [u8]> {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Cow::Borrowed(bytes);
+    };
+    let xml = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if text.contains("\r\n")
+        && roxmltree::Document::parse(xml)
+            .is_ok_and(|document| document.root_element().has_tag_name((SVG_NS, "svg")))
+    {
+        Cow::Owned(text.replace("\r\n", "\n").into_bytes())
+    } else {
+        Cow::Borrowed(bytes)
     }
 }
 
@@ -241,7 +278,10 @@ mod tests {
             .unwrap()
             .splice(..0, [0xef, 0xbb, 0xbf]);
         assert!(require_baseline(&current, &prior).is_ok());
-        assert_eq!(stamp(&current), stamp(&prior));
+        assert_eq!(
+            stamp(&current, ExtensionBaselineVersion::V2),
+            stamp(&prior, ExtensionBaselineVersion::V2)
+        );
         assert!(changes(&current, &prior).is_empty());
     }
 
@@ -260,7 +300,10 @@ mod tests {
             assert!(
                 matches!(require_baseline(&current, &prior), Err(BaselineMismatch::Changed(path)) if path == Path::new(CONFIGURATION))
             );
-            assert_ne!(stamp(&current), stamp(&prior));
+            assert_ne!(
+                stamp(&current, ExtensionBaselineVersion::V2),
+                stamp(&prior, ExtensionBaselineVersion::V2)
+            );
         }
 
         let mut current = prior.clone();
@@ -268,21 +311,129 @@ mod tests {
         assert!(
             matches!(require_baseline(&current, &prior), Err(BaselineMismatch::Changed(path)) if path == Path::new(MODULE))
         );
-        assert_ne!(stamp(&current), stamp(&prior));
+        assert_ne!(
+            stamp(&current, ExtensionBaselineVersion::V2),
+            stamp(&prior, ExtensionBaselineVersion::V2)
+        );
 
         let mut current = prior.clone();
         current.insert("ConfigDumpInfo.xml".into(), b"<ConfigDumpInfo/>".to_vec());
         assert!(
             matches!(require_baseline(&current, &prior), Err(BaselineMismatch::Extra(path)) if path == Path::new("ConfigDumpInfo.xml"))
         );
-        assert_ne!(stamp(&current), stamp(&prior));
+        assert_ne!(
+            stamp(&current, ExtensionBaselineVersion::V2),
+            stamp(&prior, ExtensionBaselineVersion::V2)
+        );
 
         let mut current = prior.clone();
         current.remove(Path::new(MODULE));
         assert!(
             matches!(require_baseline(&current, &prior), Err(BaselineMismatch::Missing(path)) if path == Path::new(MODULE))
         );
-        assert_ne!(stamp(&current), stamp(&prior));
+        assert_ne!(
+            stamp(&current, ExtensionBaselineVersion::V2),
+            stamp(&prior, ExtensionBaselineVersion::V2)
+        );
+    }
+
+    const SVG: &str = "CommonPictures/Mark/Ext/Picture/Picture.svg";
+    const PNG: &str = "CommonPictures/Other/Ext/Picture/Picture.png";
+    const SVG_LF: &str =
+        "\u{feff}<svg xmlns=\"http://www.w3.org/2000/svg\">\n<path fill=\"red\"/>\n</svg>\n";
+
+    #[test]
+    fn cfe_svg_baseline_accepts_crlf_without_enabling_svg_content_changes() {
+        let windows_svg = SVG_LF.replace('\n', "\r\n").into_bytes();
+        let prior = tree(&[(SVG, SVG_LF.as_bytes().to_vec())]);
+        let current = tree(&[(SVG, windows_svg.clone())]);
+        assert_eq!(require_baseline(&current, &prior), Ok(()));
+        assert!(changes(&current, &prior).is_empty());
+        let stamp = super::super::extension_source_stamp(&prior).unwrap();
+        assert!(super::super::extension_source_matches_stamp(&current, stamp).unwrap());
+
+        let changed_svg = SVG_LF.replace("red", "blue").into_bytes();
+        let changed = tree(&[(SVG, changed_svg.clone())]);
+        assert_eq!(
+            require_baseline(&changed, &prior),
+            Err(BaselineMismatch::Changed(Path::new(SVG)))
+        );
+        assert!(!super::super::extension_source_matches_stamp(&changed, stamp).unwrap());
+        assert_eq!(
+            changes(&current, &changed),
+            [ExtensionTreeChange::Replace {
+                path: Path::new(SVG),
+                before: &windows_svg,
+                bytes: &changed_svg,
+            }]
+        );
+    }
+
+    #[test]
+    fn cfe_svg_comparison_requires_designer_layout_and_utf8_svg_contents() {
+        let unrelated = "Ext/Picture.svg";
+        let fake = "<svg xmlns=\"urn:foreign\">\r\n</svg>".as_bytes();
+        for (path, before, after) in [
+            (
+                SVG,
+                fake.to_vec(),
+                fake.iter().copied().filter(|b| *b != b'\r').collect(),
+            ),
+            (SVG, b"\x89PNG\r\n".to_vec(), b"\x89PNG\n".to_vec()),
+            (
+                PNG,
+                SVG_LF.replace('\n', "\r\n").into_bytes(),
+                SVG_LF.as_bytes().to_vec(),
+            ),
+            (
+                unrelated,
+                SVG_LF.replace('\n', "\r\n").into_bytes(),
+                SVG_LF.as_bytes().to_vec(),
+            ),
+        ] {
+            let prior = tree(&[(path, before)]);
+            let current = tree(&[(path, after)]);
+            assert_eq!(
+                require_baseline(&current, &prior),
+                Err(BaselineMismatch::Changed(Path::new(path)))
+            );
+            let stamp = super::super::extension_source_stamp(&prior).unwrap();
+            assert!(!super::super::extension_source_matches_stamp(&current, stamp).unwrap());
+        }
+    }
+
+    #[test]
+    fn cfe_baseline_checks_an_alpha6_stamp_using_the_original_resource_bytes() {
+        use unica_workspace::actor::ExtensionBaselineStamp;
+
+        let svg = SVG_LF.replace('\n', "\r\n").into_bytes();
+        let png = b"\x89PNG\r\n\x1a\nimage".to_vec();
+        let installed = tree(&[(SVG, svg), (PNG, png)]);
+        // Digest of these two paths and exact bytes using the released v1 framing.
+        let stamp = ExtensionBaselineStamp {
+            version: ExtensionBaselineVersion::V1,
+            digest: [
+                0x33, 0x12, 0xb8, 0x04, 0x37, 0x70, 0xd5, 0xd4, 0x42, 0x66, 0xb8, 0x47, 0x3e, 0x93,
+                0xac, 0x2e, 0x6d, 0xe6, 0x30, 0x3a, 0xf2, 0xe1, 0xa9, 0xf2, 0xc8, 0xe5, 0xf0, 0x9b,
+                0x43, 0x48, 0x99, 0xe0,
+            ],
+        };
+        assert!(super::super::extension_source_matches_stamp(&installed, stamp).unwrap());
+
+        for (path, bytes) in [
+            (
+                SVG,
+                SVG_LF
+                    .replace("red", "blue")
+                    .replace('\n', "\r\n")
+                    .into_bytes(),
+            ),
+            (PNG, b"\x89PNG\n\x1a\nimage".to_vec()),
+        ] {
+            let mut changed = installed.clone();
+            changed.insert(path.into(), bytes);
+            assert!(!super::super::extension_source_matches_stamp(&changed, stamp).unwrap());
+        }
     }
 
     #[test]
@@ -324,6 +475,9 @@ mod tests {
         );
         let mut changed_binary = current.clone();
         changed_binary.insert(old_resource.to_path_buf(), vec![0x0a]);
-        assert_ne!(stamp(&current), stamp(&changed_binary));
+        assert_ne!(
+            stamp(&current, ExtensionBaselineVersion::V2),
+            stamp(&changed_binary, ExtensionBaselineVersion::V2)
+        );
     }
 }

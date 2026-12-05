@@ -148,7 +148,7 @@ fn extension_import_previews_exact_cfe_metadata_and_refuses_a_replaced_input() {
                     .join("CommonPictures/Mark/Ext/Picture/Picture.svg")
             )
             .unwrap(),
-            br#"<svg xmlns="http://www.w3.org/2000/svg"/>"#
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\">\n  <path fill=\"red\"/>\n</svg>\n"
         );
     }
     let refusal = submit(request("Delivery:Configuration", "imports/Another.cfe"));

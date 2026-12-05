@@ -79,7 +79,7 @@ fn main() {
         .unwrap();
         fs::write(
             tree.join("CommonPictures/Mark/Ext/Picture/Picture.svg"),
-            br#"<svg xmlns="http://www.w3.org/2000/svg"/>"#,
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\">\n  <path fill=\"red\"/>\n</svg>\n",
         )
         .unwrap();
     }

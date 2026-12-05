@@ -136,6 +136,11 @@ fn extension_update_seals_the_source_baseline_and_replays_the_saved_publication(
         "extension"
     );
     let target = root.join("delivery");
+    let svg = target.join("CommonPictures/Mark/Ext/Picture/Picture.svg");
+    let imported_svg = fs::read_to_string(&svg).unwrap();
+    let windows_svg = imported_svg.replace('\n', "\r\n");
+    assert_ne!(windows_svg, imported_svg);
+    fs::write(&svg, &windows_svg).unwrap();
     let installed = tree_snapshot(&target);
 
     let wrong_uuid = submit(request("imports/another.cfe"));
@@ -173,6 +178,15 @@ fn extension_update_seals_the_source_baseline_and_replays_the_saved_publication(
     assert_eq!(tree_snapshot(&target), installed);
     fs::write(&incoming, b"package-one-v2").unwrap();
 
+    let pending = submit(request("imports/new.cfe"));
+    assert!(pending.ok, "{pending:?}");
+    fs::write(&svg, &imported_svg).unwrap();
+    let stale = submit(json!({"executionToken":pending.data.unwrap()["executionToken"]}));
+    assert_eq!(stale.diagnostics[0]["code"], "stale_revision");
+    assert_eq!(fs::read_to_string(&svg).unwrap(), imported_svg);
+    fs::write(&svg, &windows_svg).unwrap();
+    assert_eq!(tree_snapshot(&target), installed);
+
     let explicit = submit(
         json!({"at":"Delivery:Configuration","ops":[{"op":"extension.update","args":{"values":{"input":"imports/new.cfe","baseline":"imports/old.cfe"}}}]}),
     );
@@ -191,6 +205,7 @@ fn extension_update_seals_the_source_baseline_and_replays_the_saved_publication(
     assert_eq!(updated["extensionUpdate"], plan["extensionUpdate"]);
     assert_eq!(updated["mode"], "published");
     let replacement = tree_snapshot(&target);
+    assert_eq!(fs::read_to_string(&svg).unwrap(), windows_svg);
     assert!(target.join("CommonModules/Fresh/Ext/Module.bsl").is_file());
     assert!(!edited.exists());
     let replay = submit(token);
