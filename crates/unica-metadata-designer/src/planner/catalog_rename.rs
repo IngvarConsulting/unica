@@ -1,16 +1,20 @@
 //! Guarded, identity-preserving rename of a Catalog in Designer source.
 use super::*;
 use crate::configuration::{CF_MD_NS as MD, CF_V8_NS as V8, CF_XR_NS as XR};
-use crate::remove::{meta_remove_references, meta_remove_searches};
+use crate::remove::{meta_remove_references, meta_remove_searches, MetaRemoveSearch};
 use roxmltree::{Document, Node};
 use std::{collections::BTreeSet, ops::Range};
 use unica_address::address::QualifiedAddress;
 use unica_source_designer::registration::{
     cf_edit_child_name_key, require_untouched_staged_state, root_child_objects,
 };
-use unica_xml_format::text::split_utf8_bom_prefix;
+use unica_xml_format::{read::direct_text, text::split_utf8_bom_prefix};
 
 const CFG: &str = "http://v8.1c.ru/8.1/data/enterprise/current-config";
+// resource: XML parsing holds one input image and its parsed nodes. The
+// retained proposal also keeps the preimages and postimages of changed files.
+const MAX_RENAME_FILE_BYTES: usize = 32 * 1024 * 1024;
+const MAX_RENAME_CHANGE_BYTES: usize = 128 * 1024 * 1024;
 type Edits = Vec<(Range<usize>, String)>;
 
 pub(super) fn stage(
@@ -42,7 +46,7 @@ pub(super) fn stage(
 
     let configuration = Path::new("Configuration.xml");
     let config_bytes = staged
-        .read(configuration)
+        .read_bounded(configuration, MAX_RENAME_FILE_BYTES)
         .map_err(staging)?
         .ok_or_else(|| invalid("configuration descriptor is missing".into()))?;
     let owner = unica_source_designer::owner::prove_already_read_source_set_owner(
@@ -67,7 +71,7 @@ pub(super) fn stage(
     let source_dir = collection.join(old);
     let source_descriptor = source_dir.with_extension("xml");
     let old_bytes = staged
-        .read(&source_descriptor)
+        .read_bounded(&source_descriptor, MAX_RENAME_FILE_BYTES)
         .map_err(staging)?
         .ok_or_else(|| invalid("catalog descriptor is missing".into()))?;
     reader.check_copy_xml_profile(&source_descriptor, &old_bytes, &at)?;
@@ -87,8 +91,9 @@ pub(super) fn stage(
     if old == new {
         return Ok(None);
     }
+    let old_key = cf_edit_child_name_key(old);
     let new_key = cf_edit_child_name_key(new);
-    if new_key == cf_edit_child_name_key(old) {
+    if new_key == old_key {
         return Err(ApplyPlanError::new(
             ApplyPlanErrorKind::BadValue,
             "object.rename does not support changing only letter case",
@@ -96,7 +101,22 @@ pub(super) fn stage(
         .at_path(&to));
     }
     let new_xml_key = format!("{new_key}.xml");
+    let old_xml_key = format!("{old_key}.xml");
+    let old_xml_name = format!("{old}.xml");
     let physical_names = staged.child_names(collection).map_err(staging)?;
+    if physical_names
+        .iter()
+        .filter_map(|name| name.to_str())
+        .any(|name| {
+            let key = cf_edit_child_name_key(name);
+            (key == old_key && name != old) || (key == old_xml_key && name != old_xml_name)
+        })
+        || owner.registrations().any(|(kind, name)| {
+            kind == "Catalog" && name != old && cf_edit_child_name_key(name) == old_key
+        })
+    {
+        return Err(unsupported("the source catalog shares its name with a path or registration that differs only in letter case".into()));
+    }
     if owner
         .registrations()
         .any(|(kind, name)| kind == "Catalog" && cf_edit_child_name_key(name) == new_key)
@@ -130,6 +150,16 @@ pub(super) fn stage(
         ));
     }
     let files = staged.enumerate_tree(source_root).map_err(staging)?;
+    if files.iter().any(|path| {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("Form.bin"))
+    }) {
+        return Err(unsupported(
+            "object.rename cannot prove references inside an ordinary form in this source set"
+                .into(),
+        ));
+    }
     let new_dir = collection.join(new);
     let new_descriptor = new_dir.with_extension("xml");
     let mut owned = Vec::new();
@@ -137,17 +167,14 @@ pub(super) fn stage(
     let mut targets = BTreeSet::from(["Configuration".to_owned()]);
     let (xml_search, bsl_search) =
         meta_remove_searches("Catalog", old, "Catalogs", &old_bytes).map_err(invalid)?;
-    let bsl_qualified = regex::RegexBuilder::new(&format!(
-        r#"\b(?:Catalogs|Справочники)\s*(?:\.\s*{name}\b|\[\s*"{name}"\s*\])"#,
-        name = regex::escape(old),
+    let bsl_lookup = CatalogLookupScan::new(old);
+    let spaced_table = regex::RegexBuilder::new(&format!(
+        r"\b(?:Catalog|Справочник)(?:\s+\.\s*|\s*\.\s+){}\b",
+        regex::escape(old)
     ))
     .case_insensitive(true)
     .build()
-    .expect("escaped catalog identifier");
-    let bsl_name = regex::RegexBuilder::new(&format!(r"\b{}\b", regex::escape(old)))
-        .case_insensitive(true)
-        .build()
-        .expect("escaped catalog identifier");
+    .expect("escaped catalog identifier in a table reference");
     let config_edit = edit_xml(&config_bytes, |text, doc, edits| {
         let entries = root_child_objects(doc)?;
         let node = unique(
@@ -163,6 +190,7 @@ pub(super) fn stage(
     // standard configuration, independent of external type references.
     let new_catalog = edit_catalog_descriptor(&old_bytes, old, new).map_err(invalid)?;
     ensure_no_opaque_owned_paths(staged, &source_dir, &files).map_err(staging)?;
+    let mut change_bytes = old_bytes.len() + new_catalog.len();
     for relative in &files {
         let moved = relative.strip_prefix(&source_dir).ok();
         let known_edit = if relative == configuration {
@@ -182,7 +210,7 @@ pub(super) fn stage(
             continue;
         }
         let bytes = staged
-            .read_guarded_bounded(relative, usize::MAX)
+            .read_guarded_bounded(relative, MAX_RENAME_FILE_BYTES)
             .map_err(staging)?
             .ok_or_else(|| invalid(format!("could not retain {}", relative.portable())))?;
         let modified = if let Some(modified) = known_edit {
@@ -217,23 +245,35 @@ pub(super) fn stage(
         if xml || bsl {
             let text = std::str::from_utf8(postimage)
                 .map_err(|_| invalid(format!("cannot read {} as UTF-8", relative.portable())))?;
-            let search = if bsl { &bsl_search } else { &xml_search };
-            if !meta_remove_references(authority.source_set_name(), relative, text, search)
-                .is_empty()
-                || (bsl && bsl_name.is_match(text) && bsl_spaced_reference(text, &bsl_qualified))
-            {
+            let unsupported_reference = if bsl {
+                bsl_lookup.mentions_catalog(
+                    authority.source_set_name(),
+                    relative,
+                    text,
+                    &bsl_search,
+                )
+            } else {
+                !meta_remove_references(authority.source_set_name(), relative, text, &xml_search)
+                    .is_empty()
+                    || xml_residual_reference(text, &xml_search, &spaced_table).map_err(invalid)?
+            };
+            if unsupported_reference {
                 return Err(unsupported(format!(
                     "an unsupported reference to Catalog.{old} remains in {}",
                     relative.portable()
                 )));
             }
         }
-        if let Some(tail) = moved {
-            if relative.file_name().is_some_and(|name| name == "Form.bin") {
+        if (moved.is_some() || modified.is_some()) && *relative != source_descriptor {
+            change_bytes += bytes.len() + postimage.len();
+            if change_bytes > MAX_RENAME_CHANGE_BYTES {
                 return Err(unsupported(
-                    "object.rename cannot prove references inside an ordinary form".into(),
+                    "the renamed catalog and dependent files exceed the apply preview size limit"
+                        .into(),
                 ));
             }
+        }
+        if let Some(tail) = moved {
             owned.push((relative.clone(), new_dir.join(tail), bytes, modified));
         } else if *relative != source_descriptor {
             if let Some(modified) = modified {
@@ -320,24 +360,115 @@ fn ensure_no_opaque_owned_paths(
     Ok(())
 }
 
-fn bsl_spaced_reference(text: &str, pattern: &regex::Regex) -> bool {
-    if pattern.is_match(text) {
-        return true;
-    }
-    if !text.contains("//") {
-        return false;
-    }
-    let mut without_comments = text.to_owned();
-    for token in unica_bsl_parser::parse(text)
-        .classified_tokens()
-        .into_iter()
-        .rev()
-    {
-        if token.class == unica_bsl_parser::TokenClass::Comment {
-            without_comments.replace_range(token.range, " ");
+struct CatalogLookupScan<'a> {
+    old: &'a str,
+    old_name: regex::Regex,
+    manager: regex::Regex,
+    qualified: regex::Regex,
+    index: regex::Regex,
+    literal: regex::Regex,
+}
+
+impl<'a> CatalogLookupScan<'a> {
+    fn new(old: &'a str) -> Self {
+        let identifier = regex::escape(old);
+        let compile = |pattern: &str| {
+            regex::RegexBuilder::new(pattern)
+                .case_insensitive(true)
+                .build()
+                .expect("catalog reference pattern")
+        };
+        Self {
+            old,
+            old_name: compile(&format!(r"\b{identifier}\b")),
+            manager: compile(r"\b(?:Catalogs|Справочники)\b"),
+            qualified: compile(&format!(
+                r"\b(?:Catalogs|Справочники)\s*\.\s*{identifier}\b"
+            )),
+            index: compile(r"\b(?:Catalogs|Справочники)\s*\["),
+            literal: regex::Regex::new(r#"^\s*"((?:""|[^"\r\n])*)"\s*(\+|\])"#)
+                .expect("constant index string"),
         }
     }
-    pattern.is_match(&without_comments)
+
+    fn mentions_catalog(
+        &self,
+        source_set: &str,
+        relative: &Path,
+        text: &str,
+        search: &MetaRemoveSearch,
+    ) -> bool {
+        if !self.manager.is_match(text) && !self.old_name.is_match(text) {
+            return false;
+        }
+        let mut characters = text.as_bytes().to_vec();
+        let mut executable = characters.clone();
+        for token in unica_bsl_parser::parse(text).classified_tokens() {
+            use unica_bsl_parser::TokenClass::{Comment, String};
+            match token.class {
+                Comment => {
+                    characters[token.range.clone()].fill(b' ');
+                    executable[token.range].fill(b' ');
+                }
+                String => executable[token.range].fill(b' '),
+                _ => {}
+            }
+        }
+        let characters = std::str::from_utf8(&characters).expect("spaces retain UTF-8");
+        let executable = std::str::from_utf8(&executable).expect("spaces retain UTF-8");
+        !meta_remove_references(source_set, relative, characters, search).is_empty()
+            || self.qualified.is_match(executable)
+            || self.index.find_iter(executable).any(|index| {
+                self.constant_key(&characters[index.end()..])
+                    .is_none_or(|key| {
+                        cf_edit_child_name_key(&key) == cf_edit_child_name_key(self.old)
+                    })
+            })
+    }
+
+    fn constant_key(&self, mut expression: &str) -> Option<String> {
+        let mut value = String::new();
+        loop {
+            let part = self.literal.captures(expression)?;
+            value.push_str(&part.get(1)?.as_str().replace("\"\"", "\""));
+            if part.get(2)?.as_str() == "]" {
+                return Some(value);
+            }
+            expression = &expression[part.get(0)?.end()..];
+        }
+    }
+}
+
+fn xml_residual_reference(
+    text: &str,
+    search: &MetaRemoveSearch,
+    spaced_table: &regex::Regex,
+) -> Result<bool, String> {
+    let body = text.trim_start_matches('\u{feff}').trim_start();
+    let body = body
+        .strip_prefix("<?xml ")
+        .and_then(|header| header.split_once("?>"))
+        .map_or(body, |(_, body)| body);
+    if !body.contains("<!--")
+        && !body.contains("<![CDATA[")
+        && !body.contains("<?")
+        && !spaced_table.is_match(body)
+    {
+        return Ok(false);
+    }
+    let (_, document) = unica_xml_format::read::parse_metadata_image(text.as_bytes())?;
+    Ok(document.descendants().filter(Node::is_element).any(|node| {
+        let mut parts = node.children().filter(Node::is_text);
+        let Some(first) = parts.next().and_then(|part| part.text()) else {
+            return false;
+        };
+        if parts.next().is_some() {
+            let value = direct_text(node);
+            search.mentions_xml_value(&value) || spaced_table.is_match(&value)
+        } else {
+            spaced_table.is_match(first)
+        }
+    }))
 }
 
 fn document_descriptor_name(relative: &Path) -> Option<&str> {
@@ -360,13 +491,12 @@ fn edit_document_types(
             .descendants()
             .filter(|node| node.has_tag_name((V8, "Type")))
         {
-            let Some(type_name) = node.text().map(str::trim) else {
-                continue;
-            };
-            let Some((prefix, local)) = type_name.split_once(':') else {
-                continue;
-            };
-            if local != expected || node.lookup_namespace_uri(Some(prefix)) != Some(CFG) {
+            let type_name = direct_text(node);
+            let type_name = type_name.trim();
+            let (prefix, local) = type_name
+                .split_once(':')
+                .map_or((None, type_name), |(prefix, local)| (Some(prefix), local));
+            if local != expected || node.lookup_namespace_uri(prefix) != Some(CFG) {
                 continue;
             }
             // Only an actual TypeDescription of a direct document attribute
@@ -389,7 +519,11 @@ fn edit_document_types(
                 .text()
                 .ok_or("missing document attribute name")?;
             targets.insert(format!("Document.{name}.Attribute.{attribute}"));
-            replace_literal(text, node, &format!("{prefix}:CatalogRef.{new}"), edits)?;
+            let replacement = prefix.map_or_else(
+                || format!("CatalogRef.{new}"),
+                |prefix| format!("{prefix}:CatalogRef.{new}"),
+            );
+            replace_literal(text, node, &replacement, edits)?;
         }
         Ok(())
     })
@@ -462,7 +596,10 @@ fn edit_catalog_descriptor(bytes: &[u8], old: &str, new: &str) -> Result<Vec<u8>
                 .children()
                 .filter(|node| node.has_tag_name((XR, "Field")))
             {
-                if let Some(name) = field.text().and_then(|text| text.strip_prefix(&old_field)) {
+                if let Some(name) = field
+                    .text()
+                    .and_then(|text| text.trim().strip_prefix(&old_field))
+                {
                     replace_literal(text, field, &format!("{new_field}{name}"), edits)?;
                 }
             }

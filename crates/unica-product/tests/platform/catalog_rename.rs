@@ -14,6 +14,16 @@ fn fixture() -> tempfile::TempDir {
     copy_tree(&seed, root.path());
     let source = root.path().join("src");
     std::fs::remove_file(source.join("ConfigDumpInfo.xml")).unwrap();
+    let catalog = source.join(DESCRIPTOR);
+    let xml = std::fs::read_to_string(&catalog).unwrap();
+    std::fs::write(
+        &catalog,
+        xml.replace(
+            ">Catalog.Items.StandardAttribute.Code<",
+            "> Catalog.Items.StandardAttribute.Code <",
+        ),
+    )
+    .unwrap();
     let register = source.join(REGISTER);
     let xml = std::fs::read_to_string(&register).unwrap();
     std::fs::write(&register, xml.replace("cfg:CatalogRef.Items", "xs:string")).unwrap();
@@ -26,7 +36,7 @@ fn fixture() -> tempfile::TempDir {
     std::fs::write(&document, xml.replace("xmlns:cfg=", "xmlns:local=")).unwrap();
     let module = source.join(MODULE);
     std::fs::create_dir_all(module.parent().unwrap()).unwrap();
-    std::fs::write(module, "// Модуль справочника\r\n").unwrap();
+    std::fs::write(module, "// Пример в комментарии: Catalogs . Items\r\n").unwrap();
     root
 }
 
@@ -167,14 +177,101 @@ fn public_catalog_rename_refuses_collision_and_unhandled_dependency_and_fences_i
 
     let preview = rename(&mut mcp, 5, NEW);
     assert_eq!(preview["ok"], true, "{preview:#}");
-    let document = source.join(DOCUMENT);
-    let mut xml = std::fs::read(&document).unwrap();
-    xml.extend(b"\n");
-    std::fs::write(&document, xml).unwrap();
+    let scan_only = source.join("Ext/ManagedApplicationModule.bsl");
+    let original = std::fs::read(&scan_only).unwrap();
+    std::fs::write(&scan_only, "Справочники.Items.НайтиПоКоду(2);").unwrap();
     let before = snapshot(&source);
     let stale = execute(&mut mcp, 6, &preview);
     assert_eq!(stale["ok"], false, "{stale:#}");
     assert_eq!(stale["diagnostics"][0]["code"], "stale_revision");
+    assert_eq!(before, snapshot(&source));
+    std::fs::write(&scan_only, original).unwrap();
+
+    let preview = rename(&mut mcp, 7, NEW);
+    assert_eq!(preview["ok"], true, "{preview:#}");
+    let new_dependency = source.join("Ext/ConnectionModule.bsl");
+    std::fs::write(&new_dependency, "Справочники.Items.НайтиПоКоду(3);").unwrap();
+    let before = snapshot(&source);
+    let stale = execute(&mut mcp, 8, &preview);
+    assert_eq!(stale["ok"], false, "{stale:#}");
+    assert_eq!(stale["diagnostics"][0]["code"], "stale_revision");
+    assert_eq!(before, snapshot(&source));
+    mcp.finish();
+}
+
+#[test]
+fn public_catalog_rename_refuses_opaque_forms_and_nonliteral_or_split_references() {
+    let root = fixture();
+    let source = root.path().join("src");
+    let mut mcp = McpProcess::start(root.path());
+    initialize_body_mcp(&mut mcp);
+    let module = source.join(MODULE);
+    let original_module = std::fs::read(&module).unwrap();
+    let document = source.join(DOCUMENT);
+    let original_document = std::fs::read_to_string(&document).unwrap();
+    let binary = source.join("Documents/Orders/Forms/List/Ext/Form.bin");
+    let query = source.join("Documents/Orders/Forms/List/Ext/Form.xml");
+    for (id, path, bytes) in [
+        (2, &module, "Catalogs[\"It\" + \"ems\"];".as_bytes()),
+        (3, &module, "Catalogs[SomeName];".as_bytes()),
+        (4, &binary, b"opaque ordinary form".as_slice()),
+        (5, &query, "<Form xmlns=\"http://v8.1c.ru/8.3/xcf/logform\"><QueryText>SELECT Ref FROM Catalog . Items</QueryText></Form>".as_bytes()),
+    ] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+        let before = snapshot(&source);
+        let result = rename(&mut mcp, id, NEW);
+        assert_eq!(result["ok"], false, "{result:#}");
+        assert_eq!(result["diagnostics"][0]["code"], "invalid_state");
+        assert!(result["data"].get("executionToken").is_none());
+        assert_eq!(before, snapshot(&source));
+        if path == &module {
+            std::fs::write(path, &original_module).unwrap();
+        } else {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    let split_reference = original_document.replace(
+        "local:CatalogRef.Items<",
+        "local:CatalogRef.It<!-- note -->ems<",
+    );
+    std::fs::write(&document, split_reference).unwrap();
+    let before = snapshot(&source);
+    let result = rename(&mut mcp, 6, NEW);
+    assert_eq!(result["ok"], false, "{result:#}");
+    assert!(result["data"].get("executionToken").is_none());
+    assert_eq!(before, snapshot(&source));
+
+    // A QName without a prefix resolves in the default namespace of the
+    // value element, independent of that element's own prefix.
+    let default_namespace = original_document.replace(
+        "<v8:Type>local:CatalogRef.Items<",
+        "<v8:Type xmlns=\"http://v8.1c.ru/8.1/data/enterprise/current-config\">CatalogRef.Items<",
+    );
+    std::fs::write(&document, default_namespace).unwrap();
+    std::fs::write(&module, "Catalogs[\"It\" + \"emsExtended\"];").unwrap();
+    let preview = rename(&mut mcp, 7, NEW);
+    let published = execute(&mut mcp, 8, &preview);
+    assert_metadata_event(&published);
+    let after = std::fs::read_to_string(&document).unwrap();
+    assert!(after.contains(&format!(">CatalogRef.{NEW}</v8:Type>")));
+    mcp.finish();
+}
+
+#[test]
+fn public_catalog_rename_refuses_a_case_alias_of_the_catalog_payload() {
+    let root = fixture();
+    let source = root.path().join("src");
+    let old_dir = source.join("Catalogs/Items");
+    let intermediate = source.join("Catalogs/Intermediate");
+    std::fs::rename(&old_dir, &intermediate).unwrap();
+    std::fs::rename(intermediate, source.join("Catalogs/items")).unwrap();
+    let before = snapshot(&source);
+    let mut mcp = McpProcess::start(root.path());
+    initialize_body_mcp(&mut mcp);
+    let refused = rename(&mut mcp, 2, NEW);
+    assert_eq!(refused["ok"], false, "{refused:#}");
+    assert_eq!(refused["diagnostics"][0]["code"], "invalid_state");
     assert_eq!(before, snapshot(&source));
     mcp.finish();
 }
