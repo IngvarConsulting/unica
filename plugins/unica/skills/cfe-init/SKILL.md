@@ -58,3 +58,21 @@ argument-hint: <Имя> <Набор>
 При `data.mode: "published"` открой `changed[0].at` через `unica.view` и вызови `unica.check {}`. Если потерян ответ исполнителя, повтори тот же токен в текущем демоне. План создаёт исходники в выбранном наборе. Настройки проекта и ИБ сохраняются.
 
 Появятся `Configuration.xml` и дескриптор заимствованного языка. Для заимствования объектов используй [cfe-borrow](../cfe-borrow/SKILL.md). Установку в ИБ выполняй отдельной командой по запросу пользователя. [Спецификация формата](../../references/specs/1c-extension-spec.md)
+
+## Импорт существующего CFE
+
+1. Помести `.cfe` в проект и подготовь отдельный пустой каталог для объявленного набора `EXTENSION`. Открой `unica.view {at: "addon:Configuration.Can.extension.import"}`.
+2. Передай в `unica.apply` относительный путь с разделителями `/` и адрес родительской конфигурации. Профиль платформы должен выгружать тот же формат Designer XML, что у родителя.
+
+   ```json
+   {
+     "at": "addon:Configuration",
+     "ops": [{
+       "op": "extension.import",
+       "args": {"values": {"input": "imports/Delivery.cfe", "parent": "main:Configuration"}}
+     }]
+   }
+   ```
+
+3. Проверь имя, UUID, версию и формат в `data.extensionImport` и файлы через `unica.diff` с `executionToken`. Имя и версия берутся из дескриптора CFE. Версия имеет значение `null`, если её нет в дескрипторе.
+4. Передай тот же токен в `unica.apply`. Если после предпросмотра изменился CFE, подготовь новый план. После `data.mode: "published"` открой `changed[0].at`.

@@ -22,6 +22,7 @@ mod v13_client_run;
 mod v13_debug_server;
 mod v13_dependencies;
 mod v13_documentation;
+mod v13_extension_import;
 mod v13_extensions;
 mod v13_infobase_another_copy;
 mod v13_infobase_check;

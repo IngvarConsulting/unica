@@ -41,6 +41,10 @@ use unica_source_contract::workspace::WorkspaceContext;
 use unica_work_control::cancellation::{CancellationToken, FactualOutcomeAuthority};
 use unica_work_control::provider_deadline::ProviderDeadline;
 
+#[path = "actor_apply_workspace_files.rs"]
+mod apply_workspace_files;
+use apply_workspace_files::ApplyWorkspaceFiles;
+
 #[cfg(not(any(test, feature = "test-support")))]
 fn actor_retention_now() -> Instant {
     Instant::now()
@@ -504,6 +508,7 @@ pub struct ApplyAdmission {
     expected_plan: Option<String>,
     request_identity: Vec<u8>,
     read_dependencies: Vec<ApplyReadDependency>,
+    workspace_inputs: ApplyWorkspaceFiles,
     dry_run: bool,
     deadline: ProviderDeadline,
     cancellation: CancellationToken,
@@ -896,6 +901,7 @@ impl ApplyAdmission {
                 }
             }
         }
+        self.workspace_inputs.fingerprint(&mut hash)?;
         hash.update((events.len() as u64).to_be_bytes());
         for event in events {
             checkpoint()?;
@@ -917,6 +923,22 @@ impl ApplyAdmission {
                 )
             })
             .collect()
+    }
+
+    /// Read a workspace-relative input through the authority retained at
+    /// admission. The saved plan rechecks its presence, identity and bytes.
+    pub fn read_apply_workspace_file(
+        &mut self,
+        relative: &Path,
+        maximum_bytes: usize,
+    ) -> Result<Option<Vec<u8>>, ApplyPlanError> {
+        self.workspace_inputs.read(
+            self.source_selection.workspace_directory(),
+            relative,
+            maximum_bytes,
+            self.deadline,
+            &self.cancellation,
+        )
     }
 
     pub fn read_apply_dependency(
@@ -1344,6 +1366,7 @@ impl ApplyAdmission {
             source_root: self.source_root,
             plan_identity,
             read_dependencies: self.read_dependencies,
+            workspace_inputs: self.workspace_inputs,
             dry_run: self.dry_run,
             no_op,
             deadline: self.deadline,
@@ -1385,6 +1408,7 @@ pub struct PreparedApplyBatch {
     source_root: Arc<RetainedDirectoryCapability>,
     plan_identity: String,
     read_dependencies: Vec<ApplyReadDependency>,
+    workspace_inputs: ApplyWorkspaceFiles,
     dry_run: bool,
     no_op: bool,
     deadline: ProviderDeadline,
@@ -1423,6 +1447,7 @@ pub(crate) struct RetainedApplyFinalGate<'a, R, C> {
     support_policy: RetainedSupportPolicyEvidence,
     source_selection: RetainedSourceSelectionEvidence,
     read_dependencies: Vec<ApplyReadDependency>,
+    workspace_inputs: ApplyWorkspaceFiles,
     artifact_policy: Arc<dyn unica_source_contract::read::BoundSourceArtifactPolicy>,
     source_artifact_paths: Vec<PathBuf>,
 }
@@ -1450,6 +1475,11 @@ impl<R, C> RetainedApplyFinalGate<'_, R, C> {
         validate_source_artifact_paths(self.artifact_policy.as_ref(), &self.source_artifact_paths)?;
         self.actor.confirm_apply_dependencies(
             &self.read_dependencies,
+            self.deadline,
+            &self.cancellation,
+        )?;
+        self.workspace_inputs.confirm(
+            self.source_selection.workspace_directory(),
             self.deadline,
             &self.cancellation,
         )?;
@@ -2124,6 +2154,7 @@ impl<R, C> WorkspaceActor<R, C> {
             expected_plan: if_rev.map(str::to_string),
             request_identity: Vec::new(),
             read_dependencies,
+            workspace_inputs: ApplyWorkspaceFiles::default(),
             dry_run,
             deadline,
             cancellation: cancellation.clone(),
@@ -2516,6 +2547,11 @@ impl<R, C> WorkspaceActor<R, C> {
             prepared.deadline,
             &prepared.cancellation,
         )?;
+        prepared.workspace_inputs.confirm(
+            prepared.source_selection.workspace_directory(),
+            prepared.deadline,
+            &prepared.cancellation,
+        )?;
         Ok(binding)
     }
 
@@ -2549,6 +2585,11 @@ impl<R, C> WorkspaceActor<R, C> {
         )?;
         self.confirm_apply_dependencies(
             &prepared.read_dependencies,
+            prepared.deadline,
+            &prepared.cancellation,
+        )?;
+        prepared.workspace_inputs.confirm(
+            prepared.source_selection.workspace_directory(),
             prepared.deadline,
             &prepared.cancellation,
         )?;
@@ -2618,6 +2659,7 @@ impl<R, C> WorkspaceActor<R, C> {
             support_policy: prepared.support_policy,
             source_selection: prepared.source_selection,
             read_dependencies: prepared.read_dependencies,
+            workspace_inputs: prepared.workspace_inputs,
             artifact_policy: prepared.artifact_policy,
             source_artifact_paths: prepared.source_artifact_paths,
         };

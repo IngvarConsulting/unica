@@ -2031,6 +2031,8 @@ mod form_native_profile_tests;
 #[path = "form_properties_tests.rs"]
 mod form_properties_tests;
 #[cfg(test)]
+mod medium_extension_import_tests;
+#[cfg(test)]
 #[path = "server/external_cache_apply_tests.rs"]
 mod medium_external_cache_apply_tests;
 #[cfg(test)]

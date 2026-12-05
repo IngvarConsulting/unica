@@ -1,5 +1,5 @@
 use super::super::protocol::InvocationRequest;
-use crate::domain::apply::{ApplyRequest, SourceCreation, SourceCreationRoot};
+use crate::domain::apply::{ApplyRequest, SourceCreation};
 use crate::infrastructure::analysis_composition::provider_host::{
     LongWorkFailure, ProviderHostKey, ProviderHostOwner,
 };
@@ -688,18 +688,18 @@ impl ActorBoundExecution {
         #[cfg(test)]
         test_control::record_apply_deadline(deadline);
         if let Some(creation) = creation {
-            if binding.source_kind() != creation.root.kind() {
+            if binding.source_kind() != creation.kind() {
                 return Err(ApplyAdmissionError::InvalidState(
                     "the declared source-set kind does not match the creation target".into(),
                 ));
             }
             let mut parents = Vec::new();
-            if let SourceCreationRoot::Extension { parent, .. } = &creation.root {
+            if let Some(parent) = creation.parent() {
                 let selected = self.invocation.read_sources.iter().find(|source| {
                     source.binding.source_set_name() == parent.source_set()
                         && source.binding.source_kind() == SourceSetKind::Configuration
                         && !self.source_is_declared(parent.source_set())
-                }).ok_or_else(|| ApplyAdmissionError::InvalidState("extension.create requires an admitted configuration parent with sources".into()))?;
+                }).ok_or_else(|| ApplyAdmissionError::InvalidState("source creation requires an admitted configuration parent with sources".into()))?;
                 parents.push(selected.binding.clone());
             }
             let admission = self.invocation.actor.admit_source_create(

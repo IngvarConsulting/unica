@@ -302,6 +302,7 @@ pub fn parse_metadata_plan_operation_in(
         let kind = match operation {
             RegisteredMetadataOperation::ConfigurationCreate
             | RegisteredMetadataOperation::ExtensionCreate
+            | RegisteredMetadataOperation::ExtensionImport
             | RegisteredMetadataOperation::ExternalCreate => {
                 return Err(ApplyPlanError::new(
                     ApplyPlanErrorKind::InvalidState,

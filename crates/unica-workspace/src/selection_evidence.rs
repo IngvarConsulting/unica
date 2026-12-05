@@ -1828,6 +1828,10 @@ impl RetainedSourceSelectionEvidence {
         self.workspace.path()
     }
 
+    pub(crate) fn workspace_directory(&self) -> &RetainedDirectoryCapability {
+        &self.workspace
+    }
+
     pub fn validate(
         &self,
         deadline: ProviderDeadline,

@@ -211,7 +211,23 @@ impl CanonicalV13ReadService {
         let observe_removal_scan = cancellation
             .observes_task_progress()
             .then_some(&report_removal_scan as &dyn Fn(usize, usize));
+        let mut extension_import = None;
         let planned = loop {
+            if let Some(crate::domain::apply::SourceCreation::ExtensionImport { input, parent }) =
+                &creation
+            {
+                break crate::infrastructure::daemon::v13_extension_import::plan(
+                    invocation.workspace_context(),
+                    &mut admission,
+                    input,
+                    parent,
+                    cancellation,
+                )
+                .map(|(staged, effects, details)| {
+                    extension_import = Some(details);
+                    (staged, effects)
+                });
+            }
             if let Some(creation) = &creation {
                 break families::plan_source_creation(creation, &admission);
             }
@@ -425,6 +441,9 @@ impl CanonicalV13ReadService {
         if !borrowing.is_empty() {
             result.data.as_mut().expect("apply data exists")["borrowing"] =
                 serde_json::json!(borrowing);
+        }
+        if let Some(details) = extension_import {
+            result.data.as_mut().expect("apply data exists")["extensionImport"] = json!(details);
         }
         for (key, rows) in plan_details {
             debug_assert!(
