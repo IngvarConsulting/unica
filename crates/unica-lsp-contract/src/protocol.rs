@@ -260,12 +260,17 @@ pub enum V5LspNotification {
     },
     #[serde(rename = "textDocument/didClose")]
     DidClose { uri: String },
+    #[serde(rename = "workspace/didChangeWatchedFiles")]
+    ProjectDeclarationChanged { uri: String },
 }
 
 impl V5LspNotification {
     pub fn document_uri(&self) -> &str {
         match self {
-            Self::DidOpen { uri, .. } | Self::DidChange { uri, .. } | Self::DidClose { uri } => uri,
+            Self::DidOpen { uri, .. }
+            | Self::DidChange { uri, .. }
+            | Self::DidClose { uri }
+            | Self::ProjectDeclarationChanged { uri } => uri,
         }
     }
 
@@ -277,7 +282,9 @@ impl V5LspNotification {
             Self::DidOpen { language_id, .. } => {
                 validate_short_text(language_id, MAX_LSP_LANGUAGE_ID_BYTES, "v5 lsp language id")
             }
-            Self::DidChange { .. } | Self::DidClose { .. } => Ok(()),
+            Self::DidChange { .. }
+            | Self::DidClose { .. }
+            | Self::ProjectDeclarationChanged { .. } => Ok(()),
         }
     }
 }
@@ -298,6 +305,9 @@ impl fmt::Debug for V5LspNotification {
                 .field("changes", &changes.len())
                 .finish_non_exhaustive(),
             Self::DidClose { .. } => formatter.write_str("V5LspDidClose"),
+            Self::ProjectDeclarationChanged { .. } => {
+                formatter.write_str("V5LspProjectDeclarationChanged")
+            }
         }
     }
 }

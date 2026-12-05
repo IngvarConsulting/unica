@@ -34,6 +34,11 @@ pub struct ProjectSourceMap {
     pub source_selection_error: Option<String>,
     #[serde(skip_serializing)]
     pub configured_format_raw: Option<String>,
+    /// Exact declaration revision and private source-set dependency entries from the same read.
+    #[serde(skip_serializing)]
+    pub declaration_revision: Option<[u8; 32]>,
+    #[serde(skip_serializing)]
+    pub declared_dependencies: Vec<(String, Option<Vec<String>>)>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -264,6 +269,8 @@ mod tests {
             effective_source_root: Some("/workspace/src/cf".into()),
             source_selection_error: None,
             configured_format_raw: Some("private configured spelling".into()),
+            declaration_revision: Some([12; 32]),
+            declared_dependencies: vec![("main".into(), Some(vec!["private".into()]))],
         };
         assert_eq!(
             serde_json::to_value(map).unwrap(),

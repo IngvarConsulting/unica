@@ -366,6 +366,23 @@ impl Frontend {
                 }
                 Flow::Continue
             }
+            "workspace/didChangeWatchedFiles" => {
+                let Some(changes) = params.get("changes").and_then(Value::as_array) else {
+                    return Flow::Continue;
+                };
+                for uri in changes.iter().filter_map(watched_project_declaration) {
+                    let notification = V5LspNotification::ProjectDeclarationChanged {
+                        uri: uri.to_owned(),
+                    };
+                    if notification.validate().is_ok() {
+                        match self.forward(notification) {
+                            Flow::Continue => {}
+                            terminal => return terminal,
+                        }
+                    }
+                }
+                Flow::Continue
+            }
             "textDocument/didOpen" | "textDocument/didChange" | "textDocument/didClose" => {
                 let Phase::Running(_) = self.phase else {
                     return Flow::Continue;
@@ -579,7 +596,8 @@ impl Frontend {
             V5LspNotification::DidOpen { uri, .. } | V5LspNotification::DidChange { uri, .. } => {
                 Some(uri.clone())
             }
-            V5LspNotification::DidClose { .. } => None,
+            V5LspNotification::DidClose { .. }
+            | V5LspNotification::ProjectDeclarationChanged { .. } => None,
         };
         let deadline = Instant::now() + LSP_SESSION_EXCHANGE_TIMEOUT;
         match session
@@ -1090,6 +1108,14 @@ pub fn position_call(method: &str, params: &Value) -> Option<V5LspCall> {
         "textDocument/completion" => Some(V5LspCall::Completion { uri, position }),
         _ => None,
     }
+}
+
+fn watched_project_declaration(change: &Value) -> Option<&str> {
+    if !matches!(change.get("type")?.as_u64()?, 1..=3) {
+        return None;
+    }
+    let uri = change.get("uri")?.as_str()?;
+    (uri.starts_with("file:") && uri.ends_with("/v8project.yaml")).then_some(uri)
 }
 
 pub fn document_notification(method: &str, params: &Value) -> Option<V5LspNotification> {

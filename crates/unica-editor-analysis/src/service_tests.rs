@@ -88,7 +88,20 @@ impl DiskWorkspaces {
 }
 
 impl LspWorkspaces for DiskWorkspaces {
-    fn admit(&self, folder: &Path, _deadline: Instant) -> Option<AdmittedWorkspace> {
+    fn declaration_revision(
+        &self,
+        folder: &Path,
+        _: Instant,
+    ) -> Result<Option<[u8; 32]>, V5LspFailure> {
+        use sha2::{Digest, Sha256};
+        match fs::read(folder.join("v8project.yaml")) {
+            Ok(bytes) => Ok(Some(Sha256::digest(bytes).into())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(V5LspFailure::WorkspaceUnavailable),
+        }
+    }
+
+    fn admit(&self, folder: &Path, deadline: Instant) -> Option<AdmittedWorkspace> {
         let (actor, binding) = self.admitted(folder)?;
         Some(AdmittedWorkspace {
             source_sets: vec![SourceSetLayout {
@@ -105,6 +118,8 @@ impl LspWorkspaces for DiskWorkspaces {
             diagnostics: self.diagnostics.clone(),
             completion: self.completion.clone(),
             actor: actor as Arc<dyn LspActor>,
+            declaration_revision: self.declaration_revision(folder, deadline).ok()?,
+            source_roots_revision: [0; 32],
         })
     }
 }

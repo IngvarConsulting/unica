@@ -55,6 +55,7 @@ pub struct AnalyzerDiagnosticsBatch {
 pub struct DiagnosticsJsonlParser {
     source_root: PathBuf,
     expected_module: Option<String>,
+    expected_files: Option<BTreeSet<String>>,
     first_error: Option<(usize, StreamErrorKind)>,
     started: bool,
     done: bool,
@@ -76,6 +77,7 @@ impl DiagnosticsJsonlParser {
         Ok(Self {
             source_root: normalize_absolute_root(source_root)?,
             expected_module: None,
+            expected_files: None,
             first_error: None,
             started: false,
             done: false,
@@ -102,6 +104,21 @@ impl DiagnosticsJsonlParser {
             normalize_reported_path(&parser.source_root, module)
                 .map_err(|_| "diagnostics module is outside the source root".to_string())?,
         );
+        Ok(parser)
+    }
+
+    pub(crate) fn for_files(source_root: &Path, files: &[PathBuf]) -> Result<Self, String> {
+        let mut parser = Self::new(source_root)?;
+        let mut expected = BTreeSet::new();
+        for path in files {
+            let path = path
+                .to_str()
+                .ok_or_else(|| "diagnostics scope path must be UTF-8".to_string())?;
+            let relative = normalize_reported_path(&parser.source_root, path)
+                .map_err(|_| "a diagnostics scope path is outside the source root".to_string())?;
+            expected.insert(relative);
+        }
+        parser.expected_files = Some(expected);
         Ok(parser)
     }
 
@@ -194,6 +211,18 @@ impl DiagnosticsJsonlParser {
                 "bsl-analyzer did not report exactly the requested module".to_string(),
             );
         }
+        if self
+            .expected_files
+            .as_ref()
+            .is_some_and(|expected| expected != &self.files_seen)
+        {
+            return self.failure(
+                DiagnosticProviderStatus::Failed,
+                "diagnostics_incomplete",
+                false,
+                "bsl-analyzer did not report exactly the requested files".to_string(),
+            );
+        }
         // A configured baseline is named with the result, so a list it emptied
         // is reported as filtered, never as a payload-free "no findings".
         let status = if self.observations.is_empty() && self.baseline.suppression.is_none() {
@@ -248,6 +277,13 @@ impl DiagnosticsJsonlParser {
                     return Err(StreamErrorKind::FileBeforeStart);
                 }
                 let path = normalize_reported_path(&self.source_root, &event.path)?;
+                if self
+                    .expected_files
+                    .as_ref()
+                    .is_some_and(|expected| !expected.contains(&path))
+                {
+                    return Err(StreamErrorKind::OutsidePath);
+                }
                 if !self.files_seen.insert(path.clone()) {
                     return Err(StreamErrorKind::DuplicateFile);
                 }
