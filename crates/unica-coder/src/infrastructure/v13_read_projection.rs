@@ -9,6 +9,7 @@ use unica_refusal::{RefusalCode, RefusalDetail};
 
 mod form;
 mod form_appearance;
+mod form_settings;
 mod member_properties;
 mod metadata;
 #[cfg(test)]
