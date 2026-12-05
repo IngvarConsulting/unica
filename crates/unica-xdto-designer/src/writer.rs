@@ -91,6 +91,7 @@ pub enum WriterErrorField {
     TypeTarget,
     PropertyPath,
     PropertyName,
+    PropertyBounds,
     Base,
     Before,
     After,
@@ -179,6 +180,12 @@ pub enum TypedWriterOperation<'a> {
         name: &'a str,
         property_path: Option<&'a str>,
         new_name: &'a str,
+    },
+    SetPropertyUpperBound {
+        type_name: &'a str,
+        name: &'a str,
+        property_path: Option<&'a str>,
+        upper: i64,
     },
 }
 
@@ -481,6 +488,20 @@ pub fn plan_typed(
             )?;
             Some(remove_node(before, node))
         }
+        TypedWriterOperation::SetPropertyUpperBound {
+            type_name,
+            name,
+            property_path,
+            upper,
+        } => {
+            let target = property_target(root, type_name, property_path)?;
+            let node = exactly_one(
+                direct_named_properties(target, name),
+                "property",
+                WriterErrorField::PropertyName,
+            )?;
+            property_upper_bound_edit(node, upper)?
+        }
         TypedWriterOperation::RenameProperty {
             type_name,
             name,
@@ -524,6 +545,88 @@ pub fn plan_typed(
         edits,
         finding,
     })
+}
+
+fn property_upper_bound_edit(
+    node: Node<'_, '_>,
+    upper: i64,
+) -> Result<Option<TextEdit>, WriterError> {
+    use super::validation::{is_canonical_positive_decimal, is_ncname};
+
+    let error = |cause, message| WriterError::new(cause, WriterErrorField::PropertyBounds, message);
+    let bound_qname = node
+        .attribute("type")
+        .and_then(|raw| raw.split_once(':'))
+        .is_some_and(|(prefix, local)| {
+            is_ncname(prefix)
+                && is_ncname(local)
+                && node
+                    .lookup_namespace_uri(Some(prefix))
+                    .is_some_and(|uri| !uri.is_empty())
+        });
+    if !bound_qname
+        || node.attributes().any(|attr| {
+            attr.name() == "ref" || (attr.name() == "type" && attr.namespace().is_some())
+        })
+        || node.children().any(|child| child.is_element())
+        || !whitespace_character_data(node)
+    {
+        return Err(error(WriterErrorCause::BadValue,
+            "property.set requires an own property with a prefixed type QName and no inline type definition"));
+    }
+
+    let bound = |name| {
+        let mut attributes = node
+            .attributes()
+            .filter(|attribute| attribute.name() == name);
+        match attributes.next() {
+            None => Ok(None),
+            Some(attribute) if attribute.namespace().is_none() && attributes.next().is_none() => {
+                Ok(Some(attribute))
+            }
+            Some(_) => Err(error(
+                WriterErrorCause::InvalidSource,
+                "the addressed property contains a foreign or duplicate bound",
+            )),
+        }
+    };
+    if bound("lowerBound")?.is_some_and(|attribute| !matches!(attribute.value(), "0" | "1")) {
+        return Err(error(
+            WriterErrorCause::InvalidSource,
+            "the addressed property's lowerBound must be 0 or 1",
+        ));
+    }
+    let current = bound("upperBound")?;
+    if current.is_some_and(|attribute| {
+        attribute.value() != "-1" && !is_canonical_positive_decimal(attribute.value())
+    }) {
+        return Err(error(
+            WriterErrorCause::InvalidSource,
+            "the addressed property's upperBound must be -1 or a positive integer",
+        ));
+    }
+    let value = upper.to_string();
+    if current.map_or("1", |attribute| attribute.value()) == value {
+        return Ok(None);
+    }
+
+    Ok(Some(match current {
+        Some(attribute) => TextEdit {
+            range: attribute.range_value(),
+            replacement: value,
+        },
+        None => {
+            let name = node
+                .attributes()
+                .find(|attribute| attribute.namespace().is_none() && attribute.name() == "name")
+                .expect("the selected own property carries its name");
+            let end = name.range().end;
+            TextEdit {
+                range: end..end,
+                replacement: format!(" upperBound=\"{value}\""),
+            }
+        }
+    }))
 }
 
 pub fn plan(

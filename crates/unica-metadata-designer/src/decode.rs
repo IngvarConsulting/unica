@@ -125,7 +125,12 @@ pub enum DescriptorPropertyChanges {
     },
     Role(unica_metadata::property_input::RolePropertyChanges),
     WSReference(unica_metadata::property_input::WsReferencePropertyChanges),
+    CommonPicture(unica_metadata::property_input::CommonPicturePropertyChanges),
     Subsystem(unica_metadata::property_input::SubsystemPropertyChanges),
+    SequenceBoundary {
+        mode: unica_metadata::property_input::SequenceBoundaryMode,
+        comment: Option<String>,
+    },
     Configuration(unica_metadata::property_input::ConfigurationPropertyChanges),
     FormDescriptor(FormDescriptorTarget),
 }
@@ -1490,12 +1495,20 @@ pub fn parse_properties(
                 DescriptorPropertyChanges::WSReference(values),
             )
         }
+        unica_metadata::property_input::PropertiesIntent::CommonPicture(values) => (
+            "CommonPictures",
+            DescriptorPropertyChanges::CommonPicture(values),
+        ),
         unica_metadata::property_input::PropertiesIntent::StyleItem(value) => {
             ("StyleItems", DescriptorPropertyChanges::StyleItem(value))
         }
         unica_metadata::property_input::PropertiesIntent::PaletteColor(values) => (
             "PaletteColors",
             DescriptorPropertyChanges::PaletteColor(values),
+        ),
+        unica_metadata::property_input::PropertiesIntent::SequenceBoundary { mode, comment } => (
+            "Sequences",
+            DescriptorPropertyChanges::SequenceBoundary { mode, comment },
         ),
         unica_metadata::property_input::PropertiesIntent::Queue(values) => {
             ("Queues", DescriptorPropertyChanges::Queue(values))

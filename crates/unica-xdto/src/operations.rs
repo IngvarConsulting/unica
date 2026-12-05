@@ -58,6 +58,7 @@ xdto_operations!(
     RemoveType => ("type.remove", XdtoType, Target),
     RemoveProperty => ("property.remove", XdtoProperty, Target),
     RenameProperty => ("property.rename", XdtoProperty, Values),
+    SetProperty => ("property.set", XdtoProperty, Values),
     SetType => ("type.set", XdtoType, Values),
 );
 
@@ -287,6 +288,15 @@ pub struct XdtoRenamePropertyArgs {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XdtoSetPropertyArgs {
+    pub at: QualifiedAddress,
+    pub name: XmlNcName,
+    pub property_path: Option<XdtoPropertyPath>,
+    /// A finite positive bound or -1 for no upper bound.
+    pub max_occurs: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct XdtoSetTypeArgs {
     pub at: QualifiedAddress,
     /// The new base of the addressed named type.
@@ -301,6 +311,7 @@ pub enum XdtoPlanOperation {
     RemoveType(XdtoRemoveTypeArgs),
     RemoveProperty(XdtoRemovePropertyArgs),
     RenameProperty(XdtoRenamePropertyArgs),
+    SetProperty(XdtoSetPropertyArgs),
     SetType(XdtoSetTypeArgs),
 }
 
@@ -319,6 +330,10 @@ fn facets_schema() -> Value {
         ],
         &[],
     )
+}
+
+fn upper_bound_schema() -> Value {
+    json!({"type":"integer", "anyOf":[{"enum":[-1]}, {"minimum":1,"maximum":i64::MAX}]})
 }
 
 /// One created property has exactly one definition. Anonymous ObjectType
@@ -346,10 +361,7 @@ fn property_definition() -> Value {
                 ),
             ),
             ("lowerBound", json!({"type":"integer", "enum":[0,1]})),
-            (
-                "upperBound",
-                json!({"type":"integer", "anyOf":[{"enum":[-1]}, {"minimum":1}]}),
-            ),
+            ("upperBound", upper_bound_schema()),
         ],
         &["name"],
     );
@@ -417,6 +429,12 @@ impl XdtoOperation {
                 "The existing own property declared with name: ...Type.T.Property.P[.Property.Child...].",
                 "Change only the name of the addressed own property, keeping its type, bounds, serialization attributes including localName, and position. The renamed property is read at the address with its last segment replaced; the old address no longer resolves.",
                 json!({"values":{"newName":"RenamedProperty"}}),
+            ),
+            Self::SetProperty => (
+                Some(object(&[("upperBound", upper_bound_schema())], &["upperBound"])),
+                "An existing own property declared with name and a bound prefixed type QName: ...Type.T.Property.P[.Property.Child...].",
+                "Set only the upper bound of a named XDTO property with a QName type. Use -1 for unbounded or a positive integer. An omitted bound means 1. Ref declarations, arbitrary types and properties that declare their own typeDef are outside this operation.",
+                json!({"values":{"upperBound":3}}),
             ),
             Self::SetType => (
                 Some(object(&[("base", qname())], &["base"])),
@@ -512,6 +530,18 @@ impl XdtoOperation {
                     property_path: XdtoPropertyPath::from_segments(parents),
                 })
             }
+            Self::SetProperty => reader.required_object("values", |values| {
+                let (name, parents) = properties.split_last().expect("resolved property target");
+                let max_occurs = values.max_occurs("upperBound")?.ok_or_else(|| {
+                    invalid(&format!("{}.upperBound", values.path), "is required")
+                })?;
+                Ok(XdtoPlanOperation::SetProperty(XdtoSetPropertyArgs {
+                    at,
+                    name: XmlNcName(name.clone()),
+                    property_path: XdtoPropertyPath::from_segments(parents),
+                    max_occurs,
+                }))
+            })?,
             Self::RenameProperty => reader.required_object("values", |values| {
                 let (name, parents) = properties.split_last().expect("resolved property target");
                 Ok(XdtoPlanOperation::RenameProperty(XdtoRenamePropertyArgs {
@@ -797,12 +827,14 @@ impl<'a> ArgumentReader<'a> {
 
     fn max_occurs(&mut self, key: &str) -> Result<Option<i64>, ContractError> {
         self.read(key, |value, shape, path| {
-            // An integral decimal or exponent spelling denotes the same integer;
-            // the conversion is exact or the value is refused.
+            // Keep the entire i64 range for JSON integers. Decimal and exponent
+            // spellings have already passed through f64, where consecutive integers
+            // cease to be distinguishable at 2^53.
+            const F64_SAFE_INTEGER_EXCLUSIVE: f64 = 9_007_199_254_740_992.0;
             let parsed = value.as_i64().or_else(|| {
                 value.as_f64().and_then(|number| {
-                    let integer = number as i64;
-                    (number.fract() == 0.0 && integer as f64 == number).then_some(integer)
+                    ((-1.0..F64_SAFE_INTEGER_EXCLUSIVE).contains(&number) && number.fract() == 0.0)
+                        .then_some(number as i64)
                 })
             });
             match parsed {
@@ -950,7 +982,9 @@ mod tests {
             XdtoOperation::AddValueType | XdtoOperation::AddObjectType => "main:XDTOPackage.Sample",
             XdtoOperation::AddProperty | XdtoOperation::RemoveType | XdtoOperation::SetType =>
                 "main:XDTOPackage.Sample.Type.Target",
-            XdtoOperation::RemoveProperty | XdtoOperation::RenameProperty => {
+            XdtoOperation::RemoveProperty
+            | XdtoOperation::RenameProperty
+            | XdtoOperation::SetProperty => {
                 "main:XDTOPackage.Sample.Type.Target.Property.Child"
             }
         });
@@ -1283,6 +1317,17 @@ mod tests {
             Ok(Some(9007199254740993))
         );
         assert_eq!(bound(json!(2.0)), Ok(Some(2)));
+        assert_eq!(bound(json!(i64::MAX)), Ok(Some(i64::MAX)));
+        for overflow in [
+            json!(9223372036854775808_u64),
+            json!(9223372036854775808.0),
+            serde_json::from_str("9007199254740993.0").unwrap(),
+        ] {
+            assert_eq!(
+                bound(overflow),
+                Err("ops[0].args.values.property.upperBound".to_string())
+            );
+        }
         assert_eq!(bound(json!(-1.0)), Ok(Some(-1)));
         assert_eq!(
             bound(json!(1e19)),
@@ -1504,6 +1549,71 @@ mod tests {
     }
 
     /// rule: INV.SOURCE.XDTO-PROPERTY-PATH
+    #[test]
+    fn property_set_takes_only_an_exact_upper_bound_at_an_existing_property_address() {
+        let operation = XdtoOperation::SetProperty;
+        let at = r"main:XDTOPackage.Sample.Type.Target.Property.A\.B.Property.Child";
+        let path = "ops[0].args.values.upperBound";
+        for (value, expected) in [
+            (json!(-1), -1),
+            (json!(2.0), 2),
+            (json!(i64::MAX), i64::MAX),
+            (json!(9007199254740993_i64), 9007199254740993),
+        ] {
+            let args = json!({"at":at,"values":{"upperBound":value}});
+            let XdtoPlanOperation::SetProperty(decoded) =
+                operation.decode(&args, "ops[0].args", "main").unwrap()
+            else {
+                panic!("property.set must retain its typed arguments");
+            };
+            assert_eq!(
+                decoded.at.to_string(),
+                "main:XDTOPackage.Sample.Type.Target"
+            );
+            assert_eq!(decoded.name.as_str(), "Child");
+            assert_eq!(
+                decoded.property_path.as_ref().map(XdtoPropertyPath::as_str),
+                Some(r"A\.B")
+            );
+            assert_eq!(decoded.max_occurs, expected);
+        }
+        for value in [
+            json!(0),
+            json!(-2),
+            json!(1.5),
+            json!("2"),
+            json!(true),
+            json!(9223372036854775808_u64),
+            json!(9223372036854775808.0),
+            serde_json::from_str("9007199254740993.0").unwrap(),
+        ] {
+            let args = json!({"at":at,"values":{"upperBound":value}});
+            assert_eq!(
+                operation
+                    .decode(&args, "ops[0].args", "main")
+                    .unwrap_err()
+                    .path,
+                path
+            );
+        }
+        let missing = json!({"at":at,"values":{}});
+        assert_eq!(
+            operation
+                .decode(&missing, "ops[0].args", "main")
+                .unwrap_err()
+                .path,
+            path
+        );
+        let lower = json!({"at":at,"values":{"upperBound":2,"lowerBound":0}});
+        assert_eq!(
+            operation
+                .decode(&lower, "ops[0].args", "main")
+                .unwrap_err()
+                .path,
+            "ops[0].args.values.lowerBound"
+        );
+    }
+
     #[test]
     fn property_rename_takes_its_target_from_the_address_and_only_the_new_name_from_values() {
         let operation = XdtoOperation::RenameProperty;

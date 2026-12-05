@@ -38,6 +38,12 @@
       "skeleton": "Values"
     },
     {
+      "variant": "SetProperty",
+      "operation": "property.set",
+      "applicability": "XdtoProperty",
+      "skeleton": "Values"
+    },
+    {
       "variant": "SetType",
       "operation": "type.set",
       "applicability": "XdtoType",

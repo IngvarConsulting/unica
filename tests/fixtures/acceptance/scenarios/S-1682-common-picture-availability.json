@@ -1,0 +1,2491 @@
+{
+  "id": "S-1682-common-picture-availability",
+  "issue": 1682,
+  "area": "Общие картинки",
+  "task": "Установить два булевых флага общей картинки независимо и вместе. Проверить Can, отказ повреждённого поля, повтор, сохранённый план и точные байты XML и картинки.",
+  "workspace": "tests/fixtures/acceptance/workspace-common-picture-availability",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": [
+        "ok"
+      ],
+      "assertions": [],
+      "captures": {
+        "rootFile": {
+          "file": "src/Configuration.xml",
+          "kind": "sha256"
+        },
+        "languageFile": {
+          "file": "src/Languages/Русский.xml",
+          "kind": "sha256"
+        },
+        "manifestFile": {
+          "file": "v8project.yaml",
+          "kind": "sha256"
+        },
+        "companionFile": {
+          "file": "src/CommonPictures/Probe/Ext/Picture.xml",
+          "kind": "sha256"
+        },
+        "imageFile": {
+          "file": "src/CommonPictures/Probe/Ext/Picture/Picture.png",
+          "kind": "sha256"
+        },
+        "otherFile": {
+          "file": "src/CommonAttributes/Probe.xml",
+          "kind": "sha256"
+        },
+        "missingFile": {
+          "file": "src/CommonPictures/MissingFlag.xml",
+          "kind": "sha256"
+        },
+        "damagedFile": {
+          "file": "src/CommonPictures/DamagedFlag.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "path": "src/CommonPictures/Probe.xml"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:CommonPicture.Probe"
+        }
+      ],
+      "captures": {
+        "pictureAt": {
+          "pointer": "/data/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.pictureAt"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "CommonPicture"
+        },
+        {
+          "pointer": "/data/props/AvailabilityForChoice",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/AvailabilityForAppearance",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/Comment",
+          "eq": ""
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:CommonPicture.Probe.Can.props.set"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties",
+          "eq": {
+            "AvailabilityForChoice": {
+              "type": "boolean"
+            },
+            "AvailabilityForAppearance": {
+              "type": "boolean"
+            },
+            "Comment": {
+              "type": "string"
+            },
+            "comment": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.pictureAt",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "AvailabilityForChoice": "false"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "bad_value"
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "refusal": "bad_value: expected \"boolean\"",
+      "fileAssertions": [
+        {
+          "path": "src/CommonPictures/Probe.xml",
+          "kind": "sha256",
+          "eq": "4d4212b52fedb1ad198b09c7a793ea7f0dc52c75f99b5b8a2f7d92d501671168"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.rootFile"
+        },
+        {
+          "path": "src/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.languageFile"
+        },
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.manifestFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture.xml",
+          "kind": "sha256",
+          "eq": "$capture.companionFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture/Picture.png",
+          "kind": "sha256",
+          "eq": "$capture.imageFile"
+        },
+        {
+          "path": "src/CommonAttributes/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.otherFile"
+        },
+        {
+          "path": "src/CommonPictures/MissingFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.missingFile"
+        },
+        {
+          "path": "src/CommonPictures/DamagedFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.damagedFile"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.pictureAt",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "AvailabilityForChoice": 0
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "bad_value"
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "refusal": "bad_value: expected \"boolean\"",
+      "fileAssertions": [
+        {
+          "path": "src/CommonPictures/Probe.xml",
+          "kind": "sha256",
+          "eq": "4d4212b52fedb1ad198b09c7a793ea7f0dc52c75f99b5b8a2f7d92d501671168"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.rootFile"
+        },
+        {
+          "path": "src/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.languageFile"
+        },
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.manifestFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture.xml",
+          "kind": "sha256",
+          "eq": "$capture.companionFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture/Picture.png",
+          "kind": "sha256",
+          "eq": "$capture.imageFile"
+        },
+        {
+          "path": "src/CommonAttributes/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.otherFile"
+        },
+        {
+          "path": "src/CommonPictures/MissingFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.missingFile"
+        },
+        {
+          "path": "src/CommonPictures/DamagedFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.damagedFile"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.pictureAt",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "AvailabilityForChoice": null
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "bad_value"
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "refusal": "bad_value: expected \"boolean\"",
+      "fileAssertions": [
+        {
+          "path": "src/CommonPictures/Probe.xml",
+          "kind": "sha256",
+          "eq": "4d4212b52fedb1ad198b09c7a793ea7f0dc52c75f99b5b8a2f7d92d501671168"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.rootFile"
+        },
+        {
+          "path": "src/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.languageFile"
+        },
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.manifestFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture.xml",
+          "kind": "sha256",
+          "eq": "$capture.companionFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture/Picture.png",
+          "kind": "sha256",
+          "eq": "$capture.imageFile"
+        },
+        {
+          "path": "src/CommonAttributes/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.otherFile"
+        },
+        {
+          "path": "src/CommonPictures/MissingFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.missingFile"
+        },
+        {
+          "path": "src/CommonPictures/DamagedFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.damagedFile"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.pictureAt",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "AvailabilityForChoice": true,
+                "Picture": "Picture.png"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "bad_value"
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "refusal": "bad_value: unknown field `Picture`",
+      "fileAssertions": [
+        {
+          "path": "src/CommonPictures/Probe.xml",
+          "kind": "sha256",
+          "eq": "4d4212b52fedb1ad198b09c7a793ea7f0dc52c75f99b5b8a2f7d92d501671168"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.rootFile"
+        },
+        {
+          "path": "src/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.languageFile"
+        },
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.manifestFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture.xml",
+          "kind": "sha256",
+          "eq": "$capture.companionFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture/Picture.png",
+          "kind": "sha256",
+          "eq": "$capture.imageFile"
+        },
+        {
+          "path": "src/CommonAttributes/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.otherFile"
+        },
+        {
+          "path": "src/CommonPictures/MissingFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.missingFile"
+        },
+        {
+          "path": "src/CommonPictures/DamagedFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.damagedFile"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:CommonAttribute.Probe",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "AvailabilityForChoice": true,
+                "comment": "keep description"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "bad_value"
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "refusal": "bad_value: unknown field `AvailabilityForChoice`",
+      "fileAssertions": [
+        {
+          "path": "src/CommonPictures/Probe.xml",
+          "kind": "sha256",
+          "eq": "4d4212b52fedb1ad198b09c7a793ea7f0dc52c75f99b5b8a2f7d92d501671168"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.rootFile"
+        },
+        {
+          "path": "src/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.languageFile"
+        },
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.manifestFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture.xml",
+          "kind": "sha256",
+          "eq": "$capture.companionFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture/Picture.png",
+          "kind": "sha256",
+          "eq": "$capture.imageFile"
+        },
+        {
+          "path": "src/CommonAttributes/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.otherFile"
+        },
+        {
+          "path": "src/CommonPictures/MissingFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.missingFile"
+        },
+        {
+          "path": "src/CommonPictures/DamagedFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.damagedFile"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:CommonPicture.MissingFlag"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/AvailabilityForChoice",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/AvailabilityForAppearance",
+          "absent": true
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:CommonPicture.MissingFlag.Can.props.set"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties",
+          "eq": {
+            "AvailabilityForChoice": {
+              "type": "boolean"
+            },
+            "Comment": {
+              "type": "string"
+            },
+            "comment": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:CommonPicture.MissingFlag",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "AvailabilityForChoice": true,
+                "AvailabilityForAppearance": true,
+                "Comment": "Never partially publish"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "invalid_source"
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "refusal": "invalid_source: CommonPicture has no AvailabilityForAppearance property",
+      "fileAssertions": [
+        {
+          "path": "src/CommonPictures/Probe.xml",
+          "kind": "sha256",
+          "eq": "4d4212b52fedb1ad198b09c7a793ea7f0dc52c75f99b5b8a2f7d92d501671168"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.rootFile"
+        },
+        {
+          "path": "src/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.languageFile"
+        },
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.manifestFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture.xml",
+          "kind": "sha256",
+          "eq": "$capture.companionFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture/Picture.png",
+          "kind": "sha256",
+          "eq": "$capture.imageFile"
+        },
+        {
+          "path": "src/CommonAttributes/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.otherFile"
+        },
+        {
+          "path": "src/CommonPictures/MissingFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.missingFile"
+        },
+        {
+          "path": "src/CommonPictures/DamagedFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.damagedFile"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:CommonPicture.MissingFlag",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "AvailabilityForChoice": true
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "captures": {
+        "MissingFlagIndependent": {
+          "pointer": "/data/executionToken"
+        }
+      },
+      "fileAssertions": [
+        {
+          "path": "src/CommonPictures/Probe.xml",
+          "kind": "sha256",
+          "eq": "4d4212b52fedb1ad198b09c7a793ea7f0dc52c75f99b5b8a2f7d92d501671168"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.rootFile"
+        },
+        {
+          "path": "src/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.languageFile"
+        },
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.manifestFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture.xml",
+          "kind": "sha256",
+          "eq": "$capture.companionFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture/Picture.png",
+          "kind": "sha256",
+          "eq": "$capture.imageFile"
+        },
+        {
+          "path": "src/CommonAttributes/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.otherFile"
+        },
+        {
+          "path": "src/CommonPictures/MissingFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.missingFile"
+        },
+        {
+          "path": "src/CommonPictures/DamagedFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.damagedFile"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:CommonPicture.DamagedFlag"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/AvailabilityForChoice",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/AvailabilityForAppearance",
+          "absent": true
+        },
+        {
+          "pointer": "/data/limits",
+          "eq": [
+            "properties.AvailabilityForAppearance не прочитано: CommonPicture contains a malformed AvailabilityForAppearance"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:CommonPicture.DamagedFlag.Can.props.set"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties",
+          "eq": {
+            "AvailabilityForChoice": {
+              "type": "boolean"
+            },
+            "Comment": {
+              "type": "string"
+            },
+            "comment": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:CommonPicture.DamagedFlag",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "AvailabilityForChoice": true,
+                "AvailabilityForAppearance": true,
+                "Comment": "Never partially publish"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "invalid_source"
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "refusal": "invalid_source: CommonPicture contains a malformed AvailabilityForAppearance",
+      "fileAssertions": [
+        {
+          "path": "src/CommonPictures/Probe.xml",
+          "kind": "sha256",
+          "eq": "4d4212b52fedb1ad198b09c7a793ea7f0dc52c75f99b5b8a2f7d92d501671168"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.rootFile"
+        },
+        {
+          "path": "src/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.languageFile"
+        },
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.manifestFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture.xml",
+          "kind": "sha256",
+          "eq": "$capture.companionFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture/Picture.png",
+          "kind": "sha256",
+          "eq": "$capture.imageFile"
+        },
+        {
+          "path": "src/CommonAttributes/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.otherFile"
+        },
+        {
+          "path": "src/CommonPictures/MissingFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.missingFile"
+        },
+        {
+          "path": "src/CommonPictures/DamagedFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.damagedFile"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:CommonPicture.DamagedFlag",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "AvailabilityForChoice": true
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "captures": {
+        "DamagedFlagIndependent": {
+          "pointer": "/data/executionToken"
+        }
+      },
+      "fileAssertions": [
+        {
+          "path": "src/CommonPictures/Probe.xml",
+          "kind": "sha256",
+          "eq": "4d4212b52fedb1ad198b09c7a793ea7f0dc52c75f99b5b8a2f7d92d501671168"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.rootFile"
+        },
+        {
+          "path": "src/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.languageFile"
+        },
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.manifestFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture.xml",
+          "kind": "sha256",
+          "eq": "$capture.companionFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture/Picture.png",
+          "kind": "sha256",
+          "eq": "$capture.imageFile"
+        },
+        {
+          "path": "src/CommonAttributes/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.otherFile"
+        },
+        {
+          "path": "src/CommonPictures/MissingFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.missingFile"
+        },
+        {
+          "path": "src/CommonPictures/DamagedFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.damagedFile"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.pictureAt",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "AvailabilityForChoice": true
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "captures": {
+        "toggle0": {
+          "pointer": "/data/executionToken"
+        }
+      },
+      "fileAssertions": [
+        {
+          "path": "src/CommonPictures/Probe.xml",
+          "kind": "sha256",
+          "eq": "4d4212b52fedb1ad198b09c7a793ea7f0dc52c75f99b5b8a2f7d92d501671168"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.rootFile"
+        },
+        {
+          "path": "src/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.languageFile"
+        },
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.manifestFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture.xml",
+          "kind": "sha256",
+          "eq": "$capture.companionFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture/Picture.png",
+          "kind": "sha256",
+          "eq": "$capture.imageFile"
+        },
+        {
+          "path": "src/CommonAttributes/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.otherFile"
+        },
+        {
+          "path": "src/CommonPictures/MissingFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.missingFile"
+        },
+        {
+          "path": "src/CommonPictures/DamagedFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.damagedFile"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.toggle0"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/CommonPictures/Probe.xml",
+          "kind": "sha256",
+          "eq": "92793598c99c4b73fb3688c07dbab7dba91e85ed74e72eaa9eb7bacdd6f92aa5"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.rootFile"
+        },
+        {
+          "path": "src/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.languageFile"
+        },
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.manifestFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture.xml",
+          "kind": "sha256",
+          "eq": "$capture.companionFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture/Picture.png",
+          "kind": "sha256",
+          "eq": "$capture.imageFile"
+        },
+        {
+          "path": "src/CommonAttributes/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.otherFile"
+        },
+        {
+          "path": "src/CommonPictures/MissingFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.missingFile"
+        },
+        {
+          "path": "src/CommonPictures/DamagedFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.damagedFile"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.pictureAt"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "CommonPicture"
+        },
+        {
+          "pointer": "/data/props/AvailabilityForChoice",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/AvailabilityForAppearance",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/Comment",
+          "eq": ""
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.pictureAt",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "AvailabilityForAppearance": true
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "captures": {
+        "toggle1": {
+          "pointer": "/data/executionToken"
+        }
+      },
+      "fileAssertions": [
+        {
+          "path": "src/CommonPictures/Probe.xml",
+          "kind": "sha256",
+          "eq": "92793598c99c4b73fb3688c07dbab7dba91e85ed74e72eaa9eb7bacdd6f92aa5"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.rootFile"
+        },
+        {
+          "path": "src/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.languageFile"
+        },
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.manifestFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture.xml",
+          "kind": "sha256",
+          "eq": "$capture.companionFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture/Picture.png",
+          "kind": "sha256",
+          "eq": "$capture.imageFile"
+        },
+        {
+          "path": "src/CommonAttributes/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.otherFile"
+        },
+        {
+          "path": "src/CommonPictures/MissingFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.missingFile"
+        },
+        {
+          "path": "src/CommonPictures/DamagedFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.damagedFile"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.toggle1"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/CommonPictures/Probe.xml",
+          "kind": "sha256",
+          "eq": "5a5e634e3a732030bc870e26b19666208efb38f9953d6462e4441af644784a2d"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.rootFile"
+        },
+        {
+          "path": "src/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.languageFile"
+        },
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.manifestFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture.xml",
+          "kind": "sha256",
+          "eq": "$capture.companionFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture/Picture.png",
+          "kind": "sha256",
+          "eq": "$capture.imageFile"
+        },
+        {
+          "path": "src/CommonAttributes/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.otherFile"
+        },
+        {
+          "path": "src/CommonPictures/MissingFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.missingFile"
+        },
+        {
+          "path": "src/CommonPictures/DamagedFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.damagedFile"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.pictureAt"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "CommonPicture"
+        },
+        {
+          "pointer": "/data/props/AvailabilityForChoice",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/AvailabilityForAppearance",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/Comment",
+          "eq": ""
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.pictureAt",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "AvailabilityForChoice": false
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "captures": {
+        "toggle2": {
+          "pointer": "/data/executionToken"
+        }
+      },
+      "fileAssertions": [
+        {
+          "path": "src/CommonPictures/Probe.xml",
+          "kind": "sha256",
+          "eq": "5a5e634e3a732030bc870e26b19666208efb38f9953d6462e4441af644784a2d"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.rootFile"
+        },
+        {
+          "path": "src/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.languageFile"
+        },
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.manifestFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture.xml",
+          "kind": "sha256",
+          "eq": "$capture.companionFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture/Picture.png",
+          "kind": "sha256",
+          "eq": "$capture.imageFile"
+        },
+        {
+          "path": "src/CommonAttributes/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.otherFile"
+        },
+        {
+          "path": "src/CommonPictures/MissingFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.missingFile"
+        },
+        {
+          "path": "src/CommonPictures/DamagedFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.damagedFile"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.toggle2"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/CommonPictures/Probe.xml",
+          "kind": "sha256",
+          "eq": "a177e519de40b523c9866a90b7e7d4b0177c2fff3125cb5cce209563bae765f1"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.rootFile"
+        },
+        {
+          "path": "src/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.languageFile"
+        },
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.manifestFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture.xml",
+          "kind": "sha256",
+          "eq": "$capture.companionFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture/Picture.png",
+          "kind": "sha256",
+          "eq": "$capture.imageFile"
+        },
+        {
+          "path": "src/CommonAttributes/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.otherFile"
+        },
+        {
+          "path": "src/CommonPictures/MissingFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.missingFile"
+        },
+        {
+          "path": "src/CommonPictures/DamagedFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.damagedFile"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.pictureAt"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "CommonPicture"
+        },
+        {
+          "pointer": "/data/props/AvailabilityForChoice",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/AvailabilityForAppearance",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/Comment",
+          "eq": ""
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.pictureAt",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "AvailabilityForAppearance": false
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "captures": {
+        "toggle3": {
+          "pointer": "/data/executionToken"
+        }
+      },
+      "fileAssertions": [
+        {
+          "path": "src/CommonPictures/Probe.xml",
+          "kind": "sha256",
+          "eq": "a177e519de40b523c9866a90b7e7d4b0177c2fff3125cb5cce209563bae765f1"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.rootFile"
+        },
+        {
+          "path": "src/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.languageFile"
+        },
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.manifestFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture.xml",
+          "kind": "sha256",
+          "eq": "$capture.companionFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture/Picture.png",
+          "kind": "sha256",
+          "eq": "$capture.imageFile"
+        },
+        {
+          "path": "src/CommonAttributes/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.otherFile"
+        },
+        {
+          "path": "src/CommonPictures/MissingFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.missingFile"
+        },
+        {
+          "path": "src/CommonPictures/DamagedFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.damagedFile"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.toggle3"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/CommonPictures/Probe.xml",
+          "kind": "sha256",
+          "eq": "4d4212b52fedb1ad198b09c7a793ea7f0dc52c75f99b5b8a2f7d92d501671168"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.rootFile"
+        },
+        {
+          "path": "src/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.languageFile"
+        },
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.manifestFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture.xml",
+          "kind": "sha256",
+          "eq": "$capture.companionFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture/Picture.png",
+          "kind": "sha256",
+          "eq": "$capture.imageFile"
+        },
+        {
+          "path": "src/CommonAttributes/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.otherFile"
+        },
+        {
+          "path": "src/CommonPictures/MissingFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.missingFile"
+        },
+        {
+          "path": "src/CommonPictures/DamagedFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.damagedFile"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.pictureAt"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "CommonPicture"
+        },
+        {
+          "pointer": "/data/props/AvailabilityForChoice",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/AvailabilityForAppearance",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/Comment",
+          "eq": ""
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.pictureAt",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "AvailabilityForChoice": true,
+                "AvailabilityForAppearance": true
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "captures": {
+        "both": {
+          "pointer": "/data/executionToken"
+        }
+      },
+      "fileAssertions": [
+        {
+          "path": "src/CommonPictures/Probe.xml",
+          "kind": "sha256",
+          "eq": "4d4212b52fedb1ad198b09c7a793ea7f0dc52c75f99b5b8a2f7d92d501671168"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.rootFile"
+        },
+        {
+          "path": "src/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.languageFile"
+        },
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.manifestFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture.xml",
+          "kind": "sha256",
+          "eq": "$capture.companionFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture/Picture.png",
+          "kind": "sha256",
+          "eq": "$capture.imageFile"
+        },
+        {
+          "path": "src/CommonAttributes/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.otherFile"
+        },
+        {
+          "path": "src/CommonPictures/MissingFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.missingFile"
+        },
+        {
+          "path": "src/CommonPictures/DamagedFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.damagedFile"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.both"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/CommonPictures/Probe.xml",
+          "kind": "sha256",
+          "eq": "5a5e634e3a732030bc870e26b19666208efb38f9953d6462e4441af644784a2d"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.rootFile"
+        },
+        {
+          "path": "src/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.languageFile"
+        },
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.manifestFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture.xml",
+          "kind": "sha256",
+          "eq": "$capture.companionFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture/Picture.png",
+          "kind": "sha256",
+          "eq": "$capture.imageFile"
+        },
+        {
+          "path": "src/CommonAttributes/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.otherFile"
+        },
+        {
+          "path": "src/CommonPictures/MissingFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.missingFile"
+        },
+        {
+          "path": "src/CommonPictures/DamagedFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.damagedFile"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.pictureAt"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "CommonPicture"
+        },
+        {
+          "pointer": "/data/props/AvailabilityForChoice",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/AvailabilityForAppearance",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/Comment",
+          "eq": ""
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.pictureAt",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "AvailabilityForChoice": true,
+                "AvailabilityForAppearance": true
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 0
+        }
+      ],
+      "captures": {
+        "noop": {
+          "pointer": "/data/executionToken"
+        }
+      },
+      "fileAssertions": [
+        {
+          "path": "src/CommonPictures/Probe.xml",
+          "kind": "sha256",
+          "eq": "5a5e634e3a732030bc870e26b19666208efb38f9953d6462e4441af644784a2d"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.rootFile"
+        },
+        {
+          "path": "src/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.languageFile"
+        },
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.manifestFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture.xml",
+          "kind": "sha256",
+          "eq": "$capture.companionFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture/Picture.png",
+          "kind": "sha256",
+          "eq": "$capture.imageFile"
+        },
+        {
+          "path": "src/CommonAttributes/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.otherFile"
+        },
+        {
+          "path": "src/CommonPictures/MissingFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.missingFile"
+        },
+        {
+          "path": "src/CommonPictures/DamagedFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.damagedFile"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.noop"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 0
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/CommonPictures/Probe.xml",
+          "kind": "sha256",
+          "eq": "5a5e634e3a732030bc870e26b19666208efb38f9953d6462e4441af644784a2d"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.rootFile"
+        },
+        {
+          "path": "src/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.languageFile"
+        },
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.manifestFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture.xml",
+          "kind": "sha256",
+          "eq": "$capture.companionFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture/Picture.png",
+          "kind": "sha256",
+          "eq": "$capture.imageFile"
+        },
+        {
+          "path": "src/CommonAttributes/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.otherFile"
+        },
+        {
+          "path": "src/CommonPictures/MissingFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.missingFile"
+        },
+        {
+          "path": "src/CommonPictures/DamagedFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.damagedFile"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.pictureAt",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "AvailabilityForChoice": false
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "captures": {
+        "stale": {
+          "pointer": "/data/executionToken"
+        }
+      },
+      "fileAssertions": [
+        {
+          "path": "src/CommonPictures/Probe.xml",
+          "kind": "sha256",
+          "eq": "5a5e634e3a732030bc870e26b19666208efb38f9953d6462e4441af644784a2d"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.rootFile"
+        },
+        {
+          "path": "src/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.languageFile"
+        },
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.manifestFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture.xml",
+          "kind": "sha256",
+          "eq": "$capture.companionFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture/Picture.png",
+          "kind": "sha256",
+          "eq": "$capture.imageFile"
+        },
+        {
+          "path": "src/CommonAttributes/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.otherFile"
+        },
+        {
+          "path": "src/CommonPictures/MissingFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.missingFile"
+        },
+        {
+          "path": "src/CommonPictures/DamagedFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.damagedFile"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.pictureAt",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "AvailabilityForAppearance": false,
+                "comment": "Kept public Comment route"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "captures": {
+        "withComment": {
+          "pointer": "/data/executionToken"
+        }
+      },
+      "fileAssertions": [
+        {
+          "path": "src/CommonPictures/Probe.xml",
+          "kind": "sha256",
+          "eq": "5a5e634e3a732030bc870e26b19666208efb38f9953d6462e4441af644784a2d"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.rootFile"
+        },
+        {
+          "path": "src/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.languageFile"
+        },
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.manifestFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture.xml",
+          "kind": "sha256",
+          "eq": "$capture.companionFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture/Picture.png",
+          "kind": "sha256",
+          "eq": "$capture.imageFile"
+        },
+        {
+          "path": "src/CommonAttributes/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.otherFile"
+        },
+        {
+          "path": "src/CommonPictures/MissingFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.missingFile"
+        },
+        {
+          "path": "src/CommonPictures/DamagedFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.damagedFile"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.withComment"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/CommonPictures/Probe.xml",
+          "kind": "sha256",
+          "eq": "d0b5913291c4d1f12553ae139eb6c078b0e480c3c8b824234acb42a451485e06"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.rootFile"
+        },
+        {
+          "path": "src/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.languageFile"
+        },
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.manifestFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture.xml",
+          "kind": "sha256",
+          "eq": "$capture.companionFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture/Picture.png",
+          "kind": "sha256",
+          "eq": "$capture.imageFile"
+        },
+        {
+          "path": "src/CommonAttributes/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.otherFile"
+        },
+        {
+          "path": "src/CommonPictures/MissingFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.missingFile"
+        },
+        {
+          "path": "src/CommonPictures/DamagedFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.damagedFile"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.pictureAt"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "CommonPicture"
+        },
+        {
+          "pointer": "/data/props/AvailabilityForChoice",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/AvailabilityForAppearance",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/Comment",
+          "eq": "Kept public Comment route"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.stale"
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "stale_revision"
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "refusal": "stale_revision: retained apply preimage changed: CommonPictures/Probe.xml; input `CommonPictures/Probe.xml`: source write target; the plan retains its original state to prevent",
+      "fileAssertions": [
+        {
+          "path": "src/CommonPictures/Probe.xml",
+          "kind": "sha256",
+          "eq": "d0b5913291c4d1f12553ae139eb6c078b0e480c3c8b824234acb42a451485e06"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.rootFile"
+        },
+        {
+          "path": "src/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.languageFile"
+        },
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.manifestFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture.xml",
+          "kind": "sha256",
+          "eq": "$capture.companionFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture/Picture.png",
+          "kind": "sha256",
+          "eq": "$capture.imageFile"
+        },
+        {
+          "path": "src/CommonAttributes/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.otherFile"
+        },
+        {
+          "path": "src/CommonPictures/MissingFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.missingFile"
+        },
+        {
+          "path": "src/CommonPictures/DamagedFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.damagedFile"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.pictureAt",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "Comment": ""
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "captures": {
+        "oldCommentOnly": {
+          "pointer": "/data/executionToken"
+        }
+      },
+      "fileAssertions": [
+        {
+          "path": "src/CommonPictures/Probe.xml",
+          "kind": "sha256",
+          "eq": "d0b5913291c4d1f12553ae139eb6c078b0e480c3c8b824234acb42a451485e06"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.rootFile"
+        },
+        {
+          "path": "src/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.languageFile"
+        },
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.manifestFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture.xml",
+          "kind": "sha256",
+          "eq": "$capture.companionFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture/Picture.png",
+          "kind": "sha256",
+          "eq": "$capture.imageFile"
+        },
+        {
+          "path": "src/CommonAttributes/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.otherFile"
+        },
+        {
+          "path": "src/CommonPictures/MissingFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.missingFile"
+        },
+        {
+          "path": "src/CommonPictures/DamagedFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.damagedFile"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.oldCommentOnly"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/CommonPictures/Probe.xml",
+          "kind": "sha256",
+          "eq": "92793598c99c4b73fb3688c07dbab7dba91e85ed74e72eaa9eb7bacdd6f92aa5"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.rootFile"
+        },
+        {
+          "path": "src/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.languageFile"
+        },
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.manifestFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture.xml",
+          "kind": "sha256",
+          "eq": "$capture.companionFile"
+        },
+        {
+          "path": "src/CommonPictures/Probe/Ext/Picture/Picture.png",
+          "kind": "sha256",
+          "eq": "$capture.imageFile"
+        },
+        {
+          "path": "src/CommonAttributes/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.otherFile"
+        },
+        {
+          "path": "src/CommonPictures/MissingFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.missingFile"
+        },
+        {
+          "path": "src/CommonPictures/DamagedFlag.xml",
+          "kind": "sha256",
+          "eq": "$capture.damagedFile"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.pictureAt"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "CommonPicture"
+        },
+        {
+          "pointer": "/data/props/AvailabilityForChoice",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/AvailabilityForAppearance",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/Comment",
+          "eq": ""
+        }
+      ]
+    }
+  ]
+}

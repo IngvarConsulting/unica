@@ -12,6 +12,8 @@ use crate::info_projection::{
 };
 use roxmltree::{Document, Node};
 use serde_json::{json, Value};
+use unica_metadata::property_input::SequenceBoundaryMode;
+use unica_metadata::property_input::{AVAILABILITY_FOR_APPEARANCE, AVAILABILITY_FOR_CHOICE};
 use unica_metadata::{MetaInfoPropertyValueKind, MetaObservedPropertyValue};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,10 +21,12 @@ enum Fact {
     /// Многоязычная строка, публикуется в форме НСтр.
     Localized,
     Boolean,
+    PictureAvailability,
     UnsignedInteger,
     /// Непустое слово без вложенных элементов.
     Text,
     ExactText,
+    SequenceBoundary,
     /// Одно из значений перечисления платформы.
     Enum(&'static [&'static str]),
     /// Описание типа в форме, которую читает и `Type` константы; контейнер
@@ -42,7 +46,8 @@ const PROFILE: &[(&str, &[(&str, Fact)])] = &[
         "CommonPicture",
         &[
             ("Synonym", Fact::Localized),
-            ("AvailabilityForChoice", Fact::Boolean),
+            (AVAILABILITY_FOR_CHOICE, Fact::PictureAvailability),
+            (AVAILABILITY_FOR_APPEARANCE, Fact::PictureAvailability),
         ],
     ),
     (
@@ -88,6 +93,10 @@ const PROFILE: &[(&str, &[(&str, Fact)])] = &[
         ],
     ),
     ("IntegrationService", &[("Synonym", Fact::Localized)]),
+    (
+        "Sequence",
+        &[(SequenceBoundaryMode::PROPERTY, Fact::SequenceBoundary)],
+    ),
     ("WSReference", &[("Synonym", Fact::Localized)]),
     ("ExternalDataSource", &[("Synonym", Fact::Localized)]),
     (
@@ -147,6 +156,10 @@ fn observe(
                 value: direct_text_content(node) == "true",
             })))
         }
+        Fact::PictureAvailability => {
+            let value = crate::common_picture::availability(node).ok_or_else(malformed)?;
+            Ok(Some(json!(MetaObservedPropertyValue::Boolean { value })))
+        }
         Fact::UnsignedInteger => {
             if !meta_info_property_value_is_valid(node, MetaInfoPropertyValueKind::UnsignedInteger)
             {
@@ -168,6 +181,12 @@ fn observe(
             }
             // Пустое значение свойства не создаёт.
             Ok((!value.is_empty()).then(|| json!(MetaObservedPropertyValue::Text { value })))
+        }
+        Fact::SequenceBoundary => {
+            let mode = crate::sequence_boundary::observed(node)?;
+            Ok(Some(json!(MetaObservedPropertyValue::Text {
+                value: mode.as_str().to_string(),
+            })))
         }
         Fact::Enum(values) => {
             let value = direct_text_content(node);
@@ -295,7 +314,10 @@ mod tests {
     /// rule: INV.SOURCE.METADATA-NODE-PROPERTIES
     #[test]
     fn every_profiled_kind_reads_its_synonym_as_nstr() {
-        for kind in identity_root_fact_kinds() {
+        for &(kind, _) in PROFILE
+            .iter()
+            .filter(|(_, facts)| facts.contains(&("Synonym", Fact::Localized)))
+        {
             let payload = read(kind, SYNONYM);
             assert_eq!(
                 property(&payload, "Synonym"),
