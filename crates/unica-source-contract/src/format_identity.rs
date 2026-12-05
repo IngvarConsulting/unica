@@ -304,6 +304,11 @@ const CONFIGURATION_ROOT_LINE_ADDITIONS: &[(&str, Option<&str>, PlatformLine)] =
         Some("Version8_5"),
         PlatformLine::new(8, 5, 1),
     ),
+    (
+        "InterfaceCompatibilityMode",
+        Some("TaxiEnableVersion8_5"),
+        PlatformLine::new(8, 5, 1),
+    ),
     // The extension root of 8.5.4 (`2.22/empty_extension`): what the extension
     // does when the configuration lacks one of its objects, how it checks the
     // extended properties and reduces types.

@@ -4,7 +4,10 @@ pub(crate) use mobile_functionalities::{
     set_enabled as set_mobile_functionalities, set_messages as set_mobile_permission_messages,
 };
 
-use crate::dialect::root_version::{self, RootVersionReport};
+use crate::dialect::{
+    root_version::{self, RootVersionReport},
+    MetadataDialect,
+};
 use roxmltree::Document;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -504,6 +507,19 @@ fn line_adds_root_value(platform_line: &str, property: &str, value: &str) -> boo
         && !configuration_root_additions_after(PlatformLine::parse(platform_line))
             .iter()
             .any(added)
+}
+
+pub(crate) fn configuration_root_enum_is_allowed(
+    dialect: &MetadataDialect,
+    property: &str,
+    value: &str,
+) -> bool {
+    cf_validate_enum_allowed(property).contains(&value)
+        || (matches!(
+            property,
+            "CompatibilityMode" | "ConfigurationExtensionCompatibilityMode"
+        ) && dialect.knows_line_compatibility_mode(value))
+        || line_adds_root_value(dialect.platform_line, property, value)
 }
 
 /// The parts of the first composite root property `local_name` by their
@@ -2353,19 +2369,11 @@ pub fn validate_cf_source(
 
         let mut enum_checked = 0usize;
         let mut check4_ok = true;
+        let dialect = crate::dialect::for_version(version_literal.as_deref());
         for property in cf_validate_enum_properties() {
             let value = cf_validate_child_text(props_node, property, Some(MD_NS));
             if !value.is_empty() {
-                let allowed = cf_validate_enum_allowed(property);
-                let dialect = crate::dialect::for_version(version_literal.as_deref());
-                let line_mode = matches!(
-                    *property,
-                    "CompatibilityMode" | "ConfigurationExtensionCompatibilityMode"
-                ) && dialect.knows_line_compatibility_mode(&value);
-                if !allowed.contains(&value.as_str())
-                    && !line_mode
-                    && !line_adds_root_value(dialect.platform_line, property, &value)
-                {
+                if !configuration_root_enum_is_allowed(dialect, property, &value) {
                     report.error(format!(
                         "4. Property '{property}' has invalid value '{value}'"
                     ));

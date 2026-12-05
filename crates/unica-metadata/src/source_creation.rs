@@ -102,7 +102,7 @@ pub(crate) fn contract(operation: MetadataOperation) -> OperationContract {
                     ("name", name()),
                     (
                         "parent",
-                        json!({"type":"string", "pattern":"^[^:]+:Configuration$", "description":"Qualified Configuration address of an existing 2.20 configuration set."}),
+                        json!({"type":"string", "pattern":"^[^:]+:Configuration$", "description":"Qualified Configuration address of an existing Designer configuration set in a writable export format. The extension uses that format."}),
                     ),
                     (
                         "namePrefix",
