@@ -1,5 +1,5 @@
 use super::super::protocol::InvocationRequest;
-use crate::domain::apply::{ApplyRequest, SourceCreation, SourceCreationRoot};
+use crate::domain::apply::{ApplyRequest, SourceCreation};
 use crate::infrastructure::analysis_composition::provider_host::{
     LongWorkFailure, ProviderHostKey, ProviderHostOwner,
 };
@@ -106,6 +106,7 @@ pub(crate) struct ActorBoundInvocation {
     arguments: serde_json::Map<String, serde_json::Value>,
     response_deadline: InvocationResponseDeadline,
     actor: Arc<WorkspaceActor>,
+    source_creation_receipt: Option<unica_workspace::actor::SavedSourceCreationReceipt>,
     provider_root: ProviderRootBinding,
     #[allow(dead_code)] // consumed only by the injected Task 14 service before Task 22
     read_sources: Arc<[ActorReadSourceBinding]>,
@@ -688,18 +689,18 @@ impl ActorBoundExecution {
         #[cfg(test)]
         test_control::record_apply_deadline(deadline);
         if let Some(creation) = creation {
-            if binding.source_kind() != creation.root.kind() {
+            if binding.source_kind() != creation.kind() {
                 return Err(ApplyAdmissionError::InvalidState(
                     "the declared source-set kind does not match the creation target".into(),
                 ));
             }
             let mut parents = Vec::new();
-            if let SourceCreationRoot::Extension { parent, .. } = &creation.root {
+            if let Some(parent) = creation.parent() {
                 let selected = self.invocation.read_sources.iter().find(|source| {
                     source.binding.source_set_name() == parent.source_set()
                         && source.binding.source_kind() == SourceSetKind::Configuration
                         && !self.source_is_declared(parent.source_set())
-                }).ok_or_else(|| ApplyAdmissionError::InvalidState("extension.create requires an admitted configuration parent with sources".into()))?;
+                }).ok_or_else(|| ApplyAdmissionError::InvalidState("source creation requires an admitted configuration parent with sources".into()))?;
                 parents.push(selected.binding.clone());
             }
             let admission = self.invocation.actor.admit_source_create(
@@ -873,6 +874,11 @@ impl ActorBoundExecution {
         };
         #[cfg(test)]
         test_control::record_apply_deadline(deadline);
+        if let Some(receipt) = &self.invocation.source_creation_receipt {
+            let result = receipt.replay(deadline, cancellation)?;
+            confirmed.store(true, std::sync::atomic::Ordering::Release);
+            return Ok(result);
+        }
         let result =
             self.invocation
                 .actor
@@ -1552,11 +1558,23 @@ fn bind_workspace_invocation_controlled(
                 stage: "no admitted source set could serve as the provider root",
             },
         })?;
+    let source_creation_receipt = (request.tool()
+        == unica_execution::invocation_store::ToolIdentity::Apply
+        && request.arguments().len() == 1)
+        .then(|| {
+            request
+                .arguments()
+                .get("executionToken")
+                .and_then(serde_json::Value::as_str)
+        })
+        .flatten()
+        .and_then(|token| actors.source_creation_receipt(&admitted.actor, token));
     Ok(ActorBoundInvocation {
         tool: request.tool(),
         arguments: request.arguments().clone(),
         response_deadline,
         actor: admitted.actor,
+        source_creation_receipt,
         provider_root,
         read_sources: Arc::from(read_sources),
         declared_source_names,

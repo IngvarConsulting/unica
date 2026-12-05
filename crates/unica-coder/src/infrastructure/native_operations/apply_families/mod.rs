@@ -1,7 +1,7 @@
 mod borrow;
 mod compatibility_warnings;
 mod source_creation;
-pub use source_creation::plan_source_creation;
+pub use source_creation::{plan_source_creation, stage_created_sources};
 pub(crate) mod dcs_mxl;
 pub(crate) mod form_resource;
 #[cfg(any(test, feature = "test-support"))]

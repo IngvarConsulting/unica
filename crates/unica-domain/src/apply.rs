@@ -267,18 +267,22 @@ impl ApplyRequest {
             .normalize(&Value::Object(op.args().clone()), "ops[0].args")
             .map_err(|error| ApplyValidationError::bad_value(error.path, error.message))?;
         let values = &normalized["values"];
-        let name = values["name"]
-            .as_str()
-            .expect("normalized source name")
-            .to_owned();
+        let name = || {
+            values["name"]
+                .as_str()
+                .expect("normalized source name")
+                .to_owned()
+        };
         let root = match kind {
-            SourceSetKind::Configuration => SourceCreationRoot::Configuration,
-            SourceSetKind::ExternalProcessor => {
-                SourceCreationRoot::External(ExternalSourceKind::Processor)
-            }
-            SourceSetKind::ExternalReport => {
-                SourceCreationRoot::External(ExternalSourceKind::Report)
-            }
+            SourceSetKind::Configuration => SourceCreation::Configuration { name: name() },
+            SourceSetKind::ExternalProcessor => SourceCreation::External {
+                kind: ExternalSourceKind::Processor,
+                name: name(),
+            },
+            SourceSetKind::ExternalReport => SourceCreation::External {
+                kind: ExternalSourceKind::Report,
+                name: name(),
+            },
             SourceSetKind::Extension => {
                 let parent =
                     QualifiedAddress::parse(values["parent"].as_str().expect("normalized parent"))
@@ -299,45 +303,89 @@ impl ApplyRequest {
                         "parent must name a distinct configuration set's Configuration root",
                     ));
                 }
-                SourceCreationRoot::Extension {
-                    parent,
-                    name_prefix: values["namePrefix"]
+                if operation == MetadataOperation::ExtensionImport {
+                    let input = parse_extension_package_path(
+                        values["input"]
+                            .as_str()
+                            .expect("normalized extension input"),
+                    )?;
+                    SourceCreation::ExtensionImport { input, parent }
+                } else {
+                    let name = name();
+                    let name_prefix = values["namePrefix"]
                         .as_str()
-                        .map_or_else(|| format!("{name}_"), str::to_owned),
-                    purpose: values["purpose"]
-                        .as_str()
-                        .unwrap_or("Customization")
-                        .to_owned(),
+                        .map_or_else(|| format!("{name}_"), str::to_owned);
+                    SourceCreation::Extension {
+                        name,
+                        parent,
+                        name_prefix,
+                        purpose: values["purpose"]
+                            .as_str()
+                            .unwrap_or("Customization")
+                            .to_owned(),
+                    }
                 }
             }
         };
-        Ok(Some(SourceCreation { name, root }))
+        Ok(Some(root))
     }
 }
 
-#[derive(Debug)]
-pub struct SourceCreation {
-    pub name: String,
-    pub root: SourceCreationRoot,
+fn parse_extension_package_path(input: &str) -> Result<std::path::PathBuf, ApplyValidationError> {
+    let path = std::path::Path::new(input);
+    if input
+        .chars()
+        .any(|ch| ch.is_control() || matches!(ch, '\\' | ':' | '"' | '<' | '>' | '|' | '?' | '*'))
+        || input.split('/').any(|part| {
+            part.is_empty() || part == "." || part == ".." || part.ends_with(['.', ' '])
+        })
+        || !path
+            .extension()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("cfe"))
+    {
+        return Err(ApplyValidationError::bad_value(
+            "ops[0].args.values.input",
+            "input must name a project-relative .cfe file using / separators",
+        ));
+    }
+    Ok(path.to_path_buf())
 }
 
 #[derive(Debug)]
-pub enum SourceCreationRoot {
-    Configuration,
+pub enum SourceCreation {
+    Configuration {
+        name: String,
+    },
     Extension {
+        name: String,
         parent: QualifiedAddress,
         name_prefix: String,
         purpose: String,
     },
-    External(unica_metadata::source_creation::ExternalSourceKind),
+    ExtensionImport {
+        input: std::path::PathBuf,
+        parent: QualifiedAddress,
+    },
+    External {
+        kind: unica_metadata::source_creation::ExternalSourceKind,
+        name: String,
+    },
 }
 
-impl SourceCreationRoot {
+impl SourceCreation {
     pub const fn kind(&self) -> SourceSetKind {
         match self {
-            Self::Configuration => SourceSetKind::Configuration,
-            Self::Extension { .. } => SourceSetKind::Extension,
-            Self::External(kind) => kind.source_set(),
+            Self::Configuration { .. } => SourceSetKind::Configuration,
+            Self::Extension { .. } | Self::ExtensionImport { .. } => SourceSetKind::Extension,
+            Self::External { kind, .. } => kind.source_set(),
+        }
+    }
+
+    pub const fn parent(&self) -> Option<&QualifiedAddress> {
+        match self {
+            Self::Extension { parent, .. } | Self::ExtensionImport { parent, .. } => Some(parent),
+            Self::Configuration { .. } | Self::External { .. } => None,
         }
     }
 }
@@ -609,6 +657,7 @@ macro_rules! operation_descriptors {
 operation_descriptors!(
     (unica_metadata::apply_operations::MetadataOperation::ConfigurationCreate),
     (unica_metadata::apply_operations::MetadataOperation::ExtensionCreate),
+    (unica_metadata::apply_operations::MetadataOperation::ExtensionImport),
     (unica_metadata::apply_operations::MetadataOperation::ExternalCreate),
     (unica_metadata::apply_operations::MetadataOperation::ObjectBorrow),
     (unica_metadata::apply_operations::MetadataOperation::ObjectCreate),
@@ -1527,6 +1576,7 @@ mod tests {
         let expected = [
             "configuration.create",
             "extension.create",
+            "extension.import",
             "external.create",
             "object.borrow",
             "object.create",
@@ -1668,7 +1718,7 @@ mod tests {
             "event.implement",
         ];
         let registry = crate::apply::operation_registry();
-        assert_eq!(expected.len(), 141);
+        assert_eq!(expected.len(), 142);
         assert_eq!(registry.names(), expected);
         // Семейство одноимённых операций выбирается по каноническому адресу.
         const SHARED_NAMES: &[(&str, OperationFamily, OperationFamily)] = &[
@@ -1716,7 +1766,7 @@ mod tests {
         }
         assert_eq!(
             unica_metadata::apply_operations::MetadataOperation::ALL.len(),
-            45
+            46
         );
         assert_eq!(
             registry

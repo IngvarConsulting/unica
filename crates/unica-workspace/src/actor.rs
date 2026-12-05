@@ -41,6 +41,10 @@ use unica_source_contract::workspace::WorkspaceContext;
 use unica_work_control::cancellation::{CancellationToken, FactualOutcomeAuthority};
 use unica_work_control::provider_deadline::ProviderDeadline;
 
+#[path = "actor_apply_workspace_files.rs"]
+mod apply_workspace_files;
+use apply_workspace_files::ApplyWorkspaceFiles;
+
 #[cfg(not(any(test, feature = "test-support")))]
 fn actor_retention_now() -> Instant {
     Instant::now()
@@ -504,6 +508,7 @@ pub struct ApplyAdmission {
     expected_plan: Option<String>,
     request_identity: Vec<u8>,
     read_dependencies: Vec<ApplyReadDependency>,
+    workspace_inputs: ApplyWorkspaceFiles,
     dry_run: bool,
     deadline: ProviderDeadline,
     cancellation: CancellationToken,
@@ -896,6 +901,7 @@ impl ApplyAdmission {
                 }
             }
         }
+        self.workspace_inputs.fingerprint(&mut hash)?;
         hash.update((events.len() as u64).to_be_bytes());
         for event in events {
             checkpoint()?;
@@ -917,6 +923,22 @@ impl ApplyAdmission {
                 )
             })
             .collect()
+    }
+
+    /// Copy a workspace-relative input through retained read authority. The
+    /// saved plan rechecks its presence, identity and bytes.
+    pub fn copy_apply_workspace_file(
+        &mut self,
+        relative: &Path,
+        output: &mut impl std::io::Write,
+    ) -> Result<Option<u64>, ApplyPlanError> {
+        self.workspace_inputs.copy(
+            self.source_selection.workspace_directory(),
+            relative,
+            output,
+            self.deadline,
+            &self.cancellation,
+        )
     }
 
     pub fn read_apply_dependency(
@@ -1344,6 +1366,7 @@ impl ApplyAdmission {
             source_root: self.source_root,
             plan_identity,
             read_dependencies: self.read_dependencies,
+            workspace_inputs: self.workspace_inputs,
             dry_run: self.dry_run,
             no_op,
             deadline: self.deadline,
@@ -1385,6 +1408,7 @@ pub struct PreparedApplyBatch {
     source_root: Arc<RetainedDirectoryCapability>,
     plan_identity: String,
     read_dependencies: Vec<ApplyReadDependency>,
+    workspace_inputs: ApplyWorkspaceFiles,
     dry_run: bool,
     no_op: bool,
     deadline: ProviderDeadline,
@@ -1423,6 +1447,7 @@ pub(crate) struct RetainedApplyFinalGate<'a, R, C> {
     support_policy: RetainedSupportPolicyEvidence,
     source_selection: RetainedSourceSelectionEvidence,
     read_dependencies: Vec<ApplyReadDependency>,
+    workspace_inputs: ApplyWorkspaceFiles,
     artifact_policy: Arc<dyn unica_source_contract::read::BoundSourceArtifactPolicy>,
     source_artifact_paths: Vec<PathBuf>,
 }
@@ -1450,6 +1475,11 @@ impl<R, C> RetainedApplyFinalGate<'_, R, C> {
         validate_source_artifact_paths(self.artifact_policy.as_ref(), &self.source_artifact_paths)?;
         self.actor.confirm_apply_dependencies(
             &self.read_dependencies,
+            self.deadline,
+            &self.cancellation,
+        )?;
+        self.workspace_inputs.confirm(
+            self.source_selection.workspace_directory(),
             self.deadline,
             &self.cancellation,
         )?;
@@ -1682,6 +1712,66 @@ struct SavedApplyPlan {
     diff_layout: std::sync::OnceLock<Box<dyn crate::preview::SavedSourceDiffRenderer>>,
     execution_lane: DeadlineLock<FailClosed>,
     state: Mutex<SavedApplyState>,
+    creation_scope: Option<CreatedSourceReceiptScope>,
+}
+
+struct CreatedSourceReceiptScope {
+    workspace: crate::platform::filesystem::FileIdentity,
+    source_root: crate::platform::filesystem::FileIdentity,
+    source: WorkspaceSourceSetIdentity,
+}
+
+/// Read access to a creation receipt still in the daemon, with proof of its
+/// workspace and destination. This capability cannot execute a plan.
+#[derive(Clone)]
+pub struct SavedSourceCreationReceipt {
+    workspace: RetainedDirectoryCapability,
+    destination: Arc<RetainedDirectoryCapability>,
+    entry: Arc<SavedApplyPlan>,
+}
+
+impl SavedSourceCreationReceipt {
+    pub fn replay(
+        &self,
+        deadline: ProviderDeadline,
+        cancellation: &CancellationToken,
+    ) -> Result<DomainResult, SavedApplyExecutionError> {
+        let _execution = self
+            .entry
+            .execution_lane
+            .acquire_before(deadline, cancellation, "saved apply receipt wait")
+            .map_err(|error| {
+                SavedApplyExecutionError::Publication(deadline_lock_publication_error(error))
+            })?;
+        apply_publication_checkpoint(deadline, cancellation, "saved apply receipt replay")
+            .map_err(SavedApplyExecutionError::Publication)?;
+        if self.workspace.validate_named_identity().is_err()
+            || self.destination.validate_named_identity().is_err()
+        {
+            return Err(SavedApplyExecutionError::Publication(
+                ApplyPublicationError::new(
+                    ApplyPublicationErrorKind::ContainmentIdentity,
+                    "saved apply receipt destination changed",
+                ),
+            ));
+        }
+        apply_publication_checkpoint(deadline, cancellation, "saved apply receipt result")
+            .map_err(SavedApplyExecutionError::Publication)?;
+        let state = self.entry.state.lock().map_err(|_| {
+            SavedApplyExecutionError::StateUnavailable("saved apply execution state is unavailable")
+        })?;
+        match &*state {
+            SavedApplyState::Completed(outcome)
+                if outcome.authority == FactualOutcomeAuthority::CommittedWorkspaceApply =>
+            {
+                outcome.record_authority(cancellation);
+                Ok(outcome.result.clone())
+            }
+            _ => Err(SavedApplyExecutionError::Unavailable(
+                "executionToken has no completed creation receipt in this workspace actor; request a fresh plan with apply(at, ops)".into(),
+            )),
+        }
+    }
 }
 #[derive(Clone)]
 struct SavedApplyOutcome {
@@ -2124,6 +2214,7 @@ impl<R, C> WorkspaceActor<R, C> {
             expected_plan: if_rev.map(str::to_string),
             request_identity: Vec::new(),
             read_dependencies,
+            workspace_inputs: ApplyWorkspaceFiles::default(),
             dry_run,
             deadline,
             cancellation: cancellation.clone(),
@@ -2287,12 +2378,21 @@ impl<R, C> WorkspaceActor<R, C> {
             .lock()
             .map_err(|_| SavedApplyPlanError::RegistryUnavailable)?;
         let token = uuid::Uuid::new_v4().to_string();
+        let creation_scope = prepared
+            .source_selection
+            .created_source_workspace_identity()
+            .map(|workspace| CreatedSourceReceiptScope {
+                workspace,
+                source_root: prepared.source_root.identity(),
+                source: prepared.source_set.clone(),
+            });
         plans.last_saved = Some(actor_retention_now());
         plans.entries.insert(
             token.clone(),
             Arc::new(SavedApplyPlan {
                 diff_layout: std::sync::OnceLock::new(),
                 execution_lane: DeadlineLock::fail_closed("saved apply execution lane is poisoned"),
+                creation_scope,
                 state: Mutex::new(SavedApplyState::Pending {
                     batch: Box::new(prepared),
                     preview,
@@ -2516,6 +2616,11 @@ impl<R, C> WorkspaceActor<R, C> {
             prepared.deadline,
             &prepared.cancellation,
         )?;
+        prepared.workspace_inputs.confirm(
+            prepared.source_selection.workspace_directory(),
+            prepared.deadline,
+            &prepared.cancellation,
+        )?;
         Ok(binding)
     }
 
@@ -2549,6 +2654,11 @@ impl<R, C> WorkspaceActor<R, C> {
         )?;
         self.confirm_apply_dependencies(
             &prepared.read_dependencies,
+            prepared.deadline,
+            &prepared.cancellation,
+        )?;
+        prepared.workspace_inputs.confirm(
+            prepared.source_selection.workspace_directory(),
             prepared.deadline,
             &prepared.cancellation,
         )?;
@@ -2618,6 +2728,7 @@ impl<R, C> WorkspaceActor<R, C> {
             support_policy: prepared.support_policy,
             source_selection: prepared.source_selection,
             read_dependencies: prepared.read_dependencies,
+            workspace_inputs: prepared.workspace_inputs,
             artifact_policy: prepared.artifact_policy,
             source_artifact_paths: prepared.source_artifact_paths,
         };
@@ -3240,6 +3351,67 @@ impl<C> WorkspaceActorRegistry<C> {
             policies: Some(policies),
             ..Self::default()
         }
+    }
+
+    /// Source creation can replace a declared profile with the profile proved
+    /// by its new descriptor. A receipt can cross that change in actor
+    /// identity. The saved transaction and its diff still belong to the old actor.
+    pub fn source_creation_receipt(
+        &self,
+        current: &WorkspaceActor<(), C>,
+        token: &str,
+    ) -> Option<SavedSourceCreationReceipt> {
+        let identity = &current.identity;
+        let candidates = self
+            .actors
+            .lock()
+            .ok()?
+            .iter()
+            .filter(|(key, _)| {
+                *key != identity
+                    && key.workspace_root == identity.workspace_root
+                    && key.provider_profile == identity.provider_profile
+            })
+            .filter_map(|(_, actor)| actor.upgrade())
+            .collect::<Vec<_>>();
+        if candidates.is_empty() {
+            return None;
+        }
+        let workspace = RetainedDirectoryCapability::open(&identity.workspace_root).ok()?;
+        for previous in candidates {
+            let entry = previous
+                .saved_apply_plans
+                .lock()
+                .ok()
+                .and_then(|plans| plans.entries.get(token).cloned());
+            let Some(entry) = entry else { continue };
+            let Some(scope) = &entry.creation_scope else {
+                continue;
+            };
+            if workspace.identity() != scope.workspace {
+                continue;
+            }
+            let target = current.source_roots.iter().find(|(source, root)| {
+                source.name == scope.source.name
+                    && source.root == scope.source.root
+                    && source.kind == scope.source.kind
+                    && source.source_format == scope.source.source_format
+                    && source.source_profile != scope.source.source_profile
+                    && source.source_profile.is_writable_platform_xml()
+                    && root.identity() == scope.source_root
+            });
+            let Some((_, target)) = target else { continue };
+            if workspace.validate_named_identity().is_ok()
+                && target.validate_named_identity().is_ok()
+            {
+                return Some(SavedSourceCreationReceipt {
+                    workspace,
+                    destination: Arc::clone(target),
+                    entry,
+                });
+            }
+        }
+        None
     }
 
     pub fn get_or_create<I>(

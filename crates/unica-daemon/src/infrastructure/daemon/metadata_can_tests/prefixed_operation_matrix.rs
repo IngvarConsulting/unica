@@ -102,6 +102,10 @@ const NOT_IN_MATRIX: &[(&str, &str)] = &[
         "creates the first extension descriptor in an empty set and only reads its parent",
     ),
     (
+        "extension.import",
+        "publishes the complete converted tree in an empty declared extension set",
+    ),
+    (
         "external.create",
         "creates the first external descriptor in an empty set",
     ),

@@ -1828,6 +1828,10 @@ impl RetainedSourceSelectionEvidence {
         self.workspace.path()
     }
 
+    pub(crate) fn workspace_directory(&self) -> &RetainedDirectoryCapability {
+        &self.workspace
+    }
+
     pub fn validate(
         &self,
         deadline: ProviderDeadline,
@@ -1835,6 +1839,12 @@ impl RetainedSourceSelectionEvidence {
     ) -> Result<(), SourceSelectionEvidenceError> {
         self.validate_complete_pass(None, deadline, cancellation)?;
         self.validate_complete_pass(None, deadline, cancellation)
+    }
+
+    pub(crate) fn created_source_workspace_identity(&self) -> Option<FileIdentity> {
+        self.source_create
+            .as_ref()
+            .map(|_| self.workspace.identity())
     }
 
     /// Final validation after a retained apply published its files. A file the

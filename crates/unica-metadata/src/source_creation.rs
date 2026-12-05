@@ -59,7 +59,9 @@ pub fn destination_kind(
         {
             Some(SourceSetKind::Configuration)
         }
-        MetadataOperation::ExtensionCreate if is_anchor(segments, SourceSetKind::Extension) => {
+        MetadataOperation::ExtensionCreate | MetadataOperation::ExtensionImport
+            if is_anchor(segments, SourceSetKind::Extension) =>
+        {
             Some(SourceSetKind::Extension)
         }
         MetadataOperation::ExternalCreate
@@ -80,6 +82,18 @@ pub(crate) fn contract(operation: MetadataOperation) -> OperationContract {
     let name = || json!({"type":"string", "pattern":IDENTIFIER_PATTERN});
     let format = || json!({"type":"string", "enum":[INITIAL_DESIGNER_FORMAT]});
     let (target, help, values, example) = match operation {
+        MetadataOperation::ExtensionImport => (
+            "The Configuration root of an empty declared Designer extension set.",
+            "skills/cfe-init/SKILL.md",
+            object(
+                &[
+                    ("input", json!({"type":"string", "minLength":1, "description":"Project-relative path to a regular .cfe file using / separators."})),
+                    ("parent", json!({"type":"string", "pattern":"^[^:]+:Configuration$", "description":"Qualified Configuration address of an existing Designer configuration set."})),
+                ],
+                &["input", "parent"],
+            ),
+            json!({"input":"imports/Delivery.cfe", "parent":"main:Configuration"}),
+        ),
         MetadataOperation::ExtensionCreate => (
             "The Configuration root of an empty declared Designer extension set.",
             "skills/cfe-init/SKILL.md",

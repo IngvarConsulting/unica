@@ -135,7 +135,12 @@ fn public_source_creation_publishes_each_declared_root_and_replays_the_same_toke
         let declared = view(&mut mcp, 3, &at);
         assert_eq!(declared["ok"], true, "{declared:#}");
         assert_eq!(declared["data"]["props"]["state"], "declared");
-        assert_eq!(declared["data"]["can"], json!([{"op":op,"args":"values"}]));
+        let expected_can = if kind == "EXTENSION" {
+            json!([{"op":op,"args":"values"},{"op":"extension.import","args":"values"}])
+        } else {
+            json!([{"op":op,"args":"values"}])
+        };
+        assert_eq!(declared["data"]["can"], expected_can);
         let contract = view(&mut mcp, 4, &format!("{at}.Can.{op}"));
         assert_eq!(contract["ok"], true, "{contract:#}");
         assert_eq!(contract["data"]["props"]["op"], op);

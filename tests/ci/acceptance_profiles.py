@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import hashlib
 import json
 import os
 import platform
@@ -40,6 +41,7 @@ AGENT_EVALUATIONS = {"event-data-visibility": "tests/fixtures/acceptance/workspa
                      "xdto-contract": "tests/fixtures/acceptance/workspace-xdto-contract"}
 ACCEPTANCE_ROOT = REPO / "tests/fixtures/acceptance"
 SOURCE_PROFILE_DIR = "source-profiles"
+SOURCE_RUNNER_PROBES = {"cfe-import"}
 HOST_CONTEXT_MISSING_WORKSPACE = "tests/fixtures/acceptance/workspace-host-context-missing"
 
 
@@ -62,7 +64,7 @@ def load_source_workspace_profiles(root: Path = ACCEPTANCE_ROOT) -> dict[str, di
             raise ValueError(f"{declaration}: expected a regular <workspace>.json declaration")
         profile = load_corpus(declaration)
         if (not isinstance(profile, dict) or profile.get("profile") != "source"
-                or set(profile) - {"profile", "git", "formats", "emptyDirectories"}
+                or set(profile) - {"profile", "git", "formats", "emptyDirectories", "runnerProbe"}
                 or ("git" in profile and type(profile["git"]) is not bool)):
             raise ValueError(f"{declaration}: expected a source profile with optional boolean git")
         workspace = root / declaration.stem
@@ -70,6 +72,11 @@ def load_source_workspace_profiles(root: Path = ACCEPTANCE_ROOT) -> dict[str, di
             raise ValueError(f"{declaration}: source fixture must be a regular sibling directory")
         if "formats" in profile:
             validate_format_axis(declaration, profile["formats"], root, workspace)
+        if "runnerProbe" in profile and (
+            not isinstance(profile["runnerProbe"], str)
+            or profile["runnerProbe"] not in SOURCE_RUNNER_PROBES
+        ):
+            raise ValueError(f"{declaration}: unknown source runner probe")
         directories = profile.get("emptyDirectories", [])
         if (not isinstance(directories, list)
                 or not all(isinstance(path, str) and re.fullmatch(r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*", path)
@@ -163,9 +170,11 @@ def expand_format_axis(scenarios, default_workspace, profiles=None):
 
 
 def prepare_source_workspace(workspace: Path, profile: dict) -> None:
-    """Create the fixture's empty directories and optional Git index in its copy."""
+    """Materialize the fixture's prepared directories and optional test provider."""
     for relative in profile.get("emptyDirectories", ()):
         workspace.joinpath(relative).mkdir(parents=True)
+    if "runnerProbe" in profile:
+        stage_source_runner_probe(workspace, profile["runnerProbe"])
     if not profile.get("git", False):
         return
     try:
@@ -182,6 +191,30 @@ def prepare_source_workspace(workspace: Path, profile: dict) -> None:
     for arguments in (["init", "--quiet"], ["add", "--all", "--", "."]):
         subprocess.run([*git, *arguments], cwd=workspace, env=environment,
                        check=True, capture_output=True)
+
+
+def stage_source_runner_probe(workspace: Path, probe: str) -> None:
+    """Build the closed synthetic runner fixture in the disposable workspace."""
+    if probe not in SOURCE_RUNNER_PROBES:
+        raise ValueError(f"unsupported source runner probe {probe!r}")
+    lock = tools_builder().load_lock(REPO / "plugins/unica/third-party/tools.lock.json")
+    target = host_target(lock, platform.system(), platform.machine())
+    version = next(tool["version"] for tool in lock["tools"] if tool["name"] == "v8-runner")
+    plugin = workspace / "plugins/unica"
+    relative = Path("bin") / target / ("v8-runner" + lock["targets"][target]["exe"])
+    binary = plugin / relative
+    binary.parent.mkdir(parents=True)
+    (plugin / "skills").mkdir()
+    (plugin / "third-party").mkdir()
+    source = ACCEPTANCE_ROOT / "runner-probes" / f"{probe}.rs"
+    subprocess.run([os.environ.get("RUSTC", "rustc"), "--edition=2021", str(source), "-o", str(binary)],
+                   check=True, capture_output=True, timeout=60)
+    sha256 = hashlib.sha256(binary.read_bytes()).hexdigest()
+    manifest = {"sourceManifest": True, "tools": [{
+        "name": "v8-runner", "version": version,
+        "binaries": {target: {"binaryPath": relative.as_posix(), "sha256": sha256}},
+    }]}
+    (plugin / "third-party/manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
 
 
 

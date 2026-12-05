@@ -1,4 +1,4 @@
-use crate::domain::apply::{SourceCreation, SourceCreationRoot};
+use crate::domain::apply::SourceCreation;
 use std::path::{Path, PathBuf};
 use unica_metadata_designer::source_bootstrap::{
     base_language_name, emit, ExtensionPurpose, SourceRoot,
@@ -20,19 +20,20 @@ pub fn plan_source_creation(
             .at_path("ops[0].args.values")
     };
     let id = uuid::Uuid::new_v4;
-    let (files, artifact) = match &creation.root {
-        SourceCreationRoot::Configuration => (
-            emit(&creation.name, SourceRoot::Configuration, id),
+    let (files, artifact) = match creation {
+        SourceCreation::Configuration { name } => (
+            emit(name, SourceRoot::Configuration, id),
             "Configuration".to_owned(),
         ),
-        SourceCreationRoot::External(kind) => {
+        SourceCreation::External { kind, name } => {
             let owner = unica_metadata::source_creation::anchor(kind.source_set()).as_str();
             (
-                emit(&creation.name, SourceRoot::External(*kind), id),
-                format!("{owner}.{}", creation.name),
+                emit(name, SourceRoot::External(*kind), id),
+                format!("{owner}.{name}"),
             )
         }
-        SourceCreationRoot::Extension {
+        SourceCreation::Extension {
+            name,
             parent,
             name_prefix,
             purpose,
@@ -61,7 +62,7 @@ pub fn plan_source_creation(
             };
             (
                 emit(
-                    &creation.name,
+                    name,
                     SourceRoot::Extension {
                         base_configuration: &base,
                         base_language: &language,
@@ -73,13 +74,27 @@ pub fn plan_source_creation(
                 "Configuration".to_owned(),
             )
         }
+        SourceCreation::ExtensionImport { .. } => {
+            return Err(ApplyPlanError::new(
+                ApplyPlanErrorKind::InvalidState,
+                "extension import needs its converted source tree",
+            ));
+        }
     };
+    stage_created_sources(admission, files.map_err(invalid)?, artifact)
+}
+
+pub fn stage_created_sources(
+    admission: &ApplyAdmission,
+    files: impl IntoIterator<Item = (impl Into<PathBuf>, Vec<u8>)>,
+    artifact: String,
+) -> Result<(ApplyStagedState, PlannedApplyEffects), ApplyPlanError> {
     let mut staged = admission
         .staged_state()
         .map_err(|error| ApplyPlanError::staging(error, "ops[0]"))?;
     let mut paths = Vec::new();
-    for (relative, bytes) in files.map_err(invalid)? {
-        let path = PathBuf::from(relative);
+    for (relative, bytes) in files {
+        let path = relative.into();
         staged
             .create(&path, bytes)
             .map_err(|error| ApplyPlanError::staging(error, "ops[0]"))?;

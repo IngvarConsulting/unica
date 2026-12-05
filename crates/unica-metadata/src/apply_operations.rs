@@ -56,6 +56,7 @@ macro_rules! metadata_operations {
 metadata_operations!(
     ConfigurationCreate => ("configuration.create", DeclaredConfigurationRoot, Values),
     ExtensionCreate => ("extension.create", DeclaredExtensionRoot, Values),
+    ExtensionImport => ("extension.import", DeclaredExtensionRoot, Values),
     ExternalCreate => ("external.create", DeclaredExternalRoot, Values),
     ObjectBorrow => ("object.borrow", ExtensionRoot, From),
     ObjectCreate => ("object.create", Configuration, Values),
@@ -105,7 +106,10 @@ impl MetadataOperation {
     pub const fn creates_source_root(self) -> bool {
         matches!(
             self,
-            Self::ConfigurationCreate | Self::ExtensionCreate | Self::ExternalCreate
+            Self::ConfigurationCreate
+                | Self::ExtensionCreate
+                | Self::ExtensionImport
+                | Self::ExternalCreate
         )
     }
 
@@ -167,6 +171,7 @@ impl MetadataOperation {
             | Self::ExternalFieldAdd
             | Self::ConfigurationCreate
             | Self::ExtensionCreate
+            | Self::ExtensionImport
             | Self::ExternalCreate
             | Self::ObjectBorrow
             | Self::ObjectCreate
@@ -199,9 +204,10 @@ impl MetadataOperation {
     pub fn contract_at(self, site: Option<MetadataSite>) -> OperationContract {
         let owner = site.map(|site| site.owner);
         match self {
-            Self::ConfigurationCreate | Self::ExtensionCreate | Self::ExternalCreate => {
-                crate::source_creation::contract(self)
-            }
+            Self::ConfigurationCreate
+            | Self::ExtensionCreate
+            | Self::ExtensionImport
+            | Self::ExternalCreate => crate::source_creation::contract(self),
             Self::AttributeAdd
             | Self::TabularSectionAdd
             | Self::DimensionAdd
