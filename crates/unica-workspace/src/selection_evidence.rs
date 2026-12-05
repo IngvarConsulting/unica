@@ -1837,6 +1837,12 @@ impl RetainedSourceSelectionEvidence {
         self.validate_complete_pass(None, deadline, cancellation)
     }
 
+    pub(crate) fn created_source_workspace_identity(&self) -> Option<FileIdentity> {
+        self.source_create
+            .as_ref()
+            .map(|_| self.workspace.identity())
+    }
+
     /// Final validation after a retained apply published its files. A file the
     /// apply itself replaced legitimately carries a new identity, so for those
     /// paths (workspace-relative, with their planned post-images) the identity

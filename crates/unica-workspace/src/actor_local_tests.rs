@@ -3,6 +3,176 @@ use super::*;
 use std::sync::mpsc;
 use std::thread;
 
+/// rule: INV.WIRE.APPLY-REQUIRES-THE-FENCE
+#[test]
+fn completed_creation_receipt_crosses_only_its_own_live_source_profile() {
+    let registry = WorkspaceActorRegistry::<()>::default();
+    let original = tempfile::tempdir().unwrap();
+    let sibling = tempfile::tempdir().unwrap();
+    let source = original.path().join("src");
+    let other = original.path().join("other");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    std::fs::create_dir(sibling.path().join("src")).unwrap();
+    let initial_profile = SourceProfile::platform_xml_8_3_27_format_2_20();
+    let published_profile = SourceProfile::platform_xml_for_export_format("2.22").unwrap();
+    let get = |root: &Path, name, path: &Path, provider, profile| {
+        registry
+            .get_or_create(
+                &context(root),
+                [WorkspaceSourceSetInput::new(
+                    name,
+                    path,
+                    SourceSetKind::Extension,
+                    SourceFormat::PlatformXml,
+                    profile,
+                )],
+                provider,
+            )
+            .unwrap()
+    };
+    let old = get(
+        original.path(),
+        "Delivery",
+        &source,
+        "product",
+        initial_profile,
+    );
+    let new = get(
+        original.path(),
+        "Delivery",
+        &source,
+        "product",
+        published_profile,
+    );
+    let target = old.source_roots.iter().next().unwrap();
+    let scope = || CreatedSourceReceiptScope {
+        workspace: RetainedDirectoryCapability::open(old.identity.workspace_root())
+            .unwrap()
+            .identity(),
+        source_root: target.1.identity(),
+        source: target.0.clone(),
+    };
+    let entry = |state, creation_scope| {
+        Arc::new(SavedApplyPlan {
+            diff_layout: std::sync::OnceLock::new(),
+            execution_lane: DeadlineLock::fail_closed("saved apply execution lane is poisoned"),
+            state: Mutex::new(state),
+            creation_scope,
+        })
+    };
+    let receipt = DomainResult::success("published");
+    let insert = |token: &str, state, scope| {
+        old.saved_apply_plans
+            .lock()
+            .unwrap()
+            .entries
+            .insert(token.to_owned(), entry(state, scope));
+    };
+    insert(
+        "published",
+        SavedApplyState::Completed(SavedApplyOutcome {
+            result: receipt.clone(),
+            authority: FactualOutcomeAuthority::CommittedWorkspaceApply,
+        }),
+        Some(scope()),
+    );
+    insert(
+        "ordinary",
+        SavedApplyState::Completed(SavedApplyOutcome {
+            result: receipt,
+            authority: FactualOutcomeAuthority::CommittedWorkspaceApply,
+        }),
+        None,
+    );
+    insert("running", SavedApplyState::Running, Some(scope()));
+
+    let proof = registry.source_creation_receipt(&new, "published").unwrap();
+    let alive = CancellationToken::new();
+    let deadline = ProviderDeadline::no_deadline();
+    let replay = proof.replay(deadline, &alive).unwrap();
+    assert!(replay.ok);
+    assert_eq!(replay.summary, "published");
+    for unrelated in [
+        get(
+            sibling.path(),
+            "Delivery",
+            &sibling.path().join("src"),
+            "product",
+            published_profile,
+        ),
+        get(
+            original.path(),
+            "Delivery",
+            &source,
+            "other-provider",
+            published_profile,
+        ),
+        get(
+            original.path(),
+            "Different",
+            &source,
+            "product",
+            published_profile,
+        ),
+        get(
+            original.path(),
+            "Delivery",
+            &other,
+            "product",
+            published_profile,
+        ),
+    ] {
+        assert!(registry
+            .source_creation_receipt(&unrelated, "published")
+            .is_none());
+    }
+    for absent in ["missing", "ordinary"] {
+        assert!(registry.source_creation_receipt(&new, absent).is_none());
+    }
+    let running = registry.source_creation_receipt(&new, "running").unwrap();
+    assert!(matches!(
+        running.replay(deadline, &alive),
+        Err(SavedApplyExecutionError::Unavailable(_))
+    ));
+    let lane = running.entry.execution_lane.hold_for_test();
+    let (waiting, entered) = mpsc::channel();
+    let reader = running.clone();
+    let thread = thread::spawn(move || {
+        crate::deadline_lock::set_before_wait_hook_for_test(move || waiting.send(()).unwrap());
+        reader.replay(
+            ProviderDeadline::from_budget(Duration::from_secs(10)),
+            &CancellationToken::new(),
+        )
+    });
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    *running.entry.state.lock().unwrap() = SavedApplyState::Completed(SavedApplyOutcome {
+        result: DomainResult::success("completed after replay started"),
+        authority: FactualOutcomeAuthority::CommittedWorkspaceApply,
+    });
+    drop(lane);
+    assert_eq!(
+        thread.join().unwrap().unwrap().summary,
+        "completed after replay started"
+    );
+    assert_eq!(std::fs::read_dir(&source).unwrap().count(), 0);
+    use crate::platform::testing::{
+        attempt_retained_directory_replacement_for_test, RetainedDirectoryReplacementOutcome,
+    };
+    let displaced = original.path().join("displaced");
+    if attempt_retained_directory_replacement_for_test(&source, &displaced).unwrap()
+        == RetainedDirectoryReplacementOutcome::Replaced
+    {
+        std::fs::create_dir(&source).unwrap();
+        assert!(
+            matches!(proof.replay(deadline, &alive), Err(SavedApplyExecutionError::Publication(error)) if error.kind() == ApplyPublicationErrorKind::ContainmentIdentity)
+        );
+        assert!(registry
+            .source_creation_receipt(&new, "published")
+            .is_none());
+    }
+}
+
 /// rule: INV.APP.DAEMON-ACTOR-CAPACITY
 #[test]
 fn replaced_named_root_outweighs_unavailable_root_in_any_iteration_order() {
@@ -768,6 +938,7 @@ fn save_completed_plan(actor: &WorkspaceActor<(), ()>) -> String {
                 result: DomainResult::success("applied"),
                 authority: FactualOutcomeAuthority::Cancellable,
             })),
+            creation_scope: None,
         }),
     );
     token

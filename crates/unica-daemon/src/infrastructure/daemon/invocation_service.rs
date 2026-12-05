@@ -106,6 +106,7 @@ pub(crate) struct ActorBoundInvocation {
     arguments: serde_json::Map<String, serde_json::Value>,
     response_deadline: InvocationResponseDeadline,
     actor: Arc<WorkspaceActor>,
+    source_creation_receipt: Option<unica_workspace::actor::SavedSourceCreationReceipt>,
     provider_root: ProviderRootBinding,
     #[allow(dead_code)] // consumed only by the injected Task 14 service before Task 22
     read_sources: Arc<[ActorReadSourceBinding]>,
@@ -873,6 +874,11 @@ impl ActorBoundExecution {
         };
         #[cfg(test)]
         test_control::record_apply_deadline(deadline);
+        if let Some(receipt) = &self.invocation.source_creation_receipt {
+            let result = receipt.replay(deadline, cancellation)?;
+            confirmed.store(true, std::sync::atomic::Ordering::Release);
+            return Ok(result);
+        }
         let result =
             self.invocation
                 .actor
@@ -1552,11 +1558,23 @@ fn bind_workspace_invocation_controlled(
                 stage: "no admitted source set could serve as the provider root",
             },
         })?;
+    let source_creation_receipt = (request.tool()
+        == unica_execution::invocation_store::ToolIdentity::Apply
+        && request.arguments().len() == 1)
+        .then(|| {
+            request
+                .arguments()
+                .get("executionToken")
+                .and_then(serde_json::Value::as_str)
+        })
+        .flatten()
+        .and_then(|token| actors.source_creation_receipt(&admitted.actor, token));
     Ok(ActorBoundInvocation {
         tool: request.tool(),
         arguments: request.arguments().clone(),
         response_deadline,
         actor: admitted.actor,
+        source_creation_receipt,
         provider_root,
         read_sources: Arc::from(read_sources),
         declared_source_names,
