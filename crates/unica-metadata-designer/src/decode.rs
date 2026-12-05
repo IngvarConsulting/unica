@@ -125,6 +125,10 @@ pub enum DescriptorPropertyChanges {
     },
     Role(unica_metadata::property_input::RolePropertyChanges),
     WSReference(unica_metadata::property_input::WsReferencePropertyChanges),
+    IntegrationService {
+        address: String,
+        comment: Option<String>,
+    },
     Subsystem(unica_metadata::property_input::SubsystemPropertyChanges),
     Configuration(unica_metadata::property_input::ConfigurationPropertyChanges),
     FormDescriptor(FormDescriptorTarget),
@@ -1468,6 +1472,13 @@ pub fn parse_properties(
         unica_metadata::property_input::PropertiesIntent::LanguageCode { code, comment } => (
             "Languages",
             DescriptorPropertyChanges::LanguageCode { code, comment },
+        ),
+        unica_metadata::property_input::PropertiesIntent::IntegrationService {
+            address,
+            comment,
+        } => (
+            "IntegrationServices",
+            DescriptorPropertyChanges::IntegrationService { address, comment },
         ),
         unica_metadata::property_input::PropertiesIntent::WSReference(values) => {
             crate::ws_reference::validate_location_url(&values.location_url).map_err(

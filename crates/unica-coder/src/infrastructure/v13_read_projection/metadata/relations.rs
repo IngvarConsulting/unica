@@ -114,6 +114,12 @@ pub(super) fn metadata_relations(address: &QualifiedAddress, payload: &Value) ->
             }
         }
     }
+    if let Some(target) = relations
+        .and_then(|relations| relations.get("numerator"))
+        .and_then(Value::as_str)
+    {
+        items.extend(addressed("numerator", target));
+    }
     // Источник события адресует объект, но один адрес даёт разные классы:
     // объект и менеджер справочника, менеджер константы и менеджер её
     // значения. Элемент поэтому несёт `target` — ту же логическую цель, что

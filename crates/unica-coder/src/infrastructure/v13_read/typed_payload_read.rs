@@ -3,6 +3,24 @@
 use super::*;
 
 impl<'a> LogicalViewReadAuthority<'a> {
+    /// The actual owner kind from the same configuration evidence as named reads.
+    pub fn configuration_is_extension(&self, at: &QualifiedAddress) -> Result<bool, ViewError> {
+        let admitted = self.snapshot(at)?;
+        if self.read.configuration_xml_requires_streaming() {
+            return self
+                .streamed_configuration_registration_index(&admitted)
+                .map(|index| index.is_configuration_extension());
+        }
+        self.configuration_payload(&admitted)?["configurationExtensionOwner"]
+            .as_bool()
+            .ok_or_else(|| {
+                ViewError::detailed(
+                    RefusalDetail::SourceUnreadable,
+                    "the configuration owner kind is unavailable",
+                )
+            })
+    }
+
     /// A capability comes from the same retained owner proof as its value,
     /// never from a truncated property projection or a guessed object name.
     pub fn style_item_properties_observation(
@@ -646,6 +664,15 @@ impl<'a> LogicalViewReadAuthority<'a> {
                 })
             })
             .collect::<Vec<_>>();
+        if let Some(declaration) = local.relations.document_numerator.as_ref() {
+            if let Some(value) =
+                self.project_document_numerator(declaration, admitted, &mut unreadable)?
+            {
+                payload
+                    .get_mut("relations")
+                    .expect("serialized metadata relations")["numerator"] = value;
+            }
+        }
         // Без `WriteMode` неизвестно, подчинён ли регистр регистратору: список
         // документов-регистраторов не утверждается ни полным, ни пустым, и
         // узел с ветвью `Relation` называют это пределом. Повреждённое
@@ -755,6 +782,39 @@ impl<'a> LogicalViewReadAuthority<'a> {
             }
         }
         Ok(())
+    }
+
+    fn project_document_numerator(
+        &self,
+        declaration: &unica_metadata::DocumentNumeratorDeclaration,
+        admitted: &ViewSourceSnapshot,
+        unreadable: &mut Vec<Value>,
+    ) -> Result<Option<Value>, ViewError> {
+        use unica_metadata::DocumentNumeratorDeclaration;
+
+        let target = match declaration {
+            DocumentNumeratorDeclaration::Absent => return Ok(Some(Value::Null)),
+            DocumentNumeratorDeclaration::Empty => return Ok(None),
+            DocumentNumeratorDeclaration::Target(target) => target,
+        };
+        let proof = self
+            .ensure_owner_registered(target, admitted)
+            .and_then(|()| {
+                self.read
+                    .verify_document_numerator_descriptor(target, &mut || self.read_checkpoint())
+            });
+        let message = match proof {
+            Ok(()) => return Ok(Some(json!(target))),
+            Err(error) if error.code() == RefusalCode::NotFound => {
+                format!("DocumentNumerator target `{target}` is not registered in this source set")
+            }
+            Err(error) if error.detail() == Some(RefusalDetail::SourceUnreadable) => {
+                format!("DocumentNumerator target `{target}` is unreadable: {error}")
+            }
+            Err(error) => return Err(error),
+        };
+        unreadable.push(json!({"field": "relations.numerator", "message": message}));
+        Ok(None)
     }
 
     pub(super) fn ensure_owner_registered(

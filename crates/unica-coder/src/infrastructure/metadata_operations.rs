@@ -685,6 +685,7 @@ pub(crate) mod medium_tests {
                 declarations: unica_metadata::MetaInfoDeclarations::default(),
                 predefined_code_type: Some("String".to_string()),
                 relations: unica_metadata::MetaRelationsData {
+                    document_numerator: None,
                     content: None,
                     owners: Some(Some(Vec::new())),
                     register_records: Some(Some(Vec::new())),

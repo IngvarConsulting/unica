@@ -236,6 +236,7 @@ impl Default for RegistrationSorter {
 pub struct RegistrationIndex {
     inner: Mutex<RegistrationIndexFiles>,
     count: u64,
+    configuration_extension: bool,
 }
 
 /// Разобранные артефакты корня одного набора исходников: индекс регистраций
@@ -830,7 +831,12 @@ impl RegistrationIndex {
         Ok(Self {
             inner: Mutex::new(RegistrationIndexFiles { data, offsets }),
             count,
+            configuration_extension: false,
         })
+    }
+
+    pub(crate) const fn is_configuration_extension(&self) -> bool {
+        self.configuration_extension
     }
 
     pub fn contains(
@@ -1233,7 +1239,12 @@ pub(crate) fn read_configuration_registration_index(
     checkpoint: &dyn Fn() -> Result<(), ViewError>,
 ) -> Result<RegistrationIndex, ViewError> {
     let state = parse_configuration_owner(file, checkpoint, RootCapture::Registrations)?;
-    RegistrationIndex::from_sorter(state.registrations, checkpoint)
+    let mut index = RegistrationIndex::from_sorter(state.registrations, checkpoint)?;
+    // The properties map keeps even an empty, direct MDClasses marker.
+    index.configuration_extension = state
+        .properties
+        .contains_key(unica_source_designer::owner::CONFIGURATION_EXTENSION_PURPOSE);
+    Ok(index)
 }
 
 /// One parser policy for complete registration reads and the lexical root
@@ -1899,7 +1910,7 @@ fn is_root_property(name: &str) -> bool {
         "Name"
             | "Version"
             | "Vendor"
-            | "ConfigurationExtensionPurpose"
+            | unica_source_designer::owner::CONFIGURATION_EXTENSION_PURPOSE
             | "CompatibilityMode"
             | "DefaultRunMode"
             | "ScriptVariant"

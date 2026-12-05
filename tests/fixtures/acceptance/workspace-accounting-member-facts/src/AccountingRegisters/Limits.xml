@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:bad="urn:test" version="2.20">
+  <AccountingRegister uuid="9b32ee71-8fbc-5498-81c4-c4d9585640ac">
+    <Properties><Name>Limits</Name><ChartOfAccounts>ChartOfAccounts.Ledger</ChartOfAccounts><Correspondence>true</Correspondence></Properties>
+    <ChildObjects>
+      <Dimension uuid="9a393cac-294a-59fd-841e-35972e388b97">
+        <Properties>
+          <Name>OnlyAccounting</Name>
+          <Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>OnlyAccounting title</v8:content></v8:item></Synonym>
+          <Type><v8:Type>cfg:CatalogRef.DimensionItems</v8:Type></Type>
+          <FillChecking>DontCheck</FillChecking>
+          <Balance>false</Balance>
+          <AccountingFlag>ChartOfAccounts.Ledger.AccountingFlag.Currency</AccountingFlag>
+          <ExtDimensionAccountingFlag>ChartOfAccounts.Ledger.ExtDimensionAccountingFlag.Currency</ExtDimensionAccountingFlag>
+        </Properties>
+      </Dimension>
+      <Resource uuid="81f1c0af-864c-50ff-b0d2-b609e4dde651">
+        <Properties>
+          <Name>ExplicitEmpty</Name>
+          <Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>ExplicitEmpty title</v8:content></v8:item></Synonym>
+          <Type><v8:Type>xs:decimal</v8:Type><v8:NumberQualifiers><v8:Digits>15</v8:Digits><v8:FractionDigits>2</v8:FractionDigits><v8:AllowedSign>Any</v8:AllowedSign></v8:NumberQualifiers></Type>
+          <FillChecking>DontCheck</FillChecking>
+          <Balance>false</Balance>
+          <AccountingFlag/>
+          <ExtDimensionAccountingFlag/>
+        </Properties>
+      </Resource>
+      <Resource uuid="fa704680-db06-5fba-9ad1-413fef648944">
+        <Properties>
+          <Name>Damaged</Name>
+          <Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>Damaged title</v8:content></v8:item></Synonym>
+          <Type><v8:Type>xs:decimal</v8:Type><v8:NumberQualifiers><v8:Digits>15</v8:Digits><v8:FractionDigits>2</v8:FractionDigits><v8:AllowedSign>Any</v8:AllowedSign></v8:NumberQualifiers></Type>
+          <FillChecking>DontCheck</FillChecking>
+          <Balance>false</Balance>
+          <AccountingFlag>ChartOfAccounts.Ledger.AccountingFlag.Currency</AccountingFlag><bad:AccountingFlag/>
+          <ExtDimensionAccountingFlag>ChartOfAccounts.Ledger.AccountingFlag.Currency</ExtDimensionAccountingFlag>
+        </Properties>
+      </Resource>
+      <Resource uuid="488f0512-3fbe-58f2-bef1-c0b38fd7e656">
+        <Properties>
+          <Name>Absent</Name>
+          <Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>Absent title</v8:content></v8:item></Synonym>
+          <Type><v8:Type>xs:decimal</v8:Type><v8:NumberQualifiers><v8:Digits>15</v8:Digits><v8:FractionDigits>2</v8:FractionDigits><v8:AllowedSign>Any</v8:AllowedSign></v8:NumberQualifiers></Type>
+          <FillChecking>DontCheck</FillChecking>
+          <Balance>false</Balance>
+        </Properties>
+      </Resource>
+      <Resource uuid="e8b22305-a3d5-5b60-862d-c1849ff22500">
+        <Properties>
+          <Name>DeclaredOnly</Name>
+          <Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>DeclaredOnly title</v8:content></v8:item></Synonym>
+          <Type><v8:Type>xs:decimal</v8:Type><v8:NumberQualifiers><v8:Digits>15</v8:Digits><v8:FractionDigits>2</v8:FractionDigits><v8:AllowedSign>Any</v8:AllowedSign></v8:NumberQualifiers></Type>
+          <FillChecking>DontCheck</FillChecking>
+          <Balance>false</Balance>
+          <AccountingFlag>ChartOfAccounts.Missing.AccountingFlag.Currency</AccountingFlag>
+          <ExtDimensionAccountingFlag>ChartOfAccounts.Ledger.ExtDimensionAccountingFlag.Amount</ExtDimensionAccountingFlag>
+        </Properties>
+      </Resource>
+    </ChildObjects>
+  </AccountingRegister>
+</MetaDataObject>

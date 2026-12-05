@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:bad="urn:test" version="2.20">
+  <Configuration uuid="682cba1e-cb34-5ebb-ac72-767363421677">
+    <Properties><Name>AccountingMemberFacts</Name></Properties>
+    <ChildObjects>
+      <Catalog>DimensionItems</Catalog>
+      <ChartOfAccounts>Ledger</ChartOfAccounts>
+      <InformationRegister>Other</InformationRegister>
+      <AccumulationRegister>Other</AccumulationRegister>
+      <AccountingRegister>Ledger</AccountingRegister>
+      <AccountingRegister>Limits</AccountingRegister>
+    </ChildObjects>
+  </Configuration>
+</MetaDataObject>

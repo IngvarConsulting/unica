@@ -1,0 +1,795 @@
+{
+  "id": "S-1622-document-numerator-relation",
+  "issue": 1622,
+  "area": "Связи документов",
+  "task": "Прочитать объявленную ссылку документа на локальный нумератор через существующую ветвь Relation в двух наборах; сохранить независимые связи и причины ограничений. Управляемые варианты XML 2.20 построены на платформенных Orders и Sales.",
+  "workspace": "tests/fixtures/acceptance/workspace-document-numerator-relation",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": [
+        "ok"
+      ],
+      "assertions": [],
+      "captures": {
+        "file0": {
+          "file": "other/AccumulationRegisters/Остатки.xml",
+          "kind": "sha256"
+        },
+        "file1": {
+          "file": "other/Configuration.xml",
+          "kind": "sha256"
+        },
+        "file2": {
+          "file": "other/DocumentNumerators/OnlyOther.xml",
+          "kind": "sha256"
+        },
+        "file3": {
+          "file": "other/DocumentNumerators/Sales.xml",
+          "kind": "sha256"
+        },
+        "file4": {
+          "file": "other/Documents/Orders.xml",
+          "kind": "sha256"
+        },
+        "file5": {
+          "file": "other/Languages/Русский.xml",
+          "kind": "sha256"
+        },
+        "file6": {
+          "file": "src/AccumulationRegisters/Остатки.xml",
+          "kind": "sha256"
+        },
+        "file7": {
+          "file": "src/Configuration.xml",
+          "kind": "sha256"
+        },
+        "file8": {
+          "file": "src/DocumentNumerators/Forged.xml",
+          "kind": "sha256"
+        },
+        "file9": {
+          "file": "src/DocumentNumerators/OnlyOther.xml",
+          "kind": "sha256"
+        },
+        "file10": {
+          "file": "src/DocumentNumerators/Sales.xml",
+          "kind": "sha256"
+        },
+        "file11": {
+          "file": "src/Documents/Empty.xml",
+          "kind": "sha256"
+        },
+        "file12": {
+          "file": "src/Documents/Forged.xml",
+          "kind": "sha256"
+        },
+        "file13": {
+          "file": "src/Documents/Forgotten.xml",
+          "kind": "sha256"
+        },
+        "file14": {
+          "file": "src/Documents/Malformed.xml",
+          "kind": "sha256"
+        },
+        "file15": {
+          "file": "src/Documents/Missing.xml",
+          "kind": "sha256"
+        },
+        "file16": {
+          "file": "src/Documents/Orders.xml",
+          "kind": "sha256"
+        },
+        "file17": {
+          "file": "src/Documents/Qualified.xml",
+          "kind": "sha256"
+        },
+        "file18": {
+          "file": "src/Documents/Unavailable.xml",
+          "kind": "sha256"
+        },
+        "file19": {
+          "file": "src/Languages/Русский.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "path": "src/Documents/Orders.xml"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Document.Orders"
+        }
+      ],
+      "captures": {
+        "maindoc": {
+          "pointer": "/data/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.maindoc"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Numerator",
+          "eq": "DocumentNumerator.Sales"
+        },
+        {
+          "pointer": "/data/props/NumberLength",
+          "eq": 9
+        },
+        {
+          "pointer": "/data/branches/6/at",
+          "eq": "main:Document.Orders.Relation"
+        },
+        {
+          "pointer": "/data/branches/6/count",
+          "eq": 3
+        }
+      ],
+      "captures": {
+        "mainrelation": {
+          "pointer": "/data/branches/6/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.mainrelation",
+        "limit": 1
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 3
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "registerRecord",
+              "at": "main:AccumulationRegister.Остатки",
+              "kind": "AccumulationRegister"
+            }
+          ]
+        }
+      ],
+      "captures": {
+        "maincursor1": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.mainrelation",
+        "limit": 1,
+        "cursor": "$capture.maincursor1"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 3
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "inputByString",
+              "at": "main:Document.Orders.StandardAttribute.Number",
+              "kind": "StandardAttribute"
+            }
+          ]
+        }
+      ],
+      "captures": {
+        "maincursor2": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.mainrelation",
+        "limit": 1,
+        "cursor": "$capture.maincursor2"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 3
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "numerator",
+              "at": "main:DocumentNumerator.Sales",
+              "kind": "DocumentNumerator"
+            }
+          ]
+        },
+        {
+          "pointer": "/cursor",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "mainnumerator": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.mainnumerator"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:DocumentNumerator.Sales"
+        },
+        {
+          "pointer": "/data/props/NumberLength",
+          "eq": 11
+        }
+      ]
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "path": "other/Documents/Orders.xml"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "other:Document.Orders"
+        }
+      ],
+      "captures": {
+        "otherdoc": {
+          "pointer": "/data/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.otherdoc"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Numerator",
+          "eq": "DocumentNumerator.Sales"
+        },
+        {
+          "pointer": "/data/props/NumberLength",
+          "eq": 9
+        },
+        {
+          "pointer": "/data/branches/6/at",
+          "eq": "other:Document.Orders.Relation"
+        },
+        {
+          "pointer": "/data/branches/6/count",
+          "eq": 3
+        }
+      ],
+      "captures": {
+        "otherrelation": {
+          "pointer": "/data/branches/6/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.otherrelation",
+        "limit": 1
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 3
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "registerRecord",
+              "at": "other:AccumulationRegister.Остатки",
+              "kind": "AccumulationRegister"
+            }
+          ]
+        }
+      ],
+      "captures": {
+        "othercursor1": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.otherrelation",
+        "limit": 1,
+        "cursor": "$capture.othercursor1"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 3
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "inputByString",
+              "at": "other:Document.Orders.StandardAttribute.Number",
+              "kind": "StandardAttribute"
+            }
+          ]
+        }
+      ],
+      "captures": {
+        "othercursor2": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.otherrelation",
+        "limit": 1,
+        "cursor": "$capture.othercursor2"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 3
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "numerator",
+              "at": "other:DocumentNumerator.Sales",
+              "kind": "DocumentNumerator"
+            }
+          ]
+        },
+        {
+          "pointer": "/cursor",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "othernumerator": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.othernumerator"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "other:DocumentNumerator.Sales"
+        },
+        {
+          "pointer": "/data/props/NumberLength",
+          "eq": 12
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Empty.Relation"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "registerRecord",
+              "at": "main:AccumulationRegister.Остатки",
+              "kind": "AccumulationRegister"
+            },
+            {
+              "relation": "inputByString",
+              "at": "main:Document.Empty.StandardAttribute.Number",
+              "kind": "StandardAttribute"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Missing.Relation"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "registerRecord",
+              "at": "main:AccumulationRegister.Остатки",
+              "kind": "AccumulationRegister"
+            },
+            {
+              "relation": "inputByString",
+              "at": "main:Document.Missing.StandardAttribute.Number",
+              "kind": "StandardAttribute"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.numerator is absent; the relation list may be incomplete"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Malformed.Relation"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "registerRecord",
+              "at": "main:AccumulationRegister.Остатки",
+              "kind": "AccumulationRegister"
+            },
+            {
+              "relation": "inputByString",
+              "at": "main:Document.Malformed.StandardAttribute.Number",
+              "kind": "StandardAttribute"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.numerator не прочитано: Document Numerator declaration is malformed"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Unavailable.Relation"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "registerRecord",
+              "at": "main:AccumulationRegister.Остатки",
+              "kind": "AccumulationRegister"
+            },
+            {
+              "relation": "inputByString",
+              "at": "main:Document.Unavailable.StandardAttribute.Number",
+              "kind": "StandardAttribute"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.numerator не прочитано: DocumentNumerator target `DocumentNumerator.OnlyOther` is not registered in this source set"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Forgotten.Relation"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "registerRecord",
+              "at": "main:AccumulationRegister.Остатки",
+              "kind": "AccumulationRegister"
+            },
+            {
+              "relation": "inputByString",
+              "at": "main:Document.Forgotten.StandardAttribute.Number",
+              "kind": "StandardAttribute"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.numerator не прочитано: DocumentNumerator target `DocumentNumerator.Ghost` is unreadable: descriptor is absent"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Forged.Relation"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "registerRecord",
+              "at": "main:AccumulationRegister.Остатки",
+              "kind": "AccumulationRegister"
+            },
+            {
+              "relation": "inputByString",
+              "at": "main:Document.Forged.StandardAttribute.Number",
+              "kind": "StandardAttribute"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.numerator не прочитано: DocumentNumerator target `DocumentNumerator.Forged` is unreadable: descriptor identity does not match"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Qualified.Relation"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "registerRecord",
+              "at": "main:AccumulationRegister.Остатки",
+              "kind": "AccumulationRegister"
+            },
+            {
+              "relation": "inputByString",
+              "at": "main:Document.Qualified.StandardAttribute.Number",
+              "kind": "StandardAttribute"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.numerator не прочитано: Document Numerator declaration is malformed"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Orders.Relation.Missing"
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "not_found: the relation branch lists targets; read the target at its own address",
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "not_found"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "other/AccumulationRegisters/Остатки.xml",
+          "kind": "sha256",
+          "eq": "$capture.file0"
+        },
+        {
+          "path": "other/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.file1"
+        },
+        {
+          "path": "other/DocumentNumerators/OnlyOther.xml",
+          "kind": "sha256",
+          "eq": "$capture.file2"
+        },
+        {
+          "path": "other/DocumentNumerators/Sales.xml",
+          "kind": "sha256",
+          "eq": "$capture.file3"
+        },
+        {
+          "path": "other/Documents/Orders.xml",
+          "kind": "sha256",
+          "eq": "$capture.file4"
+        },
+        {
+          "path": "other/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.file5"
+        },
+        {
+          "path": "src/AccumulationRegisters/Остатки.xml",
+          "kind": "sha256",
+          "eq": "$capture.file6"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.file7"
+        },
+        {
+          "path": "src/DocumentNumerators/Forged.xml",
+          "kind": "sha256",
+          "eq": "$capture.file8"
+        },
+        {
+          "path": "src/DocumentNumerators/OnlyOther.xml",
+          "kind": "sha256",
+          "eq": "$capture.file9"
+        },
+        {
+          "path": "src/DocumentNumerators/Sales.xml",
+          "kind": "sha256",
+          "eq": "$capture.file10"
+        },
+        {
+          "path": "src/Documents/Empty.xml",
+          "kind": "sha256",
+          "eq": "$capture.file11"
+        },
+        {
+          "path": "src/Documents/Forged.xml",
+          "kind": "sha256",
+          "eq": "$capture.file12"
+        },
+        {
+          "path": "src/Documents/Forgotten.xml",
+          "kind": "sha256",
+          "eq": "$capture.file13"
+        },
+        {
+          "path": "src/Documents/Malformed.xml",
+          "kind": "sha256",
+          "eq": "$capture.file14"
+        },
+        {
+          "path": "src/Documents/Missing.xml",
+          "kind": "sha256",
+          "eq": "$capture.file15"
+        },
+        {
+          "path": "src/Documents/Orders.xml",
+          "kind": "sha256",
+          "eq": "$capture.file16"
+        },
+        {
+          "path": "src/Documents/Qualified.xml",
+          "kind": "sha256",
+          "eq": "$capture.file17"
+        },
+        {
+          "path": "src/Documents/Unavailable.xml",
+          "kind": "sha256",
+          "eq": "$capture.file18"
+        },
+        {
+          "path": "src/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.file19"
+        }
+      ]
+    }
+  ]
+}

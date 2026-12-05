@@ -1,0 +1,809 @@
+{
+  "id": "S-1678-integration-service-address",
+  "issue": 1678,
+  "area": "Метаданные",
+  "workspace": "tests/fixtures/acceptance/workspace-integration-service-address",
+  "task": "У существующего сервиса интеграции обнаружить точную строку адреса и её закрытый контракт. Назначить, заменить и очистить адрес сохранённым executionToken. Сверить XML, повтор без записи, отказ устаревшего плана, регистрацию и модуль.",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/effectiveSourceSet",
+          "eq": "main"
+        }
+      ],
+      "captures": {
+        "configuration": {
+          "file": "src/Configuration.xml",
+          "kind": "sha256"
+        },
+        "module": {
+          "file": "src/IntegrationServices/Probe/Ext/Module.bsl",
+          "kind": "sha256"
+        },
+        "before": {
+          "file": "src/IntegrationServices/Probe.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:IntegrationService"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:IntegrationService.Probe"
+        }
+      ],
+      "captures": {
+        "owner": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.owner"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:IntegrationService.Probe"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "IntegrationService"
+        },
+        {
+          "pointer": "/data/props/ExternalIntegrationServiceAddress",
+          "eq": ""
+        },
+        {
+          "pointer": "/data/can",
+          "contains": {
+            "op": "props.set",
+            "args": "values"
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:IntegrationService.Probe.Can.props.set"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties",
+          "eq": {
+            "ExternalIntegrationServiceAddress": {
+              "type": "string"
+            },
+            "Comment": {
+              "type": "string"
+            },
+            "comment": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/additionalProperties",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:IntegrationService.Probe.Props.ExternalIntegrationServiceAddress"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/ExternalIntegrationServiceAddress",
+          "eq": ""
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.owner",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "ExternalIntegrationServiceAddress": false
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/IntegrationServices/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.before"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.configuration"
+        },
+        {
+          "path": "src/IntegrationServices/Probe/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.module"
+        }
+      ],
+      "refusal": "bad_value: expected \"string\""
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.owner",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "ExternalIntegrationServiceAddress": "https://example.invalid/control\u0001"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/IntegrationServices/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.before"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.configuration"
+        },
+        {
+          "path": "src/IntegrationServices/Probe/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.module"
+        }
+      ],
+      "refusal": "bad_value: ExternalIntegrationServiceAddress must contain only XML 1.0 characters"
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Configuration",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "ExternalIntegrationServiceAddress": "https://example.invalid/first?x=1&more=<Ю>\r\n"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/IntegrationServices/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.before"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.configuration"
+        },
+        {
+          "path": "src/IntegrationServices/Probe/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.module"
+        }
+      ],
+      "refusal": "bad_value: unknown field `ExternalIntegrationServiceAddress`"
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.owner",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "ExternalIntegrationServiceAddress": "https://example.invalid/first?x=1&more=<Ю>\r\n"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "captures": {
+        "first": {
+          "pointer": "/data/executionToken"
+        }
+      },
+      "fileAssertions": [
+        {
+          "path": "src/IntegrationServices/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.before"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.configuration"
+        },
+        {
+          "path": "src/IntegrationServices/Probe/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.module"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.first"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "captures": {
+        "afterFirst": {
+          "file": "src/IntegrationServices/Probe.xml",
+          "kind": "sha256"
+        }
+      },
+      "fileAssertions": [
+        {
+          "path": "src/IntegrationServices/Probe.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}IntegrationService/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}ExternalIntegrationServiceAddress",
+          "eq": [
+            "https://example.invalid/first?x=1&more=<Ю>\r\n"
+          ]
+        },
+        {
+          "path": "src/IntegrationServices/Probe.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}IntegrationService[@uuid='b9cb5b1d-2bb2-5bc6-8bc7-fdedbe1c47eb']/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Name",
+          "eq": [
+            "Probe"
+          ]
+        },
+        {
+          "path": "src/IntegrationServices/Probe.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}IntegrationService/{http://v8.1c.ru/8.3/MDClasses}InternalInfo/{http://v8.1c.ru/8.3/xcf/readable}GeneratedType/{http://v8.1c.ru/8.3/xcf/readable}TypeId",
+          "eq": [
+            "1a5e79a5-d970-50b0-961a-0cffbfbe22bb"
+          ]
+        },
+        {
+          "path": "src/IntegrationServices/Probe.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}IntegrationService/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Comment",
+          "eq": [
+            ""
+          ]
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.configuration"
+        },
+        {
+          "path": "src/IntegrationServices/Probe/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.module"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.owner"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/ExternalIntegrationServiceAddress",
+          "eq": "https://example.invalid/first?x=1&more=<Ю>\r\n"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.owner",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "ExternalIntegrationServiceAddress": "https://example.invalid/first?x=1&more=<Ю>\r\n"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 0
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/IntegrationServices/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.afterFirst"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.configuration"
+        },
+        {
+          "path": "src/IntegrationServices/Probe/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.module"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.owner",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "ExternalIntegrationServiceAddress": "https://example.invalid/obsolete"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "captures": {
+        "stale": {
+          "pointer": "/data/executionToken"
+        }
+      },
+      "fileAssertions": [
+        {
+          "path": "src/IntegrationServices/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.afterFirst"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.configuration"
+        },
+        {
+          "path": "src/IntegrationServices/Probe/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.module"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.owner",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "ExternalIntegrationServiceAddress": "https://example.invalid/second"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "captures": {
+        "second": {
+          "pointer": "/data/executionToken"
+        }
+      },
+      "fileAssertions": [
+        {
+          "path": "src/IntegrationServices/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.afterFirst"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.configuration"
+        },
+        {
+          "path": "src/IntegrationServices/Probe/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.module"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.second"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "captures": {
+        "afterSecond": {
+          "file": "src/IntegrationServices/Probe.xml",
+          "kind": "sha256"
+        }
+      },
+      "fileAssertions": [
+        {
+          "path": "src/IntegrationServices/Probe.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}IntegrationService/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}ExternalIntegrationServiceAddress",
+          "eq": [
+            "https://example.invalid/second"
+          ]
+        },
+        {
+          "path": "src/IntegrationServices/Probe.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}IntegrationService[@uuid='b9cb5b1d-2bb2-5bc6-8bc7-fdedbe1c47eb']/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Name",
+          "eq": [
+            "Probe"
+          ]
+        },
+        {
+          "path": "src/IntegrationServices/Probe.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}IntegrationService/{http://v8.1c.ru/8.3/MDClasses}InternalInfo/{http://v8.1c.ru/8.3/xcf/readable}GeneratedType/{http://v8.1c.ru/8.3/xcf/readable}TypeId",
+          "eq": [
+            "1a5e79a5-d970-50b0-961a-0cffbfbe22bb"
+          ]
+        },
+        {
+          "path": "src/IntegrationServices/Probe.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}IntegrationService/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Comment",
+          "eq": [
+            ""
+          ]
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.configuration"
+        },
+        {
+          "path": "src/IntegrationServices/Probe/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.module"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.owner"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/ExternalIntegrationServiceAddress",
+          "eq": "https://example.invalid/second"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.stale"
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "stale_revision"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/IntegrationServices/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.afterSecond"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.configuration"
+        },
+        {
+          "path": "src/IntegrationServices/Probe/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.module"
+        }
+      ],
+      "refusal": "stale_revision: retained apply preimage changed: IntegrationServices/Probe.xml; input `IntegrationServices/Probe.xml`: source write target; the plan retains its original state "
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.owner",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "ExternalIntegrationServiceAddress": ""
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "captures": {
+        "clear": {
+          "pointer": "/data/executionToken"
+        }
+      },
+      "fileAssertions": [
+        {
+          "path": "src/IntegrationServices/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.afterSecond"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.configuration"
+        },
+        {
+          "path": "src/IntegrationServices/Probe/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.module"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.clear"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/IntegrationServices/Probe.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}IntegrationService/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}ExternalIntegrationServiceAddress",
+          "eq": [
+            ""
+          ]
+        },
+        {
+          "path": "src/IntegrationServices/Probe.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}IntegrationService[@uuid='b9cb5b1d-2bb2-5bc6-8bc7-fdedbe1c47eb']/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Name",
+          "eq": [
+            "Probe"
+          ]
+        },
+        {
+          "path": "src/IntegrationServices/Probe.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}IntegrationService/{http://v8.1c.ru/8.3/MDClasses}InternalInfo/{http://v8.1c.ru/8.3/xcf/readable}GeneratedType/{http://v8.1c.ru/8.3/xcf/readable}TypeId",
+          "eq": [
+            "1a5e79a5-d970-50b0-961a-0cffbfbe22bb"
+          ]
+        },
+        {
+          "path": "src/IntegrationServices/Probe.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}IntegrationService/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Comment",
+          "eq": [
+            ""
+          ]
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.configuration"
+        },
+        {
+          "path": "src/IntegrationServices/Probe/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.module"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:IntegrationService.Probe.Props.ExternalIntegrationServiceAddress"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/ExternalIntegrationServiceAddress",
+          "eq": ""
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/IntegrationServices/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.before"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.configuration"
+        },
+        {
+          "path": "src/IntegrationServices/Probe/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.module"
+        }
+      ]
+    }
+  ]
+}

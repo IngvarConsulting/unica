@@ -2,6 +2,7 @@
 
 use crate::descriptor_operations::{
     DescriptorProperty, DescriptorPropertyKind, PropertiesOperation, PropertiesSite,
+    EXTERNAL_INTEGRATION_SERVICE_ADDRESS,
 };
 use crate::request::{json_u32, parse_property_changes};
 use crate::{MetaPropertyChanges, MetaPropertyValueKind, METADATA_PROPERTY_SPECS};
@@ -92,6 +93,10 @@ pub enum PropertiesIntent {
     },
     Role(RolePropertyChanges),
     WSReference(WsReferencePropertyChanges),
+    IntegrationService {
+        address: String,
+        comment: Option<String>,
+    },
     Subsystem(SubsystemPropertyChanges),
     Configuration(ConfigurationPropertyChanges),
     FormDescriptor(FormDescriptorPropertyChanges),
@@ -868,6 +873,37 @@ fn decode_with_contract(
                                 invalid(&values_path, "Comment or LanguageCode is required")
                             })?,
                         },
+                    }
+                }
+                PropertiesSite::IntegrationService => {
+                    let comment = values_reader.string(DescriptorProperty::Comment)?;
+                    if let Some(value) =
+                        values_reader.field(EXTERNAL_INTEGRATION_SERVICE_ADDRESS, false)?
+                    {
+                        let path = format!("{values_path}.{EXTERNAL_INTEGRATION_SERVICE_ADDRESS}");
+                        let address = value
+                            .as_str()
+                            .ok_or_else(|| invalid(&path, "address must be a string"))?;
+                        if !address
+                            .chars()
+                            .all(crate::properties::is_xml_text_character)
+                        {
+                            return Err(invalid(path, "ExternalIntegrationServiceAddress must contain only XML 1.0 characters"));
+                        }
+                        PropertiesIntent::IntegrationService {
+                            address: address.to_string(),
+                            comment,
+                        }
+                    } else {
+                        PropertiesIntent::CommentOnly {
+                            kind: unica_address::address::NodeKind::IntegrationService,
+                            comment: comment.ok_or_else(|| {
+                                invalid(
+                                    &values_path,
+                                    "ExternalIntegrationServiceAddress or Comment is required",
+                                )
+                            })?,
+                        }
                     }
                 }
                 PropertiesSite::WSReference => {
