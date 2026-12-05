@@ -143,6 +143,35 @@ fn extension_update_seals_the_source_baseline_and_replays_the_saved_publication(
     fs::write(&svg, &windows_svg).unwrap();
     let installed = tree_snapshot(&target);
 
+    let manual = sandbox.path().join("manual-workspace");
+    for path in ["base", "delivery", "imports"] {
+        fs::create_dir_all(manual.join(path)).unwrap();
+    }
+    write_configuration(&manual.join("base"), "Base", CONFIGURATIONS[0].1);
+    fs::write(
+        manual.join("v8project.yaml"),
+        b"format: DESIGNER\nsource-set:\n  - {name: Base, type: CONFIGURATION, path: base}\n  - {name: Delivery, type: EXTENSION, path: delivery, dependsOn: [Base]}\n",
+    )
+    .unwrap();
+    for (relative, bytes) in &installed {
+        let path = manual.join("delivery").join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+    fs::copy(&incoming, manual.join("imports/new.cfe")).unwrap();
+    let before_manual = tree_snapshot(&manual);
+    let missing_baseline = apply(&daemon, &owner, &manual, request("imports/new.cfe"));
+    assert_eq!(missing_baseline.diagnostics[0]["code"], "invalid_state");
+    assert_eq!(missing_baseline.diagnostics[1]["code"], "baseline_required");
+    assert_eq!(
+        missing_baseline.diagnostics[1]["at"],
+        "ops[0].args.values.baseline"
+    );
+    assert!(missing_baseline
+        .data
+        .is_none_or(|data| data.get("executionToken").is_none()));
+    assert_eq!(tree_snapshot(&manual), before_manual);
+
     let wrong_uuid = submit(request("imports/another.cfe"));
     assert_eq!(wrong_uuid.diagnostics[0]["code"], "conflict");
     let introduces_support = submit(request("imports/support.cfe"));
@@ -160,6 +189,26 @@ fn extension_update_seals_the_source_baseline_and_replays_the_saved_publication(
     fs::write(&edited, b"// local changes").unwrap();
     let refused = submit(request("imports/new.cfe"));
     assert_eq!(refused.diagnostics[0]["code"], "conflict");
+    assert_eq!(refused.diagnostics[1]["code"], "extension_source_conflict");
+    assert_eq!(refused.diagnostics[1]["at"], "ops[0].args.values.baseline");
+    assert!(refused
+        .data
+        .is_none_or(|data| data.get("executionToken").is_none()));
+    let refused_with_baseline = submit(
+        json!({"at":"Delivery:Configuration","ops":[{"op":"extension.update","args":{"values":{"input":"imports/new.cfe","baseline":"imports/old.cfe"}}}]}),
+    );
+    assert_eq!(refused_with_baseline.diagnostics[0]["code"], "conflict");
+    assert_eq!(
+        refused_with_baseline.diagnostics[1]["code"],
+        "extension_source_conflict"
+    );
+    assert_eq!(
+        refused_with_baseline.diagnostics[1]["at"],
+        "ops[0].args.values.baseline"
+    );
+    assert!(refused_with_baseline
+        .data
+        .is_none_or(|data| data.get("executionToken").is_none()));
     assert_eq!(fs::read(&edited).unwrap(), b"// local changes");
     fs::write(
         &edited,

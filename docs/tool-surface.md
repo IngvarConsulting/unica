@@ -73,6 +73,7 @@ Install selected pinned dependencies in the managed cache and return their verif
 | Аргумент | Тип | Обяз. | Описание |
 | --- | --- | --- | --- |
 | `components` | array | да | One or more component IDs. Unica selects each version and checksum. |
+| `version` | string | нет | Exact YAxUnit release version on record in this Unica package. Only accepted with components ["yaxunit"]. Omit to install the default pinned version. |
 
 **Результат сейчас:** Устанавливает выбранные компоненты по пинам в кэш. При долгой установке ответ даёт задание MCP или квитанцию для unica.task.result. В итоге data.components сообщает компонент, версию, путь, SHA‑256 и признак использования кэша. Состояние Vanessa и YAxUnit и точный вызов для установки доступны в data.dependencies и next ответа unica.view без аргументов. (отвечают типизированным `data`)
 
