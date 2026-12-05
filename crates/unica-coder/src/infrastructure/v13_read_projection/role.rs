@@ -27,6 +27,12 @@ pub(super) fn project_role(
     let objects = role_objects(payload)?;
     if suffix.is_empty() {
         let mut props = platform_scalar_props(payload, ROLE_PLATFORM_PROPS);
+        if payload.get("rightsAbsent").and_then(Value::as_bool) == Some(true) {
+            props.insert(
+                "content".to_string(),
+                json!(super::super::v13_read::ABSENT_ROLE_CONTENT),
+            );
+        }
         // Свойство длиннее предела не пропадает молча: предел называет
         // адрес, по которому он читается целиком.
         let mut limits = dropped_by_size(payload, &props, address, |probe| {

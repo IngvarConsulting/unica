@@ -433,6 +433,17 @@ impl<'a> LogicalViewReadAuthority<'a> {
                 ));
             }
         }
+        if route.reader() == LogicalReader::Role && at.segments().len() > 1 {
+            let target = route.reader_metadata_path().ok_or_else(|| {
+                ViewError::new(RefusalCode::NotFound, "role rights route has no target")
+            })?;
+            if !self.read.attached_resource_exists(target, "Rights.xml")? {
+                return Err(ViewError::new(
+                    RefusalCode::NotFound,
+                    "the local Rights.xml source file does not exist",
+                ));
+            }
+        }
         if route.reader() == LogicalReader::Form {
             let target = route
                 .reader_metadata_path()
@@ -1257,6 +1268,7 @@ fn child_parent_reason(at: &QualifiedAddress) -> Option<String> {
 
 /// Значение `props.content` узла, чьё содержимое расширение не несёт.
 pub const INHERITED_CONTENT: &str = "inherited";
+pub(super) const ABSENT_ROLE_CONTENT: &str = "absent";
 
 /// Узел заимствованного объекта без своего сопутствующего файла.
 ///

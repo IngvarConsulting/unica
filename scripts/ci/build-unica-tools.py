@@ -408,6 +408,7 @@ def safe_archive_member(name: str, *, archive: str) -> str:
     if (
         not name
         or "\\" in name
+        or "\x00" in name
         or name.startswith("/")
         or any(part in ("", ".", "..") for part in parts)
         or re.match(r"^[A-Za-z]:", name)
@@ -441,6 +442,13 @@ def read_upstream_archive(path: Path, *, asset_name: str, binary: str) -> list[t
     else:
         with zipfile.ZipFile(path) as archive:
             for info in archive.infolist():
+                # ZipInfo.filename can already have replaced a separator or
+                # dropped bytes after a NUL. Check the original ZIP name first.
+                original_name = info.orig_filename
+                name = safe_archive_member(original_name.removesuffix("/"), archive=asset_name)
+                # The Unicode path extra field can select a different name.
+                if info.filename != original_name:
+                    name = safe_archive_member(info.filename.removesuffix("/"), archive=asset_name)
                 if info.is_dir():
                     continue
                 # Режим Unix есть только у записей, созданных под Unix (3) или
@@ -448,13 +456,12 @@ def read_upstream_archive(path: Path, *, asset_name: str, binary: str) -> list[t
                 unix_mode = info.external_attr >> 16 if info.create_system in (3, 19) else 0
                 if stat.S_IFMT(unix_mode) not in (0, stat.S_IFREG):
                     raise SystemExit(
-                        f"upstream archive {asset_name} has non-regular member {info.filename!r}"
+                        f"upstream archive {asset_name} has non-regular member {name!r}"
                     )
                 if info.flag_bits & 0x1:
                     raise SystemExit(
-                        f"upstream archive {asset_name} member {info.filename!r} is encrypted"
+                        f"upstream archive {asset_name} member {name!r} is encrypted"
                     )
-                name = safe_archive_member(info.filename, archive=asset_name)
                 executable = bool(unix_mode & 0o111)
                 members.append((name, archive.read(info), executable))
     names = [name for name, _, _ in members]
