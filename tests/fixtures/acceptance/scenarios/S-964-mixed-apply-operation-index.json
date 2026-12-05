@@ -1,0 +1,277 @@
+{
+  "id": "S-964-mixed-apply-operation-index",
+  "issue": 964,
+  "area": "Планирование изменений",
+  "task": "Убедиться, что поздний отказ Code или XDTO называет исходный индекс операции смешанного apply, в том числе у повторного блока Code. После отказа исходники и кеш не публикуются, токен исполнения не выдаётся.",
+  "workspace": "tests/fixtures/acceptance/workspace",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Валюты"
+      },
+      "expect": [
+        "ok"
+      ],
+      "captures": {
+        "catalog": {
+          "file": "src/Catalogs/Валюты.xml",
+          "kind": "sha256"
+        },
+        "module": {
+          "file": "src/Catalogs/Валюты/Ext/ObjectModule.bsl",
+          "kind": "sha256"
+        },
+        "package": {
+          "file": "src/XDTOPackages/EnterpriseData_1_17_3.xml",
+          "kind": "sha256"
+        },
+        "packageData": {
+          "file": "src/XDTOPackages/EnterpriseData_1_17_3/Ext/Package.bin",
+          "kind": "sha256"
+        }
+      },
+      "fileAssertions": [
+        {
+          "path": ".build/unica",
+          "kind": "exists",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Catalog.Валюты",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "Comment": "verified staged text"
+              }
+            }
+          },
+          {
+            "op": "code.replace",
+            "args": {
+              "at": "main:Catalog.Валюты.Module.Object.Method.НетТакогоМетода",
+              "text": "Процедура МетодПроверки()\nКонецПроцедуры\n"
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "not_found: BSL address cannot identify one stable writable node",
+      "assertions": [
+        {
+          "pointer": "/at",
+          "eq": "ops[1].args.at"
+        },
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "not_found"
+        },
+        {
+          "pointer": "/diagnostics/0/outcome",
+          "eq": "fixCall"
+        },
+        {
+          "pointer": "/diagnostics/1",
+          "absent": true
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Catalogs/Валюты.xml",
+          "kind": "sha256",
+          "eq": "$capture.catalog"
+        },
+        {
+          "path": "src/Catalogs/Валюты/Ext/ObjectModule.bsl",
+          "kind": "sha256",
+          "eq": "$capture.module"
+        },
+        {
+          "path": "src/XDTOPackages/EnterpriseData_1_17_3.xml",
+          "kind": "sha256",
+          "eq": "$capture.package"
+        },
+        {
+          "path": "src/XDTOPackages/EnterpriseData_1_17_3/Ext/Package.bin",
+          "kind": "sha256",
+          "eq": "$capture.packageData"
+        },
+        {
+          "path": ".build/unica",
+          "kind": "exists",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:XDTOPackage.EnterpriseData_1_17_3",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "Comment": "verified staged text"
+              }
+            }
+          },
+          {
+            "op": "type.remove",
+            "args": {
+              "at": "main:XDTOPackage.EnterpriseData_1_17_3.Type.NoSuchType"
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "not_found: XDTO writer rejected the typed operation",
+      "assertions": [
+        {
+          "pointer": "/at",
+          "eq": "ops[1].args.at"
+        },
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "not_found"
+        },
+        {
+          "pointer": "/diagnostics/0/outcome",
+          "eq": "fixCall"
+        },
+        {
+          "pointer": "/diagnostics/1",
+          "absent": true
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Catalogs/Валюты.xml",
+          "kind": "sha256",
+          "eq": "$capture.catalog"
+        },
+        {
+          "path": "src/Catalogs/Валюты/Ext/ObjectModule.bsl",
+          "kind": "sha256",
+          "eq": "$capture.module"
+        },
+        {
+          "path": "src/XDTOPackages/EnterpriseData_1_17_3.xml",
+          "kind": "sha256",
+          "eq": "$capture.package"
+        },
+        {
+          "path": "src/XDTOPackages/EnterpriseData_1_17_3/Ext/Package.bin",
+          "kind": "sha256",
+          "eq": "$capture.packageData"
+        },
+        {
+          "path": ".build/unica",
+          "kind": "exists",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Catalog.Валюты",
+        "ops": [
+          {
+            "op": "code.insert",
+            "args": {
+              "at": "main:Catalog.Валюты.Module.Object",
+              "text": "// isolated staged code edit"
+            }
+          },
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "Comment": "verified staged text"
+              }
+            }
+          },
+          {
+            "op": "code.replace",
+            "args": {
+              "at": "main:Catalog.Валюты.Module.Object.Method.НетТакогоМетода",
+              "text": "Процедура МетодПроверки()\nКонецПроцедуры\n"
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "not_found: BSL address cannot identify one stable writable node",
+      "assertions": [
+        {
+          "pointer": "/at",
+          "eq": "ops[2].args.at"
+        },
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "not_found"
+        },
+        {
+          "pointer": "/diagnostics/0/outcome",
+          "eq": "fixCall"
+        },
+        {
+          "pointer": "/diagnostics/1",
+          "absent": true
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Catalogs/Валюты.xml",
+          "kind": "sha256",
+          "eq": "$capture.catalog"
+        },
+        {
+          "path": "src/Catalogs/Валюты/Ext/ObjectModule.bsl",
+          "kind": "sha256",
+          "eq": "$capture.module"
+        },
+        {
+          "path": "src/XDTOPackages/EnterpriseData_1_17_3.xml",
+          "kind": "sha256",
+          "eq": "$capture.package"
+        },
+        {
+          "path": "src/XDTOPackages/EnterpriseData_1_17_3/Ext/Package.bin",
+          "kind": "sha256",
+          "eq": "$capture.packageData"
+        },
+        {
+          "path": ".build/unica",
+          "kind": "exists",
+          "eq": false
+        }
+      ]
+    }
+  ]
+}

@@ -229,7 +229,7 @@ fn project_health_rejects_nonregular_staged_resource() {
 #[test]
 fn project_health_repository_policy_parsers_require_complete_nul_protocols() {
     let attributes = parse_attribute_records(
-        "src/A.xml\0text\0set\0src/A.xml\0eol\0lf\0src/A.xml\0filter\0unspecified\0",
+        "src/A.xml\0text\0set\0src/A.xml\0eol\0lf\0src/A.xml\0filter\0unspecified\0src/A.xml\0diff\0unspecified\0src/A.xml\0merge\0unspecified\0",
         &["src/A.xml".into()],
     )
     .unwrap();
@@ -248,7 +248,7 @@ fn project_health_repository_policy_parsers_require_complete_nul_protocols() {
 
 #[test]
 fn repository_policy_parsers_honor_cooperative_checkpoint() {
-    let attributes = "src/A.xml\0text\0set\0src/A.xml\0eol\0lf\0src/A.xml\0filter\0unspecified\0";
+    let attributes = "src/A.xml\0text\0set\0src/A.xml\0eol\0lf\0src/A.xml\0filter\0unspecified\0src/A.xml\0diff\0unspecified\0src/A.xml\0merge\0unspecified\0";
     let mut attribute_checkpoints = 0;
     let attribute_error = super::parse_attribute_records_with_checkpoint(
         attributes,
@@ -303,7 +303,7 @@ fn repository_policy_parsers_honor_cooperative_checkpoint() {
 
 #[test]
 fn repository_policy_parsers_checkpoint_final_expected_path_validation() {
-    let attributes = "src/A.xml\0text\0set\0src/A.xml\0eol\0lf\0src/A.xml\0filter\0unspecified\0";
+    let attributes = "src/A.xml\0text\0set\0src/A.xml\0eol\0lf\0src/A.xml\0filter\0unspecified\0src/A.xml\0diff\0unspecified\0src/A.xml\0merge\0unspecified\0";
     let mut attribute_checkpoints = 0;
     let attribute_error = super::parse_attribute_records_with_checkpoint(
         attributes,
@@ -429,6 +429,8 @@ fn attribute_policy_evaluation_is_all_or_nothing_on_timeout() {
             text: "unspecified".into(),
             eol: "unspecified".into(),
             filter: "unspecified".into(),
+            diff: "unspecified".into(),
+            merge: "unspecified".into(),
         },
     )]);
 
@@ -841,8 +843,8 @@ fn project_health_repository_policy_reports_missing_and_local_only_attributes() 
 #[test]
 fn text_marked_binary_suppresses_derivative_index_eol_fact() {
     let fixture = policy_fixture();
-    fs::write(fixture.root.join("src/A.xml"), "<A/>\n").unwrap();
-    fs::write(fixture.root.join(".gitattributes"), "*.xml -text\n").unwrap();
+    fs::write(fixture.root.join("src/A.xml"), "<A/>\r\n<B/>\n").unwrap();
+    fs::write(fixture.root.join(".gitattributes"), "*.xml binary\n").unwrap();
     git(&fixture.root, &["add", ".gitattributes", "src/A.xml"]);
 
     let inspection = inspect_policy(&fixture);
@@ -869,9 +871,13 @@ fn text_marked_binary_suppresses_derivative_index_eol_fact() {
 fn local_eol_cannot_mask_staged_text_marked_binary_policy() {
     let fixture = policy_fixture();
     fs::write(fixture.root.join("src/A.xml"), "<A/>\n").unwrap();
-    fs::write(fixture.root.join(".gitattributes"), "*.xml -text\n").unwrap();
+    fs::write(fixture.root.join(".gitattributes"), "*.xml binary\n").unwrap();
     git(&fixture.root, &["add", ".gitattributes", "src/A.xml"]);
-    fs::write(fixture.root.join(".git/info/attributes"), "*.xml eol=lf\n").unwrap();
+    fs::write(
+        fixture.root.join(".git/info/attributes"),
+        "*.xml text eol=lf !diff !merge\n",
+    )
+    .unwrap();
 
     let inspection = inspect_policy(&fixture);
 
@@ -889,7 +895,7 @@ fn local_eol_cannot_mask_staged_text_marked_binary_policy() {
 fn text_marked_binary_suppresses_derivative_working_eol_facts() {
     let fixture = policy_fixture();
     fs::write(fixture.root.join("src/A.xml"), "<A/>\n<B/>\n").unwrap();
-    fs::write(fixture.root.join(".gitattributes"), "*.xml -text\n").unwrap();
+    fs::write(fixture.root.join(".gitattributes"), "*.xml binary\n").unwrap();
     git(&fixture.root, &["add", ".gitattributes", "src/A.xml"]);
     fs::write(fixture.root.join("src/A.xml"), "<A/>\r\n<B/>\n").unwrap();
 
@@ -906,6 +912,79 @@ fn text_marked_binary_suppresses_derivative_working_eol_facts() {
                 | ProjectHealthFact::WorkingEolUnsupported { path, .. }
                 if path == "src/A.xml"
         )),
+        "{:?}",
+        inspection.facts
+    );
+}
+
+/// rule: INV.SOURCE.PORTABLE-GIT
+#[test]
+fn staged_eol_preservation_accepts_mixed_text_and_checks_unsupported_bytes() {
+    let fixture = policy_fixture();
+    let xml = fixture.root.join("src/A.xml");
+    let mixed = "<A xmlns:v8=\"http://v8.1c.ru/8.1/data/core\">\r\n<v8:content>one\ntwo</v8:content>\r\n</A>\r\n";
+    fs::write(&xml, mixed).unwrap();
+    fs::write(fixture.root.join("src/Module.bsl"), "// fixture\r\n").unwrap();
+    fs::write(fixture.root.join("src/Picture.bin"), b"raw\0image").unwrap();
+    fs::write(
+        fixture.root.join(".gitattributes"),
+        "*.xml -text -diff eol=lf\n*.bsl -text -merge\n*.bin binary\n",
+    )
+    .unwrap();
+    git(&fixture.root, &["add", ".gitattributes", "src"]);
+
+    let inspection = inspect_policy(&fixture);
+    assert!(inspection.facts.is_empty(), "{:?}", inspection.facts);
+    assert_eq!(fs::read(&xml).unwrap(), mixed.as_bytes());
+
+    fs::write(&xml, mixed.replace("one\ntwo", "one\ntwo\rthree")).unwrap();
+    git(&fixture.root, &["add", "src/A.xml"]);
+    let inspection = inspect_policy(&fixture);
+    assert!(
+        inspection.facts.iter().any(|fact| matches!(
+            fact,
+            ProjectHealthFact::WorkingEolUnsupported { path, observed, .. }
+                if path == "src/A.xml" && observed == "cr"
+        )),
+        "{:?}",
+        inspection.facts
+    );
+    assert!(
+        inspection.facts.iter().any(|fact| matches!(
+            fact,
+            ProjectHealthFact::IndexEolNotLf { path, observed, .. }
+                if path == "src/A.xml" && observed == "-text"
+        )),
+        "{:?}",
+        inspection.facts
+    );
+    assert!(
+        !inspection.facts.iter().any(|fact| matches!(
+            fact,
+            ProjectHealthFact::MixedEol { .. } | ProjectHealthFact::TextResourceMarkedBinary { .. }
+        )),
+        "{:?}",
+        inspection.facts
+    );
+}
+
+/// rule: INV.SOURCE.PORTABLE-GIT
+#[test]
+fn local_eol_preservation_needs_a_tracked_policy_without_normalization_advice() {
+    let fixture = policy_fixture();
+    fs::write(
+        fixture.root.join("src/A.xml"),
+        "<A>\r\none\ntwo\r\n</A>\r\n",
+    )
+    .unwrap();
+    git(&fixture.root, &["add", "src/A.xml"]);
+    fs::write(fixture.root.join(".git/info/attributes"), "*.xml -text\n").unwrap();
+
+    let inspection = inspect_policy(&fixture);
+    assert!(
+        matches!(inspection.facts.as_slice(), [
+        ProjectHealthFact::AttributesLocalOnly { path, .. }
+    ] if path == "src/A.xml"),
         "{:?}",
         inspection.facts
     );
@@ -1911,6 +1990,8 @@ fn continued_repository_eol_keeps_pending_batch_size_when_deadline_expires_befor
                     text: "set".into(),
                     eol: "lf".into(),
                     filter: "unspecified".into(),
+                    diff: "unspecified".into(),
+                    merge: "unspecified".into(),
                 },
             )
         })
@@ -3276,7 +3357,7 @@ impl ProcessRunner for ResourceLoopCheckpointRunner {
         }
         let (text, eol) = ("unset", "unspecified");
         Ok(success_output(&format!(
-            "src/Picture.bin\0text\0{text}\0src/Picture.bin\0eol\0{eol}\0src/Picture.bin\0filter\0unspecified\0"
+            "src/Picture.bin\0text\0{text}\0src/Picture.bin\0eol\0{eol}\0src/Picture.bin\0filter\0unspecified\0src/Picture.bin\0diff\0unspecified\0src/Picture.bin\0merge\0unspecified\0"
         )))
     }
 }
@@ -3320,7 +3401,7 @@ impl ProcessRunner for AttributeProbeRunner {
         self.commands.borrow_mut().push(command.clone());
         let value = if staged_probe { "set" } else { "unspecified" };
         Ok(success_output(&format!(
-            "src/A.xml\0text\0{value}\0src/A.xml\0eol\0{value}\0src/A.xml\0filter\0unspecified\0"
+            "src/A.xml\0text\0{value}\0src/A.xml\0eol\0{value}\0src/A.xml\0filter\0unspecified\0src/A.xml\0diff\0unspecified\0src/A.xml\0merge\0unspecified\0"
         )))
     }
 }

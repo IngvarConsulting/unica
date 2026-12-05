@@ -9,7 +9,7 @@ use crate::invocation_store_v5::{
 use crate::receipt_ledger::{ArtifactSha256, ReceiptTerminalOutcome};
 use crate::receipt_ledger_actor::observation;
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io::{self, Read, Write};
 #[cfg(test)]
@@ -54,6 +54,19 @@ struct StoreCatalog {
     records: HashSet<TaskId>,
 }
 
+enum CommittedTaskReadFailure {
+    Unreadable(V5TaskStoreError),
+    Fatal(V5TaskStoreError),
+}
+
+impl CommittedTaskReadFailure {
+    fn into_store_error(self) -> V5TaskStoreError {
+        match self {
+            Self::Unreadable(error) | Self::Fatal(error) => error,
+        }
+    }
+}
+
 /// A commit fault a test injects exactly once; production never arms one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PublicationFailure {
@@ -69,6 +82,7 @@ pub struct FileInvocationStoreV5 {
     _ownership_lock: File,
     clock: Arc<dyn EpochMillisClock>,
     writer: Mutex<StoreCatalog>,
+    isolated_records: HashMap<TaskId, V5TaskStoreError>,
     limits: StoreLimits,
     next_publication_failure: Mutex<Option<PublicationFailure>>,
 }
@@ -220,12 +234,13 @@ impl FileInvocationStoreV5 {
             }
         }
 
-        let store = Self {
+        let mut store = Self {
             root,
             root_file,
             _ownership_lock: ownership_lock,
             clock,
             writer: Mutex::new(StoreCatalog::default()),
+            isolated_records: HashMap::new(),
             limits,
             next_publication_failure: Mutex::new(None),
         };
@@ -234,12 +249,13 @@ impl FileInvocationStoreV5 {
     }
 
     fn inspect_only(
-        &self,
+        &mut self,
         deadline: ProviderDeadline,
     ) -> Result<TaskStoreRecoveryCatalog, V5TaskStoreError> {
         let mut writer = self.lock_writer(deadline)?;
         self.verify_root_authority()?;
         let mut recovery_entries = Vec::new();
+        let mut isolated_records = HashMap::new();
         let mut abandoned_staging = Vec::new();
         self.root
             .visit_immediate_names(|entry_name| -> Result<(), V5TaskStoreError> {
@@ -265,21 +281,33 @@ impl FileInvocationStoreV5 {
                     return Ok(());
                 }
                 let task_id = committed_task_id(file_name)?;
-                let record = Self::read_committed_from(
+                match Self::read_committed_from(
                     &self.root_file,
                     task_id,
                     self.limits.max_record_bytes,
-                )?;
-                recovery_entries.push(V5TaskRecoveryEntry::from_record(&record));
+                ) {
+                    Ok(record) => recovery_entries.push(V5TaskRecoveryEntry::from_record(&record)),
+                    Err(CommittedTaskReadFailure::Unreadable(error)) => {
+                        isolated_records.insert(task_id, error);
+                    }
+                    Err(CommittedTaskReadFailure::Fatal(error)) => return Err(error),
+                }
                 writer.records.insert(task_id);
                 Ok(())
             })?;
         for (name, identity) in abandoned_staging {
-            self.remove_verified_staging(&name, identity, deadline)?;
+            check_deadline(deadline)?;
+            if !staging_task_id(&name)
+                .is_some_and(|task_id| isolated_records.contains_key(&task_id))
+            {
+                self.remove_verified_staging(&name, identity, deadline)?;
+            }
         }
         sync_state_directory(&self.root_file)
             .map_err(|error| storage_error("sync protocol-v5 task staging cleanup", error))?;
         self.verify_root_authority()?;
+        drop(writer);
+        self.isolated_records = isolated_records;
         Ok(TaskStoreRecoveryCatalog::new(recovery_entries))
     }
 
@@ -340,6 +368,12 @@ impl FileInvocationStoreV5 {
             .map_err(|error| storage_error("verify protocol-v5 task root ownership", error))
     }
 
+    /// Failures isolated during startup reserve their filenames until the store
+    /// is reopened and its committed records are inspected again.
+    pub(crate) fn isolated_record_error(&self, task_id: TaskId) -> Option<&V5TaskStoreError> {
+        self.isolated_records.get(&task_id)
+    }
+
     fn read_record(
         &self,
         task_id: TaskId,
@@ -347,8 +381,12 @@ impl FileInvocationStoreV5 {
     ) -> Result<V5StoredInvocationRecord, V5TaskStoreError> {
         check_deadline(deadline)?;
         self.verify_root_authority()?;
+        if let Some(error) = self.isolated_record_error(task_id) {
+            return Err(error.clone());
+        }
         let record =
-            Self::read_committed_from(&self.root_file, task_id, self.limits.max_record_bytes)?;
+            Self::read_committed_from(&self.root_file, task_id, self.limits.max_record_bytes)
+                .map_err(CommittedTaskReadFailure::into_store_error)?;
         check_deadline(deadline)?;
         self.verify_root_authority()?;
         Ok(record)
@@ -399,7 +437,8 @@ impl FileInvocationStoreV5 {
         let result = Self::read_committed_bytes_from(&file, task_id, MAX_TASK_RECORD_BYTES)
             .and_then(|bytes| {
                 let digest = ArtifactSha256::from_sha256(Sha256::digest(&bytes).into());
-                let record = Self::decode_committed_record(&bytes, task_id)?;
+                let record = Self::decode_committed_record(&bytes, task_id)
+                    .map_err(CommittedTaskReadFailure::into_store_error)?;
                 Ok((record, digest))
             });
         check_archive_cutoff(cutoff)?;
@@ -416,8 +455,16 @@ impl FileInvocationStoreV5 {
         root: &File,
         task_id: TaskId,
         max_record_bytes: usize,
-    ) -> Result<V5StoredInvocationRecord, V5TaskStoreError> {
-        let bytes = Self::read_committed_bytes_from(root, task_id, max_record_bytes)?;
+    ) -> Result<V5StoredInvocationRecord, CommittedTaskReadFailure> {
+        let bytes =
+            Self::read_committed_bytes_from(root, task_id, max_record_bytes).map_err(|error| {
+                match error {
+                    V5TaskStoreError::RecordTooLarge { .. } => {
+                        CommittedTaskReadFailure::Unreadable(error)
+                    }
+                    _ => CommittedTaskReadFailure::Fatal(error),
+                }
+            })?;
         Self::decode_committed_record(&bytes, task_id)
     }
 
@@ -454,15 +501,18 @@ impl FileInvocationStoreV5 {
     fn decode_committed_record(
         bytes: &[u8],
         task_id: TaskId,
-    ) -> Result<V5StoredInvocationRecord, V5TaskStoreError> {
-        let record: V5StoredInvocationRecord = serde_json::from_slice(bytes)
-            .map_err(|_| V5TaskStoreError::Corrupt("task record is not strict protocol-v5 JSON"))?;
-        validate_record(&record)?;
+    ) -> Result<V5StoredInvocationRecord, CommittedTaskReadFailure> {
+        let record: V5StoredInvocationRecord = serde_json::from_slice(bytes).map_err(|_| {
+            CommittedTaskReadFailure::Unreadable(V5TaskStoreError::Corrupt(
+                "task record is not strict protocol-v5 JSON",
+            ))
+        })?;
         if record.task_id != task_id {
-            return Err(V5TaskStoreError::Corrupt(
+            return Err(CommittedTaskReadFailure::Fatal(V5TaskStoreError::Corrupt(
                 "task record identity does not match its file name",
-            ));
+            )));
         }
+        validate_record(&record).map_err(CommittedTaskReadFailure::Unreadable)?;
         Ok(record)
     }
 
@@ -1168,6 +1218,14 @@ fn committed_task_id(file_name: &str) -> Result<TaskId, V5TaskStoreError> {
         .map_err(|_| V5TaskStoreError::Corrupt("task file name is not a TaskId"))
 }
 
+fn staging_task_id(name: &OsStr) -> Option<TaskId> {
+    let name = name.to_str()?.strip_prefix('.')?.strip_suffix(".tmp")?;
+    let (task, publication) = name.split_once('.')?;
+    let task_id = task.parse::<TaskId>().ok()?;
+    let publication_id = Uuid::parse_str(publication).ok()?;
+    (task_id.to_string() == task && publication_id.to_string() == publication).then_some(task_id)
+}
+
 fn check_archive_cutoff(cutoff: Instant) -> Result<(), V5TaskStoreError> {
     if Instant::now() >= cutoff {
         Err(V5TaskStoreError::DeadlineExceeded)
@@ -1403,35 +1461,163 @@ mod tests {
         );
     }
 
-    /// rule: INV.APP.DAEMON-TASK-CAPACITY
+    /// rule: INV.APP.DAEMON-TASK-PERSISTENCE
     #[test]
-    fn corrupt_committed_task_preserves_orphan_before_cleanup() {
+    fn inspect_only_isolates_a_malformed_record_and_keeps_its_identity_occupied() {
         let root = tempfile::tempdir().unwrap();
         let root_path = physical_root(&root);
         let directory = open_state_directory_nofollow(&root_path).unwrap();
-        for name in [
-            ".abandoned.tmp",
-            "11111111-1111-4111-8111-111111111111.json",
-        ] {
+        let damaged = task_id("11111111-1111-4111-8111-111111111111");
+        let damaged_name = format!("{damaged}.json");
+        let staging_for_damaged = format!(".{damaged}.{}.tmp", uuid::Uuid::new_v4());
+        for name in [".abandoned.tmp", &staging_for_damaged, &damaged_name] {
             let mut file = create_state_file_child(&directory, OsStr::new(name)).unwrap();
             std::io::Write::write_all(&mut file, b"{malformed").unwrap();
         }
+        let neighbor = stored_record(
+            TaskId::new(),
+            InvocationId::new(),
+            7,
+            1,
+            false,
+            V5StoredTask::Queued,
+        );
+        let neighbor_bytes = write_record(&root_path, &neighbor);
+
+        let (store, catalog) = FileInvocationStoreV5::open_inspect_only(
+            &root_path,
+            Arc::new(ManualEpochClock::at(9_000)),
+            deadline(),
+        )
+        .expect("one malformed record leaves the store available");
+
+        assert_eq!(catalog.entries().len(), 1);
+        assert!(catalog.entry(neighbor.task_id).is_some());
+        assert_eq!(store.get(neighbor.task_id, deadline()).unwrap(), neighbor);
+        assert!(matches!(
+            store.get(damaged, deadline()),
+            Err(V5TaskStoreError::Corrupt(_))
+        ));
+        assert!(matches!(
+            store.create_exact(new_record(damaged, InvocationId::new(), 7), deadline()),
+            Err(V5TaskStoreError::Corrupt(_))
+        ));
+        assert_eq!(
+            fs::read(root_path.join(&damaged_name)).unwrap(),
+            b"{malformed"
+        );
+        assert_eq!(
+            fs::read(root_path.join(format!("{}.json", neighbor.task_id))).unwrap(),
+            neighbor_bytes
+        );
+        assert_eq!(
+            fs::read(root_path.join(staging_for_damaged)).unwrap(),
+            b"{malformed"
+        );
+        assert!(!root_path.join(".abandoned.tmp").exists());
+    }
+
+    /// rule: INV.APP.DAEMON-TASK-PERSISTENCE
+    #[test]
+    fn inspect_only_refuses_a_decoded_record_whose_task_id_contradicts_its_file() {
+        let root = tempfile::tempdir().unwrap();
+        let root_path = physical_root(&root);
+        let record = stored_record(
+            TaskId::new(),
+            InvocationId::new(),
+            7,
+            1,
+            false,
+            V5StoredTask::Queued,
+        );
+        let bytes = write_record(&root_path, &record);
+        let wrong_name = format!("{}.json", TaskId::new());
+        let directory = open_state_directory_nofollow(&root_path).unwrap();
+        let mut wrong_file = create_state_file_child(&directory, OsStr::new(&wrong_name)).unwrap();
+        std::io::Write::write_all(&mut wrong_file, &bytes).unwrap();
+        drop(wrong_file);
         assert!(matches!(
             FileInvocationStoreV5::open_inspect_only(
                 &root_path,
                 Arc::new(ManualEpochClock::at(9_000)),
                 deadline()
             ),
-            Err(V5TaskStoreError::Corrupt(_))
+            Err(V5TaskStoreError::Corrupt(
+                "task record identity does not match its file name"
+            ))
         ));
+        assert_eq!(fs::read(root_path.join(wrong_name)).unwrap(), bytes);
         assert_eq!(
-            fs::read(root_path.join("11111111-1111-4111-8111-111111111111.json")).unwrap(),
-            b"{malformed"
+            fs::read(root_path.join(format!("{}.json", record.task_id))).unwrap(),
+            bytes
         );
+    }
+
+    /// rule: INV.APP.DAEMON-TASK-PERSISTENCE
+    #[test]
+    fn inspect_only_still_fails_on_a_committed_path_that_cannot_be_opened() {
+        let root = tempfile::tempdir().unwrap();
+        let root_path = physical_root(&root);
+        let directory = open_state_directory_nofollow(&root_path).unwrap();
+        let name = "11111111-1111-4111-8111-111111111111.json";
+        fs::create_dir(root_path.join(name)).unwrap();
+        let mut staging =
+            create_state_file_child(&directory, OsStr::new(".abandoned.tmp")).unwrap();
+        std::io::Write::write_all(&mut staging, b"preserve").unwrap();
+        drop(staging);
+        assert!(matches!(
+            FileInvocationStoreV5::open_inspect_only(
+                &root_path,
+                Arc::new(ManualEpochClock::at(9_000)),
+                deadline()
+            ),
+            Err(V5TaskStoreError::Storage { .. })
+        ));
+        assert!(root_path.join(name).is_dir());
         assert_eq!(
             fs::read(root_path.join(".abandoned.tmp")).unwrap(),
-            b"{malformed"
+            b"preserve"
         );
+    }
+
+    /// rule: INV.APP.DAEMON-TASK-PERSISTENCE
+    #[cfg(unix)]
+    #[test]
+    fn inspect_only_rejects_an_owner_only_record_that_the_os_denies_reading() {
+        use std::os::unix::fs::PermissionsExt;
+        use unica_process::test_support::{skip_without_host_capability, HostCapability};
+
+        let root = tempfile::tempdir().unwrap();
+        let root_path = physical_root(&root);
+        let inaccessible = stored_record(
+            TaskId::new(),
+            InvocationId::new(),
+            7,
+            1,
+            false,
+            V5StoredTask::Queued,
+        );
+        let bytes = write_record(&root_path, &inaccessible);
+        let blocked = root_path.join(format!("{}.json", inaccessible.task_id));
+        fs::set_permissions(&blocked, fs::Permissions::from_mode(0)).unwrap();
+        match fs::File::open(&blocked) {
+            Ok(_) => {
+                skip_without_host_capability(
+                    HostCapability::EnforcedPermissionBits,
+                    "the host lets this process read a file with mode 000",
+                );
+                return;
+            }
+            Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied),
+        }
+        let result = FileInvocationStoreV5::open_inspect_only(
+            &root_path,
+            Arc::new(ManualEpochClock::at(9_000)),
+            deadline(),
+        );
+        fs::set_permissions(&blocked, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(matches!(result, Err(V5TaskStoreError::Storage { .. })));
+        assert_eq!(fs::read(blocked).unwrap(), bytes);
     }
 
     /// rule: INV.APP.DAEMON-TASK-CAPACITY
@@ -1672,12 +1858,31 @@ mod tests {
             published
         );
         drop(reopened);
-        // Current behaviour, not an obligation: the catalog reads every
-        // record when the store opens, so an over-limit record refuses it.
+        let neighbor = stored_record(
+            TaskId::new(),
+            InvocationId::new(),
+            7,
+            1,
+            false,
+            V5StoredTask::Queued,
+        );
+        write_record(&exact_path, &neighbor);
+        let reopened = open_with_record_limit(&exact_path, clock.clone(), limit - 1)
+            .expect("an old over-limit record leaves its neighbor available");
+        assert_eq!(
+            reopened.get(neighbor.task_id, deadline()).unwrap(),
+            neighbor
+        );
+        let before = record_bytes(&exact_path);
         assert!(matches!(
-            open_with_record_limit(&exact_path, clock.clone(), limit - 1),
-            Err(V5TaskStoreError::RecordTooLarge { .. })
+            reopened.get(published.task_id, deadline()),
+            Err(V5TaskStoreError::RecordTooLarge { max_bytes }) if max_bytes == limit - 1
         ));
+        assert!(matches!(
+            reopened.create_exact(new_record(published.task_id, InvocationId::new(), 8), deadline()),
+            Err(V5TaskStoreError::RecordTooLarge { max_bytes }) if max_bytes == limit - 1
+        ));
+        assert_eq!(record_bytes(&exact_path), before);
 
         let over = tempfile::tempdir().expect("over root");
         let over_path = physical_root(&over);

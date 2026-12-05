@@ -155,6 +155,7 @@ pub enum ReceiptLedgerError {
     CapacityExceeded,
     TombstoneCapacityExceeded,
     RecordTooLarge,
+    TaskRecordCorrupt,
     TimestampOverflow,
     StoreUnavailable,
     CommitUncertain {
@@ -226,6 +227,7 @@ impl fmt::Display for ReceiptLedgerError {
                 formatter.write_str("receipt tombstone capacity is exhausted")
             }
             Self::RecordTooLarge => formatter.write_str("receipt record exceeds its byte limit"),
+            Self::TaskRecordCorrupt => formatter.write_str("Task record is corrupt"),
             Self::TimestampOverflow => {
                 formatter.write_str("receipt retention timestamp exceeds u64")
             }

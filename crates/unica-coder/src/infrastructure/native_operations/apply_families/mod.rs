@@ -2328,7 +2328,7 @@ fn plan_apply(
                     borrowing.push(detail);
                 }
             }
-            ParsedApplyOperation::Code(_) => {
+            ParsedApplyOperation::Code(first) => {
                 let operations = parsed[cursor..end]
                     .iter()
                     .map(|operation| match operation {
@@ -2346,7 +2346,7 @@ fn plan_apply(
                     &mut staged.proposal(),
                     &authority,
                     &operations,
-                    cursor,
+                    first.index(),
                 )?;
                 code_support_warnings.extend(planned.support_warnings);
                 provisional.extend(batch_effects_as_provisional(
@@ -2356,7 +2356,7 @@ fn plan_apply(
                     cursor,
                 ));
             }
-            ParsedApplyOperation::Event(_) => {
+            ParsedApplyOperation::Event(first) => {
                 let operations = parsed[cursor..end]
                     .iter()
                     .map(|operation| match operation {
@@ -2375,7 +2375,7 @@ fn plan_apply(
                         &mut staged.proposal(),
                         &authority,
                         &operations,
-                        cursor,
+                        first.index(),
                     )?;
                 provisional.extend(batch_effects_as_provisional(
                     &before, &staged, planned, cursor,
