@@ -491,7 +491,7 @@ pub fn catalog_for(release: SurfaceRelease) -> Option<V13Catalog> {
                             "ignoreCase": {"type": "boolean", "description": "Literal search without a role: ignore letter case. Omit to match case."},
                             "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20,
                                 "description": "Maximum matches per page, from 1 to 50. `symbol` and `semantic` may stop after their first 200 retrieved matches and mark the search incomplete."},
-                            "cursor": cursor("Continue a previous search page. Bound to the question, source sets and page limit. Text search reads live sources; indexed providers report freshness and the build generation when known."),
+                            "cursor": cursor("Continue a previous search page using the call in that page's next field. Bound to the question, source sets and page limit. Text search reads live sources; indexed providers report freshness and the build generation when known."),
                         }),
                         json!(["query"]),
                     ),

@@ -188,7 +188,7 @@ Search one corpus for a query: BSL module text, or the names and synonyms of met
 | Аргумент | Тип | Обяз. | Описание |
 | --- | --- | --- | --- |
 | `corpus` | string | нет | Where to search: `text` matches BSL module content and answers scope, line, column, snippet and the proven module address at; a hit without one carries unaddressed and fileId instead; `names` matches metadata names and synonyms and answers at, kind and title. Defaults to `text`. |
-| `cursor` | string | нет | Continue a previous search page. Bound to the question, source sets and page limit. Text search reads live sources; indexed providers report freshness and the build generation when known. |
+| `cursor` | string | нет | Continue a previous search page using the call in that page's next field. Bound to the question, source sets and page limit. Text search reads live sources; indexed providers report freshness and the build generation when known. |
 | `ignoreCase` | boolean | нет | Literal search without a role: ignore letter case. Omit to match case. |
 | `kind` | string | нет | `names` corpus only: narrow the search to one logical node kind. |
 | `limit` | integer | нет | Maximum matches per page, from 1 to 50. `symbol` and `semantic` may stop after their first 200 retrieved matches and mark the search incomplete. |
@@ -242,7 +242,7 @@ Read the current durable Task state immediately without waiting or re-running th
 
 ### `unica.task.result`
 
-Wait for a Task result for a bounded interval; returns the canonical result or a new working receipt without re-running the subject tool.
+Wait for a Task result for a bounded interval; returns the canonical result or a new working receipt without re-running the subject tool. For the next search page, follow the result's next call to unica.search.
 
 | Аргумент | Тип | Обяз. | Описание |
 | --- | --- | --- | --- |

@@ -91,6 +91,99 @@ async fn tools_list_serves_schema_only_baseline() {
     client.shutdown().await;
 }
 
+/// rule: INV.APP.SEARCH-CURSOR-OWNER
+#[tokio::test]
+async fn search_task_result_carries_a_runnable_next_page() {
+    use crate::infrastructure::daemon::server::{
+        ActorBoundExecution, ActorBoundInvocation, CanonicalInvocationService,
+    };
+    use unica_execution::invocation_store::ToolIdentity;
+    use unica_execution::receipt_runtime::ports::{ExecutionClass, KnownLongReason};
+    use unica_execution_contract::invocation::{DomainResult, InvocationFailure};
+
+    struct DeferredFirstSearch(Arc<dyn CanonicalInvocationService>);
+
+    impl CanonicalInvocationService for DeferredFirstSearch {
+        fn prepare(
+            &self,
+            invocation: &ActorBoundInvocation,
+        ) -> Result<ExecutionClass, Box<DomainResult>> {
+            let class = self.0.prepare(invocation)?;
+            if invocation.tool() == ToolIdentity::Search
+                && !invocation.arguments().contains_key("cursor")
+            {
+                return Ok(ExecutionClass::KnownLong(KnownLongReason::ProviderStartup));
+            }
+            Ok(class)
+        }
+
+        fn execute(
+            &self,
+            invocation: &ActorBoundExecution,
+            cancellation: CancellationToken,
+        ) -> Result<DomainResult, InvocationFailure> {
+            self.0.execute(invocation, cancellation)
+        }
+    }
+
+    // Only the handoff is forced. The real search and the real daemon result
+    // store own the page, the cursor, and the call that resumes it.
+    let daemon = LiveDaemon::start(Arc::new(DeferredFirstSearch(
+        crate::infrastructure::daemon::server::actor_capacity_tests::canonical_v13_service(),
+    )));
+    let workspace = std::path::Path::new(&daemon.workspace_hint);
+    std::fs::write(
+        workspace.join("Configuration.xml"),
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration><Properties><Name>SearchPages</Name></Properties><ChildObjects><CommonModule>Probe</CommonModule></ChildObjects></Configuration></MetaDataObject>"#,
+    )
+    .unwrap();
+    let module = workspace.join("CommonModules/Probe/Ext");
+    std::fs::create_dir_all(&module).unwrap();
+    std::fs::write(
+        module.join("Module.bsl"),
+        "// TaskNext one\n// TaskNext two\n",
+    )
+    .unwrap();
+
+    let (mut client, _) = spawn_unica_server(UnicaServer::with_canonical_daemon(
+        daemon.owner(),
+        daemon.workspace_hint.clone(),
+    ));
+    client.initialize().await;
+    client
+        .send(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "unica.search", "arguments": {"query": "TaskNext", "limit": 1}}
+        }))
+        .await;
+    let receipt = client.receive().await;
+    let task_id = receipt["result"]["structuredContent"]["data"]["task"]["taskId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected a Task receipt: {receipt}"));
+    let first = read_task_result(&mut client, task_id, 2).await;
+    let first_page = &first["result"]["structuredContent"];
+    assert_eq!(first_page["ok"], true, "{first}");
+    assert_eq!(first_page["data"]["matches"][0]["line"], 1, "{first}");
+    let next = &first_page["next"][0];
+    assert_eq!(next["tool"], "unica.search", "{first}");
+    assert_eq!(next["args"]["cursor"], first_page["cursor"], "{first}");
+
+    client
+        .send(json!({
+            "jsonrpc": "2.0", "id": "next-page", "method": "tools/call",
+            "params": {"name": next["tool"], "arguments": next["args"]}
+        }))
+        .await;
+    let second = client.receive().await;
+    let last_page = &second["result"]["structuredContent"];
+    assert_eq!(last_page["ok"], true, "{second}");
+    assert_eq!(last_page["data"]["matches"][0]["line"], 2, "{second}");
+    assert_eq!(last_page["page"]["stoppedBy"], "complete", "{second}");
+    assert!(last_page.get("cursor").is_none(), "{second}");
+    assert!(last_page.get("next").is_none(), "{second}");
+    client.shutdown().await;
+}
+
 /// A known-long service: every call hands off to a durable Task before
 /// execution, which is what the compatibility receipts observe.
 fn known_long_service() -> Arc<ScriptedService> {

@@ -12,6 +12,7 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use unica_execution_contract::invocation::DomainResult;
 use unica_source_contract::workspace::WorkspaceContext;
 use unica_workspace::actor::{
     ApplyPublicationErrorKind, PreparedApplyBatch, WorkspaceIdentity, WorkspaceSourceSetInput,
@@ -195,6 +196,66 @@ fn canonical_dcs_noop_has_no_commit_events_cache_write_or_file_replacement() {
     assert_eq!(file_identity_for_test(&path).unwrap(), identity);
 }
 
+/// rule: INV.SOURCE.EMPTY-APPLY-PUBLICATION
+#[test]
+fn saved_equivalent_dcs_query_leaves_the_published_file_and_cache_in_place() {
+    let fixture = fixture(&exact_bytes());
+    let source = fixture.source_dir();
+    let path = source.join(RELATIVE);
+    let cache = cache_root(&fixture);
+    let query = "ВЫБРАТЬ 7 КАК Amount";
+    let request = preview_request(
+        QUERY,
+        json!([{"op":"query.set", "args":{"values":{"query":query}}}]),
+    );
+
+    for expected_commits in [1, 0] {
+        let source_before = snapshot(&source);
+        let cache_before = snapshot(&cache);
+        let identity_before = file_identity_for_test(&path).unwrap().unwrap();
+        let batch = prepare_preview(&fixture, &request);
+        let projected = fixture.actor().preview_prepared_apply(&batch).unwrap();
+        assert_eq!(projected.commit_count_for_test(), 0);
+        assert_eq!(projected.effects().events().len(), expected_commits);
+        assert_eq!(snapshot(&source), source_before);
+        assert_eq!(snapshot(&cache), cache_before);
+
+        let token = fixture
+            .actor()
+            .save_prepared_apply(batch, DomainResult::success("preview"))
+            .unwrap();
+        let mut published = None;
+        fixture
+            .actor()
+            .execute_saved_apply(
+                &token,
+                ProviderDeadline::from_budget(Duration::from_secs(5)),
+                &CancellationToken::new(),
+                |preview, outcome| {
+                    published = Some(outcome.unwrap());
+                    preview
+                },
+            )
+            .unwrap();
+        let published = published.expect("a fresh saved token reached publication");
+        assert_eq!(published.rev(), projected.rev());
+        assert_eq!(published.commit_count_for_test(), expected_commits);
+        assert_eq!(published.effects().events().len(), expected_commits);
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains(&format!("<query>{query}</query>")));
+        assert!(cache.join("state.json").is_file());
+        if expected_commits == 0 {
+            assert_eq!(snapshot(&source), source_before);
+            assert_eq!(snapshot(&cache), cache_before);
+            assert_eq!(
+                file_identity_for_test(&path).unwrap().unwrap(),
+                identity_before
+            );
+        }
+    }
+}
+
 #[test]
 fn canonical_dcs_refuses_wrong_root_namespace_and_version_attribute_before_staging() {
     for body in [
@@ -224,6 +285,7 @@ fn canonical_dcs_refuses_wrong_root_namespace_and_version_attribute_before_stagi
     }
 }
 
+/// rule: INV.SOURCE.BOUND-PREIMAGES
 #[test]
 fn canonical_dcs_captured_body_and_each_owner_descriptor_reject_stale_publication() {
     for relative in [

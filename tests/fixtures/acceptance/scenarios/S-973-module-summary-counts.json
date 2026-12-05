@@ -1,0 +1,181 @@
+{
+  "id": "S-973-module-summary-counts",
+  "issue": 973,
+  "area": "Навигация по исходникам",
+  "task": "У непустого общего модуля сверить количество методов, областей и строк BSL с исходником, затем открыть возвращённые адреса ветвей.",
+  "workspace": "tests/fixtures/acceptance/workspace-observer-interface",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:CommonModule.Shared"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/0",
+          "eq": {
+            "at": "main:CommonModule.Shared.Method",
+            "count": 6
+          }
+        },
+        {
+          "pointer": "/data/branches/1",
+          "eq": {
+            "at": "main:CommonModule.Shared.Region",
+            "count": 4
+          }
+        },
+        {
+          "pointer": "/data/branches/4",
+          "eq": {
+            "at": "main:CommonModule.Shared.Body",
+            "count": 20,
+            "bytes": 850
+          }
+        }
+      ],
+      "captures": {
+        "Method": {
+          "pointer": "/data/branches/0/at"
+        },
+        "Region": {
+          "pointer": "/data/branches/1/at"
+        },
+        "Body": {
+          "pointer": "/data/branches/4/at"
+        },
+        "sourceBefore": {
+          "file": "src/CommonModules/Shared/Ext/Module.bsl",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.Method"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:CommonModule.Shared.Method"
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 6
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:CommonModule.Shared.Method.Открытая"
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "main:CommonModule.Shared.Method.Вложенная"
+        },
+        {
+          "pointer": "/data/items/2/at",
+          "eq": "main:CommonModule.Shared.Method.НеЭкспортная"
+        },
+        {
+          "pointer": "/data/items/3/at",
+          "eq": "main:CommonModule.Shared.Method.Служебная"
+        },
+        {
+          "pointer": "/data/items/4/at",
+          "eq": "main:CommonModule.Shared.Method.Переопределяемая"
+        },
+        {
+          "pointer": "/data/items/5/at",
+          "eq": "main:CommonModule.Shared.Method.ВнеОбластей"
+        },
+        {
+          "pointer": "/data/items/6",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.Region"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:CommonModule.Shared.Region"
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 4
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:CommonModule.Shared.Region.ПрограммныйИнтерфейс"
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "main:CommonModule.Shared.Region.ПрограммныйИнтерфейс.Region.Вложенная"
+        },
+        {
+          "pointer": "/data/items/2/at",
+          "eq": "main:CommonModule.Shared.Region.СлужебныйПрограммныйИнтерфейс"
+        },
+        {
+          "pointer": "/data/items/3/at",
+          "eq": "main:CommonModule.Shared.Region.ПереопределяемыеПроцедурыИФункции"
+        },
+        {
+          "pointer": "/data/items/4",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.Body"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:CommonModule.Shared.Body"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Body"
+        },
+        {
+          "pointer": "/sourceText",
+          "contains": "Процедура ВнеОбластей() Экспорт\nКонецПроцедуры\n"
+        },
+        {
+          "pointer": "/data/items",
+          "absent": true
+        },
+        {
+          "pointer": "/cursor",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/CommonModules/Shared/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.sourceBefore"
+        }
+      ]
+    }
+  ]
+}

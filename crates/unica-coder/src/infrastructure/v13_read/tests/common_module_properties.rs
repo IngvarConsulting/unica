@@ -599,3 +599,149 @@ fn common_module_absence_policy_keeps_ordinary_properties_required() {
         );
     }
 }
+
+/// rule: INV.SOURCE.MODULE-COMPILATION
+/// rule: INV.SOURCE.MODULE-COMMON-PROPERTIES
+#[test]
+fn common_module_reader_combines_environment_and_method_compilation_facts() {
+    const MANAGED: &[&str] = &[
+        "thinClient",
+        "webClient",
+        "thickClientManaged",
+        "mobileClient",
+        "mobileAppClient",
+    ];
+    const ORDINARY: &[&str] = &["thickClientOrdinary"];
+    const SERVER: &[&str] = &["server", "mobileAppServer", "mobileStandaloneServer"];
+    const EXTERNAL: &[&str] = &["externalConnection"];
+    const ALL: &[&str] = &[
+        "thinClient",
+        "webClient",
+        "thickClientManaged",
+        "mobileClient",
+        "mobileAppClient",
+        "thickClientOrdinary",
+        "server",
+        "mobileAppServer",
+        "mobileStandaloneServer",
+        "externalConnection",
+    ];
+    const FILTERED_MANAGED: &[&str] = &["thickClientManaged", "mobileClient", "mobileAppClient"];
+    const FILTERED_ALL: &[&str] = &[
+        "thickClientManaged",
+        "mobileClient",
+        "mobileAppClient",
+        "thickClientOrdinary",
+    ];
+    const EMPTY: &[&str] = &[];
+
+    let fixture = RealReaderFixture::new();
+    let descriptor_path = fixture.source.join("CommonModules/РеактивныйСервер.xml");
+    let descriptor = fs::read_to_string(&descriptor_path).unwrap();
+    let source = fixture
+        .source
+        .join("CommonModules/РеактивныйСервер/Ext/Module.bsl");
+    write(
+        &source,
+        r"Procedure AcrossContexts()
+EndProcedure
+#If Not ThinClient Then
+#If Not WebClient Then
+&AtClient
+Procedure Filtered()
+EndProcedure
+#Else
+&AtServer
+Procedure Fallback()
+EndProcedure
+#EndIf
+#EndIf
+",
+    );
+    let with_environment = |flags: [bool; 4]| {
+        [
+            ("ClientManagedApplication", false),
+            ("ClientOrdinaryApplication", true),
+            ("Server", true),
+            ("ExternalConnection", true),
+        ]
+        .into_iter()
+        .zip(flags)
+        .fold(
+            descriptor.clone(),
+            |descriptor, ((name, native), enabled)| {
+                let from = format!("<{name}>{native}</{name}>");
+                assert!(descriptor.contains(&from), "{name}");
+                descriptor.replace(&from, &format!("<{name}>{enabled}</{name}>"))
+            },
+        )
+    };
+    let read = |xml: &str| {
+        write(&descriptor_path, xml);
+        let authority = fixture.read_authority();
+        let at = QualifiedAddress::parse("main:CommonModule.РеактивныйСервер").unwrap();
+        let admitted = authority.snapshot(&at).unwrap();
+        let node = authority.read_exact(&at, &admitted).unwrap();
+        let capability = authority.platform_profile().module_capability(&at).unwrap();
+        let projection = authority
+            .module_projection(&at, capability, &admitted)
+            .unwrap();
+        assert_eq!(
+            authority.module_source_read_count("CommonModule.РеактивныйСервер.Module"),
+            1,
+        );
+        assert_eq!(
+            projection
+                .methods()
+                .iter()
+                .map(|method| method.name.as_str())
+                .collect::<Vec<_>>(),
+            ["AcrossContexts", "Filtered", "Fallback"],
+        );
+        let contexts = projection
+            .methods()
+            .iter()
+            .map(|method| method.compile.contexts.clone().unwrap())
+            .collect::<Vec<_>>();
+        let view = serde_json::to_value(node).unwrap();
+        (view["props"]["commonModule"].clone(), contexts)
+    };
+    for (flags, expected) in [
+        ([false, false, false, false], [EMPTY, EMPTY, EMPTY]),
+        (
+            [true, false, false, false],
+            [MANAGED, FILTERED_MANAGED, EMPTY],
+        ),
+        ([false, true, false, false], [ORDINARY, ORDINARY, EMPTY]),
+        ([false, false, true, false], [SERVER, EMPTY, EMPTY]),
+        ([false, false, false, true], [EXTERNAL, EMPTY, EMPTY]),
+        ([true, true, true, true], [ALL, FILTERED_ALL, EMPTY]),
+    ] {
+        let (_, contexts) = read(&with_environment(flags));
+        assert_eq!(contexts, expected.map(<[&str]>::to_vec), "{flags:?}");
+    }
+
+    let enabled = with_environment([true; 4]);
+    for (xml_name, name, old, new, expected_value) in [
+        ("ServerCall", "serverCall", "false", "true", json!(true)),
+        ("Privileged", "privileged", "false", "true", json!(true)),
+        (
+            "ReturnValuesReuse",
+            "returnValuesReuse",
+            "DontUse",
+            "DuringRequest",
+            json!("DuringRequest"),
+        ),
+    ] {
+        let original = format!("<{xml_name}>{old}</{xml_name}>");
+        assert!(enabled.contains(&original), "{xml_name}");
+        let xml = enabled.replace(&original, &format!("<{xml_name}>{new}</{xml_name}>"));
+        let (properties, contexts) = read(&xml);
+        assert_eq!(properties[name], expected_value);
+        assert_eq!(
+            contexts,
+            [ALL, FILTERED_ALL, EMPTY].map(<[&str]>::to_vec),
+            "{name}"
+        );
+    }
+}

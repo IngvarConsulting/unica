@@ -256,7 +256,10 @@ fn module_projection_suffix_is_valid(suffix: &[AddressSegment], role: ModuleRole
                 && method.name().is_some()
                 && (projection.kind() == NodeKind::Body
                     || (projection.kind() == NodeKind::Binding
-                        && matches!(role, ModuleRole::Form | ModuleRole::Common)))
+                        && matches!(
+                            role,
+                            ModuleRole::Form | ModuleRole::Common | ModuleRole::HttpService
+                        )))
                 && projection.name().is_none() =>
         {
             true

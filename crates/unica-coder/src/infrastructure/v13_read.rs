@@ -1,8 +1,8 @@
 use crate::application::v13::resolve::{ModuleLine, ResolvedLines};
 use crate::application::v13::source_text::{admit_text, ModuleText, ModuleTextObservation};
 use unica_bsl::projection::{
-    CommonModuleProperties, EventProjection, MethodProjection, ModuleProjectionSet,
-    RegionProjection, VariableProjection,
+    CommonModuleProperties, EventProjection, HandleProjection, MethodProjection,
+    ModuleProjectionSet, RegionProjection, VariableProjection,
 };
 use unica_metadata::validation_subject::{MetadataChildProfile, MetadataTemplateType};
 use unica_metadata::{MetaDiagnosticCode, MetaDiagnosticSeverity, MetadataKind};
@@ -1594,6 +1594,7 @@ fn module_projection_view(
     prefix_len: usize,
     projections: &ModuleProjectionSet,
     bindings: BTreeMap<String, Vec<Value>>,
+    http_bindings: &http_service_handler::HttpMethodBindings,
 ) -> Result<NodeViewData, ViewError> {
     let unknown = projections
         .summary()
@@ -1601,7 +1602,8 @@ fn module_projection_view(
         .common_module
         .as_ref()
         .is_some_and(|common| !common.execution_environment_known());
-    let view = module_projection_view_data(requested, prefix_len, projections, bindings)?;
+    let view =
+        module_projection_view_data(requested, prefix_len, projections, bindings, http_bindings)?;
     // Предел сообщает, что для заимствованного модуля известны не все флаги среды.
     Ok(if unknown {
         view.with_limit(UNKNOWN_CONTEXTS_LIMIT)
@@ -1615,6 +1617,7 @@ fn module_projection_view_data(
     prefix_len: usize,
     projections: &ModuleProjectionSet,
     bindings: BTreeMap<String, Vec<Value>>,
+    http_bindings: &http_service_handler::HttpMethodBindings,
 ) -> Result<NodeViewData, ViewError> {
     let suffix = &requested.segments()[prefix_len..];
     if suffix.is_empty() {
@@ -1671,6 +1674,7 @@ fn module_projection_view_data(
                     method_node_value(
                         method,
                         bindings.get(&method.at).map_or(0, Vec::len),
+                        http_bindings.get(&method.at).map_or(&[], Vec::as_slice),
                         notification_bindings::can_receive(projections, method),
                     )
                 })
@@ -1684,6 +1688,7 @@ fn module_projection_view_data(
                 method_node(
                     method,
                     bindings.get(&method.at).map_or(0, Vec::len),
+                    http_bindings.get(&method.at).map_or(&[], Vec::as_slice),
                     notification_bindings::can_receive(projections, method),
                 )
             })
@@ -1929,7 +1934,12 @@ fn find_method<'a>(
         })
 }
 
-fn method_node(method: &MethodProjection, binding_count: usize, notify: bool) -> NodeView {
+fn method_node(
+    method: &MethodProjection,
+    binding_count: usize,
+    http_handles: &[HandleProjection],
+    notify: bool,
+) -> NodeView {
     let mut props = Map::from_iter([
         ("signature".to_string(), json!(method.signature)),
         ("methodKind".to_string(), json!(method.method_kind)),
@@ -1953,8 +1963,27 @@ fn method_node(method: &MethodProjection, binding_count: usize, notify: bool) ->
         // нестандартный комментарий доходит без потерь.
         props.insert("docFields".to_string(), method_doc::doc_fields(doc));
     }
-    if !method.handles.is_empty() {
-        props.insert("handles".to_string(), json!(method.handles));
+    let mut limits = Vec::new();
+    if http_handles.is_empty() {
+        if !method.handles.is_empty() {
+            props.insert("handles".to_string(), json!(method.handles));
+        }
+    } else {
+        let handles = json!(method
+            .handles
+            .iter()
+            .chain(http_handles)
+            .collect::<Vec<_>>());
+        if let Some(handles) =
+            crate::infrastructure::v13_read_projection::bounded_prop("handles", &handles)
+        {
+            props.insert("handles".to_string(), handles);
+        } else {
+            limits.push(format!(
+                "HTTP method bindings exceed the compact property limit. Read them at {}.Binding",
+                method.at
+            ));
+        }
     }
     if let Some(extension) = &method.extension {
         props.insert("extension".to_string(), json!(extension));
@@ -1967,6 +1996,7 @@ fn method_node(method: &MethodProjection, binding_count: usize, notify: bool) ->
         format!("{}.Body", method.at),
         method.text_line_count(),
     )];
+    let binding_count = binding_count + http_handles.len();
     if notify {
         branches.push(BranchRef::uncounted(format!("{}.Binding", method.at)));
     } else if binding_count > 0 {
@@ -1977,10 +2007,17 @@ fn method_node(method: &MethodProjection, binding_count: usize, notify: bool) ->
     }
     NodeView::new(&method.at, NodeKind::Method.as_str(), &method.name, props)
         .with_branches(branches)
+        .with_limits(limits)
 }
 
-fn method_node_value(method: &MethodProjection, binding_count: usize, notify: bool) -> Value {
-    serde_json::to_value(method_node(method, binding_count, notify)).unwrap_or(Value::Null)
+fn method_node_value(
+    method: &MethodProjection,
+    binding_count: usize,
+    http_handles: &[HandleProjection],
+    notify: bool,
+) -> Value {
+    serde_json::to_value(method_node(method, binding_count, http_handles, notify))
+        .unwrap_or(Value::Null)
 }
 
 fn region_node(requested: &QualifiedAddress, region: &RegionProjection) -> NodeView {

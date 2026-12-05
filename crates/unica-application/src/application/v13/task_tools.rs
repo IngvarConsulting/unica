@@ -162,7 +162,7 @@ pub fn compatibility_tool_contracts() -> Vec<CompatibilityToolContract> {
         },
         CompatibilityToolContract {
             name: "task.result",
-            description: "Wait for a Task result for a bounded interval; returns the canonical result or a new working receipt without re-running the subject tool.",
+            description: "Wait for a Task result for a bounded interval; returns the canonical result or a new working receipt without re-running the subject tool. For the next search page, follow the result's next call to unica.search.",
             input_schema: task_schema(json!({
                 "taskId": task_id(),
                 "waitMs": {

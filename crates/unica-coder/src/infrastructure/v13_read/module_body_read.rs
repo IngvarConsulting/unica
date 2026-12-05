@@ -367,10 +367,28 @@ impl<'a> LogicalViewReadAuthority<'a> {
             }
             _ => BTreeMap::new(),
         };
+        let mut http_bindings = match suffix {
+            [method, rest @ ..]
+                if capability.role() == ModuleRole::HttpService
+                    && method.kind() == NodeKind::Method
+                    && (rest.is_empty()
+                        || matches!(rest, [binding] if binding.kind() == NodeKind::Binding)) =>
+            {
+                self.http_method_bindings(&module_at, &projections, admitted)?
+            }
+            _ => BTreeMap::new(),
+        };
         if let [method, binding] = suffix {
             if method.kind() == NodeKind::Method && binding.kind() == NodeKind::Binding {
                 let method = find_method(&projections, method.name().unwrap_or_default())?;
-                let declarative = binding_items.remove(&method.at).unwrap_or_default();
+                let mut declarative = binding_items.remove(&method.at).unwrap_or_default();
+                if let Some(handles) = http_bindings.remove(&method.at) {
+                    declarative.extend(handles.into_iter().map(|handle| {
+                        let mut item = json!(handle);
+                        item["kind"] = json!(NodeKind::Method.as_str());
+                        item
+                    }));
+                }
                 return self.method_binding_view(
                     route.at(),
                     &module_at,
@@ -381,7 +399,13 @@ impl<'a> LogicalViewReadAuthority<'a> {
                 );
             }
         }
-        let mut view = module_projection_view(route.at(), prefix_len, &projections, binding_items)?;
+        let mut view = module_projection_view(
+            route.at(),
+            prefix_len,
+            &projections,
+            binding_items,
+            &http_bindings,
+        )?;
         if capability.role() == ModuleRole::Common && route.at() == &module_at {
             let (synonym, limits) = self.object_synonym(&module_at)?;
             if let Some(synonym) = synonym {

@@ -2012,7 +2012,7 @@ fn xdto_property_node(address: &QualifiedAddress, name: &str, property: &Value) 
 /// Значение типизированного поля (`type`, `fillValue`, XDTO) идёт как есть:
 /// его форму принимает и `apply`. Обёртку наблюдения снимает только
 /// [`bounded_observed_prop`].
-fn bounded_prop(key: &str, value: &Value) -> Option<Value> {
+pub(super) fn bounded_prop(key: &str, value: &Value) -> Option<Value> {
     match value {
         Value::Object(_) | Value::Array(_) => {
             let rendered = serde_json::to_string(value).ok()?;
