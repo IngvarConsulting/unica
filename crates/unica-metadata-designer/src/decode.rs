@@ -125,6 +125,10 @@ pub enum DescriptorPropertyChanges {
     },
     Role(unica_metadata::property_input::RolePropertyChanges),
     WSReference(unica_metadata::property_input::WsReferencePropertyChanges),
+    ReportVariantsStorage {
+        target: MetadataAddress,
+        properties: Option<unica_metadata::MetaPropertyChanges>,
+    },
     Subsystem(unica_metadata::property_input::SubsystemPropertyChanges),
     Configuration(unica_metadata::property_input::ConfigurationPropertyChanges),
     FormDescriptor(FormDescriptorTarget),
@@ -1465,6 +1469,13 @@ pub fn parse_properties(
                 addressed: None,
             });
         }
+        unica_metadata::property_input::PropertiesIntent::ReportVariantsStorage {
+            target,
+            properties,
+        } => (
+            "Reports",
+            DescriptorPropertyChanges::ReportVariantsStorage { target, properties },
+        ),
         unica_metadata::property_input::PropertiesIntent::LanguageCode { code, comment } => (
             "Languages",
             DescriptorPropertyChanges::LanguageCode { code, comment },

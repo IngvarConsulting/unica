@@ -75,7 +75,7 @@ pub(crate) fn owner_facts<'a>(
         });
     }
     let relations = metadata_relations(owner, payload);
-    if !relations.is_empty() {
+    if !relations.is_empty() || common_attribute_relation_applies(payload) {
         facts.push(BranchFact {
             kind: NodeKind::Relation,
             count: relations.len(),

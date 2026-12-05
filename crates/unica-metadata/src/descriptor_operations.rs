@@ -466,6 +466,16 @@ impl DescriptorProperty {
 }
 
 impl PropertiesSite {
+    pub(crate) fn writes_report_variants_storage(self) -> bool {
+        matches!(
+            self,
+            Self::Metadata {
+                kind: MetadataKind::Report,
+                source_kind: SourceSetKind::Configuration,
+            }
+        )
+    }
+
     /// The profile of an operation site: a source-set root selects the root
     /// profile of its kind, any other address its descriptor owner.
     pub fn from_site(site: &unica_source_contract::context::OperationSite<'_>) -> Option<Self> {
@@ -705,6 +715,13 @@ impl PropertiesSite {
             }
             Self::Metadata { kind, source_kind } => {
                 properties = metadata_property_schemas(Some(kind));
+                if self.writes_report_variants_storage() {
+                    properties.insert("VariantsStorage".into(), json!({
+                        "type": "string",
+                        "pattern": format!(r"^SettingsStorage\.{}", crate::contracts::IDENTIFIER_PATTERN.trim_start_matches('^')),
+                        "description": "SettingsStorage.<Name> registered in the same configuration."
+                    }));
+                }
                 if kind == MetadataKind::EventSubscription {
                     properties["Handler"]["pattern"] = json!(
                         r"^(?:[^:]+:CommonModule\.[^.]+\.Method\.[^.]+|CommonModule\.[^.]+\.[^.]+)$"
