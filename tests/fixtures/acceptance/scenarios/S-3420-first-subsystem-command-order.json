@@ -1,0 +1,724 @@
+{
+  "id": "S-3420-first-subsystem-command-order",
+  "issue": 3420,
+  "area": "Подсистемы и интерфейс",
+  "task": "Задать первый порядок двух стандартных команд открытия списков во вложенной подсистеме без файла CommandInterface.xml",
+  "wire": [
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Configuration",
+        "ops": [
+          {
+            "op": "object.create",
+            "args": {
+              "values": {
+                "kind": "Catalog",
+                "name": "КаталогПорядка"
+              }
+            }
+          },
+          {
+            "op": "object.create",
+            "args": {
+              "values": {
+                "kind": "Catalog",
+                "name": "ЧужойКаталог"
+              }
+            }
+          },
+          {
+            "op": "object.create",
+            "args": {
+              "values": {
+                "kind": "Catalog",
+                "name": "БезКоманд"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Catalog.БезКоманд",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "UseStandardCommands": false
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Subsystem.Администрирование",
+        "ops": [
+          {
+            "op": "childSubsystem.add",
+            "args": {
+              "items": [
+                {
+                  "name": "ПорядокПроба"
+                },
+                {
+                  "name": "ПустаяПроба"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Subsystem.Администрирование.Subsystem.ПорядокПроба",
+        "ops": [
+          {
+            "op": "content.add",
+            "args": {
+              "items": [
+                {
+                  "object": "Catalog.КаталогПорядка"
+                },
+                {
+                  "object": "Catalog.Валюты"
+                },
+                {
+                  "object": "Catalog.БезКоманд"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Subsystems/Администрирование/Subsystems/ПорядокПроба/Ext/CommandInterface.xml",
+          "kind": "exists",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Subsystem.Администрирование.Subsystem.ПорядокПроба"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches",
+          "contains": {
+            "at": "main:Subsystem.Администрирование.Subsystem.ПорядокПроба.Interface",
+            "count": 1
+          }
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Subsystems/Администрирование/Subsystems/ПорядокПроба/Ext/CommandInterface.xml",
+          "kind": "exists",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Subsystem.Администрирование.Subsystem.ПорядокПроба.Interface"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/hasCommandInterface",
+          "eq": false
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Subsystems/Администрирование/Subsystems/ПорядокПроба/Ext/CommandInterface.xml",
+          "kind": "exists",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Subsystem.Администрирование.Subsystem.ПорядокПроба.Interface.Can.groupOrder.set"
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: operation `groupOrder.set` requires the command interface document"
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Subsystem.Администрирование.Subsystem.ПорядокПроба.Interface.Group"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Subsystem.Администрирование.Subsystem.ПорядокПроба.Interface.Group.NavigationPanelOrdinary"
+        }
+      ],
+      "captures": {
+        "group": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.group"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": []
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Subsystem.Администрирование.Subsystem.ПорядокПроба.Interface.Group.NavigationPanelOrdinary.Can.commandOrder.set"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/op",
+          "eq": "commandOrder.set"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Subsystem.Администрирование.Subsystem.ПустаяПроба.Interface"
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "not_found: subsystem has no command interface document"
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Subsystem.Администрирование.Subsystem.ПорядокПроба.Interface.Group.ActionsPanelCreate",
+        "ops": [
+          {
+            "op": "commandOrder.set",
+            "args": {
+              "values": {
+                "commands": [
+                  "Catalog.КаталогПорядка.StandardCommand.OpenList",
+                  "Catalog.Валюты.StandardCommand.OpenList"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "not_found: the command interface declares no group `ActionsPanelCreate`; read its groups at `…Interface.Group`",
+      "fileAssertions": [
+        {
+          "path": "src/Subsystems/Администрирование/Subsystems/ПорядокПроба/Ext/CommandInterface.xml",
+          "kind": "exists",
+          "eq": false
+        }
+      ],
+      "assertions": [
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.group",
+        "ops": [
+          {
+            "op": "commandOrder.set",
+            "args": {
+              "values": {
+                "commands": [
+                  "Catalog.КаталогПорядка.StandardCommand.OpenList",
+                  "Catalog.ЧужойКаталог.StandardCommand.OpenList"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: command `Catalog.ЧужойКаталог.StandardCommand.OpenList` is not available in group `NavigationPanelOrdinary` of this subsystem",
+      "fileAssertions": [
+        {
+          "path": "src/Subsystems/Администрирование/Subsystems/ПорядокПроба/Ext/CommandInterface.xml",
+          "kind": "exists",
+          "eq": false
+        }
+      ],
+      "assertions": [
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.group",
+        "ops": [
+          {
+            "op": "commandOrder.set",
+            "args": {
+              "values": {
+                "commands": [
+                  "Catalog.КаталогПорядка.StandardCommand.OpenList",
+                  "Catalog.БезКоманд.StandardCommand.OpenList"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: command `Catalog.БезКоманд.StandardCommand.OpenList` is not available in group `NavigationPanelOrdinary` of this subsystem",
+      "fileAssertions": [
+        {
+          "path": "src/Subsystems/Администрирование/Subsystems/ПорядокПроба/Ext/CommandInterface.xml",
+          "kind": "exists",
+          "eq": false
+        }
+      ],
+      "assertions": [
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.group",
+        "ops": [
+          {
+            "op": "commandOrder.set",
+            "args": {
+              "values": {
+                "commands": [
+                  "Catalog.КаталогПорядка.StandardCommand.OpenList",
+                  "Справочник.КаталогПорядка.StandardCommand.OpenList"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: `Catalog.КаталогПорядка.StandardCommand.OpenList` is listed more than once; an order names each entry once",
+      "fileAssertions": [
+        {
+          "path": "src/Subsystems/Администрирование/Subsystems/ПорядокПроба/Ext/CommandInterface.xml",
+          "kind": "exists",
+          "eq": false
+        }
+      ],
+      "assertions": [
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.group",
+        "ops": [
+          {
+            "op": "commandOrder.set",
+            "args": {
+              "values": {
+                "commands": [
+                  "Catalog.КаталогПорядка.StandardCommand.OpenList",
+                  "Catalog.Валюты.StandardCommand.OpenList"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Subsystems/Администрирование/Subsystems/ПорядокПроба/Ext/CommandInterface.xml",
+          "kind": "exists",
+          "eq": false
+        }
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/validated",
+          "eq": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Subsystems/Администрирование/Subsystems/ПорядокПроба/Ext/CommandInterface.xml",
+          "kind": "xmlTags",
+          "eq": [
+            "CommandsOrder",
+            "GroupsOrder"
+          ],
+          "select": "./*"
+        },
+        {
+          "path": "src/Subsystems/Администрирование/Subsystems/ПорядокПроба/Ext/CommandInterface.xml",
+          "kind": "xml",
+          "eq": [
+            "NavigationPanelOrdinary"
+          ],
+          "select": "./{http://v8.1c.ru/8.3/xcf/extrnprops}GroupsOrder/{http://v8.1c.ru/8.3/xcf/extrnprops}Group"
+        },
+        {
+          "path": "src/Subsystems/Администрирование/Subsystems/ПорядокПроба/Ext/CommandInterface.xml",
+          "kind": "xml",
+          "eq": [
+            "NavigationPanelOrdinary"
+          ],
+          "select": "./{http://v8.1c.ru/8.3/xcf/extrnprops}CommandsOrder/{http://v8.1c.ru/8.3/xcf/extrnprops}Command[1][@name='Catalog.КаталогПорядка.StandardCommand.OpenList']/{http://v8.1c.ru/8.3/xcf/extrnprops}CommandGroup"
+        },
+        {
+          "path": "src/Subsystems/Администрирование/Subsystems/ПорядокПроба/Ext/CommandInterface.xml",
+          "kind": "xml",
+          "eq": [
+            "NavigationPanelOrdinary"
+          ],
+          "select": "./{http://v8.1c.ru/8.3/xcf/extrnprops}CommandsOrder/{http://v8.1c.ru/8.3/xcf/extrnprops}Command[2][@name='Catalog.Валюты.StandardCommand.OpenList']/{http://v8.1c.ru/8.3/xcf/extrnprops}CommandGroup"
+        }
+      ],
+      "captures": {
+        "firstOrder": {
+          "file": "src/Subsystems/Администрирование/Subsystems/ПорядокПроба/Ext/CommandInterface.xml",
+          "kind": "sha256"
+        }
+      },
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.group"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "order": 1,
+              "command": "Catalog.КаталогПорядка.StandardCommand.OpenList"
+            },
+            {
+              "order": 2,
+              "command": "Catalog.Валюты.StandardCommand.OpenList"
+            }
+          ]
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Subsystems/Администрирование/Subsystems/ПорядокПроба/Ext/CommandInterface.xml",
+          "kind": "sha256",
+          "eq": "$capture.firstOrder"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.group",
+        "ops": [
+          {
+            "op": "commandOrder.set",
+            "args": {
+              "values": {
+                "commands": [
+                  "Catalog.КаталогПорядка.StandardCommand.OpenList",
+                  "Catalog.Валюты.StandardCommand.OpenList"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/effects",
+          "eq": 0
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Subsystems/Администрирование/Subsystems/ПорядокПроба/Ext/CommandInterface.xml",
+          "kind": "sha256",
+          "eq": "$capture.firstOrder"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/effects",
+          "eq": 0
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Subsystems/Администрирование/Subsystems/ПорядокПроба/Ext/CommandInterface.xml",
+          "kind": "sha256",
+          "eq": "$capture.firstOrder"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.group",
+        "ops": [
+          {
+            "op": "commandOrder.set",
+            "args": {
+              "values": {
+                "commands": [
+                  "Catalog.КаталогПорядка.StandardCommand.OpenList"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: not a permutation of the stored commands of group `NavigationPanelOrdinary`: missing `Catalog.Валюты.StandardCommand.OpenList`",
+      "fileAssertions": [
+        {
+          "path": "src/Subsystems/Администрирование/Subsystems/ПорядокПроба/Ext/CommandInterface.xml",
+          "kind": "sha256",
+          "eq": "$capture.firstOrder"
+        }
+      ],
+      "assertions": [
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.group",
+        "ops": [
+          {
+            "op": "commandOrder.set",
+            "args": {
+              "values": {
+                "commands": [
+                  "Catalog.Валюты.StandardCommand.OpenList",
+                  "Catalog.КаталогПорядка.StandardCommand.OpenList"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Subsystems/Администрирование/Subsystems/ПорядокПроба/Ext/CommandInterface.xml",
+          "kind": "sha256",
+          "eq": "$capture.firstOrder"
+        }
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/validated",
+          "eq": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Subsystems/Администрирование/Subsystems/ПорядокПроба/Ext/CommandInterface.xml",
+          "kind": "xml",
+          "eq": [
+            "NavigationPanelOrdinary"
+          ],
+          "select": "./{http://v8.1c.ru/8.3/xcf/extrnprops}CommandsOrder/{http://v8.1c.ru/8.3/xcf/extrnprops}Command[1][@name='Catalog.Валюты.StandardCommand.OpenList']/{http://v8.1c.ru/8.3/xcf/extrnprops}CommandGroup"
+        },
+        {
+          "path": "src/Subsystems/Администрирование/Subsystems/ПорядокПроба/Ext/CommandInterface.xml",
+          "kind": "xml",
+          "eq": [
+            "NavigationPanelOrdinary"
+          ],
+          "select": "./{http://v8.1c.ru/8.3/xcf/extrnprops}CommandsOrder/{http://v8.1c.ru/8.3/xcf/extrnprops}Command[2][@name='Catalog.КаталогПорядка.StandardCommand.OpenList']/{http://v8.1c.ru/8.3/xcf/extrnprops}CommandGroup"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.group"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "order": 1,
+              "command": "Catalog.Валюты.StandardCommand.OpenList"
+            },
+            {
+              "order": 2,
+              "command": "Catalog.КаталогПорядка.StandardCommand.OpenList"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

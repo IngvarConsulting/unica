@@ -57,6 +57,30 @@ impl ProviderReadAuthority {
         if let Some(expected) = nested.last() {
             require_subsystem_name(&descriptor_relative, expected, &data.name)?;
         }
+        use unica_metadata_designer::subsystem_topology::{
+            initial_catalog_list_commands, DEFAULT_CATALOG_LIST_GROUP,
+        };
+        let default_group = if command_interface.is_none()
+            && data.include_ci == "true"
+            && data.use_one_command != "true"
+            && data
+                .content_items
+                .iter()
+                .any(|entry| entry.starts_with("Catalog."))
+        {
+            let names = std::iter::once(target.segments().nth(1).unwrap_or_default().to_string())
+                .chain(nested.iter().cloned())
+                .collect::<Vec<_>>();
+            let commands = initial_catalog_list_commands(
+                &names,
+                self.source_set_kind(),
+                Some(std::num::NonZeroUsize::MIN),
+                |relative| self.read_optional_relative_with_checkpoint(relative, checkpoint),
+            )?;
+            (!commands.is_empty()).then_some(DEFAULT_CATALOG_LIST_GROUP)
+        } else {
+            None
+        };
         // Признак поддержки берётся из дескриптора читаемой подсистемы: у
         // вложенной он свой, а не корня.
         let support =
@@ -67,8 +91,12 @@ impl ProviderReadAuthority {
             command_interface,
             support,
         );
-        serde_json::to_value(result)
-            .map_err(|error| ViewError::new(RefusalCode::ProviderUnavailable, error.to_string()))
+        let mut payload = serde_json::to_value(result)
+            .map_err(|error| ViewError::new(RefusalCode::ProviderUnavailable, error.to_string()))?;
+        if let Some(group) = default_group {
+            payload["defaultCommandGroup"] = Value::String(group.to_string());
+        }
+        Ok(payload)
     }
 
     /// Спускается от корневой подсистемы к вложенной только по регистрации:

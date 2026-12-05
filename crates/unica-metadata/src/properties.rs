@@ -831,7 +831,7 @@ mod tests {
             (
                 "FullTextSearch",
                 MetaPropertyValue::String("Use".into()),
-                &[Catalog, Document],
+                &[Catalog, Document, InformationRegister],
             ),
             (
                 "SearchStringModeOnInputByString",

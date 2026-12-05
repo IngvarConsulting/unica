@@ -1090,6 +1090,7 @@ fn validate_reader_payload(reader: LogicalReader, payload: &Value) -> Result<(),
             "children",
             "tree",
             "commandInterface",
+            "defaultCommandGroup",
             "libraryRoot",
         ],
         LogicalReader::Dcs => &[
@@ -1275,6 +1276,7 @@ fn project_subsystem(
         if payload
             .get("commandInterface")
             .is_some_and(|value| !value.is_null())
+            || payload.get("defaultCommandGroup").is_some()
         {
             branches.push(BranchRef::new(
                 format!("{address}.{}", NodeKind::Interface.as_str()),
@@ -1414,9 +1416,14 @@ fn project_subsystem_interface(
             "subsystem interface projection is missing",
         ));
     }
+    let implicit = payload
+        .get("defaultCommandGroup")
+        .and_then(Value::as_str)
+        .map(|group| json!({"groupsOrder": [group]}));
     let interface = payload
         .get("commandInterface")
         .filter(|value| !value.is_null())
+        .or(implicit.as_ref())
         .ok_or_else(|| {
             ViewError::new(
                 RefusalCode::NotFound,
@@ -1456,20 +1463,25 @@ fn project_subsystem_interface(
                 subsystems.len(),
             ));
         }
+        let mut props = Map::new();
+        if implicit.is_some() {
+            props.insert("hasCommandInterface".to_string(), json!(false));
+        }
         return Ok(NodeViewData::Node(
-            NodeView::new(
-                address.to_string(),
-                "Interface",
-                "Command interface",
-                Map::new(),
-            )
-            .with_branches(branches)
-            .with_limits(dangling_limits(&dangling)),
+            NodeView::new(address.to_string(), "Interface", "Command interface", props)
+                .with_branches(branches)
+                .with_limits(dangling_limits(&dangling)),
         ));
     }
     let command = &suffix[1];
     if command.kind() == NodeKind::Group {
         return project_interface_groups(address, interface, &groups, command.name());
+    }
+    if implicit.is_some() {
+        return Err(ViewError::new(
+            RefusalCode::NotFound,
+            "subsystem has no command interface document",
+        ));
     }
     if command.kind() == NodeKind::Subsystem {
         if command.name().is_some() {
