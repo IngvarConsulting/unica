@@ -29,6 +29,21 @@ export function serverCommand(root = pluginRoot, host = `${process.platform}-${p
   throw new Error(`Unica bootstrap is missing for ${target[0]}`);
 }
 
+/**
+ * Names of the graphical session the platform client needs. The platform
+ * binary is a GUI program even in batch mode: without a display it stops at
+ * "Unable to initialize GTK+ ... Is DISPLAY set properly?" and the caller sees
+ * only an exit code. The SDK allowlist has none of these names.
+ */
+const SESSION_DISPLAY_ENV = ['DISPLAY', 'XAUTHORITY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR'];
+
+/**
+ * The platform decodes the infobase user from the process locale: without a
+ * UTF-8 locale a Cyrillic name arrives as bytes and the platform reports
+ * "The infobase user is not authenticated". The SDK allowlist has no locale.
+ */
+const SESSION_LOCALE_ENV = /^(?:LANG|LANGUAGE|LC_[A-Z]+)$/;
+
 /** StdioClientTransport adds its SDK allowlist for the current OS. */
 export function serverEnvironment(command, env = process.env) {
   const home = env.DSH_HOME || join(homedir(), '.dsh');
@@ -37,6 +52,12 @@ export function serverEnvironment(command, env = process.env) {
     UNICA_RUNTIME_CACHE_DIR: join(home, 'unica', 'runtimes'),
     UNICA_PROVIDER_STATE_DIR: join(home, 'unica', 'provider-state'),
   };
+  for (const key of SESSION_DISPLAY_ENV) {
+    if (env[key]) extra[key] = env[key];
+  }
+  for (const [key, value] of Object.entries(env)) {
+    if (value && SESSION_LOCALE_ENV.test(key)) extra[key] = value;
+  }
   if (command === 'cargo') {
     for (const key of ['CARGO_TARGET_DIR', 'CARGO_HOME', 'RUSTUP_HOME', 'CARGO_INCREMENTAL']) {
       if (env[key]) extra[key] = env[key];
