@@ -111,21 +111,45 @@ impl CanonicalV13ReadService {
             }
             return refusal;
         }
-        let (binding, mut admission) = match invocation.admit_apply(&request, cancellation) {
-            Ok(admitted) => admitted,
-            Err(ApplyAdmissionError::Other(error)) => {
+        let creation = match request.source_creation() {
+            Ok(creation) => creation,
+            Err(error) => {
                 return error_result(
-                    Some(request.at().to_string()),
-                    RefusalCode::ProviderUnavailable,
-                    error,
+                    Some(error.location().to_string()),
+                    error.code(),
+                    error.to_string(),
                 )
             }
         };
-        let traits = crate::domain::apply::source_set_traits_of_source(
-            binding.source_kind(),
-            binding.source_format(),
-            binding.source_profile(),
-        );
+        let (binding, mut admission) =
+            match invocation.admit_apply(&request, creation.as_ref(), cancellation) {
+                Ok(admitted) => admitted,
+                Err(ApplyAdmissionError::InvalidState(error)) => {
+                    return error_result(
+                        Some(request.at().to_string()),
+                        RefusalCode::InvalidState,
+                        error,
+                    )
+                }
+                Err(ApplyAdmissionError::Other(error)) => {
+                    return error_result(
+                        Some(request.at().to_string()),
+                        RefusalCode::ProviderUnavailable,
+                        error,
+                    )
+                }
+            };
+        let traits = if creation.is_some() {
+            unica_source_contract::context::SourceSetTraits::for_declared_platform_xml(
+                binding.source_kind(),
+            )
+        } else {
+            crate::domain::apply::source_set_traits_of_source(
+                binding.source_kind(),
+                binding.source_format(),
+                binding.source_profile(),
+            )
+        };
         let template_format = |template: &QualifiedAddress| {
             crate::infrastructure::native_operations::apply_families::staged_template_format(
                 &admission, &binding, template,
@@ -155,6 +179,20 @@ impl CanonicalV13ReadService {
         {
             return with_unknown_argument_contract(*refusal, &request, traits);
         }
+        let extension_update = match request.extension_update() {
+            Ok(update) => update,
+            Err(error) => {
+                return with_unknown_argument_contract(
+                    error_result(
+                        Some(error.location().to_string()),
+                        error.code(),
+                        error.to_string(),
+                    ),
+                    &request,
+                    traits,
+                );
+            }
+        };
         admission.bind_request_identity(
             &request.at().to_string(),
             request.ops().iter().map(|operation| {
@@ -178,7 +216,66 @@ impl CanonicalV13ReadService {
             Vec<crate::domain::apply::ApplyOp>,
         )> = Vec::new();
         let mut remove_support = false;
+        let report_removal_scan = |done, total| {
+            cancellation.publish_task_progress(json!({
+                "phase": {"id": "scan_references"},
+                "count": {"done": done, "total": total, "unit": "files"},
+            }));
+        };
+        let observe_removal_scan = cancellation
+            .observes_task_progress()
+            .then_some(&report_removal_scan as &dyn Fn(usize, usize));
+        let mut extension_import = None;
+        let mut extension_update_details = None;
         let planned = loop {
+            if let Some(crate::domain::apply::SourceCreation::ExtensionImport { input, parent }) =
+                &creation
+            {
+                break crate::infrastructure::daemon::v13_extension_import::plan(
+                    invocation.workspace_context(),
+                    &mut admission,
+                    input,
+                    parent,
+                    cancellation,
+                )
+                .map(|(staged, effects, details)| {
+                    extension_import = Some(details);
+                    (staged, effects)
+                });
+            }
+            if let Some(update) = &extension_update {
+                break super::super::v13_extension_update::plan(
+                    &request,
+                    update,
+                    invocation.workspace_context(),
+                    &binding,
+                    &mut admission,
+                    cancellation,
+                    &|mode, installed_mode, package| {
+                        if package {
+                            support_choice::extension_package_mode_raise_chosen(
+                                mode,
+                                &source_set,
+                                installed_mode,
+                                invocation.arguments(),
+                            )
+                        } else {
+                            support_choice::mode_raise_chosen(
+                                mode,
+                                &source_set,
+                                invocation.arguments(),
+                            )
+                        }
+                    },
+                )
+                .map(|(staged, effects, details)| {
+                    extension_update_details = Some(details);
+                    (staged, effects)
+                });
+            }
+            if let Some(creation) = &creation {
+                break families::plan_source_creation(creation, &admission);
+            }
             let planned = families::plan_hidden_v13_apply_with_person_choices(
                 &request,
                 &binding,
@@ -196,6 +293,7 @@ impl CanonicalV13ReadService {
                         .collect(),
                     remove_support,
                 },
+                observe_removal_scan,
             );
             let Err(error) = &planned else {
                 break planned;
@@ -277,6 +375,17 @@ impl CanonicalV13ReadService {
                 // The question carries the answers the person already gave
                 // about this call, so the plan comes out once, with all of them.
                 let choice = match (error.read_only_mode(), error.support_lock()) {
+                    (Some(read_only), _)
+                        if extension_update.is_some()
+                            && error.path() == Some(super::super::v13_extension_update::INPUT) =>
+                    {
+                        Some(support_choice::extension_package_mode_choice(
+                            read_only,
+                            &source_set,
+                            super::super::v13_extension_update::installed_mode_in_refusal(&error),
+                            invocation.arguments(),
+                        ))
+                    }
                     (Some(read_only), _) => Some(support_choice::mode_choice(
                         read_only,
                         &source_set,
@@ -381,6 +490,9 @@ impl CanonicalV13ReadService {
             "planHash": plan_hash,
             "effects": publication.effects().events().len(),
         }));
+        if let Some(details) = extension_update_details {
+            result.data.as_mut().expect("apply data exists")["extensionUpdate"] = json!(details);
+        }
         if !operations.is_empty() {
             result.data.as_mut().expect("apply data exists")["operations"] =
                 serde_json::Value::Array(operations);
@@ -388,6 +500,9 @@ impl CanonicalV13ReadService {
         if !borrowing.is_empty() {
             result.data.as_mut().expect("apply data exists")["borrowing"] =
                 serde_json::json!(borrowing);
+        }
+        if let Some(details) = extension_import {
+            result.data.as_mut().expect("apply data exists")["extensionImport"] = json!(details);
         }
         for (key, rows) in plan_details {
             debug_assert!(

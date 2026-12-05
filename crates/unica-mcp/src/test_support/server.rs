@@ -210,8 +210,10 @@ pub fn canonical_snapshot_at(
             version,
             cancel_requested,
             awaits_interrupted_work: false,
+            progress: None,
         },
         InvocationStatus::Completed => V5DaemonTaskSnapshot::Completed {
+            choice_request: None,
             task_id,
             invocation_id,
             receipt_key_digest,
@@ -347,6 +349,7 @@ pub fn assert_v13_profile_names(names: &[String], native_tasks: bool) {
         "unica.diff",
         "unica.run",
         "unica.docs",
+        "unica.dependencies.install",
     ];
     if !native_tasks {
         expected.extend(["unica.task.get", "unica.task.result", "unica.task.cancel"]);
@@ -433,8 +436,7 @@ pub async fn surface_profiles_case() {
     assert_v13_profile_names(&listed_tool_names(&mut modern_compat, 1, None).await, false);
     modern_compat.shutdown().await;
 
-    // Direct-first 2026-07-28 requests get the eight tools whether or not
-    // the request declares Tasks: the catalog follows the protocol revision.
+    // Each modern request declares its own capabilities.
     let (mut direct, _) = spawn_unica_server(canonical_profile_server());
     assert_v13_profile_names(
         &listed_tool_names(&mut direct, 1, Some(modern_tasks_meta())).await,
@@ -442,7 +444,7 @@ pub async fn surface_profiles_case() {
     );
     assert_v13_profile_names(
         &listed_tool_names(&mut direct, 2, Some(modern_meta())).await,
-        true,
+        false,
     );
     direct.shutdown().await;
 }
@@ -492,7 +494,9 @@ pub async fn compatibility_receipts_case() {
         .await;
     let initial = client.receive().await;
     assert_ne!(initial["result"]["resultType"], "task", "{initial}");
-    assert_eq!(initial["result"]["content"], json!([]), "{initial}");
+    let text = initial["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("unica.task.result"));
+    assert!(text.contains(&task_id.to_string()));
     assert_eq!(
         initial["result"]["structuredContent"]["data"]["task"]["taskId"],
         task_id.to_string(),
@@ -718,8 +722,7 @@ pub async fn compatibility_terminal_result_case() {
         } else {
             assert_eq!(direct["result"]["content"], json!([]));
         }
-        // A 2026-07-28 call without Tasks waits for the Task it became and
-        // answers with the same bytes as the direct answer (#3220).
+        // The receipt leads to the same terminal result and byte budget as a direct call.
         client
             .send(json!({
                 "jsonrpc":"2.0", "id":2, "method":"tools/call",
@@ -728,11 +731,29 @@ pub async fn compatibility_terminal_result_case() {
                 }
             }))
             .await;
+        let handoff = client.receive().await;
+        assert_eq!(
+            handoff["result"]["structuredContent"]["data"]["task"]["taskId"],
+            task_id.to_string()
+        );
+        assert!(waits.lock().unwrap().is_empty());
+        client.send(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
+            "name":"unica.task.result","arguments":{"taskId":task_id.to_string(),"waitMs":7000},"_meta":meta
+        }})).await;
         let terminal = client.receive().await;
         assert_eq!(
-            serde_json::to_vec(&direct["result"]).unwrap(),
-            serde_json::to_vec(&terminal["result"]).unwrap()
+            direct["result"]["structuredContent"],
+            terminal["result"]["structuredContent"]
         );
+        assert_eq!(direct["result"]["isError"], terminal["result"]["isError"]);
+        if direct["result"]["content"] == json!([]) {
+            assert_eq!(
+                terminal["result"]["content"][0]["text"],
+                terminal["result"]["structuredContent"]["summary"]
+            );
+        } else {
+            assert_eq!(direct["result"]["content"], terminal["result"]["content"]);
+        }
         assert_eq!(executions.load(Ordering::SeqCst), 2);
         {
             let waits = waits.lock().unwrap();

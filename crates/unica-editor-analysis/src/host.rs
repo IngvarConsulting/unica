@@ -97,6 +97,8 @@ pub struct AdmittedWorkspace {
     pub symbols: Arc<dyn LspSymbols>,
     pub diagnostics: Arc<dyn LspDiagnostics>,
     pub completion: Arc<dyn LspCompletion>,
+    pub declaration_revision: Option<[u8; 32]>,
+    pub source_roots_revision: [u8; 32],
 }
 
 /// Допуск папки редактора. Реализует продукт: у папки и у `workspace_hint`
@@ -104,6 +106,21 @@ pub struct AdmittedWorkspace {
 pub trait LspWorkspaces: Send + Sync + 'static {
     /// `None` — папка не открывается как рабочая область Unica.
     fn admit(&self, folder: &Path, deadline: Instant) -> Option<AdmittedWorkspace>;
+
+    fn declaration_file(&self, folder: &Path) -> PathBuf {
+        folder.join("v8project.yaml")
+    }
+
+    fn declaration_revision(
+        &self,
+        _folder: &Path,
+        _deadline: Instant,
+    ) -> Result<Option<[u8; 32]>, V5LspFailure> {
+        Ok(None)
+    }
+
+    /// Queues cleanup of resident diagnostic processes whose declaration changed.
+    fn refresh_diagnostic_sessions(&self, _folder: &Path) {}
 
     /// Сессия открылась с этой допущенной папкой.
     fn session_opened(&self, _folder: &Path) {}
@@ -126,8 +143,6 @@ struct Session {
     /// Preparations of this session's spaces still under way, by space: a
     /// space whose analyzer builds its database answers `warming`.
     warming: Warming,
-    /// Stops this session's preparations when it closes.
-    preparation: CancellationToken,
 }
 
 type Warming = Arc<Mutex<BTreeMap<String, usize>>>;
@@ -140,6 +155,10 @@ struct AdmittedSpace {
     symbols: Arc<dyn LspSymbols>,
     diagnostics: Arc<dyn LspDiagnostics>,
     completion: Arc<dyn LspCompletion>,
+    declaration_revision: Option<[u8; 32]>,
+    source_roots_revision: [u8; 32],
+    preparation: CancellationToken,
+    preparation_round: u64,
 }
 
 impl UnicaLspHost {
@@ -192,7 +211,6 @@ impl LspHost for UnicaLspHost {
             .collect();
         let documents = LspDocuments::new(session.as_str(), layouts);
         let warming = Warming::default();
-        let preparation = CancellationToken::new();
         let mut spaces = BTreeMap::new();
         let mut workspaces = Vec::with_capacity(folders.len());
         for (folder, admitted) in folders.iter().zip(admitted) {
@@ -201,7 +219,7 @@ impl LspHost for UnicaLspHost {
             });
             match named {
                 Some((name, space)) => {
-                    prepare_analysis(&name, &space, &client, &warming, &preparation);
+                    prepare_analysis(&name, &space, &client, &warming);
                     workspaces.push(V5LspWorkspaceSpace::opened(&folder.uri, &name));
                     // A space the session already has is counted once: its
                     // close counts each space of the session once.
@@ -223,7 +241,6 @@ impl LspHost for UnicaLspHost {
                 spaces,
                 client,
                 warming,
-                preparation,
             })),
         );
         Ok(V5LspOpening {
@@ -234,6 +251,7 @@ impl LspHost for UnicaLspHost {
                 references: true,
                 diagnostics: true,
                 completion: true,
+                signature_help: true,
                 text_document_content: true,
             },
             workspaces,
@@ -248,17 +266,37 @@ impl LspHost for UnicaLspHost {
     ) -> Result<(), V5LspFailure> {
         let session = self.session(session)?;
         let mut session = write(&session);
+        if let V5LspNotification::ProjectDeclarationChanged { uri } = notification {
+            if let Some(path) = folder_path(&uri) {
+                let spaces = session
+                    .spaces
+                    .iter()
+                    .filter(|(_, space)| {
+                        workspaces_declaration_matches(
+                            self.workspaces.as_ref(),
+                            &space.folder,
+                            &path,
+                        )
+                    })
+                    .map(|(name, _)| name.clone())
+                    .collect::<Vec<_>>();
+                for space in spaces {
+                    session.current_actor(self.workspaces.as_ref(), &space, deadline)?;
+                }
+            }
+            return Ok(());
+        }
         let uri = notification.document_uri().to_owned();
+        let Some(space) = session.space_of(&uri) else {
+            return Ok(());
+        };
+        let actor = session.current_actor(self.workspaces.as_ref(), &space, deadline);
         let Ok(location) = session.documents.locate(&uri) else {
             // Not a module of this connection: the editor may open anything,
             // the service keeps only modules.
             return Ok(());
         };
-        let actor = match session.current_actor(
-            self.workspaces.as_ref(),
-            &location.document.space,
-            deadline,
-        ) {
+        let actor = match actor {
             Ok(actor) => actor,
             Err(failure) => {
                 // Without its actor the session cannot keep the editor's
@@ -282,6 +320,7 @@ impl LspHost for UnicaLspHost {
         let overlay = actor.documents();
         let documents = &mut session.documents;
         let applied = match notification {
+            V5LspNotification::ProjectDeclarationChanged { .. } => unreachable!(),
             V5LspNotification::DidOpen { version, text, .. } => {
                 documents.open(overlay, &uri, version, text).map(drop)
             }
@@ -338,7 +377,7 @@ impl LspHost for UnicaLspHost {
             .document_uri()
             .and_then(|uri| read(&session).space_of(uri));
         if let Some(space) = space {
-            if !read(&session).is_current(&space) {
+            if !read(&session).is_current(self.workspaces.as_ref(), &space, context.deadline()) {
                 if let Err(failure) = write(&session).current_actor(
                     self.workspaces.as_ref(),
                     &space,
@@ -355,12 +394,21 @@ impl LspHost for UnicaLspHost {
             return symbol_answer(&session, &call, operation, context).unwrap_or_else(failed);
         }
         if let V5LspCall::Diagnostic { uri } = &call {
-            return diagnostic_answer(&self.analysis, &session, uri, context)
-                .unwrap_or_else(failed);
+            return diagnostic_answer(
+                self.workspaces.as_ref(),
+                &self.analysis,
+                &session,
+                uri,
+                context,
+            )
+            .unwrap_or_else(failed);
         }
         match call {
             V5LspCall::Completion { uri, position } => {
                 completion_answer(&session, &uri, position, context).unwrap_or_else(failed)
+            }
+            V5LspCall::SignatureHelp { uri, position } => {
+                signature_answer(&session, &uri, position, context).unwrap_or_else(failed)
             }
             V5LspCall::CompletionResolve { item } => V5LspOutcome::CompletionItem {
                 item: Box::new(resolve_item(&session, *item, context)),
@@ -377,8 +425,8 @@ impl LspHost for UnicaLspHost {
             return;
         };
         let session = read(&session);
-        session.preparation.cancel();
         for space in session.spaces.values() {
+            space.preparation.cancel();
             self.workspaces.session_closed(&space.folder);
         }
         self.analysis
@@ -398,14 +446,18 @@ impl LspHost for UnicaLspHost {
 impl Session {
     /// The space of the document `uri` names, if this session has it.
     fn space_of(&self, uri: &str) -> Option<String> {
-        Some(self.documents.locate(uri).ok()?.document.space)
+        Some(self.documents.spaces().parse(uri).ok()?.space)
     }
 
-    fn is_current(&self, space: &str) -> bool {
-        self.spaces
-            .get(space)
-            .and_then(|admitted| admitted.actor.upgrade())
-            .is_some_and(|actor| actor.retains_named_roots())
+    fn is_current(&self, workspaces: &dyn LspWorkspaces, space: &str, deadline: Instant) -> bool {
+        self.spaces.get(space).is_some_and(|admitted| {
+            admitted
+                .actor
+                .upgrade()
+                .is_some_and(|actor| actor.retains_named_roots())
+                && workspaces.declaration_revision(&admitted.folder, deadline)
+                    == Ok(admitted.declaration_revision)
+        })
     }
 
     /// The actor of `space`, the one the registry gives MCP. An actor gone or
@@ -421,13 +473,21 @@ impl Session {
             .spaces
             .get_mut(space)
             .ok_or(V5LspFailure::DocumentUnknown)?;
+        let revision = workspaces.declaration_revision(&admitted.folder, deadline)?;
         if let Some(actor) = admitted.actor.upgrade() {
-            if actor.retains_named_roots() {
+            if actor.retains_named_roots() && admitted.declaration_revision == revision {
                 return Ok(actor);
             }
         }
-        let (renewed, actor) = admit(workspaces, &admitted.folder, deadline)
+        if admitted.declaration_revision != revision {
+            workspaces.refresh_diagnostic_sessions(&admitted.folder);
+        }
+        let (mut renewed, actor) = admit(workspaces, &admitted.folder, deadline)
             .ok_or(V5LspFailure::WorkspaceUnavailable)?;
+        if renewed.declaration_revision != revision {
+            return Err(V5LspFailure::Unavailable);
+        }
+        renewed.preparation_round = admitted.preparation_round.saturating_add(1);
         // Every buffer reaches the new actor before the session switches to
         // it; a failure keeps the old one and the next request tries again.
         for set in &renewed.source_sets {
@@ -458,6 +518,16 @@ impl Session {
             .replace_source_sets(space, renewed.source_sets.clone());
         if let Some(admitted) = self.spaces.get_mut(space) {
             let replaced = std::mem::replace(admitted, renewed);
+            replaced.preparation.cancel();
+            if replaced.declaration_revision == admitted.declaration_revision
+                && replaced.source_roots_revision != admitted.source_roots_revision
+            {
+                workspaces.refresh_diagnostic_sessions(&admitted.folder);
+            }
+            prepare_analysis(space, admitted, &self.client, &self.warming);
+            let _ = self
+                .client
+                .push(V5LspServerNotification::DiagnosticsRefresh {});
             // The old actor is out of the session's reach from here on. A
             // buffer left in it would retain it for the life of the daemon.
             if let Some(old) = replaced
@@ -487,6 +557,7 @@ fn answer(
         | V5LspCall::Definition { .. }
         | V5LspCall::References { .. }
         | V5LspCall::Diagnostic { .. }
+        | V5LspCall::SignatureHelp { .. }
         | V5LspCall::Completion { .. }
         | V5LspCall::CompletionResolve { .. } => Err(V5LspFailure::NotSupported),
     }
@@ -499,6 +570,7 @@ fn symbol_operation(call: &V5LspCall) -> Option<LspSymbolOperation> {
         V5LspCall::References { .. } => Some(LspSymbolOperation::References),
         V5LspCall::TextDocumentContent { .. }
         | V5LspCall::Diagnostic { .. }
+        | V5LspCall::SignatureHelp { .. }
         | V5LspCall::Completion { .. }
         | V5LspCall::CompletionResolve { .. } => None,
     }
@@ -557,6 +629,7 @@ fn symbol_answer(
         | V5LspCall::References { uri, position } => (uri, *position),
         V5LspCall::TextDocumentContent { .. }
         | V5LspCall::Diagnostic { .. }
+        | V5LspCall::SignatureHelp { .. }
         | V5LspCall::Completion { .. }
         | V5LspCall::CompletionResolve { .. } => return Err(V5LspFailure::NotSupported),
     };
@@ -635,6 +708,9 @@ fn symbol_answer(
 /// What a diagnostic call takes from the session, under its lock.
 struct DiagnosticCall {
     folder: PathBuf,
+    declaration_revision: Option<[u8; 32]>,
+    source_roots_revision: [u8; 32],
+    actor: Weak<dyn LspActor>,
     source_set: String,
     module: ModuleDocument,
     buffer: Option<String>,
@@ -679,6 +755,9 @@ fn diagnostic_call(session: &Session, uri: &str) -> Result<DiagnosticCall, V5Lsp
         client: session.client.clone(),
         warming: lock(&session.warming).contains_key(&location.document.space),
         folder: space.folder.clone(),
+        declaration_revision: space.declaration_revision,
+        source_roots_revision: space.source_roots_revision,
+        actor: space.actor.clone(),
         source_set: location.source_set,
         diagnostics: Arc::clone(&space.diagnostics),
         module,
@@ -691,6 +770,7 @@ fn diagnostic_call(session: &Session, uri: &str) -> Result<DiagnosticCall, V5Lsp
 /// file. The analysis runs in the background; the request waits for it no
 /// longer than its own deadline, and an answer without it says so.
 fn diagnostic_answer(
+    workspaces: &dyn LspWorkspaces,
     analysis: &Arc<EditorAnalysis>,
     session: &RwLock<Session>,
     uri: &str,
@@ -737,6 +817,15 @@ fn diagnostic_answer(
     };
     if cancelled(context) {
         return Ok(V5LspOutcome::Cancelled {});
+    }
+    if workspaces.declaration_revision(&asked.folder, context.deadline())?
+        != asked.declaration_revision
+        || !asked
+            .actor
+            .upgrade()
+            .is_some_and(|actor| actor.retains_named_roots())
+    {
+        return Err(V5LspFailure::Unavailable);
     }
     Ok(V5LspOutcome::Diagnostics {
         items: wire_diagnostics(&text, &merge(own, analysed)),
@@ -785,7 +874,8 @@ fn analysis_within(
         asked.folder.display().to_string(),
         asked.module.module(),
         saved,
-    );
+    )
+    .with_source_revision(asked.declaration_revision, asked.source_roots_revision);
     let (ready, finished) = mpsc::channel::<()>();
     let ready = Mutex::new(ready);
     let ready: crate::diagnostics::AnalysisWaiter = Arc::new(move || {
@@ -883,6 +973,39 @@ fn completion_call(
     })
 }
 
+fn signature_answer(
+    session: &RwLock<Session>,
+    uri: &str,
+    position: V5LspPosition,
+    context: &LspCallContext,
+) -> Result<V5LspOutcome, V5LspFailure> {
+    let asked = completion_call(&read(session), uri, context)?;
+    let offset = LineIndex::new(&asked.text)
+        .offset(
+            &asked.text,
+            Utf16Position {
+                line: position.line,
+                character: position.character,
+            },
+        )
+        .map_err(|_| V5LspFailure::DocumentUnknown)?;
+    let signature = asked.completion.signature_help(
+        LspCompletionRequest {
+            session: &asked.session,
+            source_set: &asked.source_set,
+            module: &asked.module,
+            text: &asked.text,
+            offset,
+        },
+        context.cancellation(),
+    )?;
+    if cancelled(context) {
+        Ok(V5LspOutcome::Cancelled {})
+    } else {
+        Ok(V5LspOutcome::SignatureHelp { signature })
+    }
+}
+
 /// `textDocument/completion`: the names the code at `position` can use, in
 /// the text this session sees. The sources are asked without the session's
 /// lock; the list is incomplete while the platform's global context loads.
@@ -933,11 +1056,22 @@ fn completion_answer(
         start: point(completion.replaces.start),
         end: point(completion.replaces.end),
     };
-    let items = completion
+    let mut items = completion
         .items
         .into_iter()
         .map(|item| V5LspCompletionItem {
-            sort_text: format!("{}{}", item.rank, item.label.to_lowercase()),
+            sort_text: format!(
+                "{}{}{}",
+                item.recommendation.map_or(0, |advice| advice.group),
+                item.rank,
+                item.label.to_lowercase()
+            ),
+            recommendation: item.recommendation.map(|advice| {
+                unica_lsp_contract::protocol::V5LspCompletionRecommendation {
+                    group: advice.group,
+                    reason: advice.reason.to_owned(),
+                }
+            }),
             kind: match item.kind {
                 CompletionKind::Method => V5LspCompletionKind::Method,
                 CompletionKind::Function => V5LspCompletionKind::Function,
@@ -961,7 +1095,8 @@ fn completion_answer(
             documentation: None,
             label: item.label,
         })
-        .collect();
+        .collect::<Vec<_>>();
+    items.sort_by(|left, right| left.sort_text.cmp(&right.sort_text));
     Ok(V5LspOutcome::CompletionList {
         incomplete: !answer.complete,
         items,
@@ -1126,14 +1261,17 @@ fn prepare_analysis(
     space: &AdmittedSpace,
     client: &LspClientChannel,
     warming: &Warming,
-    cancellation: &CancellationToken,
 ) {
     for set in &space.source_sets {
         let diagnostics = Arc::clone(&space.diagnostics);
+        let round = space.preparation_round;
+        let cancellation = space.preparation.clone();
         let (space, set) = (name.to_owned(), set.name.clone());
-        let token = format!("{ANALYSIS_PROGRESS_TOKEN}{space}-{set}");
-        let (client, warming, cancellation) =
-            (client.clone(), Arc::clone(warming), cancellation.clone());
+        let mut token = format!("{ANALYSIS_PROGRESS_TOKEN}{space}-{set}");
+        if round != 0 {
+            token.push_str(&format!("-{round}"));
+        }
+        let (client, warming) = (client.clone(), Arc::clone(warming));
         std::thread::spawn(move || {
             let began = std::cell::Cell::new(false);
             let mark = |warm: bool| {
@@ -1211,9 +1349,25 @@ fn admit(
             symbols: admitted.symbols,
             diagnostics: admitted.diagnostics,
             completion: admitted.completion,
+            declaration_revision: admitted.declaration_revision,
+            source_roots_revision: admitted.source_roots_revision,
+            preparation: CancellationToken::new(),
+            preparation_round: 0,
         },
         admitted.actor,
     ))
+}
+
+fn workspaces_declaration_matches(
+    workspaces: &dyn LspWorkspaces,
+    folder: &Path,
+    path: &Path,
+) -> bool {
+    use unica_workspace::paths::normalize_path_identity;
+    matches!(
+        (normalize_path_identity(&workspaces.declaration_file(folder)), normalize_path_identity(path)),
+        (Ok(expected), Ok(received)) if expected == received
+    )
 }
 
 fn folder_path(uri: &str) -> Option<PathBuf> {

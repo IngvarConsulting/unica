@@ -1,7 +1,8 @@
-use crate::domain::apply::SourceSetWriteSupport;
-
 mod borrow;
 mod compatibility_warnings;
+pub mod extension_update;
+mod source_creation;
+pub use source_creation::{plan_source_creation, stage_created_sources};
 pub(crate) mod dcs_mxl;
 pub(crate) mod form_resource;
 #[cfg(any(test, feature = "test-support"))]
@@ -62,6 +63,11 @@ fn refuse_targets_outside_writable_profile(
     binding: &ProviderRootBinding,
     staged: &mut ApplyStagedState,
 ) -> Result<(), ApplyPlanError> {
+    if binding.source_kind().is_external() {
+        // An external owner need not be named like its file. The staged
+        // external inventory proves the profile of every actual descriptor.
+        return Ok(());
+    }
     let at = request.at().to_string();
     let mut owner_chain = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -81,40 +87,47 @@ fn refuse_targets_outside_writable_profile(
         else {
             continue;
         };
-        if let Some(finding) =
-            crate::infrastructure::format_guard::classify_staged_platform_xml_root_in_set(
-                &relative,
-                &bytes,
-                binding.source_profile().serialization_format(),
-            )
-        {
-            let set_format = binding.source_profile().serialization_format();
-            // An older or mixed export the person may re-export in a writable
-            // format (INV.SOURCE.WRITABLE-PROFILE); other findings have no way out.
-            let reexport = match (finding.code, finding.actual.clone(), set_format) {
-                ("formatMigrationAvailable", Some(actual), _) => {
-                    Some(unica_source_contract::proposal::FormatReexportKind::Old { actual })
-                }
-                ("formatVersionMixed", Some(other), Some(set_format)) => {
-                    Some(unica_source_contract::proposal::FormatReexportKind::Mixed {
-                        set_format: set_format.to_string(),
-                        other,
-                    })
-                }
-                _ => None,
-            };
-            let error =
-                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, finding.message).at_path(at);
-            return Err(match reexport {
-                Some(kind) => {
-                    error.with_format_reexport(unica_source_contract::proposal::FormatReexport {
-                        source_set: binding.source_set_name().to_string(),
-                        kind,
-                    })
-                }
-                None => error,
-            });
-        }
+        let set_format = binding.source_profile().serialization_format();
+        let finding = crate::infrastructure::format_guard::classify_staged_platform_xml_root_in_set(
+            &relative, &bytes, set_format,
+        );
+        require_writable_root(finding, binding.source_set_name(), set_format, &at)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn require_writable_root(
+    finding: Option<crate::infrastructure::format_guard::StagedRootFormatFinding>,
+    source_set: &str,
+    set_format: Option<&str>,
+    at: &str,
+) -> Result<(), ApplyPlanError> {
+    if let Some(finding) = finding {
+        // An older or mixed export the person may re-export in a writable
+        // format (INV.SOURCE.WRITABLE-PROFILE); other findings have no way out.
+        let reexport = match (finding.code, finding.actual.clone(), set_format) {
+            ("formatMigrationAvailable", Some(actual), _) => {
+                Some(unica_source_contract::proposal::FormatReexportKind::Old { actual })
+            }
+            ("formatVersionMixed", Some(other), Some(set_format)) => {
+                Some(unica_source_contract::proposal::FormatReexportKind::Mixed {
+                    set_format: set_format.to_string(),
+                    other,
+                })
+            }
+            _ => None,
+        };
+        let error =
+            ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, finding.message).at_path(at);
+        return Err(match reexport {
+            Some(kind) => {
+                error.with_format_reexport(unica_source_contract::proposal::FormatReexport {
+                    source_set: source_set.to_string(),
+                    kind,
+                })
+            }
+            None => error,
+        });
     }
     Ok(())
 }
@@ -640,6 +653,9 @@ pub(crate) fn support_gate_facts<E>(
         lock: None,
         unreadable: None,
     };
+    if source_kind.is_external() {
+        return Ok(free(None, None));
+    }
     let source_set = at.source_set();
     let marker = read(std::path::Path::new("Ext/ParentConfigurations.bin"))?;
     let state = match parse_support_state_strict_bytes(marker.as_deref()) {
@@ -1150,6 +1166,7 @@ pub(crate) fn support_owner_relative(
 ) -> Option<(String, std::path::PathBuf)> {
     use unica_address::address::NodeKind;
     use unica_address::source_target::MetadataAddress;
+    use unica_metadata::applicability::object_copy_collection;
     use unica_source_designer::layout::metadata_descriptor_relative;
 
     let segments = at.segments();
@@ -1158,7 +1175,13 @@ pub(crate) fn support_owner_relative(
         source_kind,
         SourceSetKind::Configuration | SourceSetKind::Extension
     );
-    if owner.kind() == NodeKind::Configuration || !owner.kind().is_metadata_kind() {
+    // A copy writes the configuration registration and reads the source object.
+    let copy_collection =
+        source_kind == SourceSetKind::Configuration && object_copy_collection(segments).is_some();
+    if copy_collection
+        || owner.kind() == NodeKind::Configuration
+        || !owner.kind().is_metadata_kind()
+    {
         return root_owned.then(|| {
             (
                 "Configuration".to_string(),
@@ -1287,8 +1310,6 @@ fn batch_effects_as_provisional(
         .collect()
 }
 
-/// Политику записи семейства задаёт `SourceSetWriteSupport`; предварительная
-/// проверка `apply`, планировщик и словарь `can` спрашивают одного владельца.
 /// Запись реестра для вызова: общее имя (`attribute.add` и `command.add`
 /// объекта и формы, #1465) выбирает её адрес вызова, как предварительная
 /// проверка `apply`.
@@ -1318,8 +1339,9 @@ fn validate_platform_xml_binding(
         binding.source_format(),
         binding.source_profile(),
     );
-    let writes = crate::application::v13::apply::dispatch_family(operation)
-        .is_none_or(|family| traits.writes(family));
+    let writes = crate::domain::apply::operation_registry()
+        .lookup(operation)
+        .is_none_or(|descriptor| descriptor.accepts_source(traits));
     if !writes {
         return Err(ApplyPlanError::new(
             ApplyPlanErrorKind::ProviderUnavailable,
@@ -1977,6 +1999,7 @@ pub fn plan_hidden_v13_apply(
             support: Vec::new(),
             remove_support: false,
         },
+        None,
     )
 }
 
@@ -2007,6 +2030,7 @@ pub fn plan_hidden_v13_apply_with_person_chosen_support(
             support: vec![change],
             remove_support: false,
         },
+        None,
     )
 }
 
@@ -2038,8 +2062,9 @@ pub fn plan_hidden_v13_apply_with_person_choices(
     binding: &ProviderRootBinding,
     admission: &ApplyAdmission,
     chosen: PersonChosenChanges<'_>,
+    observe_removal_scan: Option<&dyn Fn(usize, usize)>,
 ) -> Result<(ApplyStagedState, PlannedApplyEffects), ApplyPlanError> {
-    plan_apply(request, binding, admission, chosen)
+    plan_apply(request, binding, admission, chosen, observe_removal_scan)
 }
 
 fn plan_apply(
@@ -2047,6 +2072,7 @@ fn plan_apply(
     binding: &ProviderRootBinding,
     admission: &ApplyAdmission,
     chosen: PersonChosenChanges<'_>,
+    observe_removal_scan: Option<&dyn Fn(usize, usize)>,
 ) -> Result<(ApplyStagedState, PlannedApplyEffects), ApplyPlanError> {
     let PersonChosenChanges {
         mode_raise,
@@ -2060,13 +2086,41 @@ fn plan_apply(
         .map(|(op_index, operation)| parse_apply_operation(op_index, operation, binding))
         .collect::<Result<Vec<_>, ApplyPlanError>>()?;
 
+    if binding.source_kind().is_external()
+        && parsed
+            .iter()
+            .any(|operation| matches!(operation, ParsedApplyOperation::Code(_)))
+    {
+        if let Some(index) = parsed
+            .iter()
+            .position(|operation| !matches!(operation, ParsedApplyOperation::Code(_)))
+        {
+            return Err(ApplyPlanError::new(
+                ApplyPlanErrorKind::BadValue,
+                "an external module edit must have a separate apply plan",
+            )
+            .at_path(format!("ops[{index}].op")));
+        }
+        if mode_raise.is_some() || !chosen_support.is_empty() || remove_support {
+            return Err(ApplyPlanError::new(
+                ApplyPlanErrorKind::BadValue,
+                "an external module edit cannot change configuration or support settings",
+            )
+            .at_path("ops"));
+        }
+    }
+
     let mut staged = admission
         .staged_state()
         .map_err(|error| ApplyPlanError::staging(error, "ops"))?;
     // A set older than the oldest editable compatibility mode is read-only.
-    let configuration = staged
-        .read(std::path::Path::new("Configuration.xml"))
-        .map_err(|error| ApplyPlanError::staging(error, request.at().to_string()))?;
+    let configuration = if binding.source_kind().is_external() {
+        None
+    } else {
+        staged
+            .read(std::path::Path::new("Configuration.xml"))
+            .map_err(|error| ApplyPlanError::staging(error, request.at().to_string()))?
+    };
     let mode_check = unica_source_designer::extension_mode::refuse_edit_below_minimum_mode(
         configuration.as_deref(),
         binding.source_kind(),
@@ -2315,18 +2369,11 @@ fn plan_apply(
                     .into_iter()
                     .map(|change| change.relative_path)
                     .collect::<Vec<_>>();
-                let authority = admission.metadata_planning_authority(binding)?;
+                let authority = admission.event_planning_authority(binding)?;
                 let planned =
                     crate::infrastructure::native_operations::event_implementation::plan_event_implement_batch(
                         &mut staged.proposal(),
-                        authority.source_set_name(),
-                        authority.source_kind(),
-                        crate::domain::source_capabilities::bsl_profile_for_source(
-                            authority.source_profile(),
-                        )
-                        .expect(
-                            "an issued metadata authority has the exact writable source profile",
-                        ),
+                        &authority,
                         &operations,
                         cursor,
                     )?;
@@ -2361,8 +2408,18 @@ fn plan_apply(
                     })
                     .collect::<Vec<_>>();
                 let authority = admission.metadata_planning_authority(binding)?;
-                let planned =
-                    unica_metadata_designer::planner::plan_metadata_batch(&crate::infrastructure::native_operations::meta::template_source::MetadataPlanningReadAdapter::new(&authority),unica_metadata_designer::planner::TemplateSeedEmitter(unica_templates_designer::mxl_root::empty_spreadsheet_document_xml),&mut staged.proposal(), &authority, &operations, &code_type_plan)?;
+                let source = crate::infrastructure::native_operations::meta::template_source::MetadataPlanningReadAdapter::new(&authority)
+                    .with_removal_scan_observer(observe_removal_scan);
+                let planned = unica_metadata_designer::planner::plan_metadata_batch(
+                    &source,
+                    unica_metadata_designer::planner::TemplateSeedEmitter(
+                        unica_templates_designer::mxl_root::empty_spreadsheet_document_xml,
+                    ),
+                    &mut staged.proposal(),
+                    &authority,
+                    &operations,
+                    &code_type_plan,
+                )?;
                 provisional.extend(planned);
             }
             ParsedApplyOperation::FormResource(_) => {
@@ -2373,7 +2430,11 @@ fn plan_apply(
                         _ => unreachable!("the selected run is form/resource-only"),
                     })
                     .collect::<Vec<_>>();
-                let authority = admission.form_resource_planning_authority(binding)?;
+                let authority = if binding.source_kind().is_external() {
+                    admission.external_form_add_planning_authority(binding)?
+                } else {
+                    admission.form_resource_planning_authority(binding)?
+                };
                 let planned = form_resource::plan_form_resource_batch(
                     &mut staged.proposal(),
                     &authority,

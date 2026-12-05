@@ -142,6 +142,13 @@ fn registration(bytes: &[u8], target: &str) -> Result<Vec<String>, String> {
     let text = source_text(bytes)?;
     let document = Document::parse(text).map_err(|error| error.to_string())?;
     let configuration = owner(&document, "Configuration")?;
+    additional_language_registration(configuration, target)
+}
+
+pub(crate) fn additional_language_registration(
+    configuration: Node<'_, '_>,
+    target: &str,
+) -> Result<Vec<String>, String> {
     let properties = child(configuration, "Properties")?;
     let (_, default) = scalar(properties, "Configuration", "DefaultLanguage")?;
     let default = default

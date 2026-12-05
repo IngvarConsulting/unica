@@ -254,8 +254,8 @@ fn lsp_lifecycle_declares_only_ready_capabilities_and_ends_with_exit() {
         "completion is served, so declared"
     );
     assert!(
-        capabilities.get("signatureHelpProvider").is_none(),
-        "signature help is not served yet, so it is not declared"
+        capabilities["signatureHelpProvider"]["triggerCharacters"] == json!(["(", ","]),
+        "signature help is declared for opening calls and argument separators"
     );
     assert_eq!(
         capabilities["experimental"]["unica"]["workspaces"],
@@ -275,7 +275,7 @@ fn lsp_lifecycle_declares_only_ready_capabilities_and_ends_with_exit() {
         INVALID_PARAMS
     );
     assert_eq!(
-        error_code(&editor.request("textDocument/signatureHelp", json!({}))),
+        error_code(&editor.request("textDocument/typeDefinition", json!({}))),
         METHOD_NOT_FOUND
     );
 
@@ -315,6 +315,7 @@ fn capabilities_follow_what_the_lsp_service_declares() {
             "hoverProvider": true,
             "definitionProvider": true,
             "referencesProvider": true,
+            "signatureHelpProvider": {"triggerCharacters": ["(", ","], "retriggerCharacters": [")"]},
             "completionProvider": {"triggerCharacters": ["."], "resolveProvider": true},
             "diagnosticProvider": {"interFileDependencies": true, "workspaceDiagnostics": false},
             "workspace": {"textDocumentContent": {"schemes": ["unica"]}},
@@ -385,6 +386,21 @@ fn capabilities_follow_what_the_lsp_service_declares() {
     assert_eq!(
         resolved["result"]["documentation"],
         json!({"kind": "plaintext", "value": "Описание."})
+    );
+    let signature = editor.request(
+        "textDocument/signatureHelp",
+        hover_params("file:///work/a.bsl"),
+    );
+    assert_eq!(
+        signature["result"],
+        json!({
+            "signatures": [{
+                "label": "Method(First, Second)",
+                "parameters": [{"label": "First"}, {"label": "Second"}]
+            }],
+            "activeSignature": 0,
+            "activeParameter": 1
+        })
     );
     // An item this server did not give comes back as it was.
     let foreign = json!({"label": "Чужой", "kind": 1});
@@ -1056,6 +1072,7 @@ impl LspHost for HeldHost {
                 references: true,
                 diagnostics: true,
                 completion: true,
+                signature_help: true,
                 text_document_content: true,
             },
             workspaces: folders
@@ -1133,6 +1150,7 @@ impl LspHost for HeldHost {
                         label: "Сумма".into(),
                         kind: V5LspCompletionKind::Method,
                         sort_text: "0сумма".into(),
+                        recommendation: None,
                         detail: None,
                         documentation: None,
                         text_edit: None,
@@ -1142,6 +1160,15 @@ impl LspHost for HeldHost {
                             common_module: None,
                         }),
                     }],
+                };
+            }
+            V5LspCall::SignatureHelp { .. } => {
+                return V5LspOutcome::SignatureHelp {
+                    signature: Some(unica_lsp_contract::protocol::V5LspSignature {
+                        label: "Method(First, Second)".into(),
+                        parameters: vec!["First".into(), "Second".into()],
+                        active_parameter: 1,
+                    }),
                 };
             }
             V5LspCall::CompletionResolve { mut item } => {

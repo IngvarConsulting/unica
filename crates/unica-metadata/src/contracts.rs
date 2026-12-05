@@ -2,6 +2,7 @@
 
 use crate::{MetadataKind, RelationEditMode};
 use serde_json::{json, Map, Value};
+use unica_address::address::NodeKind;
 use unica_operation_contract::{object, text, FormatValidator, OperationContract};
 
 const METADATA_HELP: &str = "skills/meta-edit/SKILL.md";
@@ -534,6 +535,52 @@ pub fn metadata_object_create() -> OperationContract {
     }
 }
 
+pub fn metadata_object_copy(kind: Option<NodeKind>) -> OperationContract {
+    let (kinds, example_kind, target) = match kind {
+        Some(NodeKind::Catalog) => (
+            "Catalog",
+            "Catalog",
+            "The Catalog collection of an ordinary configuration: <source-set>:Catalog.",
+        ),
+        Some(NodeKind::Document) => (
+            "Document",
+            "Document",
+            "The Document collection of an ordinary configuration: <source-set>:Document.",
+        ),
+        _ => (
+            "(?:Catalog|Document)",
+            "Document",
+            "A Catalog or Document collection of an ordinary configuration.",
+        ),
+    };
+    let from_pattern = format!(
+        r"^[^:]+:{kinds}\.{}",
+        IDENTIFIER_PATTERN.trim_start_matches('^')
+    );
+    OperationContract {
+        schema: object(
+            &[
+                ("at", text(true)),
+                ("values", object(
+                    &[
+                        ("from", json!({"type":"string", "pattern": from_pattern,
+                            "description":"Qualified address of a registered object of the same kind in this source set."})),
+                        ("name", json!({"type":"string", "pattern": IDENTIFIER_PATTERN})),
+                    ],
+                    &["from", "name"],
+                )),
+            ],
+            &["values"],
+        ),
+        target,
+        effect: "Copy the object and its owned resources, and register it under the new name.",
+        notes: "Use a registered object of the same kind in the addressed source set and an unused 1C identifier. Managed forms are copied with catalogs and documents. Documents also support known ordinary form layouts.",
+        example_args: json!({"values":{"from":format!("main:{example_kind}.Source"),"name":"Copy"}}),
+        help: METADATA_HELP,
+        format_validators: &[],
+    }
+}
+
 pub fn metadata_object_remove() -> OperationContract {
     OperationContract {
         schema: metadata_object_remove_input_schema().clone(),
@@ -542,6 +589,31 @@ pub fn metadata_object_remove() -> OperationContract {
         notes: "References from other metadata refuse the removal and are listed by the referring address and property; remove them first. References only in module code or in query-language text (form and data composition queries, data composition expressions of templates and dynamic lists, role access restriction conditions; English or Russian kind names) are listed by address and line in the code_references warning of the plan; that text is left as it is, and executing its token confirms the removal. Compositions that list the object — subsystem content, role rights, command interfaces, the home page, exchange plan and functional option content — lose its entries in the same apply, named in the composition_cleaned warning of the plan. A removed command group also leaves the command interfaces of subsystems, the main section and forms: a form item keeps its other settings and goes whole only when nothing but the command and its type is left; the commands placed in the group return to their default groups. An editable vendor object is removed while staying on support; a locked vendor object, or one with a locked child, refuses under the deny support policy until a separate supportRule.set apply takes it off support, warns support_locked under warn and is removed silently under off. The support marker is not changed.",
         example_args: json!({}),
         help: METADATA_HELP,
+        format_validators: &[],
+    }
+}
+
+pub(crate) fn metadata_extension_update() -> OperationContract {
+    let values = object(
+        &[
+            (
+                "input",
+                json!({"type":"string", "minLength":1, "description":"Workspace-relative path to the new .cfe file."}),
+            ),
+            (
+                "baseline",
+                json!({"type":"string", "minLength":1, "description":"Workspace-relative path to the installed .cfe when a confirmed baseline is unavailable."}),
+            ),
+        ],
+        &["input"],
+    );
+    OperationContract {
+        schema: object(&[("at", text(true)), ("values", values)], &["values"]),
+        target: "The Configuration root of an existing Designer extension set.",
+        effect: "Prepare replacement of the selected extension from a CFE package after checking the baseline.",
+        notes: "The packages must match the extension's name, UUID and Designer format. Apply publishes only this source set; applying it to the infobase is a separate operation.",
+        example_args: json!({"values":{"input":"imports/Delivery-1.1.cfe","baseline":"imports/Delivery-1.0.cfe"}}),
+        help: "skills/cfe-init/SKILL.md",
         format_validators: &[],
     }
 }

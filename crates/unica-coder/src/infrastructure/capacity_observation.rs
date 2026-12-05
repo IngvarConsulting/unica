@@ -220,7 +220,11 @@ fn read_snapshot(directory: &File) -> io::Result<Option<CapacitySnapshot>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    verify_state_owner_only(&file)?;
+    decode_snapshot(&file).map(Some)
+}
+
+fn decode_snapshot(file: &File) -> io::Result<CapacitySnapshot> {
+    verify_state_owner_only(file)?;
     let mut bytes = Vec::new();
     file.take((MAX_SNAPSHOT_BYTES + 1) as u64)
         .read_to_end(&mut bytes)?;
@@ -242,7 +246,12 @@ fn read_snapshot(directory: &File) -> io::Result<Option<CapacitySnapshot>> {
             "capacity snapshot version is unsupported",
         ));
     }
-    Ok(Some(snapshot))
+    Ok(snapshot)
+}
+
+/// Проверяет формат именно того файла статистики, который осмотрел сборщик.
+pub fn has_recognized_snapshot(file: &File) -> io::Result<bool> {
+    decode_snapshot(file).map(|_| true)
 }
 
 /// This path is read-only. In particular it never calls DaemonStateDirectory::open,

@@ -119,6 +119,7 @@ fn read_contained_regular_file(source_root: &Path, relative_path: &Path) -> Resu
 pub(crate) struct MetadataPlanningReadAdapter<'a> {
     authority: &'a dyn unica_source_contract::proposal::ApplySourceAuthority,
     ordinary: unica_workspace::discovery::ProjectDiscoveryReader,
+    observe_removal_scan: Option<&'a dyn Fn(usize, usize)>,
 }
 impl<'a> MetadataPlanningReadAdapter<'a> {
     pub(crate) fn new(
@@ -129,11 +130,42 @@ impl<'a> MetadataPlanningReadAdapter<'a> {
             ordinary: unica_workspace::discovery::ProjectDiscoveryReader::new(
                 &authority.workspace_context().cwd,
             ),
+            observe_removal_scan: None,
         }
+    }
+
+    pub(crate) fn with_removal_scan_observer(
+        mut self,
+        observe: Option<&'a dyn Fn(usize, usize)>,
+    ) -> Self {
+        self.observe_removal_scan = observe;
+        self
     }
 }
 impl unica_metadata_designer::planner::MetadataPlanningRead for MetadataPlanningReadAdapter<'_> {
     type Guard = ClosedPlatformXmlTarget;
+    fn fresh_uuid(&self) -> String {
+        crate::infrastructure::source_ids::fresh_uuid()
+    }
+    fn check_copy_xml_profile(
+        &self,
+        relative: &Path,
+        bytes: &[u8],
+        at: &str,
+    ) -> Result<(), unica_source_contract::proposal::ApplyPlanError> {
+        let profile = self.authority.source_profile();
+        let format = profile.serialization_format();
+        let finding = crate::infrastructure::format_guard::classify_copied_xml_root_in_set(
+            relative, bytes, format,
+        );
+        crate::infrastructure::native_operations::apply_families::require_writable_root(
+            finding,
+            self.authority.source_set_name(),
+            format,
+            at,
+        )
+    }
+
     fn with_creation_source(
         &self,
         op_index: usize,
@@ -163,6 +195,11 @@ impl unica_metadata_designer::planner::MetadataPlanningRead for MetadataPlanning
     }
     fn removal_observations(&self) -> unica_metadata_designer::remove::RemoveObservationHooks {
         super::remove::observation_hooks()
+    }
+    fn report_removal_scan(&self, done: usize, total: usize) {
+        if let Some(observe) = self.observe_removal_scan {
+            observe(done, total);
+        }
     }
 }
 

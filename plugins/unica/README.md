@@ -13,8 +13,9 @@ four hosts use the same Unica runtime and `skills/` directory.
 
 ## Public installation
 
-Prerequisites are Git 2.31 or newer (2.46 or newer for a partial clone) and one host: Codex CLI, Claude Code 2.1.69 or newer,
-or ZCode Desktop.
+Choose Codex CLI, Claude Code 2.1.69 or newer, ZCode Desktop, or DeepSeek Harness
+in the [installation guide](https://ingvarconsulting.github.io/unica/#install).
+Codex, Claude Code and ZCode require Git 2.31 or newer (2.46 or newer for a partial clone).
 Node.js, Python, download utilities, and archive utilities are not consumer
 dependencies.
 
@@ -42,6 +43,17 @@ claude plugin install unica@unica
 Claude Code 2.1.68 and earlier reject the catalog's `git-subdir` source type and
 cannot load it at all; 2.1.69 is the first release that accepts it.
 
+### Uninstalling
+
+- **Codex** — run `codex plugin remove unica@unica`, then `codex plugin marketplace remove unica`.
+- **Claude Code** — run `claude plugin uninstall unica@unica`, then `claude plugin marketplace remove unica`.
+- **ZCode** — in **Settings → Plugins**, open the **…** menu for Unica and select **Uninstall**.
+- **DeepSeek Harness** — in **Plugins → Installed**, select Unica and choose **Remove**.
+
+Codex and Claude Code can reuse the cached runtime on a later installation.
+The CLI commands above use the stable catalog name. For the candidate channel,
+use `unica-next` as the catalog name and `unica@unica-next` as the plugin ID.
+
 ### A branch or an exact version
 
 The marketplace is added by branch or by tag. A branch follows its channel:
@@ -58,7 +70,7 @@ codex plugin add unica@unica-next
 ```
 
 Tags `v0.9.1` through `v0.13.0-rc.5` carry the previous version's catalog and
-install that version instead of their own: install those versions by branch.
+install that previous version.
 From `v0.13.0-rc.6` on, a tag installs its own version.
 
 A marketplace with the same name (`unica` or `unica-next`) that is already
@@ -69,9 +81,13 @@ it is added by tag.
 
 ### ZCode
 
-In **Plugin Marketplace → Add → Add Plugin Marketplace**, add a release
-marketplace containing the native ZCode manifest, or the root of a generated
-local-debug marketplace. Install Unica from **Personal** and manage it in
+In **Plugin Marketplace → Add → Add Plugin Marketplace**, add the ZCode catalog URL
+from the [installation guide](https://ingvarconsulting.github.io/unica/#zcode)
+or the [candidate channel guide](https://ingvarconsulting.github.io/unica/next.html#zcode).
+If you previously added the Claude catalog URL, add the ZCode URL for the same channel
+to update the existing marketplace and keep the installed plugin. For a local
+development build, add the root of the generated marketplace.
+Install Unica from **Personal** and manage it in
 **Settings → Plugins**. Keep only one Unica installation enabled. Refresh the
 marketplace and update the whole plugin; do not replace just the runtime binary
 or edit the installed cache.
@@ -86,10 +102,11 @@ acceptance step. The reported optional-field discrepancy is tracked in
 
 ### DeepSeek Harness
 
-Install the packaged `plugins/unica` directory from the Unica release in a DSH
-profile using **Plugins → Add plugin**. The package registers the Unica skills
-and exposes the MCP tools to agents in that profile. On first use, the native
-bootstrap downloads and verifies the runtime pinned by the package.
+In **Plugins → Experimental plugins**, enable **Custom plugin indexes**.
+Open **Discover → Add index source** and paste the marketplace index URL shown in the [installation guide](https://ingvarconsulting.github.io/unica/index.html#dsh)
+or the [next channel guide](https://ingvarconsulting.github.io/unica/next.html#dsh).
+Select **Install** on the Unica card and enable the plugin.
+For subsequent releases, refresh **Discover** and select **Update**.
 
 Choose the workspace in DSH before asking the agent to use Unica. The bridge
 sends the calling session's workspace with each tool request. Sessions sharing

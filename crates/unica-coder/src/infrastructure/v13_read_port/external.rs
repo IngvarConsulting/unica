@@ -1,10 +1,14 @@
 use super::{identity_metadata_payload_from_evidence, ProviderReadAuthority, ViewError};
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::ffi::OsStr;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use unica_address::module_routes::ModuleRouteKind;
 use unica_address::source_target::MetadataAddress;
 use unica_metadata::read_codec::{ExternalInlineReadError, ReadStopped};
 use unica_refusal::{RefusalCode, RefusalDetail};
+use unica_source_contract::read::{SourceDirectory, SourceEntry};
 use unica_source_designer::owner::prove_already_read_source_set_owner;
 
 impl ProviderReadAuthority {
@@ -28,14 +32,21 @@ impl ProviderReadAuthority {
         {
             return Ok(inventory);
         }
-        let inventory = Arc::new(
-            crate::infrastructure::external_artifact_inventory::read_inventory(
-                &self.root,
-                self.source_set_kind,
-                checkpoint,
-            )?,
-        );
+        let inventory = crate::infrastructure::external_artifact_inventory::read_inventory(
+            &self.root,
+            self.source_set_kind,
+            checkpoint,
+        )?;
         checkpoint()?;
+        self.cache_external_inventory(inventory)
+    }
+
+    fn cache_external_inventory(
+        &self,
+        inventory: unica_source_designer::external_artifact::ExternalArtifactInventory,
+    ) -> Result<Arc<unica_source_designer::external_artifact::ExternalArtifactInventory>, ViewError>
+    {
+        let inventory = Arc::new(inventory);
         // An empty root cannot establish an external source inventory. Do not
         // retain that negative observation as a successful owner mapping.
         if inventory.is_empty() {
@@ -48,6 +59,136 @@ impl ProviderReadAuthority {
             )
         })? = Some(Arc::clone(&inventory));
         Ok(inventory)
+    }
+
+    fn writable_external_owner(
+        &self,
+        name: &str,
+        format: &str,
+        checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
+    ) -> Result<Option<unica_source_designer::external_artifact::ExternalArtifactBinding>, ViewError>
+    {
+        let (inventory, comparator) =
+            crate::infrastructure::external_artifact_inventory::read_inventory_for_write(
+                &self.root,
+                self.source_set_kind,
+                checkpoint,
+            )?;
+        let inventory = self.cache_external_inventory(inventory)?;
+        checkpoint()?;
+        let Some(comparator) = comparator.filter(|_| inventory.has_uniform_format(format)) else {
+            return Ok(None);
+        };
+        let Ok(Some(owner)) = inventory.owner_with_exclusive_payload(name, |left, right| {
+            comparator.names_equivalent(left, right)
+        }) else {
+            return Ok(None);
+        };
+        let payload = owner.payload().as_os_str();
+        let normal_path = matches!(
+            comparator.names_equivalent(
+                payload,
+                OsStr::new(unica_workspace::paths::GENERATED_DIR_NAME)
+            ),
+            Ok(false)
+        );
+        Ok(normal_path.then(|| owner.clone()))
+    }
+
+    pub(crate) fn can_add_external_form(
+        &self,
+        name: &str,
+        format: &str,
+        checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
+    ) -> Result<bool, ViewError> {
+        Ok(self
+            .writable_external_owner(name, format, checkpoint)?
+            .is_some_and(|owner| {
+                can_reach_form_collection(&self.root, owner.payload().as_os_str())
+            }))
+    }
+
+    pub(crate) fn can_write_external_module(
+        &self,
+        target: &MetadataAddress,
+        route: ModuleRouteKind,
+        form_xml: Option<&Path>,
+        format: &str,
+        checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
+    ) -> Result<bool, ViewError> {
+        let unavailable = |error| ViewError::detailed(RefusalDetail::SourceUnreadable, error);
+        let (_, name, _) =
+            unica_source_designer::layout::external_owner_parts(target, self.source_set_kind)
+                .map_err(unavailable)?;
+        let Some(owner) = self.writable_external_owner(name, format, checkpoint)? else {
+            return Ok(false);
+        };
+        let inventory = self.external_inventory_with_checkpoint(checkpoint)?;
+        if crate::infrastructure::external_artifact_inventory::shared_payload_directory(
+            &self.root, &inventory, &owner,
+        )
+        .map_err(|error| unavailable(error.to_string()))?
+        {
+            return Ok(false);
+        }
+        let plan = owner
+            .module_owner_plan(target, route, self.source_set_kind)
+            .map_err(unavailable)?;
+        let mut writable_read = |relative: &Path| {
+            checkpoint()?;
+            if !self
+                .root
+                .open_relative_regular_nofollow(relative)
+                .and_then(|file| file.hard_link_count())
+                .is_ok_and(|count| count == 1)
+            {
+                return Ok(None);
+            }
+            self.read_optional_relative_with_checkpoint(relative, checkpoint)
+        };
+        let form_descriptor = form_xml
+            .and_then(|_| plan.descriptors.last())
+            .map(|descriptor| descriptor.relative.as_path());
+        let proof = unica_source_designer::event_owner::prove_observed_owner_plan(
+            &plan,
+            Some(format),
+            |relative| {
+                let bytes = writable_read(relative).map_err(Some)?;
+                if form_descriptor == Some(relative) {
+                    Ok(bytes.filter(|bytes| {
+                        crate::infrastructure::external_artifact_inventory::is_managed_form_descriptor(bytes)
+                    }))
+                } else {
+                    Ok(bytes)
+                }
+            },
+            |_| None,
+        );
+        match proof {
+            Ok(()) => {}
+            Err(Some(error)) => return Err(error),
+            Err(None) => return Ok(false),
+        }
+        if let Some(form_xml) = form_xml {
+            let form = owner.physical_path(form_xml).map_err(unavailable)?;
+            let valid = writable_read(&form)?.is_some_and(|bytes| {
+                crate::infrastructure::external_artifact_inventory::has_literal_managed_form_format(
+                    &form, &bytes, format,
+                )
+            });
+            if !valid {
+                return Ok(false);
+            }
+        }
+        let logical =
+            unica_source_designer::module_layout::module_relative(target, self.source_set_kind)
+                .map_err(unavailable)?;
+        let module = owner.physical_path(&logical).map_err(unavailable)?;
+        checkpoint()?;
+        match self.root.open_relative_regular_nofollow(&module) {
+            Ok(file) => Ok(file.hard_link_count().is_ok_and(|count| count == 1)),
+            Err(error) => Ok(error.kind() == ErrorKind::NotFound),
+        }
     }
 
     pub(super) fn external_inventory_payload(
@@ -156,6 +297,19 @@ impl ProviderReadAuthority {
         let mut payload = identity_metadata_payload_from_evidence(target, &evidence)?;
         project_inline_members(&descriptor, target, checkpoint, &mut payload)?;
         Ok(Some(payload))
+    }
+}
+
+fn can_reach_form_collection(root: &SourceDirectory, payload: &OsStr) -> bool {
+    let directory = match root.retain_immediate_child_nofollow(payload) {
+        Ok(SourceEntry::Directory(directory)) => directory,
+        Err(error) => return error.kind() == ErrorKind::NotFound,
+        Ok(_) => return false,
+    };
+    match directory.retain_immediate_child_nofollow(OsStr::new("Forms")) {
+        Ok(SourceEntry::Directory(_)) => true,
+        Err(error) => error.kind() == ErrorKind::NotFound,
+        Ok(_) => false,
     }
 }
 

@@ -5,7 +5,7 @@
 use crate::infrastructure::v13_large_configuration::RegistrationIndex;
 use crate::infrastructure::v13_read::LogicalViewReadAuthority;
 use crate::infrastructure::v13_read_port::ProviderReadAuthority;
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use unica_address::address::QualifiedAddress;
 use unica_address::source_target::MetadataAddress;
 use unica_code_intelligence::completion::{
-    CompletionSources, ModuleOwner, ObjectMembers, PlatformMember,
+    CompletionSources, ModuleOwner, ObjectMembers, PlatformCompletion, PlatformMember,
 };
 use unica_execution_contract::view_error::ViewError;
 use unica_work_control::cancellation::CancellationToken;
@@ -43,14 +43,14 @@ pub(super) struct PlatformContexts {
 #[derive(Clone)]
 enum PlatformContext {
     Loading,
-    Ready(Arc<[PlatformMember]>),
+    Ready(Arc<PlatformCompletion>),
     Unavailable(Instant),
 }
 
 impl PlatformContexts {
     /// Члены установки `root` или `None`, пока они неизвестны. Первый вопрос
     /// начинает загрузку; неудачная повторяется после задержки.
-    pub(super) fn members(self: &Arc<Self>, root: &Path) -> Option<Arc<[PlatformMember]>> {
+    pub(super) fn members(self: &Arc<Self>, root: &Path) -> Option<Arc<PlatformCompletion>> {
         let mut loaded = lock(&self.loaded);
         match loaded.get(root) {
             Some(PlatformContext::Ready(members)) => return Some(Arc::clone(members)),
@@ -61,7 +61,7 @@ impl PlatformContexts {
             Some(PlatformContext::Unavailable(at))
                 if at.elapsed() < PLATFORM_CONTEXT_RETRY_DELAY =>
             {
-                return Some(Arc::from(Vec::new()))
+                return Some(Arc::default())
             }
             Some(PlatformContext::Unavailable(_)) | None => {}
         }
@@ -74,9 +74,9 @@ impl PlatformContexts {
                 // A panic in the help index must not leave the root loading
                 // for the life of the daemon.
                 let context = match std::panic::catch_unwind(|| {
-                    crate::infrastructure::analysis_composition::platform_members(&owned)
+                    crate::infrastructure::analysis_composition::platform_completion(&owned)
                 }) {
-                    Ok(Ok(members)) => PlatformContext::Ready(Arc::from(members)),
+                    Ok(Ok(members)) => PlatformContext::Ready(Arc::new(members)),
                     Ok(Err(_)) | Err(_) => PlatformContext::Unavailable(Instant::now()),
                 };
                 lock(&contexts.loaded).insert(owned, context);
@@ -89,13 +89,36 @@ impl PlatformContexts {
 
     #[cfg(test)]
     pub(super) fn ready_for_test(&self, root: PathBuf, members: Vec<PlatformMember>) {
-        lock(&self.loaded).insert(root, PlatformContext::Ready(Arc::from(members)));
+        lock(&self.loaded).insert(
+            root,
+            PlatformContext::Ready(Arc::new(PlatformCompletion {
+                globals: members,
+                catalog: None,
+            })),
+        );
     }
 
     #[cfg(test)]
     pub(super) fn loading_for_test(&self, root: PathBuf) {
         lock(&self.loaded).insert(root, PlatformContext::Loading);
     }
+}
+
+use crate::infrastructure::v13_read_port::{
+    CompletionApiLookup, CompletionModuleApi, CompletionModuleApiCache, CompletionModuleApiReader,
+};
+use unica_code_intelligence::completion::{
+    module_recommendation, ApiBoundary, CommonModuleApi, CompletionRecommendation, ExportedMethod,
+};
+use unica_metadata::subsystem_topology::{SubsystemCompletionMembership, SubsystemMembershipIndex};
+
+type DependencyDescriptor<'a> = dyn Fn(&str, &str) -> Result<Option<Vec<u8>>, ViewError> + 'a;
+
+pub(super) struct DependencyModules<'a> {
+    pub(super) text: &'a dyn Fn(&str) -> Result<Option<String>, ViewError>,
+    pub(super) names: &'a dyn Fn(&str) -> Result<Vec<String>, ViewError>,
+    pub(super) descriptor: &'a DependencyDescriptor<'a>,
+    pub(super) api: &'a dyn Fn(&str, bool) -> Result<CompletionApiLookup, ViewError>,
 }
 
 /// What completion of one module knows beyond its text, read as the session
@@ -107,8 +130,13 @@ pub(super) struct SessionSources<'a> {
     /// Read on the first question about metadata names.
     pub(super) registrations: OnceCell<Option<Arc<RegistrationIndex>>>,
     pub(super) descriptors: ProviderReadAuthority,
+    pub(super) api_cache: &'a CompletionModuleApiCache,
+    pub(super) warm_names: RefCell<Vec<String>>,
+    pub(super) memberships: OnceCell<Result<Arc<SubsystemMembershipIndex>, ViewError>>,
+    pub(super) caller_membership: OnceCell<Result<SubsystemCompletionMembership, ViewError>>,
     pub(super) view: LogicalViewReadAuthority<'a>,
-    pub(super) platform: Arc<[PlatformMember]>,
+    pub(super) dependencies: DependencyModules<'a>,
+    pub(super) platform: Arc<PlatformCompletion>,
     pub(super) cancellation: &'a CancellationToken,
     /// A source failed to answer: the list lacks what it would have given.
     pub(super) missed: Cell<bool>,
@@ -131,6 +159,94 @@ impl SessionSources<'_> {
         }
     }
 
+    fn api_boundary(&self, target: &MetadataAddress) -> Result<ApiBoundary, ViewError> {
+        let document = QualifiedAddress::parse(self.module).ok();
+        let caller = document
+            .as_ref()
+            .and_then(|address| address.segments().first())
+            .filter(|segment| segment.name().is_some())
+            .and_then(|segment| {
+                MetadataAddress::parse_logical(&format!(
+                    "{}.{}",
+                    segment.kind().as_str(),
+                    segment.name()?
+                ))
+                .ok()
+            });
+        let Some(caller) = caller else {
+            return Ok(ApiBoundary::Outside);
+        };
+        if caller == *target {
+            return Ok(ApiBoundary::SameSubsystem);
+        }
+        let topology = self
+            .memberships
+            .get_or_init(|| {
+                self.descriptors
+                    .completion_memberships(&mut || self.checkpoint())
+            })
+            .as_ref()
+            .map_err(Clone::clone)?;
+        let caller = self
+            .caller_membership
+            .get_or_init(|| self.descriptors.completion_membership(topology, &caller))
+            .as_ref()
+            .map_err(Clone::clone)?;
+        let candidate = self.descriptors.completion_membership(topology, target)?;
+        if caller.same_subsystem(&candidate) {
+            Ok(ApiBoundary::SameSubsystem)
+        } else if caller.same_library(&candidate) {
+            Ok(ApiBoundary::SameLibrary)
+        } else {
+            Ok(ApiBoundary::Outside)
+        }
+    }
+
+    fn resolved_common_module_api(
+        &self,
+        reader: &CompletionModuleApiReader<'_>,
+        name: &str,
+        cached_only: bool,
+    ) -> Option<(Arc<CompletionModuleApi>, ApiBoundary)> {
+        let owner = MetadataAddress::parse_logical(&format!("CommonModule.{name}")).ok()?;
+        let target = MetadataAddress::parse_logical(&format!("CommonModule.{name}.Module")).ok()?;
+        let checkpoint = || self.checkpoint();
+        let local = if cached_only {
+            reader.cached(self.api_cache, &target, &checkpoint)
+        } else {
+            reader
+                .load(self.api_cache, &target, &checkpoint)
+                .map(|api| api.map_or(CompletionApiLookup::Missing, CompletionApiLookup::Ready))
+        };
+        match local {
+            Ok(CompletionApiLookup::Ready(api)) => {
+                let boundary = self.api_boundary(&owner).unwrap_or_else(|_| {
+                    self.missed.set(true);
+                    ApiBoundary::Unknown
+                });
+                Some((api, boundary))
+            }
+            Ok(CompletionApiLookup::Missing) => match (self.dependencies.api)(name, cached_only) {
+                Ok(CompletionApiLookup::Ready(api)) => Some((api, ApiBoundary::Outside)),
+                Ok(CompletionApiLookup::Missing) => None,
+                other => self.incomplete_module_api(name, other),
+            },
+            other => self.incomplete_module_api(name, other),
+        }
+    }
+
+    fn incomplete_module_api(
+        &self,
+        name: &str,
+        result: Result<CompletionApiLookup, ViewError>,
+    ) -> Option<(Arc<CompletionModuleApi>, ApiBoundary)> {
+        self.missed.set(true);
+        if matches!(result, Ok(CompletionApiLookup::Pending)) {
+            self.warm_names.borrow_mut().push(name.to_owned());
+        }
+        None
+    }
+
     fn registrations(&self) -> Option<&Arc<RegistrationIndex>> {
         self.registrations
             .get_or_init(|| {
@@ -147,33 +263,131 @@ impl SessionSources<'_> {
 
 impl CompletionSources for SessionSources<'_> {
     fn platform_members(&self) -> &[PlatformMember] {
-        &self.platform
+        &self.platform.globals
+    }
+
+    fn platform_catalog(&self) -> Option<&unica_code_intelligence::completion::PlatformCatalog> {
+        self.platform.catalog.as_ref()
     }
 
     fn metadata_names(&self, kind: &str) -> Vec<String> {
-        let Some(index) = self.registrations() else {
-            return Vec::new();
-        };
-        let names = index.names_for_kind(kind, &|| self.checkpoint());
-        self.missed.set(self.missed.get() || names.is_err());
-        names.unwrap_or_default()
+        let mut names = self
+            .registrations()
+            .and_then(|index| {
+                let local = index.names_for_kind(kind, &|| self.checkpoint());
+                self.missed.set(self.missed.get() || local.is_err());
+                local.ok()
+            })
+            .unwrap_or_default();
+        match (self.dependencies.names)(kind) {
+            Ok(dependencies) => {
+                let mut seen: std::collections::HashSet<_> =
+                    names.iter().map(|name| name.to_lowercase()).collect();
+                names.extend(
+                    dependencies
+                        .into_iter()
+                        .filter(|name| seen.insert(name.to_lowercase())),
+                );
+            }
+            Err(_) => self.missed.set(true),
+        }
+        names
     }
 
     fn common_module_text(&self, name: &str) -> Option<String> {
         let module =
             QualifiedAddress::parse(&format!("{}:CommonModule.{name}", self.source_set)).ok()?;
-        let text = self.view.module_text(&module);
+        let text = match self.view.module_text(&module) {
+            Ok(text) => return Some(text),
+            Err(error) if error.code() == unica_refusal::RefusalCode::NotFound => {
+                (self.dependencies.text)(name)
+            }
+            Err(error) => Err(error),
+        };
         self.missed.set(self.missed.get() || text.is_err());
-        text.ok()
+        text.ok().flatten()
+    }
+
+    fn common_module_api(&self, name: &str) -> Option<CommonModuleApi> {
+        let reader = self
+            .descriptors
+            .completion_module_api_reader(&|| self.checkpoint())
+            .ok()?;
+        let (api, boundary) = self.resolved_common_module_api(&reader, name, false)?;
+        Some(CommonModuleApi {
+            boundary,
+            methods: api
+                .methods
+                .iter()
+                .map(|method| ExportedMethod {
+                    name: method.name.clone(),
+                    signature: method.signature.clone(),
+                    area: method.area,
+                })
+                .collect(),
+        })
+    }
+
+    fn common_module_recommendations(
+        &self,
+        names: &[String],
+    ) -> Vec<Option<CompletionRecommendation>> {
+        let Ok(reader) = self
+            .descriptors
+            .completion_module_api_reader(&|| self.checkpoint())
+        else {
+            self.missed.set(true);
+            return vec![None; names.len()];
+        };
+        // resource-limit: lsp.completion-inline-module-apis
+        // class: step
+        // unit: count
+        // scope: request
+        // value: 32
+        // resource: Число модулей, чей холодный индекс строится прямо в запросе.
+        // status: unproven
+        // origin: #2236
+        // problem: Широкий запрос может не уложиться в срок LSP.
+        // on-reach: Подтверждённые сводки используются, остальные греются в фоне.
+        // issue: #2236
+        const INLINE_MODULE_APIS: usize = 32;
+        let cached_only = names.len() > INLINE_MODULE_APIS;
+        names
+            .iter()
+            .map(|name| {
+                if self.cancelled() {
+                    return None;
+                }
+                let (api, boundary) =
+                    self.resolved_common_module_api(&reader, name, cached_only)?;
+                module_recommendation(boundary, &api.areas)
+            })
+            .collect()
     }
 
     fn object_members(&self, kind: &str, name: &str) -> Option<ObjectMembers> {
         let target = MetadataAddress::parse_logical(&format!("{kind}.{name}")).ok()?;
-        let members = self
-            .descriptors
-            .metadata_descriptor(&target)
-            .ok()
-            .and_then(|descriptor| object_members(&descriptor));
+        let registered = self
+            .registrations()?
+            .contains(kind, name, &|| self.checkpoint());
+        let descriptor = match registered {
+            Ok(true) => self.descriptors.metadata_descriptor(&target).map(Some),
+            Ok(false) => (self.dependencies.descriptor)(kind, name),
+            Err(error) => Err(error),
+        };
+        let members = descriptor.ok().flatten().and_then(|bytes| {
+            let evidence = unica_source_designer::owner::prove_already_read_metadata_owner(
+                Path::new(target.as_str()),
+                &bytes,
+            )
+            .ok()?;
+            if evidence.artifact_kind() != kind
+                || evidence.artifact_name()?.to_lowercase() != name.to_lowercase()
+            {
+                return None;
+            }
+            object_members(&bytes)
+        });
         self.missed.set(self.missed.get() || members.is_none());
         members
     }

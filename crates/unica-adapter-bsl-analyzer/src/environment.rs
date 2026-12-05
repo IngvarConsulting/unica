@@ -2,11 +2,17 @@
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use unica_analysis_services::backend::ServiceEnvironment;
+use unica_analysis_services::backend::{BslDiagnosticModel, ServiceEnvironment};
 use unica_artifact_delivery::engine::{BundledTool, BundledToolError, MissingEngine};
 use unica_execution_contract::adapter_outcome::AdapterOutcome;
 use unica_source_contract::workspace::{ResolvedSourceRoot, WorkspaceContext};
 pub trait BslEnvironment: Send + Sync {
+    fn diagnostic_model(
+        &self,
+        context: &WorkspaceContext,
+        source_root: &Path,
+        checkpoint: &mut dyn FnMut() -> Result<(), String>,
+    ) -> Result<Option<BslDiagnosticModel>, String>;
     fn find_plugin_root(&self, cwd: &Path) -> Option<PathBuf>;
     fn resolve_bundled_tool(
         &self,

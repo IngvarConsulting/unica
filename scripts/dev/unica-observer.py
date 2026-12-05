@@ -606,6 +606,7 @@ TOOL_POLICY: dict[str, str] = {
     "task.get": "own-task",
     "task.result": "own-task",
     "task.cancel": "own-task",
+    "dependencies.install": "deny",
     "apply": "plan",
     "run": "preview",
 }
@@ -613,7 +614,7 @@ TOOL_POLICY: dict[str, str] = {
 # сервер возвращает предпросмотр без изменений. Новая операция словаря сюда
 # не попадает сама: её разбирают и добавляют явно.
 RUN_PREVIEW_OPS = frozenset({
-    "infobase.create", "push", "pull", "make", "download", "upload",
+    "infobase.create", "push", "pull", "fetch", "fetch.drop", "make", "download", "upload",
     "infobase.dump", "infobase.restore", "extensions.list", "extensions.set",
     "apply", "reset",
 })
@@ -635,6 +636,8 @@ def enforce_policy(verb: str, arguments: dict[str, Any], own_tasks: frozenset[st
     mode = TOOL_POLICY.get(verb)
     if mode is None:
         raise ApiError(HTTPStatus.FORBIDDEN, f"tool {verb} is not classified by the observer policy; it is not called")
+    if mode == "deny":
+        raise ApiError(HTTPStatus.FORBIDDEN, f"{verb} installs dependencies; the observer only inspects them")
     if mode == "plan":
         extra = set(arguments) - APPLY_PLAN_KEYS
         if extra:
@@ -2011,7 +2014,7 @@ async function showPreview(nodeAt, entry) {
 // выбранного узла. Источник истины при вызове — JSON аргументов под формой.
 let toolCatalog = null;
 let currentTool = null;
-const POLICY_LABEL = {read: "чтение", plan: "только план", preview: "только предпросмотр", "own-task": "свои задачи"};
+const POLICY_LABEL = {deny: "запрещён", read: "чтение", plan: "только план", preview: "только предпросмотр", "own-task": "свои задачи"};
 // Поля, которые наблюдатель не отправляет никогда: API отклонит их до unica.
 const FORBIDDEN_FIELDS = new Set(["executionToken"]);
 
@@ -2125,7 +2128,7 @@ function renderTools(catalog, tool, args) {
     if (field.description) html += `<div class="hint">${esc(field.description)}</div>`;
   }
   html += `</div><h3>arguments</h3><textarea id="toolArgs" spellcheck="false"></textarea>`;
-  html += `<p><button class="primary" id="toolCall">Вызвать</button> <span class="err" id="toolErrors"></span></p><div id="toolOut"></div>`;
+  html += `<p><button class="primary" id="toolCall"${tool.policy === "deny" ? " disabled" : ""}>Вызвать</button> <span class="err" id="toolErrors"></span></p><div id="toolOut"></div>`;
   panel.innerHTML = html + `</div></div>`;
   bindToolList(panel, catalog);
   const fields = $("toolFields");

@@ -65,9 +65,14 @@ pub enum MetadataPlanKind {
         metadata_type: Option<unica_metadata::MetadataType>,
         creation_namespace: Option<String>,
     },
+    ObjectCopy {
+        kind: NodeKind,
+        from: MetadataAddress,
+        name: String,
+    },
     Remove {
         target: MetadataAddress,
-        /// The removed object's layout: a typed kind or a common template.
+        /// Physical descriptor and payload layout of the named root object.
         layout: &'static unica_source_designer::layout::MetadataLayout,
         name: String,
     },
@@ -295,6 +300,23 @@ pub fn parse_metadata_plan_operation_in(
             )?;
         }
         let kind = match operation {
+            RegisteredMetadataOperation::ConfigurationCreate
+            | RegisteredMetadataOperation::ExtensionCreate
+            | RegisteredMetadataOperation::ExtensionImport
+            | RegisteredMetadataOperation::ExternalCreate => {
+                return Err(ApplyPlanError::new(
+                    ApplyPlanErrorKind::InvalidState,
+                    "source creation requires a declared-root admission",
+                )
+                .at_path(format!("ops[{op_index}]")));
+            }
+            RegisteredMetadataOperation::ExtensionUpdate => {
+                return Err(ApplyPlanError::new(
+                    ApplyPlanErrorKind::InvalidState,
+                    "extension update requires a whole-extension apply plan",
+                )
+                .at_path(format!("ops[{op_index}]")));
+            }
             RegisteredMetadataOperation::ExternalTableAdd
             | RegisteredMetadataOperation::ExternalCubeAdd
             | RegisteredMetadataOperation::ExternalFunctionAdd
@@ -511,6 +533,7 @@ pub fn parse_metadata_plan_operation_in(
             RegisteredMetadataOperation::ObjectCreate => {
                 parse_object_create(object, op_index, binding)?
             }
+            RegisteredMetadataOperation::ObjectCopy => parse_object_copy(args, op_index, binding)?,
             RegisteredMetadataOperation::ObjectRemove => {
                 parse_object_remove(object, op_index, binding)?
             }
@@ -997,6 +1020,57 @@ pub fn parse_object_create(
         creation_namespace,
     })
 }
+fn parse_object_copy(
+    args: &Value,
+    op_index: usize,
+    binding: &MetadataDecodeContext<'_>,
+) -> Result<MetadataPlanKind, ApplyPlanError> {
+    let path = format!("ops[{op_index}].args");
+    let validated = unica_metadata::contracts::metadata_object_copy(None)
+        .normalize(args, &path)
+        .map_err(|error| {
+            ApplyPlanError::new(ApplyPlanErrorKind::BadValue, error.message).at_path(error.path)
+        })?;
+    let target = unica_source_contract::proposal::input::qualified_target(
+        validated.as_object().expect("object.copy args"),
+        op_index,
+        binding.source_set_name(),
+    )?;
+    let kind = unica_metadata::applicability::object_copy_collection(target.segments())
+        .filter(|_| binding.source_kind == unica_source_contract::SourceSetKind::Configuration)
+        .ok_or_else(|| {
+            ApplyPlanError::new(
+                ApplyPlanErrorKind::BadValue,
+                "object.copy targets a Catalog or Document collection of an ordinary configuration",
+            )
+            .at_path(format!("{path}.at"))
+        })?;
+    let values = &validated["values"];
+    let bad_from = |message: String| {
+        ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message)
+            .at_path(format!("{path}.values.from"))
+    };
+    let from = QualifiedAddress::parse(values["from"].as_str().expect("object.copy from"))
+        .map_err(|error| bad_from(error.to_string()))?;
+    if from.source_set() != binding.source_set_name()
+        || !matches!(from.segments(), [source] if source.kind() == kind && source.name().is_some())
+    {
+        return Err(bad_from(
+            "object.copy requires the qualified address of an object of the same kind in the same source set"
+                .into(),
+        ));
+    }
+    Ok(MetadataPlanKind::ObjectCopy {
+        kind,
+        from: MetadataAddress::parse_logical(&from.logical_path())
+            .map_err(|error| bad_from(error.to_string()))?,
+        name: values["name"]
+            .as_str()
+            .expect("object.copy name")
+            .to_owned(),
+    })
+}
+
 pub fn parse_object_remove(
     args: &Map<String, Value>,
     op_index: usize,
@@ -1016,7 +1090,7 @@ pub fn parse_object_remove(
         op_index,
         binding.source_set_name(),
     )?;
-    let (address, layout) = removable_object(&target, op_index)?;
+    let (address, layout) = removable_object(&target, op_index, binding.source_kind)?;
     let name = target.segments()[0]
         .name()
         .expect("removable_object proved the segment is named")
@@ -1027,11 +1101,10 @@ pub fn parse_object_remove(
         name,
     })
 }
-/// The top-level object `object.remove` takes: one of the typed kinds or a
-/// common template, which the configurator removes the same way.
 fn removable_object(
     target: &QualifiedAddress,
     op_index: usize,
+    source_kind: unica_source_contract::SourceSetKind,
 ) -> Result<
     (
         MetadataAddress,
@@ -1039,22 +1112,26 @@ fn removable_object(
     ),
     ApplyPlanError,
 > {
+    let at = format!("ops[{op_index}].args.at");
     if let [owner] = target.segments() {
-        if owner.kind() == NodeKind::CommonTemplate {
-            if let Some(name) = owner.name() {
-                let address = MetadataAddress::parse_logical(&format!("CommonTemplate.{name}"))
-                    .map_err(|error| {
-                        ApplyPlanError::new(ApplyPlanErrorKind::BadValue, error.to_string())
-                            .at_path(format!("ops[{op_index}].args.at"))
-                    })?;
-                let layout = unica_source_designer::layout::metadata_kind("CommonTemplate")
-                    .expect("a common template has a physical layout");
-                return Ok((address, layout));
-            }
+        if owner.name().is_some()
+            && unica_metadata::applicability::supports_object_remove(owner.kind(), source_kind)
+        {
+            let address =
+                MetadataAddress::parse_logical(&target.logical_path()).map_err(|error| {
+                    ApplyPlanError::new(ApplyPlanErrorKind::BadValue, error.to_string())
+                        .at_path(&at)
+                })?;
+            let layout = unica_source_designer::layout::metadata_kind(owner.kind().as_str())
+                .expect("a removable metadata object has a descriptor layout");
+            return Ok((address, layout));
         }
     }
-    let (address, kind) = metadata_owner(target, op_index)?;
-    Ok((address, crate::layout::metadata_layout(kind)))
+    Err(ApplyPlanError::new(
+        ApplyPlanErrorKind::BadValue,
+        "object.remove expects a named, removable metadata object",
+    )
+    .at_path(at))
 }
 pub fn parse_help_create(
     args: &Map<String, Value>,
@@ -2258,6 +2335,56 @@ pub fn parse_relation(
 }
 
 const PREDEFINED_PLACEHOLDER_ID: &str = "00000000-0000-4000-8000-000000000000";
+
+#[cfg(test)]
+mod object_copy_tests {
+    use super::*;
+    use unica_source_contract::{context::RegistryContext, SourceSetKind};
+
+    /// rule: INV.WIRE.OPERATION-TARGET-ADDRESS
+    #[test]
+    fn document_copy_decodes_only_a_qualified_document_from_the_admitted_configuration() {
+        let op = RegisteredMetadataOperation::ObjectCopy;
+        let decode = |at, from, source_kind| {
+            let context = MetadataDecodeContext {
+                source_set_name: "data",
+                source_kind,
+                source_line: None,
+                registry: OperationRegistry::new(&[], RegistryContext::new(|_, _| None)),
+            };
+            let args = json!({"at":at,"values":{"from":from,"name":"Копия2"}});
+            parse_metadata_plan_operation_in(Some(op.descriptor()), op.name(), &args, 2, &context)
+        };
+        let config = SourceSetKind::Configuration;
+        let source = "data:Document.Заказ";
+        let collection = "data:Document";
+        let parsed = decode(collection, source, config).unwrap();
+        let MetadataPlanKind::ObjectCopy { kind, from, name } = parsed.kind else {
+            panic!("expected a typed document copy")
+        };
+        assert_eq!(kind, NodeKind::Document);
+        assert_eq!(from.as_str(), "Document.Заказ");
+        assert_eq!(name, "Копия2");
+        for wrong in [
+            "Document.Заказ",
+            "other:Document.Заказ",
+            "data:Catalog.Заказ",
+            "data:Document",
+            "data:Document.Заказ.Form.Main",
+            "bad set:Document.Заказ",
+        ] {
+            let error = decode(collection, wrong, config).unwrap_err();
+            assert_eq!(error.kind(), ApplyPlanErrorKind::BadValue, "{wrong}");
+            assert_eq!(error.path(), Some("ops[2].args.values.from"), "{wrong}");
+        }
+        for (at, kind) in [(source, config), (collection, SourceSetKind::Extension)] {
+            assert_eq!(
+                decode(at, source, kind).unwrap_err().path(),
+                Some("ops[2].args.at")
+            );
+        }
+    }
+}
 
 #[cfg(test)]
 mod owner_filling_tests {

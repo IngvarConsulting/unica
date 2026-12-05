@@ -9,10 +9,10 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use unica_address::address::NodeKind;
 use unica_execution_contract::view_error::ViewError;
-use unica_metadata::subsystem_topology::SubsystemTopology;
+use unica_metadata::subsystem_topology::{SubsystemMembershipIndex, SubsystemTopology};
 use unica_metadata_designer::subsystem_topology::read_registered_subsystem_topology;
 use unica_metadata_designer::support::SupportState;
 use unica_refusal::RefusalDetail;
@@ -255,6 +255,7 @@ pub struct RegistrationCache {
     configuration: Mutex<Option<(ConfigurationStamps, Arc<Value>)>>,
     support: Mutex<Option<RetainedSupportState>>,
     subsystems: Mutex<Option<RetainedSubsystemTopology>>,
+    completion_memberships: Mutex<Option<RetainedCompletionMemberships>>,
     /// Объединённый состав планов обмена со стампами файлов, из которых он
     /// собран; отсутствующий файл записан `None`.
     exchange_membership: Mutex<Option<RetainedExchangeMembership>>,
@@ -321,6 +322,7 @@ impl Default for RegistrationCache {
             configuration: Mutex::new(None),
             support: Mutex::new(None),
             subsystems: Mutex::new(None),
+            completion_memberships: Mutex::new(None),
             exchange_membership: Mutex::new(None),
             settle_window: SETTLE_WINDOW,
             owner_evidence: Mutex::new(std::collections::HashMap::new()),
@@ -341,6 +343,9 @@ impl Default for RegistrationCache {
 /// The registered subsystem topology with the stamp of every file it was
 /// built from: `Configuration.xml` and each subsystem descriptor.
 type RetainedSubsystemTopology = (Vec<(std::path::PathBuf, FileStamp)>, Arc<SubsystemTopology>);
+
+/// Derived lazily from the exact retained topology, with the same invalidation.
+type RetainedCompletionMemberships = (Weak<SubsystemTopology>, Arc<SubsystemMembershipIndex>);
 
 /// Стамп регистраций в `Configuration.xml`, затем стампы описаний и составов планов.
 pub(crate) struct ExchangeMembershipStamps {
@@ -712,6 +717,25 @@ impl RegistrationCache {
         *slot(&self.subsystems) = settled.then(|| (stamps, Arc::clone(&topology)));
         checkpoint()?;
         Ok(topology)
+    }
+
+    pub(crate) fn completion_memberships(
+        &self,
+        root: &Arc<SourceDirectory>,
+        checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
+    ) -> Result<Arc<SubsystemMembershipIndex>, ViewError> {
+        let topology = self.subsystem_topology(root, checkpoint)?;
+        let topology_key = Arc::downgrade(&topology);
+        let mut retained = slot(&self.completion_memberships);
+        if let Some((key, index)) = retained.as_ref() {
+            if key.ptr_eq(&topology_key) {
+                return Ok(Arc::clone(index));
+            }
+        }
+        let index = Arc::new(SubsystemMembershipIndex::from_topology(&topology));
+        checkpoint()?;
+        *retained = Some((topology_key, Arc::clone(&index)));
+        Ok(index)
     }
 
     /// Сохранённый состав планов обмена, если ни один файл, из которых он
@@ -1185,6 +1209,8 @@ fn project_configuration_state(
         json!(purpose.allowed_incoming_share_request_types);
     payload["properties"]["usedMobileApplicationFunctionalities"] =
         json!(purpose.used_mobile_application_functionalities);
+    payload["properties"]["mobileApplicationPermissionMessages"] =
+        json!(purpose.mobile_application_permission_messages);
     if !property_limits.is_empty() {
         payload["propertyLimits"] = json!(property_limits);
     }
@@ -1406,9 +1432,14 @@ fn parse_configuration_owner(
     purpose_xml
         .write(xml::writer::XmlEvent::end_element())
         .map_err(|error| source_unreadable(&error.to_string()))?;
-    let purpose_xml = String::from_utf8(purpose_xml.into_inner())
+    let mut purpose_xml = String::from_utf8(purpose_xml.into_inner())
         .map_err(|error| source_unreadable(&error.to_string()))?;
     if capture != RootCapture::Registrations {
+        // The first XML reader normalized literal line endings. A remaining CR
+        // came from a character reference; preserve it across the second parse.
+        if purpose_xml.contains('\r') {
+            purpose_xml = purpose_xml.replace('\r', "&#13;");
+        }
         state.purpose =
             unica_metadata_designer::configuration::read_cf_purpose_properties_xml(&purpose_xml)
                 .map_err(|error| source_unreadable(&error))?;
@@ -2302,12 +2333,21 @@ mod tests {
         let same = cache.subsystem_topology(&root, &mut || Ok(())).unwrap();
         assert!(Arc::ptr_eq(&first, &same));
         assert_eq!(first.memberships_of(&module("First"), None).len(), 1);
+        let first_index = cache.completion_memberships(&root, &mut || Ok(())).unwrap();
+        let same_index = cache.completion_memberships(&root, &mut || Ok(())).unwrap();
+        assert!(Arc::ptr_eq(&first_index, &same_index));
+        let first_membership = first_index.membership(&module("First"), None);
+        assert!(first_membership.same_subsystem(&first_membership));
 
         rewrite_keeping_mtime(&descriptor, subsystem_xml("Library", "Other").as_bytes());
         let rebuilt = cache.subsystem_topology(&root, &mut || Ok(())).unwrap();
         assert!(!Arc::ptr_eq(&first, &rebuilt));
         assert!(rebuilt.memberships_of(&module("First"), None).is_empty());
         assert_eq!(rebuilt.memberships_of(&module("Other"), None).len(), 1);
+        let new_index = cache.completion_memberships(&root, &mut || Ok(())).unwrap();
+        assert!(!Arc::ptr_eq(&first_index, &new_index));
+        assert!(!first_membership.same_subsystem(&new_index.membership(&module("First"), None)));
+        assert!(first_membership.same_subsystem(&new_index.membership(&module("Other"), None)));
     }
 
     /// rule: INV.SOURCE.CONFIGURATION-ROOT-CACHE-REUSE

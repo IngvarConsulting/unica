@@ -192,7 +192,13 @@ but it ignores `version` for that boundary. With no `path`, omitted/false
 `strict: true` alone creates no boundary. This project config field is not an
 argument of `unica.run`.
 
-When neither layer sets `tools.platform.version`, a `DESIGNER` project with a
+For `infobase.check`, the runner selects the Designer client using the existing
+project settings, including an explicit `tools.platform.version: sources`.
+A successful login returns the exact client build in `data.platformVersion`.
+If the version setting is absent, the check leaves both YAML files as they are.
+
+For operations that prepare a writable runner configuration, when neither layer
+sets `tools.platform.version`, a `DESIGNER` project with a
 `CONFIGURATION` source-set runs on the platform line of its source format: the
 newest installation of the line that writes the format of `Configuration.xml`.
 Before each runner operation, previews included, Unica writes
@@ -268,10 +274,14 @@ directory named `main` keeps it.
 
 | Intent | `unica.run` operation |
 | --- | --- |
+| Check access to the selected infobase | `infobase.check` with empty args. Set `dryRun: false` for a read-only login to `origin`. Success returns the exact version of the Designer client in `data.platformVersion`. Use `dryRun: true` to preview without logging in. |
 | Create an absent infobase | `infobase.create`, empty args; a file infobase is created with the main configuration of the `CONFIGURATION` source set (`initializesSources: true`), and the first `push` loads that set only if it changed and the other sets in full; a cluster infobase is created empty, and the first `push` loads every set in full |
 | Send sources / delete an extension | `push`, optional `sourceSet`, `full` and `force`; applies the database configuration after the generation check, `force:true` overwrites the infobase. Deletion uses only `delete: "InstalledName"` |
 | Export one source set from the working configuration | `pull`, optional `sourceSet`, `extension` and `force`; without `force` the runner chooses a partial or full export, `force:true` replaces the whole set; no copy of the previous sources is kept |
 | Re-export one source set in a writable export format | `source.reexport`, `sourceSet` and `format` (`2.20`, `2.21` or `2.22`); the set is loaded into a temporary file infobase with the platform line of the format (8.3.27, 8.5.1, 8.5.4) and exported back in full, replacing the files of the set; the project infobase and files stay unchanged. An edit refused for an older or mixed export format asks the person to re-export |
+| Fetch a separate infobase snapshot for comparison | `fetch`, optional `sourceSet` and `extension`; the runner exports the set in full into `.build/unica/fetch/<snapshotId>`. The answer names `snapshotId`, `snapshot`, `sourceFingerprint` and any additional paths in `sourceFingerprintExcludes`, the provider-confirmed `generation` or `null`, and `baseSnapshot` when the previous raw snapshot still matches the runner's exchange baseline. |
+| Check or accept a snapshot during a local merge | `fetch.accept` with `snapshotId`; `dryRun:true` checks the current generation. After the client writes the selected local changes, `dryRun:false` records the raw infobase snapshot as the runner's exchange baseline. A compatible runner and a provider-confirmed generation are required. |
+| Close a comparison snapshot | `fetch.drop` with `snapshotId` deletes a pending snapshot. The current accepted comparison snapshot for a set is retained. |
 | Export the configuration or an extension as `.cf`/`.cfe` | `download`, `state=working` or `state=database`, `output`, optional `extension` |
 | Load a `.cf`/`.cfe` into the working configuration only | `upload` — unavailable: the pinned v8-runner upload still applies the database configuration, and the adapter does not run `apply` or `reset` yet ([#1246](https://github.com/IngvarConsulting/unica/issues/1246)) |
 | Build a `.cf`/`.cfe`/`.epf`/`.erf` from sources | `make`, `output`; for CF/CFE optional `sourceSet` and `extension` (CFE); EPF/ERF require `sourceSet` naming a singleton matching Designer external source set and a declared main configuration |

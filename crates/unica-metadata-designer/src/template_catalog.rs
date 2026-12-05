@@ -46,6 +46,8 @@ pub struct MetadataTemplateOperationOverrides {
     /// passes it so a new language skips the codes an earlier operation
     /// took; without it the template reads the languages on disk.
     pub language_codes: Option<Vec<String>>,
+    /// Read from the staged configuration for a batch that emits template BSL.
+    pub script_variant: Option<unica_source_contract::ScriptVariant>,
     pub creation_type: Option<unica_metadata::MetadataType>,
     pub creation_namespace: Option<String>,
 }
@@ -1217,7 +1219,7 @@ pub fn emit_meta_enum_properties(
     ));
     emit_meta_standard_attributes(lines, indent, "Enum");
     lines.push(format!("{indent}<Characteristics/>"));
-    lines.push(format!("{indent}<QuickChoice>false</QuickChoice>"));
+    lines.push(format!("{indent}<QuickChoice>true</QuickChoice>"));
     lines.push(format!("{indent}<ChoiceMode>BothWays</ChoiceMode>"));
     for tag in [
         "DefaultListForm",
@@ -2882,13 +2884,25 @@ pub fn emit_meta_standard_attribute(
     object_type: &str,
     attr_name: &str,
 ) {
+    emit_meta_standard_attribute_with_checking(lines, indent, object_type, attr_name, "DontCheck");
+}
+
+pub(crate) fn emit_meta_standard_attribute_with_checking(
+    lines: &mut Vec<String>,
+    indent: &str,
+    object_type: &str,
+    attr_name: &str,
+    checking: &str,
+) {
     lines.push(format!(
         "{indent}<xr:StandardAttribute name=\"{}\">",
         unica_xml_format::text::escape_xml(attr_name)
     ));
+    lines.push(format!("{indent}\t<xr:LinkByType/>"));
+    lines.push(format!(
+        "{indent}\t<xr:FillChecking>{checking}</xr:FillChecking>"
+    ));
     for line in [
-        "<xr:LinkByType/>",
-        "<xr:FillChecking>DontCheck</xr:FillChecking>",
         "<xr:MultiLine>false</xr:MultiLine>",
         "<xr:FillFromFillingValue>false</xr:FillFromFillingValue>",
         "<xr:CreateOnInput>Auto</xr:CreateOnInput>",
@@ -3286,9 +3300,12 @@ pub fn minimal_object<G>(
         });
     }
     if let Some(module) = kind.template().and_then(|template| template.module) {
-        let text = match unica_source_designer::language::script_variant(source.owner_preimage)
-            .map_err(|message| template_failure(&metadata_path, message))?
-        {
+        let variant = match overrides.script_variant {
+            Some(variant) => variant,
+            None => unica_source_designer::language::script_variant(source.owner_preimage)
+                .map_err(|message| template_failure(&metadata_path, message))?,
+        };
+        let text = match variant {
             unica_source_contract::ScriptVariant::English => module.english,
             unica_source_contract::ScriptVariant::Russian => module.russian,
         };

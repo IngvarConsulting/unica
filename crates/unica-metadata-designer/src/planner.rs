@@ -1,4 +1,5 @@
 //! Canonical metadata descriptor/resource planning over an issued proposal and read observations.
+mod document_copy;
 mod predefined_code_type_plan;
 pub use predefined_code_type_plan::PredefinedCodeTypePlan;
 
@@ -12,6 +13,7 @@ use sha2::Digest;
 use std::path::{Path, PathBuf};
 use unica_address::address::NodeKind;
 use unica_address::source_target::MetadataAddress;
+use unica_metadata::descriptor_operations::DescriptorProperty;
 use unica_metadata::property_input::DescriptorPropertyValue;
 use unica_metadata::{
     MetaCollection, MetaDiagnosticCode, MetaEditOperation, MetadataKind, MetadataType,
@@ -38,6 +40,13 @@ type CreationSourceConsumer<'a, G> =
 
 pub trait MetadataPlanningRead {
     type Guard;
+    fn fresh_uuid(&self) -> String;
+    fn check_copy_xml_profile(
+        &self,
+        relative: &Path,
+        bytes: &[u8],
+        at: &str,
+    ) -> Result<(), ApplyPlanError>;
     fn with_creation_source(
         &self,
         op_index: usize,
@@ -47,6 +56,7 @@ pub trait MetadataPlanningRead {
     fn removal_observations(&self) -> crate::remove::RemoveObservationHooks {
         crate::remove::RemoveObservationHooks::NONE
     }
+    fn report_removal_scan(&self, _done: usize, _total: usize) {}
 }
 /// The `LanguageCode` of every language the staged configuration registers.
 fn staged_language_codes(
@@ -380,6 +390,12 @@ pub fn plan_metadata_batch<R: MetadataPlanningRead>(
                     op_index,
                     &mut provisional,
                 )?;
+                continue;
+            }
+            MetadataPlanKind::ObjectCopy { kind, from, name } => {
+                provisional.push(document_copy::stage(
+                    reader, staged, authority, *kind, from, name, op_index,
+                )?);
                 continue;
             }
             MetadataPlanKind::Remove {
@@ -919,6 +935,17 @@ pub fn stage_object_create<R: MetadataPlanningRead>(
             )?),
             None => None,
         };
+        let script_variant = kind
+            .template()
+            .and_then(|template| template.module)
+            .map(|_| {
+                unica_source_designer::language::staged_script_variant(
+                    staged,
+                    source_kind,
+                    &format!("ops[{op_index}].args.values.kind"),
+                )
+            })
+            .transpose()?;
         let post_image = crate::template_catalog::minimal_object(
             source,
             kind,
@@ -927,6 +954,7 @@ pub fn stage_object_create<R: MetadataPlanningRead>(
                 source: false,
                 handler: false,
                 language_codes,
+                script_variant,
                 creation_type: metadata_type.cloned(),
                 creation_namespace: creation_namespace.map(str::to_owned),
             },
@@ -1178,10 +1206,9 @@ fn stage_object_remove<R: MetadataPlanningRead>(
 ) -> Result<(), ApplyPlanError> {
     use crate::remove::{
         meta_remove_composition, meta_remove_composition_image, meta_remove_is_form,
-        meta_remove_references, meta_remove_referrer, meta_remove_search_patterns,
+        meta_remove_references, meta_remove_referrer, meta_remove_searches,
         meta_remove_should_skip_file, plan_meta_remove_subsystem_replacements,
         remove_composition_entries, remove_form_command_group_entries, MetaRemoveReference,
-        MetaRemoveSearch,
     };
     let at_path = format!("ops[{op_index}].args.at");
     unica_source_designer::registration::require_untouched_staged_state(
@@ -1207,67 +1234,34 @@ fn stage_object_remove<R: MetadataPlanningRead>(
     let files = staged
         .enumerate_tree(Path::new(""))
         .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?;
-    let code_patterns = meta_remove_search_patterns(kind, name, layout.directory);
-    // The bare `X.` of a common module is a call in code; in XML it would
-    // match a synonym such as «X.Печать» rather than the module.
-    let bare = format!("{name}.");
-    let mut metadata_patterns = code_patterns
-        .iter()
-        .filter(|pattern| **pattern != bare)
-        .cloned()
-        .collect::<Vec<_>>();
-    metadata_patterns.push(format!("{}.{name}", kind));
-    // A query names a table by the kind in either language: `Catalog.X`,
-    // `Справочник.X`.
-    let spellings =
-        unica_address::source_target::metadata_address_kind_spellings(kind).unwrap_or_default();
-    let mut query_patterns = metadata_patterns.clone();
-    query_patterns.extend(
-        spellings
-            .iter()
-            .map(|spelling| format!("{spelling}.{name}")),
-    );
-    // Module code names the object the same way and also by the Russian
-    // names of its derived types: `СправочникСсылка.X`,
-    // `РегистрСведенийНаборЗаписей.X`.
-    let mut code_patterns = code_patterns;
-    code_patterns.extend(query_patterns.iter().cloned());
-    if kind == "CommonTemplate" {
-        // Code takes a common template by its name in a string; in XML the
-        // same text is not a reference.
-        code_patterns.push(format!("ПолучитьОбщийМакет(\"{name}\")"));
-        code_patterns.push(format!("GetCommonTemplate(\"{name}\")"));
-    }
-    for derived in crate::remove::meta_remove_derived_type_names(kind) {
-        code_patterns.extend(
-            crate::remove::meta_remove_ru_derived_type_names(
-                kind,
-                &derived,
-                spellings.get(1..).unwrap_or_default(),
-            )
-            .into_iter()
-            .map(|spelling| format!("{spelling}.{name}")),
-        );
-    }
-    code_patterns.sort();
-    code_patterns.dedup();
-    let metadata_search = MetaRemoveSearch::new(name, &metadata_patterns, &query_patterns);
-    let code_search = MetaRemoveSearch::new(name, &code_patterns, &query_patterns);
+    let (metadata_search, code_search) =
+        meta_remove_searches(kind, name, layout.directory, &descriptor_preimage).map_err(
+            |message| {
+                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(&at_path)
+            },
+        )?;
     let source_set = authority.source_set_name();
     let removed = format!("{source_set}:{}", target.as_str());
     let qualified = format!("{}.{name}", kind);
     let mut metadata_references = Vec::new();
+    let mut removed_uuid = None;
     if let Ok(node_kind) = NodeKind::parse(kind) {
         use unica_metadata::descriptor_operations::{
             DescriptorPropertyKind, CONFIGURATION_REFERENCES, CONFIGURATION_REFERENCE_LISTS,
         };
+        // The dedicated checks also recognize UUID references.
+        let dedicated_slots = crate::configuration_references::removal_slots(node_kind);
         let properties = CONFIGURATION_REFERENCE_LISTS
             .iter()
             .chain(CONFIGURATION_REFERENCES)
             .copied()
-            .filter(|property| property.reference_kinds().contains(&node_kind))
+            .filter(|property| {
+                property.reference_kinds().contains(&node_kind)
+                    && !dedicated_slots.contains(&property.names()[0])
+            })
             .collect::<Vec<_>>();
-        if !properties.is_empty() {
+        let check_slots = !dedicated_slots.is_empty();
+        if check_slots || !properties.is_empty() {
             let root = staged
                 .read(Path::new("Configuration.xml"))
                 .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?;
@@ -1282,6 +1276,46 @@ fn stage_object_remove<R: MetadataPlanningRead>(
                         ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
                             .at_path(&at_path)
                     })?;
+                if check_slots {
+                    let invalid = |message| {
+                        ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
+                            .at_path(&at_path)
+                    };
+                    let owner = unica_source_designer::owner::prove_already_read_metadata_owner(
+                        &descriptor_relative,
+                        &descriptor_preimage,
+                    )
+                    .map_err(|error| invalid(error.message))?;
+                    if owner.artifact_kind() != kind || owner.artifact_name() != Some(name) {
+                        return Err(invalid(format!(
+                            "the descriptor does not identify {qualified}"
+                        )));
+                    }
+                    let uuid = owner
+                        .artifact_uuid()
+                        .filter(|id| {
+                            unica_metadata::configuration::cf_validate_guid(id)
+                                && *id != "00000000-0000-0000-0000-000000000000"
+                        })
+                        .ok_or_else(|| {
+                            invalid(format!("{qualified} has no valid descriptor UUID"))
+                        })?;
+                    let slots = crate::configuration_references::blocking_removal_slots(
+                        configuration,
+                        node_kind,
+                        &qualified,
+                        uuid,
+                    )
+                    .map_err(invalid)?;
+                    removed_uuid = Some(uuid.to_owned());
+                    metadata_references.extend(
+                        slots
+                            .into_iter()
+                            .map(|slot| format!("`{source_set}:Configuration` → {slot}")),
+                    );
+                }
+                let folded = qualified.to_lowercase();
+                let names_target = |reference: &String| reference.to_lowercase() == folded;
                 for property in properties {
                     let referenced = if property.kind() == DescriptorPropertyKind::Reference {
                         crate::configuration_references::read(configuration, property)
@@ -1291,10 +1325,10 @@ fn stage_object_remove<R: MetadataPlanningRead>(
                                     property.names()[0]
                                 )
                             })
-                            .map(|reference| reference.as_deref() == Some(qualified.as_str()))
+                            .map(|reference| reference.as_ref().is_some_and(names_target))
                     } else {
                         crate::configuration_reference_lists::read(configuration, property)
-                            .map(|refs| refs.is_some_and(|refs| refs.contains(&qualified)))
+                            .map(|refs| refs.iter().flatten().any(names_target))
                     }
                     .map_err(|message| {
                         ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
@@ -1315,34 +1349,52 @@ fn stage_object_remove<R: MetadataPlanningRead>(
     // exchange plan and functional option content — lose its entries with it.
     let mut cleaned = Vec::new();
     let mut cleaned_files = Vec::new();
-    for relative in &files {
-        let extension = relative
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .unwrap_or("");
-        let search = if extension.eq_ignore_ascii_case("xml") {
-            &metadata_search
-        } else if extension.eq_ignore_ascii_case("bsl") {
-            &code_search
-        } else {
-            continue;
-        };
-        let absolute = root.join(relative);
-        let skipped = meta_remove_should_skip_file(
-            &absolute,
-            root,
-            &descriptor_absolute,
-            &object_dir,
-            true,
-            true,
-        );
-        let composition =
-            meta_remove_composition(relative).filter(|_| !absolute.starts_with(&object_dir));
-        // A form's command interface places commands into command groups.
-        let form_groups = kind == "CommandGroup" && meta_remove_is_form(relative);
-        if skipped && composition.is_none() && !form_groups {
-            continue;
-        }
+    let reference_inputs = files
+        .iter()
+        .filter_map(|relative| {
+            let extension = relative
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .unwrap_or("");
+            let search = if extension.eq_ignore_ascii_case("xml") {
+                &metadata_search
+            } else if extension.eq_ignore_ascii_case("bsl") {
+                &code_search
+            } else {
+                return None;
+            };
+            let absolute = root.join(relative);
+            let skipped = meta_remove_should_skip_file(
+                &absolute,
+                root,
+                &descriptor_absolute,
+                &object_dir,
+                true,
+                true,
+            );
+            let composition =
+                meta_remove_composition(relative).filter(|_| !absolute.starts_with(&object_dir));
+            // A form's command interface places commands into command groups.
+            let form_groups = kind == "CommandGroup" && meta_remove_is_form(relative);
+            (!skipped || composition.is_some() || form_groups).then_some((
+                relative,
+                search,
+                skipped,
+                composition,
+                form_groups,
+            ))
+        })
+        .collect::<Vec<_>>();
+    let total = reference_inputs.len();
+    if total > 0 {
+        reader.report_removal_scan(0, total);
+    }
+    // Keep work observations bounded on large configurations. The final
+    // count records completion of the scan, before any other planning work.
+    let report_interval = total.div_ceil(100).max(1);
+    for (index, (relative, search, skipped, composition, form_groups)) in
+        reference_inputs.into_iter().enumerate()
+    {
         let bytes = staged
             // #1119: every XML and BSL file of the reference scan is read
             // whole; a large module must not refuse the removal.
@@ -1362,10 +1414,14 @@ fn stage_object_remove<R: MetadataPlanningRead>(
         })?;
         let mut text = text.trim_start_matches('\u{feff}').to_string();
         if let Some((rules, property)) = composition {
-            let (updated, removed_entries) = remove_composition_entries(&text, rules, &qualified)
-                .map_err(|error| {
-                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, error)
-                    .at_path(at_path.clone())
+            let result = match (property, kind, removed_uuid.as_deref()) {
+                ("HomePageWorkArea", "CommonForm" | "Role", Some(uuid)) => {
+                    crate::remove::remove_home_page_assignments(&text, &qualified, Some(uuid))
+                }
+                _ => remove_composition_entries(&text, rules, &qualified),
+            };
+            let (updated, removed_entries) = result.map_err(|error| {
+                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, error).at_path(&at_path)
             })?;
             if removed_entries > 0 {
                 let (referrer, _) = meta_remove_referrer(relative);
@@ -1395,16 +1451,19 @@ fn stage_object_remove<R: MetadataPlanningRead>(
                 text = updated;
             }
         }
-        if skipped {
-            continue;
-        }
-        for reference in meta_remove_references(source_set, relative, &text, search) {
-            match reference {
-                MetaRemoveReference::Metadata { at, property } => {
-                    metadata_references.push(format!("`{at}` → {property}"));
+        if !skipped {
+            for reference in meta_remove_references(source_set, relative, &text, search) {
+                match reference {
+                    MetaRemoveReference::Metadata { at, property } => {
+                        metadata_references.push(format!("`{at}` → {property}"));
+                    }
+                    MetaRemoveReference::Code { at, line } => code_references.push((at, line)),
                 }
-                MetaRemoveReference::Code { at, line } => code_references.push((at, line)),
             }
+        }
+        let done = index + 1;
+        if done == total || done.is_multiple_of(report_interval) {
+            reader.report_removal_scan(done, total);
         }
     }
     if !metadata_references.is_empty() {
@@ -1864,6 +1923,14 @@ fn prove_configuration_reference_target(
                 "descriptor does not identify `{address}`"
             )));
         }
+        if owner.kind() == NodeKind::Language {
+            let code = crate::language_code::read_code(&bytes).map_err(invalid_source)?;
+            if code.trim().is_empty() {
+                return Err(invalid_source(format!(
+                    "Language {name} has empty LanguageCode"
+                )));
+            }
+        }
     }
     Ok(())
 }
@@ -1972,6 +2039,21 @@ fn prove_registered_root_reference(
     Ok(descriptor)
 }
 
+fn edits_configuration_xml_in_place(
+    (property, value): &(DescriptorProperty, DescriptorPropertyValue),
+) -> bool {
+    matches!(
+        value,
+        DescriptorPropertyValue::Mobile(_) | DescriptorPropertyValue::PermissionMessages(_)
+    ) || matches!(
+        property,
+        DescriptorProperty::UsePurposes
+            | DescriptorProperty::UsedMobileApplicationFunctionalities
+            | DescriptorProperty::DefaultLanguage
+            | DescriptorProperty::ScriptVariant
+    )
+}
+
 fn stage_descriptor_properties(
     staged: &mut ApplyProposal<'_>,
     authority: &dyn ApplySourceAuthority,
@@ -2004,6 +2086,8 @@ fn stage_descriptor_properties(
         )
         .at_path(at_path.clone())
     })?;
+    let contains_in_place_edit = matches!(changes, DescriptorPropertyChanges::Configuration(configuration)
+        if configuration.changes.iter().any(edits_configuration_xml_in_place));
     let (kind, postimage_text) = match changes {
         DescriptorPropertyChanges::LanguageCode { code, comment } => {
             let invalid = |message: String| {
@@ -2567,10 +2651,8 @@ fn stage_descriptor_properties(
                 )
                 .at_path(at_path.clone())
             };
-            let contains_mobile_list = changes
-                .iter()
-                .any(|(_, value)| matches!(value, DescriptorPropertyValue::Mobile(_)));
-            for (property, value) in changes {
+            for change in changes {
+                let (property, value) = change;
                 let tag = property.names()[0];
                 let updated = match value {
                     DescriptorPropertyValue::Languages(items) => {
@@ -2582,11 +2664,49 @@ fn stage_descriptor_properties(
                                 .at_path(at_path.clone())
                         })?)
                     }
+                    DescriptorPropertyValue::Text(value)
+                        if *property == DescriptorProperty::ScriptVariant =>
+                    {
+                        Some(
+                            crate::configuration_references::set_script_variant(&text, value)
+                                .map_err(|message| {
+                                    ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
+                                        .at_path(format!("ops[{op_index}].args.values.{tag}"))
+                                })?,
+                        )
+                    }
                     DescriptorPropertyValue::Text(value) => set_plain_property(&text, tag, value),
                     DescriptorPropertyValue::Boolean(value) => {
                         set_plain_property(&text, tag, &value.to_string())
                     }
                     DescriptorPropertyValue::Parts(parts) => set_property_parts(&text, tag, parts),
+                    DescriptorPropertyValue::List(items)
+                        if *property == DescriptorProperty::UsePurposes =>
+                    {
+                        Some(
+                            crate::form_descriptor::set_purposes(
+                                &text,
+                                NodeKind::Configuration,
+                                items,
+                            )
+                            .map_err(|message| {
+                                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
+                                    .at_path(format!("ops[{op_index}].args.values.{tag}"))
+                            })?,
+                        )
+                    }
+                    DescriptorPropertyValue::List(items)
+                        if *property
+                            == DescriptorProperty::UsedMobileApplicationFunctionalities =>
+                    {
+                        Some(
+                            crate::configuration::set_mobile_functionalities(&text, items)
+                                .map_err(|message| {
+                                    ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
+                                        .at_path(at_path.clone())
+                                })?,
+                        )
+                    }
                     DescriptorPropertyValue::List(_) => return Err(missing(tag)),
                     DescriptorPropertyValue::Reference(target) => {
                         let path = format!("ops[{op_index}].args.values.{tag}");
@@ -2637,6 +2757,13 @@ fn stage_descriptor_properties(
                             })?,
                         )
                     }
+                    DescriptorPropertyValue::PermissionMessages(value) => Some(
+                        crate::configuration::set_mobile_permission_messages(&text, value)
+                            .map_err(|message| {
+                                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
+                                    .at_path(format!("ops[{op_index}].args.values.{tag}"))
+                            })?,
+                    ),
                     DescriptorPropertyValue::Mobile(value) => Some(
                         crate::configuration_mobile_lists::replace(&text, *property, value)
                             .map_err(|message| {
@@ -2668,9 +2795,7 @@ fn stage_descriptor_properties(
                     }
                 }
                 .ok_or_else(|| missing(tag))?;
-                text = if contains_mobile_list
-                    && !matches!(value, DescriptorPropertyValue::Mobile(_))
-                {
+                text = if contains_in_place_edit && !edits_configuration_xml_in_place(change) {
                     unica_xml_format::text::preserve_inserted_line_endings(&text, &updated)
                 } else {
                     updated
@@ -2689,9 +2814,9 @@ fn stage_descriptor_properties(
             | DescriptorPropertyChanges::Queue(_)
             | DescriptorPropertyChanges::WSReference(_)
     ) || matches!(changes, DescriptorPropertyChanges::FunctionalOption(values) if values.comment.is_some())
+        || contains_in_place_edit
         || matches!(changes, DescriptorPropertyChanges::Configuration(configuration)
-            if configuration.changes.iter().any(|(_, value)| matches!(value, DescriptorPropertyValue::Mobile(_)))
-                || configuration.changes.iter().all(|(_, value)| matches!(value, DescriptorPropertyValue::References(_) | DescriptorPropertyValue::Reference(_))))
+            if configuration.changes.iter().all(|(_, value)| matches!(value, DescriptorPropertyValue::References(_) | DescriptorPropertyValue::Reference(_))))
     {
         let mut image = preimage[..preimage.len() - source.len()].to_vec();
         image.extend_from_slice(postimage_text.as_bytes());

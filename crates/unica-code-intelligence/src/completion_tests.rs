@@ -2,6 +2,7 @@ use super::*;
 
 struct FixtureSources {
     platform: Vec<PlatformMember>,
+    catalog: Option<PlatformCatalog>,
     stale: bool,
     form: bool,
 }
@@ -11,15 +12,58 @@ impl CompletionSources for FixtureSources {
         &self.platform
     }
 
+    fn platform_catalog(&self) -> Option<&PlatformCatalog> {
+        self.catalog.as_ref()
+    }
+
     fn metadata_names(&self, kind: &str) -> Vec<String> {
         match kind {
-            "CommonModule" => vec!["ОбщМод".to_owned()],
+            "CommonModule" => ["ОбщМод", "Factory", "Checks", "Selection"]
+                .map(str::to_owned)
+                .to_vec(),
             "Catalog" => vec!["Валюты".to_owned(), "Номенклатура".to_owned()],
             _ => Vec::new(),
         }
     }
 
     fn common_module_text(&self, name: &str) -> Option<String> {
+        let fixture = match name {
+            "Factory" => Some(
+                "Function Start(Value) Export
+Return Checks.Begin(Value);
+EndFunction
+Function Unknown(Flag) Export
+If Flag Then
+Return Checks;
+EndIf;
+Return Selection;
+EndFunction",
+            ),
+            "Checks" => Some(
+                "// Returns:
+// CommonModule.Checks - fluent context.
+Function Begin(Value) Export
+Return Checks;
+EndFunction
+Function Field(Name) Export
+Return Selection;
+EndFunction
+Procedure Stop() Export
+EndProcedure",
+            ),
+            "Selection" => Some(
+                "Function Equal(Expected) Export
+Return Selection;
+EndFunction
+Function Whole() Export
+Return Checks;
+EndFunction",
+            ),
+            _ => None,
+        };
+        if let Some(fixture) = fixture {
+            return Some(fixture.to_owned());
+        }
         (name == "ОбщМод").then(|| {
             "// Описание метода.\nПроцедура Метод(Первый) Экспорт\nКонецПроцедуры\nПроцедура Скрытый()\nКонецПроцедуры\n"
                 .to_owned()
@@ -74,6 +118,7 @@ fn sources() -> FixtureSources {
             method: true,
             parameters: vec!["ТекстСообщения".to_owned(), "Статус".to_owned()],
         }],
+        catalog: None,
         stale: false,
         form: false,
     }
@@ -204,4 +249,368 @@ fn an_item_names_its_method_and_resolves_its_description() {
         method_description(OBJECT_MODULE, &own).as_deref(),
         Some("Пересчитывает строки.")
     );
+}
+
+#[test]
+fn fluent_completion_follows_documented_and_inferred_common_module_results() {
+    let sources = sources();
+    for (expr, required, absent) in [
+        ("Factory.Start(Nested(1, \")\" )).", "Field", "Equal"),
+        (
+            "Factory.Start(1)
+    .Field(\"Rows[0].Value\").",
+            "Equal",
+            "Field",
+        ),
+        (
+            "Factory.Start(1).Field(\"Name\").Equal(1).Whole().",
+            "Field",
+            "Equal",
+        ),
+        ("Factory.Start(1).Stop().", "", "Field"),
+        ("Factory.Unknown(True).", "", "Equal"),
+    ] {
+        let text = format!(
+            "Procedure Probe()
+    {expr}
+EndProcedure"
+        );
+        let answer = completion(&text, after(&text, expr), &sources).unwrap();
+        let labels = labels(&answer);
+        if required.is_empty() {
+            assert!(labels.is_empty(), "{expr}: {labels:?}");
+        } else {
+            assert!(labels.contains(&required), "{expr}: {labels:?}");
+        }
+        assert!(!labels.contains(&absent), "{expr}: {labels:?}");
+    }
+}
+
+#[test]
+fn platform_constructor_and_call_chains_use_catalog_types() {
+    use unica_bsl_types::{Method, Signature, TypeRef};
+    let signature = |returns| Signature {
+        name: String::new(),
+        params: Vec::new(),
+        returns,
+    };
+    let method = |name: &str, returns| Method {
+        ru: name.to_owned(),
+        en: String::new(),
+        variants: vec![signature(returns)],
+        contexts: Vec::new(),
+        server_call: false,
+    };
+    let ty = |name: &str, id: &str, methods| PlatformType {
+        id: id.into(),
+        ru: name.into(),
+        en: String::new(),
+        constructors: vec![signature(Vec::new())],
+        properties: Vec::new(),
+        methods,
+        events: Vec::new(),
+        collection_element: Vec::new(),
+        contexts: Vec::new(),
+    };
+    let mut sources = sources();
+    sources.catalog = Some(PlatformCatalog {
+        platform: "fixture".into(),
+        generator: 0,
+        types: vec![
+            ty(
+                "Набор",
+                "a",
+                vec![method(
+                    "Развернуть",
+                    vec![TypeRef {
+                        ty: TypeName::Context("b".into()),
+                        element: None,
+                    }],
+                )],
+            ),
+            ty("Снимок", "b", vec![method("Прочитать", Vec::new())]),
+        ],
+    });
+    for (expr, expected, absent) in [
+        ("Переменная = Новый Наб", "Набор", "Сообщить"),
+        (
+            "ОбщМод = Новый Набор;
+    ОбщМод.",
+            "Развернуть",
+            "Метод",
+        ),
+        (
+            "ОбщМод = Новый Набор;
+    ОбщМод.Развернуть().",
+            "Прочитать",
+            "Развернуть",
+        ),
+    ] {
+        let text = format!(
+            "Процедура Пример()
+    {expr}
+КонецПроцедуры"
+        );
+        let result = completion(&text, after(&text, expr), &sources).unwrap();
+        let labels = labels(&result);
+        assert!(labels.contains(&expected), "{expr}: {labels:?}");
+        assert!(!labels.contains(&absent), "{expr}: {labels:?}");
+    }
+}
+
+#[test]
+fn a_comment_ending_in_new_does_not_hide_names_in_scope() {
+    let text = "Процедура Пример()
+    // Новый
+    Сообщ
+КонецПроцедуры";
+    let result = completion(text, after(text, "Сообщ"), &sources()).unwrap();
+    assert!(labels(&result).contains(&"Сообщить"));
+}
+
+#[test]
+fn completion_combines_documented_keys_and_prior_structure_insertions() {
+    let text = r#"// Параметры:
+//  Заказ - Структура:
+//    * Номер - Строка - номер документа
+//    * Сумма - Число - итог
+Процедура Проверить(Заказ)
+    Заказ.Вставить("Скидка", 0);
+    Заказ.Вставить(ВычислитьИмя(), 1);
+    Если Условие Тогда
+        Заказ.Вставить("УсловноеПоле", 1);
+    КонецЕсли;
+    Заказ.
+    Заказ.Вставить("Позже", 2);
+КонецПроцедуры"#;
+    let answer = completion(text, after(text, "    Заказ.\n") - 1, &sources()).unwrap();
+    assert_eq!(labels(&answer), ["Номер", "Скидка", "Сумма"]);
+    assert!(answer
+        .items
+        .iter()
+        .any(|item| item.label == "Номер"
+            && item.detail.as_deref() == Some("Строка · номер документа")));
+}
+
+#[test]
+fn completion_reads_value_table_columns_and_rows_and_stops_at_reassignment() {
+    let text = r#"Procedure Verify()
+    Table = New ValueTable;
+    Table.Columns.Add("Stale");
+    Table = New ValueTable;
+    Table.Columns.Add("Article");
+    Table.Columns.Add("Price");
+    Table.Columns.
+    For Each Row In Table Do
+        Row.
+    EndDo;
+    Row.
+EndProcedure"#;
+    for (at, expected) in [
+        (
+            after(text, "    Table.Columns.\n") - 1,
+            vec!["Article", "Price"],
+        ),
+        (after(text, "        Row.\n") - 1, vec!["Article", "Price"]),
+        (text.rfind("Row.").unwrap() + "Row.".len(), vec![]),
+    ] {
+        let answer = completion(text, at, &sources()).unwrap();
+        assert_eq!(labels(&answer), expected, "at {at}");
+    }
+}
+
+#[test]
+fn record_completion_ignores_sibling_assignments_and_honors_local_parameters() {
+    let text = r#"// Параметры:
+//  ОбщМод - Структура:
+//    * Код - Строка
+Процедура Проверить(ОбщМод)
+    Запись = Новый Массив;
+    Если Условие Тогда
+        Запись = Новый Структура;
+    Иначе
+        Запись.Вставить("ЛожноеПоле", 1);
+        Запись.
+    КонецЕсли;
+    ОбщМод.
+КонецПроцедуры"#;
+    let first = completion(text, after(text, "        Запись.\n") - 1, &sources()).unwrap();
+    assert!(!labels(&first).contains(&"ЛожноеПоле"));
+    let second = completion(text, after(text, "    ОбщМод.\n") - 1, &sources()).unwrap();
+    assert_eq!(labels(&second), ["Код"]);
+}
+
+#[test]
+fn a_row_in_an_unfinished_loop_has_the_table_columns() {
+    let text = r#"Процедура Проверить()
+    Таблица = Новый ТаблицаЗначений;
+    Таблица.Колонки.Добавить("Цена");
+    Для Каждого Строка Из Таблица Цикл
+        Строка."#;
+    let answer = completion(text, text.len(), &sources()).unwrap();
+    assert_eq!(labels(&answer), ["Цена"]);
+}
+
+#[test]
+fn exported_api_and_its_module_are_ranked_from_three_boundaries() {
+    use ApiBoundary::{Outside, SameLibrary, SameSubsystem};
+    use MethodArea::{Internal, Private, Public};
+
+    for (boundary, method_groups) in [
+        (SameSubsystem, [0, 0, 0]),
+        (SameLibrary, [0, 0, 2]),
+        (Outside, [0, 1, 2]),
+    ] {
+        for (area, group) in [Public, Internal, Private].into_iter().zip(method_groups) {
+            let advice = method_recommendation(Some(area), boundary);
+            assert_eq!(advice.map_or(0, |item| item.group), group);
+            assert_eq!(
+                module_recommendation(boundary, &[Some(area)]).map_or(0, |item| item.group),
+                group
+            );
+        }
+        assert!(module_recommendation(boundary, &[Some(Private), Some(Public)]).is_none());
+    }
+    assert!(module_recommendation(SameLibrary, &[]).is_some());
+    assert!(module_recommendation(ApiBoundary::Unknown, &[Some(Private)]).is_none());
+}
+
+#[test]
+fn signature_help_uses_the_live_argument_and_the_resolved_common_module() {
+    let text = r#"Процедура Пример()
+    Проверить(Число("1,2"),)
+КонецПроцедуры
+
+Процедура Проверить(Первый, Второй = 2)
+КонецПроцедуры"#;
+    let sources = sources();
+    let common_text = "Процедура Пример()\n    ОбщМод.Метод()\nКонецПроцедуры";
+    let common =
+        signature_help(common_text, after(common_text, "ОбщМод.Метод("), &sources).unwrap();
+    assert_eq!(common.label, "Метод(Первый)");
+    assert_eq!(common.active_parameter, 0);
+    let first = signature_help(text, after(text, "Проверить("), &sources).unwrap();
+    let second = signature_help(text, after(text, "Число(\"1,2\"),"), &sources).unwrap();
+    assert_eq!(first.active_parameter, 0);
+    assert_eq!(second.active_parameter, 1);
+    assert_eq!(second.parameters, ["Первый", "Второй = 2"]);
+    assert!(signature_help(common_text, after(common_text, "ОбщМод.Метод()"), &sources).is_none());
+}
+
+#[test]
+fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
+    use unica_bsl_types::{Method, Property, Signature, TypeRef};
+
+    let link = |id: &str| TypeRef {
+        ty: TypeName::Context(id.to_owned()),
+        element: None,
+    };
+    let property = |ru: &str, en: &str, id: &str| Property {
+        ru: ru.to_owned(),
+        en: en.to_owned(),
+        types: vec![link(id)],
+        read_only: true,
+        contexts: vec![],
+    };
+    let method = |ru: &str, en: &str, id: &str| Method {
+        ru: ru.to_owned(),
+        en: en.to_owned(),
+        variants: vec![Signature {
+            name: String::new(),
+            params: vec![],
+            returns: vec![link(id)],
+        }],
+        contexts: vec![],
+        server_call: false,
+    };
+    let ty = |id: &str, en: &str, properties, methods| PlatformType {
+        id: id.to_owned(),
+        ru: String::new(),
+        en: en.to_owned(),
+        properties,
+        methods,
+        constructors: vec![],
+        events: vec![],
+        collection_element: vec![],
+        contexts: vec![],
+    };
+    let mut sources = sources();
+    sources.catalog = Some(PlatformCatalog {
+        platform: "fixture".into(),
+        generator: 0,
+        types: vec![
+            ty(
+                "collection",
+                "CatalogsManager",
+                vec![property("<Имя>", "<Name>", "manager")],
+                vec![method("ТипВсеСсылки", "AllRefsType", "type-description")],
+            ),
+            ty(
+                "manager",
+                "CatalogManager.<Name>",
+                vec![],
+                vec![method("НайтиПоКоду", "FindByCode", "ref")],
+            ),
+            ty(
+                "object",
+                "CatalogObject.<Name>",
+                vec![],
+                vec![method("Ссылка", "Ref", "ref")],
+            ),
+            ty(
+                "objects/Global context",
+                "Global context",
+                vec![property("Справочники", "Catalogs", "collection")],
+                vec![],
+            ),
+            ty(
+                "ref",
+                "CatalogRef.<Name>",
+                vec![],
+                vec![method("ПолучитьОбъект", "GetObject", "object")],
+            ),
+            ty(
+                "type-description",
+                "TypeDescription",
+                vec![],
+                vec![method("СодержитТип", "ContainsType", "boolean")],
+            ),
+        ],
+    });
+    for (expr, expected) in [
+        ("Справочники.", "Номенклатура"),
+        ("Catalogs.AllRefsType().", "ContainsType"),
+        ("Справочники.Номенклатура.", "НайтиПоКоду"),
+        (r#"Catalogs.номенклатура.FindByCode("1")."#, "GetObject"),
+        (
+            r#"Справочники.Номенклатура.НайтиПоКоду("1").ПолучитьОбъект()."#,
+            "Артикул",
+        ),
+    ] {
+        let text = format!(
+            "Процедура Пример()
+    {expr}
+КонецПроцедуры"
+        );
+        let result = completion(&text, after(&text, expr), &sources).unwrap();
+        assert!(
+            labels(&result).contains(&expected),
+            "{expr}: {:?}",
+            labels(&result)
+        );
+    }
+    for expr in [
+        "Справочники.Отсутствует.",
+        r#"Справочники.Валюты.НайтиПоКоду("1").Неизвестно()."#,
+    ] {
+        let text = format!(
+            "Процедура Пример()
+    {expr}
+КонецПроцедуры"
+        );
+        assert!(completion(&text, after(&text, expr), &sources)
+            .unwrap()
+            .items
+            .is_empty());
+    }
 }

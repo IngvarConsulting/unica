@@ -135,7 +135,19 @@ const LSP_SESSION_STEP_BUDGET: Duration =
 pub fn run_daemon<H: InvocationHost<Request = V5InvocationRequest>, O: ObservationLifecycle>(
     config: DaemonServerConfig<H, O>,
 ) -> Result<(), String> {
-    run_daemon_configured(config, |runtime| runtime)
+    run_daemon_with_ready(config, |_| {})
+}
+
+/// Start maintenance for the instance that won the runtime authority and
+/// published its authenticated endpoint. Failed or losing startups do not run it.
+pub fn run_daemon_with_ready<
+    H: InvocationHost<Request = V5InvocationRequest>,
+    O: ObservationLifecycle,
+>(
+    config: DaemonServerConfig<H, O>,
+    on_ready: impl FnOnce(&str),
+) -> Result<(), String> {
+    run_daemon_configured_until(config, |runtime| runtime, || false, on_ready)
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -146,7 +158,12 @@ pub fn run_daemon_until_for_test<
     config: DaemonServerConfig<H, O>,
     stop: Arc<AtomicBool>,
 ) -> Result<(), String> {
-    run_daemon_configured_until(config, |runtime| runtime, || stop.load(Ordering::Acquire))
+    run_daemon_configured_until(
+        config,
+        |runtime| runtime,
+        || stop.load(Ordering::Acquire),
+        |_| {},
+    )
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -236,10 +253,11 @@ pub mod test_support {
         configure_runtime: impl FnOnce(V5ReceiptRuntime<H>) -> V5ReceiptRuntime<H>,
         stop_requested: impl Fn() -> bool,
     ) -> Result<(), String> {
-        super::run_daemon_configured_until(config, configure_runtime, stop_requested)
+        super::run_daemon_configured_until(config, configure_runtime, stop_requested, |_| {})
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn run_daemon_configured<
     H: InvocationHost<Request = V5InvocationRequest>,
     O: ObservationLifecycle,
@@ -247,7 +265,7 @@ fn run_daemon_configured<
     config: DaemonServerConfig<H, O>,
     configure_runtime: impl FnOnce(V5ReceiptRuntime<H>) -> V5ReceiptRuntime<H>,
 ) -> Result<(), String> {
-    run_daemon_configured_until(config, configure_runtime, || false)
+    run_daemon_configured_until(config, configure_runtime, || false, |_| {})
 }
 
 fn run_daemon_configured_until<
@@ -257,6 +275,7 @@ fn run_daemon_configured_until<
     config: DaemonServerConfig<H, O>,
     configure_runtime: impl FnOnce(V5ReceiptRuntime<H>) -> V5ReceiptRuntime<H>,
     stop_requested: impl Fn() -> bool,
+    on_ready: impl FnOnce(&str),
 ) -> Result<(), String> {
     if config.core_identity != CoreIdentity::production_v5() {
         return Err(
@@ -317,6 +336,7 @@ fn run_daemon_configured_until<
         let _ = state.remove_v5_endpoint_if_owned(&published);
         return Err(error);
     }
+    on_ready(record.instance_id());
     // A losing startup process never opens or rewrites the observation state.
     // The writer begins only after the endpoint's second authority check.
     let authority = Arc::downgrade(&runtime);

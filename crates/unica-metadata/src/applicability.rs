@@ -1,16 +1,47 @@
 use crate::descriptor_operations::PropertiesSite;
 use crate::site::{metadata_collection_matches, MetadataSiteExt};
 use crate::MetaCollection;
-use unica_address::address::NodeKind;
+use unica_address::address::{AddressSegment, NodeKind};
 use unica_source_contract::context::OperationSite;
 use unica_source_contract::route::RouteClass;
 use unica_source_contract::SourceSetKind;
+
+/// Kinds with a descriptor, registration and supported removal in this source set.
+pub fn supports_object_remove(kind: NodeKind, source: SourceSetKind) -> bool {
+    crate::MetadataKind::parse(kind.as_str()).is_ok()
+        || kind == NodeKind::CommonTemplate
+        || (source == SourceSetKind::Configuration
+            && matches!(
+                kind,
+                NodeKind::Role
+                    | NodeKind::CommonForm
+                    | NodeKind::DocumentNumerator
+                    | NodeKind::SettingsStorage
+                    | NodeKind::Language
+            ))
+}
+
+pub fn object_copy_collection(segments: &[AddressSegment]) -> Option<NodeKind> {
+    match segments {
+        [root]
+            if root.name().is_none()
+                && matches!(root.kind(), NodeKind::Catalog | NodeKind::Document) =>
+        {
+            Some(root.kind())
+        }
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperationApplicability {
     ExchangePlan,
     Configuration,
     ConfigurationRoot,
+    DeclaredConfigurationRoot,
+    DeclaredExtensionRoot,
+    DeclaredExternalRoot,
+    ObjectCopyCollection,
     Event,
     ExtensionRoot,
     ExternalDataSourceRoot,
@@ -24,7 +55,7 @@ pub enum OperationApplicability {
     /// A typed metadata object whose descriptor may carry `Ext/Help`.
     MetadataWithHelp,
     MetadataRelations,
-    MetadataOrCommonTemplate,
+    RemovableObject,
     MetadataAttribute,
     MetadataAttributeContainer,
     /// An attribute of a catalog tabular section in a configuration source.
@@ -98,6 +129,10 @@ impl OperationApplicability {
             Self::ExchangePlan => "`ExchangePlan.Name`",
             Self::Configuration => "`Configuration`",
             Self::ConfigurationRoot => "`Configuration` of a configuration, not of an extension",
+            Self::DeclaredConfigurationRoot => "`Configuration` of an empty declared configuration set",
+            Self::DeclaredExtensionRoot => "`Configuration` of an empty declared extension set",
+            Self::DeclaredExternalRoot => "`ExternalDataProcessor` or `ExternalReport` of the corresponding empty declared set",
+            Self::ObjectCopyCollection => "`Catalog` or `Document` collection of an ordinary configuration",
             Self::ExtensionRoot => "`Configuration` of an extension",
             Self::ExternalDataSourceRoot => "`ExternalDataSource.Name` of an ordinary configuration",
             Self::ExternalDataCube => "`ExternalDataSource.S.Cube.C` of an ordinary configuration",
@@ -107,7 +142,7 @@ impl OperationApplicability {
             Self::Metadata => "`Kind.Name`",
             Self::MetadataRelations => "`Kind.Name` of a kind with supported relations",
             Self::MetadataWithHelp => "`Kind.Name` of a kind with a help page",
-            Self::MetadataOrCommonTemplate => "`Kind.Name` or `CommonTemplate.Name`",
+            Self::RemovableObject => "a named metadata object supported by object.remove",
             Self::SupportRule => {
                 "`Configuration` of a configuration, `Kind.Name` or its node with an own support record: `.Form.F`, `.Template.T`, `.Command.C`, `.Attribute.A`, `.TabularSection.T[.Attribute.A]`, `.Dimension.D`, `.Resource.R`; external data source descendants; `Subsystem.A[.Subsystem.B…]`"
             }
@@ -171,6 +206,24 @@ impl OperationApplicability {
                 matches!(segments, [only] if only.kind() == NodeKind::ExchangePlan && only.name().is_some())
             }
             Self::Configuration => site.route() == RouteClass::Configuration,
+            Self::DeclaredConfigurationRoot
+            | Self::DeclaredExtensionRoot
+            | Self::DeclaredExternalRoot => {
+                use crate::apply_operations::MetadataOperation;
+                let operation = match self {
+                    Self::DeclaredConfigurationRoot => MetadataOperation::ConfigurationCreate,
+                    Self::DeclaredExtensionRoot => MetadataOperation::ExtensionCreate,
+                    Self::DeclaredExternalRoot => MetadataOperation::ExternalCreate,
+                    _ => unreachable!(),
+                };
+                crate::source_creation::destination_kind(operation, segments)
+                    == Some(site.source().kind())
+            }
+            Self::ObjectCopyCollection => {
+                site.source().kind() == SourceSetKind::Configuration
+                    && site.route() == RouteClass::Metadata
+                    && object_copy_collection(segments).is_some()
+            }
             Self::ConfigurationRoot => {
                 site.route() == RouteClass::Configuration
                     && site.source().kind() == SourceSetKind::Configuration
@@ -186,11 +239,9 @@ impl OperationApplicability {
             Self::MetadataRelations => site
                 .metadata_object()
                 .is_some_and(|kind| !crate::metadata_relation_specs(kind).is_empty()),
-            // A common template is a top-level object the configurator
-            // removes like any other, though it has no typed metadata kind.
-            Self::MetadataOrCommonTemplate => {
-                site.metadata_object().is_some()
-                    || matches!(segments, [only] if only.kind() == NodeKind::CommonTemplate && only.name().is_some())
+            Self::RemovableObject => {
+                matches!(segments, [owner] if owner.name().is_some()
+                    && supports_object_remove(owner.kind(), site.source().kind()))
             }
             Self::MetadataOrRoleOrSubsystem => PropertiesSite::from_site(site).is_some(),
             Self::MetadataAttributeContainer => {
@@ -303,7 +354,7 @@ impl OperationApplicability {
                         // Событие объекта пишется в модуль платформы, которого
                         // у расширения нет.
                         RouteClass::Module | RouteClass::Metadata => {
-                            site.source().kind() == SourceSetKind::Configuration
+                            site.source().kind() != SourceSetKind::Extension
                         }
                         _ => false,
                     }

@@ -17,7 +17,9 @@ use crate::domain::node_view::{
 };
 
 use crate::infrastructure::event_sources::module_prefix as shared_module_prefix;
-use crate::infrastructure::event_sources::{resolve_event_source, LogicalEventSource};
+use crate::infrastructure::event_sources::{
+    resolve_event_source, resolve_event_source_for_form_evidence, LogicalEventSource,
+};
 use unica_bindings::events::{
     form_semantic_inputs, project_platform_event_from_projection,
     project_property_events_from_projection,
@@ -210,6 +212,65 @@ impl<'a> LogicalViewReadAuthority<'a> {
     /// only for such a profile.
     pub const fn platform_profile(&self) -> PlatformProfile {
         self.profile
+    }
+
+    /// The read profile is a fallback for external sources. Write discovery
+    /// requires the literal version from the actual artifact descriptors.
+    pub fn can_edit_external_code(
+        &self,
+        at: &QualifiedAddress,
+        format: &str,
+    ) -> Result<bool, ViewError> {
+        let module =
+            unica_bsl::input::code_projection(at).map_or_else(|| at.clone(), |(module, _)| module);
+        let Some(capability) = self.profile.module_capability(&module) else {
+            return Ok(false);
+        };
+        self.read.can_write_external_module(
+            &module_source_address(&module, capability)?,
+            capability.route_kind(),
+            None,
+            format,
+            &mut || self.read_checkpoint(),
+        )
+    }
+
+    pub fn can_implement_external_event(
+        &self,
+        at: &QualifiedAddress,
+        format: &str,
+    ) -> Result<bool, ViewError> {
+        let kind = self.read.source_set_kind();
+        let (module, form_xml) = if let Some(capability) = self.profile.module_prefix_capability(at)
+        {
+            let (module, _) = module_prefix(at, self.profile, capability)?;
+            (module, None)
+        } else {
+            let Ok(source) = resolve_event_source_for_form_evidence(
+                self.read.source_set(),
+                kind,
+                self.profile,
+                at,
+            ) else {
+                return Ok(false);
+            };
+            (source.module_at, Some(source.form_xml_relative))
+        };
+        let Some(capability) = self.profile.module_capability(&module) else {
+            return Ok(false);
+        };
+        self.read.can_write_external_module(
+            &module_source_address(&module, capability)?,
+            capability.route_kind(),
+            form_xml.as_deref(),
+            format,
+            &mut || self.read_checkpoint(),
+        )
+    }
+
+    pub fn can_add_external_form(&self, name: &str, format: &str) -> Result<bool, ViewError> {
+        self.read
+            .can_add_external_form(name, format, &mut || self.read_checkpoint())
     }
 
     pub(crate) fn with_read_authority(

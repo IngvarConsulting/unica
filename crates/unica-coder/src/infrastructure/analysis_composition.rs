@@ -42,6 +42,14 @@ pub(crate) fn environment() -> &'static AnalysisEnvironment {
     &ANALYSIS_ENVIRONMENT
 }
 impl unica_adapter_bsl_analyzer::environment::BslEnvironment for AnalysisEnvironment {
+    fn diagnostic_model(
+        &self,
+        context: &WorkspaceContext,
+        source_root: &Path,
+        checkpoint: &mut dyn FnMut() -> Result<(), String>,
+    ) -> Result<Option<unica_analysis_services::backend::BslDiagnosticModel>, String> {
+        super::analyzer_source_graph::resolve(context, source_root, checkpoint)
+    }
     fn find_plugin_root(&self, cwd: &Path) -> Option<PathBuf> {
         plugin_runtime::find_plugin_root(cwd)
     }
@@ -85,6 +93,26 @@ impl unica_adapter_bsl_analyzer::environment::BslEnvironment for AnalysisEnviron
     fn cli_args(&self, args: &Map<String, Value>, redact: bool) -> Result<Vec<String>, String> {
         super::internal_adapters::cli_args(args, redact)
     }
+}
+
+pub fn project_declaration_revision(
+    workspace: &Path,
+    checkpoint: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<Option<[u8; 32]>, String> {
+    use sha2::{Digest, Sha256};
+    use unica_source_contract::read::{SelectionRegularObservation, SourceSelectionReadPass};
+    let mut pass = unica_workspace::selection_evidence::open_source_selection_read_pass(workspace)?;
+    match pass.observe_regular_unbounded(Path::new("v8project.yaml"), checkpoint)? {
+        SelectionRegularObservation::Exact(bytes) => {
+            Ok(Some(Sha256::digest(bytes.as_ref()).into()))
+        }
+        SelectionRegularObservation::Absent => Ok(None),
+        _ => Err("the project declaration is not a retained regular file".into()),
+    }
+}
+
+pub fn refresh_diagnostic_sessions(context: &WorkspaceContext) {
+    service_manager().refresh_diagnostic_sessions(context);
 }
 
 pub(crate) fn source_bindings() -> SearchSourceBindings {
@@ -136,6 +164,56 @@ pub fn platform_members(
             },
         )
         .collect())
+}
+
+/// The editor uses the same syntax help as documentation, with the typed
+/// catalog cached per installed platform build.
+pub fn platform_completion(
+    root: &Path,
+) -> Result<unica_code_intelligence::completion::PlatformCompletion, String> {
+    use unica_bsl_types::{load_or_build, Containers};
+    use unica_documentation_sources::platform_help::{
+        corpus::PlatformHelpPages, installation::discover,
+    };
+
+    let catalog = (|| {
+        let russian = discover(root, "ru").ok()?;
+        let english = discover(root, "en").ok()?;
+        let containers = Containers {
+            russian: russian.syntax_context.containers.into_iter().next()?,
+            english: english.syntax_context.containers.into_iter().next()?,
+        };
+        let state = unica_bootstrap::provider_state_root().ok()?;
+        load_or_build(&russian.version, &containers, &state, &PlatformHelpPages).ok()
+    })();
+    use unica_code_intelligence::completion::{PlatformCompletion, PlatformMember};
+    let globals = match catalog
+        .as_ref()
+        .and_then(|catalog| catalog.type_by_id("objects/Global context"))
+    {
+        Some(global) => global
+            .methods
+            .iter()
+            .map(|method| PlatformMember {
+                method: true,
+                name: method.ru.clone(),
+                parameters: method
+                    .variants
+                    .first()
+                    .into_iter()
+                    .flat_map(|variant| &variant.params)
+                    .map(|parameter| parameter.ru.clone())
+                    .collect(),
+            })
+            .chain(global.properties.iter().map(|property| PlatformMember {
+                method: false,
+                name: property.ru.clone(),
+                parameters: Vec::new(),
+            }))
+            .collect(),
+        None => platform_members(root)?,
+    };
+    Ok(PlatformCompletion { globals, catalog })
 }
 
 /// The host of long analysis work: one shared piece of work per engine,

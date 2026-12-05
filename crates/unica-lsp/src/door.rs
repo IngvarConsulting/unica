@@ -289,7 +289,10 @@ impl Frontend {
             }
             (
                 Phase::Running(_),
-                "textDocument/hover" | "textDocument/definition" | "textDocument/references",
+                "textDocument/hover"
+                | "textDocument/definition"
+                | "textDocument/references"
+                | "textDocument/signatureHelp",
             ) => match position_call(method, &params) {
                 Some(call) => self.dispatch(id, call),
                 None => self.send(error_response(
@@ -360,6 +363,23 @@ impl Frontend {
             "$/cancelRequest" => {
                 if let Some(id) = params.get("id") {
                     self.withdraw(&request_key(id), REQUEST_CANCELLED, "request cancelled");
+                }
+                Flow::Continue
+            }
+            "workspace/didChangeWatchedFiles" => {
+                let Some(changes) = params.get("changes").and_then(Value::as_array) else {
+                    return Flow::Continue;
+                };
+                for uri in changes.iter().filter_map(watched_project_declaration) {
+                    let notification = V5LspNotification::ProjectDeclarationChanged {
+                        uri: uri.to_owned(),
+                    };
+                    if notification.validate().is_ok() {
+                        match self.forward(notification) {
+                            Flow::Continue => {}
+                            terminal => return terminal,
+                        }
+                    }
                 }
                 Flow::Continue
             }
@@ -576,7 +596,8 @@ impl Frontend {
             V5LspNotification::DidOpen { uri, .. } | V5LspNotification::DidChange { uri, .. } => {
                 Some(uri.clone())
             }
-            V5LspNotification::DidClose { .. } => None,
+            V5LspNotification::DidClose { .. }
+            | V5LspNotification::ProjectDeclarationChanged { .. } => None,
         };
         let deadline = Instant::now() + LSP_SESSION_EXCHANGE_TIMEOUT;
         match session
@@ -665,6 +686,21 @@ pub fn call_daemon(
                 "items": items.iter().map(completion_item_json).collect::<Vec<_>>(),
             },
         }),
+        Ok(V5LspOutcome::SignatureHelp { signature }) => {
+            let result = signature.map(|signature| {
+                let parameters: Vec<_> = signature
+                    .parameters
+                    .into_iter()
+                    .map(|label| json!({"label": label}))
+                    .collect();
+                json!({
+                    "signatures": [{"label": signature.label, "parameters": parameters}],
+                    "activeSignature": 0,
+                    "activeParameter": signature.active_parameter
+                })
+            });
+            json!({"jsonrpc": "2.0", "id": id, "result": result})
+        }
         Ok(V5LspOutcome::CompletionItem { item }) => {
             json!({"jsonrpc": "2.0", "id": id, "result": completion_item_json(&item)})
         }
@@ -833,6 +869,12 @@ pub fn capabilities_json(opening: V5LspOpening) -> Value {
     if capabilities.references {
         result.insert("referencesProvider".into(), json!(true));
     }
+    if capabilities.signature_help {
+        result.insert(
+            "signatureHelpProvider".into(),
+            json!({"triggerCharacters": ["(", ","], "retriggerCharacters": [")"]}),
+        );
+    }
     if capabilities.completion {
         result.insert(
             "completionProvider".into(),
@@ -906,6 +948,9 @@ pub fn completion_item_json(item: &V5LspCompletionItem) -> Value {
             "commonModule": data.common_module,
         });
     }
+    if let Some(recommendation) = &item.recommendation {
+        json["data"]["unicaRecommendation"] = json!(recommendation);
+    }
     json
 }
 
@@ -923,6 +968,9 @@ pub fn completion_item(params: &Value) -> Option<V5LspCompletionItem> {
         label: text("label")?,
         kind,
         sort_text: text("sortText").unwrap_or_default(),
+        recommendation: data
+            .get("unicaRecommendation")
+            .and_then(|value| serde_json::from_value(value.clone()).ok()),
         detail: text("detail"),
         documentation: None,
         // Some editors put the resolved item in place of the offered one: it
@@ -1056,9 +1104,18 @@ pub fn position_call(method: &str, params: &Value) -> Option<V5LspCall> {
         "textDocument/hover" => Some(V5LspCall::Hover { uri, position }),
         "textDocument/definition" => Some(V5LspCall::Definition { uri, position }),
         "textDocument/references" => Some(V5LspCall::References { uri, position }),
+        "textDocument/signatureHelp" => Some(V5LspCall::SignatureHelp { uri, position }),
         "textDocument/completion" => Some(V5LspCall::Completion { uri, position }),
         _ => None,
     }
+}
+
+fn watched_project_declaration(change: &Value) -> Option<&str> {
+    if !matches!(change.get("type")?.as_u64()?, 1..=3) {
+        return None;
+    }
+    let uri = change.get("uri")?.as_str()?;
+    (uri.starts_with("file:") && uri.ends_with("/v8project.yaml")).then_some(uri)
 }
 
 pub fn document_notification(method: &str, params: &Value) -> Option<V5LspNotification> {

@@ -1,0 +1,8 @@
+format: DESIGNER
+source-set:
+  - name: seed
+    type: EXTENSION
+    path: destination
+  - name: main
+    type: CONFIGURATION
+    path: src

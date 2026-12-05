@@ -11,7 +11,7 @@ fn plan_events(
     admission: &ApplyAdmission,
     targets: &[String],
 ) -> Result<(ApplyStagedState, PlannedApplyEffects), ApplyPlanError> {
-    use super::native_operations::event_implementation::plan_event_implement_batch;
+    use super::native_operations::event_implementation::plan_event_implement_batch_owned_for_test;
     use unica_bsl::profile::PlatformProfile;
     use unica_metadata::event_input::EventImplementArgs;
     let operations = targets
@@ -21,18 +21,16 @@ fn plan_events(
             call_type: None,
         })
         .collect::<Vec<_>>();
-    let mut state = admission
+    let state = admission
         .staged_state()
         .expect("actor admission did not produce a plannable staged state");
-    let effects = plan_event_implement_batch(
-        &mut state.proposal(),
+    plan_event_implement_batch_owned_for_test(
+        state,
         "main",
         unica_source_contract::SourceSetKind::Configuration,
         PlatformProfile::v8_3_27(),
         &operations,
-        0,
-    )?;
-    Ok((state, effects))
+    )
 }
 /// Каталог состояния поставщика: у привязанной к актору работы он свой на область.
 fn index_state_root(
@@ -744,6 +742,18 @@ fn actor_bound_index_session_rejects_another_source_set_root() {
 #[test]
 fn external_cache_parent_components_publish_without_creating_cancelled_directories() {
     unica_workspace::actor::cache_authority_contract_tests::external_cache_parent_components_publish_without_creating_cancelled_directories(policies());
+}
+
+/// rule: INV.APP.RETAINED-SOURCE-SELECTION-FINALITY
+#[test]
+fn source_create_accepts_only_the_exact_preview_tree() {
+    unica_workspace::actor::cache_authority_contract_tests::source_create_accepts_only_the_exact_preview_tree(policies());
+}
+
+/// rule: INV.APP.RETAINED-SOURCE-SELECTION-FINALITY
+#[test]
+fn source_create_rejects_changed_inputs_and_competing_plans() {
+    unica_workspace::actor::cache_authority_contract_tests::source_create_rejects_changed_inputs_and_competing_plans(policies());
 }
 
 #[test]

@@ -163,13 +163,17 @@ impl V5EndpointRecord {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_for_core(&CoreIdentity::production_v5())
+    }
+
+    fn validate_for_core(&self, expected: &CoreIdentity) -> Result<(), String> {
         if self.schema_version != V5_ENDPOINT_SCHEMA_VERSION {
             return Err("unsupported v5 daemon endpoint schema".to_string());
         }
         if self.protocol_version != DAEMON_PROTOCOL_VERSION {
             return Err("unsupported v5 daemon endpoint protocol".to_string());
         }
-        if self.core_identity != CoreIdentity::production_v5() {
+        if &self.core_identity != expected {
             return Err("v5 endpoint has a non-v5 core identity".to_string());
         }
         if self.pid == 0 || self.port == 0 || self.host != Ipv4Addr::LOCALHOST.to_string() {
@@ -202,13 +206,26 @@ impl V5EndpointRecord {
 }
 
 pub fn parse_v5_endpoint_record(bytes: &[u8]) -> Result<V5EndpointRecord, String> {
+    let record = decode_endpoint_record(bytes)?;
+    record.validate()?;
+    Ok(record)
+}
+
+/// Archive admission can recognize an abandoned endpoint of the known origin.
+/// This never returns credentials or opens a connection to the old daemon.
+pub(crate) fn validate_retained_v5_endpoint(
+    bytes: &[u8],
+    origin: &CoreIdentity,
+) -> Result<(), String> {
+    decode_endpoint_record(bytes)?.validate_for_core(origin)
+}
+
+fn decode_endpoint_record(bytes: &[u8]) -> Result<V5EndpointRecord, String> {
     if bytes.len() > MAX_V5_ENDPOINT_RECORD_BYTES {
         return Err("v5 daemon endpoint record exceeds the byte limit".to_string());
     }
-    let record: V5EndpointRecord = serde_json::from_slice(bytes)
-        .map_err(|_| "v5 daemon endpoint record is not strict JSON".to_string())?;
-    record.validate()?;
-    Ok(record)
+    serde_json::from_slice(bytes)
+        .map_err(|_| "v5 daemon endpoint record is not strict JSON".to_string())
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -1257,6 +1274,7 @@ pub mod task_frame_fixtures {
 
     pub fn completed_task_response(task_id: TaskId) -> serde_json::Value {
         let snapshot = V5DaemonTaskSnapshot::Completed {
+            choice_request: None,
             task_id,
             invocation_id: InvocationId::new(),
             receipt_key_digest: "07".repeat(32).parse().unwrap(),
@@ -2109,7 +2127,7 @@ mod medium_tests {
                 "{{\"kind\":\"lsp_call\",\"session\":\"{LSP_SESSION}\",\"request\":1,\"budgetMs\":7001,\"call\":{{\"method\":\"textDocument/hover\",\"uri\":\"file:///a\",\"position\":{{\"line\":0,\"character\":0}}}}}}"
             ),
             format!(
-                "{{\"kind\":\"lsp_call\",\"session\":\"{LSP_SESSION}\",\"request\":1,\"budgetMs\":1,\"call\":{{\"method\":\"textDocument/signatureHelp\",\"uri\":\"file:///a\",\"position\":{{\"line\":0,\"character\":0}}}}}}"
+                "{{\"kind\":\"lsp_call\",\"session\":\"{LSP_SESSION}\",\"request\":1,\"budgetMs\":1,\"call\":{{\"method\":\"textDocument/typeDefinition\",\"uri\":\"file:///a\",\"position\":{{\"line\":0,\"character\":0}}}}}}"
             ),
             format!(
                 "{{\"kind\":\"lsp_call\",\"session\":\"{LSP_SESSION}\",\"request\":-1,\"budgetMs\":1,\"call\":{{\"method\":\"textDocument/hover\",\"uri\":\"file:///a\",\"position\":{{\"line\":0,\"character\":0}}}}}}"
