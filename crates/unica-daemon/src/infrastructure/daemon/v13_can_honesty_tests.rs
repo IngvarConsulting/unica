@@ -671,7 +671,16 @@ fn apply_request(at: &str, op: &str, mut args: Value) -> ApplyRequest {
 /// Вердикт разбора семейства в обход реестра: `Some(false)` — адрес отвергнут,
 /// `Some(true)` — вызов принят целиком, `None` — отказ по аргументам.
 fn family_verdict(request: &ApplyRequest, binding: &ProviderRootBinding) -> Result<bool, String> {
-    match parse_family_operation_for_test(0, &request.ops()[0], binding) {
+    let operation = &request.ops()[0];
+    // This operation is decoded as a whole apply request before the XML family.
+    if operation.name() == "extension.update" {
+        return match request.extension_update() {
+            Ok(update) => Ok(update.is_some() && binding.source_kind() == SourceSetKind::Extension),
+            Err(error) if error.location() == "ops[0].args.at" => Ok(false),
+            Err(error) => Err(error.to_string()),
+        };
+    }
+    match parse_family_operation_for_test(0, operation, binding) {
         Ok(()) => Ok(true),
         Err(error)
             if error
@@ -1106,6 +1115,24 @@ fn check_node(checked: &Checked<'_>, at: &str, plan_writes: bool, mismatches: &m
             validator.is_valid(example),
             "{at}.{op} has no schema-valid argument witness: {example}; schema: {schema}"
         );
+        if op == "extension.update" {
+            // The corpus has no baseline CFE. Check that the published example
+            // reaches the whole-extension planner and identifies that input.
+            let result = invoke_on(
+                &checked.runtime,
+                checked.workspace,
+                ToolIdentity::Apply,
+                json!({"at": at, "ops": [{"op": op, "args": example}]}),
+            );
+            if result.ok
+                || result.at.as_deref() != Some("ops[0].args.values.baseline")
+                || refusal_field(&result, "code") != Some("not_found")
+            {
+                mismatches.push(format!(
+                    "{at}: `{op}` did not reach the missing baseline: {result:?}"
+                ));
+            }
+        }
     }
     let can = data["can"]
         .as_array()
