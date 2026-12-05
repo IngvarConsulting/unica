@@ -1,6 +1,8 @@
 //! Pure BSL byte planning, repeat proof and patch facts.
 use crate::input::*;
+mod region_insertion;
 use diffy::{apply, DiffOptions, Patch};
+use region_insertion::locate_region_insertion;
 use serde::Serialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -213,6 +215,14 @@ pub fn plan_code_postimage(
 ) -> Result<StagedCodePostimage, ApplyPlanError> {
     let at_path = format!("ops[{op_index}].args.at");
     let text_path = format!("ops[{op_index}].args.text");
+    let region_path = format!("ops[{op_index}].args.selector.region.at");
+    let region = match operation {
+        CodePlanOperation::Insert(CodeInsertArgs {
+            selector: Some(CodeSelector::Region(region)),
+            ..
+        }) => Some(region),
+        _ => None,
+    };
     let snapshot = SourceTextSnapshot::from_bytes(before).map_err(|_| {
         ApplyPlanError::new(
             ApplyPlanErrorKind::InvalidSource,
@@ -220,13 +230,14 @@ pub fn plan_code_postimage(
         )
         .at_path(&at_path)
     })?;
-    let indexed = analyze_module(snapshot.decoded_text()).map_err(|_| {
-        ApplyPlanError::new(
-            ApplyPlanErrorKind::InvalidSource,
-            "original BSL module cannot be analyzed",
-        )
-        .at_path(&at_path)
-    })?;
+    let (indexed, markers) = analyze_module_with_regions(snapshot.decoded_text(), region.is_some())
+        .map_err(|_| {
+            ApplyPlanError::new(
+                ApplyPlanErrorKind::InvalidSource,
+                "original BSL module cannot be analyzed",
+            )
+            .at_path(&at_path)
+        })?;
     let replaces_module = matches!(operation, CodePlanOperation::Replace(args)
         if args.anchor.is_none()
             && matches!(code_projection(&args.at), Some((_, CodeProjection::ModuleBody))));
@@ -240,6 +251,9 @@ pub fn plan_code_postimage(
         )
         .at_path(&at_path));
     }
+    let region_insertion = region
+        .map(|region| locate_region_insertion(&snapshot, &markers, region, &region_path))
+        .transpose()?;
     // Адрес и охват замены разбирают текст замены; он один на весь план.
     let replace_target = match operation {
         CodePlanOperation::Replace(args) => {
@@ -255,48 +269,63 @@ pub fn plan_code_postimage(
             if args.text.is_empty() {
                 return Err(bad_code_arg(&text_path, "text must be a non-empty string"));
             }
-            let selector = args.selector.as_ref().map(legacy_selector);
+            let selector = args.selector.as_ref().and_then(legacy_selector);
             // Метод, названный адресом, ищется так же, но отказ называет `at`.
             let addressed_method = matches!(
                 code_projection(&args.at),
                 Some((_, CodeProjection::Method(_)))
             );
-            let site = match (&selector, args.position) {
-                (Some(selector), Some(position)) => locate_selector_typed(
-                    &snapshot,
-                    legacy_position(position),
-                    selector,
-                    &indexed.methods,
-                )
-                .map_err(|error| {
-                    if addressed_method {
-                        addressed_selector_error(error, &at_path)
-                    } else {
-                        code_selector_error(error, op_index, selector)
-                    }
-                })?,
-                (Some(_), None) => {
+            let site = if let Some(region_insertion) = region_insertion {
+                if args.position.is_some() {
                     return Err(bad_code_arg(
                         format!("ops[{op_index}].args.position"),
-                        "position is required when selector is present",
-                    ))
+                        "position is unavailable with selector.region; use selector.region.edge",
+                    ));
                 }
-                (None, Some(_)) => {
-                    return Err(bad_code_arg(
-                        format!("ops[{op_index}].args.position"),
-                        "position is unavailable without selector",
-                    ))
-                }
-                (None, None) => locate_module_tail(&snapshot).map_err(|_| {
-                    ApplyPlanError::new(
-                        ApplyPlanErrorKind::InvalidSource,
-                        "module tail cannot be resolved from the observed source",
+                region_insertion.site
+            } else {
+                match (&selector, args.position) {
+                    (Some(selector), Some(position)) => locate_selector_typed(
+                        &snapshot,
+                        legacy_position(position),
+                        selector,
+                        &indexed.methods,
                     )
-                    .at_path(&at_path)
-                })?,
+                    .map_err(|error| {
+                        if addressed_method {
+                            addressed_selector_error(error, &at_path)
+                        } else {
+                            code_selector_error(error, op_index, selector)
+                        }
+                    })?,
+                    (Some(_), None) => {
+                        return Err(bad_code_arg(
+                            format!("ops[{op_index}].args.position"),
+                            "position is required when selector is present",
+                        ))
+                    }
+                    (None, Some(_)) => {
+                        return Err(bad_code_arg(
+                            format!("ops[{op_index}].args.position"),
+                            "position is unavailable without selector",
+                        ))
+                    }
+                    (None, None) => locate_module_tail(&snapshot).map_err(|_| {
+                        ApplyPlanError::new(
+                            ApplyPlanErrorKind::InvalidSource,
+                            "module tail cannot be resolved from the observed source",
+                        )
+                        .at_path(&at_path)
+                    })?,
+                }
             };
-            let (insertion, no_op) =
-                prepare_insertion(&snapshot, site, &args.text, &indexed.methods);
+            let (insertion, no_op) = prepare_insertion(
+                &snapshot,
+                site,
+                &args.text,
+                &indexed.methods,
+                region_insertion.map(|selected| selected.body_range()),
+            );
             let mut after = snapshot.raw().to_vec();
             if !no_op {
                 after.splice(site.offset..site.offset, insertion.iter().copied());
@@ -353,13 +382,14 @@ pub fn plan_code_postimage(
         )
         .at_path(&text_path)
     })?;
-    let post = analyze_module(postimage).map_err(|_| {
-        ApplyPlanError::new(
-            ApplyPlanErrorKind::Postcondition,
-            "patched BSL module cannot be analyzed",
-        )
-        .at_path(&text_path)
-    })?;
+    let (post, post_markers) =
+        analyze_module_with_regions(postimage, region.is_some()).map_err(|_| {
+            ApplyPlanError::new(
+                ApplyPlanErrorKind::Postcondition,
+                "patched BSL module cannot be analyzed",
+            )
+            .at_path(&text_path)
+        })?;
     if !post.diagnostics.is_empty() {
         let (range, eol) = written;
         let sent = SentText::locate(postimage, range, content, eol);
@@ -384,8 +414,32 @@ pub fn plan_code_postimage(
             )?;
         }
     }
-    let repeat = match operation {
-        CodePlanOperation::Replace(args) if args.anchor.is_none() => {
+    let repeat = match (operation, region.zip(region_insertion)) {
+        (_, Some((region, original))) => {
+            let repeat_snapshot = SourceTextSnapshot::from_bytes(&after)
+                .map_err(|_| bad_code_arg(&text_path, "invalid patched snapshot"))?;
+            let changed_region = || {
+                bad_code_arg(&text_path,
+                "inserted text must keep the original opening and closing directives of the target region paired")
+            };
+            let repeated =
+                locate_region_insertion(&repeat_snapshot, &post_markers, region, &region_path)
+                    .map_err(|_| changed_region())?;
+            if !original.kept_markers(repeated, after.len() - before.len()) {
+                return Err(changed_region());
+            }
+            prepare_insertion(
+                &repeat_snapshot,
+                repeated.site,
+                content,
+                &post.methods,
+                Some(repeated.body_range()),
+            )
+            .1
+            .then_some(())
+            .ok_or_else(|| "region insertion would change bytes again".to_string())
+        }
+        (CodePlanOperation::Replace(args), None) if args.anchor.is_none() => {
             let repeat_snapshot = SourceTextSnapshot::from_bytes(&after)
                 .map_err(|_| bad_code_arg(&text_path, "invalid patched snapshot"))?;
             let target = replace_target
@@ -874,10 +928,11 @@ pub fn addressed_selector_error(error: SelectorResolutionError, path: &str) -> A
     ApplyPlanError::new(kind, "BSL address cannot identify one stable writable node").at_path(path)
 }
 
-pub fn legacy_selector(selector: &CodeSelector) -> Selector {
+fn legacy_selector(selector: &CodeSelector) -> Option<Selector> {
     match selector {
-        CodeSelector::Method(value) => Selector::Method(value.clone()),
-        CodeSelector::Anchor(value) => Selector::Anchor(value.clone()),
+        CodeSelector::Method(value) => Some(Selector::Method(value.clone())),
+        CodeSelector::Anchor(value) => Some(Selector::Anchor(value.clone())),
+        CodeSelector::Region(_) => None,
     }
 }
 
@@ -1340,7 +1395,7 @@ pub fn prove_repeat_is_noop_parts(
                 // repeat resolves; whether it writes is decided just below.
                 None => locate_module_tail(&snapshot).map_err(stale)?,
             };
-            prepare_insertion(&snapshot, repeat_site, content, methods).1
+            prepare_insertion(&snapshot, repeat_site, content, methods, None).1
         }
         PatchSite::Replacement(_) => {
             let selector = selector.expect("replacement has a selector");
@@ -1505,6 +1560,13 @@ pub struct ModuleAnalysis {
 }
 
 pub fn analyze_module(text: &str) -> Result<ModuleAnalysis, String> {
+    analyze_module_with_regions(text, false).map(|(analysis, _)| analysis)
+}
+
+fn analyze_module_with_regions(
+    text: &str,
+    with_regions: bool,
+) -> Result<(ModuleAnalysis, Vec<unica_bsl_parser::RegionMarker>), String> {
     if text.len() > u32::MAX as usize {
         return Err("BSL module is too large for the analyzer parser".to_string());
     }
@@ -1529,10 +1591,18 @@ pub fn analyze_module(text: &str) -> Result<ModuleAnalysis, String> {
         })
         .collect::<Vec<_>>();
     methods.sort_by_key(|method| method.start);
-    Ok(ModuleAnalysis {
-        methods,
-        diagnostics,
-    })
+    let regions = if with_regions {
+        parsed.region_token_markers()
+    } else {
+        Vec::new()
+    };
+    Ok((
+        ModuleAnalysis {
+            methods,
+            diagnostics,
+        },
+        regions,
+    ))
 }
 
 pub fn validation_diagnostic(
@@ -1648,14 +1718,30 @@ fn prepare_insertion(
     site: InsertionSite,
     content: &str,
     methods: &[Method],
+    repeat_scope: Option<std::ops::Range<usize>>,
 ) -> (Vec<u8>, bool) {
+    let text = snapshot.decoded_text();
+    // The existing boundary directives are outside the region payload.
+    let (repeat_text, repeat_site) = match repeat_scope {
+        Some(scope) => {
+            let base = scope.start;
+            (
+                &text[scope],
+                InsertionSite {
+                    offset: site.offset - base,
+                    head_end: site.head_end - base,
+                    ..site
+                },
+            )
+        }
+        None => (text, site),
+    };
     let mut insertion = normalized_content(content, site.eol, site.leading_separator);
     if method_head(content).is_none() {
-        let present = insertion_is_present(snapshot.raw(), site, &insertion);
+        let present = insertion_is_present(repeat_text.as_bytes(), repeat_site, &insertion);
         return (insertion, present);
     }
     insertion = normalized_content(content, site.eol, LeadingSeparator::None);
-    let text = snapshot.decoded_text();
     let eol = site.eol.as_str().as_bytes();
     let leading_breaks = |bytes: &[u8]| {
         bytes
@@ -1688,8 +1774,8 @@ fn prepare_insertion(
     // Метод, уже стоящий вплотную к соседу, — тоже повтор: модуль мог быть
     // написан вручную или прежней вставкой без разделителей.
     let bare = normalized_content(content, site.eol, LeadingSeparator::None);
-    let present = method_insertion_is_present(text, site, &bare)
-        || method_insertion_is_present(text, site, &insertion);
+    let present = method_insertion_is_present(repeat_text, repeat_site, &bare)
+        || method_insertion_is_present(repeat_text, repeat_site, &insertion);
     if methods.iter().any(|method| method.end <= site.offset) {
         let missing = 2usize.saturating_sub(
             trailing_breaks(&snapshot.raw()[..site.offset]) + leading_breaks(&insertion),
@@ -1889,7 +1975,8 @@ pub fn plan_legacy_patch(
                     locate_module_tail(&snapshot)?
                 }
             };
-            let (insertion, no_op) = prepare_insertion(&snapshot, site, &content, &indexed.methods);
+            let (insertion, no_op) =
+                prepare_insertion(&snapshot, site, &content, &indexed.methods, None);
             let mut after = snapshot.raw().to_vec();
             if !no_op {
                 after.splice(site.offset..site.offset, insertion.iter().copied());
@@ -2018,6 +2105,122 @@ mod tests {
     use serde_json::json;
     use unica_xml_format::text::{resolve_line_ending, EolPolicy};
     const MODULE: &str = "Процедура Первая()\n    Сообщить(\"один\");\nКонецПроцедуры\n\nФункция Вторая()\n    Возврат Истина;\nКонецФункции\n";
+
+    fn region_insert(
+        at: &str,
+        edge: &str,
+        content: &str,
+    ) -> Result<CodePlanOperation, ApplyPlanError> {
+        parse_code_plan_operation(
+            "code.insert",
+            &json!({
+                "at": "main:CommonModule.Sample",
+                "selector": {"region":{"at":at,"edge":edge}},
+                "text":content,
+            }),
+            0,
+            "main",
+        )
+    }
+
+    /// rule: INV.SOURCE.CODE-INSERT-POSITION
+    /// rule: INV.SOURCE.IDEMPOTENT-PRECHECK
+    #[test]
+    fn region_insertion_keeps_nested_boundaries_and_local_line_endings() {
+        let before = concat!(
+            "\u{feff}// outside LF\n#If Server Then\r\n#Region Outer\r\n",
+            "# Область Inner // keep header\r\n\t// existing\r\n#Конецобласти // keep closer\r\n",
+            "#EndRegion\r\n#EndIf\n#Region Other\n#Region Inner\n#EndRegion\n#EndRegion"
+        );
+        let region = "main:CommonModule.Sample.Region.Outer.Region.Inner";
+        for (edge, original, changed) in [
+            (
+                "start",
+                "\t// existing\r\n",
+                "// added\r\n\t// existing\r\n",
+            ),
+            ("end", "\t// existing\r\n", "\t// existing\r\n// added\r\n"),
+        ] {
+            let operation = region_insert(region, edge, "// added").unwrap();
+            let planned = plan_code_postimage(before.as_bytes(), &operation, 0).unwrap();
+            assert!(!planned.no_op);
+            assert_eq!(
+                planned.after,
+                before.replacen(original, changed, 1).into_bytes()
+            );
+            let repeated = plan_code_postimage(&planned.after, &operation, 0).unwrap();
+            assert!(repeated.no_op);
+            assert_eq!(repeated.after, planned.after);
+        }
+    }
+
+    /// rule: INV.SOURCE.CODE-INSERT-POSITION
+    #[test]
+    fn region_insertion_refuses_missing_ambiguous_or_damaged_boundaries() {
+        let at = "main:CommonModule.Sample.Region.Outer.Region.Inner";
+        let insert = region_insert(at, "end", "// added").unwrap();
+        for (before, code) in [
+            ("#Region Outer\n#EndRegion\n", ApplyPlanErrorKind::NotFound),
+            (
+                "#Region Outer\n#Region Inner\n#EndRegion\n#EndRegion\n#Region outer\n#EndRegion\n",
+                ApplyPlanErrorKind::InvalidState,
+            ),
+            (
+                "#Region Outer\n#Region Inner\n#EndRegion\n",
+                ApplyPlanErrorKind::InvalidSource,
+            ),
+        ] {
+            assert_eq!(
+                plan_code_postimage(before.as_bytes(), &insert, 0)
+                    .err()
+                    .unwrap()
+                    .kind(),
+                code
+            );
+        }
+
+        let changes_pair = region_insert(at, "end", "#EndRegion\n#Region Another").unwrap();
+        let before = b"#Region Outer\n#Region Inner\n#EndRegion\n#EndRegion\n";
+        let error = plan_code_postimage(before, &changes_pair, 0).err().unwrap();
+        assert_eq!(error.kind(), ApplyPlanErrorKind::BadValue);
+        assert!(error
+            .to_string()
+            .contains("original opening and closing directives"));
+    }
+
+    /// rule: INV.SOURCE.CODE-INSERT-POSITION
+    /// rule: INV.SOURCE.IDEMPOTENT-PRECHECK
+    #[test]
+    fn an_existing_boundary_directive_is_not_an_idempotent_region_insertion() {
+        let before = b"#Region Work\n#EndRegion\n";
+        for (edge, text) in [("start", "#EndRegion\n"), ("end", "#Region Work\n")] {
+            let operation =
+                region_insert("main:CommonModule.Sample.Region.Work", edge, text).unwrap();
+            let error = plan_code_postimage(before, &operation, 0).err().unwrap();
+            assert_eq!(error.kind(), ApplyPlanErrorKind::BadValue, "{edge}");
+            assert!(
+                error
+                    .to_string()
+                    .contains("original opening and closing directives"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn region_selector_cannot_name_another_module_or_source_set() {
+        for at in [
+            "main:CommonModule.Other.Region.Outer",
+            "extension:CommonModule.Sample.Region.Outer",
+            "main:CommonModule.Sample.Region.Outer.Body",
+            "main:CommonModule.Sample.Region",
+        ] {
+            let error = region_insert(at, "start", "// added").unwrap_err();
+            assert_eq!(error.kind(), ApplyPlanErrorKind::BadValue);
+            assert!(error.to_string().contains("addressed module"));
+        }
+    }
+
     #[test]
     fn method_documentation_does_not_expand_ownership_to_the_closing_comment() {
         let before = "// Old.\nProcedure Base()\nEndProcedure // Keep tail.\n";

@@ -6,9 +6,9 @@ use unica_address::source_target::MetadataAddress;
 use unica_metadata::borrowing::MetaBorrowing;
 use unica_metadata::configuration::{CfHomePageData, CfInfoData, CfInterfaceData};
 use unica_metadata::read_codec::{
-    ExchangeContentFacts, ExternalInlineMembers, ExternalInlineReadError, FunctionalOptionFacts,
-    MetaPropertySource, MetadataReadCodec, NumeratorFacts, ObjectMemberNames, ReadFinding,
-    ReadStopped, SupportStateStream,
+    CommonPictureFacts, ExchangeContentFacts, ExternalInlineMembers, ExternalInlineReadError,
+    FunctionalOptionFacts, MetaPropertySource, MetadataReadCodec, NumeratorFacts,
+    ObjectMemberNames, ReadFinding, ReadStopped, SupportStateStream,
 };
 use unica_metadata::request::MetaFailure;
 use unica_metadata::style_color::StyleItemPropertiesObservation;
@@ -155,6 +155,10 @@ impl MetadataReadCodec for DesignerMetadataReadCodec {
         payload: &mut Value,
     ) -> Result<(), String> {
         crate::identity_root_facts::enrich_identity_root_facts(descriptor, kind, payload)
+    }
+
+    fn common_picture_descriptor(&self, bytes: &[u8]) -> Result<CommonPictureFacts, String> {
+        crate::common_picture_descriptor::read(bytes)
     }
 
     fn style_properties(

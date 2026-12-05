@@ -238,6 +238,25 @@ impl CanonicalV13ReadService {
                 format!("no admitted source set places `{path}`"),
             )));
         };
+        if let Some(descriptor) = entry.attached_owner_descriptor() {
+            let address = QualifiedAddress::parse(entry.at()).map_err(|error| {
+                Box::new(error_result(None, RefusalCode::BadValue, error.to_string()))
+            })?;
+            let relative = entry.placed_path().expect("located resource has a place");
+            let authority = invocation
+                .layout_read_source(address.source_set())
+                .and_then(|source| source.logical_view_read_authority(cancellation))
+                .map_err(|error| {
+                    Box::new(error_result_detailed(
+                        Some(entry.at().to_owned()),
+                        RefusalDetail::SourceUnreadable,
+                        error,
+                    ))
+                })?;
+            authority
+                .verify_attached_resource_owner(&address, descriptor, relative)
+                .map_err(|error| Box::new(view_error_result(Some(entry.at().to_owned()), error)))?;
+        }
         if entry.kind() == NodeKind::Subsystem.as_str() {
             let address = QualifiedAddress::parse(entry.at()).map_err(|error| {
                 Box::new(error_result(None, RefusalCode::BadValue, error.to_string()))

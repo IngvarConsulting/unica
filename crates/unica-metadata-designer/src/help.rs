@@ -1,6 +1,36 @@
 //! Embedded-help facet images and planned reads; publication remains outside the codec.
 use crate::dialect::root_version;
-use roxmltree::Document;
+use roxmltree::{Document, Node};
+
+const HELP_NS: &str = "http://v8.1c.ru/8.3/xcf/extrnprops";
+
+pub(crate) fn is_help_page(node: Node<'_, '_>) -> bool {
+    node.has_tag_name((HELP_NS, "Page"))
+        && node
+            .document()
+            .root_element()
+            .has_tag_name((HELP_NS, "Help"))
+}
+
+/// Find the declared page that matches a case-folded lookup. Return its
+/// original spelling so the caller can open the exact native file.
+pub fn declared_help_page(bytes: &[u8], folded_name: &str) -> Option<String> {
+    let text = std::str::from_utf8(bytes)
+        .ok()?
+        .trim_start_matches('\u{feff}');
+    let document = Document::parse(text).ok()?;
+    let mut pages = document
+        .root_element()
+        .children()
+        .filter(|node| is_help_page(*node))
+        .filter(|node| !node.children().any(|child| child.is_element()))
+        .map(crate::info_projection::direct_text_content)
+        .filter(|code| unica_metadata::language_code::validate_language_code(code).is_ok())
+        .map(|code| format!("{code}.html"))
+        .filter(|name| name.to_lowercase() == folded_name);
+    let name = pages.next()?;
+    pages.next().is_none().then_some(name)
+}
 
 pub fn help_metadata_xml(lang: &str, format_version: &str) -> String {
     format!(
