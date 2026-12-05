@@ -390,6 +390,60 @@ fn provider_limit_remains_visible_after_the_last_received_page() {
     assert_eq!(section["hits"][0]["rank"], 151);
 }
 
+/// rule: INV.APP.SEARCH-CURSOR-OWNER
+#[test]
+fn provider_search_includes_the_escaped_next_call_in_the_page_budget() {
+    use crate::application::v13::view::PREFERRED_PAGE_BYTES;
+
+    let store = unica_navigation::result_store::SearchCursorStore::default();
+    let role = ProviderRole::Semantic;
+    let cancellation = CancellationToken::new();
+    let execution = || provider_search_test_execution(3, PREFERRED_PAGE_BYTES / 4, false);
+    let mut binding = provider_search_test_binding(role, 3);
+    binding.query = "\\".repeat(PREFERRED_PAGE_BYTES / 6);
+
+    let first = super::provider_search_page(
+        &store,
+        role,
+        execution(),
+        binding.clone(),
+        None,
+        &cancellation,
+    );
+    assert!(first.ok, "{first:?}");
+    assert_eq!(first.page.as_ref().unwrap()["stoppedBy"], "bytes");
+    assert_eq!(
+        first.data.as_ref().unwrap()["matches"][0]["hits"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(serde_json::to_vec(&first).unwrap().len() <= PREFERRED_PAGE_BYTES);
+    assert_eq!(first.next[0]["args"]["query"], binding.query.as_str());
+    assert_eq!(
+        first.next[0]["args"]["cursor"].as_str(),
+        first.cursor.as_deref()
+    );
+
+    let last = super::provider_search_page(
+        &store,
+        role,
+        execution(),
+        binding,
+        first.next[0]["args"]["cursor"].as_str(),
+        &cancellation,
+    );
+    assert!(last.ok, "{last:?}");
+    assert_eq!(last.page.as_ref().unwrap()["stoppedBy"], "complete");
+    assert_eq!(
+        last.data.as_ref().unwrap()["matches"][0]["hits"][0]["rank"],
+        3
+    );
+    assert!(last.cursor.is_none());
+    assert!(last.next.is_empty());
+}
+
 /// rule: INV.APP.CODE-SEARCH-RESULT-EVIDENCE
 #[test]
 fn late_oversized_provider_hit_refuses_before_first_cursor() {
@@ -3103,11 +3157,15 @@ fn canonical_role_search_preserves_partial_hits_and_their_cursor() {
         assert!(!result.warnings.is_empty());
         assert!(result.rev.is_none());
         if line == 1 {
-            arguments["cursor"] = json!(result
-                .cursor
-                .expect("partial first page has a continuation"));
+            assert_eq!(result.next.len(), 1);
+            let next = &result.next[0];
+            assert_eq!(next["tool"], "unica.search");
+            assert_eq!(next["args"]["cursor"], json!(result.cursor));
+            assert_eq!(next["args"]["role"], "symbol");
+            arguments = next["args"].clone();
         } else {
             assert!(result.cursor.is_none());
+            assert!(result.next.is_empty());
         }
     }
     assert_eq!(calls.load(Ordering::SeqCst), 2);

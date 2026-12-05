@@ -23,6 +23,10 @@ mod numerator_tests {
     include!("object_integrity_tests/numerator.rs");
 }
 
+mod saved_preimages {
+    include!("object_integrity_tests/saved_preimages.rs");
+}
+
 struct Fixture {
     _root: tempfile::TempDir,
     source: PathBuf,

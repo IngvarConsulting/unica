@@ -1,0 +1,225 @@
+{
+  "id": "S-1217-search-next-page",
+  "issue": 1217,
+  "area": "Поиск",
+  "workspace": "tests/fixtures/acceptance/workspace-git-search",
+  "task": "После первого поиска по регулярному выражению выполнять подсказанный вызов с его полным набором аргументов. Получить все пять строк в исходном порядке по одной и завершить поиск без лишнего продолжения.",
+  "wire": [
+    {
+      "tool": "unica.search",
+      "args": {
+        "query": "corpusgitneedle [1-5]",
+        "corpus": "text",
+        "scope": "main:CommonModule.SearchProbe",
+        "regex": true,
+        "ignoreCase": true,
+        "limit": 1
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/matches",
+          "eq": [
+            {
+              "scope": "main:CommonModule.SearchProbe",
+              "line": 1,
+              "column": 4,
+              "snippet": "// CorpusGitNeedle 1",
+              "at": "main:CommonModule.SearchProbe.Body#L1"
+            }
+          ]
+        },
+        {
+          "pointer": "/page/stoppedBy",
+          "eq": "limit"
+        },
+        {
+          "pointer": "/next/0/tool",
+          "eq": "unica.search"
+        },
+        {
+          "pointer": "/next/1",
+          "absent": true
+        },
+        {
+          "pointer": "/next/0/args/query",
+          "eq": "corpusgitneedle [1-5]"
+        },
+        {
+          "pointer": "/next/0/args/corpus",
+          "eq": "text"
+        },
+        {
+          "pointer": "/next/0/args/scope",
+          "eq": "main:CommonModule.SearchProbe"
+        },
+        {
+          "pointer": "/next/0/args/regex",
+          "eq": true
+        },
+        {
+          "pointer": "/next/0/args/ignoreCase",
+          "eq": true
+        },
+        {
+          "pointer": "/next/0/args/limit",
+          "eq": 1
+        }
+      ],
+      "captures": {
+        "nextArgs1": {
+          "pointer": "/next/0/args"
+        }
+      }
+    },
+    {
+      "tool": "unica.search",
+      "args": "$capture.nextArgs1",
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/matches",
+          "eq": [
+            {
+              "scope": "main:CommonModule.SearchProbe",
+              "line": 2,
+              "column": 4,
+              "snippet": "// CorpusGitNeedle 2",
+              "at": "main:CommonModule.SearchProbe.Body#L2"
+            }
+          ]
+        },
+        {
+          "pointer": "/page/stoppedBy",
+          "eq": "limit"
+        },
+        {
+          "pointer": "/next/0/tool",
+          "eq": "unica.search"
+        },
+        {
+          "pointer": "/next/1",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "nextArgs2": {
+          "pointer": "/next/0/args"
+        }
+      }
+    },
+    {
+      "tool": "unica.search",
+      "args": "$capture.nextArgs2",
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/matches",
+          "eq": [
+            {
+              "scope": "main:CommonModule.SearchProbe",
+              "line": 3,
+              "column": 4,
+              "snippet": "// CorpusGitNeedle 3",
+              "at": "main:CommonModule.SearchProbe.Body#L3"
+            }
+          ]
+        },
+        {
+          "pointer": "/page/stoppedBy",
+          "eq": "limit"
+        },
+        {
+          "pointer": "/next/0/tool",
+          "eq": "unica.search"
+        },
+        {
+          "pointer": "/next/1",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "nextArgs3": {
+          "pointer": "/next/0/args"
+        }
+      }
+    },
+    {
+      "tool": "unica.search",
+      "args": "$capture.nextArgs3",
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/matches",
+          "eq": [
+            {
+              "scope": "main:CommonModule.SearchProbe",
+              "line": 4,
+              "column": 4,
+              "snippet": "// CorpusGitNeedle 4",
+              "at": "main:CommonModule.SearchProbe.Body#L4"
+            }
+          ]
+        },
+        {
+          "pointer": "/page/stoppedBy",
+          "eq": "limit"
+        },
+        {
+          "pointer": "/next/0/tool",
+          "eq": "unica.search"
+        },
+        {
+          "pointer": "/next/1",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "nextArgs4": {
+          "pointer": "/next/0/args"
+        }
+      }
+    },
+    {
+      "tool": "unica.search",
+      "args": "$capture.nextArgs4",
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/matches",
+          "eq": [
+            {
+              "scope": "main:CommonModule.SearchProbe",
+              "line": 5,
+              "column": 4,
+              "snippet": "// CorpusGitNeedle 5",
+              "at": "main:CommonModule.SearchProbe.Body#L5"
+            }
+          ]
+        },
+        {
+          "pointer": "/page/stoppedBy",
+          "eq": "complete"
+        },
+        {
+          "pointer": "/cursor",
+          "absent": true
+        },
+        {
+          "pointer": "/next",
+          "absent": true
+        }
+      ]
+    }
+  ]
+}
