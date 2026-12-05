@@ -216,6 +216,9 @@ fn public_catalog_rename_refuses_opaque_forms_and_nonliteral_or_split_references
         (3, &module, "Catalogs[SomeName];".as_bytes()),
         (4, &binary, b"opaque ordinary form".as_slice()),
         (5, &query, "<Form xmlns=\"http://v8.1c.ru/8.3/xcf/logform\"><QueryText>SELECT Ref FROM Catalog . Items</QueryText></Form>".as_bytes()),
+        (6, &query, "<Form xmlns=\"http://v8.1c.ru/8.3/xcf/logform\"><QueryText>SELECT Ref FROM Catalog&#32;.&#32;Items</QueryText></Form>".as_bytes()),
+        (7, &module, "Managers = Catalogs; Result = Managers[UnknownName];".as_bytes()),
+        (8, &module, "Query.Text = \"SELECT Ref FROM Cata\" + \"log.It\" + \"ems\";".as_bytes()),
     ] {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, bytes).unwrap();
@@ -237,7 +240,7 @@ fn public_catalog_rename_refuses_opaque_forms_and_nonliteral_or_split_references
     );
     std::fs::write(&document, split_reference).unwrap();
     let before = snapshot(&source);
-    let result = rename(&mut mcp, 6, NEW);
+    let result = rename(&mut mcp, 9, NEW);
     assert_eq!(result["ok"], false, "{result:#}");
     assert!(result["data"].get("executionToken").is_none());
     assert_eq!(before, snapshot(&source));
@@ -250,8 +253,8 @@ fn public_catalog_rename_refuses_opaque_forms_and_nonliteral_or_split_references
     );
     std::fs::write(&document, default_namespace).unwrap();
     std::fs::write(&module, "Catalogs[\"It\" + \"emsExtended\"];").unwrap();
-    let preview = rename(&mut mcp, 7, NEW);
-    let published = execute(&mut mcp, 8, &preview);
+    let preview = rename(&mut mcp, 10, NEW);
+    let published = execute(&mut mcp, 11, &preview);
     assert_metadata_event(&published);
     let after = std::fs::read_to_string(&document).unwrap();
     assert!(after.contains(&format!(">CatalogRef.{NEW}</v8:Type>")));

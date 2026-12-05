@@ -15,7 +15,26 @@ const CFG: &str = "http://v8.1c.ru/8.1/data/enterprise/current-config";
 // retained proposal also keeps the preimages and postimages of changed files.
 const MAX_RENAME_FILE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_RENAME_CHANGE_BYTES: usize = 128 * 1024 * 1024;
-type Edits = Vec<(Range<usize>, String)>;
+struct Edits {
+    replacements: Vec<(Range<usize>, String)>,
+    output_bytes: usize,
+    limit: usize,
+}
+
+impl Edits {
+    fn push(&mut self, range: Range<usize>, replacement: String) -> Result<(), String> {
+        self.output_bytes = self
+            .output_bytes
+            .checked_sub(range.len())
+            .and_then(|remaining| remaining.checked_add(replacement.len()))
+            .ok_or("invalid XML postimage size")?;
+        if self.output_bytes > self.limit {
+            return Err("XML postimage exceeds the rename preview size limit".into());
+        }
+        self.replacements.push((range, replacement));
+        Ok(())
+    }
+}
 
 pub(super) fn stage(
     reader: &impl MetadataPlanningRead,
@@ -175,7 +194,7 @@ pub(super) fn stage(
     .case_insensitive(true)
     .build()
     .expect("escaped catalog identifier in a table reference");
-    let config_edit = edit_xml(&config_bytes, |text, doc, edits| {
+    let config_edit = edit_xml(&config_bytes, MAX_RENAME_FILE_BYTES, |text, doc, edits| {
         let entries = root_child_objects(doc)?;
         let node = unique(
             entries.children().filter(|n| {
@@ -194,9 +213,9 @@ pub(super) fn stage(
     for relative in &files {
         let moved = relative.strip_prefix(&source_dir).ok();
         let known_edit = if relative == configuration {
-            Some(&config_edit)
+            Some((&config_bytes, &config_edit))
         } else if *relative == source_descriptor {
-            Some(&new_catalog)
+            Some((&old_bytes, &new_catalog))
         } else {
             None
         };
@@ -209,19 +228,35 @@ pub(super) fn stage(
         if !xml && !bsl && moved.is_none() {
             continue;
         }
-        let bytes = staged
-            .read_guarded_bounded(relative, MAX_RENAME_FILE_BYTES)
-            .map_err(staging)?
-            .ok_or_else(|| invalid(format!("could not retain {}", relative.portable())))?;
-        let modified = if let Some(modified) = known_edit {
-            Some(modified.to_vec())
+        let bytes = if let Some((preimage, _)) = known_edit {
+            // Keep each edit tied to exactly the same retained preimage from
+            // which it was built. A later read can see a replaced file.
+            preimage.clone()
+        } else {
+            staged
+                .read_guarded_bounded(relative, MAX_RENAME_FILE_BYTES)
+                .map_err(staging)?
+                .ok_or_else(|| invalid(format!("could not retain {}", relative.portable())))?
+        };
+        let modified = if let Some((_, postimage)) = known_edit {
+            Some(postimage.clone())
         } else if let Some(document_name) =
             xml.then(|| document_descriptor_name(relative)).flatten()
         {
             let mut document_targets = BTreeSet::new();
-            let edited =
-                edit_document_types(&bytes, document_name, old, new, &mut document_targets)
-                    .map_err(invalid)?;
+            let available = MAX_RENAME_CHANGE_BYTES
+                .saturating_sub(change_bytes)
+                .saturating_sub(bytes.len())
+                .min(MAX_RENAME_FILE_BYTES);
+            let edited = edit_document_types(
+                &bytes,
+                document_name,
+                old,
+                new,
+                available,
+                &mut document_targets,
+            )
+            .map_err(invalid)?;
             if !document_targets.is_empty() {
                 if !owner.registers("Document", document_name) {
                     return Err(unsupported(format!(
@@ -251,6 +286,7 @@ pub(super) fn stage(
                     relative,
                     text,
                     &bsl_search,
+                    &spaced_table,
                 )
             } else {
                 !meta_remove_references(authority.source_set_name(), relative, text, &xml_search)
@@ -397,12 +433,17 @@ impl<'a> CatalogLookupScan<'a> {
         relative: &Path,
         text: &str,
         search: &MetaRemoveSearch,
+        spaced_table: &regex::Regex,
     ) -> bool {
-        if !self.manager.is_match(text) && !self.old_name.is_match(text) {
+        // String concatenation can synthesize the whole table name, so the
+        // literal identifier is not a prerequisite for checking such code.
+        let may_join_strings = text.contains('+') && text.contains('"');
+        if !may_join_strings && !self.manager.is_match(text) && !self.old_name.is_match(text) {
             return false;
         }
         let mut characters = text.as_bytes().to_vec();
         let mut executable = characters.clone();
+        let mut strings = Vec::new();
         for token in unica_bsl_parser::parse(text).classified_tokens() {
             use unica_bsl_parser::TokenClass::{Comment, String};
             match token.class {
@@ -410,7 +451,12 @@ impl<'a> CatalogLookupScan<'a> {
                     characters[token.range.clone()].fill(b' ');
                     executable[token.range].fill(b' ');
                 }
-                String => executable[token.range].fill(b' '),
+                String => {
+                    executable[token.range.clone()].fill(b' ');
+                    if may_join_strings && text[token.range.clone()].starts_with('"') {
+                        strings.push(token.range);
+                    }
+                }
                 _ => {}
             }
         }
@@ -418,12 +464,20 @@ impl<'a> CatalogLookupScan<'a> {
         let executable = std::str::from_utf8(&executable).expect("spaces retain UTF-8");
         !meta_remove_references(source_set, relative, characters, search).is_empty()
             || self.qualified.is_match(executable)
+            || self.manager.find_iter(executable).any(|manager| {
+                // A bare collection can be passed or aliased and indexed by
+                // a key that is outside this expression and cannot be proved.
+                !executable[manager.end()..]
+                    .trim_start()
+                    .starts_with(['.', '['])
+            })
             || self.index.find_iter(executable).any(|index| {
                 self.constant_key(&characters[index.end()..])
                     .is_none_or(|key| {
                         cf_edit_child_name_key(&key) == cf_edit_child_name_key(self.old)
                     })
             })
+            || joined_strings_mention_catalog(characters, &strings, search, spaced_table)
     }
 
     fn constant_key(&self, mut expression: &str) -> Option<String> {
@@ -439,6 +493,36 @@ impl<'a> CatalogLookupScan<'a> {
     }
 }
 
+fn joined_strings_mention_catalog(
+    characters: &str,
+    strings: &[Range<usize>],
+    search: &MetaRemoveSearch,
+    spaced_table: &regex::Regex,
+) -> bool {
+    let mut tokens = strings.iter().peekable();
+    while let Some(first) = tokens.next() {
+        let mut end = first.end;
+        let mut joined = String::new();
+        while let Some(next) = tokens.peek() {
+            if characters[end..next.start].trim() != "+" {
+                break;
+            }
+            if joined.is_empty() {
+                joined.push_str(characters[first.clone()].trim_matches('"'));
+            }
+            joined.push_str(characters[(*next).clone()].trim_matches('"'));
+            end = next.end;
+            tokens.next();
+        }
+        if !joined.is_empty()
+            && (search.mentions_xml_value(&joined) || spaced_table.is_match(&joined))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn xml_residual_reference(
     text: &str,
     search: &MetaRemoveSearch,
@@ -452,6 +536,7 @@ fn xml_residual_reference(
     if !body.contains("<!--")
         && !body.contains("<![CDATA[")
         && !body.contains("<?")
+        && !body.contains("&#")
         && !spaced_table.is_match(body)
     {
         return Ok(false);
@@ -483,9 +568,10 @@ fn edit_document_types(
     name: &str,
     old: &str,
     new: &str,
+    postimage_limit: usize,
     targets: &mut BTreeSet<String>,
 ) -> Result<Vec<u8>, String> {
-    edit_xml(bytes, |text, doc, edits| {
+    edit_xml(bytes, postimage_limit, |text, doc, edits| {
         let expected = format!("CatalogRef.{old}");
         for node in doc
             .descendants()
@@ -530,7 +616,7 @@ fn edit_document_types(
 }
 
 fn edit_catalog_descriptor(bytes: &[u8], old: &str, new: &str) -> Result<Vec<u8>, String> {
-    edit_xml(bytes, |text, doc, edits| {
+    edit_xml(bytes, MAX_RENAME_FILE_BYTES, |text, doc, edits| {
         let catalog = child(doc.root_element(), MD, "Catalog")?;
         let props = child(catalog, MD, "Properties")?;
         let name = child(props, MD, "Name")?;
@@ -584,7 +670,7 @@ fn edit_catalog_descriptor(bytes: &[u8], old: &str, new: &str) -> Result<Vec<u8>
             } else {
                 return Err(format!("unrecognized catalog type {}", name.value()));
             };
-            edits.push((name.range_value(), replacement));
+            edits.push(name.range_value(), replacement)?;
         }
         let old_field = format!("Catalog.{old}.StandardAttribute.");
         let new_field = format!("Catalog.{new}.StandardAttribute.");
@@ -610,17 +696,28 @@ fn edit_catalog_descriptor(bytes: &[u8], old: &str, new: &str) -> Result<Vec<u8>
 
 fn edit_xml(
     bytes: &[u8],
+    postimage_limit: usize,
     edit: impl FnOnce(&str, &Document<'_>, &mut Edits) -> Result<(), String>,
 ) -> Result<Vec<u8>, String> {
     let (bom, body) = split_utf8_bom_prefix(bytes);
     let text = std::str::from_utf8(body).map_err(|err| err.to_string())?;
     let doc = Document::parse(text).map_err(|err| err.to_string())?;
-    let mut edits = Vec::new();
+    let mut edits = Edits {
+        replacements: Vec::new(),
+        output_bytes: bytes.len(),
+        limit: postimage_limit,
+    };
     edit(text, &doc, &mut edits)?;
-    edits.sort_unstable_by_key(|(range, _)| range.start);
-    let mut out = bom.to_vec();
+    if edits.replacements.is_empty() {
+        return Ok(bytes.to_vec());
+    }
+    edits
+        .replacements
+        .sort_unstable_by_key(|(range, _)| range.start);
+    let mut out = Vec::with_capacity(edits.output_bytes);
+    out.extend_from_slice(bom);
     let mut cursor = 0;
-    for (range, replacement) in edits {
+    for (range, replacement) in edits.replacements {
         out.extend_from_slice(
             text.as_bytes()
                 .get(cursor..range.start)
@@ -668,6 +765,27 @@ fn replace_literal(
         ));
     }
     let start = range.start + raw.len() - raw.trim_start().len();
-    edits.push((start..start + raw.trim().len(), new.to_owned()));
-    Ok(())
+    edits.push(start..start + raw.trim().len(), new.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn catalog_rename_bounds_xml_growth_while_collecting_replacements() {
+        let input = b"<Root><Name>A</Name><Name>A</Name></Root>";
+        let result = super::edit_xml(input, input.len() + 6, |text, xml, edits| {
+            for node in xml
+                .root_element()
+                .children()
+                .filter(roxmltree::Node::is_element)
+            {
+                super::replace_literal(text, node, "ABCDE", edits)?;
+            }
+            Ok(())
+        });
+        assert_eq!(
+            result.unwrap_err(),
+            "XML postimage exceeds the rename preview size limit"
+        );
+    }
 }
