@@ -202,7 +202,14 @@ impl PreparedYaxunit {
         {
             return invalid();
         }
-        let junit = if !self.dry_run && envelope["data"]["report"]["suites"].is_array() {
+        let report = &envelope["data"]["report"];
+        let has_report = report["suites"].is_array();
+        if !self.dry_run && output.status_success && !complete_successful_report(report) {
+            return invalid();
+        }
+        // The runner removes successful run artifacts. A failed run with a
+        // report still needs its bounded diagnostic JUnit from this run.
+        let junit = if !self.dry_run && !output.status_success && has_report {
             let Some(xml) = self.read_junit(&envelope["data"]["retained_paths"]) else {
                 return invalid();
             };
@@ -210,13 +217,9 @@ impl PreparedYaxunit {
         } else {
             None
         };
-        if !self.dry_run && output.status_success && junit.is_none() {
-            return invalid();
-        }
         redact(&mut envelope);
-        let completed_with_failures = !self.dry_run
-            && envelope["data"]["error_kind"] == "test_failures"
-            && envelope["data"]["report"]["suites"].is_array();
+        let completed_with_failures =
+            !self.dry_run && envelope["data"]["error_kind"] == "test_failures" && has_report;
         let mut result = if completed_with_failures {
             DomainResult::success("YAxUnit completed with failing tests")
         } else if output.status_success {
@@ -269,6 +272,44 @@ impl PreparedYaxunit {
     }
 }
 
+/// A full report contains one named case per count in the runner's summary.
+/// Run success permits passed and skipped cases, and at least one selected case.
+fn complete_successful_report(report: &Value) -> bool {
+    let summary = &report["summary"];
+    let Some(total) = summary["total"].as_u64().filter(|count| *count > 0) else {
+        return false;
+    };
+    if summary["failed"].as_u64() != Some(0) || summary["errors"].as_u64() != Some(0) {
+        return false;
+    }
+    let Some(suites) = report["suites"].as_array() else {
+        return false;
+    };
+    let mut passed = 0;
+    let mut skipped = 0;
+    for suite in suites {
+        let Some(cases) = suite["cases"].as_array() else {
+            return false;
+        };
+        for case in cases {
+            if case["name"]
+                .as_str()
+                .is_none_or(|name| name.trim().is_empty())
+            {
+                return false;
+            }
+            match case["status"].as_str() {
+                Some("PASSED") => passed += 1,
+                Some("SKIPPED") => skipped += 1,
+                _ => return false,
+            }
+        }
+    }
+    passed + skipped == total
+        && summary["passed"].as_u64() == Some(passed)
+        && summary["skipped"].as_u64() == Some(skipped)
+}
+
 fn redact(value: &mut Value) {
     match value {
         Value::String(text) => *text = unica_redaction::redactor(text),
@@ -285,6 +326,129 @@ fn refuse(code: RefusalCode, summary: &str) -> DomainResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn runner_output(status_success: bool, data: Value) -> ProcessOutput {
+        ProcessOutput {
+            status_success,
+            status: if status_success { "0" } else { "3" }.into(),
+            stdout: json!({
+                "command": "test", "ok": status_success, "data": data,
+                "steps": [{"name":"prepare_source_set","status":"succeeded"}],
+            })
+            .to_string(),
+            stderr: String::new(),
+            timed_out: false,
+            cancelled: false,
+            stdout_truncated: false,
+            stderr_truncated: false,
+            stdout_had_invalid_utf8: false,
+            stderr_had_invalid_utf8: false,
+        }
+    }
+
+    fn prepare_call(root: &std::path::Path, scope: Value) -> PreparedYaxunit {
+        std::fs::write(root.join(CONFIG_NAME), "format: DESIGNER\nsource-set: []\n").unwrap();
+        let request = InvocationRequest::new(
+            ToolIdentity::Run,
+            json!({
+                "op": OP, "dryRun": false,
+                "args": {"infobase":"qa", "sourceSet":"Tests", "scope":scope,
+                         "debugUrl":"http://127.0.0.1:1550"}
+            }),
+            root.to_str().unwrap(),
+            0,
+        )
+        .unwrap();
+        parse(&request, request.arguments()).unwrap()
+    }
+
+    fn passing_report(names: &[&str]) -> Value {
+        let cases = names.iter().map(|name| json!({
+            "name":name, "class_name":format!("Suite.{name}"), "status":"PASSED", "duration_ms":8
+        })).collect::<Vec<_>>();
+        json!({
+            "summary":{"total":cases.len(),"passed":cases.len(),"failed":0,"skipped":0,"errors":0},
+            "suites":[{"name":"Suite", "context":"Сервер", "cases":cases, "duration_ms":8}],
+            "extracted_errors":[]
+        })
+    }
+
+    #[test]
+    fn green_all_and_rerun_keep_the_named_json_cases_after_cleanup() {
+        let workspace = tempfile::tempdir().unwrap();
+        for (scope, selector, names) in [
+            (
+                json!({"mode":"all"}),
+                vec!["all"],
+                vec!["First", "Second", "Third"],
+            ),
+            (
+                json!({"mode":"rerun","tests":["Suite.Second.Сервер"]}),
+                vec!["rerun", "--test", "Suite.Second.Сервер"],
+                vec!["Second"],
+            ),
+        ] {
+            let invocation = prepare_call(workspace.path(), scope);
+            assert!(invocation.argv.iter().any(|arg| arg == "--full"));
+            assert!(invocation
+                .argv
+                .windows(2)
+                .any(|args| args == ["--debug", "http://127.0.0.1:1550"]));
+            assert_eq!(&invocation.argv[12..], selector);
+            let report = passing_report(&names);
+            let result = invocation.result(&runner_output(true, json!({"report":report})));
+            assert!(result.ok, "{result:#?}");
+            let data = result.data.unwrap();
+            assert_eq!(data["result"]["report"], report);
+            assert_eq!(data["junit"], Value::Null);
+            assert!(!workspace
+                .path()
+                .join(".build/v8-runner/temp/yaxunit/runs")
+                .exists());
+        }
+    }
+
+    #[test]
+    fn green_reports_reject_missing_cases_bad_counts_and_truncated_output() {
+        let workspace = tempfile::tempdir().unwrap();
+        let invocation = prepare_call(workspace.path(), json!({"mode":"all"}));
+        let mut short = passing_report(&["First", "Second", "Third"]);
+        short["suites"][0]["cases"].as_array_mut().unwrap().pop();
+        let mut unnamed = passing_report(&["First", ""]);
+        unnamed["suites"][0]["cases"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("name");
+        let mut mixed_summary = passing_report(&["First", "Second"]);
+        mixed_summary["suites"][0]["cases"][1]["status"] = json!("SKIPPED");
+        let mut inconsistent = passing_report(&["First"]);
+        inconsistent["suites"][0]["cases"][0]["status"] = json!("ERROR");
+        for report in [
+            short,
+            unnamed,
+            mixed_summary,
+            inconsistent,
+            passing_report(&[]),
+            Value::Null,
+        ] {
+            let result = invocation.result(&runner_output(true, json!({"report":report})));
+            assert!(!result.ok, "{report:#}");
+            assert_eq!(result.diagnostics[0]["code"], "invalid_result");
+        }
+        let mut truncated = runner_output(true, json!({"report":passing_report(&["First"])}));
+        truncated.stdout_truncated = true;
+        let result = invocation.result(&truncated);
+        assert!(!result.ok);
+        assert_eq!(result.diagnostics[0]["code"], "invalid_result");
+
+        let mut skipped = passing_report(&["First", "Second"]);
+        skipped["summary"]["passed"] = json!(1);
+        skipped["summary"]["skipped"] = json!(1);
+        skipped["suites"][0]["cases"][1]["status"] = json!("SKIPPED");
+        let accepted = invocation.result(&runner_output(true, json!({"report":skipped})));
+        assert!(accepted.ok, "{accepted:#?}");
+        assert_eq!(accepted.data.unwrap()["result"]["report"], skipped);
+    }
 
     #[test]
     fn retains_cases_when_the_runner_exits_for_test_failures() {
@@ -333,5 +497,16 @@ mod tests {
         assert_eq!(data["result"]["report"], report);
         assert_eq!(data["junit"], junit);
         assert_eq!(data["steps"][0]["status"], "succeeded");
+
+        std::fs::remove_file(&junit_path).unwrap();
+        let result = invocation.result(&runner_output(
+            false,
+            json!({
+                "error_kind":"test_failures", "report":report,
+                "retained_paths":{"run_dir":run,"junit_xml":junit_path},
+            }),
+        ));
+        assert!(!result.ok);
+        assert_eq!(result.diagnostics[0]["code"], "invalid_result");
     }
 }
