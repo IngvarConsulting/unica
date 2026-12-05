@@ -1335,6 +1335,10 @@ impl MetaRemoveSearch {
             || memmem::find(bytes, b"&#").is_some()
             || memmem::find(bytes, b"<![CDATA[").is_some()
     }
+
+    pub(crate) fn mentions_xml_value(&self, value: &str) -> bool {
+        self.patterns.mentioned_in(value) || self.query_patterns.mentioned_in(value)
+    }
 }
 
 /// Patterns naming the removed object, each with its searcher built once.

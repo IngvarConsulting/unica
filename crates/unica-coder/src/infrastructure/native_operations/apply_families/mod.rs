@@ -272,8 +272,8 @@ fn refuse_targets_on_locked_vendor_objects(
             target.at,
             target.removes,
             policy,
-            binding,
-            staged,
+            binding.source_kind(),
+            &mut staged.proposal(),
         )? {
             warning.operation_indices = target.operation_indices;
             warnings.push(warning);
@@ -298,8 +298,8 @@ fn locks_on_targets(
             target.at,
             target.removes,
             policy,
-            binding,
-            staged,
+            binding.source_kind(),
+            &mut staged.proposal(),
         ) {
             Ok(_) => {}
             Err(error) => match error.support_lock() {
@@ -439,8 +439,8 @@ fn refuse_target_on_locked_vendor_object(
     target: &unica_address::address::QualifiedAddress,
     removes: bool,
     policy: unica_source_contract::proposal::SupportPolicyMode,
-    binding: &ProviderRootBinding,
-    staged: &mut ApplyStagedState,
+    source_kind: SourceSetKind,
+    staged: &mut unica_source_contract::proposal::ApplyProposal<'_>,
 ) -> Result<Option<GateWarning>, ApplyPlanError> {
     use unica_source_contract::proposal::SupportPolicyMode;
 
@@ -460,7 +460,7 @@ fn refuse_target_on_locked_vendor_object(
     let staged = std::cell::RefCell::new(staged);
     let facts = support_gate_facts(
         target,
-        binding.source_kind(),
+        source_kind,
         // `off` asks only whether the marker can be read: no child listing.
         removes && policy != SupportPolicyMode::Off,
         &mut |relative| staged.borrow_mut().read(relative),
@@ -478,7 +478,7 @@ fn refuse_target_on_locked_vendor_object(
     if let Some(unreadable) = facts.unreadable {
         let reason = unreadable.reason;
         if policy == SupportPolicyMode::Warn {
-            let owner = support_owner_relative(target, binding.source_kind())
+            let owner = support_owner_relative(target, source_kind)
                 .map_or_else(|| "Configuration".to_string(), |(owner, _)| owner);
             return Ok(Some(GateWarning {
                 warning: support_locked(
@@ -561,7 +561,7 @@ fn refuse_target_on_locked_vendor_object(
         .with_support_lock(support_lock);
     if lock.kind == SupportLockKind::ObjectLocked
         && lock.owner == "Configuration"
-        && binding.source_kind() == SourceSetKind::Configuration
+        && source_kind == SourceSetKind::Configuration
     {
         error = error.with_next(serde_json::json!({
             "tool": "unica.apply",
@@ -573,6 +573,34 @@ fn refuse_target_on_locked_vendor_object(
         }));
     }
     Err(error)
+}
+
+/// A rename also changes nodes found during its reference scan. Check their
+/// actual addresses against the same support policy before staging any edits.
+pub(crate) fn check_rename_support(
+    target: &unica_address::address::QualifiedAddress,
+    include_owned_nodes: bool,
+    policy: unica_source_contract::proposal::SupportPolicyMode,
+    source_kind: SourceSetKind,
+    staged: &mut unica_source_contract::proposal::ApplyProposal<'_>,
+) -> Result<Option<serde_json::Value>, ApplyPlanError> {
+    refuse_target_on_locked_vendor_object(target, include_owned_nodes, policy, source_kind, staged)
+        .map(|warning| warning.map(|warning| warning.warning))
+        .map_err(|error| {
+            if error.support_lock().is_some() || error.support_state_unreadable() {
+                // A lock discovered during scanning does not occur in the
+                // caller's target list for the interactive retry protocol.
+                let next = error.next().cloned();
+                let mut refusal = ApplyPlanError::new(error.kind(), error.to_string())
+                    .at_path(target.to_string());
+                if let Some(next) = next {
+                    refusal = refusal.with_next(next);
+                }
+                refusal
+            } else {
+                error
+            }
+        })
 }
 
 /// Reads one source file relative to the source root: `None` when absent.
@@ -2152,6 +2180,17 @@ fn plan_apply(
         }
     }
     refuse_targets_outside_writable_profile(request, binding, &mut staged)?;
+    if request.ops().len() > 1
+        && request.ops().iter().any(|op| {
+            op.name() == unica_metadata::apply_operations::MetadataOperation::ObjectRename.name()
+        })
+    {
+        return Err(ApplyPlanError::new(
+            ApplyPlanErrorKind::BadValue,
+            "preview object.rename separately so its dependency scan covers the complete change",
+        )
+        .at_path("ops"));
+    }
     let gate = refuse_targets_on_locked_vendor_objects(request, binding, admission, &mut staged);
     let gate = match gate {
         // The person takes the configuration off support: its unreadable

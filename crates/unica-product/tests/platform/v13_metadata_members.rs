@@ -681,3 +681,6 @@ mod ordinary;
 
 #[path = "catalog_copy.rs"]
 mod catalog_copy;
+
+#[path = "catalog_rename.rs"]
+mod catalog_rename;

@@ -42,6 +42,7 @@ pub enum OperationApplicability {
     DeclaredExtensionRoot,
     DeclaredExternalRoot,
     ObjectCopyCollection,
+    RenamableCatalog,
     Event,
     ExtensionRoot,
     ExternalDataSourceRoot,
@@ -133,6 +134,7 @@ impl OperationApplicability {
             Self::DeclaredExtensionRoot => "`Configuration` of an empty declared extension set",
             Self::DeclaredExternalRoot => "`ExternalDataProcessor` or `ExternalReport` of the corresponding empty declared set",
             Self::ObjectCopyCollection => "`Catalog` or `Document` collection of an ordinary configuration",
+            Self::RenamableCatalog => "a named `Catalog` of an ordinary Designer XML 2.20 configuration",
             Self::ExtensionRoot => "`Configuration` of an extension",
             Self::ExternalDataSourceRoot => "`ExternalDataSource.Name` of an ordinary configuration",
             Self::ExternalDataCube => "`ExternalDataSource.S.Cube.C` of an ordinary configuration",
@@ -223,6 +225,13 @@ impl OperationApplicability {
                 site.source().kind() == SourceSetKind::Configuration
                     && site.route() == RouteClass::Metadata
                     && object_copy_collection(segments).is_some()
+            }
+            Self::RenamableCatalog => {
+                site.route() == RouteClass::Metadata
+                    && site.source().kind() == SourceSetKind::Configuration
+                    && site.source().exact_writable_profile()
+                        == Some(unica_source_contract::format_identity::INITIAL_DESIGNER_PROFILE)
+                    && matches!(segments, [catalog] if catalog.kind() == NodeKind::Catalog && catalog.name().is_some())
             }
             Self::ConfigurationRoot => {
                 site.route() == RouteClass::Configuration

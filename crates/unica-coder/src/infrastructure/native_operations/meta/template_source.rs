@@ -193,6 +193,20 @@ impl unica_metadata_designer::planner::MetadataPlanningRead for MetadataPlanning
     fn ordinary_read(&self) -> &dyn unica_source_contract::discovery::ProjectDiscoveryRead {
         &self.ordinary
     }
+    fn check_rename_support(
+        &self,
+        staged: &mut unica_source_contract::proposal::ApplyProposal<'_>,
+        at: &unica_address::address::QualifiedAddress,
+        include_owned_nodes: bool,
+    ) -> Result<Option<serde_json::Value>, unica_source_contract::proposal::ApplyPlanError> {
+        crate::infrastructure::native_operations::apply_families::check_rename_support(
+            at,
+            include_owned_nodes,
+            self.authority.support_policy_mode(),
+            self.authority.source_kind(),
+            staged,
+        )
+    }
     fn removal_observations(&self) -> unica_metadata_designer::remove::RemoveObservationHooks {
         super::remove::observation_hooks()
     }
