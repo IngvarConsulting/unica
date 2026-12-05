@@ -581,6 +581,11 @@ impl std::fmt::Debug for RetainedSourceSelectionEvidence {
 }
 
 impl ResolvedProjectSourceAdmission {
+    /// The physical workspace root held by source-map admission.
+    pub fn workspace_path(&self) -> &Path {
+        self.evidence.workspace_path()
+    }
+
     pub fn map(&self) -> &ProjectSourceMap {
         &self.map
     }
