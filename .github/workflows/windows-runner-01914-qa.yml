@@ -1,0 +1,46 @@
+name: Windows QA for v8-runner 0.19.14
+on:
+  push:
+    branches: [codex/qa-runner-01914-windows]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      UNICA_ERROR_REPORTING: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 95182067ea9487a5ddc4649609587af5401c0772
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: ./.github/actions/rust-toolchain
+      - name: Build and package Windows QA
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 95182067ea9487a5ddc4649609587af5401c0772
+          python scripts/ci/build-unica-tools.py \
+            --repo-root . --target win-x64 \
+            --out-dir .build/qa-tools --work-dir .build/qa-work
+          python scripts/ci/check-tool-contracts.py \
+            --target win-x64 --tools-dir .build/qa-tools/bin/win-x64
+          python scripts/ci/package-unica-plugin.py \
+            --repo-root . --tools-root .build/qa-tools \
+            --out-dir .build/qa-package --marketplace-name unica-dev \
+            --local-debug-target win-x64
+          mkdir -p .build/qa-delivery
+          tar -czf .build/qa-delivery/unica-full-win-x64-qa.tar.gz -C .build/qa-package/marketplace/plugins unica
+          git rev-parse HEAD > .build/qa-delivery/source-commit.txt
+          (cd .build/qa-delivery && sha256sum unica-full-win-x64-qa.tar.gz > SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: unica-full-win-x64-qa
+          path: .build/qa-delivery/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
