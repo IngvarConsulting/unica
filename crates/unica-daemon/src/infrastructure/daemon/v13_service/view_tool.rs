@@ -510,8 +510,8 @@ impl CanonicalV13ReadService {
                         .and_then(Value::as_str)
                         .unwrap_or_default()
                         .to_string();
-                    operation_node_with(&data, op, &owner_at, can_context, &color).map_err(
-                        |error| {
+                    let mut answer = operation_node_with(&data, op, &owner_at, can_context, &color)
+                        .map_err(|error| {
                             let mut refused = ViewError::new(error.code(), error.to_string());
                             refused.set_next(json!({
                                 "tool": "unica.view",
@@ -519,8 +519,85 @@ impl CanonicalV13ReadService {
                                 "reason": "операции, применимые к этому узлу",
                             }));
                             refused
-                        },
-                    )
+                        })?;
+                    if op == "props.set"
+                        && matches!(address.segments(), [owner]
+                        if owner.kind() == NodeKind::InformationRegister && owner.name().is_some())
+                        && source.source_kind() == SourceSetKind::Configuration
+                    {
+                        use unica_metadata::property_input::RegisterSliceTotals;
+                        use unica_source_contract::SourceProfile;
+                        let observed = if can_context.exact_writable_profile()
+                            == Some(SourceProfile::platform_xml_8_3_27_format_2_20())
+                        {
+                            source
+                                .logical_view_read_authority(cancellation)
+                                .map_err(|message| {
+                                    ViewError::detailed(RefusalDetail::ProviderAbsent, message)
+                                })?
+                                .register_slice_totals_observation(&address)?
+                        } else {
+                            RegisterSliceTotals::default()
+                        };
+                        if let Some(schema) =
+                            answer.pointer_mut("/props/contract/argsSchema/properties/values")
+                        {
+                            if let Some(properties) = schema["properties"].as_object_mut() {
+                                for (field, value) in observed.fields() {
+                                    if value.is_none() {
+                                        properties.remove(field);
+                                    }
+                                }
+                            }
+                            if observed == RegisterSliceTotals::default() {
+                                if let Some(schema) = schema.as_object_mut() {
+                                    schema.remove("if");
+                                    schema.remove("then");
+                                }
+                            }
+                        }
+                    }
+                    if op == "props.set"
+                        && matches!(address.segments(), [owner] if owner.kind() == NodeKind::Task && owner.name().is_some())
+                    {
+                        if let Some(fields) = answer
+                            .pointer_mut("/props/contract/argsSchema/properties/values/properties")
+                            .and_then(Value::as_object_mut)
+                        {
+                            if fields.contains_key("TaskNumberAutoPrefix")
+                                && !source
+                                    .logical_view_read_authority(cancellation)
+                                    .map_err(|message| {
+                                        ViewError::detailed(RefusalDetail::ProviderAbsent, message)
+                                    })?
+                                    .can_set_task_number_auto_prefix(&address)?
+                            {
+                                fields.remove("TaskNumberAutoPrefix");
+                            }
+                        }
+                    }
+                    let addressed_quick_choice = matches!(address.segments(), [owner]
+                        if owner.name().is_some()
+                            && unica_metadata::MetadataKind::parse(owner.kind().as_str())
+                                .is_ok_and(unica_metadata::has_addressed_quick_choice));
+                    if op == "props.set" && addressed_quick_choice {
+                        if let Some(fields) = answer
+                            .pointer_mut("/props/contract/argsSchema/properties/values/properties")
+                            .and_then(Value::as_object_mut)
+                        {
+                            if fields.contains_key("QuickChoice")
+                                && !source
+                                    .logical_view_read_authority(cancellation)
+                                    .map_err(|message| {
+                                        ViewError::detailed(RefusalDetail::ProviderAbsent, message)
+                                    })?
+                                    .can_set_quick_choice(&address)?
+                            {
+                                fields.remove("QuickChoice");
+                            }
+                        }
+                    }
+                    Ok(answer)
                 }
                 None => {
                     attach_can_with_color(&mut data, can_context, &color);

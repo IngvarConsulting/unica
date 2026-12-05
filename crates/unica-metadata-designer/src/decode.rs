@@ -125,6 +125,7 @@ pub enum DescriptorPropertyChanges {
     },
     Role(unica_metadata::property_input::RolePropertyChanges),
     WSReference(unica_metadata::property_input::WsReferencePropertyChanges),
+    RegisterSliceTotals(unica_metadata::property_input::RegisterSliceTotals),
     Subsystem(unica_metadata::property_input::SubsystemPropertyChanges),
     Configuration(unica_metadata::property_input::ConfigurationPropertyChanges),
     FormDescriptor(FormDescriptorTarget),
@@ -1456,6 +1457,10 @@ pub fn parse_properties(
         unica_metadata::property_input::PropertiesIntent::CommonCommand { group, comment } => (
             "CommonCommands",
             DescriptorPropertyChanges::CommonCommand { group, comment },
+        ),
+        unica_metadata::property_input::PropertiesIntent::RegisterSliceTotals(values) => (
+            "InformationRegisters",
+            DescriptorPropertyChanges::RegisterSliceTotals(values),
         ),
         unica_metadata::property_input::PropertiesIntent::Metadata(values) => {
             let (target, _) = metadata_owner(&target, op_index)?;

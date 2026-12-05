@@ -1581,14 +1581,26 @@ pub fn observe_meta_info_property(
                 ),
             )
         })?;
-    if !meta_info_property_value_is_valid(node, spec.value_kind) {
+    let is_task_prefix = matches!((kind, name), (MetadataKind::Task, "TaskNumberAutoPrefix"));
+    let requires_plain_scalar = is_task_prefix
+        || (unica_metadata::has_addressed_quick_choice(kind)
+            && matches!(name, "ChoiceMode" | "QuickChoice"));
+    if !meta_info_property_value_is_valid(node, spec.value_kind)
+        || (requires_plain_scalar && node.children().any(|child| child.is_pi()))
+    {
         return Err(ProjectionError::malformed(
             field,
             format!("{} contains a malformed property `{name}`", kind.as_str()),
         ));
     }
     if let Some(values) = META_INFO_PROPERTY_PROFILE.text_values(kind, name) {
-        if !values.contains(&direct_text_content(node).trim()) {
+        let text = direct_text_content(node);
+        let value = if is_task_prefix {
+            text.as_str()
+        } else {
+            text.trim()
+        };
+        if !values.contains(&value) {
             return Err(ProjectionError::malformed(
                 field,
                 format!("{} contains an invalid value for `{name}`", kind.as_str()),

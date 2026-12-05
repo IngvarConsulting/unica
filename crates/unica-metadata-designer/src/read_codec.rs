@@ -111,6 +111,26 @@ impl MetadataReadCodec for DesignerMetadataReadCodec {
         })
     }
 
+    fn task_number_auto_prefix_is_editable(
+        &self,
+        descriptor: &[u8],
+        name: &str,
+        configuration_version: Option<&str>,
+    ) -> bool {
+        crate::task_number_auto_prefix::validate_descriptor(descriptor, name, configuration_version)
+            .is_ok()
+    }
+
+    fn quick_choice_is_editable(
+        &self,
+        descriptor: &[u8],
+        kind: MetadataKind,
+        name: &str,
+        configuration_version: Option<&str>,
+    ) -> bool {
+        crate::quick_choice::is_editable(descriptor, kind, name, configuration_version)
+    }
+
     fn common_attribute(&self, descriptor: &[u8], payload: &mut Value) -> Result<(), String> {
         crate::common_attribute_read::enrich_common_attribute(descriptor, payload)
     }
@@ -165,6 +185,14 @@ impl MetadataReadCodec for DesignerMetadataReadCodec {
     ) -> Result<StyleItemPropertiesObservation, String> {
         crate::style_color::observe_properties(descriptor, name, relative)
             .map_err(|issue| issue.to_string())
+    }
+
+    fn register_slice_totals(
+        &self,
+        descriptor: &[u8],
+        name: &str,
+    ) -> unica_metadata::property_input::RegisterSliceTotals {
+        crate::register_slice_totals::observe(descriptor, name)
     }
 
     fn settings_storage_forms(

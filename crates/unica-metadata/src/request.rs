@@ -288,7 +288,14 @@ pub fn parse_edit_operation(
                     "lang",
                 ],
             )?;
-            let values = parse_property_changes(required_object(object, "values")?, kind)?;
+            let values = required_object(object, "values")?;
+            if values.contains_key("TaskNumberAutoPrefix") {
+                return Err(invalid(
+                    "values.TaskNumberAutoPrefix",
+                    "use addressed props.set to edit TaskNumberAutoPrefix",
+                ));
+            }
+            let values = parse_property_changes(values, kind)?;
             Ok(MetaEditOperation::SetProperties { values })
         }
         MetaEditOperationTag::Add => {
@@ -712,6 +719,14 @@ pub fn parse_property_changes(
     object: &Map<String, Value>,
     kind: MetadataKind,
 ) -> Result<MetaPropertyChanges, MetaDiagnostic> {
+    parse_property_changes_for_site(object, kind, false)
+}
+
+pub(crate) fn parse_property_changes_for_site(
+    object: &Map<String, Value>,
+    kind: MetadataKind,
+    addressed_quick_choice: bool,
+) -> Result<MetaPropertyChanges, MetaDiagnostic> {
     if object.is_empty() {
         return Err(invalid("values", "property changes must not be empty"));
     }
@@ -750,7 +765,7 @@ pub fn parse_property_changes(
         };
         inputs.push(MetaPropertyInput::new(name, value));
     }
-    MetaPropertyChanges::convert(kind, inputs)
+    MetaPropertyChanges::convert_for_properties_site(kind, inputs, addressed_quick_choice)
 }
 pub fn reject_unknown_shape_fields(
     object: &Map<String, Value>,
@@ -1661,7 +1676,8 @@ pub fn host_visible_operation_schema() -> Value {
         .filter(|collection| *collection != MetaCollection::PredefinedItems)
         .map(MetaCollection::as_str)
         .collect::<Vec<_>>();
-    let root_properties = metadata_property_schemas(None);
+    let mut root_properties = metadata_property_schemas(None);
+    root_properties.remove("TaskNumberAutoPrefix");
     let element = metadata_host_element_schema();
     let collection_operation = |tag: MetaEditOperationTag, payload_name: &str, payload: Value| {
         json!({

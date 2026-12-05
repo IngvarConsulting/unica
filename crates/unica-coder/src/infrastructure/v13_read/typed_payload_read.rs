@@ -3,6 +3,61 @@
 use super::*;
 
 impl<'a> LogicalViewReadAuthority<'a> {
+    fn configuration_extension_in(&self, admitted: &ViewSourceSnapshot) -> Result<bool, ViewError> {
+        if self.read.configuration_xml_requires_streaming() {
+            return self
+                .streamed_configuration_registration_index(admitted)
+                .map(|index| index.is_configuration_extension());
+        }
+        self.configuration_payload(admitted)?["configurationExtensionOwner"]
+            .as_bool()
+            .ok_or_else(|| {
+                ViewError::detailed(
+                    RefusalDetail::SourceUnreadable,
+                    "the configuration owner kind is unavailable",
+                )
+            })
+    }
+
+    /// Slice flags require the actual ordinary source owner and the same descriptor
+    /// evidence as their writer. An independent malformed flag stays unavailable.
+    pub fn register_slice_totals_observation(
+        &self,
+        at: &QualifiedAddress,
+    ) -> Result<unica_metadata::property_input::RegisterSliceTotals, ViewError> {
+        use unica_metadata::property_input::RegisterSliceTotals;
+        let [owner] = at.segments() else {
+            return Ok(RegisterSliceTotals::default());
+        };
+        if owner.kind() != NodeKind::InformationRegister
+            || self.read.source_set_kind() != SourceSetKind::Configuration
+        {
+            return Ok(RegisterSliceTotals::default());
+        }
+        let Some(name) = owner.name() else {
+            return Ok(RegisterSliceTotals::default());
+        };
+        let admitted = self.snapshot(at)?;
+        let observed = if self.configuration_extension_in(&admitted)? {
+            RegisterSliceTotals::default()
+        } else {
+            let target = MetadataAddress::parse_logical(&format!("InformationRegister.{name}"))
+                .map_err(|error| ViewError::new(RefusalCode::NotFound, error.to_string()))?;
+            self.verify_registered_owner(&target, &admitted)?;
+            let raw = self.read.metadata_descriptor(&target)?;
+            self.read_checkpoint()?;
+            crate::infrastructure::family_codecs::metadata_read_codec()
+                .register_slice_totals(&raw, name)
+        };
+        if self.exact_revision()? != admitted.revision {
+            return Err(ViewError::new(
+                RefusalCode::ConcurrentChange,
+                "source changed while observing InformationRegister slice totals",
+            ));
+        }
+        Ok(observed)
+    }
+
     /// A capability comes from the same retained owner proof as its value,
     /// never from a truncated property projection or a guessed object name.
     pub fn style_item_properties_observation(
@@ -58,6 +113,80 @@ impl<'a> LogicalViewReadAuthority<'a> {
             .map_err(|message| ViewError::detailed(RefusalDetail::SourceUnreadable, message))?;
         self.read_checkpoint()?;
         Ok(Some(observed))
+    }
+
+    pub fn can_set_task_number_auto_prefix(
+        &self,
+        at: &QualifiedAddress,
+    ) -> Result<bool, ViewError> {
+        let [task] = at.segments() else {
+            return Ok(false);
+        };
+        let Some(name) = task.name().filter(|_| task.kind() == NodeKind::Task) else {
+            return Ok(false);
+        };
+        if self.read.source_set_kind() != SourceSetKind::Configuration {
+            return Ok(false);
+        }
+        let admitted = self.snapshot(at)?;
+        if self.configuration_extension_in(&admitted)? {
+            return Ok(false);
+        }
+        let target = MetadataAddress::parse_logical(&format!("Task.{name}")).map_err(|error| {
+            ViewError::detailed(RefusalDetail::SourceUnreadable, error.to_string())
+        })?;
+        self.verify_registered_owner(&target, &admitted)?;
+        let root_version = self
+            .read
+            .configuration_root_version_literal(&|| self.read_checkpoint())?;
+        let raw = self.read.metadata_descriptor(&target)?;
+        let applicable = crate::infrastructure::family_codecs::metadata_read_codec()
+            .task_number_auto_prefix_is_editable(&raw, name, root_version.as_deref());
+        self.read_checkpoint()?;
+        if self.exact_revision()? != admitted.revision {
+            return Err(ViewError::new(
+                RefusalCode::StaleRevision,
+                "Task source changed while discovering prefix edit capability",
+            ));
+        }
+        Ok(applicable)
+    }
+
+    pub fn can_set_quick_choice(&self, at: &QualifiedAddress) -> Result<bool, ViewError> {
+        let [owner] = at.segments() else {
+            return Ok(false);
+        };
+        let (Some(name), Ok(kind)) = (owner.name(), MetadataKind::parse(owner.kind().as_str()))
+        else {
+            return Ok(false);
+        };
+        if self.read.source_set_kind() != SourceSetKind::Configuration
+            || !unica_metadata::has_addressed_quick_choice(kind)
+        {
+            return Ok(false);
+        }
+        let admitted = self.snapshot(at)?;
+        if self.configuration_extension_in(&admitted)? {
+            return Ok(false);
+        }
+        let target = MetadataAddress::parse_logical(&at.logical_path()).map_err(|error| {
+            ViewError::detailed(RefusalDetail::SourceUnreadable, error.to_string())
+        })?;
+        self.verify_registered_owner(&target, &admitted)?;
+        let version = self
+            .read
+            .configuration_root_version_literal(&|| self.read_checkpoint())?;
+        let descriptor = self.read.metadata_descriptor(&target)?;
+        let editable = crate::infrastructure::family_codecs::metadata_read_codec()
+            .quick_choice_is_editable(&descriptor, kind, name, version.as_deref());
+        self.read_checkpoint()?;
+        if self.exact_revision()? != admitted.revision {
+            return Err(ViewError::new(
+                RefusalCode::StaleRevision,
+                "source changed while discovering QuickChoice edit capability",
+            ));
+        }
+        Ok(editable)
     }
 
     pub fn object_borrowing(

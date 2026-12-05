@@ -1643,6 +1643,35 @@ pub fn apply_typed_properties(
     let indent = meta_edit_property_child_indent(&text);
     let mut replacements = Vec::new();
     for (key, value) in changes.entries() {
+        if *key == MetaPropertyKey::QuickChoice && unica_metadata::has_addressed_quick_choice(kind)
+        {
+            let invalid = |message| {
+                typed_diagnostic(
+                    MetaDiagnosticCode::InvalidArguments,
+                    message,
+                    Some("values.QuickChoice"),
+                )
+            };
+            let proved = crate::descriptor_comment::descriptor_properties(&doc, kind.as_str())
+                .map_err(invalid)?;
+            let (field, previous) =
+                crate::quick_choice::active_flag(proved, kind).map_err(invalid)?;
+            let MetaPropertyValue::Boolean(value) = value else {
+                unreachable!("the addressed QuickChoice profile proved a Boolean");
+            };
+            if previous != *value {
+                let replacement = if *value { "true" } else { "false" };
+                let edits = boolean_text_edits(parsed_body, field, replacement)
+                    .ok_or_else(|| invalid("QuickChoice has no editable text".into()))?;
+                replacements.extend(edits.into_iter().map(|(edit, text)| {
+                    (
+                        edit.start - range.start..edit.end - range.start,
+                        text.to_string(),
+                    )
+                }));
+            }
+            continue;
+        }
         let spec = METADATA_PROPERTY_SPECS
             .iter()
             .find(|spec| spec.key == *key && spec.allowed_kinds.contains(&kind))
@@ -1806,36 +1835,61 @@ pub fn apply_typed_properties(
                 return Err(typed_diagnostic(MetaDiagnosticCode::InvalidArguments, format!("existing {tag} is damaged; restore a confirmed valid source before changing it"), Some(&format!("values.{tag}"))));
             }
             if let MetaPropertyValue::String(value) = value {
-                if observed != *value {
-                    // Keep the original qualified element and its namespace
-                    // declarations; only the confirmed scalar content changes.
-                    let raw = &parsed_body[property.range()];
-                    let mut quote = None;
-                    let content_start = raw
-                        .bytes()
-                        .enumerate()
-                        .find_map(|(index, byte)| {
-                            if let Some(delimiter) = quote {
-                                if byte == delimiter {
-                                    quote = None;
-                                }
-                            } else if matches!(byte, b'\'' | b'"') {
-                                quote = Some(byte);
-                            } else if byte == b'>' {
-                                return Some(index + 1);
-                            }
-                            None
-                        })
-                        .expect("parsed opening tag");
-                    let content_end = raw.rfind("</").expect("nonempty enum closing tag");
-                    let replacement =
-                        format!("{}{}{}", &raw[..content_start], value, &raw[content_end..]);
-                    let property_range = property.range();
-                    replacements.push((
-                        property_range.start - range.start..property_range.end - range.start,
-                        replacement,
-                    ));
+                if observed == *value {
+                    continue;
                 }
+                if *key == MetaPropertyKey::TaskNumberAutoPrefix {
+                    let replacement = spec
+                        .enum_values
+                        .iter()
+                        .copied()
+                        .find(|mode| *mode == value)
+                        .expect("validated TaskNumberAutoPrefix mode");
+                    let edits = boolean_text_edits(parsed_body, property, replacement).ok_or_else(
+                        || {
+                            typed_diagnostic(
+                                MetaDiagnosticCode::InvalidArguments,
+                                "cannot locate the TaskNumberAutoPrefix scalar text",
+                                Some("values.TaskNumberAutoPrefix"),
+                            )
+                        },
+                    )?;
+                    for (edit, text) in edits {
+                        replacements.push((
+                            edit.start - range.start..edit.end - range.start,
+                            text.to_owned(),
+                        ));
+                    }
+                    continue;
+                }
+                // Keep the original qualified element and its namespace
+                // declarations; only the confirmed scalar content changes.
+                let raw = &parsed_body[property.range()];
+                let mut quote = None;
+                let content_start = raw
+                    .bytes()
+                    .enumerate()
+                    .find_map(|(index, byte)| {
+                        if let Some(delimiter) = quote {
+                            if byte == delimiter {
+                                quote = None;
+                            }
+                        } else if matches!(byte, b'\'' | b'"') {
+                            quote = Some(byte);
+                        } else if byte == b'>' {
+                            return Some(index + 1);
+                        }
+                        None
+                    })
+                    .expect("parsed opening tag");
+                let content_end = raw.rfind("</").expect("nonempty enum closing tag");
+                let replacement =
+                    format!("{}{}{}", &raw[..content_start], value, &raw[content_end..]);
+                let property_range = property.range();
+                replacements.push((
+                    property_range.start - range.start..property_range.end - range.start,
+                    replacement,
+                ));
                 continue;
             }
         }
@@ -2521,7 +2575,8 @@ fn boolean_text_range(
 }
 
 // roxmltree merges adjacent Text/CDATA nodes without extending their source
-// range. Scan the already validated leaf instead, retaining its markup.
+// range. Scan an already validated scalar (including closed enum tokens),
+// retaining its markup.
 pub(crate) fn boolean_text_edits(
     xml: &str,
     flag: roxmltree::Node<'_, '_>,
@@ -4157,13 +4212,19 @@ pub const STANDALONE_CHILD_TAGS: [(MetaCollection, &str); 2] = [
 
 /// Names of standalone children that an owner image describes inline.
 pub fn inline_standalone_child_names(owner_xml: &str) -> BTreeSet<(&'static str, String)> {
-    let mut names = BTreeSet::new();
     let Ok(document) = Document::parse(owner_xml.trim_start_matches('\u{feff}')) else {
-        return names;
+        return BTreeSet::new();
     };
     let Ok(object) = meta_edit_object_node(&document) else {
-        return names;
+        return BTreeSet::new();
     };
+    inline_standalone_child_names_from(object)
+}
+
+pub(crate) fn inline_standalone_child_names_from(
+    object: roxmltree::Node<'_, '_>,
+) -> BTreeSet<(&'static str, String)> {
+    let mut names = BTreeSet::new();
     let Some(children) = unica_xml_format::read::child_element(object, "ChildObjects") else {
         return names;
     };

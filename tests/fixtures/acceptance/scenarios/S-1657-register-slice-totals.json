@@ -1,0 +1,1314 @@
+{
+  "id": "S-1657-register-slice-totals",
+  "issue": 1657,
+  "area": "Регистры сведений",
+  "task": "Изменить два флага итогов срезов независимо, подтвердить неизменность остального XML и отклонить неподходящий итоговый режим.",
+  "workspace": "tests/fixtures/acceptance/workspace-register-slice-totals",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/effectiveSourceSet",
+          "eq": "main"
+        }
+      ],
+      "captures": {
+        "file0": {
+          "file": "src/Catalogs/Codes.xml",
+          "kind": "sha256"
+        },
+        "file1": {
+          "file": "src/Configuration.xml",
+          "kind": "sha256"
+        },
+        "file2": {
+          "file": "src/Ext/ClientApplicationInterface.xml",
+          "kind": "sha256"
+        },
+        "file3": {
+          "file": "src/InformationRegisters/Непериодический.xml",
+          "kind": "sha256"
+        },
+        "file4": {
+          "file": "src/InformationRegisters/Поврежденный.xml",
+          "kind": "sha256"
+        },
+        "file5": {
+          "file": "src/InformationRegisters/Регистратор.xml",
+          "kind": "sha256"
+        },
+        "file6": {
+          "file": "src/InformationRegisters/Цены/Ext/RecordSetModule.bsl",
+          "kind": "sha256"
+        },
+        "file7": {
+          "file": "src/InformationRegisters/Цены.xml",
+          "kind": "sha256"
+        },
+        "file8": {
+          "file": "src/Languages/Русский.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "path": "src/InformationRegisters/Цены.xml"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:InformationRegister.Цены"
+        }
+      ],
+      "captures": {
+        "prices": {
+          "pointer": "/data/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.prices"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Periodicity",
+          "eq": "Month"
+        },
+        {
+          "pointer": "/data/props/WriteMode",
+          "eq": "Independent"
+        },
+        {
+          "pointer": "/data/props/EnableTotalsSliceFirst",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/EnableTotalsSliceLast",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:InformationRegister.Цены.Can.props.set"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/EnableTotalsSliceFirst/type",
+          "eq": "boolean"
+        },
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/EnableTotalsSliceLast/type",
+          "eq": "boolean"
+        },
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/Periodicity/type",
+          "eq": "string"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.prices",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "EnableTotalsSliceFirst": true
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "sha256",
+          "eq": "1e043d013c4279fa16ea9f7a757b927687308abb85a69b0d6fb7fd44369f5445"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [],
+      "fileAssertions": [
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "sha256",
+          "eq": "ca5df6519f55a2564c752f1a4955c57b55c6fe9a927ec81ea053c3852d90755a"
+        },
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "xmlTags",
+          "select": "{http://v8.1c.ru/8.3/MDClasses}InformationRegister/{http://v8.1c.ru/8.3/MDClasses}Properties[{http://v8.1c.ru/8.3/MDClasses}EnableTotalsSliceFirst='true']",
+          "eq": [
+            "Properties"
+          ]
+        },
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "xmlTags",
+          "select": "{http://v8.1c.ru/8.3/MDClasses}InformationRegister/{http://v8.1c.ru/8.3/MDClasses}Properties[{http://v8.1c.ru/8.3/MDClasses}EnableTotalsSliceLast='false']",
+          "eq": [
+            "Properties"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:InformationRegister.Цены"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Periodicity",
+          "eq": "Month"
+        },
+        {
+          "pointer": "/data/props/WriteMode",
+          "eq": "Independent"
+        },
+        {
+          "pointer": "/data/props/EnableTotalsSliceFirst",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/EnableTotalsSliceLast",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.prices",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "EnableTotalsSliceFirst": false
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "sha256",
+          "eq": "ca5df6519f55a2564c752f1a4955c57b55c6fe9a927ec81ea053c3852d90755a"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [],
+      "fileAssertions": [
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "sha256",
+          "eq": "1e043d013c4279fa16ea9f7a757b927687308abb85a69b0d6fb7fd44369f5445"
+        },
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "xmlTags",
+          "select": "{http://v8.1c.ru/8.3/MDClasses}InformationRegister/{http://v8.1c.ru/8.3/MDClasses}Properties[{http://v8.1c.ru/8.3/MDClasses}EnableTotalsSliceFirst='false']",
+          "eq": [
+            "Properties"
+          ]
+        },
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "xmlTags",
+          "select": "{http://v8.1c.ru/8.3/MDClasses}InformationRegister/{http://v8.1c.ru/8.3/MDClasses}Properties[{http://v8.1c.ru/8.3/MDClasses}EnableTotalsSliceLast='false']",
+          "eq": [
+            "Properties"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:InformationRegister.Цены"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Periodicity",
+          "eq": "Month"
+        },
+        {
+          "pointer": "/data/props/WriteMode",
+          "eq": "Independent"
+        },
+        {
+          "pointer": "/data/props/EnableTotalsSliceFirst",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/EnableTotalsSliceLast",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.prices",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "EnableTotalsSliceLast": true
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "sha256",
+          "eq": "1e043d013c4279fa16ea9f7a757b927687308abb85a69b0d6fb7fd44369f5445"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [],
+      "fileAssertions": [
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "sha256",
+          "eq": "c48c096fc9738ef84ae5430d2d613707a25d728ecd22d63305a3ca9d58f65cf9"
+        },
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "xmlTags",
+          "select": "{http://v8.1c.ru/8.3/MDClasses}InformationRegister/{http://v8.1c.ru/8.3/MDClasses}Properties[{http://v8.1c.ru/8.3/MDClasses}EnableTotalsSliceFirst='false']",
+          "eq": [
+            "Properties"
+          ]
+        },
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "xmlTags",
+          "select": "{http://v8.1c.ru/8.3/MDClasses}InformationRegister/{http://v8.1c.ru/8.3/MDClasses}Properties[{http://v8.1c.ru/8.3/MDClasses}EnableTotalsSliceLast='true']",
+          "eq": [
+            "Properties"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:InformationRegister.Цены"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Periodicity",
+          "eq": "Month"
+        },
+        {
+          "pointer": "/data/props/WriteMode",
+          "eq": "Independent"
+        },
+        {
+          "pointer": "/data/props/EnableTotalsSliceFirst",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/EnableTotalsSliceLast",
+          "eq": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.prices",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "EnableTotalsSliceLast": false
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "sha256",
+          "eq": "c48c096fc9738ef84ae5430d2d613707a25d728ecd22d63305a3ca9d58f65cf9"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [],
+      "fileAssertions": [
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "sha256",
+          "eq": "1e043d013c4279fa16ea9f7a757b927687308abb85a69b0d6fb7fd44369f5445"
+        },
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "xmlTags",
+          "select": "{http://v8.1c.ru/8.3/MDClasses}InformationRegister/{http://v8.1c.ru/8.3/MDClasses}Properties[{http://v8.1c.ru/8.3/MDClasses}EnableTotalsSliceFirst='false']",
+          "eq": [
+            "Properties"
+          ]
+        },
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "xmlTags",
+          "select": "{http://v8.1c.ru/8.3/MDClasses}InformationRegister/{http://v8.1c.ru/8.3/MDClasses}Properties[{http://v8.1c.ru/8.3/MDClasses}EnableTotalsSliceLast='false']",
+          "eq": [
+            "Properties"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:InformationRegister.Цены"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Periodicity",
+          "eq": "Month"
+        },
+        {
+          "pointer": "/data/props/WriteMode",
+          "eq": "Independent"
+        },
+        {
+          "pointer": "/data/props/EnableTotalsSliceFirst",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/EnableTotalsSliceLast",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.prices",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "EnableTotalsSliceFirst": true,
+                "EnableTotalsSliceLast": true
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "sha256",
+          "eq": "1e043d013c4279fa16ea9f7a757b927687308abb85a69b0d6fb7fd44369f5445"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [],
+      "fileAssertions": [
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "sha256",
+          "eq": "2491ee3062f47f99c9679b48e528fb3a32ecfe04ded51ffeb3ba5dc8625f6513"
+        },
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "xmlTags",
+          "select": "{http://v8.1c.ru/8.3/MDClasses}InformationRegister/{http://v8.1c.ru/8.3/MDClasses}Properties[{http://v8.1c.ru/8.3/MDClasses}EnableTotalsSliceFirst='true']",
+          "eq": [
+            "Properties"
+          ]
+        },
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "xmlTags",
+          "select": "{http://v8.1c.ru/8.3/MDClasses}InformationRegister/{http://v8.1c.ru/8.3/MDClasses}Properties[{http://v8.1c.ru/8.3/MDClasses}EnableTotalsSliceLast='true']",
+          "eq": [
+            "Properties"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:InformationRegister.Цены"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Periodicity",
+          "eq": "Month"
+        },
+        {
+          "pointer": "/data/props/WriteMode",
+          "eq": "Independent"
+        },
+        {
+          "pointer": "/data/props/EnableTotalsSliceFirst",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/EnableTotalsSliceLast",
+          "eq": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.prices",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "EnableTotalsSliceFirst": false
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "sha256",
+          "eq": "2491ee3062f47f99c9679b48e528fb3a32ecfe04ded51ffeb3ba5dc8625f6513"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [],
+      "fileAssertions": [
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "sha256",
+          "eq": "c48c096fc9738ef84ae5430d2d613707a25d728ecd22d63305a3ca9d58f65cf9"
+        },
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "xmlTags",
+          "select": "{http://v8.1c.ru/8.3/MDClasses}InformationRegister/{http://v8.1c.ru/8.3/MDClasses}Properties[{http://v8.1c.ru/8.3/MDClasses}EnableTotalsSliceFirst='false']",
+          "eq": [
+            "Properties"
+          ]
+        },
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "xmlTags",
+          "select": "{http://v8.1c.ru/8.3/MDClasses}InformationRegister/{http://v8.1c.ru/8.3/MDClasses}Properties[{http://v8.1c.ru/8.3/MDClasses}EnableTotalsSliceLast='true']",
+          "eq": [
+            "Properties"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:InformationRegister.Цены"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Periodicity",
+          "eq": "Month"
+        },
+        {
+          "pointer": "/data/props/WriteMode",
+          "eq": "Independent"
+        },
+        {
+          "pointer": "/data/props/EnableTotalsSliceFirst",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/EnableTotalsSliceLast",
+          "eq": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.prices",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "EnableTotalsSliceFirst": false,
+                "EnableTotalsSliceLast": false
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "sha256",
+          "eq": "c48c096fc9738ef84ae5430d2d613707a25d728ecd22d63305a3ca9d58f65cf9"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [],
+      "fileAssertions": [
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "sha256",
+          "eq": "1e043d013c4279fa16ea9f7a757b927687308abb85a69b0d6fb7fd44369f5445"
+        },
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "xmlTags",
+          "select": "{http://v8.1c.ru/8.3/MDClasses}InformationRegister/{http://v8.1c.ru/8.3/MDClasses}Properties[{http://v8.1c.ru/8.3/MDClasses}EnableTotalsSliceFirst='false']",
+          "eq": [
+            "Properties"
+          ]
+        },
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "xmlTags",
+          "select": "{http://v8.1c.ru/8.3/MDClasses}InformationRegister/{http://v8.1c.ru/8.3/MDClasses}Properties[{http://v8.1c.ru/8.3/MDClasses}EnableTotalsSliceLast='false']",
+          "eq": [
+            "Properties"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:InformationRegister.Цены"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Periodicity",
+          "eq": "Month"
+        },
+        {
+          "pointer": "/data/props/WriteMode",
+          "eq": "Independent"
+        },
+        {
+          "pointer": "/data/props/EnableTotalsSliceFirst",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/EnableTotalsSliceLast",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:InformationRegister.Цены",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "EnableTotalsSliceFirst": false,
+                "EnableTotalsSliceLast": false
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/effects",
+          "eq": 0
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "sha256",
+          "eq": "$capture.file7"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:InformationRegister.Цены",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "EnableTotalsSliceFirst": null
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/at",
+          "eq": "ops[0].args.values.EnableTotalsSliceFirst"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "sha256",
+          "eq": "$capture.file7"
+        }
+      ],
+      "refusal": "bad_value: expected \"boolean\""
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:InformationRegister.Цены",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "EnableTotalsSliceFirst": 0
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/at",
+          "eq": "ops[0].args.values.EnableTotalsSliceFirst"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "sha256",
+          "eq": "$capture.file7"
+        }
+      ],
+      "refusal": "bad_value: expected \"boolean\""
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:InformationRegister.Цены",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "EnableTotalsSliceFirst": "true"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/at",
+          "eq": "ops[0].args.values.EnableTotalsSliceFirst"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "sha256",
+          "eq": "$capture.file7"
+        }
+      ],
+      "refusal": "bad_value: expected \"boolean\""
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:InformationRegister.Цены",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "EnableTotalsSliceFirst": true,
+                "Comment": "keep isolated"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/at",
+          "eq": "ops[0].args.values"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "sha256",
+          "eq": "$capture.file7"
+        }
+      ],
+      "refusal": "bad_value: set slice totals in a separate props.set operation from other register properties"
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:InformationRegister.Цены",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "EnableTotalsSliceFirst": false
+              }
+            }
+          },
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "Periodicity": "Nonperiodical"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [],
+      "fileAssertions": [
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "sha256",
+          "eq": "$capture.file7"
+        }
+      ],
+      "refusal": "invalid_source: slice totals require a periodic InformationRegister with a supported recording mode"
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:InformationRegister.Непериодический"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Periodicity",
+          "eq": "Nonperiodical"
+        },
+        {
+          "pointer": "/data/props/WriteMode",
+          "eq": "Independent"
+        },
+        {
+          "pointer": "/data/props/EnableTotalsSliceFirst",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/EnableTotalsSliceLast",
+          "eq": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:InformationRegister.Непериодический.Can.props.set"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/EnableTotalsSliceFirst",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/EnableTotalsSliceLast",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/Periodicity/type",
+          "eq": "string"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:InformationRegister.Непериодический",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "EnableTotalsSliceLast": false
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [],
+      "fileAssertions": [
+        {
+          "path": "src/InformationRegisters/Непериодический.xml",
+          "kind": "sha256",
+          "eq": "7ae5eb26855431e4c4e361fdf63eee58892258bcbc8f7ddefb9a8f8cd78eb6cb"
+        }
+      ],
+      "refusal": "invalid_source: slice totals require a periodic InformationRegister with a supported recording mode"
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:InformationRegister.Поврежденный.Can.props.set"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/EnableTotalsSliceFirst/type",
+          "eq": "boolean"
+        },
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/EnableTotalsSliceLast",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:InformationRegister.Поврежденный",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "EnableTotalsSliceFirst": true,
+                "EnableTotalsSliceLast": true
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [],
+      "fileAssertions": [
+        {
+          "path": "src/InformationRegisters/Поврежденный.xml",
+          "kind": "sha256",
+          "eq": "94820fd8e2d7e4fb6088828cc6f7e5476c19cbb33b05d878c76c208c84a48ee1"
+        }
+      ],
+      "refusal": "invalid_source: InformationRegister EnableTotalsSliceLast requires an existing explicit boolean"
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:InformationRegister.Поврежденный",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "EnableTotalsSliceFirst": true
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/InformationRegisters/Поврежденный.xml",
+          "kind": "sha256",
+          "eq": "94820fd8e2d7e4fb6088828cc6f7e5476c19cbb33b05d878c76c208c84a48ee1"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [],
+      "fileAssertions": [
+        {
+          "path": "src/InformationRegisters/Поврежденный.xml",
+          "kind": "sha256",
+          "eq": "c8fdb21eb57dd29acc4fb7ae51d472e3bb67c6eeca468ce36af96a70a93f9440"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:InformationRegister.Регистратор.Can.props.set"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/EnableTotalsSliceFirst/type",
+          "eq": "boolean"
+        },
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/EnableTotalsSliceLast/type",
+          "eq": "boolean"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:InformationRegister.Регистратор",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "EnableTotalsSliceFirst": true,
+                "EnableTotalsSliceLast": true
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/InformationRegisters/Регистратор.xml",
+          "kind": "sha256",
+          "eq": "49e33a681427dbdbf0827373278e4077428fd13b81bf36a58be71fbc4677df6a"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [],
+      "fileAssertions": [
+        {
+          "path": "src/InformationRegisters/Регистратор.xml",
+          "kind": "sha256",
+          "eq": "37d381c010360d6dfe57ace899769b1bb361d5fd8b155ebe7eca0779ab7a5bec"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:InformationRegister.Регистратор"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Periodicity",
+          "eq": "RecorderPosition"
+        },
+        {
+          "pointer": "/data/props/WriteMode",
+          "eq": "RecorderSubordinate"
+        },
+        {
+          "pointer": "/data/props/EnableTotalsSliceFirst",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/EnableTotalsSliceLast",
+          "eq": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Catalogs/Codes.xml",
+          "kind": "sha256",
+          "eq": "$capture.file0"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.file1"
+        },
+        {
+          "path": "src/Ext/ClientApplicationInterface.xml",
+          "kind": "sha256",
+          "eq": "$capture.file2"
+        },
+        {
+          "path": "src/InformationRegisters/Непериодический.xml",
+          "kind": "sha256",
+          "eq": "$capture.file3"
+        },
+        {
+          "path": "src/InformationRegisters/Цены/Ext/RecordSetModule.bsl",
+          "kind": "sha256",
+          "eq": "$capture.file6"
+        },
+        {
+          "path": "src/InformationRegisters/Цены.xml",
+          "kind": "sha256",
+          "eq": "$capture.file7"
+        },
+        {
+          "path": "src/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.file8"
+        }
+      ]
+    }
+  ]
+}

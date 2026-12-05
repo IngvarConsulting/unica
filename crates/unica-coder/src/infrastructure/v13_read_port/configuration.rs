@@ -86,6 +86,10 @@ impl ProviderReadAuthority {
                 )
             })?;
         payload.insert(
+            "configurationExtensionOwner".to_string(),
+            Value::Bool(owner.is_configuration_extension()),
+        );
+        payload.insert(
             "registeredObjects".to_string(),
             Value::Array(
                 owner
