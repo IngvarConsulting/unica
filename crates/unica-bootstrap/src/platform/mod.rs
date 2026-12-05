@@ -42,3 +42,6 @@ pub enum BootstrapDaemonCommit {
     Committed,
     Unknown,
 }
+
+mod stdout_pipe;
+pub use stdout_pipe::NonblockingStdoutPipe;

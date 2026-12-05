@@ -13,7 +13,7 @@ pub use host::{
     ResolvedWorkspace, ResponseBudget, RootsFailure, RootsFallback, WorkspaceOrigin,
     DEFAULT_RESPONSE_BUDGET, MAX_RESPONSE_BUDGET,
 };
-pub use platform::{launch_runtime, run_platform_main, RuntimeHandoff};
+pub use platform::{launch_runtime, run_platform_main, NonblockingStdoutPipe, RuntimeHandoff};
 pub use verification::verify_mcp_runtime;
 
 #[doc(hidden)]

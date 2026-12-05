@@ -153,11 +153,14 @@ pub fn run_stdio(connect: fn() -> Result<V5DaemonClient, String>) {
         }
     };
     runtime.block_on(async move {
-        let transport = DiscoveryProbeTransport::new(
-            tokio::io::stdin(),
-            frame_writer::ConfirmedStdout::default(),
-            &server,
-        );
+        let output = match frame_writer::StdioWriter::new() {
+            Ok(output) => output,
+            Err(error) => {
+                eprintln!("failed to configure MCP output pipe: {error}");
+                return;
+            }
+        };
+        let transport = DiscoveryProbeTransport::new(tokio::io::stdin(), output, &server);
         match ObservedServer(server).serve(transport).await {
             Ok(running) => {
                 let _ = running.waiting().await;

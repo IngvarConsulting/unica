@@ -4084,3 +4084,140 @@ async fn request_id_reuse_requires_complete_frame_but_not_flush() {
         .expect("transport close must release the held flush")
         .unwrap();
 }
+
+/// rule: INV.WIRE.COOPERATIVE-CANCELLATION
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn request_id_reuse_over_child_stdio_requires_complete_frame() {
+    use std::io::{BufRead as _, Read as _, Write as _};
+    use std::pin::Pin;
+    use std::process::{Command, Stdio};
+    use std::task::{Context, Poll};
+    use tokio::io::AsyncWrite;
+
+    const CHILD: &str = "UNICA_TEST_MCP_ID_REUSE_CHILD";
+    const PREFIX_CHECKED: &str = "partial frame kept the request ID";
+
+    if std::env::var_os(CHILD).is_none() {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "medium_tests::request_id_reuse_over_child_stdio_requires_complete_frame",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
+        let exit = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    return status;
+                }
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("stdio test child exceeded its deadline");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let send_ping = |stdin: &mut std::process::ChildStdin, id| {
+            writeln!(
+                stdin,
+                "{}",
+                json!({"jsonrpc":"2.0","id":id,"method":"ping"})
+            )
+            .unwrap();
+        };
+
+        // Skip the child test harness and read only the first byte of the response.
+        let mut prefix = Vec::new();
+        stdout.read_until(b'{', &mut prefix).unwrap();
+        assert_eq!(prefix.last(), Some(&b'{'));
+        send_ping(&mut stdin, 7);
+        send_ping(&mut stdin, 8);
+        let mut checked = String::new();
+        stderr.read_line(&mut checked).unwrap();
+        assert_eq!(checked.trim(), PREFIX_CHECKED);
+
+        let mut response = String::from("{");
+        stdout.read_line(&mut response).unwrap();
+        send_ping(&mut stdin, 7);
+        assert_eq!(serde_json::from_str::<Value>(&response).unwrap()["id"], 7);
+        drop(stdin);
+
+        let status = exit.join().unwrap();
+        let mut details = String::new();
+        stderr.read_to_string(&mut details).unwrap();
+        assert!(status.success(), "{details}");
+        return;
+    }
+
+    struct HoldFlush(crate::frame_writer::StdioWriter);
+
+    impl AsyncWrite for HoldFlush {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            bytes: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            let written = Pin::new(&mut self.0).poll_write(cx, bytes);
+            if matches!(written, Poll::Ready(Ok(n)) if n == bytes.len())
+                && bytes.last() == Some(&b'\n')
+            {
+                // Give the parent time to receive the frame and reuse the ID
+                // while the child writer has yet to return from poll_write.
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            written
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Pending
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            self.poll_flush(cx)
+        }
+    }
+
+    let server = canonical_direct_server();
+    let calls = server.manual_calls.clone();
+    let writer = crate::frame_writer::StdioWriter::new().unwrap();
+    assert!(matches!(&writer, crate::frame_writer::StdioWriter::Pipe(_)));
+    let mut transport =
+        DiscoveryProbeTransport::new(tokio::io::stdin(), HoldFlush(writer), &server);
+    let id = rmcp::model::RequestId::Number(7);
+    assert!(calls.admit(id.clone(), true));
+    let sending = transport.send(ServerJsonRpcMessage::error(
+        ErrorData::invalid_request("x".repeat(512 * 1024), None),
+        Some(id.clone()),
+    ));
+    let next_id = |message| match message {
+        Some(ClientJsonRpcMessage::Request(request)) => request.id,
+        other => panic!("expected an admitted request, got {other:?}"),
+    };
+    let first = timeout(Duration::from_secs(10), transport.receive())
+        .await
+        .unwrap();
+    assert_eq!(next_id(first), rmcp::model::RequestId::Number(8));
+    eprintln!("{PREFIX_CHECKED}");
+    let second = timeout(Duration::from_secs(10), transport.receive())
+        .await
+        .unwrap();
+    assert_eq!(next_id(second), id);
+    timeout(Duration::from_secs(2), transport.close())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        sending.await.is_err(),
+        "the held flush ended only when the transport closed"
+    );
+}

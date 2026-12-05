@@ -87,3 +87,83 @@ impl AsyncWrite for ConfirmedStdout {
         self.poll_flush(cx)
     }
 }
+
+pub(crate) enum StdioWriter {
+    Pipe(PipeWriter),
+    Redirected(ConfirmedStdout),
+}
+
+impl StdioWriter {
+    pub(crate) fn new() -> io::Result<Self> {
+        Ok(match unica_bootstrap::NonblockingStdoutPipe::open()? {
+            Some(pipe) => Self::Pipe(PipeWriter { pipe, retry: None }),
+            None => Self::Redirected(ConfirmedStdout::default()),
+        })
+    }
+}
+
+impl AsyncWrite for StdioWriter {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match self.get_mut() {
+            Self::Pipe(writer) => Pin::new(writer).poll_write(cx, bytes),
+            Self::Redirected(writer) => Pin::new(writer).poll_write(cx, bytes),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Pipe(writer) => Pin::new(writer).poll_flush(cx),
+            Self::Redirected(writer) => Pin::new(writer).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.poll_flush(cx)
+    }
+}
+
+pub(crate) struct PipeWriter {
+    pipe: unica_bootstrap::NonblockingStdoutPipe,
+    retry: Option<Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl AsyncWrite for PipeWriter {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        if let Some(retry) = &mut self.retry {
+            ready!(retry.as_mut().poll(cx));
+        }
+        match self.pipe.write(bytes) {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                let retry = self.retry.get_or_insert_with(|| {
+                    Box::pin(tokio::time::sleep(std::time::Duration::from_millis(1)))
+                });
+                retry
+                    .as_mut()
+                    .reset(tokio::time::Instant::now() + std::time::Duration::from_millis(1));
+                let _ = retry.as_mut().poll(cx);
+                Poll::Pending
+            }
+            result => {
+                self.retry = None;
+                Poll::Ready(result)
+            }
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        // Bytes have already been handed to the kernel pipe.
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.poll_flush(cx)
+    }
+}

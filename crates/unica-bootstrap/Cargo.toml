@@ -20,6 +20,9 @@ serde.workspace = true
 serde_json.workspace = true
 url.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 sha2.workspace = true
 uuid.workspace = true
