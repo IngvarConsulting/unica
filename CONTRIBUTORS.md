@@ -13,6 +13,7 @@
 | @Agrajaga | 22379662 | 1.0 | #3189 | soplomiha@gmail.com |
 | @Sejix | 41991967 | 1.0 | #3290 | sejix@yandex.ru, 41991967+Sejix@users.noreply.github.com |
 | @sksibak | 169291335 | 1.0 | #3328 | vsksibak@gmail.com |
+| @MChuvilevM | 275708030 | 1.0 | #3514 | mishanyasha324@gmail.com, 275708030+MChuvilevM@https://github.com |
 
 ## Без оферты
 
