@@ -11,6 +11,7 @@ use unica_source_contract::SourceSetKind;
 use uuid::Uuid;
 
 const RECORD_PREFIX: &[u8] = b"unica-extension-baseline-v1\0";
+// resource-limit-excluded: точный размер записи v1 из префикса и 32 байтов SHA-256
 const RECORD_BYTES: usize = RECORD_PREFIX.len() + 32;
 
 pub(super) struct ExtensionBaseline {
