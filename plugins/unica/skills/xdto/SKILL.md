@@ -38,7 +38,7 @@ allowed-tools:
 Операции семейства XDTO в `ops` — закрытое объединение с тегом `op`, а их
 аргументы добавления едут только внутри `args.values`: `valueType.add`
 (`name`, `base`, необязательный `facets`), `objectType.add` (`name`, необязательные `base` и одно из `before` / `after`), `property.add` (`property`),
-`property.rename` (`newName`), `type.set` (`base`).
+`property.rename` (`newName`), `property.set` (`upperBound`), `type.set` (`base`).
 `type.remove` и `property.remove` не принимают payload, включая пустой
 `values`. Плоские поля добавления и `values.at` отклоняются с `bad_value`.
 Необязательный `property.lowerBound` принимает целое JSON-значение `0` или `1`,
@@ -221,6 +221,11 @@ preview.
 ```
 
 ## Переименовать свойство
+
+`property.set` меняет верхнюю границу собственного свойства с QName в `type`.
+По адресу свойства передай `values.upperBound`: `-1` для неограниченной
+кратности или положительное целое. При неизменной эффективной границе
+новая запись не нужна.
 
 `property.rename` меняет только имя собственного свойства: тип, границы,
 `localName` и место среди соседей остаются. Несколько переименований одного

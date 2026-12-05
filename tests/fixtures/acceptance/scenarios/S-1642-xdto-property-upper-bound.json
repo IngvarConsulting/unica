@@ -1,0 +1,559 @@
+{
+  "id": "S-1642-xdto-property-upper-bound",
+  "issue": 1642,
+  "area": "XDTO и обмены",
+  "task": "По адресу существующего свойства изменить верхнюю кратность и сверить границы, XML и сохранность остальных байтов.",
+  "workspace": "tests/fixtures/acceptance/workspace-xdto-property-bounds",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/effectiveSourceSet",
+          "eq": "main"
+        }
+      ],
+      "captures": {
+        "file0": {
+          "file": "src/Configuration.xml",
+          "kind": "sha256"
+        },
+        "file1": {
+          "file": "src/Ext/ClientApplicationInterface.xml",
+          "kind": "sha256"
+        },
+        "file2": {
+          "file": "src/Languages/Русский.xml",
+          "kind": "sha256"
+        },
+        "file3": {
+          "file": "src/XDTOPackages/Пример/Ext/Package.bin",
+          "kind": "sha256"
+        },
+        "file4": {
+          "file": "src/XDTOPackages/Пример.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:XDTOPackage.Пример.Type.Товар.Property"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/2/at",
+          "eq": "main:XDTOPackage.Пример.Type.Товар.Property.Цена"
+        }
+      ],
+      "captures": {
+        "price": {
+          "pointer": "/data/items/2/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.price"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/bounds",
+          "eq": {
+            "lower": "0",
+            "upper": "-1",
+            "lowerExplicit": true,
+            "upperExplicit": true,
+            "unbounded": true
+          }
+        },
+        {
+          "pointer": "/data/props/type/raw",
+          "eq": "xs:decimal"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:XDTOPackage.Пример.Type.Товар.Property.Цена.Can.property.set"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/op",
+          "eq": "property.set"
+        },
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/required",
+          "eq": [
+            "upperBound"
+          ]
+        },
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/additionalProperties",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:XDTOPackage.Пример.Type.Товар.Property.Наименование"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/bounds",
+          "eq": {
+            "lower": "1",
+            "upper": "1",
+            "lowerExplicit": false,
+            "upperExplicit": false,
+            "unbounded": false
+          }
+        },
+        {
+          "pointer": "/data/props/type/raw",
+          "eq": "xs:string"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:XDTOPackage.Пример.Type.Товар.Property.Наименование",
+        "ops": [
+          {
+            "op": "property.set",
+            "args": {
+              "values": {
+                "upperBound": 1
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/effects",
+          "eq": 0
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/XDTOPackages/Пример/Ext/Package.bin",
+          "kind": "sha256",
+          "eq": "$capture.file3"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.price",
+        "ops": [
+          {
+            "op": "property.set",
+            "args": {
+              "values": {
+                "upperBound": 3
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/XDTOPackages/Пример/Ext/Package.bin",
+          "kind": "sha256",
+          "eq": "$capture.file3"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [],
+      "fileAssertions": [
+        {
+          "path": "src/XDTOPackages/Пример/Ext/Package.bin",
+          "kind": "sha256",
+          "eq": "4c27680d5bf24fedcf75249cb321004b0e17f0683550f9cb9749d8cf967d944f"
+        },
+        {
+          "path": "src/XDTOPackages/Пример/Ext/Package.bin",
+          "kind": "xmlTags",
+          "select": ".//{http://v8.1c.ru/8.1/xdto}objectType[@name=\"Товар\"]/{http://v8.1c.ru/8.1/xdto}property[3][@name=\"Цена\"][@upperBound=\"3\"]",
+          "eq": [
+            "property"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:XDTOPackage.Пример.Type.Товар.Property.Цена"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/bounds",
+          "eq": {
+            "lower": "0",
+            "upper": "3",
+            "lowerExplicit": true,
+            "upperExplicit": true,
+            "unbounded": false
+          }
+        },
+        {
+          "pointer": "/data/props/type/raw",
+          "eq": "xs:decimal"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:XDTOPackage.Пример.Type.Товар.Property.Наименование",
+        "ops": [
+          {
+            "op": "property.set",
+            "args": {
+              "values": {
+                "upperBound": -1
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/XDTOPackages/Пример/Ext/Package.bin",
+          "kind": "sha256",
+          "eq": "4c27680d5bf24fedcf75249cb321004b0e17f0683550f9cb9749d8cf967d944f"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [],
+      "fileAssertions": [
+        {
+          "path": "src/XDTOPackages/Пример/Ext/Package.bin",
+          "kind": "sha256",
+          "eq": "1f51f434b2ee5e31a567ab64cedab3fa3a9f8b9a1a41acd131bc0fd829cec0d1"
+        },
+        {
+          "path": "src/XDTOPackages/Пример/Ext/Package.bin",
+          "kind": "xmlTags",
+          "select": ".//{http://v8.1c.ru/8.1/xdto}objectType[@name=\"Товар\"]/{http://v8.1c.ru/8.1/xdto}property[1][@name=\"Наименование\"][@upperBound=\"-1\"]",
+          "eq": [
+            "property"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:XDTOPackage.Пример.Type.Товар.Property.Наименование"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/bounds",
+          "eq": {
+            "lower": "1",
+            "upper": "-1",
+            "lowerExplicit": false,
+            "upperExplicit": true,
+            "unbounded": true
+          }
+        },
+        {
+          "pointer": "/data/props/type/raw",
+          "eq": "xs:string"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:XDTOPackage.Пример.Type.Товар.Property.Наименование",
+        "ops": [
+          {
+            "op": "property.set",
+            "args": {
+              "values": {
+                "upperBound": 1
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/XDTOPackages/Пример/Ext/Package.bin",
+          "kind": "sha256",
+          "eq": "1f51f434b2ee5e31a567ab64cedab3fa3a9f8b9a1a41acd131bc0fd829cec0d1"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [],
+      "fileAssertions": [
+        {
+          "path": "src/XDTOPackages/Пример/Ext/Package.bin",
+          "kind": "sha256",
+          "eq": "20cf548f26c65bc16ee0d6fcd4245dcbc01dd001d3fca4f3a35ba882535f58c7"
+        },
+        {
+          "path": "src/XDTOPackages/Пример/Ext/Package.bin",
+          "kind": "xmlTags",
+          "select": ".//{http://v8.1c.ru/8.1/xdto}objectType[@name=\"Товар\"]/{http://v8.1c.ru/8.1/xdto}property[1][@name=\"Наименование\"][@upperBound=\"1\"]",
+          "eq": [
+            "property"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:XDTOPackage.Пример.Type.Товар.Property.Наименование"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/bounds",
+          "eq": {
+            "lower": "1",
+            "upper": "1",
+            "lowerExplicit": false,
+            "upperExplicit": true,
+            "unbounded": false
+          }
+        },
+        {
+          "pointer": "/data/props/type/raw",
+          "eq": "xs:string"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:XDTOPackage.Пример.Type.Товар.Property.Наименование",
+        "ops": [
+          {
+            "op": "property.set",
+            "args": {
+              "values": {
+                "upperBound": 1
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/effects",
+          "eq": 0
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/XDTOPackages/Пример/Ext/Package.bin",
+          "kind": "sha256",
+          "eq": "20cf548f26c65bc16ee0d6fcd4245dcbc01dd001d3fca4f3a35ba882535f58c7"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:XDTOPackage.Пример.Type.Товар.Property.Цена",
+        "ops": [
+          {
+            "op": "property.set",
+            "args": {
+              "values": {
+                "upperBound": 0
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/at",
+          "eq": "ops[0].args.values.upperBound"
+        }
+      ],
+      "refusal": "bad_value: upperBound must be -1 or a positive integer",
+      "fileAssertions": [
+        {
+          "path": "src/XDTOPackages/Пример/Ext/Package.bin",
+          "kind": "sha256",
+          "eq": "20cf548f26c65bc16ee0d6fcd4245dcbc01dd001d3fca4f3a35ba882535f58c7"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:XDTOPackage.Пример.Type.Товар.Property.Строки",
+        "ops": [
+          {
+            "op": "property.set",
+            "args": {
+              "values": {
+                "upperBound": 5
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [],
+      "refusal": "bad_value: property.set requires an own property with a prefixed type QName and no inline type definition",
+      "fileAssertions": [
+        {
+          "path": "src/XDTOPackages/Пример/Ext/Package.bin",
+          "kind": "sha256",
+          "eq": "20cf548f26c65bc16ee0d6fcd4245dcbc01dd001d3fca4f3a35ba882535f58c7"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:XDTOPackage.Пример.Type.Товар.Property.Импорт"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/type/namespace",
+          "eq": "urn:external"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.file0"
+        },
+        {
+          "path": "src/Ext/ClientApplicationInterface.xml",
+          "kind": "sha256",
+          "eq": "$capture.file1"
+        },
+        {
+          "path": "src/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.file2"
+        },
+        {
+          "path": "src/XDTOPackages/Пример.xml",
+          "kind": "sha256",
+          "eq": "$capture.file4"
+        }
+      ]
+    }
+  ]
+}
