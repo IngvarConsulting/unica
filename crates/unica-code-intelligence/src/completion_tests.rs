@@ -867,7 +867,7 @@ fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
     let text = "Процедура Пример()
     Справочники.Номенклатура.НайтиПоКоду(\"1\").ПолучитьОбъект().
 КонецПроцедуры";
-    let result = completion(&text, after(text, "ПолучитьОбъект()."), &sources).unwrap();
+    let result = completion(text, after(text, "ПолучитьОбъект()."), &sources).unwrap();
     let item = |name| result.items.iter().find(|item| item.label == name).unwrap();
     for (preferred, alternate) in [("Ref", "Ссылка"), ("DeletionMark", "ПометкаУдаления")]
     {

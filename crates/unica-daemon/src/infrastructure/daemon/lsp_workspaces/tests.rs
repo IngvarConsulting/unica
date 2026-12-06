@@ -967,7 +967,10 @@ fn semantic_tokens_and_hover_read_the_open_buffer() {
         V5LspOutcome::SemanticTokens { data } => {
             let mut line = 0;
             let mut column = 0;
-            data.chunks_exact(5)
+            let (tokens, remainder) = data.as_chunks::<5>();
+            assert!(remainder.is_empty());
+            tokens
+                .iter()
                 .map(|token| {
                     line += token[0];
                     column = if token[0] == 0 {
