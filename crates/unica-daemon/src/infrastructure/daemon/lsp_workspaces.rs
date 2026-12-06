@@ -1205,16 +1205,13 @@ impl LspDiagnostics for ProductDiagnostics {
         );
         // The analyzer reads the file when it runs: findings of a file saved
         // anew meanwhile stand on another text's lines.
-        let unchanged = authority(artifacts)
-            .module_text(&module)
-            .is_ok_and(|text| text.trim_start_matches('\u{feff}') == saved);
-        if unchanged {
-            analysed
-        } else {
-            LspAnalysis {
+        match authority(artifacts).editor_module_text(&module) {
+            Ok(text) if text.trim_start_matches('\u{feff}') == saved => analysed,
+            Err(error) if error.code() != RefusalCode::ConcurrentChange => unavailable(),
+            _ => LspAnalysis {
                 findings: Vec::new(),
                 gaps: vec![LspDiagnosticGap::AnalysisNotReady],
-            }
+            },
         }
     }
 
