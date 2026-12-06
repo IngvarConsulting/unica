@@ -67,6 +67,11 @@ allowed-tools:
 операции (`argsSchema` подробного `can`). Общие прикладные правила — в
 [соглашениях по метаданным](../../references/platform/metadata-conventions.md).
 
+В Designer XML 2.20 `attribute.add` добавляет реквизит также у внешней
+обработки или отчёта. Для EPF и ERF укажи адрес именованного владельца,
+например `epf:ExternalDataProcessor.Импорт` или `erf:ExternalReport.Продажи`.
+Проверь `Can.attribute.add` у этого владельца перед предпросмотром.
+
 `props.set` изменяет только строковый `Comment` у существующих
 `CommonAttribute`, `FunctionalOptionsParameter`,
 `SessionParameter`, `FilterCriterion`, `SettingsStorage`,

@@ -268,9 +268,16 @@ impl<'a> LogicalViewReadAuthority<'a> {
         )
     }
 
-    pub fn can_add_external_form(&self, name: &str, format: &str) -> Result<bool, ViewError> {
+    pub fn external_member_add_availability(
+        &self,
+        name: &str,
+        format: &str,
+        check_attribute: bool,
+    ) -> Result<(bool, bool), ViewError> {
         self.read
-            .can_add_external_form(name, format, &mut || self.read_checkpoint())
+            .external_member_add_availability(name, format, check_attribute, &mut || {
+                self.read_checkpoint()
+            })
     }
 
     pub(crate) fn with_read_authority(

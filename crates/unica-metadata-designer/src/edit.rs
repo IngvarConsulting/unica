@@ -1016,6 +1016,23 @@ pub fn typed_operation_target(
         }
     })
 }
+fn typed_operation_profile(kind: &str, operation: &MetaEditOperation) -> Option<MetadataKind> {
+    MetadataKind::parse(kind).ok().or_else(|| {
+        if !matches!(
+            operation,
+            MetaEditOperation::Add {
+                collection: MetaCollection::Attributes,
+                scope: None,
+                ..
+            }
+        ) {
+            return None;
+        }
+        let kind = unica_address::address::NodeKind::parse(kind).ok()?;
+        unica_metadata::site::external_header_attribute_profile(kind)
+    })
+}
+
 pub fn typed_operation_effect_value(
     xml: &str,
     operation: &MetaEditOperation,
@@ -1035,7 +1052,7 @@ pub fn typed_operation_effect_value(
             None,
         )
     })?;
-    let kind = unica_metadata::MetadataKind::parse(&kind_name).map_err(|_| {
+    let kind = typed_operation_profile(&kind_name, operation).ok_or_else(|| {
         typed_diagnostic(
             MetaDiagnosticCode::ProviderUnavailable,
             "metadata descriptor kind is unavailable for semantic effect",
@@ -1385,7 +1402,7 @@ where
             None,
         )
     })?;
-    let owner_kind = MetadataKind::parse(&object_kind).map_err(|_| {
+    let owner_kind = typed_operation_profile(&object_kind, operation).ok_or_else(|| {
         typed_diagnostic(
             MetaDiagnosticCode::UnsupportedKind,
             format!("metadata kind `{object_kind}` has no typed operation profile"),

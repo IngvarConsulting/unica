@@ -95,17 +95,26 @@ impl ProviderReadAuthority {
         Ok(normal_path.then(|| owner.clone()))
     }
 
-    pub(crate) fn can_add_external_form(
+    pub(crate) fn external_member_add_availability(
         &self,
         name: &str,
         format: &str,
+        check_attribute: bool,
         checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
-    ) -> Result<bool, ViewError> {
-        Ok(self
-            .writable_external_owner(name, format, checkpoint)?
-            .is_some_and(|owner| {
-                can_reach_form_collection(&self.root, owner.payload().as_os_str())
-            }))
+    ) -> Result<(bool, bool), ViewError> {
+        let Some(owner) = self.writable_external_owner(name, format, checkpoint)? else {
+            return Ok((false, false));
+        };
+        let form = can_reach_form_collection(&self.root, owner.payload().as_os_str());
+        if !check_attribute {
+            return Ok((form, false));
+        }
+        let inventory = self.external_inventory_with_checkpoint(checkpoint)?;
+        let shared = crate::infrastructure::external_artifact_inventory::shared_payload_directory(
+            &self.root, &inventory, &owner,
+        )
+        .map_err(|error| ViewError::detailed(RefusalDetail::SourceUnreadable, error.to_string()))?;
+        Ok((form, !shared))
     }
 
     pub(crate) fn can_write_external_module(

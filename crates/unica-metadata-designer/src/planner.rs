@@ -64,6 +64,18 @@ pub trait MetadataPlanningRead {
         crate::remove::RemoveObservationHooks::NONE
     }
     fn report_removal_scan(&self, _done: usize, _total: usize) {}
+    fn external_write_descriptor(
+        &self,
+        _staged: &mut ApplyProposal<'_>,
+        _target: &MetadataAddress,
+        at: &str,
+    ) -> Result<PathBuf, ApplyPlanError> {
+        Err(ApplyPlanError::new(
+            ApplyPlanErrorKind::ProviderUnavailable,
+            "external metadata descriptor has no write owner",
+        )
+        .at_path(at))
+    }
 }
 /// The `LanguageCode` of every language the staged configuration registers.
 fn staged_language_codes(
@@ -506,11 +518,14 @@ pub fn plan_metadata_batch<R: MetadataPlanningRead>(
                 continue;
             }
         };
-        let relative =
+        let path = format!("ops[{op_index}].args.at");
+        let relative = if authority.source_kind().is_external() {
+            reader.external_write_descriptor(staged, target, &path)?
+        } else {
             metadata_descriptor_relative(target, authority.source_kind()).map_err(|message| {
-                ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message)
-                    .at_path(format!("ops[{op_index}].args.at"))
-            })?;
+                ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message).at_path(&path)
+            })?
+        };
         let preimage = staged
             .read(&relative)
             .map_err(|error| ApplyPlanError::staging(error, format!("ops[{op_index}].args.at")))?

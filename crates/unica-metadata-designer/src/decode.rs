@@ -197,6 +197,19 @@ pub struct MetadataPlanOperation {
 }
 
 impl MetadataPlanOperation {
+    pub fn is_external_header_attribute_add(&self) -> bool {
+        matches!(&self.kind, MetadataPlanKind::Edit {
+            target,
+            operation: unica_metadata::MetaEditOperation::Add {
+                collection: MetaCollection::Attributes,
+                scope: None,
+                ..
+            },
+            ..
+        } if target.as_str().starts_with("ExternalDataProcessor.")
+            || target.as_str().starts_with("ExternalReport."))
+    }
+
     pub fn exchange_content_owner(&self) -> Option<&MetadataAddress> {
         match &self.kind {
             MetadataPlanKind::ExchangeContent { owner, .. } => Some(owner),
@@ -1669,6 +1682,55 @@ pub fn parse_attribute_add(
         op_index,
         binding.source_set_name(),
     )?;
+    if binding.source_kind.is_external() {
+        if let [owner] = target.segments() {
+            let source_owner = unica_metadata::source_creation::anchor(binding.source_kind);
+            if let Some(profile) =
+                unica_metadata::site::external_header_attribute_profile(owner.kind())
+                    .filter(|_| owner.name().is_some() && owner.kind() == source_owner)
+            {
+                let owner =
+                    MetadataAddress::parse_logical(&target.logical_path()).map_err(|error| {
+                        ApplyPlanError::new(ApplyPlanErrorKind::BadValue, error.to_string())
+                            .at_path(format!("ops[{op_index}].args.at"))
+                    })?;
+                let items = required_array(args, "items", op_index)?;
+                if let Some(index) = items.iter().position(|item| item.get("indexing").is_some()) {
+                    return Err(ApplyPlanError::new(
+                        ApplyPlanErrorKind::BadValue,
+                        "external header attributes do not support indexing",
+                    )
+                    .at_path(format!("ops[{op_index}].args.items[{index}].indexing")));
+                }
+                let legacy = json!({"op":"add","collection":"attributes","elements":items});
+                let invalid = |diagnostic: unica_metadata::MetaDiagnostic| {
+                    let field = diagnostic.field.as_deref().unwrap_or("items");
+                    ApplyPlanError::new(ApplyPlanErrorKind::BadValue, diagnostic.message).at_path(
+                        format!(
+                            "ops[{op_index}].args.{}",
+                            field.replacen("elements", "items", 1)
+                        ),
+                    )
+                };
+                let operation = unica_metadata::request::parse_edit_operation(&legacy, profile)
+                    .map_err(&invalid)?;
+                unica_metadata::validate_metadata_operation_capabilities(
+                    profile, &owner, &operation,
+                )
+                .map_err(invalid)?;
+                return Ok(MetadataPlanKind::Edit {
+                    target: owner,
+                    operation,
+                    addressed: Some(AddressedFields::Items),
+                });
+            }
+        }
+        return Err(ApplyPlanError::new(
+            ApplyPlanErrorKind::BadValue,
+            "attribute.add requires the named root of the admitted external source",
+        )
+        .at_path(format!("ops[{op_index}].args.at")));
+    }
     let (owner, kind, section) = match target.segments() {
         [_] => {
             let (owner, kind) = metadata_owner(&target, op_index)?;
