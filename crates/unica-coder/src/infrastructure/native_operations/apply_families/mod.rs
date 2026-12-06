@@ -2446,7 +2446,15 @@ fn plan_apply(
                         _ => unreachable!("the selected run is metadata-only"),
                     })
                     .collect::<Vec<_>>();
-                let authority = admission.metadata_planning_authority(binding)?;
+                let authority = if binding.source_kind().is_external()
+                    && operations
+                        .iter()
+                        .all(|operation| operation.operation().is_external_header_attribute_add())
+                {
+                    admission.external_attributes_planning_authority(binding)?
+                } else {
+                    admission.metadata_planning_authority(binding)?
+                };
                 let source = crate::infrastructure::native_operations::meta::template_source::MetadataPlanningReadAdapter::new(&authority)
                     .with_removal_scan_observer(observe_removal_scan);
                 let planned = unica_metadata_designer::planner::plan_metadata_batch(

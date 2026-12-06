@@ -431,7 +431,7 @@ fn public_external_form_add_uses_its_own_plan_after_blank_creation() {
         let node = view(&mut mcp, 5, &at);
         assert_eq!(
             node["data"]["can"],
-            json!([{"op":"form.add","args":"items"}]),
+            json!([{"op":"attribute.add","args":"items"},{"op":"form.add","args":"items"}]),
             "{node:#}"
         );
         let can = view(&mut mcp, 6, &format!("{at}.Can.form.add"));
@@ -544,6 +544,123 @@ fn public_external_form_add_retains_the_alias_owner_and_its_neighbors() {
     let opened = view(&mut mcp, 9, &format!("{at}.Form.NewForm"));
     assert_eq!(opened["ok"], true, "{opened:#}");
     mcp.finish();
+}
+
+/// rule: INV.SOURCE.EXTERNAL-ARTIFACT-ROOTS
+/// rule: INV.SOURCE.BOUND-PREIMAGES
+/// rule: INV.WIRE.V13-CAN-DICTIONARY
+#[test]
+fn public_external_attribute_add_edits_only_the_descriptor_of_the_named_owner() {
+    for (kind, tag, extension, name) in [
+        (
+            "EXTERNAL_DATA_PROCESSORS",
+            "ExternalDataProcessor",
+            "epf",
+            "SyntheticProcessor",
+        ),
+        (
+            "EXTERNAL_REPORTS",
+            "ExternalReport",
+            "erf",
+            "SyntheticReport",
+        ),
+    ] {
+        let directory = source_fixture(kind, true);
+        let root = directory.path();
+        let target = root.join("source");
+        let native = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/formats/platform_xml/2.20/external_artifacts")
+            .join(extension);
+        let descriptor = std::fs::read_to_string(native.join(format!("{name}.xml"))).unwrap();
+        std::fs::write(target.join("alias.xml"), &descriptor).unwrap();
+        copy_tree(&native.join(name), &target.join("alias"));
+        let neighbor = target.join("neighbor.xml");
+        let neighbor_xml = descriptor.replace(name, "Neighbor");
+        std::fs::write(&neighbor, &neighbor_xml).unwrap();
+        let original = files(&target);
+        let at = format!("seed:{tag}.{name}");
+        let mut mcp = McpProcess::start(root);
+        initialize_body_mcp(&mut mcp);
+
+        let can = view(&mut mcp, 2, &format!("{at}.Can.attribute.add"));
+        assert_eq!(can["data"]["props"]["op"], "attribute.add", "{can:#}");
+        assert!(
+            can["data"]["props"]["contract"]["target"]
+                .as_str()
+                .is_some_and(
+                    |target| target.contains("ExternalDataProcessor or ExternalReport root")
+                ),
+            "{can:#}"
+        );
+        let request = json!({"at":at,"ops":[{"op":"attribute.add","args":{"items":[{
+            "name":"Witness","type":{"variants":[{"kind":"string","length":20,"allowedLength":"variable"}]}
+        }]}}]});
+        assert!(
+            can["data"]["props"]["contract"]["argsSchema"]["properties"]["items"]["items"]
+                ["properties"]
+                .get("indexing")
+                .is_none(),
+            "{can:#}"
+        );
+        let mut indexed = request.clone();
+        indexed["ops"][0]["args"]["items"][0]["indexing"] = json!("Index");
+        let refused = apply(&mut mcp, 20, indexed);
+        assert_eq!(
+            refused["diagnostics"][0]["code"], "bad_value",
+            "{refused:#}"
+        );
+        assert!(
+            refused["data"].get("executionToken").is_none(),
+            "{refused:#}"
+        );
+        assert_eq!(files(&target), original);
+        let preview = apply(&mut mcp, 3, request.clone());
+        let token = preview_token(&preview);
+        assert_eq!(files(&target), original);
+        std::fs::write(&neighbor, &descriptor).unwrap();
+        let changed_inventory = files(&target);
+        let stale = apply(&mut mcp, 4, token);
+        assert_eq!(stale["ok"], false, "{stale:#}");
+        assert_eq!(files(&target), changed_inventory);
+
+        std::fs::write(
+            &neighbor,
+            neighbor_xml.replace("version=\"2.20\"", "version=\"2.21\""),
+        )
+        .unwrap();
+        let mixed_inventory = files(&target);
+        let mixed_can = view(&mut mcp, 5, &format!("{at}.Can.attribute.add"));
+        assert_eq!(mixed_can["ok"], false, "{mixed_can:#}");
+        let mixed_apply = apply(&mut mcp, 6, request.clone());
+        assert_eq!(mixed_apply["ok"], false, "{mixed_apply:#}");
+        assert_eq!(files(&target), mixed_inventory);
+
+        std::fs::write(&neighbor, neighbor_xml).unwrap();
+        let preview = apply(&mut mcp, 7, request.clone());
+        let published = apply(&mut mcp, 8, preview_token(&preview));
+        assert_eq!(published["data"]["mode"], "published", "{published:#}");
+        let mut after = files(&target);
+        let edited = after.remove(Path::new("alias.xml")).unwrap();
+        let edited = std::str::from_utf8(&edited).unwrap();
+        assert!(edited.contains("<Name>Witness</Name>"), "{edited}");
+        assert!(edited.contains("<v8:Length>20</v8:Length>"), "{edited}");
+        after.insert(
+            PathBuf::from("alias.xml"),
+            original[Path::new("alias.xml")].clone(),
+        );
+        assert_eq!(after, original);
+        let readback = view(&mut mcp, 9, &format!("{at}.Attribute.Witness"));
+        assert_eq!(readback["ok"], true, "{readback:#}");
+        let before_duplicate = files(&target);
+        let duplicate = apply(&mut mcp, 10, request);
+        assert_eq!(duplicate["ok"], false, "{duplicate:#}");
+        assert!(
+            duplicate["data"].get("executionToken").is_none(),
+            "{duplicate:#}"
+        );
+        assert_eq!(files(&target), before_duplicate);
+        mcp.finish();
+    }
 }
 
 /// rule: INV.SOURCE.EXTERNAL-ARTIFACT-CODE-WRITE
@@ -1191,7 +1308,11 @@ fn public_external_form_add_requires_a_usable_collection_path() {
         let before = files(&target);
         let readable = view(&mut mcp, id, at);
         assert_eq!(readable["ok"], true, "{readable:#}");
-        assert_eq!(readable["data"]["can"], json!([]), "{readable:#}");
+        assert_eq!(
+            readable["data"]["can"],
+            json!([{"op":"attribute.add","args":"items"}]),
+            "{readable:#}"
+        );
         let can = view(&mut mcp, id + 1, &format!("{at}.Can.form.add"));
         assert_eq!(can["ok"], false, "{can:#}");
         let refused = apply(&mut mcp, id + 2, form_request(at, "Fresh", "ObjectForm"));

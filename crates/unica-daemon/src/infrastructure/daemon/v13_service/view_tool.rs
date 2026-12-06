@@ -377,6 +377,7 @@ impl CanonicalV13ReadService {
             source.source_kind(),
             authority.platform_profile(),
         );
+        let mut external_root_availability = None;
         if let Some([owner, remaining @ ..]) = source
             .source_kind()
             .is_external()
@@ -391,7 +392,17 @@ impl CanonicalV13ReadService {
             let name = owner.name().expect("a named external owner");
             let format = unica_source_contract::format_identity::INITIAL_DESIGNER_FORMAT;
             let writable = if remaining.is_empty() {
-                authority.can_add_external_form(name, format)
+                let check_attribute = operation.as_deref().is_none_or(|op| op == "attribute.add");
+                authority
+                    .external_member_add_availability(name, format, check_attribute)
+                    .map(|(form, attribute)| match operation.as_deref() {
+                        Some("attribute.add") => attribute,
+                        Some(_) => form,
+                        None => {
+                            external_root_availability = Some((form, attribute));
+                            form || attribute
+                        }
+                    })
             } else if remaining.last().is_some_and(|segment| {
                 matches!(
                     segment.kind(),
@@ -524,6 +535,14 @@ impl CanonicalV13ReadService {
                 }
                 None => {
                     attach_can_with_color(&mut data, can_context, &color);
+                    if let Some((form, attribute)) = external_root_availability {
+                        if let Some(entries) = data.get_mut("can").and_then(Value::as_array_mut) {
+                            entries.retain(|entry| {
+                                (form || entry["op"] != "form.add")
+                                    && (attribute || entry["op"] != "attribute.add")
+                            });
+                        }
+                    }
                     if extension_update_unavailable {
                         if let Some(entries) = data.get_mut("can").and_then(Value::as_array_mut) {
                             entries.retain(|entry| entry["op"] != update_op);

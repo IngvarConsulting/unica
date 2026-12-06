@@ -246,6 +246,10 @@
           "pointer": "/data/can",
           "eq": [
             {
+              "op": "attribute.add",
+              "args": "items"
+            },
+            {
               "op": "form.add",
               "args": "items"
             }
@@ -786,6 +790,10 @@
         {
           "pointer": "/data/can",
           "eq": [
+            {
+              "op": "attribute.add",
+              "args": "items"
+            },
             {
               "op": "form.add",
               "args": "items"

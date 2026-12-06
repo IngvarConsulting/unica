@@ -193,6 +193,20 @@ impl unica_metadata_designer::planner::MetadataPlanningRead for MetadataPlanning
     fn ordinary_read(&self) -> &dyn unica_source_contract::discovery::ProjectDiscoveryRead {
         &self.ordinary
     }
+    fn external_write_descriptor(
+        &self,
+        staged: &mut unica_source_contract::proposal::ApplyProposal<'_>,
+        target: &unica_address::source_target::MetadataAddress,
+        at: &str,
+    ) -> Result<std::path::PathBuf, unica_source_contract::proposal::ApplyPlanError> {
+        crate::infrastructure::external_artifact_inventory::staged_write_owner(
+            staged,
+            self.authority,
+            target,
+            at,
+        )
+        .map(|owner| owner.descriptor().to_owned())
+    }
     fn check_rename_support(
         &self,
         staged: &mut unica_source_contract::proposal::ApplyProposal<'_>,

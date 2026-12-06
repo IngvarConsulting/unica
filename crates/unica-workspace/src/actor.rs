@@ -1288,6 +1288,29 @@ impl ApplyAdmission {
         .map(EventApplyAuthority)
     }
 
+    pub fn external_attributes_planning_authority<'a>(
+        &'a self,
+        binding: &'a ProviderRootBinding,
+    ) -> Result<MetadataApplyAuthority<'a>, ApplyPlanError> {
+        if binding.source_profile()
+            != unica_source_contract::format_identity::INITIAL_DESIGNER_PROFILE
+        {
+            return Err(ApplyPlanError::new(
+                ApplyPlanErrorKind::ProviderUnavailable,
+                "external header attributes require the initial Designer XML profile",
+            ));
+        }
+        self.platform_xml_family_authority(
+            binding,
+            "external header attributes",
+            &[
+                SourceSetKind::ExternalProcessor,
+                SourceSetKind::ExternalReport,
+            ],
+        )
+        .map(MetadataApplyAuthority)
+    }
+
     pub fn form_resource_planning_authority<'a>(
         &'a self,
         binding: &'a ProviderRootBinding,

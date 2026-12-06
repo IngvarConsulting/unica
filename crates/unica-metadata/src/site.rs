@@ -4,6 +4,27 @@ use unica_address::address::NodeKind;
 use unica_source_contract::context::OperationSite;
 use unica_source_contract::route::RouteClass;
 
+pub fn external_header_attribute_profile(kind: NodeKind) -> Option<MetadataKind> {
+    match kind {
+        NodeKind::ExternalDataProcessor => Some(MetadataKind::DataProcessor),
+        NodeKind::ExternalReport => Some(MetadataKind::Report),
+        _ => None,
+    }
+}
+
+pub fn external_header_attribute_site(site: &OperationSite<'_>) -> Option<MetadataKind> {
+    match site.segments() {
+        [owner]
+            if owner.name().is_some()
+                && site.source().kind().is_external()
+                && owner.kind() == crate::source_creation::anchor(site.source().kind()) =>
+        {
+            external_header_attribute_profile(owner.kind())
+        }
+        _ => None,
+    }
+}
+
 pub fn metadata_collection_matches(kind: NodeKind, collection: MetaCollection) -> bool {
     MetadataKind::parse(kind.as_str())
         .ok()
