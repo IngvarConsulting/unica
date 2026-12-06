@@ -1258,7 +1258,7 @@ fn completion_offers_common_module_exports_and_the_platform_context() {
     );
     assert!(
         matches!(&hover, V5LspOutcome::Hover { contents: Some(text), range: Some(_) }
-            if text.contains("Shared() Export → String") && text.contains("Shares a value.")),
+            if text.contains("Shared() Экспорт → String") && text.contains("Shares a value.")),
         "{hover:?}"
     );
 
