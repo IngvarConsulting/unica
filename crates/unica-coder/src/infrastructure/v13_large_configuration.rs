@@ -1065,6 +1065,26 @@ pub(super) fn read_configuration_root(
     project_configuration_state(state, support, home_page, interface, panels, checkpoint)
 }
 
+/// Completion only needs the properties at the head of the descriptor.
+pub(super) fn read_configuration_script_variant(
+    file: impl Read + Seek,
+    checkpoint: &dyn Fn() -> Result<(), ViewError>,
+) -> Result<Option<unica_source_contract::ScriptVariant>, ViewError> {
+    use unica_source_contract::ScriptVariant;
+    let state = parse_configuration_owner(file, checkpoint, RootCapture::ScriptVariant)?;
+    Ok(
+        match state
+            .properties
+            .get("ScriptVariant")
+            .map(|value| value.trim())
+        {
+            Some("Russian") => Some(ScriptVariant::Russian),
+            Some("English") => Some(ScriptVariant::English),
+            _ => None,
+        },
+    )
+}
+
 pub(super) fn read_configuration_relations(
     file: impl Read + Seek,
     checkpoint: &dyn Fn() -> Result<(), ViewError>,
@@ -1338,6 +1358,7 @@ enum RootCapture {
     Registrations,
     References,
     Properties,
+    ScriptVariant,
 }
 
 fn parse_configuration_owner(
@@ -1377,7 +1398,26 @@ fn parse_configuration_owner(
                 ));
             }
         };
-        let starts_purpose = capture != RootCapture::Registrations
+        if capture == RootCapture::ScriptVariant && state.ignored_depth == 0 {
+            let parent = state.stack.last().map(|frame| &frame.role);
+            let duplicate = matches!(parent, Some(FrameRole::Properties))
+                && matches!(&event, XmlEvent::StartElement { name, .. }
+                    if name.namespace.as_deref() == Some(MD_NS) && name.local_name == "ScriptVariant")
+                && state.properties.contains_key("ScriptVariant");
+            let non_scalar = matches!(parent, Some(FrameRole::Property(name)) if name == "ScriptVariant")
+                && matches!(
+                    event,
+                    XmlEvent::StartElement { .. }
+                        | XmlEvent::Comment(_)
+                        | XmlEvent::ProcessingInstruction { .. }
+                );
+            if duplicate || non_scalar {
+                return Err(source_unreadable(
+                    "Configuration.ScriptVariant is not a single scalar",
+                ));
+            }
+        }
+        let starts_purpose = matches!(capture, RootCapture::References | RootCapture::Properties)
             && matches!(&event, XmlEvent::StartElement { name, .. }
             if state.ignored_depth == 0
                 && matches!(state.stack.last().map(|frame| &frame.role), Some(FrameRole::Properties))
@@ -1405,7 +1445,18 @@ fn parse_configuration_owner(
             } => {
                 state.start(name, attributes, checkpoint)?;
             }
-            XmlEvent::EndElement { .. } => state.end(checkpoint)?,
+            XmlEvent::EndElement { .. } => {
+                let properties_complete = capture == RootCapture::ScriptVariant
+                    && state.ignored_depth == 0
+                    && matches!(
+                        state.stack.last().map(|frame| &frame.role),
+                        Some(FrameRole::Properties)
+                    );
+                state.end(checkpoint)?;
+                if properties_complete && state.root_children == 1 {
+                    return Ok(state);
+                }
+            }
             XmlEvent::Characters(text) | XmlEvent::CData(text) | XmlEvent::Whitespace(text) => {
                 state.text(text);
             }
@@ -1434,7 +1485,7 @@ fn parse_configuration_owner(
         .map_err(|error| source_unreadable(&error.to_string()))?;
     let mut purpose_xml = String::from_utf8(purpose_xml.into_inner())
         .map_err(|error| source_unreadable(&error.to_string()))?;
-    if capture != RootCapture::Registrations {
+    if matches!(capture, RootCapture::References | RootCapture::Properties) {
         // The first XML reader normalized literal line endings. A remaining CR
         // came from a character reference; preserve it across the second parse.
         if purpose_xml.contains('\r') {

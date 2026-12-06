@@ -640,6 +640,200 @@ fn diagnostics_come_from_the_resident_once_its_database_is_ready() {
     );
 }
 
+#[test]
+fn completion_prioritizes_bilingual_platform_names_by_source() {
+    use unica_code_intelligence::completion::PlatformMember;
+    use unica_lsp_contract::protocol::{V5LspCompletionKind, V5LspPosition};
+
+    for (variant, locale) in [("Russian", V5LspLocale::En), ("English", V5LspLocale::Ru)] {
+        let workspace = workspace();
+        let root = workspace.path();
+        let config = root.join("src/Configuration.xml");
+        let xml = fs::read_to_string(&config).unwrap().replace(
+            "</Properties>",
+            &format!("<ScriptVariant>{variant}</ScriptVariant></Properties>"),
+        );
+        fs::write(config, xml).unwrap();
+        fs::create_dir_all(root.join("src/Ext")).unwrap();
+        fs::write(root.join("src/Ext/CommandInterface.xml"), "<invalid").unwrap();
+
+        let declaration = root.join("v8project.yaml");
+        let mut project = fs::read_to_string(&declaration).unwrap();
+        let mut documents = vec![(BODY_URI.to_owned(), true)];
+        for (name, kind, tag, linked) in [
+            (
+                "linkedProc",
+                "EXTERNAL_DATA_PROCESSORS",
+                "ExternalDataProcessor",
+                true,
+            ),
+            ("linkedReport", "EXTERNAL_REPORTS", "ExternalReport", true),
+            (
+                "standaloneProc",
+                "EXTERNAL_DATA_PROCESSORS",
+                "ExternalDataProcessor",
+                false,
+            ),
+            (
+                "standaloneReport",
+                "EXTERNAL_REPORTS",
+                "ExternalReport",
+                false,
+            ),
+        ] {
+            let dependency = if linked {
+                "    dependsOn: [main]\n"
+            } else {
+                ""
+            };
+            project.push_str(&format!(
+                "  - name: {name}\n    type: {kind}\n    path: {name}\n{dependency}"
+            ));
+            let source = root.join(name);
+            fs::create_dir_all(source.join("Sample/Ext")).unwrap();
+            fs::write(source.join("Sample.xml"), format!(
+                r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><{tag}><Properties><Name>Sample</Name></Properties><ChildObjects/></{tag}></MetaDataObject>"#
+            )).unwrap();
+            fs::write(source.join("Sample/Ext/ObjectModule.bsl"), DISK).unwrap();
+            documents.push((
+                format!("unica://work/{name}/{tag}.Sample.Module.Object.Body"),
+                linked,
+            ));
+        }
+        fs::write(declaration, project).unwrap();
+
+        let workspaces = ProductLspWorkspaces::new(
+            Arc::new(crate::infrastructure::source_workspace::actor_registry()),
+            Arc::new(super::super::v13_service::CanonicalV13ReadService::default()),
+        )
+        .with_platform_for_test(
+            root.join("platform"),
+            vec![
+                PlatformMember {
+                    name: "Сообщить".into(),
+                    english_name: Some("Message".into()),
+                    method: true,
+                    parameters: Vec::new(),
+                },
+                PlatformMember {
+                    name: "КодВозврата".into(),
+                    english_name: Some("ExitCode".into()),
+                    method: false,
+                    parameters: Vec::new(),
+                },
+            ],
+        );
+
+        let host = UnicaLspHost::new(Arc::new(workspaces));
+        let editor = V5LspSessionId::new();
+        host.open(&editor, &[folder(root, "Work")], client(), soon())
+            .unwrap();
+
+        for (uri, from_configuration) in documents {
+            let prefer_russian = if from_configuration {
+                variant == "Russian"
+            } else {
+                locale == V5LspLocale::Ru
+            };
+            let expected_source = if from_configuration {
+                "scriptVariant"
+            } else {
+                "clientLocale"
+            };
+            let buffer = "Procedure LocalUser()\nСо\nMe\nКод\nEx\nEndProcedure";
+            host.notify(
+                &editor,
+                V5LspNotification::DidOpen {
+                    uri: uri.clone(),
+                    language_id: "bsl".into(),
+                    version: 1,
+                    text: buffer.into(),
+                },
+                soon(),
+            )
+            .unwrap_or_else(|error| panic!("{uri}: {error:?}"));
+
+            for (russian, english, kind, first_line, russian_prefix, english_prefix) in [
+                (
+                    "Сообщить",
+                    "Message",
+                    V5LspCompletionKind::Function,
+                    1,
+                    "Со",
+                    "Me",
+                ),
+                (
+                    "КодВозврата",
+                    "ExitCode",
+                    V5LspCompletionKind::Property,
+                    3,
+                    "Код",
+                    "Ex",
+                ),
+            ] {
+                for (line, prefix, spelling) in [
+                    (first_line, russian_prefix, russian),
+                    (first_line + 1, english_prefix, english),
+                ] {
+                    let position = V5LspPosition {
+                        line,
+                        character: prefix.encode_utf16().count() as u32,
+                    };
+                    let result = ask(
+                        &host,
+                        &editor,
+                        V5LspCall::Completion {
+                            uri: uri.clone(),
+                            position,
+                            locale: Some(locale),
+                        },
+                    );
+                    let V5LspOutcome::CompletionList { items, .. } = result else {
+                        panic!("{uri}: {result:?}");
+                    };
+                    let item = |name| {
+                        items
+                            .iter()
+                            .find(|item| item.label == name)
+                            .unwrap_or_else(|| panic!("{uri}: missing {name}"))
+                    };
+                    let (preferred, alternate) = if prefer_russian {
+                        (item(russian), item(english))
+                    } else {
+                        (item(english), item(russian))
+                    };
+                    assert!(preferred.sort_text < alternate.sort_text, "{uri}");
+                    assert!(preferred.recommendation.is_none(), "{uri}");
+                    let recommendation = alternate.recommendation.as_ref().unwrap();
+                    assert_eq!(recommendation.group, 1, "{uri}");
+                    assert_eq!(
+                        recommendation.source.as_deref(),
+                        Some(expected_source),
+                        "{uri}"
+                    );
+                    assert!(item("LocalUser").recommendation.is_none(), "{uri}");
+
+                    let mut matches = [preferred, alternate]
+                        .into_iter()
+                        .filter(|item| item.label.starts_with(prefix));
+                    let selected = matches.next().unwrap();
+                    assert!(matches.next().is_none(), "{uri}: {prefix}");
+                    assert_eq!(selected.label, spelling, "{uri}: {prefix}");
+                    assert_eq!(selected.kind, kind, "{uri}: {prefix}");
+                    let edit = selected.text_edit.as_ref().unwrap();
+                    assert_eq!(edit.new_text, spelling, "{uri}: {prefix}");
+                    assert_eq!(
+                        edit.range.start,
+                        V5LspPosition { line, character: 0 },
+                        "{uri}: {prefix}"
+                    );
+                    assert_eq!(edit.range.end, position, "{uri}: {prefix}");
+                }
+            }
+        }
+    }
+}
+
 /// Completion over the product's sources: an exported method of another
 /// common module, its description on resolve, and a member of the project's
 /// platform global context; the list is whole once that context is loaded.
@@ -671,6 +865,7 @@ fn completion_offers_common_module_exports_and_the_platform_context() {
         .with_platform_for_test(
             workspace.path().join("platform"),
             vec![unica_code_intelligence::completion::PlatformMember {
+                english_name: None,
                 name: "Сообщить".into(),
                 method: true,
                 parameters: vec!["ТекстСообщения".into()],
@@ -703,6 +898,7 @@ fn completion_offers_common_module_exports_and_the_platform_context() {
         &host,
         &editor,
         V5LspCall::Completion {
+            locale: None,
             uri: BODY_URI.into(),
             position: at(line, character),
         },
@@ -766,6 +962,7 @@ fn completion_is_incomplete_while_the_platform_context_loads() {
         &host,
         &editor,
         V5LspCall::Completion {
+            locale: None,
             uri: BODY_URI.into(),
             position: unica_lsp_contract::protocol::V5LspPosition {
                 line: 0,

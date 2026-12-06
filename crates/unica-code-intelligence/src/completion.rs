@@ -15,6 +15,7 @@ use unica_bsl::projection::MethodArea;
 use unica_bsl_parser::{parse, EditorSymbol, EditorSymbolKind, ParsedModule, ReceiverSegment};
 pub use unica_bsl_types::PlatformCatalog;
 use unica_bsl_types::{PlatformType, TypeName};
+use unica_source_contract::ScriptVariant;
 
 pub use unica_code_model::completion::{
     Completion, CompletionItem, CompletionKind, CompletionMethod, CompletionRecommendation,
@@ -24,6 +25,7 @@ pub use unica_code_model::completion::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlatformMember {
     pub name: String,
+    pub english_name: Option<String>,
     pub method: bool,
     /// Parameter names of a method's first syntax variant.
     pub parameters: Vec<String>,
@@ -85,6 +87,7 @@ pub fn module_recommendation(
     if areas.is_empty() {
         return Some(CompletionRecommendation {
             group: 2,
+            source: None,
             reason: "У модуля нет экспортных методов",
         });
     }
@@ -95,6 +98,7 @@ pub fn module_recommendation(
         .flatten()
         .map(|advice| CompletionRecommendation {
             group: advice.group,
+            source: None,
             reason: "У модуля нет рекомендуемых экспортных методов в этом контексте",
         })
 }
@@ -115,7 +119,41 @@ fn method_recommendation(
         (Some(MethodArea::Deprecated), _) => (2, "Устаревший метод"),
         (None, _) => (2, "Экспорт вне программного интерфейса"),
     };
-    Some(CompletionRecommendation { group, reason })
+    Some(CompletionRecommendation {
+        group,
+        reason,
+        source: None,
+    })
+}
+
+/// Language preference and where it came from.
+#[derive(Clone, Copy, Debug)]
+pub enum PlatformNamePreference {
+    ScriptVariant(ScriptVariant),
+    ClientLocale(ScriptVariant),
+}
+
+impl PlatformNamePreference {
+    fn variant(self) -> ScriptVariant {
+        match self {
+            Self::ScriptVariant(variant) | Self::ClientLocale(variant) => variant,
+        }
+    }
+
+    fn recommendation(self) -> CompletionRecommendation {
+        let (source, reason) = match self {
+            Self::ScriptVariant(_) => (
+                "scriptVariant",
+                "Другой вариант встроенного языка конфигурации",
+            ),
+            Self::ClientLocale(_) => ("clientLocale", "Другой язык клиента LSP"),
+        };
+        CompletionRecommendation {
+            group: 1,
+            reason,
+            source: Some(source),
+        }
+    }
 }
 
 /// What completion knows beyond the module text.
@@ -123,6 +161,10 @@ pub trait CompletionSources {
     /// Members of the platform's global context; empty while they are not
     /// known yet.
     fn platform_members(&self) -> &[PlatformMember];
+    /// The preferred spelling of bilingual platform members for this module.
+    fn platform_name_preference(&self) -> Option<PlatformNamePreference> {
+        None
+    }
     fn platform_catalog(&self) -> Option<&PlatformCatalog> {
         None
     }
@@ -185,6 +227,39 @@ impl Items {
         });
     }
 
+    fn platform_pair(
+        &mut self,
+        (russian, english): (&str, &str),
+        kind: CompletionKind,
+        rank: u8,
+        parameters: Option<&[String]>,
+        preference: Option<PlatformNamePreference>,
+    ) {
+        let mut names = [russian, english];
+        let alternate = preference.filter(|_| {
+            !russian.is_empty()
+                && !english.is_empty()
+                && !unica_bsl_parser::symbols::same_name(russian, english)
+        });
+        if alternate.is_some_and(|preference| preference.variant() == ScriptVariant::English) {
+            names.swap(0, 1);
+        }
+        for (index, label) in names.into_iter().enumerate() {
+            self.add(CompletionItem {
+                label: label.to_owned(),
+                kind,
+                rank,
+                detail: parameters.map(|params| format!("{label}({})", params.join(", "))),
+                method: None,
+                recommendation: if index == 1 {
+                    alternate.map(PlatformNamePreference::recommendation)
+                } else {
+                    None
+                },
+            });
+        }
+    }
+
     fn add(&mut self, item: CompletionItem) {
         if !item.label.is_empty() && self.seen.insert(item.label.to_lowercase()) {
             self.items.push(item);
@@ -215,7 +290,7 @@ pub fn completion(
         }
     } else if let Some(chain) = &site.call_receiver {
         if let Some(ty) = platform_chain(&parsed, offset, chain, sources) {
-            platform_items(ty, &mut items);
+            platform_items(ty, sources.platform_name_preference(), &mut items);
         } else if !completion_metadata::called_members(chain, sources, &mut items) {
             let resolver = ModuleReturnResolver {
                 sources,
@@ -437,22 +512,34 @@ fn names_in_scope(
             recommendation,
         });
     }
+    let preference = sources.platform_name_preference();
     for kind in metadata_manager_kinds() {
-        // English first, then the Russian name code uses.
-        if let Some(name) = metadata_collection_names(kind).and_then(|names| names.get(1)) {
-            items.push(name, CompletionKind::Property, 4, None, None);
+        if let Some([english, russian, ..]) = metadata_collection_names(kind) {
+            items.platform_pair(
+                (russian, english),
+                CompletionKind::Property,
+                4,
+                None,
+                preference,
+            );
         }
     }
     for member in sources.platform_members() {
-        let (kind, detail) = if member.method {
-            (
-                CompletionKind::Function,
-                Some(format!("{}({})", member.name, member.parameters.join(", "))),
-            )
+        let kind = if member.method {
+            CompletionKind::Function
         } else {
-            (CompletionKind::Property, None)
+            CompletionKind::Property
         };
-        items.push(&member.name, kind, 5, detail, None);
+        items.platform_pair(
+            (
+                &member.name,
+                member.english_name.as_deref().unwrap_or_default(),
+            ),
+            kind,
+            5,
+            member.method.then_some(member.parameters.as_slice()),
+            preference,
+        );
     }
 }
 
@@ -476,7 +563,7 @@ fn members_of(
                 .assigned_constructor(offset, single)
                 .and_then(|name| catalog.type_by_name(&name))
         }) {
-            platform_items(ty, items);
+            platform_items(ty, sources.platform_name_preference(), items);
         }
         return;
     }
@@ -492,7 +579,7 @@ fn members_of(
             .assigned_constructor(offset, single)
             .and_then(|name| catalog.type_by_name(&name))
     }) {
-        platform_items(ty, items);
+        platform_items(ty, sources.platform_name_preference(), items);
         return;
     }
     let lower = single.to_lowercase();
@@ -561,10 +648,19 @@ fn platform_member_type<'a>(
     catalog.type_by_id(id)
 }
 
-fn platform_items(ty: &PlatformType, items: &mut Items) {
+fn platform_items(
+    ty: &PlatformType,
+    preference: Option<PlatformNamePreference>,
+    items: &mut Items,
+) {
     for method in &ty.methods {
-        items.push(&method.ru, CompletionKind::Method, 0, None, None);
-        items.push(&method.en, CompletionKind::Method, 0, None, None);
+        items.platform_pair(
+            (&method.ru, &method.en),
+            CompletionKind::Method,
+            0,
+            None,
+            preference,
+        );
     }
     for property in &ty.properties {
         if completion_metadata::placeholder(&property.ru)
@@ -572,8 +668,13 @@ fn platform_items(ty: &PlatformType, items: &mut Items) {
         {
             continue;
         }
-        items.push(&property.ru, CompletionKind::Property, 1, None, None);
-        items.push(&property.en, CompletionKind::Property, 1, None, None);
+        items.platform_pair(
+            (&property.ru, &property.en),
+            CompletionKind::Property,
+            1,
+            None,
+            preference,
+        );
     }
 }
 

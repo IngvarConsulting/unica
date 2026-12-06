@@ -86,6 +86,7 @@ fn completion_at(
     host.call(
         session,
         V5LspCall::Completion {
+            locale: None,
             uri: BODY_URI.into(),
             position: V5LspPosition { line, character },
         },
@@ -207,6 +208,7 @@ fn a_cancelled_completion_gives_no_list() {
     let outcome = host.call(
         &session,
         V5LspCall::Completion {
+            locale: None,
             uri: BODY_URI.into(),
             position: V5LspPosition {
                 line: 0,

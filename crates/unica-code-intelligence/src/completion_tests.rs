@@ -3,6 +3,7 @@ use super::*;
 struct FixtureSources {
     platform: Vec<PlatformMember>,
     catalog: Option<PlatformCatalog>,
+    preference: Option<PlatformNamePreference>,
     stale: bool,
     form: bool,
 }
@@ -10,6 +11,10 @@ struct FixtureSources {
 impl CompletionSources for FixtureSources {
     fn platform_members(&self) -> &[PlatformMember] {
         &self.platform
+    }
+
+    fn platform_name_preference(&self) -> Option<PlatformNamePreference> {
+        self.preference
     }
 
     fn platform_catalog(&self) -> Option<&PlatformCatalog> {
@@ -114,11 +119,13 @@ const OBJECT_MODULE: &str = "Перем МодульнаяПеременная;
 fn sources() -> FixtureSources {
     FixtureSources {
         platform: vec![PlatformMember {
+            english_name: None,
             name: "Сообщить".to_owned(),
             method: true,
             parameters: vec!["ТекстСообщения".to_owned(), "Статус".to_owned()],
         }],
         catalog: None,
+        preference: None,
         stale: false,
         form: false,
     }
@@ -498,6 +505,23 @@ fn signature_help_uses_the_live_argument_and_the_resolved_common_module() {
 }
 
 #[test]
+fn completion_ranks_builtin_collections_without_a_catalog() {
+    let mut sources = sources();
+    sources.preference = Some(PlatformNamePreference::ClientLocale(ScriptVariant::English));
+    let text = "Procedure Work(Документы)\nCa\nEndProcedure";
+    let result = completion(text, after(text, "Ca"), &sources).unwrap();
+    let item = |name| result.items.iter().find(|item| item.label == name).unwrap();
+    assert!(item("Catalogs").recommendation.is_none());
+    assert_eq!(
+        item("Справочники").recommendation.unwrap().source,
+        Some("clientLocale")
+    );
+    let user_parameter = item("Документы");
+    assert_eq!(user_parameter.kind, CompletionKind::Variable);
+    assert!(user_parameter.recommendation.is_none());
+}
+
+#[test]
 fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
     use unica_bsl_types::{Method, Property, Signature, TypeRef};
 
@@ -535,6 +559,9 @@ fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
         contexts: vec![],
     };
     let mut sources = sources();
+    sources.preference = Some(PlatformNamePreference::ScriptVariant(
+        ScriptVariant::English,
+    ));
     sources.catalog = Some(PlatformCatalog {
         platform: "fixture".into(),
         generator: 0,
@@ -554,7 +581,7 @@ fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
             ty(
                 "object",
                 "CatalogObject.<Name>",
-                vec![],
+                vec![property("ПометкаУдаления", "DeletionMark", "boolean")],
                 vec![method("Ссылка", "Ref", "ref")],
             ),
             ty(
@@ -599,6 +626,20 @@ fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
             labels(&result)
         );
     }
+    let text = "Процедура Пример()
+    Справочники.Номенклатура.НайтиПоКоду(\"1\").ПолучитьОбъект().
+КонецПроцедуры";
+    let result = completion(&text, after(text, "ПолучитьОбъект()."), &sources).unwrap();
+    let item = |name| result.items.iter().find(|item| item.label == name).unwrap();
+    for (preferred, alternate) in [("Ref", "Ссылка"), ("DeletionMark", "ПометкаУдаления")]
+    {
+        assert!(item(preferred).recommendation.is_none(), "{preferred}");
+        let recommendation = item(alternate).recommendation.unwrap();
+        assert_eq!(recommendation.group, 1, "{alternate}");
+        assert_eq!(recommendation.source, Some("scriptVariant"), "{alternate}");
+    }
+    assert!(item("Артикул").recommendation.is_none());
+
     for expr in [
         "Справочники.Отсутствует.",
         r#"Справочники.Валюты.НайтиПоКоду("1").Неизвестно()."#,

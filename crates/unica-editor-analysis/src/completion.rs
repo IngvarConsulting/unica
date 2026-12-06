@@ -22,6 +22,7 @@ pub struct LspCompletionRequest<'a> {
     pub text: &'a str,
     /// Байт текста, на котором стоит курсор.
     pub offset: usize,
+    pub locale: Option<unica_lsp_contract::protocol::V5LspLocale>,
 }
 
 /// Кандидаты и полнота списка.

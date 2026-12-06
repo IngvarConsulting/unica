@@ -188,6 +188,7 @@ pub enum Phase {
 
 pub struct Session {
     id: V5LspSessionId,
+    locale: Option<unica_lsp_contract::protocol::V5LspLocale>,
     /// The connection that owns the session; it ends the session when it closes.
     anchor: V5DaemonProcessOwner,
     endpoint: V5EndpointRecord,
@@ -451,6 +452,10 @@ impl Frontend {
         );
         self.phase = Phase::Running(Box::new(Session {
             id: session,
+            locale: params
+                .get("locale")
+                .and_then(Value::as_str)
+                .and_then(client_locale),
             endpoint: anchor.control_endpoint(),
             anchor,
             poll_stop,
@@ -466,7 +471,7 @@ impl Frontend {
         Flow::Continue
     }
 
-    fn dispatch(&mut self, id: Value, call: V5LspCall) {
+    fn dispatch(&mut self, id: Value, mut call: V5LspCall) {
         if call
             .document_uri()
             .is_some_and(|uri| self.unsynced.contains(uri))
@@ -481,6 +486,9 @@ impl Frontend {
         let Phase::Running(session) = &self.phase else {
             return;
         };
+        if let V5LspCall::Completion { locale, .. } = &mut call {
+            *locale = session.locale;
+        }
         let key = request_key(&id);
         self.next_request += 1;
         let request = self.next_request;
@@ -1105,7 +1113,20 @@ pub fn position_call(method: &str, params: &Value) -> Option<V5LspCall> {
         "textDocument/definition" => Some(V5LspCall::Definition { uri, position }),
         "textDocument/references" => Some(V5LspCall::References { uri, position }),
         "textDocument/signatureHelp" => Some(V5LspCall::SignatureHelp { uri, position }),
-        "textDocument/completion" => Some(V5LspCall::Completion { uri, position }),
+        "textDocument/completion" => Some(V5LspCall::Completion {
+            uri,
+            position,
+            locale: None,
+        }),
+        _ => None,
+    }
+}
+
+fn client_locale(locale: &str) -> Option<unica_lsp_contract::protocol::V5LspLocale> {
+    use unica_lsp_contract::protocol::V5LspLocale;
+    match locale.split('-').next()?.to_ascii_lowercase().as_str() {
+        "ru" => Some(V5LspLocale::Ru),
+        "en" => Some(V5LspLocale::En),
         _ => None,
     }
 }

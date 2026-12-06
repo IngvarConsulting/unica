@@ -109,6 +109,7 @@ use crate::infrastructure::v13_read_port::{
 };
 use unica_code_intelligence::completion::{
     module_recommendation, ApiBoundary, CommonModuleApi, CompletionRecommendation, ExportedMethod,
+    PlatformNamePreference,
 };
 use unica_metadata::subsystem_topology::{SubsystemCompletionMembership, SubsystemMembershipIndex};
 
@@ -136,6 +137,7 @@ pub(super) struct SessionSources<'a> {
     pub(super) caller_membership: OnceCell<Result<SubsystemCompletionMembership, ViewError>>,
     pub(super) view: LogicalViewReadAuthority<'a>,
     pub(super) dependencies: DependencyModules<'a>,
+    pub(super) platform_name_preference: &'a dyn Fn() -> Option<PlatformNamePreference>,
     pub(super) platform: Arc<PlatformCompletion>,
     pub(super) cancellation: &'a CancellationToken,
     /// A source failed to answer: the list lacks what it would have given.
@@ -262,6 +264,10 @@ impl SessionSources<'_> {
 }
 
 impl CompletionSources for SessionSources<'_> {
+    fn platform_name_preference(&self) -> Option<PlatformNamePreference> {
+        (self.platform_name_preference)()
+    }
+
     fn platform_members(&self) -> &[PlatformMember] {
         &self.platform.globals
     }

@@ -182,6 +182,8 @@ pub enum V5LspCall {
     Completion {
         uri: String,
         position: V5LspPosition,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locale: Option<V5LspLocale>,
     },
     #[serde(rename = "textDocument/signatureHelp")]
     SignatureHelp {
@@ -476,12 +478,22 @@ pub struct V5LspCompletionData {
     pub common_module: Option<String>,
 }
 
+/// Supported primary languages from the LSP client's initialize locale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum V5LspLocale {
+    Ru,
+    En,
+}
+
 /// Стабильная группа выдачи и объяснение для приглушённого кандидата.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct V5LspCompletionRecommendation {
     pub group: u8,
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 /// Элемент дополнения.

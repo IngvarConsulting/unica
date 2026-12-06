@@ -404,8 +404,12 @@ impl LspHost for UnicaLspHost {
             .unwrap_or_else(failed);
         }
         match call {
-            V5LspCall::Completion { uri, position } => {
-                completion_answer(&session, &uri, position, context).unwrap_or_else(failed)
+            V5LspCall::Completion {
+                uri,
+                position,
+                locale,
+            } => {
+                completion_answer(&session, &uri, position, locale, context).unwrap_or_else(failed)
             }
             V5LspCall::SignatureHelp { uri, position } => {
                 signature_answer(&session, &uri, position, context).unwrap_or_else(failed)
@@ -996,6 +1000,7 @@ fn signature_answer(
             module: &asked.module,
             text: &asked.text,
             offset,
+            locale: None,
         },
         context.cancellation(),
     )?;
@@ -1013,6 +1018,7 @@ fn completion_answer(
     session: &RwLock<Session>,
     uri: &str,
     position: V5LspPosition,
+    locale: Option<unica_lsp_contract::protocol::V5LspLocale>,
     context: &LspCallContext,
 ) -> Result<V5LspOutcome, V5LspFailure> {
     let asked = completion_call(&read(session), uri, context)?;
@@ -1033,6 +1039,7 @@ fn completion_answer(
             module: &asked.module,
             text: &asked.text,
             offset,
+            locale,
         },
         context.cancellation(),
     )?;
@@ -1070,6 +1077,7 @@ fn completion_answer(
                 unica_lsp_contract::protocol::V5LspCompletionRecommendation {
                     group: advice.group,
                     reason: advice.reason.to_owned(),
+                    source: advice.source.map(str::to_owned),
                 }
             }),
             kind: match item.kind {

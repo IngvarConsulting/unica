@@ -306,7 +306,7 @@ fn capabilities_follow_what_the_lsp_service_declares() {
         Arc::clone(&host) as Arc<dyn LspHost>,
     );
     let mut editor = Editor::start(&daemon);
-    let initialized = editor.initialize();
+    let initialized = editor.initialize_with_locale(Some("en-US"));
     assert_eq!(
         initialized["result"]["capabilities"],
         json!({
@@ -381,6 +381,24 @@ fn capabilities_follow_what_the_lsp_service_declares() {
             "label": "Сумма", "kind": 2, "sortText": "0сумма",
             "data": {"unicaDocument": "file:///work/a.bsl", "method": "Сумма", "commonModule": null},
         })
+    );
+    let alternate = completion["result"]["items"][1].clone();
+    assert_eq!(
+        alternate,
+        json!({
+            "label": "Свойство", "kind": 10, "sortText": "15свойство",
+            "textEdit": {
+                "newText": "Свойство",
+                "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
+            },
+            "data": {"unicaRecommendation": {
+                "group": 1, "reason": "Другой язык клиента LSP", "source": "clientLocale",
+            }},
+        })
+    );
+    assert_eq!(
+        editor.request("completionItem/resolve", alternate.clone())["result"],
+        alternate
     );
     let resolved = editor.request("completionItem/resolve", item);
     assert_eq!(
@@ -1143,23 +1161,55 @@ impl LspHost for HeldHost {
                     }],
                 };
             }
-            V5LspCall::Completion { uri, .. } => {
-                return V5LspOutcome::CompletionList {
-                    incomplete: true,
-                    items: vec![V5LspCompletionItem {
-                        label: "Сумма".into(),
-                        kind: V5LspCompletionKind::Method,
-                        sort_text: "0сумма".into(),
-                        recommendation: None,
+            V5LspCall::Completion { uri, locale, .. } => {
+                use unica_lsp_contract::protocol::{
+                    V5LspCompletionRecommendation, V5LspLocale, V5LspTextEdit,
+                };
+                let mut items = vec![V5LspCompletionItem {
+                    label: "Сумма".into(),
+                    kind: V5LspCompletionKind::Method,
+                    sort_text: "0сумма".into(),
+                    recommendation: None,
+                    detail: None,
+                    documentation: None,
+                    text_edit: None,
+                    data: Some(V5LspCompletionData {
+                        uri,
+                        method: "Сумма".into(),
+                        common_module: None,
+                    }),
+                }];
+                if locale == Some(V5LspLocale::En) {
+                    items.push(V5LspCompletionItem {
+                        label: "Свойство".into(),
+                        kind: V5LspCompletionKind::Property,
+                        sort_text: "15свойство".into(),
+                        recommendation: Some(V5LspCompletionRecommendation {
+                            group: 1,
+                            reason: "Другой язык клиента LSP".into(),
+                            source: Some("clientLocale".into()),
+                        }),
                         detail: None,
                         documentation: None,
-                        text_edit: None,
-                        data: Some(V5LspCompletionData {
-                            uri,
-                            method: "Сумма".into(),
-                            common_module: None,
+                        text_edit: Some(V5LspTextEdit {
+                            range: V5LspRange {
+                                start: V5LspPosition {
+                                    line: 0,
+                                    character: 0,
+                                },
+                                end: V5LspPosition {
+                                    line: 0,
+                                    character: 1,
+                                },
+                            },
+                            new_text: "Свойство".into(),
                         }),
-                    }],
+                        data: None,
+                    });
+                }
+                return V5LspOutcome::CompletionList {
+                    incomplete: true,
+                    items,
                 };
             }
             V5LspCall::SignatureHelp { .. } => {
@@ -1256,9 +1306,14 @@ impl Editor {
     }
 
     fn initialize(&mut self) -> Value {
+        self.initialize_with_locale(None)
+    }
+
+    fn initialize_with_locale(&mut self, locale: Option<&str>) -> Value {
         let initialized = self.request(
             "initialize",
             json!({
+                "locale": locale,
                 "processId": null,
                 "capabilities": {},
                 "workspaceFolders": [{"uri": "file:///work", "name": "work"}],

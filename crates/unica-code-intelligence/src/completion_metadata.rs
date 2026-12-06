@@ -11,7 +11,7 @@ pub(super) fn collection_items(name: &str, sources: &dyn CompletionSources, item
         .platform_catalog()
         .and_then(|catalog| collection_type(catalog, name))
     {
-        platform_items(ty, items);
+        platform_items(ty, sources.platform_name_preference(), items);
     }
 }
 
@@ -102,15 +102,12 @@ impl<'a> MetadataReceiver<'a> {
     }
 
     fn items(self, sources: &dyn CompletionSources, items: &mut Items) {
-        platform_items(self.ty, items);
-        let Some((kind, object)) = self.owner else {
-            return;
-        };
-        if shows_object_fields(self.ty) {
+        if let Some((kind, object)) = self.owner.filter(|_| shows_object_fields(self.ty)) {
             if let Some(members) = sources.object_members(kind, &object) {
                 super::object_items(&members, 2, items);
             }
         }
+        platform_items(self.ty, sources.platform_name_preference(), items);
     }
 }
 

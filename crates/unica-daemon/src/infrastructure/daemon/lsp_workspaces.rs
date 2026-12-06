@@ -21,7 +21,9 @@ use unica_address::address::QualifiedAddress;
 use unica_address::source_target::MetadataAddress;
 #[cfg(test)]
 use unica_code_intelligence::completion::PlatformMember;
-use unica_code_intelligence::completion::{CompletionMethod, PlatformCompletion};
+use unica_code_intelligence::completion::{
+    CompletionMethod, PlatformCompletion, PlatformNamePreference,
+};
 use unica_code_intelligence::symbols::SymbolRequestContext;
 use unica_diagnostics::model::DiagnosticProviderRegistry;
 use unica_editor_analysis::{
@@ -34,8 +36,9 @@ use unica_editor_analysis::{
 };
 use unica_execution_contract::invocation::SafeIdentityHash;
 use unica_execution_contract::view_error::ViewError;
-use unica_lsp_contract::protocol::V5LspFailure;
+use unica_lsp_contract::protocol::{V5LspFailure, V5LspLocale};
 use unica_refusal::RefusalCode;
+use unica_source_contract::{ScriptVariant, SourceSetKind};
 use unica_work_control::cancellation::CancellationToken;
 use unica_work_control::provider_deadline::ProviderDeadline;
 use unica_workspace::actor::ProviderRootBinding;
@@ -424,6 +427,58 @@ impl ProductCompletion {
         Ok(levels)
     }
 
+    fn platform_name_preference<'a>(
+        &self,
+        source_set: &str,
+        locale: Option<V5LspLocale>,
+        levels: impl FnOnce() -> Result<&'a [Vec<String>], ViewError>,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<PlatformNamePreference>, ViewError> {
+        let (_, binding, artifacts) = self
+            .space
+            .bound(source_set)
+            .map_err(|_| completion_dependency_unavailable())?;
+        let checkpoint = || completion_dependency_checkpoint(cancellation);
+        let read = |binding, artifacts| {
+            self.space
+                .saved_read(binding)
+                .with_artifacts(artifacts)
+                .completion_script_variant(&checkpoint)
+                .map(|variant| variant.map(PlatformNamePreference::ScriptVariant))
+        };
+
+        if !binding.source_kind().is_external() {
+            return read(binding, artifacts);
+        }
+
+        for level in levels()? {
+            let mut configuration = None;
+            for dependency in level {
+                checkpoint()?;
+                let (_, candidate, artifacts) = self
+                    .space
+                    .bound(dependency)
+                    .map_err(|_| completion_dependency_unavailable())?;
+                if candidate.source_kind() == SourceSetKind::Configuration {
+                    if configuration.is_some() {
+                        return Ok(None);
+                    }
+                    configuration = Some((candidate, artifacts));
+                }
+            }
+            if let Some((configuration, artifacts)) = configuration {
+                return read(configuration, artifacts);
+            }
+        }
+
+        Ok(locale.map(|locale| {
+            PlatformNamePreference::ClientLocale(match locale {
+                V5LspLocale::Ru => ScriptVariant::Russian,
+                V5LspLocale::En => ScriptVariant::English,
+            })
+        }))
+    }
+
     fn dependency_module(
         &self,
         session: &str,
@@ -693,6 +748,7 @@ impl ProductCompletion {
             descriptors,
             view,
             dependencies,
+            platform_name_preference: &|| None,
             platform,
             cancellation,
             missed: std::cell::Cell::new(false),
@@ -766,7 +822,25 @@ impl ProductCompletion {
             });
             self.dependency_module_api(readers, name, cancellation, cached_only)
         };
-        let sources = self.sources(
+        let preference = std::cell::OnceCell::new();
+        let platform_name_preference = || {
+            *preference.get_or_init(|| {
+                self.platform_name_preference(
+                    request.source_set,
+                    request.locale,
+                    || {
+                        dependency_levels()
+                            .as_ref()
+                            .map(Vec::as_slice)
+                            .map_err(Clone::clone)
+                    },
+                    cancellation,
+                )
+                .ok()
+                .flatten()
+            })
+        };
+        let mut sources = self.sources(
             request.session,
             request.source_set,
             request.module.module(),
@@ -779,6 +853,7 @@ impl ProductCompletion {
                 api: &dependency_module_api,
             },
         )?;
+        sources.platform_name_preference = &platform_name_preference;
         let value = answer(&sources);
         if !cancellation.is_cancelled() {
             self.warm_module_apis(

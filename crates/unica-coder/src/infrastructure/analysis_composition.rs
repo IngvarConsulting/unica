@@ -160,6 +160,7 @@ pub fn platform_members(
             |member| unica_code_intelligence::completion::PlatformMember {
                 method: member.kind == GlobalContextMemberKind::Method,
                 name: member.name_ru,
+                english_name: member.name_en,
                 parameters: member.parameters,
             },
         )
@@ -197,6 +198,7 @@ pub fn platform_completion(
             .map(|method| PlatformMember {
                 method: true,
                 name: method.ru.clone(),
+                english_name: Some(method.en.clone()),
                 parameters: method
                     .variants
                     .first()
@@ -208,6 +210,7 @@ pub fn platform_completion(
             .chain(global.properties.iter().map(|property| PlatformMember {
                 method: false,
                 name: property.ru.clone(),
+                english_name: Some(property.en.clone()),
                 parameters: Vec::new(),
             }))
             .collect(),
