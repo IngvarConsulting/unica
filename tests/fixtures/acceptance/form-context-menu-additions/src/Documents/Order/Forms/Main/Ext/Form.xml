@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform"
+      xmlns:v8="http://v8.1c.ru/8.1/data/core"
+      xmlns:xs="http://www.w3.org/2001/XMLSchema"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.20">
+  <ChildItems>
+    <UsualGroup name="MainSection" id="70"><ChildItems>
+        <UsualGroup name="RowsPage" id="71"><ChildItems>
+          <Table name="Products" id="2">
+            <ContextMenu name="ProductsMenu" id="30">
+              <ChildItems>
+                <Button name="MenuCopyRows" id="31">
+                  <Type>CommandBarButton</Type>
+                  <CommandName>Form.Command.CopyRows</CommandName>
+                  <ExtendedTooltip name="MenuCopyRowsTooltip" id="71"/>
+                </Button>
+                <Button name="MenuPasteRows" id="32">
+                  <Type>CommandBarButton</Type>
+                  <CommandName>Form.Command.PasteRows</CommandName>
+                  <ExtendedTooltip name="MenuPasteRowsTooltip" id="72"/>
+                </Button>
+                <Button name="MenuSplitRow" id="33">
+                  <Type>CommandBarButton</Type>
+                  <CommandName>Form.Command.SplitRow</CommandName>
+                  <ExtendedTooltip name="MenuSplitRowTooltip" id="73"/>
+                </Button>
+                <Button name="MenuOpenDiscounts" id="34">
+                  <Type>CommandBarButton</Type>
+                  <CommandName>Form.Command.OpenDiscounts</CommandName>
+                  <ExtendedTooltip name="MenuOpenDiscountsTooltip" id="74"/>
+                </Button>
+                <Button name="MenuBundleContents" id="35">
+                  <Type>CommandBarButton</Type>
+                  <CommandName>Form.Command.BundleContents</CommandName>
+                  <ExtendedTooltip name="MenuBundleContentsTooltip" id="75"/>
+                </Button>
+                <ButtonGroup name="SupplyGroup" id="36">
+                  <EnableContentChange>true</EnableContentChange>
+                  <Title>
+                    <v8:item><v8:lang>ru</v8:lang><v8:content>Обеспечение товаров</v8:content></v8:item>
+                    <v8:item><v8:lang>en</v8:lang><v8:content>Supply</v8:content></v8:item>
+                  </Title>
+                  <ToolTip>
+                    <v8:item><v8:lang>en</v8:lang><v8:content>Order's supply</v8:content></v8:item>
+                    <v8:item><v8:lang>ru</v8:lang><v8:content>Обеспечение заказа</v8:content></v8:item>
+                  </ToolTip>
+                  <ChildItems>
+                    <Button name="MenuShip" id="37">
+                      <Type>CommandBarButton</Type>
+                      <CommandName>Form.Command.Ship</CommandName>
+                      <ExtendedTooltip name="MenuShipTooltip" id="77"/>
+                    </Button>
+                    <Button name="MenuReserve" id="38">
+                      <Type>CommandBarButton</Type>
+                      <CommandName>Form.Command.Reserve</CommandName>
+                      <ExtendedTooltip name="MenuReserveTooltip" id="78"/>
+                    </Button>
+                    <Button name="MenuReserveOnReceipt" id="39">
+                      <Type>CommandBarButton</Type>
+                      <CommandName>Form.Command.ReserveOnReceipt</CommandName>
+                      <ExtendedTooltip name="MenuReserveOnReceiptTooltip" id="79"/>
+                    </Button>
+                    <Button name="MenuToSupply" id="40">
+                      <Type>CommandBarButton</Type>
+                      <CommandName>Form.Command.ToSupply</CommandName>
+                      <ExtendedTooltip name="MenuToSupplyTooltip" id="80"/>
+                    </Button>
+                    <Button name="MenuDoNotSupply" id="41">
+                      <Type>CommandBarButton</Type>
+                      <CommandName>Form.Command.DoNotSupply</CommandName>
+                      <ExtendedTooltip name="MenuDoNotSupplyTooltip" id="81"/>
+                    </Button>
+                  </ChildItems>
+                </ButtonGroup>
+                <Button name="MenuShowPartnerItem" id="42">
+                  <Type>CommandBarButton</Type>
+                  <CommandName>Form.Command.ShowPartnerItem</CommandName>
+                  <ExtendedTooltip name="MenuShowPartnerItemTooltip" id="82"/>
+                </Button>
+              </ChildItems>
+            </ContextMenu>
+            <SearchStringAddition name="ProductsSearch" id="14">
+              <AdditionSource><Item>Products</Item><Type>SearchStringRepresentation</Type></AdditionSource>
+              <ContextMenu name="ProductsSearchMenu" id="114"/>
+              <ExtendedTooltip name="ProductsSearchTooltip" id="134"/>
+            </SearchStringAddition>
+            <ViewStatusAddition name="ProductsStatus" id="15">
+              <AdditionSource><Item>Products</Item><Type>ViewStatusRepresentation</Type></AdditionSource>
+              <HorizontalLocation>Left</HorizontalLocation>
+              <ContextMenu name="ProductsStatusMenu" id="115"/>
+              <ExtendedTooltip name="ProductsStatusTooltip" id="135"/>
+            </ViewStatusAddition>
+            <SearchControlAddition name="ProductsControl" id="16">
+              <AdditionSource><Item>Products</Item><Type>SearchControl</Type></AdditionSource>
+              <ContextMenu name="ProductsControlMenu" id="116"/>
+              <ExtendedTooltip name="ProductsControlTooltip" id="136"/>
+            </SearchControlAddition>
+            <ChildItems><InputField name="Column" id="20"><DataPath>Object.Code</DataPath></InputField></ChildItems>
+          </Table>
+        </ChildItems></UsualGroup>
+    </ChildItems></UsualGroup>
+  </ChildItems>
+  <Attributes><Attribute name="Status" id="1"><Type><v8:Type>xs:string</v8:Type></Type></Attribute></Attributes>
+  <Commands>
+    <Command name="CopyRows" id="1"/>
+    <Command name="PasteRows" id="2"/>
+    <Command name="SplitRow" id="3"/>
+    <Command name="OpenDiscounts" id="4"/>
+    <Command name="BundleContents" id="5"/>
+    <Command name="Ship" id="6"/>
+    <Command name="Reserve" id="7"/>
+    <Command name="ReserveOnReceipt" id="8"/>
+    <Command name="ToSupply" id="9"/>
+    <Command name="DoNotSupply" id="10"/>
+    <Command name="ShowPartnerItem" id="11"/>
+  </Commands>
+</Form>

@@ -1,3 +1,4 @@
+use super::form_companions;
 use super::{dropped_by_size, item_identity, place_prop, select_named, selected_scalar_props};
 use crate::domain::node_view::{BranchRef, CollectionView, NodeView, NodeViewData};
 use unica_bsl::projection::EventProjection;
@@ -28,6 +29,8 @@ pub(super) const PAYLOAD_KEYS: &[&str] = &[
     "autoCommandBar",
     "commandBarLocation",
     "conditionalAppearance",
+    "companions",
+    "companionCommands",
     "localizedProperties",
     "localizedLimits",
     "elements",
@@ -97,10 +100,14 @@ pub(super) fn project_form(
     suffix: &[AddressSegment],
     semantic_events: Option<&[EventProjection]>,
 ) -> Result<NodeViewData, ViewError> {
-    if suffix
+    let form = address.prefix(address.segments().len() - suffix.len());
+    if let Some(setting) = suffix
         .first()
-        .is_some_and(|part| part.kind() == NodeKind::Setting)
+        .filter(|part| part.kind() == NodeKind::Setting)
     {
+        if form_companions::is_route(setting) {
+            return form_companions::project(address, &form, payload, payload, &suffix[1..]);
+        }
         return super::form_appearance::project(address, payload, suffix);
     }
     if let Some(events) = semantic_events.filter(|_| {
@@ -154,6 +161,7 @@ pub(super) fn project_form(
         {
             branches.push(BranchRef::new(format!("{address}.Setting"), 1));
         }
+        branches.extend(form_companions::owner_branch(address, payload));
         return Ok(NodeViewData::Node(
             NodeView::new(
                 address.to_string(),
@@ -197,6 +205,9 @@ pub(super) fn project_form(
         )
     })?;
     for (index, segment) in suffix[1..].iter().enumerate() {
+        if kind == NodeKind::Item && form_companions::is_route(segment) {
+            return form_companions::project(address, &form, payload, item, &suffix[index + 2..]);
+        }
         kind = segment.kind();
         values = form_nested_values(item, kind).ok_or_else(|| {
             missing_form_child(
@@ -464,6 +475,11 @@ fn form_node(
             })
             .collect(),
     );
+    if kind == NodeKind::Item {
+        if let Some(branch) = form_companions::owner_branch(address, item) {
+            node = node.with_branch(branch);
+        }
+    }
     node
 }
 
