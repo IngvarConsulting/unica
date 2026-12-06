@@ -26,6 +26,7 @@ mod command_properties;
 mod conditional_appearance;
 mod description_keys;
 mod dynamic_list;
+mod runtime_properties;
 
 pub const FORM_V8_NS: &str = "http://v8.1c.ru/8.1/data/core";
 
@@ -1577,6 +1578,7 @@ pub fn parse_form_info_xml(
         support,
         support_details: None,
         properties,
+        runtime_properties: runtime_properties::read(root),
         events: event_evidence.events,
         auto_command_bar,
         command_bar_location,
