@@ -567,6 +567,54 @@ fn diagnostics_run_checks_own_findings_and_its_analysis_of_the_saved_module() {
     );
 }
 
+/// rule: INV.LSP.PARTIAL-ANSWERS
+#[test]
+fn diagnostics_report_unavailable_analysis_for_incomplete_common_module_metadata() {
+    use unica_lsp_contract::protocol::V5LspIncompleteReason;
+
+    let _reset = ResetDiagnosticOverride;
+    let (provider, analyzer) =
+        unica_coder::infrastructure::analysis_composition::diagnostics_probe::recording_provider();
+    crate::infrastructure::application_ports::DIAGNOSTIC_PROVIDER_OVERRIDE
+        .with(|slot| *slot.borrow_mut() = Some(provider));
+    let workspace = diagnosed_workspace();
+    let descriptor = workspace.path().join("src/CommonModules/Main.xml");
+    let complete = fs::read_to_string(&descriptor).unwrap();
+    let incomplete = complete.replace("<ExternalConnection>false</ExternalConnection>", "");
+    assert_ne!(incomplete, complete);
+    fs::write(descriptor, incomplete).unwrap();
+    let (host, _workspaces) = service();
+    let editor = V5LspSessionId::new();
+    host.open(
+        &editor,
+        &[folder(workspace.path(), "Work")],
+        client(),
+        soon(),
+    )
+    .unwrap();
+
+    for _ in 0..2 {
+        let answer = ask(
+            &host,
+            &editor,
+            V5LspCall::Diagnostic {
+                uri: BODY_URI.into(),
+            },
+        );
+        let V5LspOutcome::Diagnostics { items } = answer else {
+            panic!("not a diagnostic report: {answer:?}");
+        };
+        assert_eq!(items.len(), 2, "{items:?}");
+        assert_eq!(items[0].code, "VariableDeclarationPlacement");
+        assert_eq!(items[1].code, "unica.diagnostics_incomplete");
+        assert_eq!(
+            items[1].reasons,
+            [V5LspIncompleteReason::AnalyzerUnavailable]
+        );
+    }
+    assert!(analyzer.timeouts().is_empty());
+}
+
 /// The editor's analysis comes from the resident analyzer, asked for every
 /// level of finding: opening the folder brings the resident up, and a
 /// document asked about while its database builds is answered once it is
