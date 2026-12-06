@@ -190,6 +190,116 @@ fn public_document_numerator_remove_refuses_references_and_preserves_neighbors()
     mcp.finish();
 }
 
+/// rule: INV.WIRE.V13-CAN-DICTIONARY
+/// rule: INV.WIRE.APPLY-REQUIRES-THE-FENCE
+#[test]
+fn public_session_parameter_remove_checks_role_restrictions_and_preserves_code() {
+    let root = tempfile::tempdir().unwrap();
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/formats/platform_xml/2.20/empty_configuration"),
+        root.path(),
+    );
+    let source = root.path().join("src");
+    std::fs::create_dir_all(source.join("Ext")).unwrap();
+    std::fs::write(
+        source.join("Ext/SessionModule.bsl"),
+        "Процедура УстановкаПараметровСеанса(ИменаПараметровСеанса)\r\n\tПараметрыСеанса.TemporaryParameter = \"\";\r\nКонецПроцедуры\r\n",
+    )
+    .unwrap();
+    let mut mcp = McpProcess::start(root.path());
+    initialize_body_mcp(&mut mcp);
+    let setup = mcp.completed_tool_call(call_tool(
+        100,
+        "unica.apply",
+        json!({"at":"main:Configuration","ops":[
+            {"op":"role.create","args":{"values":{"name":"Reader"}}},
+            {"op":"object.create","args":{"values":{"kind":"Catalog","name":"Existing"}}}
+        ]}),
+    ));
+    assert_eq!(setup["ok"], true, "{setup:#}");
+    let setup = execute(&mut mcp, 101, &setup);
+    assert_eq!(setup["data"]["mode"], "published", "{setup:#}");
+    let rights = source.join("Roles/Reader/Ext/Rights.xml");
+    let rights_fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../tests/fixtures/acceptance/workspace-role-local-eol/src/Roles/Reader/Ext/Rights.xml",
+    );
+    let safe_rights = std::fs::read_to_string(rights_fixture)
+        .unwrap()
+        .replace("ГДЕ ИСТИНА", "ГДЕ &amp;TemporaryParameterSuffix = ИСТИНА");
+    std::fs::write(&rights, &safe_rights).unwrap();
+    let original = snapshot(&source);
+    let create = mcp.completed_tool_call(call_tool(
+        2,
+        "unica.apply",
+        json!({"at":"main:Configuration","ops":[{"op":"object.create","args":{"values":{"kind":"SessionParameter","name":"TemporaryParameter"}}}]}),
+    ));
+    assert_eq!(create["ok"], true, "{create:#}");
+    let created = execute(&mut mcp, 3, &create);
+    assert_eq!(created["data"]["mode"], "published", "{created:#}");
+    assert!(source
+        .join("SessionParameters/TemporaryParameter.xml")
+        .is_file());
+
+    let at = "main:SessionParameter.TemporaryParameter";
+    let can = mcp.completed_tool_call(call_tool(
+        4,
+        "unica.view",
+        json!({"at":format!("{at}.Can.object.remove")}),
+    ));
+    assert_eq!(can["data"]["props"]["op"], "object.remove", "{can:#}");
+    let request = json!({"at":at,"ops":[{"op":"object.remove","args":{}}]});
+    std::fs::write(
+        &rights,
+        safe_rights.replace(
+            "&amp;TemporaryParameterSuffix",
+            "&amp;temporary<!-- -->parameter",
+        ),
+    )
+    .unwrap();
+    let blocked = snapshot(&source);
+    let refused = mcp.completed_tool_call(call_tool(5, "unica.apply", request.clone()));
+    assert_eq!(
+        refused["diagnostics"][0]["code"], "invalid_state",
+        "{refused:#}"
+    );
+    assert!(
+        refused["diagnostics"][0]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("`main:Role.Reader` → Rights")),
+        "{refused:#}"
+    );
+    assert!(
+        refused["data"].get("executionToken").is_none(),
+        "{refused:#}"
+    );
+    assert_eq!(snapshot(&source), blocked);
+    std::fs::write(&rights, safe_rights).unwrap();
+
+    let before = snapshot(&source);
+    let plan = mcp.completed_tool_call(call_tool(6, "unica.apply", request));
+    assert_eq!(plan["data"]["mode"], "preview", "{plan:#}");
+    let warning = &plan["warnings"][0];
+    assert_eq!(warning["code"], "code_references", "{plan:#}");
+    assert_eq!(warning["count"], 1, "{plan:#}");
+    assert_eq!(warning["references"][0]["line"], 2, "{plan:#}");
+    assert_eq!(snapshot(&source), before);
+    let removed = execute(&mut mcp, 7, &plan);
+    assert_eq!(removed["data"]["mode"], "published", "{removed:#}");
+    assert_eq!(removed["changed"][0]["at"], at, "{removed:#}");
+    let mut after = snapshot(&source);
+    after.retain(|_, bytes| bytes.is_some());
+    let mut original = original;
+    original.retain(|_, bytes| bytes.is_some());
+    assert_eq!(after, original);
+    let missing = mcp.completed_tool_call(call_tool(8, "unica.view", json!({"at":at})));
+    assert_eq!(
+        missing["diagnostics"][0]["code"], "not_found",
+        "{missing:#}"
+    );
+    mcp.finish();
+}
+
 fn member_range(text: &str, leaf: &str, name: &str) -> std::ops::Range<usize> {
     let body = text.trim_start_matches('\u{feff}');
     let shift = text.len() - body.len();
