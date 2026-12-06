@@ -127,6 +127,7 @@ pub(super) struct DependencyModules<'a> {
 pub(super) struct SessionSources<'a> {
     pub(super) source_set: &'a str,
     pub(super) is_external: bool,
+    pub(super) locale: Option<unica_lsp_contract::protocol::V5LspLocale>,
     /// The module being edited.
     pub(super) module: &'a str,
     /// Read on the first question about metadata names.
@@ -267,7 +268,21 @@ impl SessionSources<'_> {
     }
 }
 
+pub(super) fn display_language(
+    locale: Option<unica_lsp_contract::protocol::V5LspLocale>,
+) -> Option<unica_source_contract::ScriptVariant> {
+    use unica_lsp_contract::protocol::V5LspLocale;
+    use unica_source_contract::ScriptVariant;
+    locale.map(|locale| match locale {
+        V5LspLocale::Ru => ScriptVariant::Russian,
+        V5LspLocale::En => ScriptVariant::English,
+    })
+}
+
 impl CompletionSources for SessionSources<'_> {
+    fn display_language(&self) -> Option<unica_source_contract::ScriptVariant> {
+        display_language(self.locale)
+    }
     fn platform_name_preference(&self) -> Option<PlatformNamePreference> {
         (self.platform_name_preference)()
     }

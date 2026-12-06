@@ -257,6 +257,7 @@ fn an_item_names_its_method_and_resolves_its_description() {
         method,
         CompletionMethod {
             platform_owner: None,
+            applied_owner: None,
             name: "Метод".to_owned(),
             common_module: Some("ОбщМод".to_owned()),
         }
@@ -269,6 +270,7 @@ fn an_item_names_its_method_and_resolves_its_description() {
     // A module's own method is found whether exported or not.
     let own = CompletionMethod {
         platform_owner: None,
+        applied_owner: None,
         name: "Пересчитать".to_owned(),
         common_module: None,
     };
@@ -855,16 +857,82 @@ fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
         .0;
     assert_eq!(hover.detail.as_deref(), Some("СправочникОбъект.Банки"));
     let catalog = sources.platform_catalog().unwrap();
-    let docs =
-        platform_documentation(Some(catalog), &[], "catalog/object", "ПометкаУдаления").unwrap();
+    let docs = platform_documentation(
+        Some(catalog),
+        &[],
+        "catalog/object",
+        "ПометкаУдаления",
+        None,
+        None,
+    )
+    .unwrap();
     assert_eq!(docs.detail.as_deref(), Some("ПометкаУдаления: Boolean"));
     assert_eq!(
         docs.description.as_deref(),
         Some("Пометка удаления объекта.")
     );
-    let docs = platform_documentation(Some(catalog), &[], "catalog/object", "Записать").unwrap();
+    let docs = platform_documentation(Some(catalog), &[], "catalog/object", "Записать", None, None)
+        .unwrap();
     assert_eq!(docs.detail.as_deref(), Some("Записать()"));
     assert_eq!(docs.description.as_deref(), Some("Записывает объект."));
+    let types = |owner, name, object, language| {
+        platform_documentation(
+            Some(catalog),
+            &[],
+            owner,
+            name,
+            Some(object),
+            Some(language),
+        )
+        .unwrap()
+        .detail
+        .unwrap()
+    };
+    assert_eq!(
+        types(
+            "catalog/manager",
+            "СоздатьЭлемент",
+            "Банки",
+            ScriptVariant::Russian
+        ),
+        "СоздатьЭлемент() → СправочникОбъект.Банки",
+    );
+    assert_eq!(
+        types(
+            "catalog/ref",
+            "ПолучитьОбъект",
+            "Банки",
+            ScriptVariant::Russian
+        ),
+        "ПолучитьОбъект() → СправочникОбъект.Банки",
+    );
+    assert_eq!(
+        types(
+            "document/manager",
+            "CreateDocument",
+            "Заказ",
+            ScriptVariant::English
+        ),
+        "CreateDocument() → DocumentObject.Заказ",
+    );
+    assert_eq!(
+        types(
+            "catalog/object",
+            "DeletionMark",
+            "Банки",
+            ScriptVariant::Russian
+        ),
+        "DeletionMark: Булево",
+    );
+    assert_eq!(
+        types(
+            "catalog/object",
+            "ПометкаУдаления",
+            "Банки",
+            ScriptVariant::English
+        ),
+        "ПометкаУдаления: Boolean",
+    );
 
     for (expr, expected) in [
         ("Справочники.", "Номенклатура"),

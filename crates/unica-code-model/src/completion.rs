@@ -24,6 +24,8 @@ pub struct CompletionMethod {
     pub common_module: Option<String>,
     /// Catalog type ID for a platform member, including properties.
     pub platform_owner: Option<String>,
+    /// Concrete metadata object when the catalog type is a template.
+    pub applied_owner: Option<String>,
 }
 
 /// A candidate ranked below ordinary completion items.

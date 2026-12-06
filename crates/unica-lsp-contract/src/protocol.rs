@@ -512,6 +512,8 @@ pub struct V5LspTextEdit {
 pub struct V5LspCompletionData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platform_owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied_owner: Option<String>,
     pub uri: String,
     pub method: String,
     /// Общий модуль, который экспортирует метод; иначе метод самого модуля.

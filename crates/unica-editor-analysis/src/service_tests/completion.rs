@@ -54,6 +54,7 @@ impl LspCompletion for ScriptedCompletion {
                         detail: Some("Пересчитать()".into()),
                         method: Some(CompletionMethod {
                             platform_owner: None,
+                            applied_owner: None,
                             name: "Пересчитать".into(),
                             common_module: None,
                         }),
@@ -71,6 +72,7 @@ impl LspCompletion for ScriptedCompletion {
         _: &str,
         module: &crate::ModuleDocument,
         method: &CompletionMethod,
+        _: Option<unica_lsp_contract::protocol::V5LspLocale>,
         _: &unica_work_control::cancellation::CancellationToken,
     ) -> Option<crate::ResolvedDocumentation> {
         (module.module() == "main:CommonModule.Main" && method.name == "Пересчитать").then(|| {
@@ -149,6 +151,7 @@ fn completion_asks_about_the_buffer_and_replaces_the_typed_name() {
         items[1].data,
         Some(V5LspCompletionData {
             platform_owner: None,
+            applied_owner: None,
             uri: BODY_URI.into(),
             method: "Пересчитать".into(),
             common_module: None,

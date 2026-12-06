@@ -743,6 +743,7 @@ impl ProductCompletion {
         Ok(SessionSources {
             source_set,
             is_external: binding.source_kind().is_external(),
+            locale: None,
             module,
             registrations: std::cell::OnceCell::new(),
             memberships: std::cell::OnceCell::new(),
@@ -858,6 +859,7 @@ impl ProductCompletion {
             },
         )?;
         sources.platform_name_preference = &platform_name_preference;
+        sources.locale = request.locale;
         let value = answer(&sources);
         if !cancellation.is_cancelled() {
             self.warm_module_apis(
@@ -933,6 +935,8 @@ impl LspCompletion for ProductCompletion {
                             &platform.globals,
                             owner,
                             &method.name,
+                            method.applied_owner.as_deref(),
+                            sources.display_language(),
                         )?;
                         detail = resolved.detail.or(detail);
                         description = resolved.description;
@@ -946,7 +950,9 @@ impl LspCompletion for ProductCompletion {
                         } else {
                             request.text
                         };
-                        if let Some(resolved) = method_documentation(text, method) {
+                        if let Some(resolved) =
+                            method_documentation(text, method, sources.display_language())
+                        {
                             detail = resolved.detail.or(detail);
                             description = resolved.description;
                         }
@@ -976,6 +982,8 @@ impl LspCompletion for ProductCompletion {
         &self,
         owner: &str,
         label: &str,
+        applied_owner: Option<&str>,
+        locale: Option<V5LspLocale>,
     ) -> Option<unica_editor_analysis::ResolvedDocumentation> {
         let platform = self.platform()?;
         let docs = unica_code_intelligence::completion::platform_documentation(
@@ -983,6 +991,8 @@ impl LspCompletion for ProductCompletion {
             &platform.globals,
             owner,
             label,
+            applied_owner,
+            super::lsp_completion::display_language(locale),
         )?;
         Some(unica_editor_analysis::ResolvedDocumentation {
             detail: docs.detail,
@@ -1097,6 +1107,7 @@ impl LspCompletion for ProductCompletion {
         source_set: &str,
         module: &ModuleDocument,
         method: &CompletionMethod,
+        locale: Option<V5LspLocale>,
         cancellation: &CancellationToken,
     ) -> Option<unica_editor_analysis::ResolvedDocumentation> {
         use unica_code_intelligence::completion::CompletionSources;
@@ -1130,7 +1141,11 @@ impl LspCompletion for ProductCompletion {
                 .module_text(&QualifiedAddress::parse(module.module()).ok()?)
                 .ok()?,
         };
-        let docs = unica_code_intelligence::completion::method_documentation(&text, method)?;
+        let docs = unica_code_intelligence::completion::method_documentation(
+            &text,
+            method,
+            super::lsp_completion::display_language(locale),
+        )?;
         Some(unica_editor_analysis::ResolvedDocumentation {
             detail: docs.detail,
             documentation: docs.description,

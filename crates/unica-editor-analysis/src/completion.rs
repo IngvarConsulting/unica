@@ -72,7 +72,13 @@ pub trait LspCompletion: Send + Sync {
         Ok(None)
     }
 
-    fn resolve_platform(&self, _owner: &str, _label: &str) -> Option<ResolvedDocumentation> {
+    fn resolve_platform(
+        &self,
+        _owner: &str,
+        _label: &str,
+        _applied_owner: Option<&str>,
+        _locale: Option<unica_lsp_contract::protocol::V5LspLocale>,
+    ) -> Option<ResolvedDocumentation> {
         None
     }
 
@@ -100,6 +106,7 @@ pub trait LspCompletion: Send + Sync {
         source_set: &str,
         module: &crate::ModuleDocument,
         method: &CompletionMethod,
+        locale: Option<unica_lsp_contract::protocol::V5LspLocale>,
         cancellation: &CancellationToken,
     ) -> Option<ResolvedDocumentation>;
 }

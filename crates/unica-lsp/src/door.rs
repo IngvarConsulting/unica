@@ -430,13 +430,17 @@ impl Frontend {
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
         ));
+        let locale = params
+            .get("locale")
+            .and_then(Value::as_str)
+            .and_then(client_locale);
         let opened = self
             .client
             .connect_peer_before(deadline)
             .map_err(|error| V5LspExchangeError::Transport(error.to_string()))
             .and_then(|mut anchor| {
                 let (session, opening) =
-                    anchor.lsp_open_before(workspace_folders(params), refresh, deadline)?;
+                    anchor.lsp_open_before(workspace_folders(params), refresh, locale, deadline)?;
                 Ok((anchor, session, opening))
             });
         let (anchor, session, opening) = match opened {
@@ -462,10 +466,7 @@ impl Frontend {
         );
         self.phase = Phase::Running(Box::new(Session {
             id: session,
-            locale: params
-                .get("locale")
-                .and_then(Value::as_str)
-                .and_then(client_locale),
+            locale,
             endpoint: anchor.control_endpoint(),
             anchor,
             poll_stop,
@@ -985,6 +986,9 @@ pub fn completion_item_json(item: &V5LspCompletionItem) -> Value {
         if let Some(owner) = &data.platform_owner {
             json["data"]["platformOwner"] = json!(owner);
         }
+        if let Some(owner) = &data.applied_owner {
+            json["data"]["appliedOwner"] = json!(owner);
+        }
     }
     if let Some(recommendation) = &item.recommendation {
         json["data"]["unicaRecommendation"] = json!(recommendation);
@@ -1020,6 +1024,10 @@ pub fn completion_item(params: &Value) -> Option<V5LspCompletionItem> {
             })
         }),
         data: Some(V5LspCompletionData {
+            applied_owner: data
+                .get("appliedOwner")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             platform_owner: data
                 .get("platformOwner")
                 .and_then(Value::as_str)

@@ -11,7 +11,7 @@ pub(super) fn collection_items(name: &str, sources: &dyn CompletionSources, item
         .platform_catalog()
         .and_then(|catalog| collection_type(catalog, name))
     {
-        platform_items(ty, sources.platform_name_preference(), items);
+        platform_items(ty, None, sources, items);
     }
 }
 
@@ -94,12 +94,13 @@ impl<'a> TypedReceiver<'a> {
     }
 
     pub(super) fn items(self, sources: &dyn CompletionSources, items: &mut Items) {
-        if let Some((kind, object)) = self.owner.filter(|_| shows_object_fields(self.ty)) {
-            if let Some(members) = sources.object_members(kind, &object) {
+        let applied_name = self.owner.as_ref().map(|(_, name)| name.as_str());
+        if let Some((kind, object)) = self.owner.as_ref().filter(|_| shows_object_fields(self.ty)) {
+            if let Some(members) = sources.object_members(kind, object) {
                 super::object_items(&members, 2, items);
             }
         }
-        platform_items(self.ty, sources.platform_name_preference(), items);
+        platform_items(self.ty, applied_name, sources, items);
     }
 }
 
@@ -135,7 +136,7 @@ fn is_applied_template(ty: &PlatformType) -> bool {
     ty.en.contains(".<") || ty.ru.contains(".<")
 }
 
-fn template_family(ty: &PlatformType) -> Option<&str> {
+pub(super) fn template_family(ty: &PlatformType) -> Option<&str> {
     ty.id.rsplit_once('/').map(|(parent, _)| parent)
 }
 

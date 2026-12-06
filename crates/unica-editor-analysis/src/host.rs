@@ -964,6 +964,7 @@ struct CompletionCall {
     module: ModuleDocument,
     text: String,
     completion: Arc<dyn LspCompletion>,
+    locale: Option<unica_lsp_contract::protocol::V5LspLocale>,
 }
 
 fn completion_call(
@@ -988,6 +989,7 @@ fn completion_call(
         session: session.documents.session().to_owned(),
         source_set: location.source_set,
         completion: Arc::clone(&space.completion),
+        locale: session.client.locale(),
         module,
     })
 }
@@ -1016,7 +1018,7 @@ fn hover_answer(
             module: &asked.module,
             text: &asked.text,
             offset,
-            locale: None,
+            locale: asked.locale,
         },
         context.cancellation(),
     )?;
@@ -1054,7 +1056,7 @@ fn semantic_tokens_answer(
             module: &asked.module,
             text: &asked.text,
             offset: 0,
-            locale: None,
+            locale: asked.locale,
         },
         context.cancellation(),
     )?;
@@ -1088,7 +1090,7 @@ fn signature_answer(
             module: &asked.module,
             text: &asked.text,
             offset,
-            locale: None,
+            locale: asked.locale,
         },
         context.cancellation(),
     )?;
@@ -1127,7 +1129,7 @@ fn completion_answer(
             module: &asked.module,
             text: &asked.text,
             offset,
-            locale,
+            locale: locale.or(asked.locale),
         },
         context.cancellation(),
     )?;
@@ -1184,6 +1186,7 @@ fn completion_answer(
             }),
             data: item.method.map(|method| V5LspCompletionData {
                 platform_owner: method.platform_owner,
+                applied_owner: method.applied_owner,
                 uri: uri.to_owned(),
                 method: method.name,
                 common_module: method.common_module,
@@ -1228,11 +1231,14 @@ fn resolve_item(
             session.documents.session().to_owned(),
             location.source_set,
             module,
+            session.client.locale(),
         )
     };
-    let (completion, session, source_set, module) = asked;
+    let (completion, session, source_set, module, locale) = asked;
     if let Some(owner) = &data.platform_owner {
-        if let Some(resolved) = completion.resolve_platform(owner, &data.method) {
+        if let Some(resolved) =
+            completion.resolve_platform(owner, &data.method, data.applied_owner.as_deref(), locale)
+        {
             item.detail = resolved.detail.or(item.detail);
             item.documentation = resolved.documentation;
         }
@@ -1240,6 +1246,7 @@ fn resolve_item(
     }
     let method = CompletionMethod {
         platform_owner: None,
+        applied_owner: None,
         name: data.method.clone(),
         common_module: data.common_module.clone(),
     };
@@ -1248,6 +1255,7 @@ fn resolve_item(
         &source_set,
         &module,
         &method,
+        locale,
         context.cancellation(),
     ) {
         item.detail = resolved.detail.or(item.detail);
