@@ -591,13 +591,15 @@ pub fn hover_candidate(
             name: name.clone(),
             call: false,
         };
-        if let Some(receiver) =
-            typed_chain(&parsed, range.start, &[root], sources, MAX_INFERENCE_DEPTH)
-        {
-            let ty = receiver.type_name();
-            if !ty.is_empty() {
-                item.detail = Some(ty);
-            }
+        let inferred = typed_chain(&parsed, range.start, &[root], sources, MAX_INFERENCE_DEPTH)
+            .map(|receiver| receiver.type_name())
+            .filter(|name| !name.is_empty())
+            .or_else(|| {
+                let (assignment, call) = parsed.visible_assigned_receiver(range.start, name)?;
+                documented_call_type(&parsed, assignment, &call, sources)
+            });
+        if inferred.is_some() {
+            item.detail = inferred;
         }
     }
     Some((item, range.clone()))
@@ -853,6 +855,40 @@ pub(crate) fn has_variable_binding(parsed: &ParsedModule<'_>, offset: usize, nam
             .any(|local| same_name(local, name))
 }
 
+fn documented_function_type(method: &EditorSymbol) -> Option<String> {
+    if method.kind != EditorSymbolKind::Function {
+        return None;
+    }
+    let doc = unica_bsl_types::doc_comment::parse(method.description.as_deref()?);
+    let [name] = doc.returns.parsed()?.types.as_slice() else {
+        return None;
+    };
+    Some(name.clone())
+}
+
+fn documented_call_type(
+    parsed: &ParsedModule<'_>,
+    offset: usize,
+    chain: &[ReceiverSegment],
+    sources: &dyn CompletionSources,
+) -> Option<String> {
+    let method = match chain {
+        [call] if call.call => find_method(&parsed.editor_symbols(), &call.name, false)?,
+        [module, call]
+            if !module.call && call.call && !has_variable_binding(parsed, offset, &module.name) =>
+        {
+            let name = sources
+                .metadata_names("CommonModule")
+                .into_iter()
+                .find(|name| unica_bsl_parser::symbols::same_name(name, &module.name))?;
+            let text = sources.common_module_text(&name)?;
+            find_method(&parse(&text).editor_symbols(), &call.name, true)?
+        }
+        _ => return None,
+    };
+    documented_function_type(&method)
+}
+
 fn typed_chain<'a>(
     parsed: &ParsedModule<'_>,
     offset: usize,
@@ -868,15 +904,20 @@ fn typed_chain<'a>(
     let catalog = sources.platform_catalog()?;
     let (root, steps) = chain.split_first()?;
     let mut receiver = if root.call {
-        if find_method(&parsed.editor_symbols(), &root.name, false).is_some() {
-            return None;
+        if let Some(method) = find_method(&parsed.editor_symbols(), &root.name, false) {
+            let documented_type = documented_function_type(&method)?;
+            TypedReceiver {
+                ty: catalog.type_by_name(&documented_type)?,
+                owner: None,
+            }
+        } else {
+            let global = catalog.type_by_id("objects/Global context")?;
+            TypedReceiver {
+                ty: global,
+                owner: None,
+            }
+            .follow(catalog, &root.name, true)?
         }
-        let global = catalog.type_by_id("objects/Global context")?;
-        TypedReceiver {
-            ty: global,
-            owner: None,
-        }
-        .follow(catalog, &root.name, true)?
     } else {
         let assigned = parsed.visible_assignment(offset, &root.name);
         if let Some((start, collection)) = parsed
@@ -918,7 +959,14 @@ fn typed_chain<'a>(
             return TypedReceiver::resolve(
                 chain.iter().map(|step| (step.name.as_str(), step.call)),
                 sources,
-            );
+            )
+            .or_else(|| {
+                let documented_type = documented_call_type(parsed, offset, chain, sources)?;
+                Some(TypedReceiver {
+                    ty: catalog.type_by_name(&documented_type)?,
+                    owner: None,
+                })
+            });
         }
     };
     for step in steps {

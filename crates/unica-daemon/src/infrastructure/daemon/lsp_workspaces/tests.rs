@@ -885,6 +885,8 @@ fn semantic_tokens_and_hover_read_the_open_buffer() {
         "//   * Код - Строка - код получателя.",
         "Процедура Тест(Данные)",
         "Код = \"😀Код\"; Данные.Код = СтрДлина(Код); Main.Посчитать(Код);",
+        "Результат = Посчитать(Код);",
+        "Проверка = Результат;",
         "КонецПроцедуры",
         "// Возвращает длину.",
         "// Параметры:",
@@ -958,6 +960,13 @@ fn semantic_tokens_and_hover_read_the_open_buffer() {
             "{label}: {answer:?}"
         );
     }
+
+    let result_hover = at(6, "Результат");
+    assert!(
+        matches!(&result_hover, V5LspOutcome::Hover { contents: Some(text), range: Some(_) }
+        if text.contains("Число")),
+        "{result_hover:?}"
+    );
 
     let tokens = || match ask(
         &host,

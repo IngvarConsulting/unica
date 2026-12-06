@@ -314,6 +314,34 @@ EndProcedure"
 }
 
 #[test]
+fn hover_uses_documented_result_of_a_local_function_after_assignment() {
+    let text = r#"// Параметры:
+//   Заказ - Структура:
+//     * Номер - Строка - номер заказа.
+// Возвращаемое значение:
+//   Строка - номер для печати.
+Функция НомерДляПечати(Заказ) Экспорт
+    Возврат Заказ.Номер;
+КонецФункции
+
+Процедура Проверить()
+    Заказ = Новый Структура("Номер", "123");
+    Результат = НомерДляПечати(Заказ);
+    Проверка = Результат;
+    Результат = 1;
+    ПослеПерезаписи = Результат;
+КонецПроцедуры"#;
+    let at = after(text, "Проверка = ");
+    let (item, selected) = hover_candidate(text, at + 1, &sources()).unwrap();
+    assert_eq!(item.detail.as_deref(), Some("Строка"));
+    assert_eq!(&text[selected], "Результат");
+
+    let at = after(text, "ПослеПерезаписи = ");
+    let (item, _) = hover_candidate(text, at + 1, &sources()).unwrap();
+    assert_ne!(item.detail.as_deref(), Some("Строка"));
+}
+
+#[test]
 fn platform_constructor_and_call_chains_use_catalog_types() {
     use unica_bsl_types::{Method, Signature, TypeRef};
     let signature = |returns| Signature {
