@@ -392,7 +392,7 @@ fn capabilities_follow_what_the_lsp_service_declares() {
                 "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
             },
             "data": {"unicaRecommendation": {
-                "group": 1, "reason": "Другой язык клиента LSP", "source": "clientLocale",
+                "group": 1, "reason": "Язык клиента Английский", "source": "clientLocale",
             }},
         })
     );
@@ -1211,7 +1211,7 @@ impl LspHost for HeldHost {
                         sort_text: "15свойство".into(),
                         recommendation: Some(V5LspCompletionRecommendation {
                             group: 1,
-                            reason: "Другой язык клиента LSP".into(),
+                            reason: "Язык клиента Английский".into(),
                             source: Some("clientLocale".into()),
                         }),
                         detail: None,

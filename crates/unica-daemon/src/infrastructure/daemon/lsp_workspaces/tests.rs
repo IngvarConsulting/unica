@@ -737,10 +737,11 @@ fn completion_prioritizes_bilingual_platform_names_by_source() {
             } else {
                 locale == V5LspLocale::Ru
             };
-            let expected_source = if from_configuration {
-                "scriptVariant"
-            } else {
-                "clientLocale"
+            let (expected_source, expected_reason) = match (from_configuration, prefer_russian) {
+                (true, true) => ("scriptVariant", "Встроенный язык Русский"),
+                (true, false) => ("scriptVariant", "Встроенный язык Английский"),
+                (false, true) => ("clientLocale", "Язык клиента Русский"),
+                (false, false) => ("clientLocale", "Язык клиента Английский"),
             };
             let buffer = "Procedure LocalUser()\nСо\nMe\nКод\nEx\nEndProcedure";
             host.notify(
@@ -818,6 +819,7 @@ fn completion_prioritizes_bilingual_platform_names_by_source() {
                     assert!(preferred.recommendation.is_none(), "{uri}");
                     let recommendation = alternate.recommendation.as_ref().unwrap();
                     assert_eq!(recommendation.group, 1, "{uri}");
+                    assert_eq!(recommendation.reason, expected_reason, "{uri}");
                     assert_eq!(
                         recommendation.source.as_deref(),
                         Some(expected_source),

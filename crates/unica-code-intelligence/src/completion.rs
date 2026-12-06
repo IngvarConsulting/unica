@@ -151,11 +151,16 @@ impl PlatformNamePreference {
 
     fn recommendation(self) -> CompletionRecommendation {
         let (source, reason) = match self {
-            Self::ScriptVariant(_) => (
-                "scriptVariant",
-                "Другой вариант встроенного языка конфигурации",
-            ),
-            Self::ClientLocale(_) => ("clientLocale", "Другой язык клиента LSP"),
+            Self::ScriptVariant(ScriptVariant::Russian) => {
+                ("scriptVariant", "Встроенный язык Русский")
+            }
+            Self::ScriptVariant(ScriptVariant::English) => {
+                ("scriptVariant", "Встроенный язык Английский")
+            }
+            Self::ClientLocale(ScriptVariant::Russian) => ("clientLocale", "Язык клиента Русский"),
+            Self::ClientLocale(ScriptVariant::English) => {
+                ("clientLocale", "Язык клиента Английский")
+            }
         };
         CompletionRecommendation {
             group: 1,
