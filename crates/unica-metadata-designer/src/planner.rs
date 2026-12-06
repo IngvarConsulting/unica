@@ -1427,6 +1427,24 @@ fn stage_object_remove<R: MetadataPlanningRead>(
         })?;
         let mut text = text.trim_start_matches('\u{feff}').to_string();
         if let Some((rules, property)) = composition {
+            if kind == "SessionParameter" && property == "Rights" {
+                let (role, _) = meta_remove_referrer(relative);
+                let referenced = crate::remove::role_restrictions_use_session_parameter(
+                    &text, name,
+                )
+                .map_err(|error| {
+                    ApplyPlanError::new(
+                        ApplyPlanErrorKind::InvalidSource,
+                        format!(
+                            "cannot inspect access restrictions in `{source_set}:{role}`: {error}"
+                        ),
+                    )
+                    .at_path(&at_path)
+                })?;
+                if referenced {
+                    metadata_references.push(format!("`{source_set}:{role}` → {property}"));
+                }
+            }
             let result = match (property, kind, removed_uuid.as_deref()) {
                 ("HomePageWorkArea", "CommonForm" | "Role", Some(uuid)) => {
                     crate::remove::remove_home_page_assignments(&text, &qualified, Some(uuid))

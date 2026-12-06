@@ -923,8 +923,35 @@ pub fn meta_remove_ru_manager(obj_type: &str) -> Option<&'static str> {
         "Report" => Some("Отчеты"),
         "DataProcessor" => Some("Обработки"),
         "DocumentJournal" => Some("ЖурналыДокументов"),
+        "SessionParameter" => Some("ПараметрыСеанса"),
         _ => None,
     }
+}
+
+pub(crate) fn role_restrictions_use_session_parameter(
+    text: &str,
+    name: &str,
+) -> Result<bool, roxmltree::Error> {
+    let document = Document::parse(text)?;
+    let name = name.to_lowercase();
+    let referenced = document
+        .descendants()
+        .filter(|node| node.has_tag_name("condition"))
+        .any(|node| {
+            let condition: String = node
+                .children()
+                .filter(Node::is_text)
+                .filter_map(|child| child.text())
+                .collect();
+            condition.split('&').skip(1).any(|parameter| {
+                parameter
+                    .chars()
+                    .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
+                    .flat_map(char::to_lowercase)
+                    .eq(name.chars())
+            })
+        });
+    Ok(referenced)
 }
 
 /// One place outside the removed object that names it.
