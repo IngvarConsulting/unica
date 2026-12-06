@@ -125,6 +125,12 @@ pub struct FormInfoElement {
     /// Damage to one binding does not hide the other or the element itself.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub binding_limits: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observed_kind: Option<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub observed_properties: BTreeMap<String, crate::item_properties::ItemPropertyValue>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub property_limits: Vec<String>,
     /// The element title when it differs from its name; `null` otherwise.
     pub title: Option<String>,
     #[serde(flatten)]
