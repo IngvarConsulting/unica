@@ -575,6 +575,17 @@ fn the_product_service_serves_an_editor_folder_over_the_mcp_workspace_actor() {
         json!({"schemes": ["unica"]})
     );
     assert_eq!(capabilities["textDocumentSync"]["change"], 2);
+    assert_eq!(
+        capabilities["semanticTokensProvider"],
+        json!({
+            "legend": {
+                "tokenTypes": ["namespace", "type", "parameter", "variable", "property", "method",
+                    "keyword", "modifier", "comment", "string", "number"],
+                "tokenModifiers": ["declaration"],
+            },
+            "full": true,
+        })
+    );
     mcp_view(&daemon, &owner, &view_request(workspace.path()));
     assert_eq!(
         daemon.live_workspace_actors(),
@@ -617,6 +628,18 @@ fn the_product_service_serves_an_editor_folder_over_the_mcp_workspace_actor() {
     );
     let open = content(&mut editor);
     assert_eq!(open["text"], "Procedure Buffer() EndProcedure\n");
+    let semantic = editor.request(
+        "textDocument/semanticTokens/full",
+        json!({
+            "textDocument": {"uri": module_uri},
+        }),
+    );
+    assert_eq!(
+        semantic["result"],
+        json!({
+            "data": [0, 0, 9, 6, 0, 0, 10, 6, 5, 1, 0, 9, 12, 6, 0],
+        })
+    );
     assert_ne!(open["rev"], saved["rev"]);
     assert_eq!(
         open["rev"],
@@ -1091,6 +1114,7 @@ impl LspHost for HeldHost {
                 diagnostics: true,
                 completion: true,
                 signature_help: true,
+                semantic_tokens: false,
                 text_document_content: true,
             },
             workspaces: folders
@@ -1174,6 +1198,7 @@ impl LspHost for HeldHost {
                     documentation: None,
                     text_edit: None,
                     data: Some(V5LspCompletionData {
+                        platform_owner: None,
                         uri,
                         method: "Сумма".into(),
                         common_module: None,
@@ -1225,6 +1250,9 @@ impl LspHost for HeldHost {
                 item.documentation = Some("Описание.".into());
                 return V5LspOutcome::CompletionItem { item };
             }
+            V5LspCall::SemanticTokens { .. } => {
+                return V5LspOutcome::SemanticTokens { data: vec![] }
+            }
             V5LspCall::Hover { .. } => {}
         }
         self.started.fetch_add(1, Ordering::AcqRel);
@@ -1245,6 +1273,7 @@ impl LspHost for HeldHost {
         self.answered.fetch_add(1, Ordering::AcqRel);
         V5LspOutcome::Hover {
             contents: Some("answer".into()),
+            range: None,
         }
     }
 

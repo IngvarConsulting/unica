@@ -298,6 +298,7 @@ pub struct GlobalContextMember {
     pub kind: GlobalContextMemberKind,
     pub name_ru: String,
     pub name_en: Option<String>,
+    pub description: Option<String>,
     pub signature_ru: Option<String>,
     pub signature_en: Option<String>,
     /// Parameter names of the first syntax variant, as the page writes
@@ -332,6 +333,7 @@ pub fn global_context_members(root: &Path) -> Result<Vec<GlobalContextMember>, S
                 kind,
                 name_ru,
                 name_en,
+                description: (!page.header.summary.is_empty()).then(|| page.header.summary.clone()),
                 signature_ru: page.signature.as_ref().and_then(|value| value.ru.clone()),
                 signature_en: page.signature.as_ref().and_then(|value| value.en.clone()),
             })

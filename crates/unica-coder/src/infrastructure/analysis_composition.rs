@@ -161,6 +161,7 @@ pub fn platform_members(
                 method: member.kind == GlobalContextMemberKind::Method,
                 name: member.name_ru,
                 english_name: member.name_en,
+                description: member.description,
                 parameters: member.parameters,
             },
         )
@@ -199,6 +200,7 @@ pub fn platform_completion(
                 method: true,
                 name: method.ru.clone(),
                 english_name: Some(method.en.clone()),
+                description: method.description.clone(),
                 parameters: method
                     .variants
                     .first()
@@ -211,6 +213,7 @@ pub fn platform_completion(
                 method: false,
                 name: property.ru.clone(),
                 english_name: Some(property.en.clone()),
+                description: property.description.clone(),
                 parameters: Vec::new(),
             }))
             .collect(),

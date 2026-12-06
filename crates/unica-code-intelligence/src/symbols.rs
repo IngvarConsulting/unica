@@ -455,6 +455,11 @@ impl<'a> SymbolService<'a> {
                 return Some(Resolved::Local(local));
             }
         }
+        if path.cursor > 0
+            && crate::completion::has_variable_binding(&request.module, request.offset, head)
+        {
+            return Some(Resolved::Unknown(path));
+        }
         if let Some(kind) = unica_address::source_target::metadata_collection_kind(head) {
             // `Справочники.Валюты` names the catalog; a segment past the
             // object is a manager method, which only a provider knows.
@@ -555,6 +560,19 @@ impl<'a> SymbolService<'a> {
             Resolved::Unknown(path) => path.clone(),
             _ => request.module.name_path_at(request.offset)?,
         };
+        let head = &path.segments.first()?.0;
+        // A name-only query over the saved source cannot distinguish an edited
+        // local receiver from an identically named metadata namespace.
+        if path.cursor > 0
+            && crate::completion::has_variable_binding(&request.module, request.offset, head)
+            && (unica_address::source_target::metadata_collection_kind(head).is_some()
+                || self
+                    .environment
+                    .metadata_address("CommonModule", head, None)
+                    .is_some())
+        {
+            return None;
+        }
         Some(SymbolQuery::Named {
             name: path.segments[..=path.cursor]
                 .iter()

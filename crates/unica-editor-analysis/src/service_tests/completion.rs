@@ -53,6 +53,7 @@ impl LspCompletion for ScriptedCompletion {
                         rank: 1,
                         detail: Some("Пересчитать()".into()),
                         method: Some(CompletionMethod {
+                            platform_owner: None,
                             name: "Пересчитать".into(),
                             common_module: None,
                         }),
@@ -71,9 +72,13 @@ impl LspCompletion for ScriptedCompletion {
         module: &crate::ModuleDocument,
         method: &CompletionMethod,
         _: &unica_work_control::cancellation::CancellationToken,
-    ) -> Option<String> {
-        (module.module() == "main:CommonModule.Main" && method.name == "Пересчитать")
-            .then(|| "Пересчитывает строки.".to_owned())
+    ) -> Option<crate::ResolvedDocumentation> {
+        (module.module() == "main:CommonModule.Main" && method.name == "Пересчитать").then(|| {
+            crate::ResolvedDocumentation {
+                detail: None,
+                documentation: Some("Пересчитывает строки.".to_owned()),
+            }
+        })
     }
 }
 
@@ -143,6 +148,7 @@ fn completion_asks_about_the_buffer_and_replaces_the_typed_name() {
     assert_eq!(
         items[1].data,
         Some(V5LspCompletionData {
+            platform_owner: None,
             uri: BODY_URI.into(),
             method: "Пересчитать".into(),
             common_module: None,

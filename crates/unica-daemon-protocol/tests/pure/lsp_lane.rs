@@ -33,6 +33,7 @@ impl LspHost for HeldHost {
             capabilities: V5LspCapabilities {
                 text_document_sync: crate::protocol_v5::lsp::V5LspTextSync::Full,
                 hover: true,
+                semantic_tokens: false,
                 definition: false,
                 references: false,
                 diagnostics: false,
@@ -76,6 +77,7 @@ impl LspHost for HeldHost {
         }
         V5LspOutcome::Hover {
             contents: Some("answer".into()),
+            range: None,
         }
     }
 

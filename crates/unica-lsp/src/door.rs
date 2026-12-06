@@ -321,6 +321,16 @@ impl Frontend {
                     _ => self.send(json!({"jsonrpc": "2.0", "id": id, "result": params})),
                 }
             }
+            (Phase::Running(_), "textDocument/semanticTokens/full") => {
+                match document_uri(&params) {
+                    Some(uri) => self.dispatch(id, V5LspCall::SemanticTokens { uri }),
+                    None => self.send(error_response(
+                        id,
+                        INVALID_PARAMS,
+                        "invalid semantic token params",
+                    )),
+                }
+            }
             (Phase::Running(_), "textDocument/diagnostic") => match document_uri(&params) {
                 Some(uri) => self.dispatch(id, V5LspCall::Diagnostic { uri }),
                 None => self.send(error_response(
@@ -677,10 +687,20 @@ pub fn call_daemon(
             )
         });
     move |id| match outcome {
-        Ok(V5LspOutcome::Hover { contents }) => json!({
+        Ok(V5LspOutcome::Hover { contents, range }) => {
+            let result = contents.map(|value| {
+                let mut hover = json!({"contents": {"kind": "markdown", "value": value}});
+                if let Some(range) = range {
+                    hover["range"] = json!(range);
+                }
+                hover
+            });
+            json!({"jsonrpc": "2.0", "id": id, "result": result})
+        }
+        Ok(V5LspOutcome::SemanticTokens { data }) => json!({
             "jsonrpc": "2.0",
             "id": id,
-            "result": contents.map(|value| json!({"contents": {"kind": "markdown", "value": value}})),
+            "result": {"data": data},
         }),
         Ok(V5LspOutcome::Text { text }) => {
             let rev = unica_source_contract::read::module_text_revision(text.as_bytes());
@@ -883,6 +903,13 @@ pub fn capabilities_json(opening: V5LspOpening) -> Value {
             json!({"triggerCharacters": ["(", ","], "retriggerCharacters": [")"]}),
         );
     }
+    if capabilities.semantic_tokens {
+        use unica_lsp_contract::protocol::{SEMANTIC_TOKEN_MODIFIERS, SEMANTIC_TOKEN_TYPES};
+        result.insert("semanticTokensProvider".into(), json!({
+            "legend": {"tokenTypes": SEMANTIC_TOKEN_TYPES, "tokenModifiers": SEMANTIC_TOKEN_MODIFIERS},
+            "full": true,
+        }));
+    }
     if capabilities.completion {
         result.insert(
             "completionProvider".into(),
@@ -955,6 +982,9 @@ pub fn completion_item_json(item: &V5LspCompletionItem) -> Value {
             "method": data.method,
             "commonModule": data.common_module,
         });
+        if let Some(owner) = &data.platform_owner {
+            json["data"]["platformOwner"] = json!(owner);
+        }
     }
     if let Some(recommendation) = &item.recommendation {
         json["data"]["unicaRecommendation"] = json!(recommendation);
@@ -990,6 +1020,10 @@ pub fn completion_item(params: &Value) -> Option<V5LspCompletionItem> {
             })
         }),
         data: Some(V5LspCompletionData {
+            platform_owner: data
+                .get("platformOwner")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             uri: data.get("unicaDocument")?.as_str()?.to_owned(),
             method: data.get("method")?.as_str()?.to_owned(),
             common_module: data

@@ -126,6 +126,7 @@ pub(super) struct DependencyModules<'a> {
 /// sees the source set: its buffers stand for their files.
 pub(super) struct SessionSources<'a> {
     pub(super) source_set: &'a str,
+    pub(super) is_external: bool,
     /// The module being edited.
     pub(super) module: &'a str,
     /// Read on the first question about metadata names.
@@ -250,6 +251,9 @@ impl SessionSources<'_> {
     }
 
     fn registrations(&self) -> Option<&Arc<RegistrationIndex>> {
+        if self.is_external {
+            return None;
+        }
         self.registrations
             .get_or_init(|| {
                 let read = self

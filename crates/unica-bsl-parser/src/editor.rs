@@ -88,6 +88,7 @@ pub enum TokenClass {
     Parameter,
     Variable,
     Property,
+    Namespace,
     Type,
     /// Preprocessor instructions and region markers.
     Directive,
@@ -304,6 +305,14 @@ impl ParsedModule<'_> {
     /// their method: parameters, then local and module variables. A name
     /// none of them declares (a global context member) is left uncoloured.
     pub fn classified_tokens(&self) -> Vec<ClassifiedToken> {
+        self.classified_tokens_with_namespaces(&BTreeSet::new())
+    }
+
+    /// Classify known, unshadowed namespace qualifiers alongside lexical tokens.
+    pub fn classified_tokens_with_namespaces(
+        &self,
+        namespaces: &BTreeSet<String>,
+    ) -> Vec<ClassifiedToken> {
         let root = self.parsed.syntax_node();
         let module_variables = declared_variables(&root, false);
         let mut scopes = self
@@ -347,7 +356,14 @@ impl ParsedModule<'_> {
                     .checked_sub(1)
                     .map(|index| &scopes[index])
                     .filter(|(method, _, _)| range.end <= method.end);
-                classify_name(&token, scope, &module_variables)
+                classify_name(&token, scope, &module_variables).or_else(|| {
+                    let identifier = token.parent()?;
+                    let field = identifier.parent()?;
+                    (field.kind() == SyntaxKind::FIELD_EXPR
+                        && field.first_child().as_ref() == Some(&identifier)
+                        && namespaces.contains(&token.text().to_lowercase()))
+                    .then_some((TokenClass::Namespace, false))
+                })
             } else {
                 None
             };
@@ -635,24 +651,60 @@ impl ParsedModule<'_> {
     /// Справочники.Валюты.СоздатьЭлемент();` gives `[Справочники, Валюты,
     /// СоздатьЭлемент]`. Any other value gives an empty path.
     pub fn assigned_call(&self, offset: usize, variable: &str) -> Option<(usize, Vec<String>)> {
-        self.latest_assignment(offset, variable).map(|node| {
-            // The value is the call itself, not a call inside it.
-            let path = node
-                .children()
-                .find(|child| child.kind() == SyntaxKind::EXPR)
-                .and_then(|value| {
-                    value
-                        .descendants()
-                        .find(|child| child.kind() != SyntaxKind::EXPR)
-                        .filter(|child| child.kind() == SyntaxKind::CALL_EXPR)
-                })
-                .and_then(|call| call.first_child())
-                .and_then(|callee| {
-                    receiver_path(self.source[byte_range(callee.text_range())].trim())
-                })
-                .unwrap_or_default();
-            (usize::from(node.text_range().start()), path)
-        })
+        self.latest_assignment(offset, variable)
+            .map(|node| self.assignment_call(&node))
+    }
+
+    /// The last call assignment visible in the cursor's statement lists.
+    pub fn visible_assigned_call(
+        &self,
+        offset: usize,
+        variable: &str,
+    ) -> Option<(usize, Vec<String>)> {
+        let node = self.visible_assignment_node(offset, variable)?;
+        Some(self.assignment_call(&node))
+    }
+
+    /// Right-hand expression from the most recent visible assignment.
+    /// An unrecognized expression still supersedes earlier type facts.
+    pub fn visible_assigned_receiver(
+        &self,
+        offset: usize,
+        variable: &str,
+    ) -> Option<(usize, Vec<ReceiverSegment>)> {
+        let node = self.visible_assignment_node(offset, variable)?;
+        let at = usize::from(node.text_range().start());
+        let chain = node
+            .children()
+            .find(|child| child.kind() == SyntaxKind::EXPR)
+            .and_then(|expr| {
+                let last = expr.last_token()?;
+                let last = if last.kind().is_trivia() {
+                    previous_code(last)?
+                } else {
+                    last
+                };
+                let (start, chain) = chain_ending_at(last)?;
+                (start == usize::from(expr.text_range().start())).then_some(chain)
+            })
+            .unwrap_or_default();
+        Some((at, chain))
+    }
+
+    fn assignment_call(&self, node: &SyntaxNode) -> (usize, Vec<String>) {
+        let path = node
+            .children()
+            .find(|child| child.kind() == SyntaxKind::EXPR)
+            .and_then(|value| {
+                value
+                    .descendants()
+                    .find(|child| child.kind() != SyntaxKind::EXPR)
+                    .filter(|child| child.kind() == SyntaxKind::CALL_EXPR)
+            })
+            .and_then(|call| call.first_child())
+            .and_then(|callee| receiver_path(self.source[byte_range(callee.text_range())].trim()))
+            .unwrap_or_default();
+        (usize::from(node.text_range().start()), path)
     }
 
     pub fn assigned_constructor(&self, offset: usize, variable: &str) -> Option<String> {
@@ -667,14 +719,32 @@ impl ParsedModule<'_> {
         offset: usize,
         variable: &str,
     ) -> Option<(usize, Option<String>)> {
-        let node = self
-            .assignments(offset, variable)?
-            .filter(|node| crate::symbols::statement_list_visible(node, offset))
-            .last()?;
+        let node = self.visible_assignment_node(offset, variable)?;
         Some((
             usize::from(node.text_range().start()),
             constructor_name(&node),
         ))
+    }
+
+    /// First visible rebinding after a value was captured by another variable.
+    pub fn visible_rebinding_after(
+        &self,
+        offset: usize,
+        variable: &str,
+        after: usize,
+    ) -> Option<usize> {
+        self.assignments(offset, variable)?
+            .find(|node| {
+                usize::from(node.text_range().start()) > after
+                    && crate::symbols::statement_list_visible(node, offset)
+            })
+            .map(|node| usize::from(node.text_range().start()))
+    }
+
+    fn visible_assignment_node(&self, offset: usize, variable: &str) -> Option<SyntaxNode> {
+        self.assignments(offset, variable)?
+            .filter(|node| crate::symbols::statement_list_visible(node, offset))
+            .last()
     }
 
     fn latest_assignment(&self, offset: usize, variable: &str) -> Option<SyntaxNode> {

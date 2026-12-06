@@ -36,6 +36,25 @@ pub struct LspCompletionAnswer {
     pub complete: bool,
 }
 
+/// Hover content and the selected identifier in UTF-8 bytes.
+pub struct HoverDocumentation {
+    pub markdown: String,
+    pub range: std::ops::Range<usize>,
+}
+
+/// A platform description rendered from the installed help.
+pub struct ResolvedDocumentation {
+    pub detail: Option<String>,
+    pub documentation: Option<String>,
+}
+
+/// A parser-owned, byte-indexed token before LSP position conversion.
+pub struct SemanticToken {
+    pub range: std::ops::Range<usize>,
+    pub kind: unica_lsp_contract::protocol::SemanticTokenType,
+    pub declaration: bool,
+}
+
 /// Служба дополнения допущенной рабочей области. Реализует продукт.
 pub trait LspCompletion: Send + Sync {
     /// Чтения источников прерываются, как только `cancellation` отменён.
@@ -44,6 +63,26 @@ pub trait LspCompletion: Send + Sync {
         request: LspCompletionRequest<'_>,
         cancellation: &CancellationToken,
     ) -> Result<LspCompletionAnswer, V5LspFailure>;
+
+    fn hover(
+        &self,
+        _request: LspCompletionRequest<'_>,
+        _cancellation: &CancellationToken,
+    ) -> Result<Option<HoverDocumentation>, V5LspFailure> {
+        Ok(None)
+    }
+
+    fn resolve_platform(&self, _owner: &str, _label: &str) -> Option<ResolvedDocumentation> {
+        None
+    }
+
+    fn semantic_tokens(
+        &self,
+        _request: LspCompletionRequest<'_>,
+        _cancellation: &CancellationToken,
+    ) -> Result<Vec<SemanticToken>, V5LspFailure> {
+        Ok(Vec::new())
+    }
 
     fn signature_help(
         &self,
@@ -62,5 +101,5 @@ pub trait LspCompletion: Send + Sync {
         module: &crate::ModuleDocument,
         method: &CompletionMethod,
         cancellation: &CancellationToken,
-    ) -> Option<String>;
+    ) -> Option<ResolvedDocumentation>;
 }

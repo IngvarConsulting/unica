@@ -657,6 +657,9 @@ impl ProductCompletion {
                 .space
                 .bound(dependency)
                 .map_err(|_| completion_dependency_unavailable())?;
+            if binding.source_kind().is_external() {
+                continue;
+            }
             let descriptors = self.space.saved_read(binding).with_artifacts(artifacts);
             let index = descriptors
                 .artifacts()
@@ -739,6 +742,7 @@ impl ProductCompletion {
         );
         Ok(SessionSources {
             source_set,
+            is_external: binding.source_kind().is_external(),
             module,
             registrations: std::cell::OnceCell::new(),
             memberships: std::cell::OnceCell::new(),
@@ -905,6 +909,138 @@ struct CompletionSourceSet {
 }
 
 impl LspCompletion for ProductCompletion {
+    fn hover(
+        &self,
+        request: LspCompletionRequest<'_>,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<unica_editor_analysis::HoverDocumentation>, V5LspFailure> {
+        use unica_code_intelligence::completion::{
+            hover_candidate, method_documentation, platform_documentation, CompletionSources,
+        };
+        let platform = self.platform().unwrap_or_default();
+        let (hover, _) = self.with_completion_sources(
+            request,
+            Arc::clone(&platform),
+            cancellation,
+            |sources| {
+                let (item, range) = hover_candidate(request.text, request.offset, sources)?;
+                let mut detail = item.detail;
+                let mut description = None;
+                if let Some(method) = &item.method {
+                    if let Some(owner) = &method.platform_owner {
+                        let resolved = platform_documentation(
+                            platform.catalog.as_ref(),
+                            &platform.globals,
+                            owner,
+                            &method.name,
+                        )?;
+                        detail = resolved.detail.or(detail);
+                        description = resolved.description;
+                    } else {
+                        let common = method
+                            .common_module
+                            .as_deref()
+                            .and_then(|name| sources.common_module_text(name));
+                        let text = if method.common_module.is_some() {
+                            common.as_deref()?
+                        } else {
+                            request.text
+                        };
+                        if let Some(resolved) = method_documentation(text, method) {
+                            detail = resolved.detail.or(detail);
+                            description = resolved.description;
+                        }
+                    }
+                }
+                let (heading, note) = if item.method.is_some() {
+                    (detail.unwrap_or(item.label), None)
+                } else {
+                    (item.label, detail)
+                };
+                let mut markdown = format!("```bsl\n{heading}\n```");
+                if let Some(note) = note {
+                    markdown.push_str("\n\n");
+                    markdown.push_str(&note);
+                }
+                if let Some(description) = description.filter(|doc| !doc.is_empty()) {
+                    markdown.push_str("\n\n");
+                    markdown.push_str(&description);
+                }
+                Some(unica_editor_analysis::HoverDocumentation { markdown, range })
+            },
+        )?;
+        Ok(hover)
+    }
+
+    fn resolve_platform(
+        &self,
+        owner: &str,
+        label: &str,
+    ) -> Option<unica_editor_analysis::ResolvedDocumentation> {
+        let platform = self.platform()?;
+        let docs = unica_code_intelligence::completion::platform_documentation(
+            platform.catalog.as_ref(),
+            &platform.globals,
+            owner,
+            label,
+        )?;
+        Some(unica_editor_analysis::ResolvedDocumentation {
+            detail: docs.detail,
+            documentation: docs.description,
+        })
+    }
+
+    fn semantic_tokens(
+        &self,
+        request: LspCompletionRequest<'_>,
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<unica_editor_analysis::SemanticToken>, V5LspFailure> {
+        use unica_code_intelligence::completion::{semantic_tokens, CompletionSources, TokenClass};
+        use unica_lsp_contract::protocol::SemanticTokenType;
+        let (tokens, missed) =
+            self.with_completion_sources(request, Arc::default(), cancellation, |sources| {
+                let mut namespaces = sources.metadata_names("CommonModule");
+                for kind in unica_address::source_target::metadata_manager_kinds() {
+                    if let Some(aliases) =
+                        unica_address::source_target::metadata_collection_names(kind)
+                    {
+                        namespaces.extend(aliases.iter().map(|name| (*name).to_owned()));
+                    }
+                }
+                let namespaces = namespaces
+                    .into_iter()
+                    .map(|name| name.to_lowercase())
+                    .collect();
+                semantic_tokens(request.text, &namespaces)
+                    .into_iter()
+                    .take_while(|_| !cancellation.is_cancelled())
+                    .map(|token| unica_editor_analysis::SemanticToken {
+                        range: token.range,
+                        declaration: token.declaration,
+                        kind: match token.class {
+                            TokenClass::Namespace => SemanticTokenType::Namespace,
+                            TokenClass::Type => SemanticTokenType::Type,
+                            TokenClass::Parameter => SemanticTokenType::Parameter,
+                            TokenClass::Variable => SemanticTokenType::Variable,
+                            TokenClass::Property => SemanticTokenType::Property,
+                            TokenClass::Method => SemanticTokenType::Method,
+                            TokenClass::Directive | TokenClass::Keyword => {
+                                SemanticTokenType::Keyword
+                            }
+                            TokenClass::Annotation => SemanticTokenType::Modifier,
+                            TokenClass::Comment => SemanticTokenType::Comment,
+                            TokenClass::String => SemanticTokenType::String,
+                            TokenClass::Number => SemanticTokenType::Number,
+                        },
+                    })
+                    .collect()
+            })?;
+        if missed && !cancellation.is_cancelled() {
+            return Err(V5LspFailure::Incomplete);
+        }
+        Ok(tokens)
+    }
+
     fn complete(
         &self,
         request: LspCompletionRequest<'_>,
@@ -962,7 +1098,7 @@ impl LspCompletion for ProductCompletion {
         module: &ModuleDocument,
         method: &CompletionMethod,
         cancellation: &CancellationToken,
-    ) -> Option<String> {
+    ) -> Option<unica_editor_analysis::ResolvedDocumentation> {
         use unica_code_intelligence::completion::CompletionSources;
         let dependency_module = |name: &str| {
             self.dependency_module(
@@ -994,7 +1130,11 @@ impl LspCompletion for ProductCompletion {
                 .module_text(&QualifiedAddress::parse(module.module()).ok()?)
                 .ok()?,
         };
-        unica_code_intelligence::completion::method_description(&text, method)
+        let docs = unica_code_intelligence::completion::method_documentation(&text, method)?;
+        Some(unica_editor_analysis::ResolvedDocumentation {
+            detail: docs.detail,
+            documentation: docs.description,
+        })
     }
 }
 

@@ -22,6 +22,8 @@ pub struct CompletionMethod {
     pub name: String,
     /// The common module that exports it; `None` for this module's own.
     pub common_module: Option<String>,
+    /// Catalog type ID for a platform member, including properties.
+    pub platform_owner: Option<String>,
 }
 
 /// A candidate ranked below ordinary completion items.

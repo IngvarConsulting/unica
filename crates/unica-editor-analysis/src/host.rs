@@ -252,6 +252,7 @@ impl LspHost for UnicaLspHost {
                 diagnostics: true,
                 completion: true,
                 signature_help: true,
+                semantic_tokens: true,
                 text_document_content: true,
             },
             workspaces,
@@ -390,6 +391,13 @@ impl LspHost for UnicaLspHost {
         if context.is_cancelled() {
             return V5LspOutcome::Cancelled {};
         }
+        if let V5LspCall::Hover { uri, position } = &call {
+            match hover_answer(&session, uri, *position, context) {
+                Ok(Some(answer)) => return answer,
+                Ok(None) => {}
+                Err(failure) => return failed(failure),
+            }
+        }
         if let Some(operation) = symbol_operation(&call) {
             return symbol_answer(&session, &call, operation, context).unwrap_or_else(failed);
         }
@@ -413,6 +421,9 @@ impl LspHost for UnicaLspHost {
             }
             V5LspCall::SignatureHelp { uri, position } => {
                 signature_answer(&session, &uri, position, context).unwrap_or_else(failed)
+            }
+            V5LspCall::SemanticTokens { uri } => {
+                semantic_tokens_answer(&session, &uri, context).unwrap_or_else(failed)
             }
             V5LspCall::CompletionResolve { item } => V5LspOutcome::CompletionItem {
                 item: Box::new(resolve_item(&session, *item, context)),
@@ -561,6 +572,7 @@ fn answer(
         | V5LspCall::Definition { .. }
         | V5LspCall::References { .. }
         | V5LspCall::Diagnostic { .. }
+        | V5LspCall::SemanticTokens { .. }
         | V5LspCall::SignatureHelp { .. }
         | V5LspCall::Completion { .. }
         | V5LspCall::CompletionResolve { .. } => Err(V5LspFailure::NotSupported),
@@ -574,6 +586,7 @@ fn symbol_operation(call: &V5LspCall) -> Option<LspSymbolOperation> {
         V5LspCall::References { .. } => Some(LspSymbolOperation::References),
         V5LspCall::TextDocumentContent { .. }
         | V5LspCall::Diagnostic { .. }
+        | V5LspCall::SemanticTokens { .. }
         | V5LspCall::SignatureHelp { .. }
         | V5LspCall::Completion { .. }
         | V5LspCall::CompletionResolve { .. } => None,
@@ -633,6 +646,7 @@ fn symbol_answer(
         | V5LspCall::References { uri, position } => (uri, *position),
         V5LspCall::TextDocumentContent { .. }
         | V5LspCall::Diagnostic { .. }
+        | V5LspCall::SemanticTokens { .. }
         | V5LspCall::SignatureHelp { .. }
         | V5LspCall::Completion { .. }
         | V5LspCall::CompletionResolve { .. } => return Err(V5LspFailure::NotSupported),
@@ -664,6 +678,7 @@ fn symbol_answer(
     match (operation, answer) {
         (LspSymbolOperation::Hover, LspSymbolAnswer::Info(info)) => Ok(V5LspOutcome::Hover {
             contents: hover_markdown(&info),
+            range: None,
         }),
         (
             LspSymbolOperation::Definition | LspSymbolOperation::References,
@@ -977,6 +992,79 @@ fn completion_call(
     })
 }
 
+fn hover_answer(
+    session: &RwLock<Session>,
+    uri: &str,
+    position: V5LspPosition,
+    context: &LspCallContext,
+) -> Result<Option<V5LspOutcome>, V5LspFailure> {
+    let asked = completion_call(&read(session), uri, context)?;
+    let lines = LineIndex::new(&asked.text);
+    let offset = lines
+        .offset(
+            &asked.text,
+            Utf16Position {
+                line: position.line,
+                character: position.character,
+            },
+        )
+        .map_err(|_| V5LspFailure::DocumentUnknown)?;
+    let hover = asked.completion.hover(
+        LspCompletionRequest {
+            session: &asked.session,
+            source_set: &asked.source_set,
+            module: &asked.module,
+            text: &asked.text,
+            offset,
+            locale: None,
+        },
+        context.cancellation(),
+    )?;
+    if context.is_cancelled() {
+        return Ok(Some(V5LspOutcome::Cancelled {}));
+    }
+    Ok(hover.map(|hover| {
+        let point = |offset| {
+            let point = lines.position(&asked.text, offset);
+            V5LspPosition {
+                line: point.line,
+                character: point.character,
+            }
+        };
+        V5LspOutcome::Hover {
+            contents: Some(hover.markdown),
+            range: Some(V5LspRange {
+                start: point(hover.range.start),
+                end: point(hover.range.end),
+            }),
+        }
+    }))
+}
+
+fn semantic_tokens_answer(
+    session: &RwLock<Session>,
+    uri: &str,
+    context: &LspCallContext,
+) -> Result<V5LspOutcome, V5LspFailure> {
+    let asked = completion_call(&read(session), uri, context)?;
+    let tokens = asked.completion.semantic_tokens(
+        LspCompletionRequest {
+            session: &asked.session,
+            source_set: &asked.source_set,
+            module: &asked.module,
+            text: &asked.text,
+            offset: 0,
+            locale: None,
+        },
+        context.cancellation(),
+    )?;
+    if context.is_cancelled() {
+        return Ok(V5LspOutcome::Cancelled {});
+    }
+    let data = LineIndex::new(&asked.text).encode_semantic_tokens(&asked.text, tokens);
+    Ok(V5LspOutcome::SemanticTokens { data })
+}
+
 fn signature_answer(
     session: &RwLock<Session>,
     uri: &str,
@@ -1095,6 +1183,7 @@ fn completion_answer(
                 new_text: item.label.clone(),
             }),
             data: item.method.map(|method| V5LspCompletionData {
+                platform_owner: method.platform_owner,
                 uri: uri.to_owned(),
                 method: method.name,
                 common_module: method.common_module,
@@ -1142,17 +1231,28 @@ fn resolve_item(
         )
     };
     let (completion, session, source_set, module) = asked;
+    if let Some(owner) = &data.platform_owner {
+        if let Some(resolved) = completion.resolve_platform(owner, &data.method) {
+            item.detail = resolved.detail.or(item.detail);
+            item.documentation = resolved.documentation;
+        }
+        return item;
+    }
     let method = CompletionMethod {
+        platform_owner: None,
         name: data.method.clone(),
         common_module: data.common_module.clone(),
     };
-    item.documentation = completion.describe(
+    if let Some(resolved) = completion.describe(
         &session,
         &source_set,
         &module,
         &method,
         context.cancellation(),
-    );
+    ) {
+        item.detail = resolved.detail.or(item.detail);
+        item.documentation = resolved.documentation;
+    }
     item
 }
 
