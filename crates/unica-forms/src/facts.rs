@@ -35,6 +35,8 @@ pub struct FormInfoData {
     pub command_bar_location: String,
     pub elements: Vec<FormInfoElement>,
     pub attributes: Vec<FormInfoAttribute>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attribute_limits: Vec<String>,
     pub parameters: Vec<FormInfoParameter>,
     pub commands: Vec<FormInfoCommand>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -152,7 +154,8 @@ pub struct FormInfoAttribute {
     pub name: String,
     #[serde(rename = "type")]
     pub type_name: Option<String>,
-    pub is_main: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_main: Option<bool>,
     /// `MainTable` of a dynamic list; `null` for every other type.
     pub main_table: Option<String>,
     /// Observed settings, present only for DynamicList attributes.
@@ -160,6 +163,46 @@ pub struct FormInfoAttribute {
     pub dynamic_list: Option<FormInfoDynamicList>,
     /// Columns of a value table or tree; empty for every other type.
     pub columns: Vec<FormInfoColumn>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub additional_columns: Vec<FormInfoAdditionalColumns>,
+    #[serde(flatten)]
+    pub data_properties: FormInfoDataProperties,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_data: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub use_always: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub save: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_list: Option<FormInfoValueList>,
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormInfoDataProperties {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fill_check: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub functional_options: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub property_limits: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormInfoValueList {
+    /// An observed empty type description has no restriction.
+    pub value_type: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormInfoAdditionalColumns {
+    pub name: String,
+    pub table: String,
+    pub columns: Vec<FormInfoColumn>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub property_limits: Vec<String>,
 }
 
 /// Full values of multilingual fields and property-specific read failures.
@@ -199,6 +242,10 @@ pub struct FormInfoColumn {
     pub parent_type: Option<String>,
     #[serde(rename = "type")]
     pub type_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub table: Option<String>,
+    #[serde(flatten)]
+    pub data_properties: FormInfoDataProperties,
 }
 
 #[derive(Debug, Serialize)]
