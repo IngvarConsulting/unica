@@ -33,6 +33,7 @@ impl LspHost for HeldHost {
             capabilities: V5LspCapabilities {
                 text_document_sync: crate::protocol_v5::lsp::V5LspTextSync::Full,
                 hover: true,
+                semantic_tokens: false,
                 definition: false,
                 references: false,
                 diagnostics: false,
@@ -76,6 +77,7 @@ impl LspHost for HeldHost {
         }
         V5LspOutcome::Hover {
             contents: Some("answer".into()),
+            range: None,
         }
     }
 
@@ -104,7 +106,7 @@ fn wait_until(condition: impl Fn() -> bool) {
 
 fn lane_with(host: &Arc<HeldHost>) -> (Arc<LspLane>, V5LspSessionId) {
     let lane = Arc::new(LspLane::start(Arc::clone(host) as Arc<dyn LspHost>).unwrap());
-    let (session, opening) = lane.open(&[], false, soon()).unwrap();
+    let (session, opening) = lane.open(&[], false, None, soon()).unwrap();
     assert!(opening.capabilities.hover);
     (lane, session)
 }
@@ -154,7 +156,7 @@ fn every_folder_gets_its_own_space_or_the_session_is_refused() {
     let lane = LspLane::start(Arc::clone(&host) as Arc<dyn LspHost>).unwrap();
     let folders = [folder("file:///a"), folder("file:///b")];
 
-    let (_, opening) = lane.open(&folders, false, soon()).unwrap();
+    let (_, opening) = lane.open(&folders, false, None, soon()).unwrap();
     assert_eq!(
         opening.workspaces,
         vec![
@@ -165,7 +167,7 @@ fn every_folder_gets_its_own_space_or_the_session_is_refused() {
 
     host.skip_folder.store(true, Ordering::Release);
     assert_eq!(
-        lane.open(&folders, false, soon()).err(),
+        lane.open(&folders, false, None, soon()).err(),
         Some(V5LspFailure::Unavailable)
     );
     assert_eq!(host.closed.load(Ordering::Acquire), 1);
@@ -236,7 +238,7 @@ impl HeldLane {
             }),
             workers: Vec::new(),
         });
-        let (session, _) = lane.open(&[], false, soon()).unwrap();
+        let (session, _) = lane.open(&[], false, None, soon()).unwrap();
         Self {
             host,
             lane,

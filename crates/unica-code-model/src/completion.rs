@@ -22,13 +22,18 @@ pub struct CompletionMethod {
     pub name: String,
     /// The common module that exports it; `None` for this module's own.
     pub common_module: Option<String>,
+    /// Catalog type ID for a platform member, including properties.
+    pub platform_owner: Option<String>,
+    /// Concrete metadata object when the catalog type is a template.
+    pub applied_owner: Option<String>,
 }
 
-/// A callable candidate that crosses an architectural boundary.
+/// A candidate ranked below ordinary completion items.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CompletionRecommendation {
     pub group: u8,
     pub reason: &'static str,
+    pub source: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

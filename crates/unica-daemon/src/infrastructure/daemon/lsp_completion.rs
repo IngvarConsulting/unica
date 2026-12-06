@@ -109,6 +109,7 @@ use crate::infrastructure::v13_read_port::{
 };
 use unica_code_intelligence::completion::{
     module_recommendation, ApiBoundary, CommonModuleApi, CompletionRecommendation, ExportedMethod,
+    PlatformNamePreference,
 };
 use unica_metadata::subsystem_topology::{SubsystemCompletionMembership, SubsystemMembershipIndex};
 
@@ -125,6 +126,8 @@ pub(super) struct DependencyModules<'a> {
 /// sees the source set: its buffers stand for their files.
 pub(super) struct SessionSources<'a> {
     pub(super) source_set: &'a str,
+    pub(super) is_external: bool,
+    pub(super) locale: Option<unica_lsp_contract::protocol::V5LspLocale>,
     /// The module being edited.
     pub(super) module: &'a str,
     /// Read on the first question about metadata names.
@@ -136,6 +139,7 @@ pub(super) struct SessionSources<'a> {
     pub(super) caller_membership: OnceCell<Result<SubsystemCompletionMembership, ViewError>>,
     pub(super) view: LogicalViewReadAuthority<'a>,
     pub(super) dependencies: DependencyModules<'a>,
+    pub(super) platform_name_preference: &'a dyn Fn() -> Option<PlatformNamePreference>,
     pub(super) platform: Arc<PlatformCompletion>,
     pub(super) cancellation: &'a CancellationToken,
     /// A source failed to answer: the list lacks what it would have given.
@@ -248,6 +252,9 @@ impl SessionSources<'_> {
     }
 
     fn registrations(&self) -> Option<&Arc<RegistrationIndex>> {
+        if self.is_external {
+            return None;
+        }
         self.registrations
             .get_or_init(|| {
                 let read = self
@@ -261,7 +268,25 @@ impl SessionSources<'_> {
     }
 }
 
+pub(super) fn display_language(
+    locale: Option<unica_lsp_contract::protocol::V5LspLocale>,
+) -> Option<unica_source_contract::ScriptVariant> {
+    use unica_lsp_contract::protocol::V5LspLocale;
+    use unica_source_contract::ScriptVariant;
+    locale.map(|locale| match locale {
+        V5LspLocale::Ru => ScriptVariant::Russian,
+        V5LspLocale::En => ScriptVariant::English,
+    })
+}
+
 impl CompletionSources for SessionSources<'_> {
+    fn display_language(&self) -> Option<unica_source_contract::ScriptVariant> {
+        display_language(self.locale)
+    }
+    fn platform_name_preference(&self) -> Option<PlatformNamePreference> {
+        (self.platform_name_preference)()
+    }
+
     fn platform_members(&self) -> &[PlatformMember] {
         &self.platform.globals
     }

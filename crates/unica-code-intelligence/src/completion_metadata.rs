@@ -3,7 +3,7 @@
 //! while the chain stays in that template family.
 use super::{
     manager_kind, platform_items, platform_member_type, CompletionSources, Items, PlatformCatalog,
-    PlatformType, ReceiverSegment,
+    PlatformType,
 };
 
 pub(super) fn collection_items(name: &str, sources: &dyn CompletionSources, items: &mut Items) {
@@ -11,7 +11,7 @@ pub(super) fn collection_items(name: &str, sources: &dyn CompletionSources, item
         .platform_catalog()
         .and_then(|catalog| collection_type(catalog, name))
     {
-        platform_items(ty, items);
+        platform_items(ty, None, sources, items);
     }
 }
 
@@ -24,43 +24,13 @@ fn collection_type<'a>(catalog: &'a PlatformCatalog, name: &str) -> Option<&'a P
     )
 }
 
-pub(super) fn path_members(path: &[String], sources: &dyn CompletionSources, items: &mut Items) {
-    if let Some(receiver) =
-        MetadataReceiver::resolve(path.iter().map(|name| (name.as_str(), false)), sources)
-    {
-        receiver.items(sources, items);
-    }
+pub(super) struct TypedReceiver<'a> {
+    pub(super) ty: &'a PlatformType,
+    pub(super) owner: Option<(&'static str, String)>,
 }
 
-/// A recognized metadata collection consumes the expression even if one of
-/// its objects or method results could not be determined.
-pub(super) fn called_members(
-    chain: &[ReceiverSegment],
-    sources: &dyn CompletionSources,
-    items: &mut Items,
-) -> bool {
-    let Some(root) = chain.first().filter(|root| !root.call) else {
-        return false;
-    };
-    if manager_kind(&root.name).is_none() {
-        return false;
-    }
-    if let Some(receiver) = MetadataReceiver::resolve(
-        chain.iter().map(|step| (step.name.as_str(), step.call)),
-        sources,
-    ) {
-        receiver.items(sources, items);
-    }
-    true
-}
-
-struct MetadataReceiver<'a> {
-    ty: &'a PlatformType,
-    owner: Option<(&'static str, String)>,
-}
-
-impl<'a> MetadataReceiver<'a> {
-    fn resolve<'b>(
+impl<'a> TypedReceiver<'a> {
+    pub(super) fn resolve<'b>(
         mut chain: impl Iterator<Item = (&'b str, bool)>,
         sources: &'a dyn CompletionSources,
     ) -> Option<Self> {
@@ -91,26 +61,46 @@ impl<'a> MetadataReceiver<'a> {
             },
             None => return None,
         };
-        let family = template_family(receiver.ty);
         for (name, call) in chain {
-            receiver.ty = platform_member_type(catalog, receiver.ty, name, call)?;
-            if template_family(receiver.ty) != family || !is_applied_template(receiver.ty) {
-                receiver.owner = None;
-            }
+            receiver = receiver.follow(catalog, name, call)?;
         }
         Some(receiver)
     }
 
-    fn items(self, sources: &dyn CompletionSources, items: &mut Items) {
-        platform_items(self.ty, items);
-        let Some((kind, object)) = self.owner else {
-            return;
+    pub(super) fn follow(
+        mut self,
+        catalog: &'a PlatformCatalog,
+        name: &str,
+        call: bool,
+    ) -> Option<Self> {
+        let family = template_family(self.ty);
+        self.ty = platform_member_type(catalog, self.ty, name, call)?;
+        if template_family(self.ty) != family || !is_applied_template(self.ty) {
+            self.owner = None;
+        }
+        Some(self)
+    }
+
+    pub(super) fn type_name(&self) -> String {
+        let name = if self.ty.ru.is_empty() {
+            &self.ty.en
+        } else {
+            &self.ty.ru
         };
-        if shows_object_fields(self.ty) {
-            if let Some(members) = sources.object_members(kind, &object) {
+        match (&self.owner, name.split_once(".<")) {
+            (Some((_, owner)), Some((prefix, _))) => format!("{prefix}.{owner}"),
+            _ => name.to_owned(),
+        }
+    }
+
+    pub(super) fn items(self, sources: &dyn CompletionSources, items: &mut Items) {
+        let applied_name = self.owner.as_ref().map(|(_, name)| name.as_str());
+        if let Some((kind, object)) = self.owner.as_ref().filter(|_| shows_object_fields(self.ty)) {
+            if let Some(members) = sources.object_members(kind, object) {
                 super::object_items(&members, 2, items);
             }
         }
+        platform_items(self.ty, applied_name, sources, items);
     }
 }
 
@@ -146,7 +136,7 @@ fn is_applied_template(ty: &PlatformType) -> bool {
     ty.en.contains(".<") || ty.ru.contains(".<")
 }
 
-fn template_family(ty: &PlatformType) -> Option<&str> {
+pub(super) fn template_family(ty: &PlatformType) -> Option<&str> {
     ty.id.rsplit_once('/').map(|(parent, _)| parent)
 }
 

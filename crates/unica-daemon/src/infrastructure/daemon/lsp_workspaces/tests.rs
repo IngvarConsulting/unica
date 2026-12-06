@@ -434,7 +434,7 @@ fn symbols_answer_from_the_buffer_at_the_documents_address() {
                 position: at(1, 20),
             },
         ),
-        V5LspOutcome::Hover { contents: Some(text) } if text.contains("Callee")
+        V5LspOutcome::Hover { contents: Some(text), .. } if text.contains("Callee")
     ));
     assert_eq!(
         ask(
@@ -640,6 +640,515 @@ fn diagnostics_come_from_the_resident_once_its_database_is_ready() {
     );
 }
 
+#[test]
+fn completion_prioritizes_bilingual_platform_names_by_source() {
+    use unica_code_intelligence::completion::PlatformMember;
+    use unica_lsp_contract::protocol::{V5LspCompletionKind, V5LspPosition};
+
+    for (variant, locale) in [("Russian", V5LspLocale::En), ("English", V5LspLocale::Ru)] {
+        let workspace = workspace();
+        let root = workspace.path();
+        let config = root.join("src/Configuration.xml");
+        let xml = fs::read_to_string(&config).unwrap().replace(
+            "</Properties>",
+            &format!("<ScriptVariant>{variant}</ScriptVariant></Properties>"),
+        );
+        fs::write(config, xml).unwrap();
+        fs::create_dir_all(root.join("src/Ext")).unwrap();
+        fs::write(root.join("src/Ext/CommandInterface.xml"), "<invalid").unwrap();
+
+        let declaration = root.join("v8project.yaml");
+        let mut project = fs::read_to_string(&declaration).unwrap();
+        let mut documents = vec![(BODY_URI.to_owned(), true)];
+        for (name, kind, tag, linked) in [
+            (
+                "linkedProc",
+                "EXTERNAL_DATA_PROCESSORS",
+                "ExternalDataProcessor",
+                true,
+            ),
+            ("linkedReport", "EXTERNAL_REPORTS", "ExternalReport", true),
+            (
+                "standaloneProc",
+                "EXTERNAL_DATA_PROCESSORS",
+                "ExternalDataProcessor",
+                false,
+            ),
+            (
+                "standaloneReport",
+                "EXTERNAL_REPORTS",
+                "ExternalReport",
+                false,
+            ),
+        ] {
+            let dependency = if linked {
+                "    dependsOn: [main]\n"
+            } else {
+                ""
+            };
+            project.push_str(&format!(
+                "  - name: {name}\n    type: {kind}\n    path: {name}\n{dependency}"
+            ));
+            let source = root.join(name);
+            fs::create_dir_all(source.join("Sample/Ext")).unwrap();
+            fs::write(source.join("Sample.xml"), format!(
+                r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><{tag}><Properties><Name>Sample</Name></Properties><ChildObjects/></{tag}></MetaDataObject>"#
+            )).unwrap();
+            fs::write(source.join("Sample/Ext/ObjectModule.bsl"), DISK).unwrap();
+            documents.push((
+                format!("unica://work/{name}/{tag}.Sample.Module.Object.Body"),
+                linked,
+            ));
+        }
+        fs::write(declaration, project).unwrap();
+
+        let workspaces = ProductLspWorkspaces::new(
+            Arc::new(crate::infrastructure::source_workspace::actor_registry()),
+            Arc::new(super::super::v13_service::CanonicalV13ReadService::default()),
+        )
+        .with_platform_for_test(
+            root.join("platform"),
+            vec![
+                PlatformMember {
+                    description: None,
+                    name: "Сообщить".into(),
+                    english_name: Some("Message".into()),
+                    method: true,
+                    parameters: Vec::new(),
+                },
+                PlatformMember {
+                    description: None,
+                    name: "КодВозврата".into(),
+                    english_name: Some("ExitCode".into()),
+                    method: false,
+                    parameters: Vec::new(),
+                },
+            ],
+        );
+
+        let host = UnicaLspHost::new(Arc::new(workspaces));
+        let editor = V5LspSessionId::new();
+        host.open(&editor, &[folder(root, "Work")], client(), soon())
+            .unwrap();
+
+        for (uri, from_configuration) in documents {
+            let prefer_russian = if from_configuration {
+                variant == "Russian"
+            } else {
+                locale == V5LspLocale::Ru
+            };
+            let (expected_source, expected_reason) = match (from_configuration, prefer_russian) {
+                (true, true) => ("scriptVariant", "Встроенный язык Русский"),
+                (true, false) => ("scriptVariant", "Встроенный язык Английский"),
+                (false, true) => ("clientLocale", "Язык клиента Русский"),
+                (false, false) => ("clientLocale", "Язык клиента Английский"),
+            };
+            let buffer = "Procedure LocalUser()\nСо\nMe\nКод\nEx\nEndProcedure";
+            host.notify(
+                &editor,
+                V5LspNotification::DidOpen {
+                    uri: uri.clone(),
+                    language_id: "bsl".into(),
+                    version: 1,
+                    text: buffer.into(),
+                },
+                soon(),
+            )
+            .unwrap_or_else(|error| panic!("{uri}: {error:?}"));
+
+            let tokens = ask(
+                &host,
+                &editor,
+                V5LspCall::SemanticTokens { uri: uri.clone() },
+            );
+            assert!(
+                matches!(tokens, V5LspOutcome::SemanticTokens { .. }),
+                "{uri}: {tokens:?}"
+            );
+
+            for (russian, english, kind, first_line, russian_prefix, english_prefix) in [
+                (
+                    "Сообщить",
+                    "Message",
+                    V5LspCompletionKind::Function,
+                    1,
+                    "Со",
+                    "Me",
+                ),
+                (
+                    "КодВозврата",
+                    "ExitCode",
+                    V5LspCompletionKind::Property,
+                    3,
+                    "Код",
+                    "Ex",
+                ),
+            ] {
+                for (line, prefix, spelling) in [
+                    (first_line, russian_prefix, russian),
+                    (first_line + 1, english_prefix, english),
+                ] {
+                    let position = V5LspPosition {
+                        line,
+                        character: prefix.encode_utf16().count() as u32,
+                    };
+                    let result = ask(
+                        &host,
+                        &editor,
+                        V5LspCall::Completion {
+                            uri: uri.clone(),
+                            position,
+                            locale: Some(locale),
+                        },
+                    );
+                    let V5LspOutcome::CompletionList { items, .. } = result else {
+                        panic!("{uri}: {result:?}");
+                    };
+                    let item = |name| {
+                        items
+                            .iter()
+                            .find(|item| item.label == name)
+                            .unwrap_or_else(|| panic!("{uri}: missing {name}"))
+                    };
+                    let (preferred, alternate) = if prefer_russian {
+                        (item(russian), item(english))
+                    } else {
+                        (item(english), item(russian))
+                    };
+                    assert!(preferred.sort_text < alternate.sort_text, "{uri}");
+                    assert!(preferred.recommendation.is_none(), "{uri}");
+                    let recommendation = alternate.recommendation.as_ref().unwrap();
+                    assert_eq!(recommendation.group, 1, "{uri}");
+                    assert_eq!(recommendation.reason, expected_reason, "{uri}");
+                    assert_eq!(
+                        recommendation.source.as_deref(),
+                        Some(expected_source),
+                        "{uri}"
+                    );
+                    assert!(item("LocalUser").recommendation.is_none(), "{uri}");
+
+                    let mut matches = [preferred, alternate]
+                        .into_iter()
+                        .filter(|item| item.label.starts_with(prefix));
+                    let selected = matches.next().unwrap();
+                    assert!(matches.next().is_none(), "{uri}: {prefix}");
+                    assert_eq!(selected.label, spelling, "{uri}: {prefix}");
+                    assert_eq!(selected.kind, kind, "{uri}: {prefix}");
+                    let edit = selected.text_edit.as_ref().unwrap();
+                    assert_eq!(edit.new_text, spelling, "{uri}: {prefix}");
+                    assert_eq!(
+                        edit.range.start,
+                        V5LspPosition { line, character: 0 },
+                        "{uri}: {prefix}"
+                    );
+                    assert_eq!(edit.range.end, position, "{uri}: {prefix}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn semantic_tokens_and_hover_read_the_open_buffer() {
+    use unica_code_intelligence::completion::PlatformMember;
+    use unica_lsp_contract::protocol::{SemanticTokenType as Kind, V5LspPosition, V5LspRange};
+    let workspace = diagnosed_workspace();
+    let workspaces = ProductLspWorkspaces::new(
+        Arc::new(crate::infrastructure::source_workspace::actor_registry()),
+        Arc::new(super::super::v13_service::CanonicalV13ReadService::default()),
+    )
+    .with_platform_for_test(
+        workspace.path().join("platform"),
+        vec![PlatformMember {
+            name: "СтрДлина".into(),
+            english_name: Some("StrLen".into()),
+            description: Some("Длина строки.".into()),
+            method: true,
+            parameters: vec!["Строка".into()],
+        }],
+    );
+    let host = UnicaLspHost::new(Arc::new(workspaces));
+    let editor = V5LspSessionId::new();
+    let opening = host
+        .open(
+            &editor,
+            &[folder(workspace.path(), "Work")],
+            client(),
+            soon(),
+        )
+        .unwrap();
+    assert!(opening.capabilities.semantic_tokens);
+
+    let lines = [
+        "// Параметры:",
+        "// Данные - Структура - Входные данные.",
+        "//   * Код - Строка - код получателя.",
+        "Процедура Тест(Данные)",
+        "Код = \"😀Код\"; Данные.Код = СтрДлина(Код); Main.Посчитать(Код);",
+        "Результат = Посчитать(Код);",
+        "Проверка = Результат;",
+        "КонецПроцедуры",
+        "// Возвращает длину.",
+        "// Параметры:",
+        "// Значение - Строка - исходное значение.",
+        "// Возвращаемое значение:",
+        "// Число - длина значения.",
+        "Функция Посчитать(Значение) Экспорт",
+        "    Возврат СтрДлина(Значение);",
+        "КонецФункции",
+    ];
+    let buffer = lines.join("\r\n");
+    host.notify(
+        &editor,
+        V5LspNotification::DidOpen {
+            uri: BODY_URI.into(),
+            language_id: "bsl".into(),
+            version: 1,
+            text: buffer.clone(),
+        },
+        soon(),
+    )
+    .unwrap();
+
+    let position = |line: u32, label: &str| {
+        let source = lines[line as usize];
+        let byte = source.find(label).unwrap();
+        V5LspPosition {
+            line,
+            character: source[..byte].encode_utf16().count() as u32,
+        }
+    };
+    let at = |line, label| {
+        ask(
+            &host,
+            &editor,
+            V5LspCall::Hover {
+                uri: BODY_URI.into(),
+                position: position(line, label),
+            },
+        )
+    };
+    let V5LspOutcome::Hover {
+        contents: Some(field),
+        range: Some(field_range),
+    } = at(4, "Код = Стр")
+    else {
+        panic!("expected the property under the cursor");
+    };
+    assert!(field.contains("код получателя."), "{field}");
+    let start = position(4, "Код = Стр");
+    assert_eq!(
+        field_range,
+        V5LspRange {
+            start,
+            end: V5LspPosition {
+                character: start.character + 3,
+                ..start
+            },
+        }
+    );
+    for (label, expected) in [
+        ("СтрДлина", "Длина строки."),
+        ("Main", "Общий модуль"),
+        ("Посчитать(", "длина значения."),
+        ("Код = \"", "Локальная переменная"),
+    ] {
+        let answer = at(4, label);
+        assert!(
+            matches!(&answer, V5LspOutcome::Hover { contents: Some(text), range: Some(_) }
+            if text.contains(expected)),
+            "{label}: {answer:?}"
+        );
+    }
+
+    for line in [3, 4] {
+        let answer = at(line, "Данные");
+        assert!(
+            matches!(&answer, V5LspOutcome::Hover { contents: Some(text), range: Some(_) }
+            if text.contains("Параметр · Структура") && text.contains("Входные данные.")),
+            "{answer:?}"
+        );
+    }
+    let result_hover = at(6, "Результат");
+    assert!(
+        matches!(&result_hover, V5LspOutcome::Hover { contents: Some(text), range: Some(_) }
+        if text.contains("Число")),
+        "{result_hover:?}"
+    );
+
+    let tokens = || match ask(
+        &host,
+        &editor,
+        V5LspCall::SemanticTokens {
+            uri: BODY_URI.into(),
+        },
+    ) {
+        V5LspOutcome::SemanticTokens { data } => {
+            let mut line = 0;
+            let mut column = 0;
+            let (tokens, remainder) = data.as_chunks::<5>();
+            assert!(remainder.is_empty());
+            tokens
+                .iter()
+                .map(|token| {
+                    line += token[0];
+                    column = if token[0] == 0 {
+                        column + token[1]
+                    } else {
+                        token[1]
+                    };
+                    (
+                        V5LspPosition {
+                            line,
+                            character: column,
+                        },
+                        token[2],
+                        token[3],
+                    )
+                })
+                .collect::<Vec<_>>()
+        }
+        answer => panic!("{answer:?}"),
+    };
+    let before = tokens();
+    for (line, label, length, kind) in [
+        (
+            2,
+            "//",
+            lines[2].encode_utf16().count() as u32,
+            Kind::Comment,
+        ),
+        (3, "Данные", 6, Kind::Parameter),
+        (4, "Код", 3, Kind::Variable),
+        (4, "\"😀Код\"", 7, Kind::String),
+        (4, "Код = Стр", 3, Kind::Property),
+        (4, "СтрДлина", 8, Kind::Method),
+        (4, "Main", 4, Kind::Namespace),
+    ] {
+        let token = (position(line, label), length, kind as u32);
+        assert!(before.contains(&token), "{token:?} absent from {before:?}");
+    }
+    let string = position(4, "\"😀Код\"").character;
+    assert!(!before
+        .iter()
+        .any(|(at, _, _)| at.line == 4 && (string + 1..string + 7).contains(&at.character)));
+
+    let completion = ask(
+        &host,
+        &editor,
+        V5LspCall::Completion {
+            uri: BODY_URI.into(),
+            position: position(4, "СтрДлина"),
+            locale: None,
+        },
+    );
+    let V5LspOutcome::CompletionList { items, .. } = completion else {
+        panic!("{completion:?}")
+    };
+    let item = items
+        .into_iter()
+        .find(|item| item.label == "СтрДлина")
+        .unwrap();
+    let resolved = ask(
+        &host,
+        &editor,
+        V5LspCall::CompletionResolve {
+            item: Box::new(item),
+        },
+    );
+    assert!(
+        matches!(&resolved, V5LspOutcome::CompletionItem { item }
+        if item.documentation.as_deref() == Some("Длина строки.")
+            && item.detail.as_deref() == Some("СтрДлина(Строка)")),
+        "{resolved:?}"
+    );
+
+    let signature = ask(
+        &host,
+        &editor,
+        V5LspCall::SignatureHelp {
+            uri: BODY_URI.into(),
+            position: position(4, "Код);"),
+        },
+    );
+    assert!(
+        matches!(&signature, V5LspOutcome::SignatureHelp { signature: Some(signature) }
+        if signature.label == "СтрДлина(Строка)"),
+        "{signature:?}"
+    );
+
+    let exported = ask(
+        &host,
+        &editor,
+        V5LspCall::Completion {
+            uri: BODY_URI.into(),
+            position: position(4, "Посчитать(Код"),
+            locale: None,
+        },
+    );
+    let V5LspOutcome::CompletionList { items, .. } = exported else {
+        panic!("{exported:?}")
+    };
+    let item = items
+        .into_iter()
+        .find(|item| item.label == "Посчитать")
+        .unwrap();
+    let resolved = ask(
+        &host,
+        &editor,
+        V5LspCall::CompletionResolve {
+            item: Box::new(item),
+        },
+    );
+    assert!(
+        matches!(&resolved, V5LspOutcome::CompletionItem { item }
+        if item.documentation.as_deref().is_some_and(|doc| doc.contains("исходное значение."))
+            && item.detail.as_deref() == Some("Посчитать(Значение) Экспорт → Число")),
+        "{resolved:?}"
+    );
+
+    let external_argument = position(4, "Посчитать(Код");
+    let signature = ask(
+        &host,
+        &editor,
+        V5LspCall::SignatureHelp {
+            uri: BODY_URI.into(),
+            position: V5LspPosition {
+                character: external_argument.character + 10,
+                ..external_argument
+            },
+        },
+    );
+    assert!(
+        matches!(&signature, V5LspOutcome::SignatureHelp { signature: Some(signature) }
+        if signature.label == "Посчитать(Значение)"),
+        "{signature:?}"
+    );
+
+    host.notify(
+        &editor,
+        V5LspNotification::DidChange {
+            uri: BODY_URI.into(),
+            version: 2,
+            changes: vec![V5LspContentChange {
+                range: None,
+                text: buffer.replace("Тест(Данные)", "Тест(Данные, Main)"),
+            }],
+        },
+        soon(),
+    )
+    .unwrap();
+    assert!(!tokens()
+        .iter()
+        .any(|(_, _, kind)| *kind == Kind::Namespace as u32));
+    let shadowed = at(4, "Посчитать(");
+    assert!(
+        !matches!(&shadowed, V5LspOutcome::Hover { contents: Some(text), .. }
+        if text.contains("Посчитать")),
+        "{shadowed:?}"
+    );
+}
+
 /// Completion over the product's sources: an exported method of another
 /// common module, its description on resolve, and a member of the project's
 /// platform global context; the list is whole once that context is loaded.
@@ -671,6 +1180,8 @@ fn completion_offers_common_module_exports_and_the_platform_context() {
         .with_platform_for_test(
             workspace.path().join("platform"),
             vec![unica_code_intelligence::completion::PlatformMember {
+                description: None,
+                english_name: None,
                 name: "Сообщить".into(),
                 method: true,
                 parameters: vec!["ТекстСообщения".into()],
@@ -703,6 +1214,7 @@ fn completion_offers_common_module_exports_and_the_platform_context() {
         &host,
         &editor,
         V5LspCall::Completion {
+            locale: None,
             uri: BODY_URI.into(),
             position: at(line, character),
         },
@@ -766,6 +1278,7 @@ fn completion_is_incomplete_while_the_platform_context_loads() {
         &host,
         &editor,
         V5LspCall::Completion {
+            locale: None,
             uri: BODY_URI.into(),
             position: unica_lsp_contract::protocol::V5LspPosition {
                 line: 0,

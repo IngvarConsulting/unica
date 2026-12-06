@@ -2,7 +2,7 @@
 
 use super::{CompletionKind, Items};
 use std::collections::BTreeMap;
-use unica_bsl_parser::{symbols::same_name, ParsedModule};
+use unica_bsl_parser::{symbols::same_name, ParsedModule, ReceiverSegment};
 use unica_bsl_types::{doc_comment, DocParameter, Field};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -21,7 +21,11 @@ fn record_kind(name: &str) -> Option<RecordKind> {
     }
 }
 
-fn parameter(parsed: &ParsedModule<'_>, offset: usize, name: &str) -> Option<DocParameter> {
+pub(super) fn parameter(
+    parsed: &ParsedModule<'_>,
+    offset: usize,
+    name: &str,
+) -> Option<DocParameter> {
     let description = parsed.method_description_at(offset)?;
     let Field::Parsed(parameters) = doc_comment::parse(&description).parameters else {
         return None;
@@ -64,6 +68,13 @@ pub(super) fn record_items(
                     .visible_assignment(offset, head)
                     .is_none_or(|(assignment, _)| assignment < *start)
             })
+            .or_else(|| {
+                let (at, path) = parsed.visible_assigned_call(offset, head)?;
+                let [table, method] = path.as_slice() else {
+                    return None;
+                };
+                adds_row(method).then(|| (at, vec![table.clone()]))
+            })
     } else {
         None
     };
@@ -76,6 +87,35 @@ pub(super) fn record_items(
         }
         None => (head.as_str(), offset, false),
     };
+    record_fields(parsed, lookup_at, offset, name, tail, row, items)
+}
+
+pub(super) fn called_row_items(
+    parsed: &ParsedModule<'_>,
+    offset: usize,
+    chain: &[ReceiverSegment],
+    items: &mut Items,
+) {
+    if let [table, method] = chain {
+        if !table.call && method.call && adds_row(&method.name) {
+            record_fields(parsed, offset, offset, &table.name, &[], true, items);
+        }
+    }
+}
+
+fn adds_row(method: &str) -> bool {
+    same_name(method, "Добавить") || same_name(method, "Add")
+}
+
+fn record_fields(
+    parsed: &ParsedModule<'_>,
+    lookup_at: usize,
+    offset: usize,
+    name: &str,
+    tail: &[String],
+    row: bool,
+    items: &mut Items,
+) -> bool {
     let assignment = parsed.visible_assignment(lookup_at, name);
     let documented = assignment
         .is_none()
@@ -116,7 +156,10 @@ pub(super) fn record_items(
     }
 
     let mut fields = documented.as_ref().map(declared_fields).unwrap_or_default();
-    for call in parsed.preceding_calls(lookup_at, assignment.map_or(0, |(at, _)| at)) {
+    let changes_until = parsed
+        .visible_rebinding_after(offset, name, lookup_at)
+        .unwrap_or(offset);
+    for call in parsed.preceding_calls(changes_until, assignment.map_or(0, |(at, _)| at)) {
         let method = match (kind, call.path.as_slice()) {
             (RecordKind::Structure, [receiver, method]) if same_name(receiver, name) => method,
             (RecordKind::ValueTable, [receiver, columns, method])
