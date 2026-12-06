@@ -778,12 +778,18 @@ pub fn hover_candidate(
             name: name.clone(),
             call: false,
         };
-        let inferred = typed_chain(&parsed, range.start, &[root], sources, MAX_INFERENCE_DEPTH)
+        let type_offset = parsed
+            .assignment_target_end(range.start)
+            .unwrap_or(range.start);
+        let inferred = typed_chain(&parsed, type_offset, &[root], sources, MAX_INFERENCE_DEPTH)
             .map(|receiver| receiver.type_name())
             .filter(|name| !name.is_empty())
             .or_else(|| {
-                let (assignment, call) = parsed.visible_assigned_receiver(range.start, name)?;
-                documented_call_type(&parsed, assignment, &call, sources)
+                let (_, constructor) = parsed.visible_assignment(type_offset, name)?;
+                constructor.or_else(|| {
+                    let (assignment, call) = parsed.visible_assigned_receiver(type_offset, name)?;
+                    documented_call_type(&parsed, assignment, &call, sources)
+                })
             });
         if inferred.is_some() {
             item.detail = inferred.map(|name| display_type_text(&name, sources.display_language()));

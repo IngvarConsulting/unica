@@ -324,6 +324,17 @@ impl ParsedModule<'_> {
         }
     }
 
+    /// The end of the assignment whose simple target is under the cursor.
+    pub fn assignment_target_end(&self, offset: usize) -> Option<usize> {
+        let token = self.ident_at(offset)?;
+        let target = token.parent()?;
+        let assignment = target.parent()?;
+        (target.kind() == SyntaxKind::IDENT
+            && assignment.kind() == SyntaxKind::ASSIGN_STMT
+            && assignment.first_child().as_ref() == Some(&target))
+        .then(|| usize::from(assignment.text_range().end()))
+    }
+
     /// The dotted name under `offset`, if the position is on a name.
     pub fn name_path_at(&self, offset: usize) -> Option<NamePath> {
         let token = self.ident_at(offset)?;

@@ -322,7 +322,7 @@ impl CompletionSources for SessionSources<'_> {
     fn common_module_text(&self, name: &str) -> Option<String> {
         let module =
             QualifiedAddress::parse(&format!("{}:CommonModule.{name}", self.source_set)).ok()?;
-        let text = match self.view.module_text(&module) {
+        let text = match self.view.editor_module_text(&module) {
             Ok(text) => return Some(text),
             Err(error) if error.code() == unica_refusal::RefusalCode::NotFound => {
                 (self.dependencies.text)(name)

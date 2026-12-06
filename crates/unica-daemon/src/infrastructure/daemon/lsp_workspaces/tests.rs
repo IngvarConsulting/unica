@@ -1150,7 +1150,7 @@ fn semantic_tokens_and_hover_read_the_open_buffer() {
 }
 
 /// Completion over the product's sources: an exported method of another
-/// common module, its description on resolve, and a member of the project's
+/// common module, its documentation on resolve and hover, and a member of the project's
 /// platform global context; the list is whole once that context is loaded.
 #[test]
 fn completion_offers_common_module_exports_and_the_platform_context() {
@@ -1163,13 +1163,13 @@ fn completion_offers_common_module_exports_and_the_platform_context() {
     .unwrap();
     fs::write(
         source.join("CommonModules/Other.xml"),
-        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><CommonModule uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Other</Name><Synonym/><Comment/><Global>false</Global><ClientManagedApplication>false</ClientManagedApplication><Server>true</Server><ExternalConnection>false</ExternalConnection><ClientOrdinaryApplication>false</ClientOrdinaryApplication><ServerCall>true</ServerCall><Privileged>false</Privileged><ReturnValuesReuse>DontUse</ReturnValuesReuse></Properties></CommonModule></MetaDataObject>"#,
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><CommonModule uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Other</Name><Synonym/><Comment/><Global>false</Global><ClientManagedApplication>false</ClientManagedApplication><Server>true</Server><ServerCall>true</ServerCall><ReturnValuesReuse>DontUse</ReturnValuesReuse></Properties></CommonModule></MetaDataObject>"#,
     )
     .unwrap();
     fs::create_dir_all(source.join("CommonModules/Other/Ext")).unwrap();
     fs::write(
         source.join("CommonModules/Other/Ext/Module.bsl"),
-        "// Shares a value.\nProcedure Shared() Export EndProcedure\nProcedure Hidden() EndProcedure\n",
+        "// Shares a value.\n// Returns:\n// String - the shared value.\nFunction Shared() Export\n    Return \"value\";\nEndFunction\nProcedure Hidden() EndProcedure\n",
     )
     .unwrap();
     let workspaces = Arc::new(
@@ -1197,7 +1197,7 @@ fn completion_offers_common_module_exports_and_the_platform_context() {
         soon(),
     )
     .unwrap();
-    let buffer = "Procedure P()\n\tOther.\n\tСо\nEndProcedure\n";
+    let buffer = "Procedure P()\n\tValue = Other.Shared();\n\tСо\nEndProcedure\n";
     host.notify(
         &editor,
         V5LspNotification::DidOpen {
@@ -1223,7 +1223,7 @@ fn completion_offers_common_module_exports_and_the_platform_context() {
         other => panic!("not a completion list: {other:?}"),
     };
 
-    let (incomplete, exports) = complete(1, 7);
+    let (incomplete, exports) = complete(1, 15);
     assert!(!incomplete);
     assert_eq!(
         exports
@@ -1240,10 +1240,27 @@ fn completion_offers_common_module_exports_and_the_platform_context() {
         },
     ) {
         V5LspOutcome::CompletionItem { item } => {
-            assert_eq!(item.documentation.as_deref(), Some("Shares a value."))
+            assert!(item
+                .documentation
+                .as_deref()
+                .is_some_and(|doc| doc.contains("Shares a value.")));
         }
         other => panic!("not an item: {other:?}"),
     }
+
+    let hover = ask(
+        &host,
+        &editor,
+        V5LspCall::Hover {
+            uri: BODY_URI.into(),
+            position: at(1, 17),
+        },
+    );
+    assert!(
+        matches!(&hover, V5LspOutcome::Hover { contents: Some(text), range: Some(_) }
+            if text.contains("Shared() Экспорт → String") && text.contains("Shares a value.")),
+        "{hover:?}"
+    );
 
     let (_, names) = complete(2, 3);
     assert!(
