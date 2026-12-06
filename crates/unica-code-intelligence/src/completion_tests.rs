@@ -4,6 +4,7 @@ struct FixtureSources {
     platform: Vec<PlatformMember>,
     catalog: Option<PlatformCatalog>,
     preference: Option<PlatformNamePreference>,
+    language: Option<ScriptVariant>,
     stale: bool,
     form: bool,
 }
@@ -15,6 +16,10 @@ impl CompletionSources for FixtureSources {
 
     fn platform_name_preference(&self) -> Option<PlatformNamePreference> {
         self.preference
+    }
+
+    fn display_language(&self) -> Option<ScriptVariant> {
+        self.language
     }
 
     fn platform_catalog(&self) -> Option<&PlatformCatalog> {
@@ -141,6 +146,7 @@ fn sources() -> FixtureSources {
         }],
         catalog: None,
         preference: None,
+        language: None,
         stale: false,
         form: false,
     }
@@ -343,14 +349,32 @@ fn hover_uses_documented_result_of_a_local_function_after_assignment() {
         assert_eq!(&text[selected], "Заказ");
     }
 
-    let at = after(text, "Проверка = ");
-    let (item, selected) = hover_candidate(text, at + 1, &sources()).unwrap();
-    assert_eq!(item.detail.as_deref(), Some("Строка"));
-    assert_eq!(&text[selected], "Результат");
-
-    let at = after(text, "ПослеПерезаписи = ");
-    let (item, _) = hover_candidate(text, at + 1, &sources()).unwrap();
-    assert_ne!(item.detail.as_deref(), Some("Строка"));
+    for (language, string_type) in [
+        (ScriptVariant::Russian, "Строка"),
+        (ScriptVariant::English, "String"),
+    ] {
+        let sources = FixtureSources {
+            language: Some(language),
+            ..sources()
+        };
+        for (site, target, expected) in [
+            ("Заказ = Новый", "Заказ", Some("Структура")),
+            ("Результат = НомерДляПечати", "Результат", Some(string_type)),
+            ("Результат;", "Результат", Some(string_type)),
+        ] {
+            let offset = text.find(site).unwrap() + 1;
+            let (item, selected) = hover_candidate(text, offset, &sources).unwrap();
+            assert_eq!(item.detail.as_deref(), expected, "{site}");
+            assert_eq!(&text[selected], target);
+        }
+        for offset in [
+            text.find("Результат = 1").unwrap(),
+            after(text, "ПослеПерезаписи = "),
+        ] {
+            let (item, _) = hover_candidate(text, offset + 1, &sources).unwrap();
+            assert_ne!(item.detail.as_deref(), Some(string_type));
+        }
+    }
 }
 
 #[test]

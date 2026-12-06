@@ -233,18 +233,24 @@ impl<'a> LogicalViewReadAuthority<'a> {
         deadline: ProviderDeadline,
         module: &QualifiedAddress,
     ) -> Result<String, ViewError> {
-        let authority = Self::over_artifacts(cancellation, read, profile, deadline);
-        let admitted = authority.snapshot(module)?;
-        let capability = profile.module_capability(module).ok_or_else(|| {
+        Self::over_artifacts(cancellation, read, profile, deadline).editor_module_text(module)
+    }
+
+    /// Reads the admitted module's BSL, including the session buffer when present.
+    /// Compilation properties are only needed by the semantic projection.
+    pub fn editor_module_text(&self, module: &QualifiedAddress) -> Result<String, ViewError> {
+        self.read_checkpoint()?;
+        let admitted = self.snapshot(module)?;
+        let capability = self.profile.module_capability(module).ok_or_else(|| {
             ViewError::new(
                 RefusalCode::NotFound,
                 "the address does not name a BSL module",
             )
         })?;
-        authority.verify_module_owner(module, capability, &admitted)?;
-        let route = route_logical_address(module, profile)
+        self.verify_module_owner(module, capability, &admitted)?;
+        let route = route_logical_address(module, self.profile)
             .map_err(|error| ViewError::new(RefusalCode::NotFound, error.to_string()))?;
-        if authority.inherited_route_part(&route, &admitted)?.is_some() {
+        if self.inherited_route_part(&route, &admitted)?.is_some() {
             return Err(ViewError::new(
                 RefusalCode::NotFound,
                 "an inherited form has no local BSL module",
@@ -252,8 +258,9 @@ impl<'a> LogicalViewReadAuthority<'a> {
         }
 
         let target = module_source_address(module, capability)?;
-        let text = authority.read.module_source(&target)?;
-        if authority.snapshot(module)? != admitted {
+        let text = self.read.module_source(&target)?;
+        self.read_checkpoint()?;
+        if self.snapshot(module)? != admitted {
             return Err(ViewError::new(
                 RefusalCode::ConcurrentChange,
                 "source changed during the editor module read",

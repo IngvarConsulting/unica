@@ -509,7 +509,7 @@ impl ProductCompletion {
                 );
                 let module = QualifiedAddress::parse(&format!("{dependency}:CommonModule.{name}"))
                     .map_err(|_| completion_dependency_unavailable())?;
-                match view.module_text(&module) {
+                match view.editor_module_text(&module) {
                     Ok(text) if found.is_none() => found = Some(text),
                     Ok(_) => {
                         return Err(ViewError::new(
