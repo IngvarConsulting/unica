@@ -316,7 +316,7 @@ EndProcedure"
 #[test]
 fn hover_uses_documented_result_of_a_local_function_after_assignment() {
     let text = r#"// Параметры:
-//   Заказ - Структура:
+//   Заказ - Структура - Заказ для печати.
 //     * Номер - Строка - номер заказа.
 // Возвращаемое значение:
 //   Строка - номер для печати.
@@ -331,6 +331,16 @@ fn hover_uses_documented_result_of_a_local_function_after_assignment() {
     Результат = 1;
     ПослеПерезаписи = Результат;
 КонецПроцедуры"#;
+    for site in ["НомерДляПечати(", "Возврат "] {
+        let at = after(text, site);
+        let (item, selected) = hover_candidate(text, at + 1, &sources()).unwrap();
+        assert_eq!(
+            item.detail.as_deref(),
+            Some("Параметр · Структура\n\nЗаказ для печати.")
+        );
+        assert_eq!(&text[selected], "Заказ");
+    }
+
     let at = after(text, "Проверка = ");
     let (item, selected) = hover_candidate(text, at + 1, &sources()).unwrap();
     assert_eq!(item.detail.as_deref(), Some("Строка"));

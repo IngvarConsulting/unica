@@ -21,7 +21,11 @@ fn record_kind(name: &str) -> Option<RecordKind> {
     }
 }
 
-fn parameter(parsed: &ParsedModule<'_>, offset: usize, name: &str) -> Option<DocParameter> {
+pub(super) fn parameter(
+    parsed: &ParsedModule<'_>,
+    offset: usize,
+    name: &str,
+) -> Option<DocParameter> {
     let description = parsed.method_description_at(offset)?;
     let Field::Parsed(parameters) = doc_comment::parse(&description).parameters else {
         return None;

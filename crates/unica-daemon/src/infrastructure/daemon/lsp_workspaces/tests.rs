@@ -881,7 +881,7 @@ fn semantic_tokens_and_hover_read_the_open_buffer() {
 
     let lines = [
         "// Параметры:",
-        "// Данные - Структура:",
+        "// Данные - Структура - Входные данные.",
         "//   * Код - Строка - код получателя.",
         "Процедура Тест(Данные)",
         "Код = \"😀Код\"; Данные.Код = СтрДлина(Код); Main.Посчитать(Код);",
@@ -961,6 +961,14 @@ fn semantic_tokens_and_hover_read_the_open_buffer() {
         );
     }
 
+    for line in [3, 4] {
+        let answer = at(line, "Данные");
+        assert!(
+            matches!(&answer, V5LspOutcome::Hover { contents: Some(text), range: Some(_) }
+            if text.contains("Параметр · Структура") && text.contains("Входные данные.")),
+            "{answer:?}"
+        );
+    }
     let result_hover = at(6, "Результат");
     assert!(
         matches!(&result_hover, V5LspOutcome::Hover { contents: Some(text), range: Some(_) }

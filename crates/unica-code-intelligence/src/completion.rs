@@ -587,6 +587,25 @@ pub fn hover_candidate(
         .into_iter()
         .find(|item| unica_bsl_parser::symbols::same_name(&item.label, name))?;
     if item.kind == CompletionKind::Variable && path.cursor == 0 {
+        use unica_bsl_parser::symbols::LocalSymbolKind;
+        let is_parameter = parsed
+            .local_definition(name, range.start, false)
+            .is_some_and(|symbol| symbol.kind == LocalSymbolKind::Parameter);
+        if is_parameter {
+            if let Some(parameter) = completion_records::parameter(&parsed, range.start, name) {
+                let mut detail = "Параметр".to_owned();
+                if !parameter.type_text.is_empty() {
+                    detail.push_str(" · ");
+                    detail.push_str(&parameter.type_text);
+                }
+                if !parameter.description.is_empty() {
+                    detail.push_str("\n\n");
+                    detail.push_str(&parameter.description);
+                }
+                item.detail = Some(detail);
+            }
+            return Some((item, range.clone()));
+        }
         let root = ReceiverSegment {
             name: name.clone(),
             call: false,
