@@ -1,0 +1,907 @@
+{
+  "id": "S-1574-form-command-composition",
+  "issue": 1574,
+  "area": "Управляемые формы",
+  "task": "Прочитать навигационные переопределения трёх форм, исключённые стандартные команды и типизированный элемент мобильной панели. Проверить повтор команды, порядок и продолжение по курсору, выданные адреса и неизменность XML.",
+  "workspace": "tests/fixtures/acceptance/form-command-composition",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Configuration"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Configuration"
+        }
+      ],
+      "captures": {
+        "input0": {
+          "file": "src/Catalogs/Currency.xml",
+          "kind": "sha256"
+        },
+        "input1": {
+          "file": "src/Catalogs/Currency/Forms/Card.xml",
+          "kind": "sha256"
+        },
+        "input2": {
+          "file": "src/Catalogs/Currency/Forms/Card/Ext/Form.xml",
+          "kind": "sha256"
+        },
+        "input3": {
+          "file": "src/Catalogs/Currency/Forms/List.xml",
+          "kind": "sha256"
+        },
+        "input4": {
+          "file": "src/Catalogs/Currency/Forms/List/Ext/Form.xml",
+          "kind": "sha256"
+        },
+        "input5": {
+          "file": "src/Configuration.xml",
+          "kind": "sha256"
+        },
+        "input6": {
+          "file": "src/Documents/Order.xml",
+          "kind": "sha256"
+        },
+        "input7": {
+          "file": "src/Documents/Order/Forms/Card.xml",
+          "kind": "sha256"
+        },
+        "input8": {
+          "file": "src/Documents/Order/Forms/Card/Ext/Form.xml",
+          "kind": "sha256"
+        },
+        "input9": {
+          "file": "v8project.yaml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Currency.Form.Card"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "Form"
+        },
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "main:Catalog.Currency.Form.Card.Item"
+        },
+        {
+          "pointer": "/data/branches/1/at",
+          "eq": "main:Catalog.Currency.Form.Card.Attribute"
+        },
+        {
+          "pointer": "/data/branches/2/at",
+          "eq": "main:Catalog.Currency.Form.Card.Command"
+        },
+        {
+          "pointer": "/data/branches/3/at",
+          "eq": "main:Catalog.Currency.Form.Card.Event"
+        },
+        {
+          "pointer": "/data/branches/4",
+          "eq": {
+            "at": "main:Catalog.Currency.Form.Card.Setting",
+            "count": 1
+          }
+        }
+      ],
+      "captures": {
+        "settings0": {
+          "pointer": "/data/branches/4/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.settings0"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Catalog.Currency.Form.Card.Setting.CommandInterface"
+        },
+        {
+          "pointer": "/data/items/1",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "CommandInterface0": {
+          "pointer": "/data/items/0/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.CommandInterface0"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/branches/0",
+          "eq": {
+            "at": "main:Catalog.Currency.Form.Card.Setting.CommandInterface.Item.NavigationPanel.Item",
+            "count": 4
+          }
+        }
+      ],
+      "captures": {
+        "NavigationPanel0": {
+          "pointer": "/data/items/0/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.NavigationPanel0"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/props",
+          "eq": {
+            "command": "DataProcessor.МеждународныйКлассификаторВалют.Command.ПодборИзКлассификатора",
+            "type": "Auto",
+            "defaultVisible": false,
+            "visible": {
+              "common": false
+            }
+          }
+        },
+        {
+          "pointer": "/data/items/1/props",
+          "eq": {
+            "command": "CommonCommand.History",
+            "type": "Auto",
+            "defaultVisible": true,
+            "visible": {
+              "common": true
+            }
+          }
+        },
+        {
+          "pointer": "/data/items/2/props",
+          "eq": {
+            "command": "CommonCommand.Publish",
+            "type": "Auto",
+            "attribute": "",
+            "visible": {
+              "common": false,
+              "roles": [
+                {
+                  "role": "Role.Editor",
+                  "value": true
+                },
+                {
+                  "role": "Role.Auditor",
+                  "value": false
+                }
+              ]
+            }
+          }
+        },
+        {
+          "pointer": "/data/items/3/props",
+          "eq": {
+            "command": "CommonCommand.Attachments",
+            "type": "Auto"
+          }
+        },
+        {
+          "pointer": "/data/items/3/at",
+          "eq": "main:Catalog.Currency.Form.Card.Setting.CommandInterface.Item.NavigationPanel.Item.Entry4"
+        },
+        {
+          "pointer": "/data/items/4",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "record0": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.record0"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Catalog.Currency.Form.Card.Setting.CommandInterface.Item.NavigationPanel.Item.Entry1"
+        },
+        {
+          "pointer": "/data/props",
+          "eq": {
+            "command": "DataProcessor.МеждународныйКлассификаторВалют.Command.ПодборИзКлассификатора",
+            "type": "Auto",
+            "defaultVisible": false,
+            "visible": {
+              "common": false
+            }
+          }
+        },
+        {
+          "pointer": "/data/can",
+          "eq": []
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Currency.Form.List"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "Form"
+        },
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "main:Catalog.Currency.Form.List.Item"
+        },
+        {
+          "pointer": "/data/branches/1/at",
+          "eq": "main:Catalog.Currency.Form.List.Attribute"
+        },
+        {
+          "pointer": "/data/branches/2/at",
+          "eq": "main:Catalog.Currency.Form.List.Command"
+        },
+        {
+          "pointer": "/data/branches/3/at",
+          "eq": "main:Catalog.Currency.Form.List.Event"
+        },
+        {
+          "pointer": "/data/branches/4",
+          "eq": {
+            "at": "main:Catalog.Currency.Form.List.Setting",
+            "count": 2
+          }
+        }
+      ],
+      "captures": {
+        "settings1": {
+          "pointer": "/data/branches/4/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.settings1"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Catalog.Currency.Form.List.Setting.CommandInterface"
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "main:Catalog.Currency.Form.List.Setting.MobileDeviceCommandBarContent"
+        },
+        {
+          "pointer": "/data/items/2",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "CommandInterface1": {
+          "pointer": "/data/items/0/branches/0/at"
+        },
+        "MobileDeviceCommandBarContent1": {
+          "pointer": "/data/items/1/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.CommandInterface1"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/branches/0",
+          "eq": {
+            "at": "main:Catalog.Currency.Form.List.Setting.CommandInterface.Item.NavigationPanel.Item",
+            "count": 2
+          }
+        }
+      ],
+      "captures": {
+        "NavigationPanel1": {
+          "pointer": "/data/items/0/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.NavigationPanel1"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/props",
+          "eq": {
+            "command": "DataProcessor.ЗагрузкаКурсовВалютЕЦБ.Command.ЗагрузитьКурсыВалютЕЦБ",
+            "type": "Added",
+            "index": 1,
+            "commandGroup": "FormNavigationPanelGoTo",
+            "defaultVisible": false,
+            "visible": {
+              "common": false
+            }
+          }
+        },
+        {
+          "pointer": "/data/items/1/props",
+          "eq": {
+            "command": "CommonCommand.PreviousRates",
+            "type": "Added",
+            "index": 0,
+            "attribute": "Object.BaseRate"
+          }
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "main:Catalog.Currency.Form.List.Setting.CommandInterface.Item.NavigationPanel.Item.Entry2"
+        },
+        {
+          "pointer": "/data/items/2",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "record1": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.record1"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Catalog.Currency.Form.List.Setting.CommandInterface.Item.NavigationPanel.Item.Entry1"
+        },
+        {
+          "pointer": "/data/props",
+          "eq": {
+            "command": "DataProcessor.ЗагрузкаКурсовВалютЕЦБ.Command.ЗагрузитьКурсыВалютЕЦБ",
+            "type": "Added",
+            "index": 1,
+            "commandGroup": "FormNavigationPanelGoTo",
+            "defaultVisible": false,
+            "visible": {
+              "common": false
+            }
+          }
+        },
+        {
+          "pointer": "/data/can",
+          "eq": []
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.MobileDeviceCommandBarContent1"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/props",
+          "eq": {
+            "presentation": "",
+            "checkState": 0,
+            "value": {
+              "type": "string",
+              "value": "КоманднаяПанель"
+            }
+          }
+        },
+        {
+          "pointer": "/data/items/1",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "mobileEntry": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.mobileEntry"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props",
+          "eq": {
+            "presentation": "",
+            "checkState": 0,
+            "value": {
+              "type": "string",
+              "value": "КоманднаяПанель"
+            }
+          }
+        },
+        {
+          "pointer": "/data/can",
+          "eq": []
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Order.Form.Card"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "Form"
+        },
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "main:Document.Order.Form.Card.Item"
+        },
+        {
+          "pointer": "/data/branches/1/at",
+          "eq": "main:Document.Order.Form.Card.Attribute"
+        },
+        {
+          "pointer": "/data/branches/2/at",
+          "eq": "main:Document.Order.Form.Card.Command"
+        },
+        {
+          "pointer": "/data/branches/3/at",
+          "eq": "main:Document.Order.Form.Card.Event"
+        },
+        {
+          "pointer": "/data/branches/4",
+          "eq": {
+            "at": "main:Document.Order.Form.Card.Setting",
+            "count": 2
+          }
+        }
+      ],
+      "captures": {
+        "settings2": {
+          "pointer": "/data/branches/4/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.settings2"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Document.Order.Form.Card.Setting.CommandInterface"
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "main:Document.Order.Form.Card.Setting.CommandSet"
+        },
+        {
+          "pointer": "/data/items/2",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "CommandInterface2": {
+          "pointer": "/data/items/0/branches/0/at"
+        },
+        "CommandSet2": {
+          "pointer": "/data/items/1/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.CommandInterface2"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/branches/0",
+          "eq": {
+            "at": "main:Document.Order.Form.Card.Setting.CommandInterface.Item.NavigationPanel.Item",
+            "count": 11
+          }
+        },
+        {
+          "pointer": "/data/items/1/branches/0",
+          "eq": {
+            "at": "main:Document.Order.Form.Card.Setting.CommandInterface.Item.CommandBar.Item",
+            "count": 31
+          }
+        }
+      ],
+      "captures": {
+        "NavigationPanel2": {
+          "pointer": "/data/items/0/branches/0/at"
+        },
+        "CommandBar2": {
+          "pointer": "/data/items/1/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.NavigationPanel2"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/props",
+          "eq": {
+            "command": "CommonCommand.RelatedDocuments",
+            "type": "Added",
+            "index": 0,
+            "commandGroup": "FormNavigationPanelGoTo",
+            "attribute": "Object.Base",
+            "defaultVisible": false,
+            "visible": {
+              "common": false,
+              "roles": [
+                {
+                  "role": "Role.Editor",
+                  "value": true
+                },
+                {
+                  "role": "Role.Auditor",
+                  "value": false
+                }
+              ]
+            }
+          }
+        },
+        {
+          "pointer": "/data/items/1/props",
+          "eq": {
+            "command": "CommonCommand.RelatedDocuments",
+            "type": "Added",
+            "index": 3,
+            "commandGroup": "FormNavigationPanelSeeAlso",
+            "attribute": "",
+            "defaultVisible": true
+          }
+        },
+        {
+          "pointer": "/data/items/10/at",
+          "eq": "main:Document.Order.Form.Card.Setting.CommandInterface.Item.NavigationPanel.Item.Entry11"
+        },
+        {
+          "pointer": "/data/items/11",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "record2": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.record2"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Document.Order.Form.Card.Setting.CommandInterface.Item.NavigationPanel.Item.Entry1"
+        },
+        {
+          "pointer": "/data/props",
+          "eq": {
+            "command": "CommonCommand.RelatedDocuments",
+            "type": "Added",
+            "index": 0,
+            "commandGroup": "FormNavigationPanelGoTo",
+            "attribute": "Object.Base",
+            "defaultVisible": false,
+            "visible": {
+              "common": false,
+              "roles": [
+                {
+                  "role": "Role.Editor",
+                  "value": true
+                },
+                {
+                  "role": "Role.Auditor",
+                  "value": false
+                }
+              ]
+            }
+          }
+        },
+        {
+          "pointer": "/data/can",
+          "eq": []
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.CommandSet2"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/props",
+          "eq": {
+            "command": "Post"
+          }
+        },
+        {
+          "pointer": "/data/items/1/props",
+          "eq": {
+            "command": "PostAndClose"
+          }
+        },
+        {
+          "pointer": "/data/items/2/props",
+          "eq": {
+            "command": "Reread"
+          }
+        },
+        {
+          "pointer": "/data/items/3/props",
+          "eq": {
+            "command": "SetDeletionMark"
+          }
+        },
+        {
+          "pointer": "/data/items/4/props",
+          "eq": {
+            "command": "Write"
+          }
+        },
+        {
+          "pointer": "/data/items/5",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.CommandBar2",
+        "limit": 16
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/props",
+          "eq": {
+            "command": "CommonCommand.RelatedDocuments",
+            "type": "Auto",
+            "commandGroup": "FormCommandBarImportant",
+            "visible": {
+              "common": false
+            }
+          }
+        },
+        {
+          "pointer": "/data/items/15/at",
+          "eq": "main:Document.Order.Form.Card.Setting.CommandInterface.Item.CommandBar.Item.Entry16"
+        },
+        {
+          "pointer": "/data/items/16",
+          "absent": true
+        },
+        {
+          "pointer": "/page/stoppedBy",
+          "eq": "limit"
+        }
+      ],
+      "captures": {
+        "barPage": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.CommandBar2",
+        "limit": 16,
+        "cursor": "$capture.barPage"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Document.Order.Form.Card.Setting.CommandInterface.Item.CommandBar.Item.Entry17"
+        },
+        {
+          "pointer": "/data/items/14/at",
+          "eq": "main:Document.Order.Form.Card.Setting.CommandInterface.Item.CommandBar.Item.Entry31"
+        },
+        {
+          "pointer": "/data/items/15",
+          "absent": true
+        },
+        {
+          "pointer": "/page/stoppedBy",
+          "eq": "complete"
+        }
+      ],
+      "captures": {
+        "barEntry": {
+          "pointer": "/data/items/14/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.barEntry"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props",
+          "eq": {
+            "command": "CommonCommand.CommandBar31",
+            "type": "Auto",
+            "index": 30
+          }
+        },
+        {
+          "pointer": "/data/can",
+          "eq": []
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Catalogs/Currency.xml",
+          "kind": "sha256",
+          "eq": "$capture.input0"
+        },
+        {
+          "path": "src/Catalogs/Currency/Forms/Card.xml",
+          "kind": "sha256",
+          "eq": "$capture.input1"
+        },
+        {
+          "path": "src/Catalogs/Currency/Forms/Card/Ext/Form.xml",
+          "kind": "sha256",
+          "eq": "$capture.input2"
+        },
+        {
+          "path": "src/Catalogs/Currency/Forms/List.xml",
+          "kind": "sha256",
+          "eq": "$capture.input3"
+        },
+        {
+          "path": "src/Catalogs/Currency/Forms/List/Ext/Form.xml",
+          "kind": "sha256",
+          "eq": "$capture.input4"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.input5"
+        },
+        {
+          "path": "src/Documents/Order.xml",
+          "kind": "sha256",
+          "eq": "$capture.input6"
+        },
+        {
+          "path": "src/Documents/Order/Forms/Card.xml",
+          "kind": "sha256",
+          "eq": "$capture.input7"
+        },
+        {
+          "path": "src/Documents/Order/Forms/Card/Ext/Form.xml",
+          "kind": "sha256",
+          "eq": "$capture.input8"
+        },
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.input9"
+        }
+      ]
+    }
+  ]
+}

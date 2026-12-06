@@ -22,10 +22,15 @@ use unica_xml_format::text::*;
 use unica_xml_format::text::{form_edit_line_indent, form_edit_line_indent_at};
 
 pub(crate) mod attribute_remove;
+mod command_composition;
 mod command_properties;
 mod conditional_appearance;
 mod description_keys;
 mod dynamic_list;
+
+fn xml_trim(value: &str) -> &str {
+    value.trim_matches([' ', '\t', '\r', '\n'])
+}
 
 pub const FORM_V8_NS: &str = "http://v8.1c.ru/8.1/data/core";
 
@@ -1589,6 +1594,7 @@ pub fn parse_form_info_xml(
             .unwrap_or_default(),
         commands: event_evidence.commands,
         conditional_appearance: conditional_appearance::read(root),
+        command_composition: command_composition::read(root),
         event_context: event_evidence.context,
     })
 }

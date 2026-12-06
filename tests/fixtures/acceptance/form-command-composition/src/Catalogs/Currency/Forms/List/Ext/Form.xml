@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform"
+      xmlns:v8="http://v8.1c.ru/8.1/data/core"
+      xmlns:xr="http://v8.1c.ru/8.3/xcf/readable"
+      xmlns:xs="http://www.w3.org/2001/XMLSchema"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.20">
+  <MobileDeviceCommandBarContent>
+    <xr:Item>
+      <xr:Presentation/>
+      <xr:CheckState>0</xr:CheckState>
+      <xr:Value xsi:type="xs:string">КоманднаяПанель</xr:Value>
+    </xr:Item>
+  </MobileDeviceCommandBarContent>
+  <AutoCommandBar name="FormCommandBar" id="-1"/>
+  <ChildItems>
+    <Button name="Local" id="1"><CommandName>Form.Command.Local</CommandName></Button>
+  </ChildItems>
+  <Attributes>
+    <Attribute name="Status" id="1"><Type><v8:Type>xs:string</v8:Type></Type></Attribute>
+  </Attributes>
+  <Commands><Command name="Local" id="1"/></Commands>
+  <CommandInterface>
+    <NavigationPanel>
+      <Item>
+        <Command>DataProcessor.ЗагрузкаКурсовВалютЕЦБ.Command.ЗагрузитьКурсыВалютЕЦБ</Command>
+        <Type>Added</Type>
+        <CommandGroup>FormNavigationPanelGoTo</CommandGroup>
+        <Index>1</Index>
+        <DefaultVisible>false</DefaultVisible>
+        <Visible>
+          <xr:Common>false</xr:Common>
+        </Visible>
+      </Item>
+      <Item>
+        <Command>CommonCommand.PreviousRates</Command>
+        <Type>Added</Type>
+        <Attribute>Object.BaseRate</Attribute>
+        <Index>0</Index>
+      </Item>
+    </NavigationPanel>
+  </CommandInterface>
+</Form>
