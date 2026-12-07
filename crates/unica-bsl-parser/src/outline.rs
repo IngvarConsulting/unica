@@ -26,15 +26,9 @@ pub fn parse_module(text: &str) -> Result<(Vec<CodeOutlineMethod>, Vec<OutlineRe
         return Err("BSL module is too large for the analyzer parser".to_string());
     }
     let parsed = parse_bsl_syntax(text);
-    if !parsed.errors().is_empty() {
-        return Err(format!(
-            "BSL module cannot be outlined because the parser reported {} diagnostic(s)",
-            parsed.errors().len()
-        ));
-    }
     let root = parsed.syntax_node();
     let lines = LineIndex::new(text);
-    let mut methods = Vec::new();
+    let mut candidates = Vec::new();
     let mut markers = Vec::new();
     for node in root.descendants() {
         if node.kind() == SyntaxKind::PRE_REGION_DIR {
@@ -42,7 +36,12 @@ pub fn parse_module(text: &str) -> Result<(Vec<CodeOutlineMethod>, Vec<OutlineRe
             continue;
         }
         if let Some(procedure) = ProcedureDef::cast(node.clone()) {
-            methods.push(method_outline(
+            let body_range = method_body_range(
+                procedure.syntax(),
+                SyntaxKind::KW_PROCEDURE,
+                SyntaxKind::KW_END_PROCEDURE,
+            );
+            let outline = method_outline(
                 procedure.syntax(),
                 &lines,
                 procedure
@@ -52,9 +51,15 @@ pub fn parse_module(text: &str) -> Result<(Vec<CodeOutlineMethod>, Vec<OutlineRe
                 CodeOutlineMethodKind::Procedure,
                 SyntaxKind::KW_PROCEDURE,
                 SyntaxKind::KW_END_PROCEDURE,
-            )?);
+            );
+            candidates.push((body_range, outline));
         } else if let Some(function) = FunctionDef::cast(node) {
-            methods.push(method_outline(
+            let body_range = method_body_range(
+                function.syntax(),
+                SyntaxKind::KW_FUNCTION,
+                SyntaxKind::KW_END_FUNCTION,
+            );
+            let outline = method_outline(
                 function.syntax(),
                 &lines,
                 function
@@ -64,11 +69,68 @@ pub fn parse_module(text: &str) -> Result<(Vec<CodeOutlineMethod>, Vec<OutlineRe
                 CodeOutlineMethodKind::Function,
                 SyntaxKind::KW_FUNCTION,
                 SyntaxKind::KW_END_FUNCTION,
-            )?);
+            );
+            candidates.push((body_range, outline));
         }
     }
+
+    let errors = parsed.errors();
+    if !errors.is_empty() {
+        let all_errors_inside_method_bodies = errors.iter().all(|error| {
+            let err_start = usize::from(error.range().start());
+            let err_end = usize::from(error.range().end());
+            candidates.iter().any(|(body_range, _)| {
+                body_range
+                    .as_ref()
+                    .is_some_and(|range| err_start >= range.start && err_end <= range.end)
+            })
+        });
+        if !all_errors_inside_method_bodies {
+            return Err(format!(
+                "BSL module cannot be outlined because the parser reported {} diagnostic(s)",
+                errors.len()
+            ));
+        }
+    }
+
+    let mut methods = Vec::new();
+    for (body_range, outline) in candidates {
+        let has_error = !errors.is_empty()
+            && body_range.as_ref().is_some_and(|range| {
+                errors.iter().any(|error| {
+                    let err_start = usize::from(error.range().start());
+                    let err_end = usize::from(error.range().end());
+                    err_start >= range.start && err_end <= range.end
+                })
+            });
+        if has_error {
+            continue;
+        }
+        methods.push(outline?);
+    }
+
     methods.sort_by_key(|method| (method.line, method.end_line));
     Ok((methods, pair_regions(&markers, &lines)))
+}
+
+fn method_body_range(
+    syntax: &SyntaxNode,
+    start_kind: SyntaxKind,
+    end_kind: SyntaxKind,
+) -> Option<std::ops::Range<usize>> {
+    let header_start = first_token(syntax, start_kind)?;
+    let closing = first_token(syntax, end_kind)?;
+    let declaration_end = first_token(syntax, SyntaxKind::KW_EXPORT)
+        .map(|token| usize::from(token.text_range().end()))
+        .or_else(|| {
+            syntax
+                .children()
+                .find(|child| child.kind() == SyntaxKind::PARAM_LIST)
+                .map(|list| usize::from(list.text_range().end()))
+        })
+        .unwrap_or_else(|| usize::from(header_start.text_range().end()));
+    let body_end = usize::from(closing.text_range().start());
+    (declaration_end <= body_end).then_some(declaration_end..body_end)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -729,9 +791,36 @@ mod tests {
     /// определения переменных длится до первого оператора `Процедура` или
     /// `Функция`; исключения для директив компиляции в ней нет. Клиентская
     /// переменная после серверной процедуры формы стоит не на месте.
-    #[test]
+        #[test]
     fn a_compilation_directive_does_not_reopen_the_declaration_section() {
         let form = "&НаСервере\nПроцедура Х()\nКонецПроцедуры\n\n&НаКлиенте\nПерем Б;\n";
         assert_eq!(misplaced_lines(form).len(), 1);
+    }
+
+    #[test]
+    fn parse_error_inside_one_method_body_does_not_drop_other_methods_or_regions() {
+        let source = concat!(
+            "#Область РабочийМетод\n",
+            "Процедура Здоровая() Экспорт\n",
+            "\tА = 1;\n",
+            "КонецПроцедуры\n",
+            "#КонецОбласти\n",
+            "\n",
+            "#Область ПроблемныйМетод\n",
+            "Процедура СОбластьюВПрисваивании()\n",
+            "\tТекст = \n",
+            "\t#Область Вставка\n",
+            "\t\"значение\";\n",
+            "\t#КонецОбласти\n",
+            "КонецПроцедуры\n",
+            "#КонецОбласти\n",
+        );
+
+        let (methods, regions) =
+            super::parse_module(source).expect("outline should degrade per method");
+        assert_eq!(methods.len(), 1);
+        assert_eq!(methods[0].name, "Здоровая");
+        assert!(methods[0].is_export);
+        assert_eq!(regions.len(), 3);
     }
 }
