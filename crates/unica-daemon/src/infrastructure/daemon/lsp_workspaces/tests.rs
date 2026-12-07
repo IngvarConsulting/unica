@@ -1363,3 +1363,111 @@ fn completion_is_incomplete_while_the_platform_context_loads() {
         "{outcome:?}"
     );
 }
+/// rule: INV.LSP.DOCUMENT-ADDRESS
+#[test]
+fn definition_opens_exported_methods_in_source_set_dependencies() {
+    use unica_lsp_contract::protocol::{V5LspLocation, V5LspPosition, V5LspRange};
+
+    let at = |line, character| V5LspPosition { line, character };
+    for dependencies in ["bridge", "bridge, main"] {
+        let workspace = diagnosed_workspace();
+        let root = workspace.path();
+        fs::write(
+            root.join("v8project.yaml"),
+            format!("format: DESIGNER\nsource-set:\n  - {{name: main, type: CONFIGURATION, path: src}}\n  - {{name: bridge, type: EXTENSION, path: bridge, dependsOn: [main]}}\n  - {{name: checks, type: EXTENSION, path: checks, dependsOn: [{dependencies}]}}\n"),
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("bridge")).unwrap();
+        let config = fs::read_to_string(root.join("src/Configuration.xml")).unwrap();
+        fs::write(
+            root.join("bridge/Configuration.xml"),
+            config.replace("<CommonModule>Main</CommonModule>", ""),
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("checks/CommonModules/Main/Ext")).unwrap();
+        for file in ["Configuration.xml", "CommonModules/Main.xml"] {
+            fs::copy(root.join("src").join(file), root.join("checks").join(file)).unwrap();
+        }
+        let config = config.replace(
+            "<CommonModule>Main</CommonModule>",
+            "<CommonModule>Service</CommonModule><CommonModule>Main</CommonModule>",
+        );
+        fs::write(root.join("src/Configuration.xml"), config).unwrap();
+        let descriptor = fs::read_to_string(root.join("src/CommonModules/Main.xml")).unwrap();
+        fs::write(
+            root.join("src/CommonModules/Service.xml"),
+            descriptor
+                .replace("<Name>Main</Name>", "<Name>Service</Name>")
+                .replace(
+                    "11111111-1111-4111-8111-111111111111",
+                    "22222222-2222-4222-8222-222222222222",
+                ),
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("src/CommonModules/Service/Ext")).unwrap();
+        fs::write(
+            root.join("src/CommonModules/Service/Ext/Module.bsl"),
+            "// Returns the value.\nFunction GetValue() Export\n    Return 1;\nEndFunction\n",
+        )
+        .unwrap();
+        let caller = "Procedure Check() Export\n    Value = Service.GetValue();\n    Check();\n    Value = service.GETVALUE();\n    mAiN.Check();\nEndProcedure\n";
+        fs::write(
+            root.join("checks/CommonModules/Main/Ext/Module.bsl"),
+            caller,
+        )
+        .unwrap();
+
+        let (host, _workspaces) = service();
+        let editor = V5LspSessionId::new();
+        host.open(&editor, &[folder(root, "Work")], client(), soon())
+            .unwrap();
+        let uri = "unica://work/checks/CommonModule.Main.Body";
+        host.notify(
+            &editor,
+            V5LspNotification::DidOpen {
+                uri: uri.into(),
+                language_id: "bsl".into(),
+                version: 1,
+                text: caller.into(),
+            },
+            soon(),
+        )
+        .unwrap();
+        let definition = |position| {
+            ask(
+                &host,
+                &editor,
+                V5LspCall::Definition {
+                    uri: uri.into(),
+                    position,
+                },
+            )
+        };
+        let location = |uri: &str, start, end| V5LspOutcome::Locations {
+            locations: vec![V5LspLocation {
+                uri: uri.into(),
+                range: V5LspRange { start, end },
+            }],
+        };
+        let expected = location(
+            "unica://work/main/CommonModule.Service.Body",
+            at(1, 9),
+            at(1, 17),
+        );
+        assert_eq!(definition(at(1, 22)), expected, "{dependencies}");
+        assert!(matches!(
+            ask(&host, &editor, V5LspCall::Hover { uri: uri.into(), position: at(1, 22) }),
+            V5LspOutcome::Hover { contents: Some(text), .. }
+                if text.contains("GetValue()") && text.contains("Returns the value.")
+        ));
+        assert_eq!(definition(at(1, 22)), expected, "{dependencies}");
+        assert_eq!(definition(at(2, 6)), location(uri, at(0, 10), at(0, 15)));
+        assert_eq!(
+            definition(at(3, 22)),
+            expected,
+            "{dependencies}, mixed case"
+        );
+        assert_eq!(definition(at(4, 10)), location(uri, at(0, 10), at(0, 15)));
+        host.close(&editor);
+    }
+}

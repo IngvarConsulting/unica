@@ -288,6 +288,152 @@ impl ProductSpace {
             uuid::Uuid::new_v4().to_string(),
         )
     }
+
+    fn dependency_levels(&self, source_set: &str) -> Result<Vec<Vec<String>>, ViewError> {
+        let actor = self
+            .actor
+            .upgrade()
+            .ok_or_else(completion_dependency_unavailable)?;
+        let path = unica_workspace::paths::normalize_path_identity(&actor.context().workspace_root)
+            .map_err(|_| completion_dependency_unavailable())?;
+        let owner = unica_workspace::read::open_source_directory(&path)
+            .map_err(|_| completion_dependency_unavailable())?;
+        let yaml =
+            match owner.read_relative_regular_bounded(Path::new("v8project.yaml"), 1024 * 1024) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+                Err(_) => return Err(completion_dependency_unavailable()),
+            };
+        let project: CompletionProject =
+            serde_yaml::from_slice(&yaml).map_err(|_| completion_dependency_unavailable())?;
+        let graph: HashMap<_, _> = match project.source_sets {
+            Some(CompletionSourceSets::List(sets)) => {
+                let mut graph = HashMap::new();
+                for set in sets {
+                    if graph
+                        .insert(set.name.unwrap_or_else(|| "main".into()), set.depends_on)
+                        .is_some()
+                    {
+                        return Err(completion_dependency_unavailable());
+                    }
+                }
+                graph
+            }
+            Some(CompletionSourceSets::Map(sets)) => sets
+                .into_iter()
+                .map(|(name, set)| (name, set.depends_on))
+                .collect(),
+            None => return Ok(Vec::new()),
+        };
+        let mut visited = HashSet::from([source_set.to_owned()]);
+        let mut pending = graph.get(source_set).cloned().unwrap_or_default();
+        let mut levels = Vec::new();
+        while !pending.is_empty() {
+            let mut next = Vec::new();
+            let mut level = Vec::new();
+            for dependency in pending {
+                if visited.insert(dependency.clone()) {
+                    next.extend_from_slice(
+                        graph
+                            .get(&dependency)
+                            .ok_or_else(completion_dependency_unavailable)?,
+                    );
+                    level.push(dependency);
+                }
+            }
+            if !level.is_empty() {
+                levels.push(level);
+            }
+            pending = next;
+        }
+        Ok(levels)
+    }
+
+    fn common_module_in(
+        &self,
+        session: &str,
+        source_set: &str,
+        name: &str,
+        context: &SymbolRequestContext<'_>,
+    ) -> Result<Option<(QualifiedAddress, String)>, ViewError> {
+        use unica_code_intelligence::name_index::name_key;
+
+        let checkpoint = || {
+            completion_dependency_checkpoint(context.cancellation)?;
+            if context.deadline.is_elapsed() {
+                return Err(ViewError::new(
+                    RefusalCode::DeadlineExceeded,
+                    "common module lookup deadline elapsed",
+                ));
+            }
+            Ok(())
+        };
+        checkpoint()?;
+        let (actor, binding, artifacts) = self
+            .bound(source_set)
+            .map_err(|_| completion_dependency_unavailable())?;
+        if binding.source_kind().is_external() {
+            return Ok(None);
+        }
+        let source = self.saved_read(binding);
+        let registrations = artifacts.registrations(source.retained_root(), &checkpoint)?;
+        let declared = if registrations.contains("CommonModule", name, &checkpoint)? {
+            name.to_owned()
+        } else {
+            let key = name_key(name);
+            let Some(declared) = registrations
+                .names_for_kind("CommonModule", &checkpoint)?
+                .into_iter()
+                .find(|declared| name_key(declared) == key)
+            else {
+                return Ok(None);
+            };
+            declared
+        };
+        let profile = bsl_profile_for_source(binding.source_profile())
+            .ok_or_else(completion_dependency_unavailable)?;
+        let documents = actor
+            .documents()
+            .session_documents(session, source_set)
+            .map_err(|_| completion_dependency_unavailable())?;
+        let view = LogicalViewReadAuthority::with_read_authority_and_registration_cache(
+            context.cancellation,
+            source.with_documents(documents),
+            profile,
+            context.deadline,
+            artifacts,
+        );
+        let module = QualifiedAddress::parse(&format!("{source_set}:CommonModule.{declared}"))
+            .map_err(|_| completion_dependency_unavailable())?;
+        let text = view.editor_module_text(&module)?;
+        Ok(Some((module, text)))
+    }
+
+    fn dependency_module(
+        &self,
+        session: &str,
+        levels: &[Vec<String>],
+        name: &str,
+        context: &SymbolRequestContext<'_>,
+    ) -> Result<Option<(QualifiedAddress, String)>, ViewError> {
+        for level in levels {
+            let mut found = None;
+            for dependency in level {
+                if let Some(module) = self.common_module_in(session, dependency, name, context)? {
+                    if found.replace(module).is_some() {
+                        return Err(ViewError::new(
+                            RefusalCode::InvalidState,
+                            "ambiguous common module in dependencies",
+                        ));
+                    }
+                }
+            }
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+        Ok(None)
+    }
 }
 
 struct ProductModuleReads(Arc<ProductSpace>);
@@ -366,67 +512,6 @@ impl ProductCompletion {
         }
     }
 
-    fn dependency_levels(&self, source_set: &str) -> Result<Vec<Vec<String>>, ViewError> {
-        let actor = self
-            .space
-            .actor
-            .upgrade()
-            .ok_or_else(completion_dependency_unavailable)?;
-        let path = unica_workspace::paths::normalize_path_identity(&actor.context().workspace_root)
-            .map_err(|_| completion_dependency_unavailable())?;
-        let owner = unica_workspace::read::open_source_directory(&path)
-            .map_err(|_| completion_dependency_unavailable())?;
-        let yaml =
-            match owner.read_relative_regular_bounded(Path::new("v8project.yaml"), 1024 * 1024) {
-                Ok(bytes) => bytes,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-                Err(_) => return Err(completion_dependency_unavailable()),
-            };
-        let project: CompletionProject =
-            serde_yaml::from_slice(&yaml).map_err(|_| completion_dependency_unavailable())?;
-        let graph: HashMap<_, _> = match project.source_sets {
-            Some(CompletionSourceSets::List(sets)) => {
-                let mut graph = HashMap::new();
-                for set in sets {
-                    if graph
-                        .insert(set.name.unwrap_or_else(|| "main".into()), set.depends_on)
-                        .is_some()
-                    {
-                        return Err(completion_dependency_unavailable());
-                    }
-                }
-                graph
-            }
-            Some(CompletionSourceSets::Map(sets)) => sets
-                .into_iter()
-                .map(|(name, set)| (name, set.depends_on))
-                .collect(),
-            None => return Ok(Vec::new()),
-        };
-        let mut visited = HashSet::from([source_set.to_owned()]);
-        let mut pending = graph.get(source_set).cloned().unwrap_or_default();
-        let mut levels = Vec::new();
-        while !pending.is_empty() {
-            let mut next = Vec::new();
-            let mut level = Vec::new();
-            for dependency in pending {
-                if visited.insert(dependency.clone()) {
-                    next.extend_from_slice(
-                        graph
-                            .get(&dependency)
-                            .ok_or_else(completion_dependency_unavailable)?,
-                    );
-                    level.push(dependency);
-                }
-            }
-            if !level.is_empty() {
-                levels.push(level);
-            }
-            pending = next;
-        }
-        Ok(levels)
-    }
-
     fn platform_name_preference<'a>(
         &self,
         source_set: &str,
@@ -477,55 +562,6 @@ impl ProductCompletion {
                 V5LspLocale::En => ScriptVariant::English,
             })
         }))
-    }
-
-    fn dependency_module(
-        &self,
-        session: &str,
-        levels: &[Vec<String>],
-        name: &str,
-        cancellation: &CancellationToken,
-    ) -> Result<Option<String>, ViewError> {
-        for level in levels {
-            let mut found = None;
-            for dependency in level {
-                completion_dependency_checkpoint(cancellation)?;
-                let (actor, binding, artifacts) = self
-                    .space
-                    .bound(dependency)
-                    .map_err(|_| completion_dependency_unavailable())?;
-                let profile = bsl_profile_for_source(binding.source_profile())
-                    .ok_or_else(completion_dependency_unavailable)?;
-                let documents = actor
-                    .documents()
-                    .session_documents(session, dependency)
-                    .map_err(|_| completion_dependency_unavailable())?;
-                let view = LogicalViewReadAuthority::with_read_authority_and_registration_cache(
-                    cancellation,
-                    self.space.saved_read(binding).with_documents(documents),
-                    profile,
-                    ProviderDeadline::no_deadline(),
-                    artifacts,
-                );
-                let module = QualifiedAddress::parse(&format!("{dependency}:CommonModule.{name}"))
-                    .map_err(|_| completion_dependency_unavailable())?;
-                match view.editor_module_text(&module) {
-                    Ok(text) if found.is_none() => found = Some(text),
-                    Ok(_) => {
-                        return Err(ViewError::new(
-                            RefusalCode::InvalidState,
-                            "ambiguous common module in dependencies",
-                        ))
-                    }
-                    Err(error) if error.code() == RefusalCode::NotFound => {}
-                    Err(error) => return Err(error),
-                }
-            }
-            if found.is_some() {
-                return Ok(found);
-            }
-        }
-        Ok(None)
     }
 
     fn completion_api_authority(
@@ -613,7 +649,7 @@ impl ProductCompletion {
     }
 
     fn load_module_apis(&self, session: &str, source_set: &str, names: &[String]) {
-        let levels = self.dependency_levels(source_set).unwrap_or_default();
+        let levels = self.space.dependency_levels(source_set).unwrap_or_default();
         let targets: Vec<_> = names
             .iter()
             .filter_map(|name| {
@@ -769,14 +805,19 @@ impl ProductCompletion {
     ) -> Result<(T, bool), V5LspFailure> {
         let levels = std::cell::OnceCell::new();
         let dependency_levels =
-            || levels.get_or_init(|| self.dependency_levels(request.source_set));
+            || levels.get_or_init(|| self.space.dependency_levels(request.source_set));
         let dependency_module = |name: &str| {
-            self.dependency_module(
-                request.session,
-                dependency_levels().as_ref().map_err(Clone::clone)?,
-                name,
-                cancellation,
-            )
+            self.space
+                .dependency_module(
+                    request.session,
+                    dependency_levels().as_ref().map_err(Clone::clone)?,
+                    name,
+                    &SymbolRequestContext {
+                        cancellation,
+                        deadline: ProviderDeadline::no_deadline(),
+                    },
+                )
+                .map(|module| module.map(|(_, text)| text))
         };
         let dependency_names = |kind: &str| {
             self.dependency_metadata_names(
@@ -1112,12 +1153,17 @@ impl LspCompletion for ProductCompletion {
     ) -> Option<unica_editor_analysis::ResolvedDocumentation> {
         use unica_code_intelligence::completion::CompletionSources;
         let dependency_module = |name: &str| {
-            self.dependency_module(
-                session,
-                &self.dependency_levels(source_set)?,
-                name,
-                cancellation,
-            )
+            self.space
+                .dependency_module(
+                    session,
+                    &self.space.dependency_levels(source_set)?,
+                    name,
+                    &SymbolRequestContext {
+                        cancellation,
+                        deadline: ProviderDeadline::no_deadline(),
+                    },
+                )
+                .map(|module| module.map(|(_, text)| text))
         };
         let sources = self
             .sources(
@@ -1275,6 +1321,27 @@ impl LspSymbols for ProductSymbols {
             LspSymbolOperation::Hover => SymbolOperation::Hover,
             LspSymbolOperation::References => SymbolOperation::References,
         };
+        let dependency_module = |name: &str| {
+            use unica_code_intelligence::symbols::Incompleteness;
+
+            let find = || {
+                let local = self.space.common_module_in(
+                    request.session,
+                    request.source_set,
+                    name,
+                    context,
+                )?;
+                if local.is_some() {
+                    return Ok(local);
+                }
+                let levels = self.space.dependency_levels(request.source_set)?;
+                self.space
+                    .dependency_module(request.session, &levels, name, context)
+            };
+            find()
+                .map(|module| module.map(|(at, text)| (at.to_string(), text)))
+                .map_err(|_| Incompleteness::OtherModules)
+        };
         let (_, outcome) = self
             .service
             .symbols_with(
@@ -1285,6 +1352,7 @@ impl LspSymbols for ProductSymbols {
                     buffer: request.buffer,
                     position: request.position,
                     operation,
+                    dependency_module: Some(&dependency_module),
                 },
                 context,
                 true,

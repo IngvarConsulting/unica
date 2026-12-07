@@ -1492,6 +1492,8 @@ pub(crate) struct SymbolRequest<'a> {
     pub(crate) buffer: Option<&'a str>,
     pub(crate) position: unica_code_intelligence::symbols::SymbolPosition,
     pub(crate) operation: SymbolOperation,
+    pub(crate) dependency_module:
+        Option<&'a unica_code_intelligence::symbols::DependencyCommonModule<'a>>,
 }
 
 /// Ответ службы символов в модели Unica: места или сведения об имени.
@@ -1603,9 +1605,15 @@ impl CanonicalV13ReadService {
             SymbolService::new(provider.as_deref(), &environment).with_names(&environment);
         let position = request.position;
         let outcome = match request.operation {
-            SymbolOperation::Definition => {
-                SymbolOutcome::Places(service.definition(&document, position, context))
-            }
+            SymbolOperation::Definition => SymbolOutcome::Places(match request.dependency_module {
+                Some(dependency_module) => service.definition_with_dependencies(
+                    &document,
+                    position,
+                    context,
+                    dependency_module,
+                ),
+                None => service.definition(&document, position, context),
+            }),
             SymbolOperation::Hover => {
                 SymbolOutcome::Info(service.hover(&document, position, context))
             }
