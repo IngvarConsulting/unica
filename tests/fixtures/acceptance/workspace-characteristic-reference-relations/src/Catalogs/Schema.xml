@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.20">
+  <Catalog uuid="7dccec9d-0dc0-5b64-bdb0-407e83b70b5a">
+    <Properties><Name>Schema</Name></Properties>
+    <ChildObjects><TabularSection uuid="cb371fa1-f0f2-5039-a1bd-f252c132648d"><Properties><Name>Definitions</Name></Properties><ChildObjects><Attribute uuid="75466351-3ebe-566f-aefc-0119711d3bba"><Properties><Name>Key</Name></Properties></Attribute><Attribute>Forged</Attribute></ChildObjects></TabularSection><TabularSection uuid="c95c7597-e151-51f7-bffa-f222c4f4b40f"><Properties><Name>Foreign</Name></Properties><ChildObjects><Attribute uuid="beee3306-b869-5ff9-bef7-6f0c6e33c1e0"><Properties><Name>Key</Name></Properties></Attribute></ChildObjects></TabularSection></ChildObjects>
+  </Catalog>
+</MetaDataObject>

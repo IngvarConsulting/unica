@@ -2005,6 +2005,38 @@ pub fn parse_addressed_member_change(
         .at_path(format!("ops[{op_index}].args.values.color")));
     }
     values.insert("name".to_string(), Value::String(name));
+    if values.contains_key("balance") {
+        let path = format!("ops[{op_index}].args");
+        if !unica_metadata::metadata_accounting_balance_is_allowed(kind, collection, false)
+            || binding.source_kind != unica_source_contract::SourceSetKind::Configuration
+        {
+            return Err(ApplyPlanError::new(
+                ApplyPlanErrorKind::BadValue,
+                "balance is available only for direct accounting register dimensions and resources",
+            )
+            .at_path(format!("{path}.values.balance")));
+        }
+        let invalid = |diagnostic: unica_metadata::MetaDiagnostic| {
+            let field = diagnostic.field.as_deref().unwrap_or("values").replacen(
+                "elements[0]",
+                "values",
+                1,
+            );
+            ApplyPlanError::new(ApplyPlanErrorKind::BadValue, diagnostic.message)
+                .at_path(format!("{path}.{field}"))
+        };
+        let (update, balance) =
+            unica_metadata::request::parse_accounting_member_balance_update(values, "values")
+                .map_err(invalid)?;
+        let operation =
+            MetaEditOperation::update_accounting_member_balance(collection, update, balance)
+                .map_err(invalid)?;
+        return Ok(MetadataPlanKind::Edit {
+            target: owner,
+            operation,
+            addressed: Some(AddressedFields::Values),
+        });
+    }
     Ok(addressed_edit(
         parse_legacy_edit(
             binding.source_set_name(),

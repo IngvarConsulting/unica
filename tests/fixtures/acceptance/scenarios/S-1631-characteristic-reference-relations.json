@@ -1,0 +1,946 @@
+{
+  "id": "S-1631-characteristic-reference-relations",
+  "issue": 1631,
+  "area": "Связи документов",
+  "task": "Открыть цели семи ролей Characteristics из Relation и сверить изоляцию двух наборов.",
+  "workspace": "tests/fixtures/acceptance/workspace-characteristic-reference-relations",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/effectiveSourceSet",
+          "eq": "main"
+        }
+      ],
+      "captures": {
+        "file0": {
+          "file": "other/Catalogs/Schema.xml",
+          "kind": "sha256"
+        },
+        "file1": {
+          "file": "other/Configuration.xml",
+          "kind": "sha256"
+        },
+        "file2": {
+          "file": "other/Documents/Invoice.xml",
+          "kind": "sha256"
+        },
+        "file3": {
+          "file": "other/InformationRegisters/AttributeValues.xml",
+          "kind": "sha256"
+        },
+        "file4": {
+          "file": "src/Catalogs/Schema.xml",
+          "kind": "sha256"
+        },
+        "file5": {
+          "file": "src/Configuration.xml",
+          "kind": "sha256"
+        },
+        "file6": {
+          "file": "src/Documents/Absent.xml",
+          "kind": "sha256"
+        },
+        "file7": {
+          "file": "src/Documents/Damaged.xml",
+          "kind": "sha256"
+        },
+        "file8": {
+          "file": "src/Documents/Empty.xml",
+          "kind": "sha256"
+        },
+        "file9": {
+          "file": "src/Documents/Invoice.xml",
+          "kind": "sha256"
+        },
+        "file10": {
+          "file": "src/InformationRegisters/AttributeValues.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "path": "src/Documents/Invoice.xml"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Document.Invoice"
+        }
+      ],
+      "captures": {
+        "mainInvoice": {
+          "pointer": "/data/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.mainInvoice"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches",
+          "contains": {
+            "at": "main:Document.Invoice.Relation",
+            "count": 11
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Invoice.Relation",
+        "limit": 2
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 11
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "registerRecord",
+              "at": "main:InformationRegister.AttributeValues",
+              "kind": "InformationRegister"
+            },
+            {
+              "relation": "characteristicTypesSource",
+              "at": "main:Catalog.Schema.TabularSection.Definitions",
+              "kind": "TabularSection"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.characteristicReferences не прочитано: 6 declared target(s) could not be verified in the source set and its declared owner"
+        }
+      ],
+      "captures": {
+        "mainCursor0": {
+          "pointer": "/cursor"
+        },
+        "mainTarget0": {
+          "pointer": "/data/items/1/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Invoice.Relation",
+        "limit": 2,
+        "cursor": "$capture.mainCursor0"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 11
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "characteristicTypesKeyField",
+              "at": "main:Catalog.Schema.TabularSection.Definitions.Attribute.Key",
+              "kind": "Attribute"
+            },
+            {
+              "relation": "characteristicTypesFilterField",
+              "at": "main:Catalog.Schema.TabularSection.Definitions.Attribute.Key",
+              "kind": "Attribute"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.characteristicReferences не прочитано: 6 declared target(s) could not be verified in the source set and its declared owner"
+        }
+      ],
+      "captures": {
+        "mainCursor2": {
+          "pointer": "/cursor"
+        },
+        "mainTarget2": {
+          "pointer": "/data/items/1/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Invoice.Relation",
+        "limit": 2,
+        "cursor": "$capture.mainCursor2"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 11
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "characteristicValuesSource",
+              "at": "main:InformationRegister.AttributeValues",
+              "kind": "InformationRegister"
+            },
+            {
+              "relation": "characteristicValuesObjectField",
+              "at": "main:InformationRegister.AttributeValues.Dimension.Subject",
+              "kind": "Dimension"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.characteristicReferences не прочитано: 6 declared target(s) could not be verified in the source set and its declared owner"
+        }
+      ],
+      "captures": {
+        "mainCursor4": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Invoice.Relation",
+        "limit": 2,
+        "cursor": "$capture.mainCursor4"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 11
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "characteristicValuesTypeField",
+              "at": "main:InformationRegister.AttributeValues.Dimension.Type",
+              "kind": "Dimension"
+            },
+            {
+              "relation": "characteristicValuesValueField",
+              "at": "main:InformationRegister.AttributeValues.Resource.Value",
+              "kind": "Resource"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.characteristicReferences не прочитано: 6 declared target(s) could not be verified in the source set and its declared owner"
+        }
+      ],
+      "captures": {
+        "mainCursor6": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Invoice.Relation",
+        "limit": 2,
+        "cursor": "$capture.mainCursor6"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 11
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "characteristicTypesSource",
+              "at": "main:Catalog.Schema.TabularSection.Definitions",
+              "kind": "TabularSection"
+            },
+            {
+              "relation": "characteristicValuesSource",
+              "at": "main:InformationRegister.AttributeValues",
+              "kind": "InformationRegister"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.characteristicReferences не прочитано: 6 declared target(s) could not be verified in the source set and its declared owner"
+        }
+      ],
+      "captures": {
+        "mainCursor8": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Invoice.Relation",
+        "limit": 2,
+        "cursor": "$capture.mainCursor8"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 11
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "characteristicValuesValueField",
+              "at": "main:InformationRegister.AttributeValues.Resource.Value",
+              "kind": "Resource"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.characteristicReferences не прочитано: 6 declared target(s) could not be verified in the source set and its declared owner"
+        },
+        {
+          "pointer": "/cursor",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.mainTarget0"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Catalog.Schema.TabularSection.Definitions"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.mainTarget2"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Catalog.Schema.TabularSection.Definitions.Attribute.Key"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Invoice.Characteristic"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 3
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "absent": true
+        },
+        {
+          "pointer": "/data/items/0/types/dataPathField",
+          "eq": "InformationRegister.AttributeValues.Resource.Value"
+        },
+        {
+          "pointer": "/data/items/0/types/keyField",
+          "eq": "Catalog.Schema.TabularSection.Definitions.Attribute.Key"
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "path": "other/Documents/Invoice.xml"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "other:Document.Invoice"
+        }
+      ],
+      "captures": {
+        "otherInvoice": {
+          "pointer": "/data/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.otherInvoice"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches",
+          "contains": {
+            "at": "other:Document.Invoice.Relation",
+            "count": 12
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "other:Document.Invoice.Relation",
+        "limit": 2
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 12
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "registerRecord",
+              "at": "other:InformationRegister.AttributeValues",
+              "kind": "InformationRegister"
+            },
+            {
+              "relation": "characteristicTypesSource",
+              "at": "other:Catalog.Schema.TabularSection.Definitions",
+              "kind": "TabularSection"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.characteristicReferences не прочитано: 5 declared target(s) could not be verified in the source set and its declared owner"
+        }
+      ],
+      "captures": {
+        "otherCursor0": {
+          "pointer": "/cursor"
+        },
+        "otherTarget0": {
+          "pointer": "/data/items/1/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "other:Document.Invoice.Relation",
+        "limit": 2,
+        "cursor": "$capture.otherCursor0"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 12
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "characteristicTypesKeyField",
+              "at": "other:Catalog.Schema.TabularSection.Definitions.Attribute.Key",
+              "kind": "Attribute"
+            },
+            {
+              "relation": "characteristicTypesFilterField",
+              "at": "other:Catalog.Schema.TabularSection.Definitions.Attribute.Key",
+              "kind": "Attribute"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.characteristicReferences не прочитано: 5 declared target(s) could not be verified in the source set and its declared owner"
+        }
+      ],
+      "captures": {
+        "otherCursor2": {
+          "pointer": "/cursor"
+        },
+        "otherTarget2": {
+          "pointer": "/data/items/1/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "other:Document.Invoice.Relation",
+        "limit": 2,
+        "cursor": "$capture.otherCursor2"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 12
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "characteristicValuesSource",
+              "at": "other:InformationRegister.AttributeValues",
+              "kind": "InformationRegister"
+            },
+            {
+              "relation": "characteristicValuesObjectField",
+              "at": "other:InformationRegister.AttributeValues.Dimension.Subject",
+              "kind": "Dimension"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.characteristicReferences не прочитано: 5 declared target(s) could not be verified in the source set and its declared owner"
+        }
+      ],
+      "captures": {
+        "otherCursor4": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "other:Document.Invoice.Relation",
+        "limit": 2,
+        "cursor": "$capture.otherCursor4"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 12
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "characteristicValuesTypeField",
+              "at": "other:InformationRegister.AttributeValues.Dimension.Type",
+              "kind": "Dimension"
+            },
+            {
+              "relation": "characteristicValuesValueField",
+              "at": "other:InformationRegister.AttributeValues.Resource.Value",
+              "kind": "Resource"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.characteristicReferences не прочитано: 5 declared target(s) could not be verified in the source set and its declared owner"
+        }
+      ],
+      "captures": {
+        "otherCursor6": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "other:Document.Invoice.Relation",
+        "limit": 2,
+        "cursor": "$capture.otherCursor6"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 12
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "characteristicTypesSource",
+              "at": "other:Catalog.Schema.TabularSection.Definitions",
+              "kind": "TabularSection"
+            },
+            {
+              "relation": "characteristicValuesSource",
+              "at": "other:InformationRegister.AttributeValues",
+              "kind": "InformationRegister"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.characteristicReferences не прочитано: 5 declared target(s) could not be verified in the source set and its declared owner"
+        }
+      ],
+      "captures": {
+        "otherCursor8": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "other:Document.Invoice.Relation",
+        "limit": 2,
+        "cursor": "$capture.otherCursor8"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 12
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "characteristicValuesObjectField",
+              "at": "other:InformationRegister.AttributeValues.Dimension.OnlyOther",
+              "kind": "Dimension"
+            },
+            {
+              "relation": "characteristicValuesValueField",
+              "at": "other:InformationRegister.AttributeValues.Resource.Value",
+              "kind": "Resource"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.characteristicReferences не прочитано: 5 declared target(s) could not be verified in the source set and its declared owner"
+        },
+        {
+          "pointer": "/cursor",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.otherTarget0"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "other:Catalog.Schema.TabularSection.Definitions"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.otherTarget2"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "other:Catalog.Schema.TabularSection.Definitions.Attribute.Key"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "other:Document.Invoice.Characteristic"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 3
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "absent": true
+        },
+        {
+          "pointer": "/data/items/0/types/dataPathField",
+          "eq": "InformationRegister.AttributeValues.Resource.Value"
+        },
+        {
+          "pointer": "/data/items/0/types/keyField",
+          "eq": "Catalog.Schema.TabularSection.Definitions.Attribute.Key"
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Absent.Relation"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "registerRecord",
+              "at": "main:InformationRegister.AttributeValues",
+              "kind": "InformationRegister"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "declarations.characteristics is absent"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Empty.Relation"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "registerRecord",
+              "at": "main:InformationRegister.AttributeValues",
+              "kind": "InformationRegister"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Empty.Characteristic"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 0
+        },
+        {
+          "pointer": "/data/items",
+          "eq": []
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Damaged.Relation"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "registerRecord",
+              "at": "main:InformationRegister.AttributeValues",
+              "kind": "InformationRegister"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "declarations.characteristics не прочитано: characteristics[0]: Characteristic is malformed"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Invoice.Relation.Child"
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [],
+      "refusal": "not_found: the relation branch lists targets; read the target at its own address"
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Invoice.Characteristic.Child"
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [],
+      "refusal": "not_found: a characteristic carries no applied name; the branch lists them as rows",
+      "fileAssertions": [
+        {
+          "path": "other/Catalogs/Schema.xml",
+          "kind": "sha256",
+          "eq": "$capture.file0"
+        },
+        {
+          "path": "other/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.file1"
+        },
+        {
+          "path": "other/Documents/Invoice.xml",
+          "kind": "sha256",
+          "eq": "$capture.file2"
+        },
+        {
+          "path": "other/InformationRegisters/AttributeValues.xml",
+          "kind": "sha256",
+          "eq": "$capture.file3"
+        },
+        {
+          "path": "src/Catalogs/Schema.xml",
+          "kind": "sha256",
+          "eq": "$capture.file4"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.file5"
+        },
+        {
+          "path": "src/Documents/Absent.xml",
+          "kind": "sha256",
+          "eq": "$capture.file6"
+        },
+        {
+          "path": "src/Documents/Damaged.xml",
+          "kind": "sha256",
+          "eq": "$capture.file7"
+        },
+        {
+          "path": "src/Documents/Empty.xml",
+          "kind": "sha256",
+          "eq": "$capture.file8"
+        },
+        {
+          "path": "src/Documents/Invoice.xml",
+          "kind": "sha256",
+          "eq": "$capture.file9"
+        },
+        {
+          "path": "src/InformationRegisters/AttributeValues.xml",
+          "kind": "sha256",
+          "eq": "$capture.file10"
+        }
+      ]
+    }
+  ]
+}

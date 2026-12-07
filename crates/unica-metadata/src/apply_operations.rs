@@ -370,6 +370,14 @@ impl unica_operations::FamilyOperation for MetadataOperation {
                 .expect("attribute.set values schema")
                 .remove("toolTip");
         }
+        if matches!(self, Self::DimensionSet | Self::ResourceSet)
+            && site.source().kind() != unica_source_contract::SourceSetKind::Configuration
+        {
+            contract.schema["properties"]["values"]["properties"]
+                .as_object_mut()
+                .expect("member set values schema")
+                .remove("balance");
+        }
         if self == Self::EnumValueSet {
             let line = site.source().classification_profile().semantic_line();
             offer_enum_value_color(&mut contract.schema["properties"]["values"], line);
@@ -1079,6 +1087,46 @@ mod tests {
     }
 
     #[test]
+    fn accounting_balance_is_a_closed_addressed_update() {
+        for owner in [
+            MetadataKind::AccountingRegister,
+            MetadataKind::AccumulationRegister,
+            MetadataKind::InformationRegister,
+            MetadataKind::CalculationRegister,
+        ] {
+            for op in [
+                MetadataOperation::DimensionSet,
+                MetadataOperation::ResourceSet,
+            ] {
+                let schema = op
+                    .contract_at(Some(MetadataSite {
+                        owner,
+                        in_section: false,
+                    }))
+                    .schema;
+                let values = &schema["properties"]["values"]["properties"];
+                let expected =
+                    (owner == MetadataKind::AccountingRegister).then(|| json!({"type":"boolean"}));
+                assert_eq!(values.get("balance"), expected.as_ref());
+                assert!(values.get("accountingFlag").is_none());
+                assert!(values.get("extDimensionAccountingFlag").is_none());
+            }
+        }
+        let add = MetadataOperation::DimensionAdd.contract_at(Some(MetadataSite {
+            owner: MetadataKind::AccountingRegister,
+            in_section: false,
+        }));
+        assert!(add.schema["properties"]["items"]["items"]["properties"]
+            .get("balance")
+            .is_none());
+        let legacy = json!({"op":"update","collection":"dimensions","elements":[{"name":"Sample","balance":false}]});
+        assert!(
+            crate::request::parse_edit_operation(&legacy, MetadataKind::AccountingRegister)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn dimension_flag_contracts_match_owner_and_operation() {
         for operation in [
             MetadataOperation::DimensionAdd,
@@ -1195,6 +1243,7 @@ mod tests {
                         master: None,
                         main_filter: None,
                         type_reduction_mode: None,
+                        balance: None,
                         color: None,
                     }],
                 },

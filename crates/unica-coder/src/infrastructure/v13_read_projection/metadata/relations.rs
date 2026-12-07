@@ -43,6 +43,19 @@ pub(super) fn metadata_relation_limits(payload: &Value) -> Vec<String> {
         })
         .collect::<Vec<_>>();
     limits.extend(metadata_missing_relation_limits(payload));
+    if payload.get("kind").and_then(Value::as_str) == Some("Document")
+        && payload
+            .pointer("/declarations/characteristics")
+            .is_some_and(Value::is_null)
+    {
+        if let Some(reason) = super::unreadable_collection(payload, NodeKind::Characteristic) {
+            limits.push(format!(
+                "declarations.characteristics не прочитано: {reason}"
+            ));
+        } else {
+            limits.push("declarations.characteristics is absent".into());
+        }
+    }
     limits
 }
 
@@ -169,6 +182,19 @@ pub(super) fn metadata_relations(address: &QualifiedAddress, payload: &Value) ->
         };
         items.push(json!({ "relation": "content", "at": at.to_string(), "kind": kind.as_str(), "autoRecord": item.get("autoRecord") }));
     }
+    for form in relations
+        .and_then(|relations| relations.get("documentForms"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let (Some(role), Some(target)) = (
+            form.get("relation").and_then(Value::as_str),
+            form.get("target").and_then(Value::as_str),
+        ) {
+            items.extend(addressed(role, target));
+        }
+    }
     // Источник подписки расширения из основной конфигурации платформа пишет
     // идентификатором типа (`v8:TypeId`, #1361): адреса у него нет, но
     // скрыть его нельзя — замена источников сохраняет его как есть.
@@ -247,6 +273,20 @@ pub(super) fn metadata_relations(address: &QualifiedAddress, payload: &Value) ->
         if let Some(at) = handler {
             items.push(json!({"relation": "handler", "title": "Handler", "at": at.to_string(), "kind": "Method"}));
         }
+    }
+    for reference in relations
+        .and_then(|relations| relations.get("characteristicReferences"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let (Some(relation), Some(target)) = (
+            reference.get("relation").and_then(Value::as_str),
+            reference.get("target").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        items.extend(addressed(relation, target));
     }
     items
 }

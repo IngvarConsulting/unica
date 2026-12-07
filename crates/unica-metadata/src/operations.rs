@@ -620,6 +620,7 @@ pub struct MetaElementUpdate {
     pub master: Option<bool>,
     pub main_filter: Option<bool>,
     pub type_reduction_mode: Option<String>,
+    pub balance: Option<bool>,
     /// `Color` of an enumeration value, from 8.5.1.
     pub color: Option<String>,
 }
@@ -681,6 +682,20 @@ const fn collection_spec(
         allows_position,
         allows_indexing: allows_type,
     }
+}
+
+/// Balance belongs to direct dimensions and resources of an accounting register.
+pub fn metadata_accounting_balance_is_allowed(
+    owner: MetadataKind,
+    collection: MetaCollection,
+    in_section: bool,
+) -> bool {
+    owner == MetadataKind::AccountingRegister
+        && matches!(
+            collection,
+            MetaCollection::Dimensions | MetaCollection::Resources
+        )
+        && !in_section
 }
 
 /// Owners whose dimensions take `denyIncompleteValues` in this slice.
@@ -965,6 +980,7 @@ impl MetaElementUpdate {
         collection: MetaCollection,
         input: MetaElementUpdateInput,
         field: &str,
+        balance: Option<bool>,
     ) -> Result<Self, MetaDiagnostic> {
         validate_name(&input.name, &format!("{field}.name"))?;
         if let Some(new_name) = &input.new_name {
@@ -987,6 +1003,7 @@ impl MetaElementUpdate {
             && input.main_filter.is_none()
             && input.deny_incomplete_values.is_none()
             && input.type_reduction_mode.is_none()
+            && balance.is_none()
             && input.color.is_none()
         {
             return Err(invalid_operation(
@@ -1054,6 +1071,7 @@ impl MetaElementUpdate {
             main_filter: input.main_filter,
             deny_incomplete_values: input.deny_incomplete_values,
             type_reduction_mode: input.type_reduction_mode,
+            balance,
             color: input.color,
         })
     }
@@ -1955,6 +1973,18 @@ pub fn validate_metadata_operation_capabilities(
                     element.deny_incomplete_values,
                     true,
                 )?;
+                if element.balance.is_some()
+                    && !metadata_accounting_balance_is_allowed(
+                        owner_kind,
+                        *collection,
+                        scope.is_some(),
+                    )
+                {
+                    return Err(invalid_operation(
+                        format!("elements[{index}].balance"),
+                        "balance is available only for direct accounting register dimensions and resources",
+                    ));
+                }
                 if element.type_reduction_mode.is_some()
                     && (owner_kind != MetadataKind::InformationRegister
                         || *collection != MetaCollection::Dimensions
@@ -2196,7 +2226,12 @@ impl MetaEditOperation {
             .into_iter()
             .enumerate()
             .map(|(index, input)| {
-                MetaElementUpdate::convert_at(collection, input, &format!("elements[{index}]"))
+                MetaElementUpdate::convert_at(
+                    collection,
+                    input,
+                    &format!("elements[{index}]"),
+                    None,
+                )
             })
             .collect::<Result<Vec<_>, _>>()?;
         reject_duplicate_names(
@@ -2207,6 +2242,20 @@ impl MetaEditOperation {
             collection,
             scope,
             elements,
+        })
+    }
+
+    pub fn update_accounting_member_balance(
+        collection: MetaCollection,
+        input: MetaElementUpdateInput,
+        balance: bool,
+    ) -> Result<Self, MetaDiagnostic> {
+        let element =
+            MetaElementUpdate::convert_at(collection, input, "elements[0]", Some(balance))?;
+        Ok(Self::Update {
+            collection,
+            scope: None,
+            elements: vec![element],
         })
     }
 
@@ -3787,6 +3836,7 @@ mod dimension_flag_tests {
                 MetaCollection::Dimensions,
                 update_input.clone(),
                 "elements[0]",
+                None,
             )
             .unwrap();
             match key {
@@ -3808,7 +3858,8 @@ mod dimension_flag_tests {
                 assert!(MetaElementUpdate::convert_at(
                     collection,
                     update_input.clone(),
-                    "elements[0]"
+                    "elements[0]",
+                    None,
                 )
                 .is_err());
             }
@@ -3886,13 +3937,21 @@ mod reduction_tests {
                 "element",
             )
             .unwrap();
-            let element =
-                MetaElementUpdate::convert_at(MetaCollection::Dimensions, input.clone(), "element")
-                    .unwrap();
+            let element = MetaElementUpdate::convert_at(
+                MetaCollection::Dimensions,
+                input.clone(),
+                "element",
+                None,
+            )
+            .unwrap();
             assert_eq!(element.type_reduction_mode.as_deref(), Some(value));
-            assert!(
-                MetaElementUpdate::convert_at(MetaCollection::Resources, input, "element").is_err()
-            );
+            assert!(MetaElementUpdate::convert_at(
+                MetaCollection::Resources,
+                input,
+                "element",
+                None
+            )
+            .is_err());
             for kind in [
                 MetadataKind::InformationRegister,
                 MetadataKind::AccumulationRegister,

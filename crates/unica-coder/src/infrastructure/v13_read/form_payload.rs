@@ -16,6 +16,58 @@ fn form_event_projections(
 }
 
 impl<'a> LogicalViewReadAuthority<'a> {
+    /// An assignment addresses the form declaration. The form body has its
+    /// own route, including the separate rules for ordinary forms.
+    pub(super) fn attach_document_form_relations(
+        &self,
+        assignments: &[unica_metadata::DocumentFormAssignment],
+        admitted: &ViewSourceSnapshot,
+        relations: &mut Value,
+        unreadable: &mut Vec<Value>,
+    ) -> Result<(), ViewError> {
+        use std::collections::btree_map::Entry;
+
+        let mut proofs = BTreeMap::new();
+        let mut rows = Vec::new();
+        for assignment in assignments {
+            let (_, role) = assignment.role.names();
+            let Some(target) = &assignment.target else {
+                relations[role] = Value::Null;
+                continue;
+            };
+            let failure = match proofs.entry(target.as_str()) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let proof = self
+                        .verify_registered_owner(target, admitted)
+                        .and_then(|()| {
+                            self.read
+                                .form_metadata_payload(target, &mut || self.read_checkpoint())
+                        });
+                    entry.insert(match proof {
+                        Ok(_) => None,
+                        Err(error)
+                            if error.code() == RefusalCode::NotFound
+                                || error.detail() == Some(RefusalDetail::SourceUnreadable) =>
+                        {
+                            Some(error.to_string())
+                        }
+                        Err(error) => return Err(error),
+                    })
+                }
+            };
+            if let Some(message) = failure.as_ref() {
+                unreadable.push(json!({"field": format!("relations.{role}"), "message": message}));
+            } else {
+                rows.push(json!({"relation": role, "target": target}));
+            }
+        }
+        if !rows.is_empty() {
+            relations["documentForms"] = json!(rows);
+        }
+        Ok(())
+    }
+
     pub(super) fn form_method_bindings(
         &self,
         module_at: &QualifiedAddress,
