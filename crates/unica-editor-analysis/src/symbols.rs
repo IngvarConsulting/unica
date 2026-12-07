@@ -22,6 +22,7 @@ pub enum LspSymbolOperation {
 /// Вопрос о позиции в модуле одного набора исходников.
 #[derive(Debug, Clone, Copy)]
 pub struct LspSymbolRequest<'a> {
+    pub session: &'a str,
     pub source_set: &'a str,
     /// Модуль, тело которого — документ. Места ответа называют модули
     /// адресом модуля, как [`crate::ModuleDocument::module`].

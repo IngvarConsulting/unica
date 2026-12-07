@@ -595,6 +595,7 @@ fn symbol_operation(call: &V5LspCall) -> Option<LspSymbolOperation> {
 
 /// What a symbol call takes from the session, under its lock.
 struct SymbolCall {
+    session: String,
     space: String,
     source_set: String,
     module: ModuleDocument,
@@ -622,6 +623,7 @@ fn symbol_call(session: &Session, uri: &str) -> Result<SymbolCall, V5LspFailure>
         .module()
         .ok_or(V5LspFailure::DocumentUnknown)?;
     Ok(SymbolCall {
+        session: session.documents.session().to_owned(),
         symbols: Arc::clone(&space.symbols),
         client: session.client.clone(),
         module,
@@ -655,6 +657,7 @@ fn symbol_answer(
     let cancellation = context.cancellation();
     let answer = asked.symbols.ask(
         LspSymbolRequest {
+            session: &asked.session,
             source_set: &asked.source_set,
             module: &asked.module,
             buffer: asked.buffer.as_deref(),
