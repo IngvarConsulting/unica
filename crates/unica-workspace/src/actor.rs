@@ -41,6 +41,12 @@ use unica_source_contract::workspace::WorkspaceContext;
 use unica_work_control::cancellation::{CancellationToken, FactualOutcomeAuthority};
 use unica_work_control::provider_deadline::ProviderDeadline;
 
+#[path = "actor_apply_workspace_files.rs"]
+mod apply_workspace_files;
+use apply_workspace_files::ApplyWorkspaceFiles;
+mod extension_baseline;
+pub use extension_baseline::{ExtensionBaselineStamp, ExtensionBaselineVersion};
+
 #[cfg(not(any(test, feature = "test-support")))]
 fn actor_retention_now() -> Instant {
     Instant::now()
@@ -468,6 +474,7 @@ pub(crate) fn apply_writer_authority_for_test() -> ApplyWriterAuthority {
 #[derive(Debug)]
 pub enum ApplyAdmissionError {
     Other(String),
+    InvalidState(String),
 }
 
 impl From<String> for ApplyAdmissionError {
@@ -485,7 +492,7 @@ impl From<ApplyAdmissionError> for String {
 impl std::fmt::Display for ApplyAdmissionError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Other(message) => message.fmt(formatter),
+            Self::Other(message) | Self::InvalidState(message) => message.fmt(formatter),
         }
     }
 }
@@ -503,11 +510,13 @@ pub struct ApplyAdmission {
     expected_plan: Option<String>,
     request_identity: Vec<u8>,
     read_dependencies: Vec<ApplyReadDependency>,
+    workspace_inputs: ApplyWorkspaceFiles,
     dry_run: bool,
     deadline: ProviderDeadline,
     cancellation: CancellationToken,
     writer_authority: ApplyWriterAuthority,
     workspace_cache: WorkspaceCachePublicationAuthority,
+    extension_baseline: Option<extension_baseline::ExtensionBaseline>,
     support_policy: RetainedSupportPolicyEvidence,
     source_selection: RetainedSourceSelectionEvidence,
     artifact_classifier: Arc<dyn unica_source_contract::read::SourceArtifactClassifier>,
@@ -557,6 +566,9 @@ pub struct MetadataApplyAuthority<'a>(PlatformXmlApplyAuthority<'a>);
 
 /// Admission-sealed authority for dormant form/resource planning.
 pub struct FormResourceApplyAuthority<'a>(PlatformXmlApplyAuthority<'a>);
+
+/// Admission-sealed authority for implementing events in a retained source set.
+pub struct EventApplyAuthority<'a>(PlatformXmlApplyAuthority<'a>);
 
 /// Admission-sealed authority for dormant DCS/MXL planning.
 pub struct DcsMxlApplyAuthority<'a>(PlatformXmlApplyAuthority<'a>);
@@ -612,6 +624,7 @@ macro_rules! impl_platform_xml_apply_authority {
 impl_platform_xml_apply_authority!(MetadataApplyAuthority);
 impl_platform_xml_apply_authority!(FormResourceApplyAuthority);
 impl_platform_xml_apply_authority!(DcsMxlApplyAuthority);
+impl_platform_xml_apply_authority!(EventApplyAuthority);
 
 impl XdtoApplyAuthority<'_> {
     pub fn source_set_name(&self) -> &str {
@@ -702,6 +715,7 @@ macro_rules! impl_readonly_xml_authority {
 impl_readonly_xml_authority!(MetadataApplyAuthority);
 impl_readonly_xml_authority!(FormResourceApplyAuthority);
 impl_readonly_xml_authority!(DcsMxlApplyAuthority);
+impl_readonly_xml_authority!(EventApplyAuthority);
 
 macro_rules! impl_readonly_direct_authority {
     ($name:ident) => {
@@ -865,6 +879,9 @@ impl ApplyAdmission {
             format!("{:?}", self.support_policy.mode()).as_bytes(),
         );
         field(&mut hash, &self.request_identity);
+        if let Some(baseline) = &self.extension_baseline {
+            baseline.fingerprint(&mut hash);
+        }
         state.fingerprint_inputs(&mut hash)?;
         hash.update((self.read_dependencies.len() as u64).to_be_bytes());
         for dependency in &self.read_dependencies {
@@ -890,6 +907,7 @@ impl ApplyAdmission {
                 }
             }
         }
+        self.workspace_inputs.fingerprint(&mut hash)?;
         hash.update((events.len() as u64).to_be_bytes());
         for event in events {
             checkpoint()?;
@@ -911,6 +929,22 @@ impl ApplyAdmission {
                 )
             })
             .collect()
+    }
+
+    /// Copy a workspace-relative input through retained read authority. The
+    /// saved plan rechecks its presence, identity and bytes.
+    pub fn copy_apply_workspace_file(
+        &mut self,
+        relative: &Path,
+        output: &mut impl std::io::Write,
+    ) -> Result<Option<u64>, ApplyPlanError> {
+        self.workspace_inputs.copy(
+            self.source_selection.workspace_directory(),
+            relative,
+            output,
+            self.deadline,
+            &self.cancellation,
+        )
     }
 
     pub fn read_apply_dependency(
@@ -1011,6 +1045,54 @@ impl ApplyAdmission {
         .forbid_generated_subtree())
     }
 
+    /// Whole-tree extension updates require an independently declared destination.
+    pub fn require_extension_update_scope(
+        &self,
+        package_inputs: &[(&Path, &str)],
+    ) -> Result<(), ApplyPlanError> {
+        apply_staging_checkpoint(self.deadline, &self.cancellation, "extension update scope")
+            .map_err(|error| ApplyPlanError::staging(error, self.source_set.name.clone()))?;
+        let invalid_scope = || {
+            ApplyPlanError::new(
+                ApplyPlanErrorKind::InvalidState,
+                "extension update requires a separate declared Designer extension directory",
+            )
+            .at_path(format!("{}:Configuration", self.source_set.name))
+        };
+        if self
+            .source_selection
+            .extension_update_root(
+                &self.source_set.name,
+                self.source_root.path(),
+                self.source_root.identity(),
+            )
+            .map_err(|_| invalid_scope())?
+            .is_none()
+        {
+            return Err(invalid_scope());
+        }
+        for (input, at) in package_inputs {
+            let outside = self
+                .source_selection
+                .extension_update_input_outside_root(&self.source_root, input)
+                .map_err(|_| {
+                    ApplyPlanError::new(
+                        ApplyPlanErrorKind::InvalidSource,
+                        "CFE input parent must be an ordinary workspace directory",
+                    )
+                    .at_path(*at)
+                })?;
+            if !outside {
+                return Err(ApplyPlanError::new(
+                    ApplyPlanErrorKind::InvalidSource,
+                    "CFE input must be outside the extension source directory",
+                )
+                .at_path(*at));
+            }
+        }
+        Ok(())
+    }
+
     pub const fn support_policy_mode(&self) -> SupportPolicyMode {
         self.support_policy.mode()
     }
@@ -1031,10 +1113,9 @@ impl ApplyAdmission {
             ));
         }
         if binding.source_format() != SourceFormat::PlatformXml
-            || !matches!(
-                binding.source_kind(),
-                SourceSetKind::Configuration | SourceSetKind::Extension
-            )
+            || (binding.source_kind().is_external()
+                && binding.source_profile()
+                    != unica_source_contract::format_identity::INITIAL_DESIGNER_PROFILE)
         {
             return Err(ApplyPlanError::new(
                 ApplyPlanErrorKind::ProviderUnavailable,
@@ -1119,6 +1200,7 @@ impl ApplyAdmission {
         &'a self,
         binding: &'a ProviderRootBinding,
         family: &str,
+        source_kinds: &[SourceSetKind],
     ) -> Result<PlatformXmlApplyAuthority<'a>, ApplyPlanError> {
         if binding.actor_identity != self.actor_identity
             || binding.actor_instance != self.actor_instance
@@ -1132,10 +1214,7 @@ impl ApplyAdmission {
             ));
         }
         if binding.source_format() != SourceFormat::PlatformXml
-            || !matches!(
-                binding.source_kind(),
-                SourceSetKind::Configuration | SourceSetKind::Extension
-            )
+            || !source_kinds.contains(&binding.source_kind())
         {
             return Err(ApplyPlanError::new(
                 ApplyPlanErrorKind::ProviderUnavailable,
@@ -1175,24 +1254,102 @@ impl ApplyAdmission {
         &'a self,
         binding: &'a ProviderRootBinding,
     ) -> Result<MetadataApplyAuthority<'a>, ApplyPlanError> {
-        self.platform_xml_family_authority(binding, "metadata")
-            .map(MetadataApplyAuthority)
+        self.platform_xml_family_authority(
+            binding,
+            "metadata",
+            &[SourceSetKind::Configuration, SourceSetKind::Extension],
+        )
+        .map(MetadataApplyAuthority)
+    }
+
+    pub fn event_planning_authority<'a>(
+        &'a self,
+        binding: &'a ProviderRootBinding,
+    ) -> Result<EventApplyAuthority<'a>, ApplyPlanError> {
+        if binding.source_kind().is_external()
+            && binding.source_profile()
+                != unica_source_contract::format_identity::INITIAL_DESIGNER_PROFILE
+        {
+            return Err(ApplyPlanError::new(
+                ApplyPlanErrorKind::ProviderUnavailable,
+                "external events require Designer XML 2.20",
+            ));
+        }
+        self.platform_xml_family_authority(
+            binding,
+            "event implementation",
+            &[
+                SourceSetKind::Configuration,
+                SourceSetKind::Extension,
+                SourceSetKind::ExternalProcessor,
+                SourceSetKind::ExternalReport,
+            ],
+        )
+        .map(EventApplyAuthority)
+    }
+
+    pub fn external_members_planning_authority<'a>(
+        &'a self,
+        binding: &'a ProviderRootBinding,
+    ) -> Result<MetadataApplyAuthority<'a>, ApplyPlanError> {
+        if binding.source_profile()
+            != unica_source_contract::format_identity::INITIAL_DESIGNER_PROFILE
+        {
+            return Err(ApplyPlanError::new(
+                ApplyPlanErrorKind::ProviderUnavailable,
+                "external attributes and tabular sections require the initial Designer XML profile",
+            ));
+        }
+        self.platform_xml_family_authority(
+            binding,
+            "external attributes and tabular sections",
+            &[
+                SourceSetKind::ExternalProcessor,
+                SourceSetKind::ExternalReport,
+            ],
+        )
+        .map(MetadataApplyAuthority)
     }
 
     pub fn form_resource_planning_authority<'a>(
         &'a self,
         binding: &'a ProviderRootBinding,
     ) -> Result<FormResourceApplyAuthority<'a>, ApplyPlanError> {
-        self.platform_xml_family_authority(binding, "form/resource")
-            .map(FormResourceApplyAuthority)
+        self.platform_xml_family_authority(
+            binding,
+            "form/resource",
+            &[SourceSetKind::Configuration, SourceSetKind::Extension],
+        )
+        .map(FormResourceApplyAuthority)
+    }
+
+    /// The form-add planner proves the exact profile from the retained
+    /// external descriptors before proposing a change.
+    pub fn external_form_add_planning_authority<'a>(
+        &'a self,
+        binding: &'a ProviderRootBinding,
+    ) -> Result<FormResourceApplyAuthority<'a>, ApplyPlanError> {
+        self.platform_xml_family_authority(
+            binding,
+            "external form addition",
+            &[
+                SourceSetKind::ExternalProcessor,
+                SourceSetKind::ExternalReport,
+            ],
+        )
+        .map(FormResourceApplyAuthority)
     }
 
     pub fn dcs_mxl_planning_authority<'a>(
         &'a self,
         binding: &'a ProviderRootBinding,
     ) -> Result<DcsMxlApplyAuthority<'a>, ApplyPlanError> {
-        self.platform_xml_family_authority(binding, "DCS/MXL")
-            .map(DcsMxlApplyAuthority)
+        self.platform_xml_family_authority(
+            binding,
+            "DCS/MXL",
+            &[SourceSetKind::Configuration, SourceSetKind::Extension],
+        )
+        .map(DcsMxlApplyAuthority)
     }
 
     pub fn prepare(self, state: ApplyStagedState) -> Result<PreparedApplyBatch, ApplyStagingError> {
@@ -1200,7 +1357,7 @@ impl ApplyAdmission {
     }
 
     pub fn prepare_with_effects(
-        self,
+        mut self,
         state: ApplyStagedState,
         effects: PlannedApplyEffects,
     ) -> Result<PreparedApplyBatch, ApplyStagingError> {
@@ -1228,8 +1385,9 @@ impl ApplyAdmission {
             .map_err(|error| {
                 ApplyStagingError::new(ApplyStagingErrorKind::UnsupportedProvider, error)
             })?;
-        let source_artifact_paths = state
-            .planned_changes()
+        let mut changes = state.planned_changes();
+        self.source_selection.bind_create_postimages(&mut changes)?;
+        let source_artifact_paths = changes
             .into_iter()
             .map(|change| change.relative_path)
             .collect::<Vec<_>>();
@@ -1254,14 +1412,12 @@ impl ApplyAdmission {
         {
             return Err(ApplyStagingError::new(ApplyStagingErrorKind::ConcurrentRevision, format!("apply ifRev is stale: expected {}, planned {plan_identity}; prepare a new dryRun preview", self.expected_plan.as_deref().unwrap_or_default())));
         }
-        let no_op = state.planned_changes().is_empty() && events.is_empty();
+        let no_op = source_artifact_paths.is_empty() && events.is_empty();
         let source_transaction = state.finalize()?;
-        let mut cache_state = ApplyStagedState::from_retained_root(
-            Arc::clone(&self.workspace_cache.anchor),
-            self.deadline,
-            self.cancellation.clone(),
-            self.writer_authority.clone(),
-        );
+        let mut cache_state = self.workspace_cache_state();
+        if let Some(baseline) = &self.extension_baseline {
+            baseline.stage(&mut cache_state, !source_artifact_paths.is_empty())?;
+        }
         let projected_cache_report = crate::state::WorkspaceStateRepository::new(&self.context)
             .stage_report_in_retained_apply(
                 &mut cache_state,
@@ -1285,6 +1441,7 @@ impl ApplyAdmission {
             source_root: self.source_root,
             plan_identity,
             read_dependencies: self.read_dependencies,
+            workspace_inputs: self.workspace_inputs,
             dry_run: self.dry_run,
             no_op,
             deadline: self.deadline,
@@ -1326,6 +1483,7 @@ pub struct PreparedApplyBatch {
     source_root: Arc<RetainedDirectoryCapability>,
     plan_identity: String,
     read_dependencies: Vec<ApplyReadDependency>,
+    workspace_inputs: ApplyWorkspaceFiles,
     dry_run: bool,
     no_op: bool,
     deadline: ProviderDeadline,
@@ -1364,6 +1522,7 @@ pub(crate) struct RetainedApplyFinalGate<'a, R, C> {
     support_policy: RetainedSupportPolicyEvidence,
     source_selection: RetainedSourceSelectionEvidence,
     read_dependencies: Vec<ApplyReadDependency>,
+    workspace_inputs: ApplyWorkspaceFiles,
     artifact_policy: Arc<dyn unica_source_contract::read::BoundSourceArtifactPolicy>,
     source_artifact_paths: Vec<PathBuf>,
 }
@@ -1377,9 +1536,10 @@ impl<R, C> RetainedApplyFinalGate<'_, R, C> {
     /// published replacement travels as `(absolute path, post-image)`; the
     /// source-map evidence accepts a new identity for exactly those files
     /// when their bytes match and the selection semantics stay unchanged.
-    pub fn validate_after_publication(
+    pub(crate) fn validate_after_publication(
         &self,
         published: &[(PathBuf, Vec<u8>)],
+        root_members: &crate::selection_evidence::PublishedRootMembers,
     ) -> Result<(), ApplyPublicationError> {
         self.actor
             .validate_binding(&self.binding)
@@ -1390,6 +1550,11 @@ impl<R, C> RetainedApplyFinalGate<'_, R, C> {
         validate_source_artifact_paths(self.artifact_policy.as_ref(), &self.source_artifact_paths)?;
         self.actor.confirm_apply_dependencies(
             &self.read_dependencies,
+            self.deadline,
+            &self.cancellation,
+        )?;
+        self.workspace_inputs.confirm(
+            self.source_selection.workspace_directory(),
             self.deadline,
             &self.cancellation,
         )?;
@@ -1406,9 +1571,34 @@ impl<R, C> RetainedApplyFinalGate<'_, R, C> {
                     .map(|relative| (relative.to_path_buf(), bytes.clone()))
             })
             .collect::<std::collections::BTreeMap<_, _>>();
+        let root_members = if self.binding.source_kind().is_external() {
+            self.binding
+                .source_root()
+                .strip_prefix(workspace)
+                .ok()
+                .map(|relative| (relative, root_members))
+        } else {
+            None
+        };
         self.source_selection
-            .validate_final_with_published(&published, self.deadline, &self.cancellation)
+            .validate_published_source(&published, root_members, self.deadline, &self.cancellation)
             .map_err(source_selection_publication_error)
+    }
+}
+
+impl PreparedApplyBatch {
+    /// Names of the source images the saved diff will describe. Cache and workspace
+    /// participants in the same publication are outside this collection.
+    pub fn changed_source_files(&self) -> Vec<(&'static str, String)> {
+        let mut paths = self
+            .transaction
+            .saved_source_images()
+            .into_iter()
+            .filter(|image| image.before != image.after)
+            .map(|image| (image.path_encoding, image.path))
+            .collect::<Vec<_>>();
+        paths.sort_unstable();
+        paths
     }
 }
 
@@ -1613,6 +1803,66 @@ struct SavedApplyPlan {
     diff_layout: std::sync::OnceLock<Box<dyn crate::preview::SavedSourceDiffRenderer>>,
     execution_lane: DeadlineLock<FailClosed>,
     state: Mutex<SavedApplyState>,
+    creation_scope: Option<CreatedSourceReceiptScope>,
+}
+
+struct CreatedSourceReceiptScope {
+    workspace: crate::platform::filesystem::FileIdentity,
+    source_root: crate::platform::filesystem::FileIdentity,
+    source: WorkspaceSourceSetIdentity,
+}
+
+/// Read access to a creation receipt still in the daemon, with proof of its
+/// workspace and destination. This capability cannot execute a plan.
+#[derive(Clone)]
+pub struct SavedSourceCreationReceipt {
+    workspace: RetainedDirectoryCapability,
+    destination: Arc<RetainedDirectoryCapability>,
+    entry: Arc<SavedApplyPlan>,
+}
+
+impl SavedSourceCreationReceipt {
+    pub fn replay(
+        &self,
+        deadline: ProviderDeadline,
+        cancellation: &CancellationToken,
+    ) -> Result<DomainResult, SavedApplyExecutionError> {
+        let _execution = self
+            .entry
+            .execution_lane
+            .acquire_before(deadline, cancellation, "saved apply receipt wait")
+            .map_err(|error| {
+                SavedApplyExecutionError::Publication(deadline_lock_publication_error(error))
+            })?;
+        apply_publication_checkpoint(deadline, cancellation, "saved apply receipt replay")
+            .map_err(SavedApplyExecutionError::Publication)?;
+        if self.workspace.validate_named_identity().is_err()
+            || self.destination.validate_named_identity().is_err()
+        {
+            return Err(SavedApplyExecutionError::Publication(
+                ApplyPublicationError::new(
+                    ApplyPublicationErrorKind::ContainmentIdentity,
+                    "saved apply receipt destination changed",
+                ),
+            ));
+        }
+        apply_publication_checkpoint(deadline, cancellation, "saved apply receipt result")
+            .map_err(SavedApplyExecutionError::Publication)?;
+        let state = self.entry.state.lock().map_err(|_| {
+            SavedApplyExecutionError::StateUnavailable("saved apply execution state is unavailable")
+        })?;
+        match &*state {
+            SavedApplyState::Completed(outcome)
+                if outcome.authority == FactualOutcomeAuthority::CommittedWorkspaceApply =>
+            {
+                outcome.record_authority(cancellation);
+                Ok(outcome.result.clone())
+            }
+            _ => Err(SavedApplyExecutionError::Unavailable(
+                "executionToken has no completed creation receipt in this workspace actor; request a fresh plan with apply(at, ops)".into(),
+            )),
+        }
+    }
 }
 #[derive(Clone)]
 struct SavedApplyOutcome {
@@ -1937,6 +2187,30 @@ impl<R, C> WorkspaceActor<R, C> {
         self.admit_apply_with_dependencies(binding, &[], if_rev, dry_run, deadline, cancellation)
     }
 
+    /// Retain the declared empty destination before preparing its first source files.
+    pub fn admit_source_create(
+        &self,
+        binding: &ProviderRootBinding,
+        dependencies: &[ProviderRootBinding],
+        if_rev: Option<&str>,
+        dry_run: bool,
+        deadline: ProviderDeadline,
+        cancellation: &CancellationToken,
+    ) -> Result<ApplyAdmission, ApplyAdmissionError> {
+        let mut admission = self.admit_apply_with_dependencies(
+            binding,
+            dependencies,
+            if_rev,
+            dry_run,
+            deadline,
+            cancellation,
+        )?;
+        admission
+            .source_selection
+            .retain_empty_source(binding, deadline, cancellation)?;
+        Ok(admission)
+    }
+
     pub fn admit_apply_with_dependencies(
         &self,
         binding: &ProviderRootBinding,
@@ -2024,6 +2298,7 @@ impl<R, C> WorkspaceActor<R, C> {
         )
         .map_err(|error| error.to_string())?;
         Ok(ApplyAdmission {
+            extension_baseline: None,
             actor_identity: self.identity.clone(),
             actor_instance: self.instance_id.clone(),
             source_set: binding.source_set.clone(),
@@ -2031,6 +2306,7 @@ impl<R, C> WorkspaceActor<R, C> {
             expected_plan: if_rev.map(str::to_string),
             request_identity: Vec::new(),
             read_dependencies,
+            workspace_inputs: ApplyWorkspaceFiles::default(),
             dry_run,
             deadline,
             cancellation: cancellation.clone(),
@@ -2194,12 +2470,21 @@ impl<R, C> WorkspaceActor<R, C> {
             .lock()
             .map_err(|_| SavedApplyPlanError::RegistryUnavailable)?;
         let token = uuid::Uuid::new_v4().to_string();
+        let creation_scope = prepared
+            .source_selection
+            .created_source_workspace_identity()
+            .map(|workspace| CreatedSourceReceiptScope {
+                workspace,
+                source_root: prepared.source_root.identity(),
+                source: prepared.source_set.clone(),
+            });
         plans.last_saved = Some(actor_retention_now());
         plans.entries.insert(
             token.clone(),
             Arc::new(SavedApplyPlan {
                 diff_layout: std::sync::OnceLock::new(),
                 execution_lane: DeadlineLock::fail_closed("saved apply execution lane is poisoned"),
+                creation_scope,
                 state: Mutex::new(SavedApplyState::Pending {
                     batch: Box::new(prepared),
                     preview,
@@ -2423,6 +2708,11 @@ impl<R, C> WorkspaceActor<R, C> {
             prepared.deadline,
             &prepared.cancellation,
         )?;
+        prepared.workspace_inputs.confirm(
+            prepared.source_selection.workspace_directory(),
+            prepared.deadline,
+            &prepared.cancellation,
+        )?;
         Ok(binding)
     }
 
@@ -2456,6 +2746,11 @@ impl<R, C> WorkspaceActor<R, C> {
         )?;
         self.confirm_apply_dependencies(
             &prepared.read_dependencies,
+            prepared.deadline,
+            &prepared.cancellation,
+        )?;
+        prepared.workspace_inputs.confirm(
+            prepared.source_selection.workspace_directory(),
             prepared.deadline,
             &prepared.cancellation,
         )?;
@@ -2525,6 +2820,7 @@ impl<R, C> WorkspaceActor<R, C> {
             support_policy: prepared.support_policy,
             source_selection: prepared.source_selection,
             read_dependencies: prepared.read_dependencies,
+            workspace_inputs: prepared.workspace_inputs,
             artifact_policy: prepared.artifact_policy,
             source_artifact_paths: prepared.source_artifact_paths,
         };
@@ -3147,6 +3443,67 @@ impl<C> WorkspaceActorRegistry<C> {
             policies: Some(policies),
             ..Self::default()
         }
+    }
+
+    /// Source creation can replace a declared profile with the profile proved
+    /// by its new descriptor. A receipt can cross that change in actor
+    /// identity. The saved transaction and its diff still belong to the old actor.
+    pub fn source_creation_receipt(
+        &self,
+        current: &WorkspaceActor<(), C>,
+        token: &str,
+    ) -> Option<SavedSourceCreationReceipt> {
+        let identity = &current.identity;
+        let candidates = self
+            .actors
+            .lock()
+            .ok()?
+            .iter()
+            .filter(|(key, _)| {
+                *key != identity
+                    && key.workspace_root == identity.workspace_root
+                    && key.provider_profile == identity.provider_profile
+            })
+            .filter_map(|(_, actor)| actor.upgrade())
+            .collect::<Vec<_>>();
+        if candidates.is_empty() {
+            return None;
+        }
+        let workspace = RetainedDirectoryCapability::open(&identity.workspace_root).ok()?;
+        for previous in candidates {
+            let entry = previous
+                .saved_apply_plans
+                .lock()
+                .ok()
+                .and_then(|plans| plans.entries.get(token).cloned());
+            let Some(entry) = entry else { continue };
+            let Some(scope) = &entry.creation_scope else {
+                continue;
+            };
+            if workspace.identity() != scope.workspace {
+                continue;
+            }
+            let target = current.source_roots.iter().find(|(source, root)| {
+                source.name == scope.source.name
+                    && source.root == scope.source.root
+                    && source.kind == scope.source.kind
+                    && source.source_format == scope.source.source_format
+                    && source.source_profile != scope.source.source_profile
+                    && source.source_profile.is_writable_platform_xml()
+                    && root.identity() == scope.source_root
+            });
+            let Some((_, target)) = target else { continue };
+            if workspace.validate_named_identity().is_ok()
+                && target.validate_named_identity().is_ok()
+            {
+                return Some(SavedSourceCreationReceipt {
+                    workspace,
+                    destination: Arc::clone(target),
+                    entry,
+                });
+            }
+        }
+        None
     }
 
     pub fn get_or_create<I>(

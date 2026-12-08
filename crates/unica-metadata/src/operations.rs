@@ -1458,6 +1458,20 @@ pub enum MetaEditOperation {
     },
 }
 
+impl MetaEditOperation {
+    pub fn edits_attribute_or_section(&self) -> bool {
+        match self {
+            Self::Add { collection, .. }
+            | Self::Update { collection, .. }
+            | Self::Remove { collection, .. } => matches!(
+                collection,
+                MetaCollection::Attributes | MetaCollection::TabularSections
+            ),
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum MetaPredefinedAccountType {
     #[serde(rename = "Active")]

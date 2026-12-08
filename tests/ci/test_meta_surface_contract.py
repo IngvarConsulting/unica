@@ -239,7 +239,9 @@ class MetaSurfaceContractTests(unittest.TestCase):
         identity_parser = rust_function(
             validation_context, "fn inspect_metadata_image_identity_for_kinds"
         )
-        self.assertIn("Uuid::parse_str", identity_parser)
+        self.assertIn("inspect_metadata_document_identity(&document, accepted_kinds)", identity_parser)
+        parsed_identity = rust_function(validation_context, "fn inspect_metadata_document_identity")
+        self.assertIn("Uuid::parse_str", parsed_identity)
         self.assertIn("uuid: identity.object_uuid", projection)
         self.assertNotIn("Uuid::parse_str", info)
         self.assertIn("functional_memberships_for(identity)", evidence)

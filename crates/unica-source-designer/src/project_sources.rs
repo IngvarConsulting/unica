@@ -120,6 +120,7 @@ struct ConfigSourceSet {
     kind: SourceSetKind,
     path: String,
     default_format: Option<SourceFormat>,
+    depends_on: Option<Vec<String>>,
 }
 
 #[derive(Debug, Default)]
@@ -475,6 +476,7 @@ pub fn discover_project_source_map_actor_pass(
 
 struct SourceSetCandidates {
     config_path: Option<PathBuf>,
+    declaration_revision: Option<[u8; 32]>,
     source_sets: Vec<ConfigSourceSet>,
     configured_format_raw: Option<String>,
 }
@@ -508,6 +510,10 @@ fn source_set_candidates(
     }
     Ok(SourceSetCandidates {
         config_path,
+        declaration_revision: project_config_raw.as_ref().map(|raw| {
+            use sha2::{Digest, Sha256};
+            Sha256::digest(raw).into()
+        }),
         source_sets,
         configured_format_raw,
     })
@@ -551,9 +557,14 @@ fn discover_project_source_map_internal(
 ) -> Result<ProjectSourceMap, String> {
     let SourceSetCandidates {
         config_path,
+        declaration_revision,
         source_sets,
         configured_format_raw,
     } = source_set_candidates(workspace_root, state, checkpoint)?;
+    let declared_dependencies = source_sets
+        .iter()
+        .map(|set| (set.name.clone(), set.depends_on.clone()))
+        .collect();
     let mut project_source_sets = Vec::with_capacity(source_sets.len());
     for source_set in source_sets {
         checkpoint()?;
@@ -596,6 +607,8 @@ fn discover_project_source_map_internal(
         effective_source_root,
         source_selection_error,
         configured_format_raw,
+        declaration_revision,
+        declared_dependencies,
     })
 }
 
@@ -1128,6 +1141,14 @@ fn config_source_set_from_named_yaml(
         kind,
         path,
         default_format,
+        depends_on: match yaml_mapping_get(entry, "dependsOn") {
+            None => Some(Vec::new()),
+            Some(YamlValue::Sequence(names)) => names
+                .iter()
+                .map(|name| name.as_str().map(str::to_owned))
+                .collect(),
+            Some(_) => None,
+        },
     })
 }
 
@@ -1166,6 +1187,7 @@ fn autodetect_source_sets(
                 kind: SourceSetKind::Configuration,
                 path: (*path).to_string(),
                 default_format: None,
+                depends_on: Some(Vec::new()),
             });
             break;
         }
@@ -1288,6 +1310,7 @@ fn push_autodetected_extension(
         kind: SourceSetKind::Extension,
         path,
         default_format: None,
+        depends_on: Some(Vec::new()),
     });
 }
 

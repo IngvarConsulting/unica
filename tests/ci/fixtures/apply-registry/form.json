@@ -44,6 +44,12 @@
       "skeleton": "Items"
     },
     {
+      "variant": "AttributeSet",
+      "operation": "attribute.set",
+      "applicability": "FormAttribute",
+      "skeleton": "Values"
+    },
+    {
       "variant": "AttributeRemove",
       "operation": "attribute.remove",
       "applicability": "FormAttribute",

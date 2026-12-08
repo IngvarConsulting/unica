@@ -1,6 +1,7 @@
 //! `props.set` of a form descriptor: Comment, IncludeHelpInContents,
 //! UsePurposes and UseInInterfaceCompatibilityMode, in the places and the
-//! spelling the platform export writes them.
+//! spelling the platform export writes them. The configuration root uses
+//! the same UsePurposes XML value type.
 
 use crate::xml_model::MD_CLASSES_NS;
 use roxmltree::{Document, Node};
@@ -163,19 +164,44 @@ fn observed_purposes(node: Node<'_, '_>) -> Vec<String> {
         .collect()
 }
 
-fn set_purposes(text: &str, kind: NodeKind, purposes: &[String]) -> Result<String, String> {
+pub(crate) fn set_purposes(
+    text: &str,
+    kind: NodeKind,
+    purposes: &[String],
+) -> Result<String, String> {
     let document = Document::parse(text).map_err(|error| error.to_string())?;
-    let properties = properties(&document, kind)?;
+    let configuration = kind == NodeKind::Configuration;
+    let properties = if configuration {
+        crate::configuration_reference_lists::properties(&document)?
+    } else {
+        properties(&document, kind)?
+    };
     let existing = property(properties, "UsePurposes");
+    if configuration {
+        let observed = properties
+            .children()
+            .filter(|node| node.is_element() && node.tag_name().name() == "UsePurposes")
+            .count();
+        if observed != usize::from(existing.is_some()) {
+            return Err("Configuration.UsePurposes is not a single platform property".into());
+        }
+    }
     if let Some(node) = existing {
-        let mut present = observed_purposes(node);
-        let mut requested = purposes.to_vec();
-        present.sort();
-        requested.sort();
-        if present == requested
-            && node.children().filter(|child| child.is_element()).count() == purposes.len()
-        {
-            return Ok(text.to_string());
+        if configuration {
+            let present = configuration_purposes(node)?;
+            if present.as_slice() == purposes {
+                return Ok(text.to_string());
+            }
+        } else {
+            let mut present = observed_purposes(node);
+            let mut requested = purposes.to_vec();
+            present.sort();
+            requested.sort();
+            if present == requested
+                && node.children().filter(|child| child.is_element()).count() == purposes.len()
+            {
+                return Ok(text.to_string());
+            }
         }
     }
     let prefix = |namespace: &str| {
@@ -183,19 +209,41 @@ fn set_purposes(text: &str, kind: NodeKind, purposes: &[String]) -> Result<Strin
             format!("form descriptor declares no prefix for `{namespace}`; re-export it with the platform before editing UsePurposes")
         })
     };
-    // The platform writes the purposes in the order of its enumeration.
-    let ordered = DescriptorProperty::UsePurposes
-        .allowed_values()
-        .iter()
-        .filter(|value| purposes.iter().any(|purpose| purpose == *value))
-        .collect::<Vec<_>>();
+    // Configuration exports preserve the supplied order. Form exports use
+    // the order of the enumeration.
+    let ordered = if configuration {
+        purposes.iter().map(String::as_str).collect::<Vec<_>>()
+    } else {
+        DescriptorProperty::UsePurposes
+            .allowed_values()
+            .iter()
+            .copied()
+            .filter(|value| purposes.iter().any(|purpose| purpose == *value))
+            .collect()
+    };
+    let anchors: &[&str] = if configuration {
+        &[
+            "DefaultRunMode",
+            "ConfigurationExtensionCompatibilityMode",
+            "NamePrefix",
+            "Comment",
+            "Synonym",
+            "Name",
+        ]
+    } else {
+        &["IncludeHelpInContents", "FormType"]
+    };
     let place = match existing {
         Some(node) => node,
-        None => ["IncludeHelpInContents", "FormType"]
+        None => anchors
             .iter()
             .find_map(|anchor| property(properties, anchor))
             .ok_or_else(|| {
-                "form descriptor has no `FormType` to place `UsePurposes` after".to_string()
+                if configuration {
+                    "Configuration has no property to place `UsePurposes` after".to_string()
+                } else {
+                    "form descriptor has no `FormType` to place `UsePurposes` after".to_string()
+                }
             })?,
     };
     let (eol, indent) = layout(text, place);
@@ -203,11 +251,37 @@ fn set_purposes(text: &str, kind: NodeKind, purposes: &[String]) -> Result<Strin
         Some(node) => spelling(text, node).to_string(),
         None => sibling_spelling(spelling(text, place), "UsePurposes"),
     };
+    let mut namespaces = String::new();
+    let tag_prefix = name.split_once(':').map(|(prefix, _)| prefix);
+    if configuration && properties.lookup_namespace_uri(tag_prefix) != Some(MD_CLASSES_NS) {
+        let attribute =
+            tag_prefix.map_or_else(|| "xmlns".into(), |prefix| format!("xmlns:{prefix}"));
+        namespaces.push_str(&format!(" {attribute}=\"{MD_CLASSES_NS}\""));
+    }
     let block = if ordered.is_empty() {
-        format!("<{name}/>")
+        format!("<{name}{namespaces}/>")
     } else {
-        let (v8, xsi, app) = (prefix(V8_CORE_NS)?, prefix(XSI_NS)?, prefix(APP_NS)?);
-        let mut block = format!("<{name}>");
+        let (v8, xsi, app) = if configuration {
+            let mut bind = |preferred: &'static str, alternative: &'static str, uri| {
+                let prefix = if tag_prefix == Some(preferred) {
+                    alternative
+                } else {
+                    preferred
+                };
+                if properties.lookup_namespace_uri(Some(prefix)) != Some(uri) {
+                    namespaces.push_str(&format!(" xmlns:{prefix}=\"{uri}\""));
+                }
+                prefix
+            };
+            (
+                bind("v8", "core", V8_CORE_NS),
+                bind("xsi", "schema", XSI_NS),
+                bind("app", "application", APP_NS),
+            )
+        } else {
+            (prefix(V8_CORE_NS)?, prefix(XSI_NS)?, prefix(APP_NS)?)
+        };
+        let mut block = format!("<{name}{namespaces}>");
         for purpose in ordered {
             block.push_str(&format!(
                 "{eol}{indent}\t<{v8}:Value {xsi}:type=\"{app}:ApplicationUsePurpose\">{purpose}</{v8}:Value>"
@@ -222,6 +296,46 @@ fn set_purposes(text: &str, kind: NodeKind, purposes: &[String]) -> Result<Strin
         None => updated.insert_str(place.range().end, &format!("{eol}{indent}{block}")),
     }
     Ok(updated)
+}
+
+fn configuration_purposes(node: Node<'_, '_>) -> Result<Vec<String>, String> {
+    use unica_xml_format::read::direct_text;
+
+    let invalid =
+        || "Configuration.UsePurposes contains an invalid application purpose".to_string();
+    let non_nilled = |element: Node<'_, '_>| {
+        element
+            .attribute((XSI_NS, "nil"))
+            .is_none_or(|value| matches!(value.trim(), "0" | "false"))
+    };
+    if !non_nilled(node) || !direct_text(node).trim().is_empty() {
+        return Err(invalid());
+    }
+    let mut purposes = Vec::new();
+    for item in node.children().filter(Node::is_element) {
+        let valid_type = item
+            .attribute((XSI_NS, "type"))
+            .and_then(|qualified| qualified.split_once(':'))
+            .is_some_and(|(prefix, name)| {
+                name == "ApplicationUsePurpose"
+                    && item.lookup_namespace_uri(Some(prefix)) == Some(APP_NS)
+            });
+        let value = direct_text(item);
+        let value = value.trim();
+        if !item.has_tag_name((V8_CORE_NS, "Value"))
+            || !valid_type
+            || !non_nilled(item)
+            || item.children().any(|child| child.is_element())
+            || !DescriptorProperty::UsePurposes
+                .allowed_values()
+                .contains(&value)
+            || purposes.iter().any(|present| present == value)
+        {
+            return Err(invalid());
+        }
+        purposes.push(value.to_string());
+    }
+    Ok(purposes)
 }
 
 /// The written descriptor reads back the requested values.

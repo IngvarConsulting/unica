@@ -1068,6 +1068,7 @@ fn taking_support_off_replaces_an_unreadable_marker_in_the_same_plan() {
                 support: Vec::new(),
                 remove_support: true,
             },
+            None,
         )
         .unwrap_or_else(|error| panic!("{policy}: {error}"));
         assert_eq!(
@@ -1840,6 +1841,53 @@ fn object_removal_lists_code_only_references_as_a_plan_warning() {
         );
 }
 
+#[test]
+fn object_removal_reports_each_scanned_file_without_changing_the_plan() {
+    use super::{plan_hidden_v13_apply_with_person_choices, PersonChosenChanges};
+
+    let fixture = ApplySeamFixture::new();
+    let source = fixture.source_dir();
+    std::fs::create_dir_all(source.join("Documents/Second/Ext")).unwrap();
+    std::fs::write(
+        source.join("Documents/Second/Ext/ObjectModule.bsl"),
+        "// ДокументСсылка.First\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(source.join("Documents/First/Ext")).unwrap();
+    std::fs::write(source.join("Documents/First/Ext/ObjectModule.bsl"), "").unwrap();
+    std::fs::write(source.join("notes.txt"), "DocumentRef.First").unwrap();
+
+    let request = seam_request(
+        "main:Document.First",
+        "object.remove",
+        serde_json::json!({}),
+    );
+    let (without_progress, effects) =
+        plan_hidden_v13_apply(&request, &fixture.binding, &fixture.admission()).unwrap();
+    let reports = std::cell::RefCell::new(Vec::new());
+    let (with_progress, observed) = plan_hidden_v13_apply_with_person_choices(
+        &request,
+        &fixture.binding,
+        &fixture.admission(),
+        PersonChosenChanges {
+            mode_raise: None,
+            support: Vec::new(),
+            remove_support: false,
+        },
+        Some(&|done, total| reports.borrow_mut().push((done, total))),
+    )
+    .unwrap();
+    // The other document, its module and the language are scanned. The
+    // removed document and its module, the root and notes.txt take no slots.
+    assert_eq!(reports.into_inner(), vec![(0, 3), (1, 3), (2, 3), (3, 3)]);
+    assert_eq!(
+        with_progress.planned_changes(),
+        without_progress.planned_changes()
+    );
+    assert_eq!(observed.warnings(), effects.warnings());
+    assert_eq!(observed.warnings()[0]["code"], "code_references");
+}
+
 /// Lays out two list forms and a data composition template of
 /// `Document.Second` whose query texts name `Document.First` in Russian
 /// and in English; `main_table` adds the dynamic list's main table.
@@ -2258,6 +2306,88 @@ fn object_removal_lists_russian_derived_types_in_code() {
             serde_json::json!([{"at": "main:CommonModule.Tools", "line": 3}])
         );
     }
+}
+
+#[test]
+fn object_removal_finds_the_record_set_of_its_registered_recalculation() {
+    let fixture = ApplySeamFixture::new();
+    let source = fixture.source_dir();
+    let at = "main:CalculationRegister.Payroll";
+    add_removable_object(
+        &source,
+        "CalculationRegister",
+        "CalculationRegisters",
+        "Payroll",
+    );
+    let register = source.join("CalculationRegisters/Payroll.xml");
+    let descriptor = std::fs::read_to_string(&register).unwrap().replace(
+        "</CalculationRegister>",
+        "<ChildObjects><Recalculation>WorkHours</Recalculation></ChildObjects></CalculationRegister>",
+    );
+    std::fs::write(register, descriptor).unwrap();
+    let document = source.join("Documents/Second.xml");
+    let text = std::fs::read_to_string(&document).unwrap();
+    let with_type = |name| {
+        text.replace(
+            "<Name>Total</Name>",
+            &format!("<Name>Total</Name><Type><v8:Type>cfg:{name}</v8:Type></Type>"),
+        )
+    };
+    std::fs::write(
+        &document,
+        with_type("RecalculationRecordSet.Payroll.WorkHours"),
+    )
+    .unwrap();
+    let message = refused_removal(&fixture, at);
+    assert!(
+        message.contains("`main:Document.Second.Attribute.Total` → Type"),
+        "{message}"
+    );
+
+    for type_name in [
+        "RecalculationRecordSet.PayrollArchive.WorkHours",
+        "RecalculationRecordSet.WorkHours",
+    ] {
+        std::fs::write(&document, with_type(type_name)).unwrap();
+        plan_hidden_v13_apply(
+            &seam_request(at, "object.remove", serde_json::json!({})),
+            &fixture.binding,
+            &fixture.admission(),
+        )
+        .expect("an XML type must name both the removed owner and the declared child");
+    }
+    let module = source.join("Documents/Second/Ext/ObjectModule.bsl");
+    std::fs::create_dir_all(module.parent().unwrap()).unwrap();
+    std::fs::write(
+        module,
+        "Тип(\"ПерерасчетНаборЗаписей.Payroll.WorkHours\");\n\
+         Type(\"RecalculationRecordSet.Payroll.WorkHoursArchive\");\n\
+         Type(\"RecalculationRecordSet.Payroll.Other\");\n\
+         Type(\"RecalculationRecordSet.Payroll\");\n\
+         Type(\"RecalculationRecordSet.WorkHours.Other\");\n\
+         Type(\"RecalculationRecordSet.WorkHours\");\n\
+         Тип(\"ПерерасчетНаборЗаписей.WorkHours\");",
+    )
+    .unwrap();
+    let (_, effects) = plan_hidden_v13_apply(
+        &seam_request(at, "object.remove", serde_json::json!({})),
+        &fixture.binding,
+        &fixture.admission(),
+    )
+    .expect("both documented BSL spellings only warn about the reference");
+    let warning = effects
+        .warnings()
+        .iter()
+        .find(|warning| warning["code"] == "code_references")
+        .expect("the plan warns about the reference in BSL");
+    assert_eq!(
+        warning["references"],
+        serde_json::json!([
+            {"at": "main:Document.Second.Module.Object", "line": 1},
+            {"at": "main:Document.Second.Module.Object", "line": 6},
+            {"at": "main:Document.Second.Module.Object", "line": 7},
+        ]),
+    );
 }
 
 /// Next to an expression, a reference held in a property of the schema —

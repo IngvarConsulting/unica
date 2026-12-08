@@ -489,6 +489,22 @@ impl StoredTaskProjectionV1 {
     }
 }
 
+// The terminal link must fit its reservation even at maximum field widths.
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "StoredTaskProjectionV1", deny_unknown_fields)]
+struct StoredTerminalTaskProjectionV1 {
+    #[serde(rename = "c", alias = "createdAtEpochMs")]
+    created_at_epoch_ms: u64,
+    #[serde(rename = "u", alias = "updatedAtEpochMs")]
+    updated_at_epoch_ms: u64,
+    #[serde(rename = "t", alias = "ttlMs")]
+    ttl_ms: u64,
+    #[serde(rename = "p", alias = "pollIntervalMs")]
+    poll_interval_ms: u64,
+    #[serde(rename = "v", alias = "version")]
+    version: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StoredTaskLinkReferenceV1 {
@@ -608,13 +624,21 @@ enum StoredEntryV1 {
         schema_version: u32,
         key: ReceiptKey,
         link: StoredTaskLinkReferenceV1,
+        #[serde(with = "StoredTerminalTaskProjectionV1")]
         task: StoredTaskProjectionV1,
+        #[serde(rename = "lv", alias = "lifecycleLinkVersion")]
         lifecycle_link_version: u64,
+        #[serde(rename = "ms", alias = "mutationSequence")]
         mutation_sequence: u64,
+        #[serde(rename = "tv", alias = "taskRecordVersion")]
         task_record_version: u64,
+        #[serde(rename = "ts", alias = "terminalStatus")]
         terminal_status: StoredClosedTerminalStatusV1,
+        #[serde(rename = "td", alias = "terminalDigest")]
         terminal_digest: TerminalDigest,
+        #[serde(rename = "te", alias = "terminalEpochMs")]
         terminal_epoch_ms: u64,
+        #[serde(rename = "ex", alias = "expiresAtEpochMs")]
         expires_at_epoch_ms: u64,
     },
     TaskRetirementPending {
@@ -2978,6 +3002,102 @@ mod tests {
             reopened.read_by_task_id(key.reserved_task_id(), deadline()),
             Err(TaskLifecycleLinkStoreError::NotFound { .. })
         ));
+    }
+
+    /// rule: INV.APP.DAEMON-TASK-CAPACITY
+    #[test]
+    fn terminal_link_fits_its_reservation_at_digit_boundaries_and_maximum_width() {
+        let (fixture_key, _, _) = fixture(INVOCATION_A, TASK_A, "workspace-a");
+        let key = ReceiptKey::new(
+            fixture_key.invocation_id(),
+            fixture_key.reserved_task_id(),
+            RequestIdentity::new(
+                fixture_key.core_identity_digest().clone(),
+                V5ToolIdentity::DependenciesInstall,
+                fixture_key.normalized_arguments_hash().clone(),
+                fixture_key.request_scope_hash().clone(),
+            ),
+        );
+        let link = TaskLinkReference::new(
+            receipt_key_digest(&key),
+            key.reserved_task_id(),
+            key.invocation_id(),
+            SafeIdentityHash::from_sha256([0x77; 32]),
+        );
+        let epoch = 1_790_000_000_000;
+        let normal = (epoch, epoch + 100, 3_600_000, 100, 3, 4);
+        let upper = u64::MAX;
+        for (sequence, (created, terminal, ttl, poll, version, link_version)) in [
+            (9, normal),
+            (10, normal),
+            (99, normal),
+            (100, normal),
+            (upper, (upper - 1, upper - 1, 1, upper, upper, upper)),
+            (upper, (1, 1, upper - 1, upper, upper, upper)),
+        ] {
+            let task = ReceiptTaskProjection::new(
+                key.reserved_task_id(),
+                key.invocation_id(),
+                created,
+                terminal,
+                ttl,
+                poll,
+                version,
+            )
+            .expect("valid Task projection");
+            let record = build_task_terminal_bound(
+                key.clone(),
+                link.clone(),
+                task,
+                link_version,
+                sequence,
+                version,
+                ClosedTerminalStatus::Completed,
+                terminal_digest(),
+                terminal,
+                terminal + ttl,
+                StoreLimits::production(),
+            )
+            .unwrap_or_else(|error| panic!("terminal link at sequence {sequence}: {error}"));
+            let entry = CatalogEntry::Link(TaskLifecycleLinkRecord::TaskTerminalBound(record));
+            let stored = StoredEntryV1::from_catalog_entry(&entry);
+            assert!(stored.encoded_len().unwrap() <= MAX_TASK_LIFECYCLE_LINK_RECORD_BYTES);
+            assert_eq!(stored.clone().into_catalog_entry().unwrap(), entry);
+
+            let mut legacy = serde_json::to_value(&stored).unwrap();
+            let nested = legacy.as_object_mut().unwrap();
+            for (compact, expanded) in [
+                ("lv", "lifecycleLinkVersion"),
+                ("ms", "mutationSequence"),
+                ("tv", "taskRecordVersion"),
+                ("ts", "terminalStatus"),
+                ("td", "terminalDigest"),
+                ("te", "terminalEpochMs"),
+                ("ex", "expiresAtEpochMs"),
+            ] {
+                let value = nested.remove(compact).unwrap();
+                nested.insert(expanded.to_owned(), value);
+            }
+            let task = nested.get_mut("task").unwrap().as_object_mut().unwrap();
+            for (compact, expanded) in [
+                ("c", "createdAtEpochMs"),
+                ("u", "updatedAtEpochMs"),
+                ("t", "ttlMs"),
+                ("p", "pollIntervalMs"),
+                ("v", "version"),
+            ] {
+                let value = task.remove(compact).unwrap();
+                task.insert(expanded.to_owned(), value);
+            }
+            if sequence == 9 || sequence == 10 {
+                assert_eq!(
+                    serde_json::to_vec(&legacy).unwrap().len(),
+                    MAX_TASK_LIFECYCLE_LINK_RECORD_BYTES + usize::from(sequence == 10),
+                );
+            }
+            let read: StoredEntryV1 = serde_json::from_value(legacy).unwrap();
+            assert_eq!(read.into_catalog_entry().unwrap(), entry);
+        }
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use super::{ProviderReadAuthority, ViewError};
 use crate::infrastructure::v13_large_configuration::{
-    configuration_registration_kind, read_configuration_root, RegistrationIndex,
-    StreamedConfigurationRoot,
+    configuration_registration_kind, read_configuration_root, read_configuration_script_variant,
+    RegistrationIndex, StreamedConfigurationRoot,
 };
 use serde_json::{json, Value};
 use std::path::Path;
@@ -12,6 +12,15 @@ use unica_source_contract::SourceSetKind;
 use unica_source_designer::owner::prove_already_read_source_set_owner;
 
 impl ProviderReadAuthority {
+    /// Read the script variant from the retained configuration descriptor.
+    pub fn completion_script_variant(
+        &self,
+        checkpoint: &dyn Fn() -> Result<(), ViewError>,
+    ) -> Result<Option<unica_source_contract::ScriptVariant>, ViewError> {
+        checkpoint()?;
+        read_configuration_script_variant(self.configuration_file()?, checkpoint)
+    }
+
     pub(crate) fn configuration_payload_with_checkpoint(
         &self,
         checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,

@@ -32,6 +32,14 @@ pub(crate) struct MetadataDialect {
     /// `ExtendedConfigurationObject` of a borrowed object or member; a
     /// borrowed form has more of them.
     pub(crate) adopted_properties: fn(AdoptedNode) -> &'static [&'static str],
+    /// The root properties added to an empty extension descriptor.
+    pub(crate) extension_bootstrap: ExtensionBootstrap,
+}
+
+pub(crate) struct ExtensionBootstrap {
+    pub(crate) after_purpose: Option<&'static str>,
+    pub(crate) after_keep_mapping: &'static str,
+    pub(crate) after_version: &'static str,
 }
 
 /// What a borrowed descriptor belongs to.
@@ -63,6 +71,11 @@ static V2_20: MetadataDialect = MetadataDialect {
     added_child_properties: v2_20::added_child_properties,
     added_object_properties: v2_20::added_object_properties,
     adopted_properties: v2_20::adopted_properties,
+    extension_bootstrap: ExtensionBootstrap {
+        after_purpose: None,
+        after_keep_mapping: "",
+        after_version: "",
+    },
 };
 
 /// The dialects the codec has, one per export format version.
