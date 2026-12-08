@@ -46,13 +46,23 @@ struct IndexedPage {
     signature: Option<Signature>,
 }
 
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+struct MethodEntry {
+    method: String,
+    owner: String,
+    qualified_owner: Option<String>,
+    parts: Vec<String>,
+    document: usize,
+}
+
 struct IndexedCorpus {
     pages: Vec<IndexedPage>,
     /// Постинги лексического ядра: номера документов — позиции в
     /// `pages`.
     retrieval: RetrievalIndex,
     type_names: BTreeMap<String, Vec<usize>>,
-    methods: Vec<(String, String, usize)>,
+    methods: Vec<MethodEntry>,
+    longest_owner: usize,
     /// Локаль, в которой корпус реально прочитан: она уходит в секцию ответа.
     language: String,
     /// Контейнеры, которые не прочитались или не разобрались. Молчаливый
@@ -114,11 +124,25 @@ fn corpus_from_pages(
             for (owner, method) in
                 std::iter::once((&owner.ru, &name.ru)).chain(owner.en.iter().zip(name.en.iter()))
             {
-                methods.push((type_name_key(owner), type_name_key(method), document));
+                let template = owner.split_once(".<");
+                let qualified_owner = template.map(|_| type_name_key(owner));
+                let owner = template.map_or(owner.as_str(), |(name, _)| name);
+                methods.push(MethodEntry {
+                    method: type_name_key(method),
+                    owner: type_name_key(owner),
+                    qualified_owner,
+                    parts: crate::documentation_retrieval::tokenize(owner),
+                    document,
+                });
             }
         }
     }
     methods.sort_unstable();
+    let longest_owner = methods
+        .iter()
+        .map(|entry| entry.qualified_owner.as_ref().unwrap_or(&entry.owner).len())
+        .max()
+        .unwrap_or(0);
     let pages = pages
         .into_iter()
         .map(|page| IndexedPage {
@@ -133,6 +157,7 @@ fn corpus_from_pages(
         retrieval,
         type_names,
         methods,
+        longest_owner,
         language: language.to_string(),
         unreadable,
     }
@@ -451,18 +476,58 @@ fn rank_pages(
         .map(Vec::as_slice)
         .unwrap_or_default();
     let mut preferred = exact.to_vec();
-    if let Some((owner, method)) = query.trim().rsplit_once(char::is_whitespace) {
-        let owner = type_name_key(owner);
-        let method = type_name_key(method);
-        let start = corpus.methods.partition_point(|entry| entry.0 < owner);
-        let mut matches: Vec<_> = corpus.methods[start..]
-            .iter()
-            .take_while(|entry| entry.0.starts_with(&owner))
-            .filter(|entry| entry.1.starts_with(&method))
-            .map(|(o, m, doc)| (o != &owner, m != &method, o.len() + m.len(), *doc))
-            .collect();
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    let mut matches = Vec::new();
+    let total_bytes: usize = words.iter().map(String::len).sum();
+    if words.len() >= 2 {
+        for (position, method) in words.iter().enumerate() {
+            if total_bytes - method.len() > corpus.longest_owner {
+                continue;
+            }
+            let start = corpus
+                .methods
+                .partition_point(|entry| entry.method < *method);
+            if !corpus
+                .methods
+                .get(start)
+                .is_some_and(|entry| entry.method.starts_with(method))
+            {
+                continue;
+            }
+            let owners: Vec<_> = words[..position]
+                .iter()
+                .chain(&words[position + 1..])
+                .collect();
+            let joined: String = owners.iter().map(|s| s.as_str()).collect();
+            for entry in corpus.methods[start..]
+                .iter()
+                .take_while(|e| e.method.starts_with(method))
+            {
+                let whole_prefix = entry.owner.starts_with(&joined)
+                    || entry
+                        .qualified_owner
+                        .as_ref()
+                        .is_some_and(|name| name.starts_with(&joined));
+                if whole_prefix
+                    || owners.iter().all(|word| {
+                        entry
+                            .parts
+                            .iter()
+                            .any(|part| part.starts_with(word.as_str()))
+                    })
+                {
+                    matches.push((
+                        entry.owner != joined && entry.qualified_owner.as_ref() != Some(&joined),
+                        !whole_prefix,
+                        entry.method != *method,
+                        entry.owner.len() + entry.method.len(),
+                        entry.document,
+                    ));
+                }
+            }
+        }
         matches.sort_unstable();
-        for (_, _, _, document) in matches {
+        for (_, _, _, _, document) in matches {
             if preferred.len() >= limit {
                 break;
             }

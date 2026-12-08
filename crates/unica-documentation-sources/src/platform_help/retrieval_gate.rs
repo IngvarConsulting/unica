@@ -156,3 +156,33 @@ fn qualified_method_search_preserves_exact_type_lookup() {
         assert!(rank.is_some_and(|r| r < rank_limit), "{query}: {rank:?}");
     }
 }
+
+#[test]
+#[ignore = "vendor help: needs UNICA_PLATFORM_HELP_DIR"]
+fn document_copy_matches_owner_word_in_either_order() {
+    let _serial = index_test_lock();
+    let provider = PlatformSyntaxHelpProvider::new();
+    let context = DocumentationContext {
+        platform_version: None,
+        installation_root: Some(platform_help_dir()),
+    };
+    for query in [
+        "объ скоп",
+        "скопи объект",
+        "объект скопировать",
+        "скопировать объект",
+    ] {
+        let sections = provider.search(&request(query), &context);
+        let hits = &sections
+            .iter()
+            .find(|s| s.corpus == "syntax-context")
+            .unwrap()
+            .hits;
+        assert!(
+            hits.iter().any(|h| h
+                .title
+                .starts_with("ДокументОбъект.<Имя документа>.Скопировать (")),
+            "{query}"
+        );
+    }
+}

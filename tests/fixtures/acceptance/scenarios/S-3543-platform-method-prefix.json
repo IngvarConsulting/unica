@@ -36,6 +36,38 @@
           "eq": "platform-syntax-help:8.3.27.2074:syntax-context:objects/SampleTable/methods/Copy1.html"
         }
       ]
+    },
+    {
+      "tool": "unica.docs",
+      "args": {
+        "query": "обр скоп",
+        "source": "platform-help"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/sections/0/hits/0/documentId",
+          "eq": "platform-syntax-help:8.3.27.2074:syntax-context:objects/SampleTable/methods/Copy1.html"
+        }
+      ]
+    },
+    {
+      "tool": "unica.docs",
+      "args": {
+        "query": "скопи обр",
+        "source": "platform-help"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/sections/0/hits/0/documentId",
+          "eq": "platform-syntax-help:8.3.27.2074:syntax-context:objects/SampleTable/methods/Copy1.html"
+        }
+      ]
     }
   ]
 }
