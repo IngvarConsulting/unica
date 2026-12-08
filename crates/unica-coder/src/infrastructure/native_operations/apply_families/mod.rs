@@ -2447,10 +2447,10 @@ fn plan_apply(
                     })
                     .collect::<Vec<_>>();
                 let authority = if binding.source_kind().is_external()
-                    && operations
-                        .iter()
-                        .all(|operation| operation.operation().edits_external_members())
-                {
+                    && operations.iter().all(|operation| {
+                        operation.operation().edits_external_members()
+                            || operation.operation().edits_external_template()
+                    }) {
                     admission.external_members_planning_authority(binding)?
                 } else {
                     admission.metadata_planning_authority(binding)?
@@ -2459,9 +2459,7 @@ fn plan_apply(
                     .with_removal_scan_observer(observe_removal_scan);
                 let planned = unica_metadata_designer::planner::plan_metadata_batch(
                     &source,
-                    unica_metadata_designer::planner::TemplateSeedEmitter(
-                        unica_templates_designer::mxl_root::empty_spreadsheet_document_xml,
-                    ),
+                    crate::infrastructure::native_operations::meta::template_seed_emitters(),
                     &mut staged.proposal(),
                     &authority,
                     &operations,

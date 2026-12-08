@@ -378,6 +378,7 @@ impl CanonicalV13ReadService {
             authority.platform_profile(),
         );
         let mut external_root_availability = None;
+        let mut template_add_available = None;
         if let Some([owner, remaining @ ..]) = source
             .source_kind()
             .is_external()
@@ -391,7 +392,21 @@ impl CanonicalV13ReadService {
         {
             let name = owner.name().expect("a named external owner");
             let format = unica_source_contract::format_identity::INITIAL_DESIGNER_FORMAT;
-            let writable = if remaining.is_empty() {
+            let template_add =
+                remaining.is_empty() && operation.as_deref().is_none_or(|op| op == "template.add");
+            if template_add {
+                template_add_available =
+                    match authority.can_write_external_template(name, None, format) {
+                        Ok(available) => Some(available),
+                        Err(error) => return view_error_result(Some(at.to_string()), error),
+                    };
+            }
+            let writable = if operation.as_deref() == Some("template.add") && remaining.is_empty() {
+                Ok(template_add_available == Some(true))
+            } else if matches!(remaining, [leaf] if leaf.kind() == NodeKind::Template && leaf.name().is_some())
+            {
+                authority.can_write_external_template(name, remaining[0].name(), format)
+            } else if remaining.is_empty() {
                 let check_attribute = operation
                     .as_deref()
                     .is_none_or(|op| matches!(op, "attribute.add" | "tabularSection.add"));
@@ -402,7 +417,7 @@ impl CanonicalV13ReadService {
                         Some(_) => form,
                         None => {
                             external_root_availability = Some((form, attribute));
-                            form || attribute
+                            form || attribute || template_add_available == Some(true)
                         }
                     })
             } else if matches!(
@@ -544,6 +559,11 @@ impl CanonicalV13ReadService {
                 }
                 None => {
                     attach_can_with_color(&mut data, can_context, &color);
+                    if template_add_available == Some(false) {
+                        if let Some(entries) = data.get_mut("can").and_then(Value::as_array_mut) {
+                            entries.retain(|entry| entry["op"] != "template.add");
+                        }
+                    }
                     if let Some((form, attribute)) = external_root_availability {
                         if let Some(entries) = data.get_mut("can").and_then(Value::as_array_mut) {
                             entries.retain(|entry| {

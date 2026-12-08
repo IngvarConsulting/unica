@@ -1297,12 +1297,12 @@ impl ApplyAdmission {
         {
             return Err(ApplyPlanError::new(
                 ApplyPlanErrorKind::ProviderUnavailable,
-                "external attributes and tabular sections require the initial Designer XML profile",
+                "external metadata members require the initial Designer XML profile",
             ));
         }
         self.platform_xml_family_authority(
             binding,
-            "external attributes and tabular sections",
+            "external metadata members",
             &[
                 SourceSetKind::ExternalProcessor,
                 SourceSetKind::ExternalReport,

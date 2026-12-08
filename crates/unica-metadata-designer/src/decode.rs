@@ -206,6 +206,19 @@ impl MetadataPlanOperation {
             || target.as_str().starts_with("ExternalReport.")) && operation.edits_attribute_or_section())
     }
 
+    pub fn edits_external_template(&self) -> bool {
+        let owner = match &self.kind {
+            MetadataPlanKind::TemplateAdd { owner, .. }
+            | MetadataPlanKind::TemplateSet { owner, .. }
+            | MetadataPlanKind::TemplateRemove { owner, .. } => owner,
+            _ => return false,
+        };
+        matches!(
+            owner.as_str().split_once('.'),
+            Some(("ExternalDataProcessor" | "ExternalReport", _))
+        )
+    }
+
     pub fn exchange_content_owner(&self) -> Option<&MetadataAddress> {
         match &self.kind {
             MetadataPlanKind::ExchangeContent { owner, .. } => Some(owner),
@@ -732,7 +745,16 @@ pub fn parse_template_add(
         op_index,
         binding.source_set_name(),
     )?;
-    let (owner, _) = metadata_owner(&target, op_index)?;
+    let owner = if binding.source_kind.is_external() {
+        external_template_target(
+            &target,
+            RegisteredMetadataOperation::TemplateAdd,
+            binding,
+            op_index,
+        )?
+    } else {
+        metadata_owner(&target, op_index)?.0
+    };
     let items = required_array(args, "items", op_index)?;
     let mut planned = Vec::with_capacity(items.len());
     for (index, item) in items.iter().enumerate() {
@@ -786,6 +808,47 @@ pub fn template_target(
     let (owner, _, name) = metadata_member_target(target, NodeKind::Template, op_index)?;
     Ok((owner, name))
 }
+fn external_template_target(
+    target: &QualifiedAddress,
+    operation: RegisteredMetadataOperation,
+    binding: &MetadataDecodeContext<'_>,
+    op_index: usize,
+) -> Result<MetadataAddress, ApplyPlanError> {
+    let invalid = || {
+        ApplyPlanError::new(
+            ApplyPlanErrorKind::BadValue,
+            operation.applicability().shape(),
+        )
+        .at_path(format!("ops[{op_index}].args.at"))
+    };
+    unica_metadata::site::external_template_owner(
+        operation,
+        binding.source_kind,
+        target.segments(),
+    )
+    .ok_or_else(invalid)?;
+    MetadataAddress::parse_logical(&target.prefix(1).logical_path()).map_err(|_| invalid())
+}
+
+fn template_member_in(
+    target: &QualifiedAddress,
+    operation: RegisteredMetadataOperation,
+    binding: &MetadataDecodeContext<'_>,
+    op_index: usize,
+) -> Result<(MetadataAddress, String), ApplyPlanError> {
+    if !binding.source_kind.is_external() {
+        return template_target(target, op_index);
+    }
+    let owner = external_template_target(target, operation, binding, op_index)?;
+    Ok((
+        owner,
+        target.segments()[1]
+            .name()
+            .expect("a named template was checked")
+            .to_owned(),
+    ))
+}
+
 pub fn parse_template_set(
     args: &Map<String, Value>,
     op_index: usize,
@@ -804,7 +867,12 @@ pub fn parse_template_set(
         op_index,
         binding.source_set_name(),
     )?;
-    let (owner, name) = template_target(&target, op_index)?;
+    let (owner, name) = template_member_in(
+        &target,
+        RegisteredMetadataOperation::TemplateSet,
+        binding,
+        op_index,
+    )?;
     let values = required_object(args, "values", op_index)?.clone();
     let shape = ArgumentShape::new(&contract.schema);
     check_input_field(
@@ -879,7 +947,12 @@ pub fn parse_template_remove(
         op_index,
         binding.source_set_name(),
     )?;
-    let (owner, name) = template_target(&target, op_index)?;
+    let (owner, name) = template_member_in(
+        &target,
+        RegisteredMetadataOperation::TemplateRemove,
+        binding,
+        op_index,
+    )?;
     Ok(MetadataPlanKind::TemplateRemove { owner, name })
 }
 pub fn parse_object_create(

@@ -431,7 +431,7 @@ fn public_external_form_add_uses_its_own_plan_after_blank_creation() {
         let node = view(&mut mcp, 5, &at);
         assert_eq!(
             node["data"]["can"],
-            json!([{"op":"attribute.add","args":"items"},{"op":"tabularSection.add","args":"items"},{"op":"form.add","args":"items"}]),
+            json!([{"op":"attribute.add","args":"items"},{"op":"tabularSection.add","args":"items"},{"op":"form.add","args":"items"},{"op":"template.add","args":"items"}]),
             "{node:#}"
         );
         let can = view(&mut mcp, 6, &format!("{at}.Can.form.add"));
@@ -1659,7 +1659,11 @@ fn public_external_form_add_requires_a_usable_collection_path() {
         assert_eq!(readable["ok"], true, "{readable:#}");
         assert_eq!(
             readable["data"]["can"],
-            json!([{"op":"attribute.add","args":"items"},{"op":"tabularSection.add","args":"items"}]),
+            if name == "alias" {
+                json!([{"op":"attribute.add","args":"items"},{"op":"tabularSection.add","args":"items"}])
+            } else {
+                json!([{"op":"attribute.add","args":"items"},{"op":"tabularSection.add","args":"items"},{"op":"template.add","args":"items"}])
+            },
             "{readable:#}"
         );
         let can = view(&mut mcp, id + 1, &format!("{at}.Can.form.add"));
@@ -1778,3 +1782,5 @@ fn public_source_creation_refuses_a_competing_token_and_a_changed_parent() {
     assert_eq!(files(&root.join("source")), before);
     mcp.finish();
 }
+#[path = "external_template_tests.rs"]
+mod external_template_tests;

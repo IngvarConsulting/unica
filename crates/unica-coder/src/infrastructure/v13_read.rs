@@ -268,6 +268,16 @@ impl<'a> LogicalViewReadAuthority<'a> {
         )
     }
 
+    pub fn can_write_external_template(
+        &self,
+        name: &str,
+        template: Option<&str>,
+        format: &str,
+    ) -> Result<bool, ViewError> {
+        self.read
+            .can_write_external_template(name, template, format, &mut || self.read_checkpoint())
+    }
+
     pub fn external_member_add_availability(
         &self,
         name: &str,
