@@ -46,6 +46,12 @@ impl CompletionSources for FixtureSources {
         }
     }
 
+    fn manager_module_text(&self, kind: &str, name: &str) -> Option<String> {
+        (kind == "Catalog" && name == "Номенклатура").then(|| {
+            "Функция Проверить() Экспорт\nКонецФункции\nПроцедура Скрытая()\nКонецПроцедуры".into()
+        })
+    }
+
     fn common_module_text(&self, name: &str) -> Option<String> {
         let fixture = match name {
             "ЮТест" => Some(
@@ -863,6 +869,10 @@ fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
             .map(|item| item.label)
             .collect::<BTreeSet<_>>()
     };
+    let manager = candidates("    Справочники.Номенклатура.");
+    assert!(manager.contains("Проверить"));
+    assert!(manager.contains("СоздатьЭлемент"));
+    assert!(!manager.contains("Скрытая"));
     for (setup, expr, required, absent) in [
         (
             "",

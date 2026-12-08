@@ -189,6 +189,7 @@ pub trait CompletionSources {
     fn metadata_names(&self, kind: &str) -> Vec<String>;
     /// The text of a common module, by its registered name.
     fn common_module_text(&self, name: &str) -> Option<String>;
+    fn manager_module_text(&self, kind: &str, name: &str) -> Option<String>;
     fn common_module_recommendations(
         &self,
         names: &[String],

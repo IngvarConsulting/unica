@@ -319,6 +319,21 @@ impl CompletionSources for SessionSources<'_> {
         names
     }
 
+    fn manager_module_text(&self, kind: &str, name: &str) -> Option<String> {
+        let address =
+            QualifiedAddress::parse(&format!("{}:{kind}.{name}.Module.Manager", self.source_set))
+                .ok()?;
+        match self.view.editor_module_text(&address) {
+            Ok(text) => Some(text),
+            Err(error) => {
+                if error.code() != unica_refusal::RefusalCode::NotFound {
+                    self.missed.set(true);
+                }
+                None
+            }
+        }
+    }
+
     fn common_module_text(&self, name: &str) -> Option<String> {
         let module =
             QualifiedAddress::parse(&format!("{}:CommonModule.{name}", self.source_set)).ok()?;
