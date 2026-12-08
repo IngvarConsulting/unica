@@ -1257,6 +1257,26 @@ fn stage_object_remove<R: MetadataPlanningRead>(
             )
             .at_path(at_path.clone())
         })?;
+    let qualified = format!("{kind}.{name}");
+    let descriptor_owner = || {
+        let invalid = |message| {
+            ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(&at_path)
+        };
+        let owner = unica_source_designer::owner::prove_already_read_metadata_owner(
+            &descriptor_relative,
+            &descriptor_preimage,
+        )
+        .map_err(|error| invalid(error.message))?;
+        if owner.artifact_kind() != kind || owner.artifact_name() != Some(name) {
+            return Err(invalid(format!(
+                "the descriptor does not identify {qualified}"
+            )));
+        }
+        Ok(owner)
+    };
+    if kind == "WSReference" {
+        descriptor_owner()?;
+    }
     let descriptor_absolute = root.join(&descriptor_relative);
     let object_dir = root.join(layout.directory).join(name);
     let files = staged
@@ -1270,7 +1290,6 @@ fn stage_object_remove<R: MetadataPlanningRead>(
         )?;
     let source_set = authority.source_set_name();
     let removed = format!("{source_set}:{}", target.as_str());
-    let qualified = format!("{}.{name}", kind);
     let mut metadata_references = Vec::new();
     let mut removed_uuid = None;
     if let Ok(node_kind) = NodeKind::parse(kind) {
@@ -1309,16 +1328,7 @@ fn stage_object_remove<R: MetadataPlanningRead>(
                         ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
                             .at_path(&at_path)
                     };
-                    let owner = unica_source_designer::owner::prove_already_read_metadata_owner(
-                        &descriptor_relative,
-                        &descriptor_preimage,
-                    )
-                    .map_err(|error| invalid(error.message))?;
-                    if owner.artifact_kind() != kind || owner.artifact_name() != Some(name) {
-                        return Err(invalid(format!(
-                            "the descriptor does not identify {qualified}"
-                        )));
-                    }
+                    let owner = descriptor_owner()?;
                     let uuid = owner
                         .artifact_uuid()
                         .filter(|id| {

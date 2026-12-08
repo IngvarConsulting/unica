@@ -924,6 +924,7 @@ pub fn meta_remove_ru_manager(obj_type: &str) -> Option<&'static str> {
         "DataProcessor" => Some("Обработки"),
         "DocumentJournal" => Some("ЖурналыДокументов"),
         "SessionParameter" => Some("ПараметрыСеанса"),
+        "WSReference" => Some("WSСсылки"),
         _ => None,
     }
 }
