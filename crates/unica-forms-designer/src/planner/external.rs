@@ -6,9 +6,7 @@ use roxmltree::Document;
 use std::path::Path;
 use unica_source_contract::{format_identity::PlatformLine, SourceSetKind};
 use unica_source_designer::external_artifact::ExternalArtifactBinding;
-use unica_source_designer::owner::{
-    metadata_artifact_property, prove_already_read_source_set_owner,
-};
+use unica_source_designer::owner::prove_already_read_source_set_owner;
 use unica_source_designer::roots::root_version_literal;
 
 pub(super) fn default_form(text: &str, owner_kind: &str) -> Result<Option<String>, String> {
@@ -51,19 +49,28 @@ pub(super) fn validate_registration(
     Ok(())
 }
 
-pub(super) fn validate_descriptor(xml: &str, name: &str, version: &str) -> Result<(), String> {
+pub fn validate_descriptor(xml: &str, name: &str, version: &str) -> Result<(), String> {
     let doc = Document::parse(xml).map_err(|error| error.to_string())?;
     let root = doc.root_element();
     let mut children = root.children().filter(roxmltree::Node::is_element);
     let form = children
         .next()
         .ok_or("the form descriptor lacks its Form element")?;
+    let properties = form_owner_child(form, "Properties")?.ok_or("missing form Properties")?;
+    let scalar = |field| -> Result<String, String> {
+        let value =
+            form_owner_child(properties, field)?.ok_or_else(|| format!("missing form {field}"))?;
+        if value.children().any(|child| child.is_element()) {
+            return Err(format!("invalid form {field}"));
+        }
+        Ok(form_owner_text(value))
+    };
     if !root.has_tag_name((FORM_OWNER_MD_NS, "MetaDataObject"))
         || root_version_literal(xml, root).as_deref() != Some(version)
         || children.next().is_some()
         || !form.has_tag_name((FORM_OWNER_MD_NS, "Form"))
-        || metadata_artifact_property(form, "Name").as_deref() != Some(name)
-        || metadata_artifact_property(form, "FormType").as_deref() != Some("Managed")
+        || scalar("Name")?.trim() != name
+        || scalar("FormType")?.trim() != "Managed"
     {
         return Err("the form descriptor does not identify the planned managed form".into());
     }

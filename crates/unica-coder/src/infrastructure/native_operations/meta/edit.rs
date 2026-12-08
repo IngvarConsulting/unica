@@ -1,7 +1,7 @@
 use unica_metadata_designer::relations::TypedOperationDependencyScope;
 use unica_metadata_designer::resource_plan::ResolvedMetadataObject;
 
-pub(super) fn template_seed_emitters(
+pub(in crate::infrastructure::native_operations) fn template_seed_emitters(
 ) -> unica_metadata_designer::child_resources::TemplateSeedEmitters {
     unica_metadata_designer::child_resources::TemplateSeedEmitters {
         spreadsheet: unica_metadata_designer::planner::TemplateSeedEmitter(

@@ -431,7 +431,7 @@ pub(super) fn read_additional_columns(
         damage(limits, "AdditionalColumns");
         return Vec::new();
     }
-    let mut groups = Vec::new();
+    let mut named_groups = Vec::new();
     for group in declarations {
         let Some((table, name)) = group.attribute("table").and_then(|table| {
             let (attribute, name) = table.split_once('.')?;
@@ -443,6 +443,15 @@ pub(super) fn read_additional_columns(
             damage(limits, "AdditionalColumns");
             continue;
         };
+        named_groups.push((name, table, group));
+    }
+    let mut groups = Vec::new();
+    for (name, table, group) in unique_named(
+        named_groups,
+        |(name, _, _)| name,
+        "AdditionalColumns",
+        limits,
+    ) {
         if !group.has_tag_name((FORM, "AdditionalColumns"))
             || group.attributes().len() != 1
             || !direct_text(group).trim().is_empty()
@@ -451,28 +460,36 @@ pub(super) fn read_additional_columns(
             continue;
         }
         let mut property_limits = Vec::new();
-        let mut columns = Vec::new();
+        let mut named_columns = Vec::new();
         for column in group.children().filter(Node::is_element) {
+            if let Some(name) = column.attribute("name").filter(|name| {
+                column.has_tag_name("Column") && !name.contains('.') && xml_ncname_is_valid(name)
+            }) {
+                named_columns.push((name, column));
+            } else {
+                damage(&mut property_limits, "Column");
+            }
+        }
+        let columns = unique_named(
+            named_columns,
+            |(name, _)| name,
+            "Column",
+            &mut property_limits,
+        )
+        .into_iter()
+        .filter_map(|(_, column)| {
             if !column.has_tag_name((FORM, "Column"))
-                || !column
-                    .attribute("name")
-                    .is_some_and(|name| !name.contains('.') && xml_ncname_is_valid(name))
                 || column
                     .attributes()
                     .any(|attr| attr.namespace().is_some() || !matches!(attr.name(), "name" | "id"))
                 || !xml_trim(&direct_text(column)).is_empty()
             {
                 damage(&mut property_limits, "Column");
-                continue;
+                return None;
             }
-            columns.push(read_column(column, Some(table)));
-        }
-        let columns = unique_named(
-            columns,
-            |column| &column.name,
-            "Column",
-            &mut property_limits,
-        );
+            Some(read_column(column, Some(table)))
+        })
+        .collect();
         groups.push(FormInfoAdditionalColumns {
             name: name.to_owned(),
             table: table.to_owned(),
@@ -480,5 +497,5 @@ pub(super) fn read_additional_columns(
             property_limits,
         });
     }
-    unique_named(groups, |group| &group.name, "AdditionalColumns", limits)
+    groups
 }

@@ -68,10 +68,15 @@ fn container<'a, 'input>(
     child(parent, name)
 }
 
-fn with_namespaces(body: &str) -> String {
-    let mut opening = format!("<Type xmlns=\"{FORM}\"");
+fn with_namespaces(body: &str, parent: Option<Node<'_, '_>>) -> String {
+    let mut opening = String::from("<Type");
+    if parent.and_then(|node| node.lookup_namespace_uri(None)) != Some(FORM) {
+        opening.push_str(&format!(" xmlns=\"{FORM}\""));
+    }
     for (prefix, uri) in crate::codec::form_edit_emitter_namespaces() {
-        if body.contains(&format!("{prefix}:")) {
+        if body.contains(&format!("{prefix}:"))
+            && parent.and_then(|node| node.lookup_namespace_uri(Some(prefix))) != Some(uri)
+        {
             opening.push_str(&format!(" xmlns:{prefix}=\"{uri}\""));
         }
     }
@@ -79,13 +84,17 @@ fn with_namespaces(body: &str) -> String {
     body.replacen("<Type>", &opening, 1)
 }
 
-fn emit(type_name: &str) -> Result<String, ColumnTypeError> {
+fn emit_body(type_name: &str) -> Result<String, ColumnTypeError> {
     if type_name.trim().is_empty() {
         return Err(invalid("form member type must not be empty"));
     }
     let mut lines = Vec::new();
     crate::codec::emit_form_type(&mut lines, type_name, "").map_err(invalid)?;
-    Ok(with_namespaces(&lines.join("\n")))
+    Ok(lines.join("\n"))
+}
+
+fn emit(type_name: &str) -> Result<String, ColumnTypeError> {
+    Ok(with_namespaces(&emit_body(type_name)?, None))
 }
 
 pub(crate) fn validate_type(type_name: &str) -> Result<(), ColumnTypeError> {
@@ -185,7 +194,10 @@ fn canonical_type_contents(node: Node<'_, '_>) -> Result<(String, Vec<String>), 
         last_rank = rank;
         children.push(canonical_node(item)?);
     }
-    let normalized = with_namespaces(&format!("<Type>{}</Type>", children.join("")));
+    if children.is_empty() {
+        return Err(invalid("existing column type is empty"));
+    }
+    let normalized = with_namespaces(&format!("<Type>{}</Type>", children.join("")), None);
     children.sort();
     Ok((normalized, children))
 }
@@ -280,7 +292,8 @@ pub(crate) fn apply_to_member(
     column: Option<&str>,
     type_name: &str,
 ) -> Result<(), ColumnTypeError> {
-    let replacement = emit(type_name)?;
+    let body = emit_body(type_name)?;
+    let replacement = with_namespaces(&body, None);
     let replacement_doc =
         Document::parse(&replacement).map_err(|error| invalid(error.to_string()))?;
     let new_shape = supported_shape(replacement_doc.root_element())?;
@@ -324,7 +337,9 @@ pub(crate) fn apply_to_member(
     } else {
         "\n"
     };
-    let replacement = replacement.replace('\n', eol);
+    let indent = crate::codec::form_edit_whitespace_indent_at(source, range.start);
+    let replacement =
+        with_namespaces(&body, old_type.parent_element()).replace('\n', &format!("{eol}{indent}"));
     drop(doc);
     xml.replace_range(range.start + offset..range.end + offset, &replacement);
     Ok(())
@@ -392,9 +407,40 @@ mod tests {
         );
         let mut after = before.clone();
         apply_to_member(&mut after, "Probe", None, "DocumentRef").unwrap();
-        let new = emit("DocumentRef").unwrap();
+        let new = emit("DocumentRef")
+            .unwrap()
+            .replace(&format!(" xmlns=\"{FORM}\""), "");
         assert!(new.contains("<v8:TypeSet>cfg:DocumentRef</v8:TypeSet>"));
         assert_eq!(after, before.replacen(&old, &new, 1));
+    }
+
+    #[test]
+    fn writes_native_string_qualifiers_at_the_selected_member_depth() {
+        let xs = "http://www.w3.org/2001/XMLSchema";
+        let value = "<Type><v8:Type>xs:boolean</v8:Type></Type>";
+        for (column, depth) in [(None, 3), (Some("Value"), 5)] {
+            let indent = "\t".repeat(depth);
+            let fragment = format!("\r\n{indent}{value}\r\n");
+            let member = if column.is_none() {
+                format!("<Attribute name=\"Rows\">{fragment}</Attribute>")
+            } else {
+                format!("<Attribute name=\"Rows\"><Type><v8:Type>v8:ValueTable</v8:Type></Type><Columns><Column name=\"Value\">{fragment}</Column></Columns></Attribute>")
+            };
+            let before = format!("<Form xmlns=\"{FORM}\" xmlns:v8=\"{CORE}\" xmlns:xs=\"{xs}\"><Attributes>{member}</Attributes></Form>");
+            let mut edited = before.clone();
+            apply_to_member(&mut edited, "Rows", column, "String").unwrap();
+            let expected = [
+                "<Type>",
+                "\t<v8:Type>xs:string</v8:Type>",
+                "\t<v8:StringQualifiers>",
+                "\t\t<v8:Length>0</v8:Length>",
+                "\t\t<v8:AllowedLength>Variable</v8:AllowedLength>",
+                "\t</v8:StringQualifiers>",
+                "</Type>",
+            ]
+            .join(&format!("\r\n{indent}"));
+            assert_eq!(edited, before.replace(value, &expected));
+        }
     }
 
     #[test]
@@ -408,7 +454,7 @@ mod tests {
             "DefinedType.Existing | CatalogRef.Additional",
         )
         .unwrap();
-        let replacement = emit("DefinedType.Existing | CatalogRef.Additional")
+        let replacement = emit_body("DefinedType.Existing | CatalogRef.Additional")
             .unwrap()
             .replace('\n', "\r\n");
         assert_eq!(after, before.replacen(OLD, &replacement, 1));

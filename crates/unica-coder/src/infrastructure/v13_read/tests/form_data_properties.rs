@@ -165,11 +165,11 @@ fn form_data_properties_report_malformed_and_duplicate_observations_locally() {
         .replace("<Save/>", "<Save><Field> </Field></Save>")
         .replace(
             "<AdditionalColumns table=\"Object.Empty\"/>",
-            "<AdditionalColumns table=\"Object.Empty\"/><AdditionalColumns table=\"Object.Empty\"/><AdditionalColumns table=\"Other.Wrong\"/>",
+            "<AdditionalColumns table=\"Object.Empty\"/><foreign:AdditionalColumns table=\"Object.Empty\"/><AdditionalColumns table=\"Other.Wrong\"/>",
         )
         .replace(
             "<Column name=\"Extra30\" id=\"130\">",
-            "<Column name=\"Extra01\"/><foreign:Column name=\"Foreign\"/><Column name=\"Extra30\" id=\"130\">",
+            "<foreign:Column name=\"Extra01\"/><foreign:Column name=\"Foreign\"/><Column name=\"Extra30\" id=\"130\">",
         )
         .replace(
             "<v8:TypeSet>cfg:DocumentRef</v8:TypeSet>",
