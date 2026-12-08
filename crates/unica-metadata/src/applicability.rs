@@ -10,6 +10,7 @@ use unica_source_contract::SourceSetKind;
 pub fn supports_object_remove(kind: NodeKind, source: SourceSetKind) -> bool {
     crate::MetadataKind::parse(kind.as_str()).is_ok()
         || kind == NodeKind::CommonTemplate
+        || (source == SourceSetKind::Configuration && tracks_removal_reference_ids(kind))
         || (source == SourceSetKind::Configuration
             && matches!(
                 kind,
@@ -21,6 +22,19 @@ pub fn supports_object_remove(kind: NodeKind, source: SourceSetKind) -> bool {
                     | NodeKind::WsReference
                     | NodeKind::Language
             ))
+}
+
+/// These configuration objects may also be named by UUID in typed XML slots.
+pub fn tracks_removal_reference_ids(kind: NodeKind) -> bool {
+    matches!(
+        kind,
+        NodeKind::Bot
+            | NodeKind::WebSocketClient
+            | NodeKind::FilterCriterion
+            | NodeKind::Sequence
+            | NodeKind::IntegrationService
+            | NodeKind::Queue
+    )
 }
 
 pub fn object_copy_collection(segments: &[AddressSegment]) -> Option<NodeKind> {
@@ -252,7 +266,11 @@ impl OperationApplicability {
                 .is_some_and(|kind| !crate::metadata_relation_specs(kind).is_empty()),
             Self::RemovableObject => {
                 matches!(segments, [owner] if owner.name().is_some()
-                    && supports_object_remove(owner.kind(), site.source().kind()))
+                    && supports_object_remove(owner.kind(), site.source().kind())
+                    && crate::kind_line_refusal(
+                        owner.kind().as_str(),
+                        site.source().exact_writable_profile().and_then(|profile| profile.semantic_line())
+                    ).is_none())
             }
             Self::MetadataOrRoleOrSubsystem => PropertiesSite::from_site(site).is_some(),
             Self::MetadataAttributeContainer => {
