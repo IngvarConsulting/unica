@@ -1190,6 +1190,7 @@ impl LspHost for HeldHost {
                     V5LspCompletionRecommendation, V5LspLocale, V5LspTextEdit,
                 };
                 let mut items = vec![V5LspCompletionItem {
+                    filter_text: None,
                     label: "Сумма".into(),
                     kind: V5LspCompletionKind::Method,
                     sort_text: "0сумма".into(),
@@ -1207,6 +1208,7 @@ impl LspHost for HeldHost {
                 }];
                 if locale == Some(V5LspLocale::En) {
                     items.push(V5LspCompletionItem {
+                        filter_text: None,
                         label: "Свойство".into(),
                         kind: V5LspCompletionKind::Property,
                         sort_text: "15свойство".into(),
