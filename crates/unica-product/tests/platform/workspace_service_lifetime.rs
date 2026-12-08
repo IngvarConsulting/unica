@@ -41,7 +41,7 @@ fn record_path(root: &Path) -> PathBuf {
 }
 
 #[test]
-#[ignore = "service launcher subprocess"]
+#[ignore = "helper process: launches the workspace service"]
 fn workspace_launcher() {
     let root = PathBuf::from(std::env::var_os("UNICA_FIXTURE_ROOT").unwrap());
     let ready = std::env::var_os("UNICA_FIXTURE_HANDOFF").is_some();
