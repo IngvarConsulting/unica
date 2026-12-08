@@ -20,10 +20,13 @@ pub(crate) mod store;
 #[allow(dead_code)] // Existing runtime state helpers remain with their actual owner.
 pub mod runtime_jobs;
 
+pub mod runner;
+
 #[allow(dead_code)]
 pub mod lifecycle_link_store;
 pub mod receipt_runtime;
 #[allow(dead_code)]
 pub mod receipt_store;
+pub mod retained_history;
 pub mod task_store;
 mod terminal_codec;

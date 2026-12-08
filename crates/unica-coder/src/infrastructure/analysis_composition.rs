@@ -42,6 +42,14 @@ pub(crate) fn environment() -> &'static AnalysisEnvironment {
     &ANALYSIS_ENVIRONMENT
 }
 impl unica_adapter_bsl_analyzer::environment::BslEnvironment for AnalysisEnvironment {
+    fn diagnostic_model(
+        &self,
+        context: &WorkspaceContext,
+        source_root: &Path,
+        checkpoint: &mut dyn FnMut() -> Result<(), String>,
+    ) -> Result<Option<unica_analysis_services::backend::BslDiagnosticModel>, String> {
+        super::analyzer_source_graph::resolve(context, source_root, checkpoint)
+    }
     fn find_plugin_root(&self, cwd: &Path) -> Option<PathBuf> {
         plugin_runtime::find_plugin_root(cwd)
     }
@@ -87,6 +95,26 @@ impl unica_adapter_bsl_analyzer::environment::BslEnvironment for AnalysisEnviron
     }
 }
 
+pub fn project_declaration_revision(
+    workspace: &Path,
+    checkpoint: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<Option<[u8; 32]>, String> {
+    use sha2::{Digest, Sha256};
+    use unica_source_contract::read::{SelectionRegularObservation, SourceSelectionReadPass};
+    let mut pass = unica_workspace::selection_evidence::open_source_selection_read_pass(workspace)?;
+    match pass.observe_regular_unbounded(Path::new("v8project.yaml"), checkpoint)? {
+        SelectionRegularObservation::Exact(bytes) => {
+            Ok(Some(Sha256::digest(bytes.as_ref()).into()))
+        }
+        SelectionRegularObservation::Absent => Ok(None),
+        _ => Err("the project declaration is not a retained regular file".into()),
+    }
+}
+
+pub fn refresh_diagnostic_sessions(context: &WorkspaceContext) {
+    service_manager().refresh_diagnostic_sessions(context);
+}
+
 pub(crate) fn source_bindings() -> SearchSourceBindings {
     SearchSourceBindings {
         resolver: super::platform_xml_source_targets::locate_platform_xml_source_path,
@@ -117,6 +145,101 @@ pub fn bsl_symbols(
 ) -> unica_adapter_bsl_analyzer::symbols::BslAnalyzerSymbols<'static> {
     unica_adapter_bsl_analyzer::symbols::BslAnalyzerSymbols::new(&BSL_CLIENT, context)
 }
+
+/// Members of the platform's global context from the help of the
+/// installation at `root`, for completion in the editor.
+pub fn platform_members(
+    root: &Path,
+) -> Result<Vec<unica_code_intelligence::completion::PlatformMember>, String> {
+    use unica_documentation_sources::platform_help::provider::{
+        global_context_members, GlobalContextMemberKind,
+    };
+    Ok(global_context_members(root)?
+        .into_iter()
+        .map(
+            |member| unica_code_intelligence::completion::PlatformMember {
+                method: member.kind == GlobalContextMemberKind::Method,
+                name: member.name_ru,
+                english_name: member.name_en,
+                description: member.description,
+                parameters: member.parameters,
+            },
+        )
+        .collect())
+}
+
+/// The editor uses the same syntax help as documentation, with the typed
+/// catalog cached per installed platform build.
+pub fn platform_completion(
+    root: &Path,
+) -> Result<unica_code_intelligence::completion::PlatformCompletion, String> {
+    use unica_bsl_types::{load_or_build, Containers};
+    use unica_documentation_sources::platform_help::{
+        corpus::PlatformHelpPages, installation::discover,
+    };
+
+    let catalog = (|| {
+        let russian = discover(root, "ru").ok()?;
+        let english = discover(root, "en").ok()?;
+        let containers = Containers {
+            russian: russian.syntax_context.containers.into_iter().next()?,
+            english: english.syntax_context.containers.into_iter().next()?,
+        };
+        let state = unica_bootstrap::provider_state_root().ok()?;
+        load_or_build(&russian.version, &containers, &state, &PlatformHelpPages).ok()
+    })();
+    use unica_code_intelligence::completion::{PlatformCompletion, PlatformMember};
+    let globals = match catalog
+        .as_ref()
+        .and_then(|catalog| catalog.type_by_id("objects/Global context"))
+    {
+        Some(global) => global
+            .methods
+            .iter()
+            .map(|method| PlatformMember {
+                method: true,
+                name: method.ru.clone(),
+                english_name: Some(method.en.clone()),
+                description: method.description.clone(),
+                parameters: method
+                    .variants
+                    .first()
+                    .into_iter()
+                    .flat_map(|variant| &variant.params)
+                    .map(|parameter| parameter.ru.clone())
+                    .collect(),
+            })
+            .chain(global.properties.iter().map(|property| PlatformMember {
+                method: false,
+                name: property.ru.clone(),
+                english_name: Some(property.en.clone()),
+                description: property.description.clone(),
+                parameters: Vec::new(),
+            }))
+            .collect(),
+        None => platform_members(root)?,
+    };
+    Ok(PlatformCompletion { globals, catalog })
+}
+
+/// The host of long analysis work: one shared piece of work per engine,
+/// target and capability set, owned by the daemon for its lifetime.
+pub mod provider_host {
+    pub use unica_analysis_services::provider_host::{
+        LongWorkFailure, ProviderHostKey, ProviderHostOwner,
+    };
+}
+
+/// The engine of candidate lines for the literal text search.
+pub fn candidate_lines() -> &'static dyn unica_code_intelligence::candidate_lines::CandidateLines {
+    static LINES: std::sync::OnceLock<unica_adapter_lexical::lines::GitCandidateLines> =
+        std::sync::OnceLock::new();
+    LINES.get_or_init(|| {
+        unica_adapter_lexical::lines::GitCandidateLines::new(
+            unica_process::runner::system_process_runner(),
+        )
+    })
+}
 pub(crate) fn lexical_provider() -> unica_adapter_lexical::GitGrepProvider<'static> {
     unica_adapter_lexical::GitGrepProvider::new(source_bindings())
 }
@@ -137,4 +260,28 @@ pub fn run_workspace_service(args: &[String]) -> Result<(), String> {
         ),
         service_environment(),
     )
+}
+
+/// Diagnostics providers behind the `diagnostics` port that record or fail
+/// the analysis deadline.
+#[cfg(any(test, feature = "test-support"))]
+pub mod diagnostics_probe {
+    pub use unica_adapter_bsl_analyzer::adapter::AnalyzerRunFailureKind;
+    pub use unica_adapter_bsl_analyzer::diagnostics::analyze_timeout_probe::{
+        failing_provider, recording_provider, RecordingAnalyzeBackend,
+    };
+
+    /// The real provider over a resident answering its `file` questions with
+    /// `replies` in order, for the module the product proves.
+    pub fn resident_provider(
+        replies: Vec<String>,
+    ) -> (
+        std::sync::Arc<dyn unica_diagnostics::model::DiagnosticProvider>,
+        &'static RecordingAnalyzeBackend,
+    ) {
+        unica_adapter_bsl_analyzer::diagnostics::analyze_timeout_probe::resident_provider(
+            crate::infrastructure::diagnostics::findings_module_path,
+            replies,
+        )
+    }
 }

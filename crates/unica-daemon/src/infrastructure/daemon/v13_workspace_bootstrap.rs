@@ -50,7 +50,7 @@ struct InfobaseTarget {
     configured: bool,
     source: Option<&'static str>,
     /// The layers that name the infobase by a top-level `connection`: the
-    /// former runner format, which v8-runner 0.15 refuses with the whole
+    /// former runner format, which the pinned v8-runner refuses with the whole
     /// configuration (#2155).
     legacy_connection: Vec<&'static str>,
 }
@@ -293,7 +293,7 @@ impl PreparedWorkspaceInspection {
         if let Some(state) = continuation.as_deref_mut() {
             state.reset_progress();
         }
-        let result = bootstrap_result(
+        let mut result = bootstrap_result(
             context,
             source_map,
             infobase,
@@ -301,6 +301,13 @@ impl PreparedWorkspaceInspection {
             &cancellation,
             continuation.as_deref_mut(),
         );
+        if self.question == RootQuestion::Facts && config_present && result.ok {
+            super::v13_dependencies::add_workspace_dependencies(
+                context,
+                &mut result,
+                &cancellation,
+            );
+        }
         check_cancellation(&cancellation)?;
         Ok(result)
     }
@@ -807,8 +814,14 @@ fn inspect_infobase_target(
         legacy_connection.push("v8project.local.yaml");
     }
     // The runner refuses the whole configuration, so no infobase is usable
-    // even when `infobases.origin` is declared beside the former key.
-    let configured = configured && legacy_connection.is_empty();
+    // even when `infobases.origin` is declared beside the former key. It also
+    // refuses an `infobases` map in the project file: the map belongs to
+    // v8project.local.yaml (the former `infobase:` key is still accepted there
+    // for one release cycle).
+    let project_map = base
+        .as_mapping()
+        .is_some_and(|mapping| mapping.contains_key(serde_yaml::Value::from("infobases")));
+    let configured = configured && legacy_connection.is_empty() && !project_map;
     Ok(InfobaseTarget {
         configured,
         source: configured.then_some(source.expect("configured connection has a source")),
@@ -817,7 +830,7 @@ fn inspect_infobase_target(
 }
 
 /// The finding about a top-level `connection`: the key, the layers that hold
-/// it and where v8-runner 0.15 reads the infobase address instead.
+/// it and where the pinned v8-runner reads the infobase address instead.
 fn legacy_connection_finding(files: &[&str]) -> Value {
     let named = files.join(" and ");
     object([
@@ -843,7 +856,7 @@ fn legacy_connection_finding(files: &[&str]) -> Value {
         (
             "message",
             Value::String(format!(
-                "{named} names the infobase by a top-level `connection`, the former v8-runner format; v8-runner 0.15 refuses the configuration and the infobase is not configured. Move the value to `infobases.origin.connection` in v8project.local.yaml"
+                "{named} names the infobase by a top-level `connection`, the former v8-runner format; the pinned v8-runner refuses the configuration and the infobase is not configured. Move the value to `infobases.origin.connection` in v8project.local.yaml"
             )),
         ),
         ("evidence", Value::Array(Vec::new())),
@@ -1604,6 +1617,8 @@ mod medium_tests {
             effective_source_root: None,
             source_selection_error: None,
             configured_format_raw: None,
+            declaration_revision: None,
+            declared_dependencies: Vec::new(),
         };
 
         let recipe = project_config_recipe(&source_map).unwrap();
@@ -1631,12 +1646,41 @@ mod medium_tests {
             effective_source_root: Some("src".to_string()),
             source_selection_error: None,
             configured_format_raw: None,
+            declaration_revision: None,
+            declared_dependencies: Vec::new(),
         };
 
         let parsed: serde_yaml::Value =
             serde_yaml::from_str(&project_config_recipe(&source_map).unwrap()).unwrap();
 
         assert_eq!(parsed["format"], "EDT");
+    }
+
+    /// Раннер 0.17 отклоняет карту `infobases` в проектном файле: база там
+    /// не настроена, где бы ни лежала другая её часть.
+    #[test]
+    fn an_infobases_map_in_the_project_file_is_not_a_usable_target() {
+        let workspace = tempfile::tempdir().unwrap();
+        std::fs::write(
+            workspace.path().join("v8project.yaml"),
+            "format: DESIGNER\ninfobases:\n  origin:\n    connection: 'File=build/ib'\n",
+        )
+        .unwrap();
+        assert!(
+            !inspect_infobase_target(workspace.path(), true)
+                .unwrap()
+                .configured
+        );
+        std::fs::write(
+            workspace.path().join("v8project.yaml"),
+            "format: DESIGNER\ninfobase:\n  connection: 'File=build/ib'\n",
+        )
+        .unwrap();
+        assert!(
+            inspect_infobase_target(workspace.path(), true)
+                .unwrap()
+                .configured
+        );
     }
 
     #[test]

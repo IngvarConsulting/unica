@@ -1,4 +1,4 @@
-use unica_address::source_target::{MetadataAddress, PLATFORM_XML_8_3_27_FORMAT_2_20};
+use unica_address::source_target::MetadataAddress;
 use unica_metadata::{MetaDiagnosticCode, MetadataKind};
 
 fn project(xml: &str, kind: MetadataKind, metadata_path: &str) -> serde_json::Value {
@@ -6,7 +6,7 @@ fn project(xml: &str, kind: MetadataKind, metadata_path: &str) -> serde_json::Va
     let object = document.root_element().first_element_child().unwrap();
     let properties = unica_xml_format::read::child_element(object, "Properties");
     let child_objects = unica_xml_format::read::child_element(object, "ChildObjects");
-    let target = MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, metadata_path).unwrap();
+    let target = MetadataAddress::parse_logical(metadata_path).unwrap();
     let mut diagnostics = Vec::new();
     let details = crate::info_projection::project_meta_info_details(
         kind,
@@ -59,7 +59,7 @@ fn report_profile_observes_the_tracked_auxiliary_variant_form() {
 fn project_declarations(xml: &str, kind: MetadataKind, metadata_path: &str) -> serde_json::Value {
     let document = roxmltree::Document::parse(xml).unwrap();
     let object = document.root_element().first_element_child().unwrap();
-    let target = MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, metadata_path).unwrap();
+    let target = MetadataAddress::parse_logical(metadata_path).unwrap();
     let mut diagnostics = Vec::new();
     let declarations = crate::info_projection::project_meta_info_declarations(
         kind,
@@ -75,7 +75,7 @@ fn project_declarations(xml: &str, kind: MetadataKind, metadata_path: &str) -> s
 fn scheduled_job_details_split_the_logical_common_module_method() {
     let xml = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fixtures/platform_8_3_27/meta_info/edge/scheduled-job.xml"
+        "/../../tests/fixtures/formats/platform_xml/2.20/meta_info/edge/scheduled-job.xml"
     ));
 
     let details = project(xml, MetadataKind::ScheduledJob, "ScheduledJob.MonthClose");
@@ -94,8 +94,7 @@ fn scheduled_job_rejects_a_two_part_value_that_is_not_a_common_module_method() {
     let xml = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"><ScheduledJob><Properties><Name>Invalid</Name><MethodName>Catalog.Items</MethodName></Properties></ScheduledJob></MetaDataObject>"#;
     let document = roxmltree::Document::parse(xml).unwrap();
     let object = document.root_element().first_element_child().unwrap();
-    let target =
-        MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, "ScheduledJob.Invalid").unwrap();
+    let target = MetadataAddress::parse_logical("ScheduledJob.Invalid").unwrap();
     let mut diagnostics = Vec::new();
 
     let value = serde_json::to_value(crate::info_projection::project_meta_info_details(
@@ -115,7 +114,7 @@ fn scheduled_job_rejects_a_two_part_value_that_is_not_a_common_module_method() {
 fn calculation_register_details_keep_the_schedule_triple_at_its_real_owner() {
     let xml = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fixtures/platform_8_3_27/meta_info/edge/calculation-register.xml"
+        "/../../tests/fixtures/formats/platform_xml/2.20/meta_info/edge/calculation-register.xml"
     ));
 
     let details = project(
@@ -147,7 +146,7 @@ fn calculation_register_details_keep_the_schedule_triple_at_its_real_owner() {
 fn http_service_details_preserve_templates_and_methods() {
     let xml = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fixtures/platform_8_3_27/meta_info/edge/http-service.xml"
+        "/../../tests/fixtures/formats/platform_xml/2.20/meta_info/edge/http-service.xml"
     ));
 
     let details = project(xml, MetadataKind::HTTPService, "HTTPService.ExternalAPI");
@@ -174,7 +173,7 @@ fn http_service_details_preserve_templates_and_methods() {
 fn http_service_details_accept_the_configurator_synonym_and_comment() {
     let xml = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fixtures/platform_8_3_27/meta_info/edge/http-service-configurator.xml"
+        "/../../tests/fixtures/formats/platform_xml/2.20/meta_info/edge/http-service-configurator.xml"
     ));
 
     let details = project(xml, MetadataKind::HTTPService, "HTTPService.ПроверкаСвязи");
@@ -198,12 +197,10 @@ fn http_service_details_accept_the_configurator_synonym_and_comment() {
 
 #[test]
 fn http_service_descriptive_properties_still_reject_nested_markup() {
-    let target =
-        MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, "HTTPService.ПроверкаСвязи")
-            .unwrap();
+    let target = MetadataAddress::parse_logical("HTTPService.ПроверкаСвязи").unwrap();
     for (eol, original) in line_ending_variants(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fixtures/platform_8_3_27/meta_info/edge/http-service-configurator.xml"
+        "/../../tests/fixtures/formats/platform_xml/2.20/meta_info/edge/http-service-configurator.xml"
     ))) {
         for (field, xml) in [
             (
@@ -271,7 +268,7 @@ fn http_service_descriptive_properties_still_reject_nested_markup() {
 fn web_service_details_preserve_packages_operations_and_expanded_qnames() {
     let xml = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fixtures/platform_8_3_27/meta_info/edge/web-service.xml"
+        "/../../tests/fixtures/formats/platform_xml/2.20/meta_info/edge/web-service.xml"
     ));
 
     let details = project(xml, MetadataKind::WebService, "WebService.Exchange");
@@ -312,7 +309,7 @@ fn web_service_details_preserve_packages_operations_and_expanded_qnames() {
 fn web_service_details_accept_the_configurator_operation_properties() {
     let xml = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fixtures/platform_8_3_27/meta_info/edge/web-service-configurator.xml"
+        "/../../tests/fixtures/formats/platform_xml/2.20/meta_info/edge/web-service-configurator.xml"
     ));
 
     let details = project(xml, MetadataKind::WebService, "WebService.ОбменДанными");
@@ -347,11 +344,10 @@ fn web_service_details_accept_the_configurator_operation_properties() {
 
 #[test]
 fn web_service_operation_properties_still_reject_foreign_content() {
-    let target =
-        MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, "WebService.ОбменДанными").unwrap();
+    let target = MetadataAddress::parse_logical("WebService.ОбменДанными").unwrap();
     for (eol, original) in line_ending_variants(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fixtures/platform_8_3_27/meta_info/edge/web-service-configurator.xml"
+        "/../../tests/fixtures/formats/platform_xml/2.20/meta_info/edge/web-service-configurator.xml"
     ))) {
         for (field, xml) in [
             (
@@ -434,11 +430,11 @@ fn web_service_operation_properties_still_reject_foreign_content() {
 fn manifest_edge_fixtures_keep_the_canonical_platform_wrapper() {
     let manifest: serde_json::Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fixtures/platform_8_3_27/meta_info/manifest.json"
+        "/../../tests/fixtures/formats/platform_xml/2.20/meta_info/manifest.json"
     )))
     .unwrap();
     let fixture_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fixtures/platform_8_3_27/meta_info");
+        .join("../../tests/fixtures/formats/platform_xml/2.20/meta_info");
 
     for entry in manifest["kinds"].as_array().unwrap() {
         for relative in entry
@@ -473,7 +469,7 @@ fn manifest_edge_fixtures_keep_the_canonical_platform_wrapper() {
 fn manifest_and_profile_cover_every_platform_gated_metadata_kind() {
     let manifest: serde_json::Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fixtures/platform_8_3_27/meta_info/manifest.json"
+        "/../../tests/fixtures/formats/platform_xml/2.20/meta_info/manifest.json"
     )))
     .unwrap();
     let manifest_kinds = manifest["kinds"]
@@ -523,11 +519,8 @@ fn manifest_and_profile_cover_every_platform_gated_metadata_kind() {
             properties,
             child_objects,
         ));
-        let target = MetadataAddress::parse(
-            PLATFORM_XML_8_3_27_FORMAT_2_20,
-            &format!("{}.Evidence", kind.as_str()),
-        )
-        .unwrap();
+        let target =
+            MetadataAddress::parse_logical(&format!("{}.Evidence", kind.as_str())).unwrap();
         let mut diagnostics = Vec::new();
         let value = serde_json::to_value(crate::info_projection::project_meta_info_details(
             *kind,
@@ -548,7 +541,7 @@ fn manifest_and_profile_cover_every_platform_gated_metadata_kind() {
     );
 
     let fixture_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fixtures/platform_8_3_27/meta_info");
+        .join("../../tests/fixtures/formats/platform_xml/2.20/meta_info");
     for entry in manifest["kinds"].as_array().unwrap() {
         let kind = MetadataKind::parse(entry["kind"].as_str().unwrap()).unwrap();
         for relative in entry
@@ -579,11 +572,8 @@ fn manifest_and_profile_cover_every_platform_gated_metadata_kind() {
             let name = properties
                 .and_then(|node| unica_xml_format::read::child_direct_text(node, "Name"))
                 .unwrap();
-            let target = MetadataAddress::parse(
-                PLATFORM_XML_8_3_27_FORMAT_2_20,
-                &format!("{}.{name}", kind.as_str()),
-            )
-            .unwrap();
+            let target =
+                MetadataAddress::parse_logical(&format!("{}.{name}", kind.as_str())).unwrap();
             let mut diagnostics = Vec::new();
             let details = serde_json::to_value(crate::info_projection::project_meta_info_details(
                 kind,
@@ -628,11 +618,8 @@ fn manifest_and_profile_cover_every_platform_gated_metadata_kind() {
             );
             let document = roxmltree::Document::parse(&xml).unwrap();
             let object = document.root_element().first_element_child().unwrap();
-            let target = MetadataAddress::parse(
-                PLATFORM_XML_8_3_27_FORMAT_2_20,
-                &format!("{}.Evidence", kind.as_str()),
-            )
-            .unwrap();
+            let target =
+                MetadataAddress::parse_logical(&format!("{}.Evidence", kind.as_str())).unwrap();
             let mut diagnostics = Vec::new();
             let values = crate::info::typed_root_collection(
                 &xml,
@@ -700,7 +687,7 @@ fn manifest_and_profile_cover_every_platform_gated_metadata_kind() {
 fn defined_type_details_preserve_type_sets_and_qualifiers() {
     let xml = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fixtures/platform_8_3_27/meta_info/edge/defined-type.xml"
+        "/../../tests/fixtures/formats/platform_xml/2.20/meta_info/edge/defined-type.xml"
     ));
 
     let details = project(xml, MetadataKind::DefinedType, "DefinedType.Identifier");
@@ -813,13 +800,79 @@ fn applicable_declaration_collections_distinguish_absent_from_inapplicable() {
 }
 
 #[test]
+fn implicit_document_attributes_do_not_replace_an_explicit_or_unreadable_declaration() {
+    use unica_source_contract::SourceSetKind;
+    let native = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/formats/platform_xml/2.20/all_kinds/src/Documents/Orders.xml"
+    ));
+    let target = MetadataAddress::parse_logical("Document.Orders").unwrap();
+    let read = |xml: &str, kind| {
+        crate::info::parse_typed_meta_local_info_for_source(
+            xml.as_bytes(),
+            &target,
+            unica_metadata::MetaSupportStatus::Supported,
+            kind,
+        )
+        .unwrap()
+    };
+    let inferred = read(native, SourceSetKind::Configuration)
+        .declarations
+        .standard_attributes
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        inferred
+            .iter()
+            .map(|row| row.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Posted", "Ref", "DeletionMark", "Date", "Number"]
+    );
+    assert!(inferred.iter().all(|row| row.properties.is_empty()));
+    assert_eq!(
+        read(native, SourceSetKind::Extension)
+            .declarations
+            .standard_attributes,
+        Some(None)
+    );
+
+    for (override_xml, expected_names) in [
+        ("<StandardAttributes/>", Some(vec![])),
+        (
+            "<StandardAttributes><xr:StandardAttribute name=\"Date\"/></StandardAttributes>",
+            Some(vec!["Date".to_owned()]),
+        ),
+        ("<StandardAttributes/><StandardAttributes/>", None),
+        ("<StandardAttributes xmlns=\"urn:foreign\"/>", None),
+    ] {
+        let xml = native.replacen("</Properties>", &format!("{override_xml}</Properties>"), 1);
+        let parsed = read(&xml, SourceSetKind::Configuration);
+        let names = parsed
+            .declarations
+            .standard_attributes
+            .unwrap()
+            .map(|rows| rows.into_iter().map(|row| row.name).collect::<Vec<_>>());
+        assert_eq!(names, expected_names, "{override_xml}");
+        if expected_names.is_none() {
+            assert!(
+                parsed
+                    .diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.field.as_deref()
+                        == Some("properties.StandardAttributes")),
+                "{override_xml}: {:?}",
+                parsed.diagnostics
+            );
+        }
+    }
+}
+
+#[test]
 fn declaration_localized_leaves_reject_unmodelled_attributes() {
     let xml = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:foreign="urn:foreign"><ChartOfAccounts><Properties><Name>Accounts</Name><StandardTabularSections><xr:StandardTabularSection name="ExtDimensionTypes"><xr:Synonym foreign:source="poison"/><xr:Comment/><xr:ToolTip/><xr:FillChecking>DontCheck</xr:FillChecking><xr:StandardAttributes/></xr:StandardTabularSection></StandardTabularSections></Properties></ChartOfAccounts></MetaDataObject>"#;
     let document = roxmltree::Document::parse(xml).unwrap();
     let object = document.root_element().first_element_child().unwrap();
-    let target =
-        MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, "ChartOfAccounts.Accounts")
-            .unwrap();
+    let target = MetadataAddress::parse_logical("ChartOfAccounts.Accounts").unwrap();
     let mut diagnostics = Vec::new();
 
     let declarations =
@@ -873,8 +926,7 @@ fn root_details_localize_unknown_platform_qnames_as_warnings() {
         );
         let document = roxmltree::Document::parse(&xml).unwrap();
         let object = document.root_element().first_element_child().unwrap();
-        let target =
-            MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, "Constant.Value").unwrap();
+        let target = MetadataAddress::parse_logical("Constant.Value").unwrap();
         let mut diagnostics = Vec::new();
         let details = serde_json::to_value(crate::info_projection::project_meta_info_details(
             MetadataKind::Constant,
@@ -900,7 +952,7 @@ fn unknown_platform_type_with_a_malformed_qualifier_remains_an_error() {
     let xml = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core"><Constant><Properties><Name>Value</Name><Type><v8:Type>v8:FutureOpaque</v8:Type><v8:StringQualifiers><v8:Length>garbage</v8:Length></v8:StringQualifiers></Type></Properties></Constant></MetaDataObject>"#;
     let document = roxmltree::Document::parse(xml).unwrap();
     let object = document.root_element().first_element_child().unwrap();
-    let target = MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, "Constant.Value").unwrap();
+    let target = MetadataAddress::parse_logical("Constant.Value").unwrap();
     let mut diagnostics = Vec::new();
 
     let _ = crate::info_projection::project_meta_info_details(
@@ -1021,8 +1073,7 @@ fn details_reject_nested_markup_in_reference_and_qname_leaves() {
     let journal = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><DocumentJournal><Properties><Name>Journal</Name><RegisteredDocuments><xr:Item xsi:type="xr:MDObjectRef">Document.Orders<xr:Unexpected/></xr:Item></RegisteredDocuments></Properties></DocumentJournal></MetaDataObject>"#;
     let document = roxmltree::Document::parse(journal).unwrap();
     let object = document.root_element().first_element_child().unwrap();
-    let target =
-        MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, "DocumentJournal.Journal").unwrap();
+    let target = MetadataAddress::parse_logical("DocumentJournal.Journal").unwrap();
     let mut diagnostics = Vec::new();
     let details = serde_json::to_value(crate::info_projection::project_meta_info_details(
         MetadataKind::DocumentJournal,
@@ -1041,8 +1092,7 @@ fn details_reject_nested_markup_in_reference_and_qname_leaves() {
     let web = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core"><WebService><Properties><Name>Service</Name></Properties><ChildObjects><Operation><Properties><Name>Run</Name><XDTOReturningValueType>v8:Value<v8:Unexpected/></XDTOReturningValueType><Nillable>false</Nillable><Transactioned>false</Transactioned><ProcedureName>Run</ProcedureName></Properties><ChildObjects/></Operation></ChildObjects></WebService></MetaDataObject>"#;
     let document = roxmltree::Document::parse(web).unwrap();
     let object = document.root_element().first_element_child().unwrap();
-    let target =
-        MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, "WebService.Service").unwrap();
+    let target = MetadataAddress::parse_logical("WebService.Service").unwrap();
     let mut diagnostics = Vec::new();
     let details = serde_json::to_value(crate::info_projection::project_meta_info_details(
         MetadataKind::WebService,
@@ -1064,8 +1114,7 @@ fn reference_and_xdto_entries_reject_unmodelled_attributes() {
     let journal = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:foreign="urn:foreign"><DocumentJournal><Properties><Name>Journal</Name><RegisteredDocuments><xr:Item xsi:type="xr:MDObjectRef" foreign:source="poison">Document.Orders</xr:Item></RegisteredDocuments></Properties></DocumentJournal></MetaDataObject>"#;
     let document = roxmltree::Document::parse(journal).unwrap();
     let object = document.root_element().first_element_child().unwrap();
-    let target =
-        MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, "DocumentJournal.Journal").unwrap();
+    let target = MetadataAddress::parse_logical("DocumentJournal.Journal").unwrap();
     let mut diagnostics = Vec::new();
 
     let details = serde_json::to_value(crate::info_projection::project_meta_info_details(
@@ -1086,8 +1135,7 @@ fn root_reference_lists_reject_nested_metadata_addresses() {
     let journal = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><DocumentJournal><Properties><Name>Journal</Name><RegisteredDocuments><xr:Item xsi:type="xr:MDObjectRef">Document.Orders.Form.Item</xr:Item></RegisteredDocuments></Properties></DocumentJournal></MetaDataObject>"#;
     let document = roxmltree::Document::parse(journal).unwrap();
     let object = document.root_element().first_element_child().unwrap();
-    let target =
-        MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, "DocumentJournal.Journal").unwrap();
+    let target = MetadataAddress::parse_logical("DocumentJournal.Journal").unwrap();
     let mut diagnostics = Vec::new();
     let details = serde_json::to_value(crate::info_projection::project_meta_info_details(
         MetadataKind::DocumentJournal,
@@ -1101,7 +1149,7 @@ fn root_reference_lists_reject_nested_metadata_addresses() {
 
     let web = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fixtures/platform_8_3_27/meta_info/edge/web-service.xml"
+        "/../../tests/fixtures/formats/platform_xml/2.20/meta_info/edge/web-service.xml"
     ))
     .replace(
         "XDTOPackage.Exchange</xr:Value>",
@@ -1109,8 +1157,7 @@ fn root_reference_lists_reject_nested_metadata_addresses() {
     );
     let document = roxmltree::Document::parse(&web).unwrap();
     let object = document.root_element().first_element_child().unwrap();
-    let target =
-        MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, "WebService.Exchange").unwrap();
+    let target = MetadataAddress::parse_logical("WebService.Exchange").unwrap();
     let mut diagnostics = Vec::new();
     let details = serde_json::to_value(crate::info_projection::project_meta_info_details(
         MetadataKind::WebService,
@@ -1138,7 +1185,7 @@ fn non_empty_type_without_a_known_variant_is_not_silently_treated_as_absent() {
     let xml = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:foreign="urn:foreign"><Constant><Properties><Name>Value</Name><Type><foreign:Type>foreign:Opaque</foreign:Type></Type></Properties></Constant></MetaDataObject>"#;
     let document = roxmltree::Document::parse(xml).unwrap();
     let object = document.root_element().first_element_child().unwrap();
-    let target = MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, "Constant.Value").unwrap();
+    let target = MetadataAddress::parse_logical("Constant.Value").unwrap();
     let mut diagnostics = Vec::new();
 
     let details = serde_json::to_value(crate::info_projection::project_meta_info_details(
@@ -1175,13 +1222,12 @@ fn document_journal_details_preserve_registered_documents() {
 fn an_incomplete_http_collection_is_null_and_names_the_public_field() {
     let xml = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fixtures/platform_8_3_27/meta_info/edge/http-service.xml"
+        "/../../tests/fixtures/formats/platform_xml/2.20/meta_info/edge/http-service.xml"
     ))
     .replace("<Handler>MetricsGet</Handler>", "<Handler/>");
     let document = roxmltree::Document::parse(&xml).unwrap();
     let object = document.root_element().first_element_child().unwrap();
-    let target =
-        MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, "HTTPService.ExternalAPI").unwrap();
+    let target = MetadataAddress::parse_logical("HTTPService.ExternalAPI").unwrap();
     let mut diagnostics = Vec::new();
 
     let value = serde_json::to_value(crate::info_projection::project_meta_info_details(
@@ -1207,8 +1253,7 @@ fn a_missing_http_methods_container_is_not_reported_as_an_empty_collection() {
     let xml = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"><HTTPService><Properties><Name>ExternalAPI</Name></Properties><ChildObjects><URLTemplate><Properties><Name>Metrics</Name><Template>/metrics</Template></Properties></URLTemplate></ChildObjects></HTTPService></MetaDataObject>"#;
     let document = roxmltree::Document::parse(xml).unwrap();
     let object = document.root_element().first_element_child().unwrap();
-    let target =
-        MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, "HTTPService.ExternalAPI").unwrap();
+    let target = MetadataAddress::parse_logical("HTTPService.ExternalAPI").unwrap();
     let mut diagnostics = Vec::new();
 
     let value = serde_json::to_value(crate::info_projection::project_meta_info_details(
@@ -1232,8 +1277,7 @@ fn an_unexpected_nested_http_child_is_not_reported_as_an_empty_collection() {
     let xml = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"><HTTPService><Properties><Name>ExternalAPI</Name></Properties><ChildObjects><URLTemplate><Properties><Name>Metrics</Name><Template>/metrics</Template></Properties><ChildObjects><Unexpected/></ChildObjects></URLTemplate></ChildObjects></HTTPService></MetaDataObject>"#;
     let document = roxmltree::Document::parse(xml).unwrap();
     let object = document.root_element().first_element_child().unwrap();
-    let target =
-        MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, "HTTPService.ExternalAPI").unwrap();
+    let target = MetadataAddress::parse_logical("HTTPService.ExternalAPI").unwrap();
     let mut diagnostics = Vec::new();
 
     let value = serde_json::to_value(crate::info_projection::project_meta_info_details(
@@ -1258,8 +1302,7 @@ fn duplicate_nested_structure_has_a_stable_provider_unavailable_code() {
     let xml = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"><HTTPService><Properties><Name>ExternalAPI</Name></Properties><ChildObjects><URLTemplate><Properties><Name>Metrics</Name><Template>/metrics</Template></Properties><ChildObjects/><ChildObjects/></URLTemplate></ChildObjects></HTTPService></MetaDataObject>"#;
     let document = roxmltree::Document::parse(xml).unwrap();
     let object = document.root_element().first_element_child().unwrap();
-    let target =
-        MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, "HTTPService.ExternalAPI").unwrap();
+    let target = MetadataAddress::parse_logical("HTTPService.ExternalAPI").unwrap();
     let mut diagnostics = Vec::new();
 
     let value = serde_json::to_value(crate::info_projection::project_meta_info_details(
@@ -1280,8 +1323,7 @@ fn nested_http_and_web_leaves_reject_unmodelled_attributes() {
     let xml = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:foreign="urn:foreign"><HTTPService><Properties><Name>ExternalAPI</Name></Properties><ChildObjects><URLTemplate><Properties><Name>Metrics</Name><Template>/metrics</Template></Properties><ChildObjects><Method><Properties><Name>Get</Name><HTTPMethod>GET</HTTPMethod><Handler foreign:source="poison">MetricsGet</Handler></Properties></Method></ChildObjects></URLTemplate></ChildObjects></HTTPService></MetaDataObject>"#;
     let document = roxmltree::Document::parse(xml).unwrap();
     let object = document.root_element().first_element_child().unwrap();
-    let target =
-        MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, "HTTPService.ExternalAPI").unwrap();
+    let target = MetadataAddress::parse_logical("HTTPService.ExternalAPI").unwrap();
     let mut diagnostics = Vec::new();
 
     let value = serde_json::to_value(crate::info_projection::project_meta_info_details(
@@ -1306,8 +1348,7 @@ fn a_missing_web_parameters_container_is_not_reported_as_an_empty_collection() {
     let xml = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xs="http://www.w3.org/2001/XMLSchema"><WebService><Properties><Name>Exchange</Name></Properties><ChildObjects><Operation><Properties><Name>Ping</Name><XDTOReturningValueType>xs:boolean</XDTOReturningValueType><Nillable>false</Nillable><Transactioned>false</Transactioned><ProcedureName>Ping</ProcedureName></Properties></Operation></ChildObjects></WebService></MetaDataObject>"#;
     let document = roxmltree::Document::parse(xml).unwrap();
     let object = document.root_element().first_element_child().unwrap();
-    let target =
-        MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, "WebService.Exchange").unwrap();
+    let target = MetadataAddress::parse_logical("WebService.Exchange").unwrap();
     let mut diagnostics = Vec::new();
 
     let value = serde_json::to_value(crate::info_projection::project_meta_info_details(
@@ -1331,8 +1372,7 @@ fn an_unexpected_nested_web_child_is_not_reported_as_an_empty_collection() {
     let xml = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xs="http://www.w3.org/2001/XMLSchema"><WebService><Properties><Name>Exchange</Name></Properties><ChildObjects><Operation><Properties><Name>Ping</Name><XDTOReturningValueType>xs:boolean</XDTOReturningValueType><Nillable>false</Nillable><Transactioned>false</Transactioned><ProcedureName>Ping</ProcedureName></Properties><ChildObjects><Unexpected/></ChildObjects></Operation></ChildObjects></WebService></MetaDataObject>"#;
     let document = roxmltree::Document::parse(xml).unwrap();
     let object = document.root_element().first_element_child().unwrap();
-    let target =
-        MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, "WebService.Exchange").unwrap();
+    let target = MetadataAddress::parse_logical("WebService.Exchange").unwrap();
     let mut diagnostics = Vec::new();
 
     let value = serde_json::to_value(crate::info_projection::project_meta_info_details(
@@ -1356,13 +1396,12 @@ fn an_unexpected_nested_web_child_is_not_reported_as_an_empty_collection() {
 fn web_service_rejects_a_qname_with_an_invalid_local_name() {
     let xml = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fixtures/platform_8_3_27/meta_info/edge/web-service.xml"
+        "/../../tests/fixtures/formats/platform_xml/2.20/meta_info/edge/web-service.xml"
     ))
     .replace("xs:boolean", "xs:1invalid");
     let document = roxmltree::Document::parse(&xml).unwrap();
     let object = document.root_element().first_element_child().unwrap();
-    let target =
-        MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, "WebService.Exchange").unwrap();
+    let target = MetadataAddress::parse_logical("WebService.Exchange").unwrap();
     let mut diagnostics = Vec::new();
 
     let value = serde_json::to_value(crate::info_projection::project_meta_info_details(
@@ -1387,7 +1426,7 @@ fn web_service_rejects_a_qname_with_an_invalid_local_name() {
 fn expanded_xdto_names_do_not_depend_on_the_xml_prefix() {
     let original = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fixtures/platform_8_3_27/meta_info/edge/web-service.xml"
+        "/../../tests/fixtures/formats/platform_xml/2.20/meta_info/edge/web-service.xml"
     ));
     let aliased = original
         .replace("xmlns:svc=", "xmlns:alternate=")
@@ -1451,7 +1490,7 @@ fn profile_rejects_a_boolean_suffix_hidden_after_an_xml_comment() {
 fn nested_http_names_use_the_complete_direct_text_value() {
     let xml = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fixtures/platform_8_3_27/meta_info/edge/http-service.xml"
+        "/../../tests/fixtures/formats/platform_xml/2.20/meta_info/edge/http-service.xml"
     ))
     .replace("<Name>Metrics</Name>", "<Name>Met<!--split-->rics</Name>");
 
@@ -1464,13 +1503,12 @@ fn nested_http_names_use_the_complete_direct_text_value() {
 fn http_url_template_name_must_be_a_platform_identifier() {
     let xml = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fixtures/platform_8_3_27/meta_info/edge/http-service.xml"
+        "/../../tests/fixtures/formats/platform_xml/2.20/meta_info/edge/http-service.xml"
     ))
     .replace("<Name>Metrics</Name>", "<Name>bad name</Name>");
     let document = roxmltree::Document::parse(&xml).unwrap();
     let object = document.root_element().first_element_child().unwrap();
-    let target =
-        MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, "HTTPService.ExternalAPI").unwrap();
+    let target = MetadataAddress::parse_logical("HTTPService.ExternalAPI").unwrap();
     let mut diagnostics = Vec::new();
 
     let value = serde_json::to_value(crate::info_projection::project_meta_info_details(
@@ -1647,7 +1685,7 @@ fn profile_rejects_a_relation_property_under_the_wrong_kind() {
 fn http_method_projection_accepts_every_8_3_27_enum_literal() {
     let base = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fixtures/platform_8_3_27/meta_info/edge/http-service.xml"
+        "/../../tests/fixtures/formats/platform_xml/2.20/meta_info/edge/http-service.xml"
     ));
     let allowed = crate::validation::meta_validate_property_values()
         .iter()
@@ -1930,7 +1968,7 @@ fn bare_text_of_a_localized_standard_attribute_property_is_refused_for_every_own
             r#"<StandardAttributes><xr:StandardAttribute name="Ref"><xr:{property}>{localized}</xr:{property}></xr:StandardAttribute><xr:StandardAttribute name="Code"><xr:{property}>{value}</xr:{property}></xr:StandardAttribute></StandardAttributes>"#
         )
     };
-    let target = |path| MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, path).unwrap();
+    let target = |path| MetadataAddress::parse_logical(path).unwrap();
     for property in ["Synonym", "ToolTip", "Format", "EditFormat"] {
         for (value, accepted) in [(localized, true), ("ДЛФ=D", false)] {
             // Справочник.
@@ -2059,8 +2097,7 @@ fn defined_type_object_members_keep_malformed_and_unmodelled_compositions_distin
             "<v8:Type>cfg:CatalogObject.Items</v8:Type><v8:{tag}>cfg:{name}</v8:{tag}>"
         ));
         let document = roxmltree::Document::parse(&xml).unwrap();
-        let target =
-            MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, "DefinedType.Source").unwrap();
+        let target = MetadataAddress::parse_logical("DefinedType.Source").unwrap();
         let mut diagnostics = Vec::new();
         let details = crate::info_projection::project_meta_info_details(
             MetadataKind::DefinedType,
@@ -2084,7 +2121,7 @@ fn defined_type_object_members_keep_malformed_and_unmodelled_compositions_distin
 fn constant_exchange_plan_family_is_read_only_without_a_metadata_address() {
     let xml = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fixtures/platform_8_3_27/meta_info/edge/constant-exchange-plan-family.xml"
+        "/../../tests/fixtures/formats/platform_xml/2.20/meta_info/edge/constant-exchange-plan-family.xml"
     ));
     let details = project(xml, MetadataKind::Constant, "Constant.ГлавныйУзел");
     assert_eq!(
@@ -2213,5 +2250,116 @@ fn reference_family_never_downgrades_malformed_qualifiers_or_value_storage_compo
         let (observed, unmodelled) = parse_reference_family_control(primitive);
         assert!(observed.is_err(), "{primitive}");
         assert!(!unmodelled, "invalid composition must remain an error: {primitive}");
+    }
+}
+
+fn command_group(properties: &str) -> String {
+    format!(
+        "<MetaDataObject xmlns=\"http://v8.1c.ru/8.3/MDClasses\" \
+         xmlns:v8=\"http://v8.1c.ru/8.1/data/core\" \
+         xmlns:xr=\"http://v8.1c.ru/8.3/xcf/readable\" version=\"2.20\">\
+         <CommandGroup uuid=\"16000000-0000-4000-8000-000000002060\"><Properties>\
+         <Name>Печать</Name>{properties}</Properties></CommandGroup></MetaDataObject>"
+    )
+}
+
+fn command_group_details(properties: &str) -> (serde_json::Value, Vec<String>) {
+    let xml = command_group(properties);
+    let document = roxmltree::Document::parse(&xml).unwrap();
+    let object = document.root_element().first_element_child().unwrap();
+    let properties = unica_xml_format::read::child_element(object, "Properties");
+    let target = MetadataAddress::parse_logical("CommandGroup.Печать").unwrap();
+    let mut diagnostics = Vec::new();
+    let details = crate::info_projection::project_meta_info_details(
+        MetadataKind::CommandGroup,
+        properties,
+        None,
+        &target,
+        &mut diagnostics,
+    );
+    (
+        serde_json::to_value(details).unwrap()["details"].clone(),
+        diagnostics
+            .into_iter()
+            .map(|diagnostic| diagnostic.field.unwrap_or_default())
+            .collect(),
+    )
+}
+
+/// rule: INV.SOURCE.METADATA-NODE-PROPERTIES
+#[test]
+fn command_group_picture_keeps_platform_reference_and_transparency() {
+    let (details, diagnostics) = command_group_details(
+        "<Picture><xr:Ref>StdPicture.Print</xr:Ref>\
+         <xr:LoadTransparent>false</xr:LoadTransparent></Picture>",
+    );
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert_eq!(
+        details["picture"],
+        serde_json::json!({"Ref": "StdPicture.Print", "LoadTransparent": false})
+    );
+    // Признак прозрачности не подставляется, пустая картинка значения не даёт.
+    let (details, _) =
+        command_group_details("<Picture><xr:Ref>CommonPicture.Печать</xr:Ref></Picture>");
+    assert_eq!(
+        details["picture"],
+        serde_json::json!({"Ref": "CommonPicture.Печать"})
+    );
+    let (details, diagnostics) = command_group_details("<Picture/>");
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert!(details["picture"].is_null());
+}
+
+#[test]
+fn a_damaged_command_group_picture_is_a_diagnostic_not_an_absence() {
+    for damaged in [
+        "<Picture><xr:LoadTransparent>true</xr:LoadTransparent></Picture>",
+        "<Picture><xr:Ref>StdPicture.A</xr:Ref><xr:LoadTransparent>yes</xr:LoadTransparent></Picture>",
+        "<Picture><xr:Ref>StdPicture.A</xr:Ref><xr:Ref>StdPicture.B</xr:Ref></Picture>",
+        "<Picture>StdPicture.A</Picture>",
+    ] {
+        let (details, diagnostics) = command_group_details(damaged);
+        assert_eq!(diagnostics, ["details.picture"], "{damaged}");
+        assert!(details["picture"].is_null(), "{damaged}");
+    }
+}
+
+/// rule: INV.SOURCE.METADATA-NODE-PROPERTIES
+#[test]
+fn command_group_settings_are_read_with_platform_enumerations() {
+    let xml = command_group(
+        "<Representation>PictureAndText</Representation>\
+         <ToolTip><v8:item><v8:lang>ru</v8:lang><v8:content>Печать</v8:content></v8:item></ToolTip>\
+         <Category>FormNavigationPanel</Category><Representation2/>",
+    );
+    let document = roxmltree::Document::parse(&xml).unwrap();
+    let object = document.root_element().first_element_child().unwrap();
+    let props = unica_xml_format::read::child_element(object, "Properties").unwrap();
+    let observe = |name| {
+        crate::info_projection::observe_meta_info_property(props, MetadataKind::CommandGroup, name)
+    };
+    assert_eq!(
+        serde_json::to_value(observe("Representation").unwrap()).unwrap(),
+        "PictureAndText"
+    );
+    assert_eq!(
+        serde_json::to_value(observe("Category").unwrap()).unwrap(),
+        "FormNavigationPanel"
+    );
+    assert!(observe("ToolTip").unwrap().is_some());
+    assert!(observe("Representation2").is_err());
+
+    for (name, value) in [("Representation", "Button"), ("Category", "Toolbar")] {
+        let xml = command_group(&format!("<{name}>{value}</{name}>"));
+        let document = roxmltree::Document::parse(&xml).unwrap();
+        let object = document.root_element().first_element_child().unwrap();
+        let props = unica_xml_format::read::child_element(object, "Properties").unwrap();
+        let error = crate::info_projection::observe_meta_info_property(
+            props,
+            MetadataKind::CommandGroup,
+            name,
+        )
+        .unwrap_err();
+        assert_eq!(error.field, format!("properties.{name}"));
     }
 }

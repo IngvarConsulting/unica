@@ -258,6 +258,26 @@ pub fn parse_panels(text: &str) -> Result<StoredPanels, String> {
     Ok(stored)
 }
 
+/// The two panels Designer places in a new configuration.
+pub(crate) fn render_initial_panels(open_id: uuid::Uuid, sections_id: uuid::Uuid) -> String {
+    let layout = PanelLayout {
+        sides: [
+            vec![PanelEntry::Panel(Panel::Open)],
+            vec![PanelEntry::Panel(Panel::Sections)],
+            vec![],
+            vec![],
+        ],
+    };
+    let stored = StoredPanels {
+        panel_ids: BTreeMap::from([
+            (Panel::Open, open_id.to_string()),
+            (Panel::Sections, sections_id.to_string()),
+        ]),
+        ..StoredPanels::default()
+    };
+    render_panels(&layout, Some(&stored))
+}
+
 /// The document for `layout`; `stored` is the current document, when any.
 pub fn render_panels(layout: &PanelLayout, stored: Option<&StoredPanels>) -> String {
     let empty = StoredPanels::default();
@@ -431,7 +451,7 @@ mod tests {
     use super::*;
 
     const NATIVE_EMPTY: &str = include_str!(
-        "../../../tests/fixtures/platform_8_3_27/empty_configuration/src/Ext/ClientApplicationInterface.xml"
+        "../../../tests/fixtures/formats/platform_xml/2.20/empty_configuration/src/Ext/ClientApplicationInterface.xml"
     );
 
     #[test]

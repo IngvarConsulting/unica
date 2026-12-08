@@ -1,6 +1,5 @@
 use super::server::{ActorBoundExecution, ActorBoundInvocation, CanonicalInvocationService};
 use crate::domain::apply::OperationDescriptorExt;
-use crate::domain::apply::SourceSetWriteSupport;
 use crate::domain::engine::MissingEngineRefusal;
 use unica_work_control::provider_deadline::ProviderDeadline;
 /// Потолок страницы ветви графа: объявленный максимум поверхности.
@@ -67,7 +66,6 @@ use {
 
 use crate::domain::call_graph_identity::{CallGraphIdentity, CallGraphIdentityError};
 use crate::infrastructure::capacity_observation::CapacityObserver;
-use crate::infrastructure::native_operations::apply_families::plan_hidden_v13_apply;
 use crate::infrastructure::v13_find::{
     FindBuildError, LayoutFindSource, WorkspaceFindDirectoryBuilder,
 };
@@ -207,6 +205,11 @@ impl CanonicalInvocationService for CanonicalV13ReadService {
                 RefusalCode::InvalidState,
                 "docs is answered before workspace admission and does not reach the actor-bound read service",
             )),
+            ToolIdentity::DependenciesInstall => Ok(error_result(
+                None,
+                RefusalCode::InvalidState,
+                "dependency installation is admitted separately from source operations",
+            )),
         }?;
         if matches!(
             invocation.tool(),
@@ -215,7 +218,11 @@ impl CanonicalInvocationService for CanonicalV13ReadService {
                 | ToolIdentity::Search
                 | ToolIdentity::Check
                 | ToolIdentity::Diff
-        ) {
+        ) && !(invocation.tool() == ToolIdentity::View
+            && result.ok
+            && result.source_text.is_some()
+            && result.data.as_ref().and_then(|data| data["kind"].as_str()) == Some("Body"))
+        {
             result.rev = None;
         }
         Ok(result)
@@ -274,6 +281,9 @@ fn observe_fresh_view_capability_for_test(at: &str, revision: impl FnOnce() -> S
 }
 
 mod apply_tool;
+mod support_choice;
+#[cfg(test)]
+pub(super) use apply_tool::with_argument_dictionary;
 #[cfg(test)]
 pub(super) use apply_tool::with_unknown_argument_contract;
 mod check_tool;
@@ -420,71 +430,31 @@ fn metadata_layout_path(address: &QualifiedAddress, source_kind: SourceSetKind) 
     Some(relative)
 }
 
-/// Поставить движок маршрута, если его нет, и убедиться, что он на месте.
-///
-/// Незавершённая поставка отвечает `working` с повтором, неудачная — своим
-/// классом с полями движка; движок, которого после поставки нет, — общим
-/// отказом «нет поставляемого движка» (#549). Поставку начинает сам вызов,
-/// поэтому повтор того же вызова, который советует отказ, её и завершает.
+/// Проверить наличие движка перед запуском поставщика.
 /// Контрольная сумма здесь не считается: её сверяет
 /// [`engine_absence_refusal`] на пути отказа.
-fn acquire_engine(
-    invocation: &ActorBoundExecution,
+fn require_engine(
     cwd: &std::path::Path,
     engine: &str,
     at: Option<String>,
-    cancellation: &CancellationToken,
 ) -> Result<(), Box<DomainResult>> {
     let Some(plugin_root) = crate::infrastructure::plugin_runtime::find_plugin_root(cwd) else {
         return Err(Box::new(
             crate::infrastructure::bundled_tools::plugin_root_missing(engine).refusal(at),
         ));
     };
-    if let Some(mut result) = deliver_missing_engine(invocation, &plugin_root, engine, cancellation)
-    {
-        result.at = at;
-        return Err(Box::new(result));
-    }
     if let Some(missing) =
         crate::infrastructure::bundled_tools::missing_engine(&plugin_root, engine)
     {
-        return Err(Box::new(missing.refusal(at)));
-    }
-    Ok(())
-}
-
-/// Delivers an engine the call needs before it starts its provider. `None`
-/// means the engine is in place or this installation has nothing to deliver;
-/// otherwise the answer is the delivery's typed state — still working,
-/// failed with its class and the engine's fields — or the caller's
-/// cancellation.
-fn deliver_missing_engine(
-    invocation: &ActorBoundExecution,
-    plugin_root: &std::path::Path,
-    engine: &str,
-    cancellation: &CancellationToken,
-) -> Option<DomainResult> {
-    let progress = unica_artifact_delivery::desk::CanonicalDeliveryProgress::default();
-    let state = crate::infrastructure::engine_delivery::deliver_if_missing(
-        invocation.delivery_work(),
-        plugin_root,
-        engine,
-        cancellation,
-        &progress,
-    );
-    if cancellation.is_cancelled() {
-        return Some(error_result(
-            None,
-            RefusalCode::Cancelled,
-            format!("cancelled while waiting for {engine} delivery"),
+        return Err(Box::new(
+            super::v13_dependencies::with_engine_install_action(
+                missing.refusal(at),
+                &plugin_root,
+                engine,
+            ),
         ));
     }
-    crate::infrastructure::engine_delivery::canonical_engine_delivery_result(
-        state,
-        &progress,
-        plugin_root,
-        engine,
-    )
+    Ok(())
 }
 
 /// Отказ «нет поставляемого движка» после неудачного прогона поставщика:
@@ -500,13 +470,15 @@ fn engine_absence_refusal(
     if cancellation.is_cancelled() {
         return None;
     }
-    let missing = match crate::infrastructure::plugin_runtime::find_plugin_root(cwd) {
-        None => crate::infrastructure::bundled_tools::plugin_root_missing(engine),
-        Some(plugin_root) => {
-            crate::infrastructure::bundled_tools::engine_absence(&plugin_root, engine)?
-        }
+    let Some(plugin_root) = crate::infrastructure::plugin_runtime::find_plugin_root(cwd) else {
+        return Some(crate::infrastructure::bundled_tools::plugin_root_missing(engine).refusal(at));
     };
-    Some(missing.refusal(at))
+    let missing = crate::infrastructure::bundled_tools::engine_absence(&plugin_root, engine)?;
+    Some(super::v13_dependencies::with_engine_install_action(
+        missing.refusal(at),
+        &plugin_root,
+        engine,
+    ))
 }
 
 /// Отказ «нет поставляемого движка» после неудачного прогона поставщика,
@@ -560,7 +532,7 @@ fn search_selected_role(
     request: &SearchRequest,
     context: &CodeIntelligenceContext,
     cancellation: &CancellationToken,
-    deadlines: unica_code_intelligence::deadlines::CodeIntelligenceDeadlines,
+    deadlines: unica_code_intelligence::coordinator::CodeIntelligenceDeadlines,
 ) -> Result<unica_code_intelligence::coordinator::CodeSearchExecution, String> {
     use unica_code_intelligence::coordinator::CodeSearchCoordinator;
 
@@ -999,11 +971,8 @@ fn owning_metadata_address(address: &QualifiedAddress) -> String {
     owner
 }
 
-/// Every family section of plan details that an apply answer may carry.
-const PLAN_DETAIL_KEYS: &[unica_source_contract::proposal::PlanDetailKey] = &[
-    unica_xdto::results::XDTO_OBJECTS,
-    unica_metadata::EXCHANGE_CONTENT,
-];
+// Every family section of plan details that an apply answer may carry.
+use crate::infrastructure::native_operations::apply_families::PLAN_DETAIL_KEYS;
 
 /// Fields the apply answer writes itself; a family section cannot take them.
 const APPLY_DATA_FIELDS: &[&str] = &[
@@ -1189,6 +1158,7 @@ pub(super) fn apply_plan_error_result(error: &ApplyPlanError) -> DomainResult {
     let at = error.path().map(str::to_string);
     let code = match error.kind() {
         ApplyPlanErrorKind::BadValue => RefusalCode::BadValue,
+        ApplyPlanErrorKind::Conflict => RefusalCode::Conflict,
         ApplyPlanErrorKind::NotFound => RefusalCode::NotFound,
         ApplyPlanErrorKind::ProviderUnavailable => RefusalCode::ProviderUnavailable,
         ApplyPlanErrorKind::InvalidState => RefusalCode::InvalidState,
@@ -1390,13 +1360,7 @@ fn run_bsl_diagnostics(
         && crate::infrastructure::application_ports::DIAGNOSTIC_PROVIDER_OVERRIDE
             .with(|slot| slot.borrow().is_none());
     if analyzer_engine {
-        acquire_engine(
-            invocation,
-            &context.cwd,
-            BSL_ANALYZER_ENGINE,
-            Some(address.to_string()),
-            cancellation,
-        )?;
+        require_engine(&context.cwd, BSL_ANALYZER_ENGINE, Some(address.to_string()))?;
     }
     let metadata_path = mapping.target().metadata_path.clone();
     let request = DiagnosticRequest {
@@ -1528,6 +1492,8 @@ pub(crate) struct SymbolRequest<'a> {
     pub(crate) buffer: Option<&'a str>,
     pub(crate) position: unica_code_intelligence::symbols::SymbolPosition,
     pub(crate) operation: SymbolOperation,
+    pub(crate) definition_module:
+        Option<&'a unica_code_intelligence::symbols::DefinitionModuleRead<'a>>,
 }
 
 /// Ответ службы символов в модели Unica: места или сведения об имени.
@@ -1639,9 +1605,12 @@ impl CanonicalV13ReadService {
             SymbolService::new(provider.as_deref(), &environment).with_names(&environment);
         let position = request.position;
         let outcome = match request.operation {
-            SymbolOperation::Definition => {
-                SymbolOutcome::Places(service.definition(&document, position, context))
-            }
+            SymbolOperation::Definition => SymbolOutcome::Places(match request.definition_module {
+                Some(read_module) => {
+                    service.definition_with_modules(&document, position, context, read_module)
+                }
+                None => service.definition(&document, position, context),
+            }),
             SymbolOperation::Hover => {
                 SymbolOutcome::Info(service.hover(&document, position, context))
             }
@@ -1761,11 +1730,11 @@ fn bsl_structure_findings(
     cancellation: &CancellationToken,
 ) -> Result<Vec<unica_diagnostics::model::DiagnosticItem>, Box<DomainResult>> {
     use unica_address::source_target::TargetKind;
-    use unica_bsl_parser::MISPLACED_VARIABLE_MESSAGE;
     use unica_diagnostics::model::DiagnosticFocus;
     use unica_diagnostics::model::DiagnosticItem;
     use unica_diagnostics::model::DiagnosticSeverity;
     use unica_diagnostics::source_ranges::misplaced_variable_declarations;
+    use unica_diagnostics::source_ranges::MISPLACED_VARIABLE_MESSAGE;
     use unica_source_contract::location::SourceLocation;
 
     // Объект и корень не модуль: структуру модуля у них не проверить.
@@ -2550,7 +2519,7 @@ pub(super) fn preflight_apply_operations_observed(
             .unwrap_or(descriptor);
         // Набор, который семейство не пишет, — свойство набора, а не «не тот
         // узел»: тот же отказ даёт разбор планировщиком.
-        if !source.writes(descriptor.family()) {
+        if !descriptor.accepts_source(source) {
             return Err(Box::new(DomainResult::canonical_rejection_detailed(
                 Some(format!("ops[{index}].op")),
                 RefusalDetail::WrongSourceKind,

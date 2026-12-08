@@ -33,7 +33,7 @@ const MAX_LSP_URI_BYTES: usize = 4 * 1024;
 // problem: неизвестно
 // on-reach: ответ демона отвергается как нестрогий, initialize получает RequestFailed
 // issue: #2173
-const MAX_LSP_SPACE_BYTES: usize = 64;
+pub const MAX_LSP_SPACE_BYTES: usize = 64;
 /// Рабочих папок у одного соединения.
 // resource-limit: lsp.wire-workspace-folders
 // class: corpus
@@ -182,7 +182,16 @@ pub enum V5LspCall {
     Completion {
         uri: String,
         position: V5LspPosition,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locale: Option<V5LspLocale>,
     },
+    #[serde(rename = "textDocument/signatureHelp")]
+    SignatureHelp {
+        uri: String,
+        position: V5LspPosition,
+    },
+    #[serde(rename = "textDocument/semanticTokens/full")]
+    SemanticTokens { uri: String },
     /// Описание элемента, который служба выдала в `Completion`.
     #[serde(rename = "completionItem/resolve")]
     CompletionResolve { item: Box<V5LspCompletionItem> },
@@ -201,6 +210,8 @@ impl V5LspCall {
             | Self::References { uri, .. }
             | Self::Diagnostic { uri }
             | Self::Completion { uri, .. }
+            | Self::SignatureHelp { uri, .. }
+            | Self::SemanticTokens { uri }
             | Self::TextDocumentContent { uri } => Some(uri),
             Self::CompletionResolve { item } => item.data.as_ref().map(|data| data.uri.as_str()),
         }
@@ -254,12 +265,17 @@ pub enum V5LspNotification {
     },
     #[serde(rename = "textDocument/didClose")]
     DidClose { uri: String },
+    #[serde(rename = "workspace/didChangeWatchedFiles")]
+    ProjectDeclarationChanged { uri: String },
 }
 
 impl V5LspNotification {
     pub fn document_uri(&self) -> &str {
         match self {
-            Self::DidOpen { uri, .. } | Self::DidChange { uri, .. } | Self::DidClose { uri } => uri,
+            Self::DidOpen { uri, .. }
+            | Self::DidChange { uri, .. }
+            | Self::DidClose { uri }
+            | Self::ProjectDeclarationChanged { uri } => uri,
         }
     }
 
@@ -271,7 +287,9 @@ impl V5LspNotification {
             Self::DidOpen { language_id, .. } => {
                 validate_short_text(language_id, MAX_LSP_LANGUAGE_ID_BYTES, "v5 lsp language id")
             }
-            Self::DidChange { .. } | Self::DidClose { .. } => Ok(()),
+            Self::DidChange { .. }
+            | Self::DidClose { .. }
+            | Self::ProjectDeclarationChanged { .. } => Ok(()),
         }
     }
 }
@@ -292,6 +310,9 @@ impl fmt::Debug for V5LspNotification {
                 .field("changes", &changes.len())
                 .finish_non_exhaustive(),
             Self::DidClose { .. } => formatter.write_str("V5LspDidClose"),
+            Self::ProjectDeclarationChanged { .. } => {
+                formatter.write_str("V5LspProjectDeclarationChanged")
+            }
         }
     }
 }
@@ -323,6 +344,10 @@ pub struct V5LspCapabilities {
     /// `textDocument/completion` и `completionItem/resolve`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub completion: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub signature_help: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub semantic_tokens: bool,
     /// `workspace/textDocumentContent` для адресов `unica://`.
     pub text_document_content: bool,
 }
@@ -339,8 +364,43 @@ impl V5LspCapabilities {
         references: false,
         diagnostics: false,
         completion: false,
+        signature_help: false,
+        semantic_tokens: false,
         text_document_content: false,
     };
+}
+
+/// Token indexes are positions in this public LSP legend.
+pub const SEMANTIC_TOKEN_TYPES: [&str; 11] = [
+    "namespace",
+    "type",
+    "parameter",
+    "variable",
+    "property",
+    "method",
+    "keyword",
+    "modifier",
+    "comment",
+    "string",
+    "number",
+];
+pub const SEMANTIC_TOKEN_MODIFIERS: [&str; 1] = ["declaration"];
+
+/// Index of a token type in SEMANTIC_TOKEN_TYPES.
+#[derive(Clone, Copy, Debug)]
+#[repr(u32)]
+pub enum SemanticTokenType {
+    Namespace,
+    Type,
+    Parameter,
+    Variable,
+    Property,
+    Method,
+    Keyword,
+    Modifier,
+    Comment,
+    String,
+    Number,
 }
 
 /// Чем стала одна рабочая папка соединения: пространством адресов
@@ -450,11 +510,33 @@ pub struct V5LspTextEdit {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct V5LspCompletionData {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform_owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied_owner: Option<String>,
     pub uri: String,
     pub method: String,
     /// Общий модуль, который экспортирует метод; иначе метод самого модуля.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub common_module: Option<String>,
+}
+
+/// Supported primary languages from the LSP client's initialize locale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum V5LspLocale {
+    Ru,
+    En,
+}
+
+/// Стабильная группа выдачи и объяснение для приглушённого кандидата.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct V5LspCompletionRecommendation {
+    pub group: u8,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 /// Элемент дополнения.
@@ -464,6 +546,8 @@ pub struct V5LspCompletionItem {
     pub label: String,
     pub kind: V5LspCompletionKind,
     pub sort_text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommendation: Option<V5LspCompletionRecommendation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -484,7 +568,27 @@ pub enum V5LspSeverity {
     Hint,
 }
 
+/// Причина, по которой в ответе о находках нет части находок. Список
+/// закрыт: редактор показывает причину, не разбирая текст отметки.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum V5LspIncompleteReason {
+    /// Анализатор ещё строит базу рабочей области.
+    Warming,
+    /// База готова, анализ модуля идёт или ждёт очереди.
+    Analysing,
+    /// Анализатор ответил отказом или упал.
+    AnalyzerUnavailable,
+    /// Анализатора нет на машине, или он не запускается.
+    AnalyzerAbsent,
+    /// Буфер расходится с сохранённым файлом, а анализ видит только файл.
+    UnsavedBuffer,
+    /// Находок больше, чем несёт один ответ.
+    Capped,
+}
+
 /// Находка в документе: код и текст Unica, без слов поставщика анализа.
+/// Отметка неполного ответа называет свои причины в `reasons`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct V5LspDiagnostic {
@@ -492,6 +596,8 @@ pub struct V5LspDiagnostic {
     pub severity: V5LspSeverity,
     pub code: String,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasons: Vec<V5LspIncompleteReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -506,6 +612,8 @@ pub enum V5LspOutcome {
     Hover {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         contents: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        range: Option<V5LspRange>,
     },
     /// Текст документа.
     Text {
@@ -520,6 +628,14 @@ pub enum V5LspOutcome {
     CompletionList {
         incomplete: bool,
         items: Vec<V5LspCompletionItem>,
+    },
+    /// Сигнатура вызова у курсора; None означает, что вызов не разрешён.
+    SignatureHelp {
+        signature: Option<V5LspSignature>,
+    },
+    /// Full semantic token list in LSP relative encoding.
+    SemanticTokens {
+        data: Vec<u32>,
     },
     /// Элемент с описанием.
     CompletionItem {
@@ -545,6 +661,14 @@ pub enum V5LspMessageLevel {
     Info,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct V5LspSignature {
+    pub label: String,
+    pub parameters: Vec<String>,
+    pub active_parameter: usize,
+}
+
 /// Уведомление демона редактору.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -561,6 +685,23 @@ pub enum V5LspServerNotification {
     /// Источник находок стал готов или его стоит спросить заново: редактору
     /// предлагают запросить находки открытых документов.
     DiagnosticsRefresh {},
+    /// Ход подготовки анализа: начало, стадия или конец. `token` один на
+    /// подготовку набора исходников; `title` есть только у начала.
+    AnalysisProgress {
+        token: String,
+        phase: V5LspProgressPhase,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum V5LspProgressPhase {
+    Begin,
+    Report,
+    End,
 }
 
 impl V5LspServerNotification {
@@ -569,7 +710,20 @@ impl V5LspServerNotification {
             Self::LogMessage { message, .. } if message.len() > MAX_LSP_LOG_MESSAGE_BYTES => {
                 Err("v5 lsp log message exceeds its limit".to_string())
             }
-            Self::LogMessage { .. } | Self::DiagnosticsRefresh {} => Ok(()),
+            Self::AnalysisProgress {
+                token,
+                title,
+                message,
+                ..
+            } if token.len() > MAX_LSP_FOLDER_NAME_BYTES * 2
+                || title.as_ref().map_or(0, String::len) + message.len()
+                    > MAX_LSP_LOG_MESSAGE_BYTES =>
+            {
+                Err("v5 lsp analysis progress exceeds its limit".to_string())
+            }
+            Self::LogMessage { .. }
+            | Self::DiagnosticsRefresh {}
+            | Self::AnalysisProgress { .. } => Ok(()),
         }
     }
 }
@@ -597,13 +751,16 @@ pub fn validate_notification(notification: &V5LspNotification) -> Result<(), Str
     notification.validate()
 }
 
-/// Пространство — сегмент адреса `unica://`: только буквы, цифры, `-`, `_`.
+/// Имя пространства передаётся без URI-кодирования. При построении
+/// `unica://` редактор кодирует компонент адреса отдельно.
 fn validate_space(space: &str) -> Result<(), String> {
     if space.is_empty()
         || space.len() > MAX_LSP_SPACE_BYTES
-        || !space
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        || !space.chars().all(|ch| {
+            ch.is_ascii_alphanumeric()
+                || matches!(ch, '-' | '_' | '.' | ' ')
+                || (!ch.is_ascii() && !ch.is_control())
+        })
     {
         return Err("v5 lsp workspace space is not an address segment".to_string());
     }
@@ -624,6 +781,18 @@ fn validate_short_text(value: &str, limit: usize, field: &str) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_spaces_accept_dotted_and_cyrillic_folder_names() {
+        for name in ["fixture.zodc8u", "тестовая база.1с"] {
+            let space = V5LspWorkspaceSpace::opened("file:///workspace", name);
+            assert!(space.validate().is_ok(), "{name}");
+        }
+        for name in ["folder/child", "folder#fragment", "folder\nname"] {
+            let space = V5LspWorkspaceSpace::opened("file:///workspace", name);
+            assert!(space.validate().is_err(), "{name:?}");
+        }
+    }
 
     /// A frame of the first form of the route reads as all later
     /// capabilities off and is written back as it was; a capability on is

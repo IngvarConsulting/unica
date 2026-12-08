@@ -858,9 +858,7 @@ impl CanonicalV13ReadService {
         #[cfg(test)]
         let engine = engine.filter(|_| self.search_providers.is_none());
         if let Some(engine) = engine {
-            if let Err(refusal) =
-                acquire_engine(invocation, &context.cwd, engine, None, cancellation)
-            {
+            if let Err(refusal) = require_engine(&context.cwd, engine, None) {
                 return *refusal;
             }
         }

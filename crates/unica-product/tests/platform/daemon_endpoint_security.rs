@@ -69,8 +69,7 @@ pub fn assert_owner_only(path: &Path) {
         $full = [System.Security.AccessControl.FileSystemRights]::FullControl
         if (($rule.FileSystemRights -band $full) -ne $full) { throw 'owner lacks full control' }
     "#,
-    )
-    .expect("inspect owner-only endpoint ACL");
+    );
 }
 
 #[cfg(unix)]
@@ -91,9 +90,19 @@ impl SecuritySnapshot {
     }
 
     pub fn apply_to(&self, path: &Path) {
-        std::fs::set_permissions(path, self.permissions.clone()).unwrap();
+        self.restore(path).unwrap_or_else(|error| panic!("{error}"));
+    }
+
+    /// Restores the captured access and reports a failure instead of panicking.
+    pub fn restore(&self, path: &Path) -> Result<(), String> {
+        std::fs::set_permissions(path, self.permissions.clone())
+            .map_err(|error| format!("restore {}: {error}", path.display()))?;
+        // The ACL helper asserts; while a test already panics it is left as is.
         #[cfg(target_os = "macos")]
-        self.acl.apply_to(path);
+        if !std::thread::panicking() {
+            self.acl.apply_to(path);
+        }
+        Ok(())
     }
 }
 
@@ -103,44 +112,35 @@ pub struct SecuritySnapshot(String);
 #[cfg(windows)]
 impl SecuritySnapshot {
     pub fn capture(path: &Path) -> Self {
-        Self(
-            powershell(
-                path,
-                r#"
-                $sections = [System.Security.AccessControl.AccessControlSections]'Owner, Group, Access'
-                $item = Get-Item -LiteralPath $path
-                $item.GetAccessControl($sections).GetSecurityDescriptorSddlForm($sections)
-            "#,
-            )
-            .expect("capture endpoint owner, group and DACL"),
-        )
+        Self(powershell(
+            path,
+            r#"
+            $acl = Get-Acl -LiteralPath $path
+            $sections = [System.Security.AccessControl.AccessControlSections]::Owner -bor [System.Security.AccessControl.AccessControlSections]::Group -bor [System.Security.AccessControl.AccessControlSections]::Access
+            $acl.GetSecurityDescriptorSddlForm($sections)
+        "#,
+        ))
     }
 
     pub fn apply_to(&self, path: &Path) {
-        self.try_apply_to(path)
-            .expect("restore endpoint owner, group and DACL");
+        self.restore(path).unwrap_or_else(|error| panic!("{error}"));
     }
 
-    fn try_apply_to(&self, path: &Path) -> std::io::Result<()> {
+    /// Restores the captured access and reports a failure instead of panicking.
+    pub fn restore(&self, path: &Path) -> Result<(), String> {
         let sddl = self.0.trim().replace('\'', "''");
-        powershell(
+        try_powershell(
             path,
             &format!(
                 r#"
-            $sections = [System.Security.AccessControl.AccessControlSections]'Owner, Group, Access'
-            $item = Get-Item -LiteralPath $path
-            $acl = $item.GetAccessControl($sections)
-            $acl.SetSecurityDescriptorSddlForm('{sddl}', $sections)
+            $item = Get-Item -LiteralPath $path -Force
+            $acl = $item.GetAccessControl('Access')
+            $acl.SetSecurityDescriptorSddlForm('{sddl}', 'Access')
             $item.SetAccessControl($acl)
-            $ownership = [System.Security.AccessControl.AccessControlSections]'Owner, Group'
-            $actual = $item.GetAccessControl($ownership).GetSecurityDescriptorSddlForm($ownership)
-            if ($actual -cne $acl.GetSecurityDescriptorSddlForm($ownership)) {{
-                throw 'restoring the endpoint changed its owner or group'
-            }}
         "#
             ),
-        )?;
-        Ok(())
+        )
+        .map(|_| ())
     }
 }
 
@@ -186,15 +186,15 @@ impl InsecureAccess {
 
 impl Drop for InsecureAccess {
     fn drop(&mut self) {
-        #[cfg(windows)]
-        if std::thread::panicking() {
-            if let Err(error) = self.original.try_apply_to(&self.path) {
-                use std::io::Write;
-                let _ = writeln!(std::io::stderr(), "endpoint ACL cleanup failed: {error}");
+        // A second panic while a test already unwinds aborts the whole test
+        // binary; the failed restore is reported instead (#3065).
+        if let Err(error) = self.original.restore(&self.path) {
+            if std::thread::panicking() {
+                eprintln!("fixture access was not restored: {error}");
+            } else {
+                panic!("fixture access was not restored: {error}");
             }
-            return;
         }
-        self.original.apply_to(&self.path);
     }
 }
 
@@ -215,62 +215,41 @@ fn expose_to_others(path: &Path) {
     powershell(
         path,
         r#"
-        $item = Get-Item -LiteralPath $path
-        $acl = $item.GetAccessControl([System.Security.AccessControl.AccessControlSections]::Access)
+        $item = Get-Item -LiteralPath $path -Force
+        $acl = $item.GetAccessControl('Access')
         $everyone = [System.Security.Principal.SecurityIdentifier]::new('S-1-1-0')
         $rule = [System.Security.AccessControl.FileSystemAccessRule]::new($everyone, [System.Security.AccessControl.FileSystemRights]::Read, [System.Security.AccessControl.AccessControlType]::Allow)
         $acl.AddAccessRule($rule)
         $item.SetAccessControl($acl)
     "#,
-    )
-    .expect("expose the isolated fixture to another SID");
+    );
 }
 
 #[cfg(windows)]
-fn powershell(path: &Path, body: &str) -> std::io::Result<String> {
-    let path = path
+fn powershell(path: &Path, body: &str) -> String {
+    try_powershell(path, body).unwrap_or_else(|error| panic!("{error}"))
+}
+
+#[cfg(windows)]
+fn try_powershell(path: &Path, body: &str) -> Result<String, String> {
+    let escaped = path
         .to_str()
-        .ok_or_else(|| std::io::Error::other("endpoint fixture path is not Unicode"))?;
-    let escaped = path.replace('\'', "''");
+        .ok_or_else(|| format!("non-UTF-8 fixture path {}", path.display()))?
+        .replace('\'', "''");
     let script = format!("$ErrorActionPreference='Stop'; $path='{escaped}'; {body}");
     let output = std::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .output()?;
+        .output()
+        .map_err(|error| {
+            format!("inspect or change the isolated fixture's Windows ACL: {error}")
+        })?;
     if !output.status.success() {
-        return Err(std::io::Error::other(format!(
+        return Err(format!(
             "Windows ACL fixture failed: {}",
             String::from_utf8_lossy(&output.stderr)
-        )));
+        ));
     }
-    Ok(String::from_utf8(output.stdout)
-        .map_err(std::io::Error::other)?
-        .trim()
-        .to_owned())
-}
-
-#[cfg_attr(
-    not(windows),
-    ignore = "host capability windows-acl: endpoint DACL restoration requires Windows"
-)]
-#[test]
-fn failed_acl_restore_preserves_the_primary_panic() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("endpoint");
-    std::fs::write(&path, b"fixture").unwrap();
-    let original = SecuritySnapshot::capture(&path);
-    let primary = std::panic::catch_unwind(|| {
-        let _guard = InsecureAccess {
-            path: path.clone(),
-            original,
-        };
-        std::fs::remove_file(&path).unwrap();
-        panic!("primary fixture failure");
-    })
-    .expect_err("the primary failure should unwind to the caller");
-    assert_eq!(
-        primary.downcast_ref::<&str>(),
-        Some(&"primary fixture failure")
-    );
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
 #[cfg(target_os = "macos")]
@@ -378,4 +357,26 @@ fn frontend_refuses_an_insecure_acl_even_with_private_posix_mode() {
 #[test]
 fn frontend_refuses_an_insecure_directory_acl_even_with_private_posix_mode() {
     super::endpoint_ownership::insecure_endpoint_is_refused(true, InsecureAccess::install_acl);
+}
+
+#[cfg(windows)]
+#[test]
+fn failed_acl_restore_preserves_the_primary_panic() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("endpoint");
+    std::fs::write(&path, b"fixture").unwrap();
+    let original = SecuritySnapshot::capture(&path);
+    let primary = std::panic::catch_unwind(|| {
+        let _guard = InsecureAccess {
+            path: path.clone(),
+            original,
+        };
+        std::fs::remove_file(&path).unwrap();
+        panic!("primary fixture failure");
+    })
+    .expect_err("the primary failure should unwind to the caller");
+    assert_eq!(
+        primary.downcast_ref::<&str>(),
+        Some(&"primary fixture failure")
+    );
 }

@@ -71,7 +71,6 @@ pub(super) const MAX_JOINED_HOLDERS: usize = 1024;
 // problem: Ошибка потерянного ответа доходит до агента примерно через 8 с; около четырёх таких окон хватает на повтор, а старый результат не выдаётся за свежий надолго.
 // on-reach: одинаковое чтение начинает свой обход
 // decision: закреплено правилом
-// decision-date: 2026-10-12
 // decision-source: arch/rules/runtime/read-call-joining.md
 pub(super) const JOIN_WINDOW: Duration = Duration::from_secs(30);
 
@@ -100,7 +99,7 @@ pub(super) const fn tool_is_joinable(tool: V5ToolIdentity) -> bool {
         | V5ToolIdentity::Check
         | V5ToolIdentity::Diff
         | V5ToolIdentity::Docs => true,
-        V5ToolIdentity::Apply | V5ToolIdentity::Run => false,
+        V5ToolIdentity::Apply | V5ToolIdentity::Run | V5ToolIdentity::DependenciesInstall => false,
     }
 }
 
@@ -778,7 +777,6 @@ impl ReceiptHandles {
 // problem: Резерв квитанции ограничен бюджетом вызова до 7 с; десять минут перекрывают его с запасом (комментарий в joining.rs).
 // on-reach: преграда истекает; опоздавший кадр больше не останавливается
 // decision: закреплено правилом INV.WIRE.LOST-SUBMIT-TASK-ID
-// decision-date: 2026-10-12
 // decision-source: arch/rules/mcp/lost-submit-refusal.md
 pub(super) const SUBMIT_FENCE_RETENTION: Duration = Duration::from_secs(600);
 /// Сколько преград демон держит одновременно. Сверх этого преграда не
@@ -1139,7 +1137,10 @@ mod tests {
     #[test]
     fn only_tools_that_change_nothing_are_joinable() {
         for tool in V5ToolIdentity::ALL {
-            let mutating = matches!(tool, V5ToolIdentity::Apply | V5ToolIdentity::Run);
+            let mutating = matches!(
+                tool,
+                V5ToolIdentity::Apply | V5ToolIdentity::Run | V5ToolIdentity::DependenciesInstall
+            );
             assert_eq!(tool_is_joinable(tool), !mutating, "{tool:?}");
         }
     }
@@ -1147,7 +1148,11 @@ mod tests {
     #[test]
     fn a_mutating_leader_is_never_registered() {
         let registry = JoinRegistry::default();
-        for tool in [V5ToolIdentity::Apply, V5ToolIdentity::Run] {
+        for tool in [
+            V5ToolIdentity::Apply,
+            V5ToolIdentity::Run,
+            V5ToolIdentity::DependenciesInstall,
+        ] {
             let leader = key(tool, "same");
             assert!(!registry.register_leader(&leader, deadline(), registry.mutation_epoch()));
             assert!(registry.candidate(&leader.request_identity()).is_none());

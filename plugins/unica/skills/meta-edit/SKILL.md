@@ -50,21 +50,65 @@ allowed-tools:
 | Встроенная справка | `help.create` |
 | Объект целиком | `object.remove` |
 
+Перед подтверждением `object.remove` проверь предупреждение `code_references`.
+В нём Unica указывает адреса модулей и строки со ссылками на объект в BSL.
+Регистр имён в коде может отличаться от регистра в метаданных.
+
+Синоним объекта и членов (`Synonym` в `props.set`, `synonym` в `*.add` и
+`*.set`) передаётся одной строкой в форме НСтр: `ru = 'Товары'; en = 'Goods'`,
+кавычка внутри текста удваивается. Это полное значение: языков, которых в
+строке нет, после записи нет, пустая строка очищает синоним. Текст без кода
+языка отклоняется `bad_value`. Многоязычные свойства в `props` узла
+(`ToolTip`, синонимы стандартных реквизитов) `view` отдаёт в той же форме.
+Короткий ключ `synonym` узла пока показывает один язык; чтобы записать синоним,
+соберите строку НСтр со всеми нужными языками.
+
 Допустимые свойства, коллекции, виды типов и связей берутся из контракта
 операции (`argsSchema` подробного `can`). Общие прикладные правила — в
 [соглашениях по метаданным](../../references/platform/metadata-conventions.md).
 
+В Designer XML 2.20 внешняя обработка и отчёт поддерживают `attribute.add`,
+`attribute.set`, `attribute.remove` и те же три операции для `tabularSection`.
+Укажи именованный артефакт, например `epf:ExternalDataProcessor.Импорт`
+или `erf:ExternalReport.Продажи`. Добавляй табличную часть или реквизит
+шапки по адресу артефакта, а колонку — по адресу табличной части.
+Для изменения и удаления укажи адрес существующего узла. Например,
+доступные поля колонки перечисляет
+`erf:ExternalReport.Продажи.TabularSection.Строки.Attribute.Сумма.Can.attribute.set`.
+В предпросмотре `data.changedFiles` перечисляет пути от корня набора в полях
+`path` и `pathEncoding`, как в `unica.diff`.
+
 `props.set` изменяет только строковый `Comment` у существующих
 `CommonAttribute`, `FunctionalOptionsParameter`,
-`SessionParameter`, `FilterCriterion`, `SettingsStorage`, `CommonCommand`,
-`CommandGroup`, `CommonForm`, `CommonTemplate`, `CommonPicture`,
+`SessionParameter`, `FilterCriterion`, `SettingsStorage`,
+`CommandGroup`, `CommonTemplate`, `CommonPicture`,
 `IntegrationService`, `XDTOPackage`,
-`Sequence` и `Style`. Для общей формы адресуй дескриптор
-`main:CommonForm.<Имя>.Metadata`; остальные владельцы адресуются как
+`Sequence` и `Style`. Эти владельцы адресуются как
 `main:<Вид>.<Имя>`. Например, `{"values":{"Comment":"Назначение параметра"}}`;
 пустая строка очищает комментарий. Имя `comment` — допустимый псевдоним,
 одновременно оба написания не передаются. Отсутствующий, неоднозначный
 или составной `Comment` требует исправления исходного дескриптора.
+
+У общей команды в основной конфигурации `props.set` задаёт `Group`
+и меняет `Comment` (`comment`). Для `Group` укажите стандартную группу,
+например `NavigationPanelOrdinary`, или адрес зарегистрированной группы
+`CommandGroup.<Имя>` в том же наборе. Чтобы подготовить новую команду к
+импорту, выполните `object.create` и затем `props.set` с адресом
+`main:CommonCommand.<Имя>` в одном `apply` от `main:Configuration`.
+Если оставить группу пустой, `cf.validate` сообщит причину отказа импорта.
+У общей команды расширения `props.set` меняет только комментарий.
+
+Дескриптор формы адресуется как `main:CommonForm.<Имя>.Metadata` или
+`main:<Вид>.<Имя>.Form.<Форма>.Metadata`, в том числе у формы внешней
+обработки или отчёта. `props.set` меняет у него `Comment`, булев
+`IncludeHelpInContents`, `UsePurposes` — весь набор различных назначений
+(`PlatformApplication`, `MobilePlatformApplication`; пустой массив очищает) —
+и с платформы 8.5.1 `UseInInterfaceCompatibilityMode` (`Any`, `Taxi`,
+`Version85`). В наборе 8.3.27 режима совместимости нет: `can` называет его
+в `x-unica-later-lines`, а запись отвергается. `FormType` только читается:
+тип формы меняется вместе с её содержимым. У формы расширения меняется только
+`Comment`. Отсутствующее свойство пишется на то место, где его пишет
+платформа; то же значение не меняет ни байта.
 
 У `FunctionalOption` тот же `props.set` поддерживает строковый `Comment`,
 строковый `Location` и булев `PrivilegedGetMode`, в том числе в одном `values`.
@@ -133,6 +177,30 @@ XML, литералов `НСтр`/`NStr` и встроенной справки
 `help.create` создаёт `Ext/Help.xml` и `Ext/Help/<lang>.html` владельца и
 включает `IncludeHelpInContents` его формам; повтор — отказ, операция
 создаёт только раз.
+
+### Внешний источник данных
+
+В обычной конфигурации `object.create` на `Configuration` создаёт
+`ExternalDataSource` по `values.kind` и `values.name`. В том же пакете
+укажи полные адреса новых владельцев.
+
+- Источник принимает `table.add`, `cube.add` и `function.add`. У таблицы
+  `Table` укажи `nameInDataSource`, у таблицы `Expression` —
+  `expressionInDataSource`.
+- Куб принимает `dimensionTable.add`, `dimension.add` и `resource.add`.
+  Тип измерения — адрес зарегистрированной `DimensionTable` того же куба.
+- Таблица и таблица измерения принимают `field.add`. Поле выбирается вместе
+  с адресом таблицы, поэтому одноимённые поля разных таблиц независимы.
+
+Проверяй точные поля в `Can.<операция>` у владельца. `props.set` меняет
+свойства по адресу самого узла, например `Table.Items.Field.Code`.
+Синоним задаётся в форме НСтр, тип — одной поддержанной разновидностью.
+У функции формальные параметры входят в `ExpressionInDataSource`, например
+`dbo.Total(&1{, &2})`. Поля табличного результата объявляются у таблицы
+`Expression`.
+
+Сначала подготовь пакет через `unica.apply`, затем исполни полученный
+`executionToken` и проверь результат через `unica.view`.
 
 ### Цвет элемента стиля
 
