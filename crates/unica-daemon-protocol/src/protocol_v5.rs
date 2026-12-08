@@ -479,6 +479,8 @@ pub enum V5ClientRequest {
             skip_serializing_if = "std::ops::Not::not"
         )]
         diagnostics_refresh: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locale: Option<lsp::V5LspLocale>,
     },
     LspNotify {
         session: V5LspSessionId,
@@ -645,6 +647,7 @@ impl fmt::Debug for V5ClientRequest {
             Self::LspOpen {
                 workspace_folders,
                 diagnostics_refresh,
+                ..
             } => formatter
                 .debug_struct("V5LspOpen")
                 .field("workspace_folders", &workspace_folders.len())
@@ -2127,7 +2130,7 @@ mod medium_tests {
                 "{{\"kind\":\"lsp_call\",\"session\":\"{LSP_SESSION}\",\"request\":1,\"budgetMs\":7001,\"call\":{{\"method\":\"textDocument/hover\",\"uri\":\"file:///a\",\"position\":{{\"line\":0,\"character\":0}}}}}}"
             ),
             format!(
-                "{{\"kind\":\"lsp_call\",\"session\":\"{LSP_SESSION}\",\"request\":1,\"budgetMs\":1,\"call\":{{\"method\":\"textDocument/signatureHelp\",\"uri\":\"file:///a\",\"position\":{{\"line\":0,\"character\":0}}}}}}"
+                "{{\"kind\":\"lsp_call\",\"session\":\"{LSP_SESSION}\",\"request\":1,\"budgetMs\":1,\"call\":{{\"method\":\"textDocument/typeDefinition\",\"uri\":\"file:///a\",\"position\":{{\"line\":0,\"character\":0}}}}}}"
             ),
             format!(
                 "{{\"kind\":\"lsp_call\",\"session\":\"{LSP_SESSION}\",\"request\":-1,\"budgetMs\":1,\"call\":{{\"method\":\"textDocument/hover\",\"uri\":\"file:///a\",\"position\":{{\"line\":0,\"character\":0}}}}}}"

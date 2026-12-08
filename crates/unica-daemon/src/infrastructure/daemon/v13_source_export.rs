@@ -905,8 +905,9 @@ fn invoke_runner(
         args.push("--dry-run".to_string());
     }
     args.extend(extra.iter().map(ToString::to_string));
-    let output = runner
-        .run_staged(&ProcessCommand {
+    let output = super::runner_progress::run(
+        runner,
+        ProcessCommand {
             program: tool.program.clone(),
             args,
             cwd: prepared.context.workspace_root.clone(),
@@ -915,10 +916,10 @@ fn invoke_runner(
             capture_limits: Some((RUNNER_OUTPUT_LIMIT, RUNNER_OUTPUT_LIMIT)),
             timeout: None,
             cancellation: cancellation.clone(),
-        })
-        .map_err(|error| {
-            runner_start_rejection(Some(OPERATION.to_string()), &error, &tool.program)
-        })?;
+        },
+        !dry_run,
+    )
+    .map_err(|error| runner_start_rejection(Some(OPERATION.to_string()), &error, &tool.program))?;
     parse_runner_output(output).map_err(|(mut result, envelope)| {
         // Отказ раннера до платформы ничего не писал; иначе цель могла
         // остаться частичной.

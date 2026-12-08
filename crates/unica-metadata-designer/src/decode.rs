@@ -65,6 +65,15 @@ pub enum MetadataPlanKind {
         metadata_type: Option<unica_metadata::MetadataType>,
         creation_namespace: Option<String>,
     },
+    ObjectCopy {
+        kind: NodeKind,
+        from: MetadataAddress,
+        name: String,
+    },
+    CatalogRename {
+        old_name: String,
+        new_name: String,
+    },
     Remove {
         target: MetadataAddress,
         /// Physical descriptor and payload layout of the named root object.
@@ -188,6 +197,15 @@ pub struct MetadataPlanOperation {
 }
 
 impl MetadataPlanOperation {
+    pub fn edits_external_members(&self) -> bool {
+        matches!(&self.kind, MetadataPlanKind::Edit {
+            target,
+            operation,
+            ..
+        } if (target.as_str().starts_with("ExternalDataProcessor.")
+            || target.as_str().starts_with("ExternalReport.")) && operation.edits_attribute_or_section())
+    }
+
     pub fn exchange_content_owner(&self) -> Option<&MetadataAddress> {
         match &self.kind {
             MetadataPlanKind::ExchangeContent { owner, .. } => Some(owner),
@@ -294,7 +312,28 @@ pub fn parse_metadata_plan_operation_in(
                 binding.registry,
             )?;
         }
+        if binding.source_kind.is_external() && operation.edits_external_members() {
+            let kind = parse_external_member(operation, object, op_index, binding)?;
+            return Ok(MetadataPlanOperation { kind });
+        }
         let kind = match operation {
+            RegisteredMetadataOperation::ConfigurationCreate
+            | RegisteredMetadataOperation::ExtensionCreate
+            | RegisteredMetadataOperation::ExtensionImport
+            | RegisteredMetadataOperation::ExternalCreate => {
+                return Err(ApplyPlanError::new(
+                    ApplyPlanErrorKind::InvalidState,
+                    "source creation requires a declared-root admission",
+                )
+                .at_path(format!("ops[{op_index}]")));
+            }
+            RegisteredMetadataOperation::ExtensionUpdate => {
+                return Err(ApplyPlanError::new(
+                    ApplyPlanErrorKind::InvalidState,
+                    "extension update requires a whole-extension apply plan",
+                )
+                .at_path(format!("ops[{op_index}]")));
+            }
             RegisteredMetadataOperation::ExternalTableAdd
             | RegisteredMetadataOperation::ExternalCubeAdd
             | RegisteredMetadataOperation::ExternalFunctionAdd
@@ -510,6 +549,10 @@ pub fn parse_metadata_plan_operation_in(
             }
             RegisteredMetadataOperation::ObjectCreate => {
                 parse_object_create(object, op_index, binding)?
+            }
+            RegisteredMetadataOperation::ObjectCopy => parse_object_copy(args, op_index, binding)?,
+            RegisteredMetadataOperation::ObjectRename => {
+                parse_catalog_rename(args, op_index, binding)?
             }
             RegisteredMetadataOperation::ObjectRemove => {
                 parse_object_remove(object, op_index, binding)?
@@ -997,6 +1040,95 @@ pub fn parse_object_create(
         creation_namespace,
     })
 }
+fn parse_object_copy(
+    args: &Value,
+    op_index: usize,
+    binding: &MetadataDecodeContext<'_>,
+) -> Result<MetadataPlanKind, ApplyPlanError> {
+    let path = format!("ops[{op_index}].args");
+    let validated = unica_metadata::contracts::metadata_object_copy(None)
+        .normalize(args, &path)
+        .map_err(|error| {
+            ApplyPlanError::new(ApplyPlanErrorKind::BadValue, error.message).at_path(error.path)
+        })?;
+    let target = unica_source_contract::proposal::input::qualified_target(
+        validated.as_object().expect("object.copy args"),
+        op_index,
+        binding.source_set_name(),
+    )?;
+    let kind = unica_metadata::applicability::object_copy_collection(target.segments())
+        .filter(|_| binding.source_kind == unica_source_contract::SourceSetKind::Configuration)
+        .ok_or_else(|| {
+            ApplyPlanError::new(
+                ApplyPlanErrorKind::BadValue,
+                "object.copy targets a Catalog or Document collection of an ordinary configuration",
+            )
+            .at_path(format!("{path}.at"))
+        })?;
+    let values = &validated["values"];
+    let bad_from = |message: String| {
+        ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message)
+            .at_path(format!("{path}.values.from"))
+    };
+    let from = QualifiedAddress::parse(values["from"].as_str().expect("object.copy from"))
+        .map_err(|error| bad_from(error.to_string()))?;
+    if from.source_set() != binding.source_set_name()
+        || !matches!(from.segments(), [source] if source.kind() == kind && source.name().is_some())
+    {
+        return Err(bad_from(
+            "object.copy requires the qualified address of an object of the same kind in the same source set"
+                .into(),
+        ));
+    }
+    Ok(MetadataPlanKind::ObjectCopy {
+        kind,
+        from: MetadataAddress::parse_logical(&from.logical_path())
+            .map_err(|error| bad_from(error.to_string()))?,
+        name: values["name"]
+            .as_str()
+            .expect("object.copy name")
+            .to_owned(),
+    })
+}
+
+fn parse_catalog_rename(
+    args: &Value,
+    op_index: usize,
+    binding: &MetadataDecodeContext<'_>,
+) -> Result<MetadataPlanKind, ApplyPlanError> {
+    let path = format!("ops[{op_index}].args");
+    let validated = unica_metadata::contracts::metadata_object_rename()
+        .normalize(args, &path)
+        .map_err(|error| {
+            ApplyPlanError::new(ApplyPlanErrorKind::BadValue, error.message).at_path(error.path)
+        })?;
+    let at = unica_source_contract::proposal::input::qualified_target(
+        validated.as_object().expect("object.rename args"),
+        op_index,
+        binding.source_set_name(),
+    )?;
+    if let [catalog] = at.segments() {
+        if catalog.kind() == NodeKind::Catalog
+            && binding.source_kind == unica_source_contract::SourceSetKind::Configuration
+        {
+            if let Some(old_name) = catalog.name() {
+                return Ok(MetadataPlanKind::CatalogRename {
+                    old_name: old_name.to_owned(),
+                    new_name: validated["values"]["newName"]
+                        .as_str()
+                        .expect("object.rename newName")
+                        .to_owned(),
+                });
+            }
+        }
+    }
+    Err(ApplyPlanError::new(
+        ApplyPlanErrorKind::BadValue,
+        "object.rename targets an existing Catalog in an ordinary configuration",
+    )
+    .at_path(format!("{path}.at")))
+}
+
 pub fn parse_object_remove(
     args: &Map<String, Value>,
     op_index: usize,
@@ -1536,6 +1668,131 @@ fn form_descriptor_properties(
             values,
         }),
     })
+}
+
+fn parse_external_member(
+    op: RegisteredMetadataOperation,
+    args: &Map<String, Value>,
+    op_index: usize,
+    binding: &MetadataDecodeContext<'_>,
+) -> Result<MetadataPlanKind, ApplyPlanError> {
+    use unica_operation_contract::OperationSkeleton;
+    let at = format!("ops[{op_index}].args");
+    let target = unica_source_contract::proposal::input::qualified_target(
+        args,
+        op_index,
+        binding.source_set_name(),
+    )?;
+    let segments = target.segments();
+    let site = unica_metadata::site::external_member_site(op, binding.source_kind, segments)
+        .ok_or_else(|| {
+            ApplyPlanError::new(
+                ApplyPlanErrorKind::BadValue,
+                format!(
+                    "{} requires a named external artifact and its matching member target",
+                    op.name()
+                ),
+            )
+            .at_path(format!("{at}.at"))
+        })?;
+    let root = &segments[0];
+    let owner = MetadataAddress::parse_logical(&format!(
+        "{}.{}",
+        root.kind().as_str(),
+        root.name().expect("named external owner")
+    ))
+    .map_err(|error| {
+        ApplyPlanError::new(ApplyPlanErrorKind::BadValue, error.to_string())
+            .at_path(format!("{at}.at"))
+    })?;
+    let collection = op
+        .member_collection()
+        .expect("external member operation")
+        .as_str();
+    let member_name = || {
+        segments
+            .last()
+            .and_then(|segment| segment.name())
+            .expect("named external member")
+    };
+    let (mut legacy, addressed) = match op.skeleton() {
+        OperationSkeleton::Items => {
+            let items = required_array(args, "items", op_index)?;
+            for (i, item) in items.iter().enumerate() {
+                if item.get("indexing").is_some() {
+                    return Err(external_indexing_error(format!("{at}.items[{i}].indexing")));
+                }
+                for (j, column) in item["attributes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                {
+                    if column.get("indexing").is_some() {
+                        return Err(external_indexing_error(format!(
+                            "{at}.items[{i}].attributes[{j}].indexing"
+                        )));
+                    }
+                }
+            }
+            (
+                json!({"op":"add","collection":collection,"elements":items}),
+                AddressedFields::Items,
+            )
+        }
+        OperationSkeleton::Values => {
+            let mut values = required_object(args, "values", op_index)?.clone();
+            if values.contains_key("indexing") {
+                return Err(external_indexing_error(format!("{at}.values.indexing")));
+            }
+            if values.insert("name".into(), json!(member_name())).is_some() {
+                return Err(ApplyPlanError::new(
+                    ApplyPlanErrorKind::BadValue,
+                    format!("{} values must not repeat the target name", op.name()),
+                )
+                .at_path(format!("{at}.values.name")));
+            }
+            (
+                json!({"op":"update","collection":collection,"elements":[values]}),
+                AddressedFields::Values,
+            )
+        }
+        OperationSkeleton::Target => (
+            json!({"op":"remove","collection":collection,"names":[member_name()]}),
+            AddressedFields::None,
+        ),
+        _ => unreachable!("the external member operations add, update or remove"),
+    };
+    if site.in_section {
+        legacy["scope"] =
+            json!({"tabularSection":segments[1].name().expect("named tabular section")});
+    }
+    let kind = site.owner;
+    let failure = |diagnostic: unica_metadata::MetaDiagnostic| {
+        let path = diagnostic
+            .field
+            .as_deref()
+            .and_then(|field| addressed.caller_field(field));
+        ApplyPlanError::new(ApplyPlanErrorKind::BadValue, diagnostic.message)
+            .at_path(path.map_or_else(|| at.clone(), |field| format!("{at}.{field}")))
+    };
+    let operation =
+        unica_metadata::request::parse_edit_operation(&legacy, kind).map_err(&failure)?;
+    unica_metadata::validate_metadata_operation_capabilities(kind, &owner, &operation)
+        .map_err(failure)?;
+    Ok(MetadataPlanKind::Edit {
+        target: owner,
+        operation,
+        addressed: Some(addressed),
+    })
+}
+
+fn external_indexing_error(path: String) -> ApplyPlanError {
+    ApplyPlanError::new(
+        ApplyPlanErrorKind::BadValue,
+        "external attributes do not support indexing",
+    )
+    .at_path(path)
 }
 
 /// `attribute.add` on the owner adds header attributes; on
@@ -2261,6 +2518,56 @@ pub fn parse_relation(
 }
 
 const PREDEFINED_PLACEHOLDER_ID: &str = "00000000-0000-4000-8000-000000000000";
+
+#[cfg(test)]
+mod object_copy_tests {
+    use super::*;
+    use unica_source_contract::{context::RegistryContext, SourceSetKind};
+
+    /// rule: INV.WIRE.OPERATION-TARGET-ADDRESS
+    #[test]
+    fn document_copy_decodes_only_a_qualified_document_from_the_admitted_configuration() {
+        let op = RegisteredMetadataOperation::ObjectCopy;
+        let decode = |at, from, source_kind| {
+            let context = MetadataDecodeContext {
+                source_set_name: "data",
+                source_kind,
+                source_line: None,
+                registry: OperationRegistry::new(&[], RegistryContext::new(|_, _| None)),
+            };
+            let args = json!({"at":at,"values":{"from":from,"name":"Копия2"}});
+            parse_metadata_plan_operation_in(Some(op.descriptor()), op.name(), &args, 2, &context)
+        };
+        let config = SourceSetKind::Configuration;
+        let source = "data:Document.Заказ";
+        let collection = "data:Document";
+        let parsed = decode(collection, source, config).unwrap();
+        let MetadataPlanKind::ObjectCopy { kind, from, name } = parsed.kind else {
+            panic!("expected a typed document copy")
+        };
+        assert_eq!(kind, NodeKind::Document);
+        assert_eq!(from.as_str(), "Document.Заказ");
+        assert_eq!(name, "Копия2");
+        for wrong in [
+            "Document.Заказ",
+            "other:Document.Заказ",
+            "data:Catalog.Заказ",
+            "data:Document",
+            "data:Document.Заказ.Form.Main",
+            "bad set:Document.Заказ",
+        ] {
+            let error = decode(collection, wrong, config).unwrap_err();
+            assert_eq!(error.kind(), ApplyPlanErrorKind::BadValue, "{wrong}");
+            assert_eq!(error.path(), Some("ops[2].args.values.from"), "{wrong}");
+        }
+        for (at, kind) in [(source, config), (collection, SourceSetKind::Extension)] {
+            assert_eq!(
+                decode(at, source, kind).unwrap_err().path(),
+                Some("ops[2].args.at")
+            );
+        }
+    }
+}
 
 #[cfg(test)]
 mod owner_filling_tests {

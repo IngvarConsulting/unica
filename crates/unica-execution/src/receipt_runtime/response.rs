@@ -127,6 +127,8 @@ pub enum V5DaemonTaskSnapshot {
         /// stored.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         awaits_interrupted_work: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        progress: Option<serde_json::Value>,
     },
     Completed {
         task_id: TaskId,
@@ -320,6 +322,13 @@ impl V5DaemonTaskSnapshot {
 
     /// Whether the cancel of a working Task waits for a process of it that
     /// was interrupted by the cancel and works on until its own answer.
+    pub fn progress(&self) -> Option<&serde_json::Value> {
+        match self {
+            Self::Working { progress, .. } => progress.as_ref(),
+            _ => None,
+        }
+    }
+
     pub fn awaits_interrupted_work(&self) -> bool {
         matches!(
             self,

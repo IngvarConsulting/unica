@@ -14,11 +14,11 @@
 //!   `at` и его ресурсам, а не другому узлу.
 
 mod address_coverage;
+mod catalog_rename_scope;
 
 use super::server::V5CanonicalInvocationRuntime;
 use super::v13_service::{preflight_apply_operations, CanonicalV13ReadService};
 use crate::domain::apply::ApplyRequest;
-use crate::domain::apply::SourceSetWriteSupport;
 
 use crate::domain::logical_route::classify_route;
 use unica_bsl::profile::PlatformProfile;
@@ -42,7 +42,10 @@ use std::sync::Arc;
 use std::time::Duration;
 use unica_address::address::{NodeKind, QualifiedAddress};
 use unica_execution_contract::invocation::DomainResult;
+use unica_source_contract::portable_path::PortablePathExt;
+use unica_source_contract::proposal::StagedApplyChange;
 use unica_source_contract::workspace::WorkspaceContext;
+use unica_source_designer::external_artifact::ExternalArtifactBinding;
 use unica_work_control::cancellation::CancellationToken;
 use unica_work_control::provider_deadline::ProviderDeadline;
 use unica_workspace::actor::{ProviderRootBinding, WorkspaceIdentity, WorkspaceSourceSetInput};
@@ -230,6 +233,7 @@ const WRITES_CHECKED_AT_LEAST: &[(&str, &[&str])] = &[
         "workspace-resolve",
         &["code.insert", "code.replace", "form.remove"],
     ),
+    ("workspace-external", &["form.add"]),
     (
         "workspace-predefined",
         &[
@@ -433,10 +437,8 @@ fn walk(workspace: &Path, root: &str) -> Walk {
         let Some(data) = result.data else {
             continue;
         };
-        // Узел, который `view` прочитал, `check` тоже принимает: выбор
-        // валидатора по виду не должен отвечать `bad_value`/`fixCall` на
-        // адрес, который сервер сам выдал (#1467). Отказ поставщика или
-        // отсутствие движка — другой исход.
+        // Адрес из view должен приниматься валидатором check (#1467).
+        // Логический модуль может оставаться видимым без исходного файла.
         let checked = invoke(workspace, ToolIdentity::Check, json!({"at": at}));
         if address.is_configuration_relation() {
             // This computed branch has a view-only address. Its targets are
@@ -450,6 +452,7 @@ fn walk(workspace: &Path, root: &str) -> Walk {
         } else if !checked.ok
             && (refusal_field(&checked, "code") == Some("bad_value")
                 || refusal_field(&checked, "outcome") == Some("fixCall"))
+            && !missing_module_source(workspace, &address, &checked)
         {
             unroutable.push(format!("{at}: check: {}", checked.summary));
         }
@@ -511,6 +514,33 @@ fn dangling_reference(
         .join(layout.directory)
         .join(format!("{name}.xml"));
     !descriptor.exists()
+}
+
+/// У видимого Module или его Body может отсутствовать файл BSL.
+/// Resolve подтверждает отсутствие файла отдельным запросом.
+fn missing_module_source(
+    workspace: &Path,
+    address: &QualifiedAddress,
+    checked: &DomainResult,
+) -> bool {
+    let module = match address.segments() {
+        [.., module, body] if body.kind() == NodeKind::Body && body.name().is_none() => module,
+        [.., module] => module,
+        [] => return false,
+    };
+    if !matches!(module.kind(), NodeKind::Module | NodeKind::CommonModule)
+        || refusal_field(checked, "code") != Some("not_found")
+    {
+        return false;
+    }
+    let resolved = invoke(
+        workspace,
+        ToolIdentity::Resolve,
+        json!({"at": address.to_string()}),
+    );
+    refusal_field(&resolved, "code") == Some("not_found")
+        && resolved.summary == "the BSL module source file does not exist"
+        && checked.summary == resolved.summary
 }
 
 /// Форма адреса: маршрут и виды сегментов с признаком имени.
@@ -626,6 +656,10 @@ fn node_args(
                 })
                 .unwrap_or_else(|| sample_args(descriptor))
         }
+        "object.copy" => crate::domain::apply::operation_site(at, traits)
+            .and_then(|site| descriptor.argument_contract_at(&site))
+            .map(|contract| contract.example_args)
+            .unwrap_or_else(|| sample_args(descriptor)),
         "item.remove" => json!({"at": ""}),
         // Место вставки у метода — до или после него (#1354).
         "code.insert" if method_address => {
@@ -665,7 +699,16 @@ fn apply_request(at: &str, op: &str, mut args: Value) -> ApplyRequest {
 /// Вердикт разбора семейства в обход реестра: `Some(false)` — адрес отвергнут,
 /// `Some(true)` — вызов принят целиком, `None` — отказ по аргументам.
 fn family_verdict(request: &ApplyRequest, binding: &ProviderRootBinding) -> Result<bool, String> {
-    match parse_family_operation_for_test(0, &request.ops()[0], binding) {
+    let operation = &request.ops()[0];
+    // This operation is decoded as a whole apply request before the XML family.
+    if operation.name() == "extension.update" {
+        return match request.extension_update() {
+            Ok(update) => Ok(update.is_some() && binding.source_kind() == SourceSetKind::Extension),
+            Err(error) if error.location() == "ops[0].args.at" => Ok(false),
+            Err(error) => Err(error.to_string()),
+        };
+    }
+    match parse_family_operation_for_test(0, operation, binding) {
         Ok(()) => Ok(true),
         Err(error)
             if error
@@ -713,6 +756,11 @@ fn check_fixture(name: &str) -> (BTreeSet<RouteClass>, BTreeSet<(RouteClass, Str
                 SourceProfile::platform_xml_8_3_27_format_2_20(),
             ),
         };
+        let external_before = matches!(
+            kind,
+            SourceSetKind::ExternalProcessor | SourceSetKind::ExternalReport
+        )
+        .then(|| tree_digest(&checked.source_root));
         let mut representatives = BTreeMap::new();
         let mut pairs = BTreeMap::new();
         let walked = walk(&fixture.workspace, &format!("{set}:Configuration"));
@@ -762,6 +810,9 @@ fn check_fixture(name: &str) -> (BTreeSet<RouteClass>, BTreeSet<(RouteClass, Str
             // должен уступать ей очередь.
             let plan_writes = planned_pairs.insert(pair);
             check_node(&checked, at, plan_writes, &mut mismatches);
+        }
+        if let Some(before) = external_before {
+            assert_eq!(tree_digest(&checked.source_root), before, "{name}: {set}");
         }
     }
     assert_eq!(
@@ -1092,6 +1143,24 @@ fn check_node(checked: &Checked<'_>, at: &str, plan_writes: bool, mismatches: &m
             validator.is_valid(example),
             "{at}.{op} has no schema-valid argument witness: {example}; schema: {schema}"
         );
+        if op == "extension.update" {
+            // The corpus has no baseline CFE. Check that the published example
+            // reaches the whole-extension planner and identifies that input.
+            let result = invoke_on(
+                &checked.runtime,
+                checked.workspace,
+                ToolIdentity::Apply,
+                json!({"at": at, "ops": [{"op": op, "args": example}]}),
+            );
+            if result.ok
+                || result.at.as_deref() != Some("ops[0].args.values.baseline")
+                || refusal_field(&result, "code") != Some("not_found")
+            {
+                mismatches.push(format!(
+                    "{at}: `{op}` did not reach the missing baseline: {result:?}"
+                ));
+            }
+        }
     }
     let can = data["can"]
         .as_array()
@@ -1135,7 +1204,7 @@ fn check_node(checked: &Checked<'_>, at: &str, plan_writes: bool, mismatches: &m
             &|at| (at == &address).then_some(form_observation).flatten(),
             &|_| None,
         );
-        if !checked.traits.writes(descriptor.family()) {
+        if !descriptor.accepts_source(checked.traits) {
             // Набор без записи: словарь пуст, предварительная проверка
             // отвечает отказом набора, а не «не тот узел».
             let refused = preflight
@@ -1210,10 +1279,12 @@ fn check_node(checked: &Checked<'_>, at: &str, plan_writes: bool, mismatches: &m
         if listed && (family == Ok(true) || ARGUMENT_DEPENDENT.iter().any(|(name, _)| *name == op)) {
             check_unknown_argument_is_named(checked, at, descriptor, &address, mismatches);
         }
-        if plan_writes && listed && family == Ok(true) {
-            if let Ok(paths) = plan(checked, &request) {
+        // The full extension plan runs through public apply above. Its writes
+        // are checked by the extension update integration test.
+        if plan_writes && listed && family == Ok(true) && op != "extension.update" {
+            if let Ok(changes) = plan(checked, &request) {
                 WRITES_CHECKED.with(|done| done.borrow_mut().insert(write_key(descriptor)));
-                check_written_paths(checked, &address, route, op, &paths, mismatches);
+                check_written_paths(checked, &address, route, &request, &changes, mismatches);
             }
         }
     }
@@ -1240,22 +1311,33 @@ fn check_unknown_argument_is_named(
     };
     object.insert(KEY.to_string(), json!(true));
     let request = apply_request(at, op, args);
-    let refusal = match preflight_apply_operations(&request, checked.traits, &|_| None) {
-        Err(refusal) => *refusal,
-        Ok(_) => match parse_family_operation_for_test(0, &request.ops()[0], checked.binding) {
-            // Разбор семейства пропустил ключ: отказать обязан планировщик.
-            Ok(()) => match plan_error(checked, &request) {
-                None => {
-                    mismatches.push(format!("{at}: `{op}` accepts the unknown argument `{KEY}`"));
-                    return;
-                }
-                Some(error) => error,
+    let is_whole_extension_update = op == "extension.update";
+    let refusal = if is_whole_extension_update {
+        invoke_on(
+            &checked.runtime,
+            checked.workspace,
+            ToolIdentity::Apply,
+            json!({"at": at, "ops": [{"op": op, "args": request.ops()[0].args()}]}),
+        )
+    } else {
+        match preflight_apply_operations(&request, checked.traits, &|_| None) {
+            Err(refusal) => *refusal,
+            Ok(_) => match parse_family_operation_for_test(0, &request.ops()[0], checked.binding) {
+                // Разбор семейства пропустил ключ: отказать обязан планировщик.
+                Ok(()) => match plan_error(checked, &request) {
+                    None => {
+                        mismatches
+                            .push(format!("{at}: `{op}` accepts the unknown argument `{KEY}`"));
+                        return;
+                    }
+                    Some(error) => error,
+                },
+                Err(error) => super::v13_service::apply_plan_error_result(&error),
             },
-            Err(error) => super::v13_service::apply_plan_error_result(&error),
-        },
+        }
     };
     let expected = format!("ops[0].args.{KEY}");
-    if refusal.at.as_deref() != Some(expected.as_str()) {
+    if refusal.ok || refusal.at.as_deref() != Some(expected.as_str()) {
         mismatches.push(format!(
             "{at}: `{op}` refuses an unknown argument at {:?}, not `{expected}`: {}",
             refusal.at, refusal.diagnostics[0]
@@ -1263,8 +1345,11 @@ fn check_unknown_argument_is_named(
         return;
     }
     // Ответ `apply` ведёт к контракту операции на адресованном узле.
-    let routed =
-        super::v13_service::with_unknown_argument_contract(refusal, &request, checked.traits);
+    let routed = if is_whole_extension_update {
+        refusal
+    } else {
+        super::v13_service::with_unknown_argument_contract(refusal, &request, checked.traits)
+    };
     // Без подробного контракта на узле лишний ключ не отличить от плохого
     // значения: такой отказ продолжения не получает.
     let Some(site) = crate::domain::apply::operation_site(address, checked.traits) else {
@@ -1361,7 +1446,7 @@ fn plan_error(checked: &Checked<'_>, request: &ApplyRequest) -> Option<DomainRes
 }
 
 /// План операции на настоящем наборе: изменённые файлы или текст отказа.
-fn plan(checked: &Checked<'_>, request: &ApplyRequest) -> Result<Vec<PathBuf>, String> {
+fn plan(checked: &Checked<'_>, request: &ApplyRequest) -> Result<Vec<StagedApplyChange>, String> {
     let admission = checked
         .actor
         .admit_apply(
@@ -1374,11 +1459,7 @@ fn plan(checked: &Checked<'_>, request: &ApplyRequest) -> Result<Vec<PathBuf>, S
         .map_err(|error| format!("{error:?}"))?;
     let (staged, _) = plan_hidden_v13_apply(request, checked.binding, &admission)
         .map_err(|error| error.to_string())?;
-    Ok(staged
-        .planned_changes()
-        .into_iter()
-        .map(|change| change.relative_path)
-        .collect())
+    Ok(staged.planned_changes())
 }
 
 /// Файлы плана принадлежат объекту `at`; узлы формы и макета не выходят за
@@ -1387,10 +1468,27 @@ fn check_written_paths(
     checked: &Checked<'_>,
     at: &QualifiedAddress,
     route: RouteClass,
-    op: &str,
-    paths: &[PathBuf],
+    request: &ApplyRequest,
+    changes: &[StagedApplyChange],
     mismatches: &mut Vec<String>,
 ) {
+    let operation = &request.ops()[0];
+    let op = operation.name();
+    if op == "object.rename" {
+        let new_name = operation.args()["values"]["newName"]
+            .as_str()
+            .expect("accepted rename has a destination name");
+        for change in changes {
+            if !catalog_rename_scope::permits(at, new_name, changes, change) {
+                mismatches.push(format!(
+                    "{at}: `{op}` writes {:?} outside the rename scope",
+                    change.relative_path
+                ));
+            }
+        }
+        return;
+    }
+    let paths = changes.iter().map(|change| &change.relative_path);
     if route == RouteClass::Configuration || WRITES_BEYOND_NODE.iter().any(|(name, _)| *name == op)
     {
         return;
@@ -1414,12 +1512,39 @@ fn check_written_paths(
     let Some(owner_name) = owner.name() else {
         return;
     };
-    let Some(layout) = unica_source_designer::layout::metadata_kind(owner.kind().as_str()) else {
-        mismatches.push(format!("{at}: `{op}` has no owner layout to check writes"));
-        return;
+    let (owner_dir, descriptor) = if matches!(
+        owner.kind(),
+        NodeKind::ExternalDataProcessor | NodeKind::ExternalReport
+    ) {
+        let resolved = invoke_on(
+            &checked.runtime,
+            checked.workspace,
+            ToolIdentity::Resolve,
+            json!({"at": at.prefix(1).to_string()}),
+        );
+        assert!(resolved.ok, "{at}: cannot resolve the owner: {resolved:?}");
+        let data = resolved.data.expect("owner resolution returns data");
+        let descriptor = Path::new(
+            data["path"]
+                .as_str()
+                .expect("owner resolution returns a path"),
+        );
+        let binding = ExternalArtifactBinding::new(checked.traits.kind(), owner_name, descriptor)
+            .expect("resolved descriptor gives the external owner layout");
+        (
+            binding.payload().portable().to_string(),
+            binding.descriptor().portable().to_string(),
+        )
+    } else {
+        let Some(layout) = unica_source_designer::layout::metadata_kind(owner.kind().as_str())
+        else {
+            mismatches.push(format!("{at}: `{op}` has no owner layout to check writes"));
+            return;
+        };
+        let owner_dir = format!("{}/{owner_name}", layout.directory);
+        let descriptor = format!("{owner_dir}.xml");
+        (owner_dir, descriptor)
     };
-    let owner_dir = format!("{}/{owner_name}", layout.directory);
-    let descriptor = format!("{owner_dir}.xml");
     let nested = segments.iter().find_map(|segment| match segment.kind() {
         NodeKind::Form if route != RouteClass::Metadata || segments.len() > 1 => segment
             .name()

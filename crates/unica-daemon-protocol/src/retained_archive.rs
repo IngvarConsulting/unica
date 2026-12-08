@@ -297,6 +297,7 @@ fn publish(
     check_time(cutoff)?;
     let fence = state_fs::history_namespace_fence()?;
     if fence == HistoryNamespaceFence::InPlaceAcl {
+        state_fs::verify_in_place_history_privileges()?;
         state_fs::verify_in_place_history_parent(provider)?;
     }
     vault.verify_owner_only()?;

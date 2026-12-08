@@ -7,6 +7,11 @@
 
 use std::fmt;
 
+/// The native reference profile used to create the first Designer descriptor.
+pub const INITIAL_DESIGNER_PROFILE: super::SourceProfile =
+    super::SourceProfile::PlatformXml8_3_27Format2_20;
+pub const INITIAL_DESIGNER_FORMAT: &str = super::ACTIVE_SERIALIZATION_FORMAT;
+
 /// A format family by its wire name, for example the name `sourceFormat`
 /// carries. The set of families is open; a family crate declares its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -297,6 +302,11 @@ const CONFIGURATION_ROOT_LINE_ADDITIONS: &[(&str, Option<&str>, PlatformLine)] =
     (
         "InterfaceCompatibilityMode",
         Some("Version8_5"),
+        PlatformLine::new(8, 5, 1),
+    ),
+    (
+        "InterfaceCompatibilityMode",
+        Some("TaxiEnableVersion8_5"),
         PlatformLine::new(8, 5, 1),
     ),
     // The extension root of 8.5.4 (`2.22/empty_extension`): what the extension

@@ -55,6 +55,7 @@ class ReleaseProofTests(unittest.TestCase):
             "unica.diff",
             "unica.run",
             "unica.docs",
+            "unica.dependencies.install",
         }
         self.compatibility_names = self.native_names | {
             "unica.task.get",
@@ -186,9 +187,9 @@ class ReleaseProofTests(unittest.TestCase):
         report = self.evaluate()
 
         self.assertEqual(report["status"], "passed")
-        self.assertEqual(report["surfaces"]["native"]["toolCount"], 8)
-        self.assertEqual(report["surfaces"]["direct"]["toolCount"], 11)
-        self.assertEqual(report["surfaces"]["compatibility"]["toolCount"], 11)
+        self.assertEqual(report["surfaces"]["native"]["toolCount"], len(self.native_names))
+        self.assertEqual(report["surfaces"]["direct"]["toolCount"], len(self.compatibility_names))
+        self.assertEqual(report["surfaces"]["compatibility"]["toolCount"], len(self.compatibility_names))
         self.assertEqual(report["legacyBaseline"]["overlap"], [])
         self.assertEqual(
             set(report["lifecycle"]),

@@ -137,6 +137,8 @@ pub struct FormInfoElement {
     pub read_only: bool,
     #[serde(skip)]
     pub known_empty_branches: Vec<NodeKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vertical_stretch: Option<bool>,
     pub events: Vec<FormInfoEvent>,
     pub children: Vec<FormInfoElement>,
 }

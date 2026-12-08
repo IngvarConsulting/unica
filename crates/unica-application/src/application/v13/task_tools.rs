@@ -97,6 +97,7 @@ pub struct CompatibilityTaskSnapshot {
     pub(crate) poll_interval_ms: u64,
     /// Live state, not stored: the cancel waits for an interrupted process.
     pub(crate) awaits_interrupted_work: bool,
+    pub(crate) progress: Option<Value>,
 }
 
 impl CompatibilityTaskSnapshot {
@@ -123,7 +124,13 @@ impl CompatibilityTaskSnapshot {
             ttl_ms,
             poll_interval_ms,
             awaits_interrupted_work: false,
+            progress: None,
         }
+    }
+
+    pub fn with_progress(mut self, progress: Option<Value>) -> Self {
+        self.progress = progress;
+        self
     }
 
     /// The cancel of the working Task waits for a process it interrupted.
@@ -288,6 +295,10 @@ pub fn project_task_snapshot(
             "pollIntervalMs": snapshot.poll_interval_ms
         }
     });
+    if let Some(mut progress) = snapshot.progress.clone() {
+        progress["taskId"] = json!(snapshot.task_id.to_string());
+        data["progress"] = progress;
+    }
     if snapshot.cancel_requested {
         data["task"]["cancelRequested"] = json!(true);
         if snapshot.awaits_interrupted_work && snapshot.status == InvocationStatus::Working {
@@ -515,6 +526,32 @@ mod tests {
             assert_eq!(error.code().as_str(), code);
         }
         assert!(parse_task_tool_call("unica.check", &Map::new()).is_none());
+    }
+
+    /// rule: CTR.WIRE.COMPATIBILITY-TASK-TOOLS
+    #[test]
+    fn working_result_projects_the_latest_retry_observation() {
+        let working = snapshot(InvocationStatus::Working);
+        let progress = json!({
+            "taskId": "old-leader-id",
+            "revision": 4,
+            "stepIndex": 4,
+            "retryOfStepIndex": 3,
+            "phase": {"id": "update_db", "params": {"sourceSet": "main"}},
+            "percent": 12,
+        });
+        let result = project_task_snapshot(
+            &working.with_progress(Some(progress.clone())),
+            CompatibilityProjection::TerminalResult,
+        )
+        .unwrap();
+        let data = result.data.unwrap();
+        assert_eq!(
+            data["progress"]["retryOfStepIndex"],
+            progress["retryOfStepIndex"]
+        );
+        assert_eq!(data["progress"]["percent"], progress["percent"]);
+        assert_eq!(data["task"]["taskId"], data["progress"]["taskId"]);
     }
 
     /// rule: CTR.WIRE.COMPATIBILITY-TASK-TOOLS

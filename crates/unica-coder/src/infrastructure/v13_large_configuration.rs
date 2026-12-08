@@ -9,10 +9,10 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use unica_address::address::NodeKind;
 use unica_execution_contract::view_error::ViewError;
-use unica_metadata::subsystem_topology::SubsystemTopology;
+use unica_metadata::subsystem_topology::{SubsystemMembershipIndex, SubsystemTopology};
 use unica_metadata_designer::subsystem_topology::read_registered_subsystem_topology;
 use unica_metadata_designer::support::SupportState;
 use unica_refusal::RefusalDetail;
@@ -255,6 +255,7 @@ pub struct RegistrationCache {
     configuration: Mutex<Option<(ConfigurationStamps, Arc<Value>)>>,
     support: Mutex<Option<RetainedSupportState>>,
     subsystems: Mutex<Option<RetainedSubsystemTopology>>,
+    completion_memberships: Mutex<Option<RetainedCompletionMemberships>>,
     /// Объединённый состав планов обмена со стампами файлов, из которых он
     /// собран; отсутствующий файл записан `None`.
     exchange_membership: Mutex<Option<RetainedExchangeMembership>>,
@@ -321,6 +322,7 @@ impl Default for RegistrationCache {
             configuration: Mutex::new(None),
             support: Mutex::new(None),
             subsystems: Mutex::new(None),
+            completion_memberships: Mutex::new(None),
             exchange_membership: Mutex::new(None),
             settle_window: SETTLE_WINDOW,
             owner_evidence: Mutex::new(std::collections::HashMap::new()),
@@ -341,6 +343,9 @@ impl Default for RegistrationCache {
 /// The registered subsystem topology with the stamp of every file it was
 /// built from: `Configuration.xml` and each subsystem descriptor.
 type RetainedSubsystemTopology = (Vec<(std::path::PathBuf, FileStamp)>, Arc<SubsystemTopology>);
+
+/// Derived lazily from the exact retained topology, with the same invalidation.
+type RetainedCompletionMemberships = (Weak<SubsystemTopology>, Arc<SubsystemMembershipIndex>);
 
 /// Стамп регистраций в `Configuration.xml`, затем стампы описаний и составов планов.
 pub(crate) struct ExchangeMembershipStamps {
@@ -714,6 +719,25 @@ impl RegistrationCache {
         Ok(topology)
     }
 
+    pub(crate) fn completion_memberships(
+        &self,
+        root: &Arc<SourceDirectory>,
+        checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
+    ) -> Result<Arc<SubsystemMembershipIndex>, ViewError> {
+        let topology = self.subsystem_topology(root, checkpoint)?;
+        let topology_key = Arc::downgrade(&topology);
+        let mut retained = slot(&self.completion_memberships);
+        if let Some((key, index)) = retained.as_ref() {
+            if key.ptr_eq(&topology_key) {
+                return Ok(Arc::clone(index));
+            }
+        }
+        let index = Arc::new(SubsystemMembershipIndex::from_topology(&topology));
+        checkpoint()?;
+        *retained = Some((topology_key, Arc::clone(&index)));
+        Ok(index)
+    }
+
     /// Сохранённый состав планов обмена, если ни один файл, из которых он
     /// собран, не изменился и не появился.
     pub(crate) fn retained_exchange_membership(
@@ -1041,6 +1065,26 @@ pub(super) fn read_configuration_root(
     project_configuration_state(state, support, home_page, interface, panels, checkpoint)
 }
 
+/// Completion only needs the properties at the head of the descriptor.
+pub(super) fn read_configuration_script_variant(
+    file: impl Read + Seek,
+    checkpoint: &dyn Fn() -> Result<(), ViewError>,
+) -> Result<Option<unica_source_contract::ScriptVariant>, ViewError> {
+    use unica_source_contract::ScriptVariant;
+    let state = parse_configuration_owner(file, checkpoint, RootCapture::ScriptVariant)?;
+    Ok(
+        match state
+            .properties
+            .get("ScriptVariant")
+            .map(|value| value.trim())
+        {
+            Some("Russian") => Some(ScriptVariant::Russian),
+            Some("English") => Some(ScriptVariant::English),
+            _ => None,
+        },
+    )
+}
+
 pub(super) fn read_configuration_relations(
     file: impl Read + Seek,
     checkpoint: &dyn Fn() -> Result<(), ViewError>,
@@ -1314,6 +1358,7 @@ enum RootCapture {
     Registrations,
     References,
     Properties,
+    ScriptVariant,
 }
 
 fn parse_configuration_owner(
@@ -1353,7 +1398,26 @@ fn parse_configuration_owner(
                 ));
             }
         };
-        let starts_purpose = capture != RootCapture::Registrations
+        if capture == RootCapture::ScriptVariant && state.ignored_depth == 0 {
+            let parent = state.stack.last().map(|frame| &frame.role);
+            let duplicate = matches!(parent, Some(FrameRole::Properties))
+                && matches!(&event, XmlEvent::StartElement { name, .. }
+                    if name.namespace.as_deref() == Some(MD_NS) && name.local_name == "ScriptVariant")
+                && state.properties.contains_key("ScriptVariant");
+            let non_scalar = matches!(parent, Some(FrameRole::Property(name)) if name == "ScriptVariant")
+                && matches!(
+                    event,
+                    XmlEvent::StartElement { .. }
+                        | XmlEvent::Comment(_)
+                        | XmlEvent::ProcessingInstruction { .. }
+                );
+            if duplicate || non_scalar {
+                return Err(source_unreadable(
+                    "Configuration.ScriptVariant is not a single scalar",
+                ));
+            }
+        }
+        let starts_purpose = matches!(capture, RootCapture::References | RootCapture::Properties)
             && matches!(&event, XmlEvent::StartElement { name, .. }
             if state.ignored_depth == 0
                 && matches!(state.stack.last().map(|frame| &frame.role), Some(FrameRole::Properties))
@@ -1381,7 +1445,18 @@ fn parse_configuration_owner(
             } => {
                 state.start(name, attributes, checkpoint)?;
             }
-            XmlEvent::EndElement { .. } => state.end(checkpoint)?,
+            XmlEvent::EndElement { .. } => {
+                let properties_complete = capture == RootCapture::ScriptVariant
+                    && state.ignored_depth == 0
+                    && matches!(
+                        state.stack.last().map(|frame| &frame.role),
+                        Some(FrameRole::Properties)
+                    );
+                state.end(checkpoint)?;
+                if properties_complete && state.root_children == 1 {
+                    return Ok(state);
+                }
+            }
             XmlEvent::Characters(text) | XmlEvent::CData(text) | XmlEvent::Whitespace(text) => {
                 state.text(text);
             }
@@ -1410,7 +1485,7 @@ fn parse_configuration_owner(
         .map_err(|error| source_unreadable(&error.to_string()))?;
     let mut purpose_xml = String::from_utf8(purpose_xml.into_inner())
         .map_err(|error| source_unreadable(&error.to_string()))?;
-    if capture != RootCapture::Registrations {
+    if matches!(capture, RootCapture::References | RootCapture::Properties) {
         // The first XML reader normalized literal line endings. A remaining CR
         // came from a character reference; preserve it across the second parse.
         if purpose_xml.contains('\r') {
@@ -2309,12 +2384,21 @@ mod tests {
         let same = cache.subsystem_topology(&root, &mut || Ok(())).unwrap();
         assert!(Arc::ptr_eq(&first, &same));
         assert_eq!(first.memberships_of(&module("First"), None).len(), 1);
+        let first_index = cache.completion_memberships(&root, &mut || Ok(())).unwrap();
+        let same_index = cache.completion_memberships(&root, &mut || Ok(())).unwrap();
+        assert!(Arc::ptr_eq(&first_index, &same_index));
+        let first_membership = first_index.membership(&module("First"), None);
+        assert!(first_membership.same_subsystem(&first_membership));
 
         rewrite_keeping_mtime(&descriptor, subsystem_xml("Library", "Other").as_bytes());
         let rebuilt = cache.subsystem_topology(&root, &mut || Ok(())).unwrap();
         assert!(!Arc::ptr_eq(&first, &rebuilt));
         assert!(rebuilt.memberships_of(&module("First"), None).is_empty());
         assert_eq!(rebuilt.memberships_of(&module("Other"), None).len(), 1);
+        let new_index = cache.completion_memberships(&root, &mut || Ok(())).unwrap();
+        assert!(!Arc::ptr_eq(&first_index, &new_index));
+        assert!(!first_membership.same_subsystem(&new_index.membership(&module("First"), None)));
+        assert!(first_membership.same_subsystem(&new_index.membership(&module("Other"), None)));
     }
 
     /// rule: INV.SOURCE.CONFIGURATION-ROOT-CACHE-REUSE
