@@ -136,6 +136,15 @@ pub fn resolve_bundled_tool(
     tool_name: &str,
     verify: bool,
 ) -> Result<BundledTool, BundledToolError> {
+    resolve_bundled_tool_with_root(plugin_root, tool_name, verify).map(|(tool, _)| tool)
+}
+
+/// Returns the installation root selected for this binary (cache or plugin).
+pub fn resolve_bundled_tool_with_root(
+    plugin_root: &Path,
+    tool_name: &str,
+    verify: bool,
+) -> Result<(BundledTool, PathBuf), BundledToolError> {
     let Ok(target_id) = current_target_id() else {
         return Err(BundledToolError::missing(describe_missing(
             plugin_root,
@@ -291,15 +300,16 @@ fn resolve_bundled_tool_in(
     tool_name: &str,
     target_id: &str,
     verify: bool,
-) -> Result<BundledTool, BundledToolError> {
+) -> Result<(BundledTool, PathBuf), BundledToolError> {
     if let Some(cache) = artifact_cache {
         if let Some(tool) =
             resolve_from_artifact_cache(plugin_root, cache, tool_name, target_id, verify)?
         {
-            return Ok(tool);
+            return Ok((tool, cache.to_path_buf()));
         }
     }
     resolve_bundled_tool_for_target(plugin_root, tool_name, target_id, verify)
+        .map(|tool| (tool, plugin_root.to_path_buf()))
 }
 
 fn read_manifest(plugin_root: &Path) -> Option<BundledManifest> {
@@ -375,7 +385,8 @@ fn declared_tool_at_version_in(
     if binary.sha256.len() != 64 || !binary.sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
-    let installed = resolve_bundled_tool_in(plugin_root, cache, tool_name, target, false).ok()?;
+    let (installed, _) =
+        resolve_bundled_tool_in(plugin_root, cache, tool_name, target, false).ok()?;
     if installed.warnings.is_empty() && installed.missing.is_none() {
         return Some(DeclaredTool::Installed {
             program: installed.program,
@@ -1044,7 +1055,7 @@ mod medium_tests {
         fs::create_dir_all(&installed).unwrap();
         fs::write(installed.join("bsl-analyzer"), "darwin-binary").unwrap();
 
-        let tool = resolve_bundled_tool_in(
+        let (tool, install_root) = resolve_bundled_tool_in(
             &plugin_root,
             Some(cache.as_path()),
             "bsl-analyzer",
@@ -1053,6 +1064,7 @@ mod medium_tests {
         )
         .unwrap();
 
+        assert_eq!(install_root, cache);
         assert_eq!(tool.program, installed.join("bsl-analyzer"));
         let verified = || {
             declared_tool_at_version_in(
@@ -1079,10 +1091,11 @@ mod medium_tests {
         let plugin_root = temp_plugin_root("no-artifact-cache");
         write_manifest_with_bsl_analyzer(&plugin_root);
 
-        let tool =
+        let (tool, install_root) =
             resolve_bundled_tool_in(&plugin_root, None, "bsl-analyzer", "darwin-arm64", true)
                 .unwrap();
 
+        assert_eq!(install_root, plugin_root.as_path());
         assert_eq!(
             tool.program,
             plugin_root.join("bin/darwin-arm64/bsl-analyzer")
@@ -1126,7 +1139,7 @@ mod medium_tests {
         fs::create_dir_all(&installed).unwrap();
         fs::write(installed.join("archive-tool-index"), "index").unwrap();
 
-        let tool = resolve_bundled_tool_in(
+        let (tool, install_root) = resolve_bundled_tool_in(
             &plugin_root,
             Some(cache.as_path()),
             "archive-tool-index",
@@ -1135,6 +1148,7 @@ mod medium_tests {
         )
         .unwrap();
 
+        assert_eq!(install_root, cache);
         assert_eq!(
             tool.program,
             installed.join("archive-tool-index"),
@@ -1855,7 +1869,7 @@ mod medium_missing_engine_tests {
 
         assert_eq!(missing.install_mode, InstallMode::Marketplace);
         assert!(
-            missing.next_step.contains("delivered"),
+            missing.next_step.contains("unica.dependencies.install"),
             "следующий шаг назван: {}",
             missing.next_step
         );
@@ -1929,7 +1943,10 @@ mod medium_missing_binary_refusal_tests {
         assert_eq!(engine.pinned_version.as_deref(), Some("test"));
         assert_eq!(engine.expected_path, binary.display().to_string());
         assert_eq!(engine.install_mode, InstallMode::Marketplace);
-        assert!(engine.next_step.contains("delivered"), "{engine:?}");
+        assert!(
+            engine.next_step.contains("unica.dependencies.install"),
+            "{engine:?}"
+        );
     }
 
     #[test]

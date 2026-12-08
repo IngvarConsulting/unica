@@ -317,7 +317,7 @@ impl V5ActiveTaskCancellations {
                 "Task already owns an active cancellation token",
             ));
         }
-        let token = CancellationToken::new();
+        let token = CancellationToken::new().with_task_progress();
         tokens.insert(task_id, token.clone());
         Ok((
             token,
@@ -6474,6 +6474,22 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                 .active_task_cancellations
                 .awaits_interrupted_work(*task_id);
         }
+        if let response::V5DaemonTaskSnapshot::Working {
+            task_id, progress, ..
+        } = &mut snapshot
+        {
+            if let Some((revision, mut value)) = self
+                .active_task_cancellations
+                .tokens
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(task_id)
+                .and_then(CancellationToken::task_progress)
+            {
+                value["revision"] = serde_json::json!(revision);
+                *progress = Some(value);
+            }
+        }
         snapshot
     }
 
@@ -7388,6 +7404,7 @@ pub(crate) fn task_store_snapshot(
             version: common.7,
             cancel_requested: common.8,
             awaits_interrupted_work: false,
+            progress: None,
         },
         V5StoredTask::Completed {
             terminal_epoch_ms,

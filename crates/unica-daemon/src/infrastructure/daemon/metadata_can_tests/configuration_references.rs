@@ -133,6 +133,36 @@ fn configuration_references_can_assign_and_clear_only_their_platform_spans() {
 }
 
 #[test]
+fn configuration_references_insert_a_missing_storage_before_a_retained_form_slot() {
+    let fixture = root_reference_fixture();
+    let path = fixture.source.join("Configuration.xml");
+    let mut xml = std::fs::read_to_string(&path).unwrap();
+    for omitted in [
+        "URLExternalDataStorage",
+        "Content",
+        "DefaultReportForm",
+        "DefaultReportVariantForm",
+        "DefaultReportSettingsForm",
+        "DefaultReportAppearanceTemplate",
+    ] {
+        let tag = format!("<{omitted}/>");
+        assert!(xml.contains(&tag), "{omitted}");
+        xml = xml.replace(&tag, "");
+    }
+    std::fs::write(&path, &xml).unwrap();
+
+    publish(
+        &runtime(),
+        &fixture,
+        set_root_references(json!({"urlExternalDataStorage": "main:SettingsStorage.Probe"})),
+    );
+    let updated = std::fs::read_to_string(&path).unwrap();
+    let anchor = updated.find("<DefaultDynamicListSettingsForm/>").unwrap();
+    let inserted = "<URLExternalDataStorage>SettingsStorage.Probe</URLExternalDataStorage>";
+    assert!(updated[..anchor].contains(inserted));
+}
+
+#[test]
 fn configuration_reference_preview_refuses_missing_wrong_kind_and_foreign_targets_atomically() {
     let fixture = root_reference_fixture();
     let runtime = runtime();
@@ -233,15 +263,30 @@ fn configuration_relation_reports_broken_unsupported_and_missing_targets() {
     let xml = std::fs::read_to_string(&path).unwrap()
         .replace("<DefaultStyle/>", "<DefaultStyle><Broken/></DefaultStyle>")
         .replace("<DefaultInterface/>", "<DefaultInterface>Role.Bad</DefaultInterface>")
-        .replace("<DefaultReportAppearanceTemplate/>", "<DefaultReportAppearanceTemplate>CommonTemplate.Absent</DefaultReportAppearanceTemplate>");
+        .replace("<DefaultReportAppearanceTemplate/>", "<DefaultReportAppearanceTemplate>CommonTemplate.Absent</DefaultReportAppearanceTemplate>")
+        .replace("<CommonSettingsStorage/>", "<CommonSettingsStorage><Broken/></CommonSettingsStorage>")
+        .replace("<ReportsVariantsStorage/>", "<ReportsVariantsStorage>Role.Bad</ReportsVariantsStorage>")
+        .replace("<FormDataSettingsStorage/>", "<FormDataSettingsStorage>SettingsStorage.Absent</FormDataSettingsStorage>")
+        .replace("<URLExternalDataStorage/>", "<URLExternalDataStorage>SettingsStorage.Probe</URLExternalDataStorage>");
     std::fs::write(path, xml).unwrap();
     let node = view(&runtime(), &fixture, "main:Configuration.Relation");
-    assert_eq!(node["items"], json!([]));
+    assert_eq!(
+        node["items"],
+        json!([{
+            "relation": "urlExternalDataStorage",
+            "at": "main:SettingsStorage.Probe",
+            "kind": "SettingsStorage",
+        }])
+    );
     let limits = node["limits"].as_array().unwrap();
+    assert_eq!(limits.len(), 6, "{node}");
     for diagnostic in [
         "malformed DefaultStyle",
         "unsupported reference kind in DefaultInterface",
         "main:CommonTemplate.Absent",
+        "malformed CommonSettingsStorage",
+        "unsupported reference kind in ReportsVariantsStorage",
+        "main:SettingsStorage.Absent",
     ] {
         assert!(
             limits
@@ -276,6 +321,10 @@ fn medium_configuration_relation_count_matches_verified_rows_for_both_readers() 
                     .replace(
                         "<DefaultInterface/>",
                         "<DefaultInterface>Interface.Absent</DefaultInterface>",
+                    )
+                    .replace(
+                        "<ReportsVariantsStorage/>",
+                        "<ReportsVariantsStorage>SettingsStorage.Probe</ReportsVariantsStorage>",
                     );
             }
             std::fs::write(&path, &xml).unwrap();
@@ -289,10 +338,16 @@ fn medium_configuration_relation_count_matches_verified_rows_for_both_readers() 
                 .unwrap();
             let relations = view(&runtime, &fixture, branch["at"].as_str().unwrap());
             let items = relations["items"].as_array().unwrap();
-            assert_eq!(items.len(), usize::from(assigned));
+            assert_eq!(items.len(), 2 * usize::from(assigned));
             assert_eq!(branch["count"], items.len());
+            assert_eq!(relations["total"], items.len());
             if assigned {
-                assert_eq!(items[0]["at"], "main:Style.Probe");
+                assert!(items.iter().any(|item| item["at"] == "main:Style.Probe"));
+                assert!(items.contains(&json!({
+                    "relation": "reportsVariantsStorage",
+                    "at": "main:SettingsStorage.Probe",
+                    "kind": "SettingsStorage",
+                })));
                 assert!(limits(&relations)
                     .iter()
                     .any(|text| text.contains("OrdinaryInterface.Absent")));

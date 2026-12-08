@@ -188,6 +188,7 @@ pub enum Phase {
 
 pub struct Session {
     id: V5LspSessionId,
+    locale: Option<unica_lsp_contract::protocol::V5LspLocale>,
     /// The connection that owns the session; it ends the session when it closes.
     anchor: V5DaemonProcessOwner,
     endpoint: V5EndpointRecord,
@@ -289,7 +290,10 @@ impl Frontend {
             }
             (
                 Phase::Running(_),
-                "textDocument/hover" | "textDocument/definition" | "textDocument/references",
+                "textDocument/hover"
+                | "textDocument/definition"
+                | "textDocument/references"
+                | "textDocument/signatureHelp",
             ) => match position_call(method, &params) {
                 Some(call) => self.dispatch(id, call),
                 None => self.send(error_response(
@@ -315,6 +319,16 @@ impl Frontend {
                     Some(call) if call_is_valid(&call) => self.dispatch(id, call),
                     // An item this server did not give is answered as it came.
                     _ => self.send(json!({"jsonrpc": "2.0", "id": id, "result": params})),
+                }
+            }
+            (Phase::Running(_), "textDocument/semanticTokens/full") => {
+                match document_uri(&params) {
+                    Some(uri) => self.dispatch(id, V5LspCall::SemanticTokens { uri }),
+                    None => self.send(error_response(
+                        id,
+                        INVALID_PARAMS,
+                        "invalid semantic token params",
+                    )),
                 }
             }
             (Phase::Running(_), "textDocument/diagnostic") => match document_uri(&params) {
@@ -363,6 +377,23 @@ impl Frontend {
                 }
                 Flow::Continue
             }
+            "workspace/didChangeWatchedFiles" => {
+                let Some(changes) = params.get("changes").and_then(Value::as_array) else {
+                    return Flow::Continue;
+                };
+                for uri in changes.iter().filter_map(watched_project_declaration) {
+                    let notification = V5LspNotification::ProjectDeclarationChanged {
+                        uri: uri.to_owned(),
+                    };
+                    if notification.validate().is_ok() {
+                        match self.forward(notification) {
+                            Flow::Continue => {}
+                            terminal => return terminal,
+                        }
+                    }
+                }
+                Flow::Continue
+            }
             "textDocument/didOpen" | "textDocument/didChange" | "textDocument/didClose" => {
                 let Phase::Running(_) = self.phase else {
                     return Flow::Continue;
@@ -399,13 +430,17 @@ impl Frontend {
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
         ));
+        let locale = params
+            .get("locale")
+            .and_then(Value::as_str)
+            .and_then(client_locale);
         let opened = self
             .client
             .connect_peer_before(deadline)
             .map_err(|error| V5LspExchangeError::Transport(error.to_string()))
             .and_then(|mut anchor| {
                 let (session, opening) =
-                    anchor.lsp_open_before(workspace_folders(params), refresh, deadline)?;
+                    anchor.lsp_open_before(workspace_folders(params), refresh, locale, deadline)?;
                 Ok((anchor, session, opening))
             });
         let (anchor, session, opening) = match opened {
@@ -431,6 +466,7 @@ impl Frontend {
         );
         self.phase = Phase::Running(Box::new(Session {
             id: session,
+            locale,
             endpoint: anchor.control_endpoint(),
             anchor,
             poll_stop,
@@ -446,7 +482,7 @@ impl Frontend {
         Flow::Continue
     }
 
-    fn dispatch(&mut self, id: Value, call: V5LspCall) {
+    fn dispatch(&mut self, id: Value, mut call: V5LspCall) {
         if call
             .document_uri()
             .is_some_and(|uri| self.unsynced.contains(uri))
@@ -461,6 +497,9 @@ impl Frontend {
         let Phase::Running(session) = &self.phase else {
             return;
         };
+        if let V5LspCall::Completion { locale, .. } = &mut call {
+            *locale = session.locale;
+        }
         let key = request_key(&id);
         self.next_request += 1;
         let request = self.next_request;
@@ -576,7 +615,8 @@ impl Frontend {
             V5LspNotification::DidOpen { uri, .. } | V5LspNotification::DidChange { uri, .. } => {
                 Some(uri.clone())
             }
-            V5LspNotification::DidClose { .. } => None,
+            V5LspNotification::DidClose { .. }
+            | V5LspNotification::ProjectDeclarationChanged { .. } => None,
         };
         let deadline = Instant::now() + LSP_SESSION_EXCHANGE_TIMEOUT;
         match session
@@ -648,10 +688,20 @@ pub fn call_daemon(
             )
         });
     move |id| match outcome {
-        Ok(V5LspOutcome::Hover { contents }) => json!({
+        Ok(V5LspOutcome::Hover { contents, range }) => {
+            let result = contents.map(|value| {
+                let mut hover = json!({"contents": {"kind": "markdown", "value": value}});
+                if let Some(range) = range {
+                    hover["range"] = json!(range);
+                }
+                hover
+            });
+            json!({"jsonrpc": "2.0", "id": id, "result": result})
+        }
+        Ok(V5LspOutcome::SemanticTokens { data }) => json!({
             "jsonrpc": "2.0",
             "id": id,
-            "result": contents.map(|value| json!({"contents": {"kind": "markdown", "value": value}})),
+            "result": {"data": data},
         }),
         Ok(V5LspOutcome::Text { text }) => {
             let rev = unica_source_contract::read::module_text_revision(text.as_bytes());
@@ -665,6 +715,21 @@ pub fn call_daemon(
                 "items": items.iter().map(completion_item_json).collect::<Vec<_>>(),
             },
         }),
+        Ok(V5LspOutcome::SignatureHelp { signature }) => {
+            let result = signature.map(|signature| {
+                let parameters: Vec<_> = signature
+                    .parameters
+                    .into_iter()
+                    .map(|label| json!({"label": label}))
+                    .collect();
+                json!({
+                    "signatures": [{"label": signature.label, "parameters": parameters}],
+                    "activeSignature": 0,
+                    "activeParameter": signature.active_parameter
+                })
+            });
+            json!({"jsonrpc": "2.0", "id": id, "result": result})
+        }
         Ok(V5LspOutcome::CompletionItem { item }) => {
             json!({"jsonrpc": "2.0", "id": id, "result": completion_item_json(&item)})
         }
@@ -833,6 +898,19 @@ pub fn capabilities_json(opening: V5LspOpening) -> Value {
     if capabilities.references {
         result.insert("referencesProvider".into(), json!(true));
     }
+    if capabilities.signature_help {
+        result.insert(
+            "signatureHelpProvider".into(),
+            json!({"triggerCharacters": ["(", ","], "retriggerCharacters": [")"]}),
+        );
+    }
+    if capabilities.semantic_tokens {
+        use unica_lsp_contract::protocol::{SEMANTIC_TOKEN_MODIFIERS, SEMANTIC_TOKEN_TYPES};
+        result.insert("semanticTokensProvider".into(), json!({
+            "legend": {"tokenTypes": SEMANTIC_TOKEN_TYPES, "tokenModifiers": SEMANTIC_TOKEN_MODIFIERS},
+            "full": true,
+        }));
+    }
     if capabilities.completion {
         result.insert(
             "completionProvider".into(),
@@ -905,6 +983,15 @@ pub fn completion_item_json(item: &V5LspCompletionItem) -> Value {
             "method": data.method,
             "commonModule": data.common_module,
         });
+        if let Some(owner) = &data.platform_owner {
+            json["data"]["platformOwner"] = json!(owner);
+        }
+        if let Some(owner) = &data.applied_owner {
+            json["data"]["appliedOwner"] = json!(owner);
+        }
+    }
+    if let Some(recommendation) = &item.recommendation {
+        json["data"]["unicaRecommendation"] = json!(recommendation);
     }
     json
 }
@@ -923,6 +1010,9 @@ pub fn completion_item(params: &Value) -> Option<V5LspCompletionItem> {
         label: text("label")?,
         kind,
         sort_text: text("sortText").unwrap_or_default(),
+        recommendation: data
+            .get("unicaRecommendation")
+            .and_then(|value| serde_json::from_value(value.clone()).ok()),
         detail: text("detail"),
         documentation: None,
         // Some editors put the resolved item in place of the offered one: it
@@ -934,6 +1024,14 @@ pub fn completion_item(params: &Value) -> Option<V5LspCompletionItem> {
             })
         }),
         data: Some(V5LspCompletionData {
+            applied_owner: data
+                .get("appliedOwner")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            platform_owner: data
+                .get("platformOwner")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             uri: data.get("unicaDocument")?.as_str()?.to_owned(),
             method: data.get("method")?.as_str()?.to_owned(),
             common_module: data
@@ -1056,9 +1154,31 @@ pub fn position_call(method: &str, params: &Value) -> Option<V5LspCall> {
         "textDocument/hover" => Some(V5LspCall::Hover { uri, position }),
         "textDocument/definition" => Some(V5LspCall::Definition { uri, position }),
         "textDocument/references" => Some(V5LspCall::References { uri, position }),
-        "textDocument/completion" => Some(V5LspCall::Completion { uri, position }),
+        "textDocument/signatureHelp" => Some(V5LspCall::SignatureHelp { uri, position }),
+        "textDocument/completion" => Some(V5LspCall::Completion {
+            uri,
+            position,
+            locale: None,
+        }),
         _ => None,
     }
+}
+
+fn client_locale(locale: &str) -> Option<unica_lsp_contract::protocol::V5LspLocale> {
+    use unica_lsp_contract::protocol::V5LspLocale;
+    match locale.split('-').next()?.to_ascii_lowercase().as_str() {
+        "ru" => Some(V5LspLocale::Ru),
+        "en" => Some(V5LspLocale::En),
+        _ => None,
+    }
+}
+
+fn watched_project_declaration(change: &Value) -> Option<&str> {
+    if !matches!(change.get("type")?.as_u64()?, 1..=3) {
+        return None;
+    }
+    let uri = change.get("uri")?.as_str()?;
+    (uri.starts_with("file:") && uri.ends_with("/v8project.yaml")).then_some(uri)
 }
 
 pub fn document_notification(method: &str, params: &Value) -> Option<V5LspNotification> {

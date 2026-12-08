@@ -145,6 +145,7 @@ struct Outbox {
     /// The editor answers `workspace/diagnostic/refresh`: told when the
     /// analysis it lacked is ready, it asks again by itself.
     hears_refresh: bool,
+    locale: Option<crate::protocol::V5LspLocale>,
 }
 
 struct OutboxState {
@@ -156,6 +157,14 @@ impl LspClientChannel {
     /// Новая очередь сессии: канал отдаётся службе, приёмник остаётся у транспорта.
     /// `hears_refresh` — редактор объявил поддержку `workspace/diagnostic/refresh`.
     pub fn pair(hears_refresh: bool) -> (Self, LspClientInbox) {
+        Self::pair_with_locale(hears_refresh, None)
+    }
+
+    /// Open a session with its display language.
+    pub fn pair_with_locale(
+        hears_refresh: bool,
+        locale: Option<crate::protocol::V5LspLocale>,
+    ) -> (Self, LspClientInbox) {
         let outbox = Arc::new(Outbox {
             state: Mutex::new(OutboxState {
                 items: VecDeque::new(),
@@ -163,6 +172,7 @@ impl LspClientChannel {
             }),
             arrived: Condvar::new(),
             hears_refresh,
+            locale,
         });
         (Self(Arc::clone(&outbox)), LspClientInbox(outbox))
     }
@@ -177,6 +187,11 @@ impl LspClientChannel {
     /// поэтому запросу незачем ждать анализ до своего срока.
     pub fn hears_refresh(&self) -> bool {
         self.0.hears_refresh
+    }
+
+    /// Primary locale declared by this editor at initialization.
+    pub fn locale(&self) -> Option<crate::protocol::V5LspLocale> {
+        self.0.locale
     }
 
     /// Поставить уведомление в очередь. `false` — сессия закрыта или

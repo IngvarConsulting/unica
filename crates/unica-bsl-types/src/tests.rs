@@ -138,6 +138,7 @@ fn an_applied_type_round_trips_and_answers_through_the_seam() {
                     platform: None,
                     properties: vec![AppliedProperty {
                         property: Property {
+                            description: None,
                             ru: "Валюты".into(),
                             en: "Валюты".into(),
                             types: vec![TypeRef {

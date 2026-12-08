@@ -751,9 +751,11 @@ impl CompileTransaction {
         published: &[PublishedRetainedApplyChange],
         created: &[CreatedRetainedApplyDirectory],
         removed: &[super::retained_directory::PublishedDirectoryRemoval],
-    ) -> Result<(), RetainedApplyValidationError> {
+    ) -> Result<crate::selection_evidence::PublishedRootMembers, RetainedApplyValidationError> {
+        use crate::selection_evidence::{PublishedRootMembers, SelectionMemberKind};
+        let mut root_members = PublishedRootMembers::new();
         let Some(root) = &self.retained_apply_root else {
-            return Ok(());
+            return Ok(root_members);
         };
         let mut deltas = Vec::new();
         for entry in &self.retained_apply[..self
@@ -770,12 +772,29 @@ impl CompileTransaction {
         for directory in created {
             if directory.source_participant {
                 deltas.push((directory.logical_path.clone(), Some(1)));
+                if directory.published && directory.logical_path.parent() == Some(Path::new("")) {
+                    root_members.insert(
+                        directory.name.clone(),
+                        (
+                            SelectionMemberKind::Directory,
+                            directory.directory.identity(),
+                        ),
+                    );
+                }
             }
         }
         for change in published {
             if let Some(name) = &change.recovery_name {
                 if let Ok(parent) = change.parent.path().strip_prefix(root.path()) {
                     deltas.push((parent.join(name), Some(2)));
+                    if parent.as_os_str().is_empty() && change.kind == PlannedChangeKind::Update {
+                        if let Some(recovery) = &change.displaced {
+                            root_members.insert(
+                                name.clone(),
+                                (SelectionMemberKind::RegularFile, recovery.identity()),
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -814,7 +833,7 @@ impl CompileTransaction {
                 )
             })?;
         }
-        Ok(())
+        Ok(root_members)
     }
 
     pub(super) fn bind_retained_apply_change(
@@ -1099,12 +1118,13 @@ impl CompileTransaction {
             run_retained_apply_before_post_validation_hook();
             self.validate_retained_path_spellings()
                 .map_err(|error| error.to_string())?;
-            self.validate_published_namespaces(
-                &published,
-                &created_directories,
-                &removed_directories,
-            )
-            .map_err(|error| error.to_string())?;
+            let _ = self
+                .validate_published_namespaces(
+                    &published,
+                    &created_directories,
+                    &removed_directories,
+                )
+                .map_err(|error| error.to_string())?;
             self.validate_retained_apply_read_guards()
                 .map_err(|error| error.to_string())?;
             Self::validate_removed_directories(&removed_directories)
@@ -1280,16 +1300,17 @@ impl CompileTransaction {
                 .collect::<Vec<_>>();
             self.validate_retained_path_spellings()
                 .map_err(retained_apply_validation_publication_error)?;
-            self.validate_published_namespaces(
-                &published,
-                &created_directories,
-                &removed_directories,
-            )
-            .map_err(retained_apply_validation_publication_error)?;
+            let root_members = self
+                .validate_published_namespaces(
+                    &published,
+                    &created_directories,
+                    &removed_directories,
+                )
+                .map_err(retained_apply_validation_publication_error)?;
             self.validate_retained_apply_read_guards()
                 .map_err(retained_apply_validation_publication_error)?;
             Self::validate_removed_directories(&removed_directories)?;
-            final_gate.validate_after_publication(&published_replacements)?;
+            final_gate.validate_after_publication(&published_replacements, &root_members)?;
             let mut report = CommitReport::default();
             finalize_retained_apply_recovery(&mut published, &mut report);
             Self::finalize_removed_directories(&removed_directories, &mut report);

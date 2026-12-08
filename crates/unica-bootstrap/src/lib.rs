@@ -4,6 +4,8 @@ mod host;
 mod platform;
 mod verification;
 
+pub use platform::{spawn_workspace_child, WorkspaceChild};
+
 pub use host::{
     capture_host_workspace_context, host_response_budget, host_tool_deadline,
     host_workspace_capabilities, host_workspace_environment_keys, known_client_budgets,
@@ -13,7 +15,7 @@ pub use host::{
     ResolvedWorkspace, ResponseBudget, RootsFailure, RootsFallback, WorkspaceOrigin,
     DEFAULT_RESPONSE_BUDGET, MAX_RESPONSE_BUDGET,
 };
-pub use platform::{launch_runtime, run_platform_main, RuntimeHandoff};
+pub use platform::{launch_runtime, run_platform_main, NonblockingStdoutPipe, RuntimeHandoff};
 pub use verification::verify_mcp_runtime;
 
 #[doc(hidden)]

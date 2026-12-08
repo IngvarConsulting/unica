@@ -47,12 +47,14 @@ impl V5DaemonProcessOwner {
         &mut self,
         workspace_folders: Vec<V5LspWorkspaceFolder>,
         diagnostics_refresh: bool,
+        locale: Option<unica_lsp_contract::protocol::V5LspLocale>,
         deadline: Instant,
     ) -> Result<(V5LspSessionId, V5LspOpening), V5LspExchangeError> {
         match self.lsp_exchange(
             V5ClientRequest::LspOpen {
                 workspace_folders,
                 diagnostics_refresh,
+                locale,
             },
             "lsp open",
             deadline,

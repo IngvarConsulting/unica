@@ -190,6 +190,7 @@ fn property(name: &str, types: Vec<TypeRef>, read_only: bool) -> Property {
     Property {
         ru: name.to_string(),
         en: name.to_string(),
+        description: None,
         types,
         read_only,
         contexts: Vec::new(),
@@ -395,6 +396,7 @@ impl Builder<'_> {
             method: Method {
                 ru: facts.name.clone(),
                 en: facts.name.clone(),
+                description: None,
                 variants: vec![Signature {
                     name: String::new(),
                     params,
