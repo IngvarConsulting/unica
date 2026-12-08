@@ -256,6 +256,10 @@
             {
               "op": "form.add",
               "args": "items"
+            },
+            {
+              "op": "template.add",
+              "args": "items"
             }
           ]
         }
@@ -804,6 +808,10 @@
             },
             {
               "op": "form.add",
+              "args": "items"
+            },
+            {
+              "op": "template.add",
               "args": "items"
             }
           ]
