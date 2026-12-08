@@ -457,10 +457,9 @@ pub fn plan_metadata_batch<R: MetadataPlanningRead>(
             }
             MetadataPlanKind::TemplateAdd { owner, items } => {
                 stage_template_add(
-                    reader,
+                    TemplateSource { reader, authority },
                     template_seed,
                     staged,
-                    authority,
                     owner,
                     items,
                     op_index,
@@ -474,9 +473,8 @@ pub fn plan_metadata_batch<R: MetadataPlanningRead>(
                 values,
             } => {
                 stage_template_set(
-                    reader,
+                    TemplateSource { reader, authority },
                     staged,
-                    authority,
                     owner,
                     name,
                     values,
@@ -487,9 +485,8 @@ pub fn plan_metadata_batch<R: MetadataPlanningRead>(
             }
             MetadataPlanKind::TemplateRemove { owner, name } => {
                 stage_template_remove(
-                    reader,
+                    TemplateSource { reader, authority },
                     staged,
-                    authority,
                     owner,
                     name,
                     op_index,
@@ -3261,19 +3258,25 @@ fn owner_descriptor_and_text(
     descriptor_and_text_at(staged, relative, at_path)
 }
 
-fn template_owner_and_text<R: MetadataPlanningRead>(
-    reader: &R,
-    staged: &mut ApplyProposal<'_>,
-    authority: &dyn ApplySourceAuthority,
-    owner: &MetadataAddress,
-    op_index: usize,
-) -> Result<(PathBuf, Vec<u8>, String), ApplyPlanError> {
-    if !authority.source_kind().is_external() {
-        return owner_descriptor_and_text(staged, authority, owner, op_index);
+struct TemplateSource<'a, R> {
+    reader: &'a R,
+    authority: &'a dyn ApplySourceAuthority,
+}
+
+impl<R: MetadataPlanningRead> TemplateSource<'_, R> {
+    fn owner_and_text(
+        &self,
+        staged: &mut ApplyProposal<'_>,
+        owner: &MetadataAddress,
+        op_index: usize,
+    ) -> Result<(PathBuf, Vec<u8>, String), ApplyPlanError> {
+        if !self.authority.source_kind().is_external() {
+            return owner_descriptor_and_text(staged, self.authority, owner, op_index);
+        }
+        let at = format!("ops[{op_index}].args.at");
+        let relative = self.reader.external_write_descriptor(staged, owner, &at)?;
+        descriptor_and_text_at(staged, relative, at)
     }
-    let at = format!("ops[{op_index}].args.at");
-    let relative = reader.external_write_descriptor(staged, owner, &at)?;
-    descriptor_and_text_at(staged, relative, at)
 }
 
 fn descriptor_and_text_at(
@@ -3314,18 +3317,18 @@ fn bom_bytes(text: &str) -> Vec<u8> {
 }
 
 fn stage_template_add<R: MetadataPlanningRead>(
-    reader: &R,
+    source: TemplateSource<'_, R>,
     template_seed: crate::child_resources::TemplateSeedEmitters,
     staged: &mut ApplyProposal<'_>,
-    authority: &dyn ApplySourceAuthority,
     owner: &MetadataAddress,
     items: &[(String, unica_metadata::MetaTemplateKind)],
     op_index: usize,
     provisional: &mut Vec<ProvisionalApplyEffect>,
 ) -> Result<(), ApplyPlanError> {
+    let authority = source.authority;
     use unica_metadata::MetaTemplateKind;
     let (owner_relative, owner_preimage, owner_source) =
-        template_owner_and_text(reader, staged, authority, owner, op_index)?;
+        source.owner_and_text(staged, owner, op_index)?;
     if unica_source_designer::extension_mode::descriptor_is_borrowed(&owner_preimage) {
         unica_source_designer::extension_mode::admit_extension_operation(
             staged,
@@ -3494,18 +3497,17 @@ fn stage_template_add<R: MetadataPlanningRead>(
 }
 
 fn stage_template_set<R: MetadataPlanningRead>(
-    reader: &R,
+    source: TemplateSource<'_, R>,
     staged: &mut ApplyProposal<'_>,
-    authority: &dyn ApplySourceAuthority,
     owner: &MetadataAddress,
     name: &str,
     values: &Map<String, Value>,
     op_index: usize,
     provisional: &mut Vec<ProvisionalApplyEffect>,
 ) -> Result<(), ApplyPlanError> {
+    let authority = source.authority;
     let at_path = format!("ops[{op_index}].args.at");
-    let (owner_relative, _, owner_source) =
-        template_owner_and_text(reader, staged, authority, owner, op_index)?;
+    let (owner_relative, _, owner_source) = source.owner_and_text(staged, owner, op_index)?;
     let owner_source = unica_xml_format::prefix_form::PrefixForm::normalize(&owner_source)
         .map_err(|message| {
             ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(at_path.clone())
@@ -3658,10 +3660,9 @@ fn stage_template_set<R: MetadataPlanningRead>(
                 .at_path(at_path.clone())
             })?;
         }
-        let text = template_form.restore(&text).map_err(|message| {
+        template_form.restore(&text).map_err(|message| {
             ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(at_path.clone())
-        })?;
-        text
+        })?
     };
     let postimage = unica_source_designer::registration::preserve_descriptor_image(
         &preimage,
@@ -3729,14 +3730,14 @@ fn emptied_child_objects_edit(
 }
 
 fn stage_template_remove<R: MetadataPlanningRead>(
-    reader: &R,
+    source: TemplateSource<'_, R>,
     staged: &mut ApplyProposal<'_>,
-    authority: &dyn ApplySourceAuthority,
     owner: &MetadataAddress,
     name: &str,
     op_index: usize,
     provisional: &mut Vec<ProvisionalApplyEffect>,
 ) -> Result<(), ApplyPlanError> {
+    let authority = source.authority;
     let at_path = format!("ops[{op_index}].args.at");
     unica_source_designer::registration::require_untouched_staged_state(
         staged,
@@ -3744,7 +3745,7 @@ fn stage_template_remove<R: MetadataPlanningRead>(
         &at_path,
     )?;
     let (owner_relative, owner_preimage, owner_source) =
-        template_owner_and_text(reader, staged, authority, owner, op_index)?;
+        source.owner_and_text(staged, owner, op_index)?;
     let owner_source = owner_source.trim_start_matches('\u{feff}').to_string();
     let templates_dir = owner_relative.with_extension("").join("Templates");
     let descriptor_relative = templates_dir.join(format!("{name}.xml"));

@@ -558,7 +558,7 @@ impl PropertiesSite {
                 && owner.name().is_some()
                 && owner.kind() == crate::source_creation::anchor(source_kind)
             {
-                let kind = crate::site::external_header_attribute_profile(owner.kind())?;
+                let kind = crate::site::external_member_profile(owner.kind())?;
                 return Some(Self::Metadata { kind, source_kind });
             }
         }
