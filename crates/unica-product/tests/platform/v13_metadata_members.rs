@@ -1,4 +1,6 @@
 use super::*;
+#[path = "remove_roots.rs"]
+mod remove_roots;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 

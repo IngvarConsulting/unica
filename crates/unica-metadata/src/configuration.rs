@@ -212,6 +212,84 @@ pub fn mobile_functionality_default(name: &str) -> bool {
     matches!(name, "Biometrics" | "OSBackup")
 }
 
+/// Every form slot `form.set` writes: the contract key and its Platform XML
+/// element.
+pub const FORM_SLOTS: [(&str, &str); 40] = [
+    ("defaultObjectForm", "DefaultObjectForm"),
+    ("defaultFolderForm", "DefaultFolderForm"),
+    ("defaultListForm", "DefaultListForm"),
+    ("defaultChoiceForm", "DefaultChoiceForm"),
+    ("defaultFolderChoiceForm", "DefaultFolderChoiceForm"),
+    ("defaultRecordForm", "DefaultRecordForm"),
+    ("defaultForm", "DefaultForm"),
+    ("defaultSettingsForm", "DefaultSettingsForm"),
+    ("defaultVariantForm", "DefaultVariantForm"),
+    ("defaultSaveForm", "DefaultSaveForm"),
+    ("defaultLoadForm", "DefaultLoadForm"),
+    ("auxiliaryObjectForm", "AuxiliaryObjectForm"),
+    ("auxiliaryFolderForm", "AuxiliaryFolderForm"),
+    ("auxiliaryListForm", "AuxiliaryListForm"),
+    ("auxiliaryChoiceForm", "AuxiliaryChoiceForm"),
+    ("auxiliaryFolderChoiceForm", "AuxiliaryFolderChoiceForm"),
+    ("auxiliaryRecordForm", "AuxiliaryRecordForm"),
+    ("auxiliaryForm", "AuxiliaryForm"),
+    ("auxiliarySettingsForm", "AuxiliarySettingsForm"),
+    ("auxiliarySaveForm", "AuxiliarySaveForm"),
+    ("auxiliaryLoadForm", "AuxiliaryLoadForm"),
+    // From 8.5.1 (format 2.21): the slot of a report kind a later line adds.
+    ("auxiliaryVariantForm", "AuxiliaryVariantForm"),
+    // The configuration root: its default forms, and from 8.5.1 its
+    // auxiliary ones, name forms of the set.
+    ("defaultReportForm", "DefaultReportForm"),
+    ("defaultReportVariantForm", "DefaultReportVariantForm"),
+    ("defaultReportSettingsForm", "DefaultReportSettingsForm"),
+    (
+        "defaultDynamicListSettingsForm",
+        "DefaultDynamicListSettingsForm",
+    ),
+    ("defaultSearchForm", "DefaultSearchForm"),
+    (
+        "defaultDataHistoryChangeHistoryForm",
+        "DefaultDataHistoryChangeHistoryForm",
+    ),
+    (
+        "defaultDataHistoryVersionDataForm",
+        "DefaultDataHistoryVersionDataForm",
+    ),
+    (
+        "defaultDataHistoryVersionDifferencesForm",
+        "DefaultDataHistoryVersionDifferencesForm",
+    ),
+    (
+        "defaultCollaborationSystemUsersChoiceForm",
+        "DefaultCollaborationSystemUsersChoiceForm",
+    ),
+    ("defaultConstantsForm", "DefaultConstantsForm"),
+    ("auxiliaryReportForm", "AuxiliaryReportForm"),
+    ("auxiliaryReportVariantForm", "AuxiliaryReportVariantForm"),
+    ("auxiliaryReportSettingsForm", "AuxiliaryReportSettingsForm"),
+    (
+        "auxiliaryDynamicListSettingsForm",
+        "AuxiliaryDynamicListSettingsForm",
+    ),
+    (
+        "auxiliaryDataHistoryChangeHistoryForm",
+        "AuxiliaryDataHistoryChangeHistoryForm",
+    ),
+    (
+        "auxiliaryDataHistoryVersionDataForm",
+        "AuxiliaryDataHistoryVersionDataForm",
+    ),
+    (
+        "auxiliaryDataHistoryVersionDifferencesForm",
+        "AuxiliaryDataHistoryVersionDifferencesForm",
+    ),
+    (
+        "auxiliaryCollaborationSystemUsersChoiceForm",
+        "AuxiliaryCollaborationSystemUsersChoiceForm",
+    ),
+];
+
 /// The form slots of a configuration root in the order the platform writes
 /// them; the auxiliary ones exist from 8.5.1.
 pub const ROOT_FORM_SLOTS: &[&str] = &[

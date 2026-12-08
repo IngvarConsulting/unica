@@ -1282,12 +1282,31 @@ fn stage_object_remove<R: MetadataPlanningRead>(
     let files = staged
         .enumerate_tree(Path::new(""))
         .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?;
-    let (metadata_search, code_search) =
+    let (mut metadata_search, code_search) =
         meta_remove_searches(kind, name, layout.directory, &descriptor_preimage).map_err(
             |message| {
                 ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(&at_path)
             },
         )?;
+    if NodeKind::parse(kind).is_ok_and(unica_metadata::applicability::tracks_removal_reference_ids)
+    {
+        metadata_search.owned_references =
+            crate::remove::OwnedRemovalReferences::read(kind, name, &descriptor_preimage, |form| {
+                let path = PathBuf::from(layout.directory)
+                    .join(name)
+                    .join("Forms")
+                    .join(format!("{form}.xml"));
+                staged
+                    .read(&path)
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| {
+                        format!("the descriptor for {qualified}.Form.{form} was not found")
+                    })
+            })
+            .map_err(|error| {
+                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, error).at_path(&at_path)
+            })?;
+    }
     let source_set = authority.source_set_name();
     let removed = format!("{source_set}:{}", target.as_str());
     let mut metadata_references = Vec::new();
@@ -1308,7 +1327,7 @@ fn stage_object_remove<R: MetadataPlanningRead>(
             })
             .collect::<Vec<_>>();
         let check_slots = !dedicated_slots.is_empty();
-        if check_slots || !properties.is_empty() {
+        if check_slots || !properties.is_empty() || !metadata_search.owned_references.is_empty() {
             let root = staged
                 .read(Path::new("Configuration.xml"))
                 .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?;
@@ -1323,6 +1342,16 @@ fn stage_object_remove<R: MetadataPlanningRead>(
                         ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
                             .at_path(&at_path)
                     })?;
+                if configuration
+                    .parent_element()
+                    .is_some_and(|node| metadata_search.owned_references.duplicate_owner(node))
+                {
+                    return Err(ApplyPlanError::new(
+                        ApplyPlanErrorKind::InvalidSource,
+                        format!("a metadata UUID of {qualified} is also declared by Configuration"),
+                    )
+                    .at_path(&at_path));
+                }
                 if check_slots {
                     let invalid = |message| {
                         ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
@@ -1353,6 +1382,23 @@ fn stage_object_remove<R: MetadataPlanningRead>(
                     );
                 }
                 let folded = qualified.to_lowercase();
+                for (form, uuid) in metadata_search.owned_references.forms() {
+                    let slots = crate::configuration_references::blocking_removal_slots(
+                        configuration,
+                        NodeKind::CommonForm,
+                        form,
+                        &uuid.to_string(),
+                    )
+                    .map_err(|error| {
+                        ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, error)
+                            .at_path(&at_path)
+                    })?;
+                    metadata_references.extend(
+                        slots
+                            .into_iter()
+                            .map(|slot| format!("`{source_set}:Configuration` → {slot}")),
+                    );
+                }
                 let names_target = |reference: &String| reference.to_lowercase() == folded;
                 for property in properties {
                     let referenced = if property.kind() == DescriptorPropertyKind::Reference {
@@ -1474,7 +1520,12 @@ fn stage_object_remove<R: MetadataPlanningRead>(
                 ("HomePageWorkArea", "CommonForm" | "Role", Some(uuid)) => {
                     crate::remove::remove_home_page_assignments(&text, &qualified, Some(uuid))
                 }
-                _ => remove_composition_entries(&text, rules, &qualified),
+                _ => remove_composition_entries(
+                    &text,
+                    rules,
+                    &qualified,
+                    &metadata_search.owned_references,
+                ),
             };
             let (updated, removed_entries) = result.map_err(|error| {
                 ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, error).at_path(&at_path)
@@ -1595,6 +1646,7 @@ fn stage_object_remove<R: MetadataPlanningRead>(
             reader.removal_observations(),
             &subsystems_dir,
             target.as_str(),
+            &metadata_search.owned_references,
             &mut replacements,
             &mut reads,
         )

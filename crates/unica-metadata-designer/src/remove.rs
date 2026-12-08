@@ -1,10 +1,14 @@
 //! Bounded metadata reference/subsystem removal planning over issued read observations.
+mod owned_references;
 use memchr::memmem;
+pub use owned_references::OwnedRemovalReferences;
 use roxmltree::{Document, Node};
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use unica_address::address::NodeKind;
 use unica_source_contract::discovery::{DiscoveryMetadata, FollowMode, ProjectDiscoveryRead};
 use unica_source_designer::read::{file_stem_string, read_utf8_sig_snapshot, relative_display};
 
@@ -161,9 +165,19 @@ pub fn remove_composition_entries(
     xml_text: &str,
     rules: &[CompositionRule],
     qualified_object_name: &str,
+    owned: &OwnedRemovalReferences,
 ) -> Result<(String, usize), String> {
     let document =
         Document::parse(xml_text).map_err(|error| format!("XML parse error: {error}"))?;
+    if !owned.is_empty()
+        && document
+            .descendants()
+            .any(|node| owned.duplicate_owner(node))
+    {
+        return Err(format!(
+            "a metadata UUID of {qualified_object_name} is also declared by another object"
+        ));
+    }
     let child_prefix = format!("{qualified_object_name}.");
     let names_object = |value: &str| {
         let value = value.trim();
@@ -180,21 +194,35 @@ pub fn remove_composition_entries(
                             .is_some_and(|element| element.tag_name().name() == parent)
                     })
                     && match rule.key {
-                        CompositionKey::Text => node.text().is_some_and(names_object),
-                        CompositionKey::Attribute(name) => {
-                            node.attribute(name).is_some_and(names_object)
-                        }
+                        CompositionKey::Text => scalar_text(*node),
+                        CompositionKey::Attribute(name) => node.attribute(name).map(Cow::Borrowed),
                         CompositionKey::Child(name) => node
                             .children()
                             .find(|child| child.is_element() && child.tag_name().name() == name)
-                            .and_then(|child| child.text())
-                            .is_some_and(names_object),
+                            .and_then(scalar_text),
                     }
+                    .is_some_and(|key| owned.lists(*node, &key, names_object(&key)))
             })
         })
         .map(|node| node.range())
         .collect::<Vec<_>>();
     Ok(remove_entry_ranges(xml_text, ranges))
+}
+
+/// The XML simple value can span text, CDATA, comments and instructions.
+fn scalar_text<'a>(node: Node<'a, '_>) -> Option<Cow<'a, str>> {
+    if node.children().any(|n| n.is_element()) {
+        return None;
+    }
+    let mut parts = node
+        .children()
+        .filter(Node::is_text)
+        .filter_map(|n| n.text());
+    let mut value = Cow::Borrowed(parts.next()?);
+    for part in parts {
+        value.to_mut().push_str(part);
+    }
+    Some(value)
 }
 
 fn remove_entry_ranges(xml_text: &str, mut ranges: Vec<std::ops::Range<usize>>) -> (String, usize) {
@@ -527,6 +555,7 @@ pub fn plan_meta_remove_subsystem_replacements(
     hooks: RemoveObservationHooks,
     dir: &Path,
     qualified_object_name: &str,
+    owned: &OwnedRemovalReferences,
     replacements: &mut Vec<MetaRemoveSubsystemReplacement>,
     descriptor_reads: &mut Vec<MetaRemoveTextRead>,
 ) -> Result<(), String> {
@@ -537,6 +566,7 @@ pub fn plan_meta_remove_subsystem_replacements(
         hooks,
         dir,
         qualified_object_name,
+        owned,
         replacements,
         descriptor_reads,
         0,
@@ -555,6 +585,7 @@ pub fn plan_meta_remove_subsystem_replacements_bounded(
     hooks: RemoveObservationHooks,
     dir: &Path,
     qualified_object_name: &str,
+    owned: &OwnedRemovalReferences,
     replacements: &mut Vec<MetaRemoveSubsystemReplacement>,
     descriptor_reads: &mut Vec<MetaRemoveTextRead>,
     depth: usize,
@@ -594,8 +625,12 @@ pub fn plan_meta_remove_subsystem_replacements_bounded(
 
     for path in descriptors {
         let snapshot = read_utf8_sig_snapshot(reader, &path)?;
-        let (updated, removed_references) =
-            remove_composition_entries(&snapshot.text, SUBSYSTEM_CONTENT, qualified_object_name)?;
+        let (updated, removed_references) = remove_composition_entries(
+            &snapshot.text,
+            SUBSYSTEM_CONTENT,
+            qualified_object_name,
+            owned,
+        )?;
         descriptor_reads.push(MetaRemoveTextRead {
             path: path.clone(),
             raw: snapshot.raw.clone(),
@@ -632,6 +667,7 @@ pub fn plan_meta_remove_subsystem_replacements_bounded(
                         hooks,
                         &child_dir,
                         qualified_object_name,
+                        owned,
                         replacements,
                         descriptor_reads,
                         depth + 1,
@@ -737,6 +773,15 @@ pub(crate) fn meta_remove_searches(
     );
 
     code_patterns.extend(query_patterns.iter().cloned());
+    if NodeKind::parse(kind).is_ok_and(unica_metadata::applicability::tracks_removal_reference_ids)
+    {
+        code_patterns.extend(
+            unica_address::source_target::metadata_collection_names(kind)
+                .unwrap_or_default()
+                .iter()
+                .map(|collection| format!("{collection}.{name}")),
+        );
+    }
     if kind == "CommonTemplate" {
         // Code takes a common template by its name in a string; in XML the
         // same text is not a reference.
@@ -867,6 +912,7 @@ pub fn meta_remove_ru_derived_type_names(
     ru_kind_spellings: &[&str],
 ) -> Vec<String> {
     match derived {
+        "QueueMessage" => return vec!["ОчередьСообщение".into()],
         "Characteristic" => return vec!["Характеристика".to_string()],
         "BusinessProcessRoutePointRef" => {
             return vec!["ТочкаМаршрутаБизнесПроцессаСсылка".to_string()]
@@ -1013,7 +1059,7 @@ pub fn meta_remove_references(
     }
     let property_of_file = file_stem_string(relative);
     let Ok(document) = Document::parse(text.trim_start_matches('\u{feff}')) else {
-        if patterns.mentioned_in(text) {
+        if patterns.mentioned_in(text) || search.owned_references.may_mention_uuid(text) {
             found.push(MetaRemoveReference::Metadata {
                 at: format!("{source_set}:{owner}"),
                 property: property_of_file,
@@ -1060,6 +1106,13 @@ pub fn meta_remove_references(
             }
             continue;
         }
+        if descriptor && search.owned_references.duplicate_owner(node) {
+            found.push(MetaRemoveReference::Metadata {
+                at: nested_referrer(source_set, &owner, node),
+                property: "metadata UUID is also declared by this object".to_string(),
+            });
+            continue;
+        }
         let named = if node.is_text() {
             node.text()
                 .is_some_and(|value| patterns.mentioned_in(value))
@@ -1067,7 +1120,7 @@ pub fn meta_remove_references(
             node.attributes()
                 .any(|attribute| patterns.mentioned_in(attribute.value()))
         };
-        if !named {
+        if !named && !search.owned_references.blocks(node) {
             continue;
         }
         let reference = if descriptor {
@@ -1324,6 +1377,7 @@ pub struct MetaRemoveSearch {
     patterns: MetaRemovePatterns,
     bsl_patterns: MetaRemovePatterns,
     query_patterns: MetaRemovePatterns,
+    pub(crate) owned_references: OwnedRemovalReferences,
 }
 
 impl MetaRemoveSearch {
@@ -1346,6 +1400,7 @@ impl MetaRemoveSearch {
             patterns: MetaRemovePatterns::new(patterns),
             bsl_patterns: MetaRemovePatterns::for_bsl(patterns),
             query_patterns: MetaRemovePatterns::new(query_patterns),
+            owned_references: OwnedRemovalReferences::default(),
         }
     }
 
@@ -1360,6 +1415,11 @@ impl MetaRemoveSearch {
         };
         let bytes = text.as_bytes();
         name.find(bytes).is_some()
+            || self.owned_references.may_mention_uuid(text)
+            || (!self.owned_references.is_empty()
+                && (memmem::find(bytes, b"<!--").is_some()
+                    || memmem::find(bytes.strip_prefix(b"<?xml ").unwrap_or(bytes), b"<?")
+                        .is_some()))
             || memmem::find(bytes, b"&#").is_some()
             || memmem::find(bytes, b"<![CDATA[").is_some()
     }
@@ -1746,7 +1806,8 @@ mod tests {
         ] {
             let (rules, _) = meta_remove_composition(Path::new(path)).unwrap();
             let (updated, removed) =
-                remove_composition_entries(text, rules, "CommandGroup.Группа").unwrap();
+                remove_composition_entries(text, rules, "CommandGroup.Группа", &Default::default())
+                    .unwrap();
             assert_eq!(removed, 3, "{path}");
             assert_eq!(
                 updated,
