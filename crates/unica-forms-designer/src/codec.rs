@@ -21,6 +21,7 @@ use unica_source_designer::roots::root_version_literal;
 use unica_xml_format::text::*;
 use unica_xml_format::text::{form_edit_line_indent, form_edit_line_indent_at};
 
+mod attribute_properties;
 pub(crate) mod attribute_remove;
 mod command_composition;
 mod command_properties;
@@ -714,8 +715,14 @@ fn form_validate_events_inner(
                 .then(|| form_validation_child_text(owner_node, "DataPath"))
                 .flatten();
             let owner_events = check.owner_events(&self.context, owner, data_path.as_deref());
-            let message = match foreign_handler_signature(owner_events, binding.name, &parameters.iter().map(|parameter| (parameter.0.as_str(),parameter.1)).collect::<Vec<_>>())
-            {
+            let message = match foreign_handler_signature(
+                owner_events,
+                binding.name,
+                &parameters
+                    .iter()
+                    .map(|parameter| (parameter.0.as_str(), parameter.1))
+                    .collect::<Vec<_>>(),
+            ) {
                 None => return,
                 Some(HandlerSignatureFinding::ForeignEvent {
                     bound_ru,
@@ -1444,22 +1451,40 @@ pub(crate) fn form_columns<'a, 'input>(
     }
 }
 
-fn form_info_attributes(attrs: roxmltree::Node<'_, '_>) -> Vec<FormInfoAttribute> {
-    form_children(attrs, "Attribute")
+fn form_info_attributes(
+    root: roxmltree::Node<'_, '_>,
+    attribute_limits: &mut Vec<String>,
+) -> Vec<FormInfoAttribute> {
+    let attributes = attribute_properties::declarations(root, attribute_limits)
         .into_iter()
         .map(|attr| {
-            let type_name = crate::column_add::observed_value_table_type(attr).or_else(|| {
-                form_child(attr, "Type")
-                    .map(form_format_type)
-                    .and_then(form_info_optional)
-                    // The display formatter alone does not prove the table's
-                    // namespace or complete type shape for column creation.
-                    .filter(|type_name| type_name != "ValueTable")
+            let mut properties = attribute_properties::read_common(attr);
+            let is_main = attribute_properties::read_main(attr, &mut properties.property_limits);
+            (attr, properties, is_main)
+        })
+        .collect::<Vec<_>>();
+    // A damaged marker can designate another main attribute. Only a single
+    // true marker with every other declaration known non-main proves ownership.
+    let unique_main = attribute_limits.is_empty()
+        && attributes
+            .iter()
+            .filter(|(_, _, main)| *main != Some(false))
+            .count()
+            == 1;
+    attributes
+        .into_iter()
+        .map(|(attr, mut data_properties, is_main)| {
+            let limits = &mut data_properties.property_limits;
+            let type_name = attribute_properties::read_type(attr, limits);
+            let dynamic_list = (type_name.is_some() && dynamic_list::is_dynamic_list(attr))
+                .then(|| dynamic_list::read(attr));
+            let is_value_list = type_name.as_deref().is_some_and(|shown| {
+                attribute_properties::is_value_list(attr, shown == "ValueList", limits)
             });
-            let dynamic_list =
-                dynamic_list::is_dynamic_list(attr).then(|| dynamic_list::read(attr));
             let type_name = if dynamic_list.is_some() {
                 Some("DynamicList".to_string())
+            } else if is_value_list {
+                Some("ValueList".to_string())
             } else {
                 type_name
             };
@@ -1478,29 +1503,41 @@ fn form_info_attributes(attrs: roxmltree::Node<'_, '_>) -> Vec<FormInfoAttribute
                     .map(|columns| {
                         form_children(columns, "Column")
                             .into_iter()
-                            .map(|column| FormInfoColumn {
-                                localized: form_localized_properties(column, &[("Title", "title")]),
-                                parent_type: crate::column_type::observed_parent_type(column),
-                                name: column.attribute("name").unwrap_or("").to_string(),
-                                type_name: form_child(column, "Type")
-                                    .map(form_format_type)
-                                    .and_then(form_info_optional),
-                            })
+                            .map(|column| attribute_properties::read_column(column, None))
                             .collect()
                     })
                     .unwrap_or_default()
             } else {
                 Vec::new()
             };
+            let saved_data = attribute_properties::read_saved_data(attr, limits);
+            let use_always = attribute_properties::read_fields(attr, "UseAlways", limits);
+            let save = attribute_properties::read_fields(attr, "Save", limits);
+            let value_list = if is_value_list {
+                attribute_properties::read_value_list(attr, limits)
+            } else {
+                None
+            };
+            let additional_columns = attribute_properties::read_additional_columns(
+                attr,
+                unique_main && is_main == Some(true),
+                limits,
+            );
             FormInfoAttribute {
                 localized: form_localized_properties(attr, &[("Title", "title")]),
                 name: attr.attribute("name").unwrap_or("").to_string(),
                 type_name,
-                is_main: form_child_text(attr, "MainAttribute").as_deref() == Some("true"),
+                is_main,
                 main_table,
                 dynamic_list,
                 columns_issue,
                 columns,
+                additional_columns,
+                data_properties,
+                saved_data,
+                use_always,
+                save,
+                value_list,
             }
         })
         .collect()
@@ -1548,9 +1585,7 @@ pub fn parse_form_attributes_xml(text: &str) -> Result<Vec<FormInfoAttribute>, S
         .map_err(|error| format!("Form XML parse error: {error}"))?;
     let root = doc.root_element();
     require_form_root(root)?;
-    Ok(form_child(root, "Attributes")
-        .map(form_info_attributes)
-        .unwrap_or_default())
+    Ok(form_info_attributes(root, &mut Vec::new()))
 }
 
 pub fn parse_form_event_evidence_xml(
@@ -1609,6 +1644,8 @@ pub fn parse_form_info_xml(
         Vec::new()
     };
     let event_evidence = form_event_evidence_from_root(root, platform_line);
+    let mut attribute_limits = Vec::new();
+    let attributes = form_info_attributes(root, &mut attribute_limits);
     let mut limits = Vec::new();
     Ok(FormInfoData {
         name: form_name,
@@ -1626,9 +1663,8 @@ pub fn parse_form_info_xml(
         auto_command_bar,
         command_bar_location,
         elements: event_evidence.elements,
-        attributes: form_child(root, "Attributes")
-            .map(form_info_attributes)
-            .unwrap_or_default(),
+        attributes,
+        attribute_limits,
         parameters: form_child(root, "Parameters")
             .map(form_info_parameters)
             .unwrap_or_default(),
@@ -10762,15 +10798,21 @@ mod export_format_descriptor_tests {
         for (version, corpus) in [
             (
                 "2.20",
-                include_str!("../../../tests/fixtures/formats/platform_xml/2.20/all_kinds/src/DataProcessors/Обработка/Forms/Форма.xml"),
+                include_str!(
+                    "../../../tests/fixtures/formats/platform_xml/2.20/all_kinds/src/DataProcessors/Обработка/Forms/Форма.xml"
+                ),
             ),
             (
                 "2.21",
-                include_str!("../../../tests/fixtures/formats/platform_xml/2.21/all_kinds/src/DataProcessors/Обработка/Forms/Форма.xml"),
+                include_str!(
+                    "../../../tests/fixtures/formats/platform_xml/2.21/all_kinds/src/DataProcessors/Обработка/Forms/Форма.xml"
+                ),
             ),
             (
                 "2.22",
-                include_str!("../../../tests/fixtures/formats/platform_xml/2.22/all_kinds/src/DataProcessors/Обработка/Forms/Форма.xml"),
+                include_str!(
+                    "../../../tests/fixtures/formats/platform_xml/2.22/all_kinds/src/DataProcessors/Обработка/Forms/Форма.xml"
+                ),
             ),
         ] {
             let written = super::form_add_metadata_xml(
@@ -10800,15 +10842,21 @@ mod export_format_content_tests {
         for (version, corpus) in [
             (
                 "2.20",
-                include_str!("../../../tests/fixtures/formats/platform_xml/2.20/all_kinds/src/Catalogs/Валюты/Forms/ФормаЭлемента/Ext/Form.xml"),
+                include_str!(
+                    "../../../tests/fixtures/formats/platform_xml/2.20/all_kinds/src/Catalogs/Валюты/Forms/ФормаЭлемента/Ext/Form.xml"
+                ),
             ),
             (
                 "2.21",
-                include_str!("../../../tests/fixtures/formats/platform_xml/2.21/all_kinds/src/Catalogs/Валюты/Forms/ФормаЭлемента/Ext/Form.xml"),
+                include_str!(
+                    "../../../tests/fixtures/formats/platform_xml/2.21/all_kinds/src/Catalogs/Валюты/Forms/ФормаЭлемента/Ext/Form.xml"
+                ),
             ),
             (
                 "2.22",
-                include_str!("../../../tests/fixtures/formats/platform_xml/2.22/all_kinds/src/Catalogs/Валюты/Forms/ФормаЭлемента/Ext/Form.xml"),
+                include_str!(
+                    "../../../tests/fixtures/formats/platform_xml/2.22/all_kinds/src/Catalogs/Валюты/Forms/ФормаЭлемента/Ext/Form.xml"
+                ),
             ),
         ] {
             let added = super::form_add_content_xml("Catalog", "Валюты", "Item", version).unwrap();
