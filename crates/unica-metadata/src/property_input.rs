@@ -74,6 +74,10 @@ pub enum PropertiesIntent {
     ExternalDataSource(crate::external_data_source::Changes),
     DocumentNumerator(crate::document_numerator::DocumentNumeratorChanges),
     Metadata(MetaPropertyChanges),
+    ReportVariantsStorage {
+        target: unica_address::source_target::MetadataAddress,
+        properties: Option<MetaPropertyChanges>,
+    },
     LanguageCode {
         code: String,
         comment: Option<String>,
@@ -641,6 +645,17 @@ impl<'a> PropertyArgumentReader<'a> {
     }
 }
 
+/// A report's VariantsStorage names one local, top-level SettingsStorage.
+pub fn report_variants_storage_reference(
+    value: &str,
+) -> Option<unica_address::source_target::MetadataAddress> {
+    let name = value.strip_prefix("SettingsStorage.")?;
+    if !crate::identifier::is_1c_identifier(name) {
+        return None;
+    }
+    unica_address::source_target::MetadataAddress::parse_logical(value).ok()
+}
+
 pub fn decode_properties(
     operation: PropertiesOperation,
     site: PropertiesSite,
@@ -823,13 +838,33 @@ fn decode_with_contract(
                 PropertiesSite::Metadata { kind, .. } => {
                     // Preserve Metadata's existing conversion diagnostics and
                     // structured Type model, then verify the shared shape.
-                    let changes =
-                        parse_property_changes(values_reader.object, kind).map_err(|error| {
+                    let parse = |values| {
+                        parse_property_changes(values, kind).map_err(|error| {
                             invalid(
                                 format!("{path}.{}", error.field.as_deref().unwrap_or("values")),
                                 error.message,
                             )
-                        })?;
+                        })
+                    };
+                    let variants_storage = if site.writes_report_variants_storage() {
+                        values_reader.field("VariantsStorage", false)?.map(|value| {
+                            value.as_str().and_then(report_variants_storage_reference).ok_or_else(|| {
+                                invalid(format!("{values_path}.VariantsStorage"),
+                                    "VariantsStorage must name SettingsStorage.<Name> in the same configuration")
+                            })
+                        }).transpose()?
+                    } else {
+                        None
+                    };
+                    let changes = if variants_storage.is_some() {
+                        let mut other_properties = values_reader.object.clone();
+                        other_properties.remove("VariantsStorage");
+                        (!other_properties.is_empty())
+                            .then(|| parse(&other_properties))
+                            .transpose()?
+                    } else {
+                        Some(parse(values_reader.object)?)
+                    };
                     for spec in METADATA_PROPERTY_SPECS
                         .iter()
                         .filter(|spec| spec.allowed_kinds.contains(&kind))
@@ -842,7 +877,15 @@ fn decode_with_contract(
                             spec.value_kind == MetaPropertyValueKind::UnsignedInteger,
                         )?;
                     }
-                    PropertiesIntent::Metadata(changes)
+                    match variants_storage {
+                        Some(target) => PropertiesIntent::ReportVariantsStorage {
+                            target,
+                            properties: changes,
+                        },
+                        None => PropertiesIntent::Metadata(
+                            changes.expect("ordinary metadata changes were decoded"),
+                        ),
+                    }
                 }
                 PropertiesSite::Language => {
                     let comment = values_reader.string(DescriptorProperty::Comment)?;
@@ -1035,9 +1078,56 @@ mod tests {
     use super::*;
     use crate::{MetaPropertyKey, MetaPropertyValue, MetadataKind, MetadataTypeVariant};
     use serde_json::json;
+    use unica_source_contract::SourceSetKind;
 
     fn decode(site: PropertiesSite, args: Value) -> DecodeResult<PropertiesIntent> {
         decode_properties(PropertiesOperation::Set, site, &args, "ops[7].args")
+    }
+
+    /// rule: INV.SOURCE.METADATA-NODE-PROPERTIES
+    #[test]
+    fn variants_storage_contract_is_local_to_configuration_reports() {
+        let site = |kind, source_kind| PropertiesSite::Metadata { kind, source_kind };
+        let report = site(MetadataKind::Report, SourceSetKind::Configuration);
+        let valid =
+            json!({"values":{"VariantsStorage":"SettingsStorage.Варианты","Comment":"Together"}});
+        let decision = decode(report, valid.clone()).unwrap();
+        let PropertiesIntent::ReportVariantsStorage { target, properties } = decision else {
+            panic!("expected a typed report storage change");
+        };
+        assert_eq!(target.as_str(), "SettingsStorage.Варианты");
+        assert_eq!(
+            properties.unwrap().entries(),
+            &[(
+                MetaPropertyKey::Comment,
+                MetaPropertyValue::String("Together".to_string())
+            )]
+        );
+
+        for site in [
+            site(MetadataKind::Catalog, SourceSetKind::Configuration),
+            site(MetadataKind::Report, SourceSetKind::Extension),
+            site(MetadataKind::Report, SourceSetKind::ExternalReport),
+        ] {
+            assert!(
+                PropertiesOperation::Set.contract(site).schema["properties"]["values"]
+                    ["properties"]
+                    .get("VariantsStorage")
+                    .is_none()
+            );
+            assert!(decode(site, valid.clone()).is_err());
+        }
+        for invalid in [
+            json!(false),
+            json!(""),
+            json!("Catalog.Варианты"),
+            json!("other:SettingsStorage.Варианты"),
+            json!("SettingsStorage.One.Form.Child"),
+        ] {
+            let refusal =
+                decode(report, json!({"values":{"VariantsStorage":invalid}})).unwrap_err();
+            assert_eq!(refusal.path, "ops[7].args.values.VariantsStorage");
+        }
     }
 
     /// rule: INV.SOURCE.LOCALIZED-STRING-NSTR

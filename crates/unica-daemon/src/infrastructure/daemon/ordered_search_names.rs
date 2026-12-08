@@ -20,6 +20,7 @@ pub(super) enum OrderedNames {
         // runs on cancellation/error. Drop the reader before its directory.
         reader: BufReader<File>,
         forward: u64,
+        reader_at_forward: bool,
         backward: u64,
         end: u64,
         _temporary: tempfile::TempDir,
@@ -40,13 +41,14 @@ fn write_name(writer: &mut impl Write, name: &OsStr) -> io::Result<()> {
     writer.write_all(&length.to_le_bytes())
 }
 
-fn read_name(reader: &mut impl Read) -> io::Result<Option<OsString>> {
+fn read_name(reader: &mut impl Read) -> io::Result<Option<(OsString, u64)>> {
     let mut length = [0; 8];
     if reader.read(&mut length[..1])? == 0 {
         return Ok(None);
     }
     reader.read_exact(&mut length[1..])?;
-    let size = usize::try_from(u64::from_le_bytes(length)).map_err(io::Error::other)?;
+    let payload_bytes = u64::from_le_bytes(length);
+    let size = usize::try_from(payload_bytes).map_err(io::Error::other)?;
     let mut bytes = vec![0; size];
     reader.read_exact(&mut bytes)?;
     let mut footer = [0; 8];
@@ -57,8 +59,14 @@ fn read_name(reader: &mut impl Read) -> io::Result<Option<OsString>> {
             "search name spool record is corrupt",
         ));
     }
+    let record_bytes = payload_bytes.checked_add(16).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "search name spool length overflow",
+        )
+    })?;
     serde_json::from_slice(&bytes)
-        .map(Some)
+        .map(|name| Some((name, record_bytes)))
         .map_err(io::Error::other)
 }
 
@@ -75,11 +83,13 @@ fn merge(
     let mut b = read_name(&mut right)?;
     while a.is_some() || b.is_some() {
         checkpoint()?;
-        if b.is_none() || a.as_ref().is_some_and(|a| Some(a) <= b.as_ref()) {
-            write_name(&mut output, a.as_ref().expect("selected left name"))?;
+        let b_name = b.as_ref().map(|(name, _)| name);
+        if b_name.is_none() || a.as_ref().is_some_and(|(name, _)| Some(name) <= b_name) {
+            let (name, _) = a.as_ref().expect("selected left name");
+            write_name(&mut output, name)?;
             a = read_name(&mut left)?;
         } else {
-            write_name(&mut output, b.as_ref().expect("selected right name"))?;
+            write_name(&mut output, b_name.expect("selected right name"))?;
             b = read_name(&mut right)?;
         }
     }
@@ -170,6 +180,7 @@ impl OrderedNames {
         Ok(Self::Disk {
             reader: BufReader::new(file),
             forward: 0,
+            reader_at_forward: true,
             backward: end,
             end,
             _temporary: temporary,
@@ -200,14 +211,18 @@ impl OrderedNames {
             Self::Disk {
                 reader,
                 forward,
+                reader_at_forward,
                 backward,
                 end,
                 ..
             } => {
+                if (reverse && *backward == 0) || (!reverse && *forward == *end) {
+                    return Ok(None);
+                }
+                // A forward pass stays in the BufReader. Seeking for each name
+                // discards the unread part of its last read.
+                let already_at_forward = std::mem::take(reader_at_forward);
                 if reverse {
-                    if *backward == 0 {
-                        return Ok(None);
-                    }
                     let footer_position = backward
                         .checked_sub(8)
                         .ok_or_else(|| io::Error::other("search name spool is truncated"))?;
@@ -219,20 +234,23 @@ impl OrderedNames {
                         .and_then(|position| position.checked_sub(8))
                         .ok_or_else(|| io::Error::other("search name spool is truncated"))?;
                     reader.seek(SeekFrom::Start(*backward))?;
-                } else {
-                    if *forward == *end {
-                        return Ok(None);
-                    }
+                } else if !already_at_forward {
                     reader.seek(SeekFrom::Start(*forward))?;
                 }
-                let name = read_name(reader)?.ok_or_else(|| {
+                let (name, record_bytes) = read_name(reader)?.ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::UnexpectedEof,
                         "search name spool is truncated",
                     )
                 })?;
                 if !reverse {
-                    *forward = reader.stream_position()?;
+                    *forward = forward.checked_add(record_bytes).ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "search name spool length overflow",
+                        )
+                    })?;
+                    *reader_at_forward = true;
                 }
                 Ok(Some(name))
             }
@@ -279,6 +297,64 @@ mod tests {
         assert_eq!(reverse, expected.into_iter().rev().collect::<Vec<_>>());
         drop(names);
         assert!(!temporary.exists());
+    }
+
+    #[test]
+    fn consecutive_forward_spool_reads_keep_the_unread_buffer() {
+        let (_root, directory, expected) = wide_directory();
+        let mut names = OrderedNames::collect(&directory, || Ok(())).unwrap();
+        let buffered = |names: &OrderedNames| match names {
+            OrderedNames::Disk { reader, .. } => reader.buffer().len(),
+            _ => panic!("wide directory must spill"),
+        };
+        assert_eq!(names.next(false).unwrap().as_ref(), expected.first());
+        let after_first = buffered(&names);
+        let mut encoded = Vec::new();
+        write_name(&mut encoded, &expected[1]).unwrap();
+        assert!(after_first > encoded.len());
+        assert_eq!(names.next(false).unwrap().as_ref(), expected.get(1));
+        assert_eq!(buffered(&names), after_first - encoded.len());
+    }
+
+    #[test]
+    fn spool_can_alternate_directions_and_report_a_truncated_run() {
+        let (_root, directory, expected) = wide_directory();
+        let mut names = OrderedNames::collect(&directory, || Ok(())).unwrap();
+        assert_eq!(names.next(false).unwrap().as_ref(), expected.first());
+        assert_eq!(names.next(true).unwrap().as_ref(), expected.last());
+        assert_eq!(names.next(false).unwrap().as_ref(), expected.get(1));
+        assert_eq!(
+            names.next(true).unwrap().as_ref(),
+            expected.get(expected.len() - 2)
+        );
+        for expected in &expected[2..] {
+            assert_eq!(names.next(false).unwrap().as_ref(), Some(expected));
+        }
+        assert!(names.next(false).unwrap().is_none());
+        assert_eq!(
+            names.next(true).unwrap().as_ref(),
+            expected.get(expected.len() - 3)
+        );
+        assert!(names.next(false).unwrap().is_none());
+
+        let mut names = OrderedNames::collect(&directory, || Ok(())).unwrap();
+        let run = match &names {
+            OrderedNames::Disk { _temporary, .. } => std::fs::read_dir(_temporary.path())
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path(),
+            _ => panic!("wide directory must spill"),
+        };
+        File::options()
+            .write(true)
+            .open(run)
+            .unwrap()
+            .set_len(10)
+            .unwrap();
+        let error = names.next(false).expect_err("a partial name is an error");
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
     }
 
     #[test]
@@ -356,7 +432,11 @@ mod tests {
         for name in names {
             let mut bytes = Vec::new();
             write_name(&mut bytes, &name).unwrap();
-            assert_eq!(read_name(&mut bytes.as_slice()).unwrap(), Some(name));
+            let encoded = bytes.len() as u64;
+            assert_eq!(
+                read_name(&mut bytes.as_slice()).unwrap(),
+                Some((name, encoded))
+            );
         }
     }
 }

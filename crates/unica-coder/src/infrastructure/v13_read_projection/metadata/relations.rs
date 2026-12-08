@@ -78,6 +78,11 @@ pub(super) fn metadata_missing_relation_limits(payload: &Value) -> Vec<String> {
         .collect()
 }
 
+pub(super) fn common_attribute_relation_applies(payload: &Value) -> bool {
+    payload.get("kind").and_then(Value::as_str) == Some("CommonAttribute")
+        && payload.pointer("/relations/content").is_some()
+}
+
 /// Все ссылки объекта наружу — одной ветвью.
 ///
 /// Платформа держит их в разных местах: владельцы и движения — в `relations`,
@@ -98,13 +103,22 @@ pub(super) fn metadata_relations(address: &QualifiedAddress, payload: &Value) ->
         }))
     };
     let relations = payload.get("relations");
+    let common_attribute = common_attribute_relation_applies(payload);
+    let separation_fields = common_attribute.then_some([
+        ("dataSeparationValue", "dataSeparationValue"),
+        ("dataSeparationUse", "dataSeparationUse"),
+        ("conditionalSeparation", "conditionalSeparation"),
+    ]);
     for (field, relation) in [
         ("owners", "owner"),
         ("registerRecords", "registerRecord"),
         ("basedOn", "basedOn"),
         ("inputByString", "inputByString"),
         ("dataLockFields", "dataLockField"),
-    ] {
+    ]
+    .into_iter()
+    .chain(separation_fields.into_iter().flatten())
+    {
         let targets = relations
             .and_then(|relations| relations.get(field))
             .and_then(Value::as_array);
@@ -161,13 +175,28 @@ pub(super) fn metadata_relations(address: &QualifiedAddress, payload: &Value) ->
         let Some(target) = item.get("target").and_then(Value::as_str) else {
             continue;
         };
-        let Ok(at) = QualifiedAddress::parse(&format!("{}:{target}", address.source_set())) else {
+        let Some(mut row) = addressed("content", target) else {
             continue;
         };
-        let Some(kind) = at.segments().last().map(AddressSegment::kind) else {
-            continue;
-        };
-        items.push(json!({ "relation": "content", "at": at.to_string(), "kind": kind.as_str(), "autoRecord": item.get("autoRecord") }));
+        if common_attribute {
+            row["metadata"] = json!(target);
+            if let Some(use_mode) = item.get("use") {
+                row["use"] = use_mode.clone();
+            }
+            if let Some(condition) = item.get("conditionalSeparation").and_then(Value::as_str) {
+                row["conditionalSeparation"] = json!(condition);
+                if !condition.is_empty() {
+                    if let Ok(at) =
+                        QualifiedAddress::parse(&format!("{}:{condition}", address.source_set()))
+                    {
+                        row["conditionalSeparationAt"] = json!(at.to_string());
+                    }
+                }
+            }
+        } else {
+            row["autoRecord"] = json!(item.get("autoRecord"));
+        }
+        items.push(row);
     }
     // Источник подписки расширения из основной конфигурации платформа пишет
     // идентификатором типа (`v8:TypeId`, #1361): адреса у него нет, но

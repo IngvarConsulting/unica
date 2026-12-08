@@ -2085,6 +2085,104 @@ fn prove_registered_root_reference(
     Ok(descriptor)
 }
 
+fn prove_report_variants_storage_dependencies(
+    staged: &mut ApplyProposal<'_>,
+    report: &str,
+    storage: &MetadataAddress,
+    expected_format: &str,
+    path: &str,
+) -> Result<(), ApplyPlanError> {
+    let invalid =
+        |message| ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(path);
+    let root_path = Path::new("Configuration.xml");
+    let root = staged
+        .read(root_path)
+        .map_err(|error| ApplyPlanError::staging(error, path))?
+        .ok_or_else(|| invalid("Configuration.xml was not found".to_string()))?;
+    let root = unica_source_designer::owner::prove_already_read_source_set_owner(
+        root_path,
+        &root,
+        SourceSetKind::Configuration,
+    )
+    .map_err(|error| invalid(error.message))?;
+    if root.version() != Some(expected_format) || !root_version::is_writable(root.version()) {
+        return Err(invalid(
+            "configuration does not use the admitted writable format".into(),
+        ));
+    }
+    let report = MetadataAddress::parse_logical(&format!("Report.{report}"))
+        .map_err(|error| invalid(error.to_string()))?;
+    for target in [&report, storage] {
+        let owner = prove_registered_root_reference(
+            staged,
+            SourceSetKind::Configuration,
+            &root,
+            target,
+            target.as_str(),
+            path,
+        )?;
+        if owner.version() != Some(expected_format) {
+            return Err(invalid(format!(
+                "descriptor for `{target}` uses a different export format"
+            )));
+        }
+    }
+    let relative =
+        metadata_descriptor_relative(storage, SourceSetKind::Configuration).map_err(invalid)?;
+    let storage_bytes = staged
+        .read(&relative)
+        .map_err(|error| ApplyPlanError::staging(error, path))?
+        .ok_or_else(|| invalid(format!("descriptor for `{storage}` is absent")))?;
+    let name = storage
+        .segments()
+        .nth(1)
+        .expect("validated SettingsStorage address has a name");
+    crate::report_variants_storage::validate_storage_identity(&storage_bytes, name).map_err(invalid)
+}
+
+/// The last explicit VariantsStorage choice still needs its target in the
+/// final staged configuration, even when the report bytes stayed unchanged.
+pub fn validate_final_report_variants_storage<'a>(
+    staged: &mut ApplyProposal<'_>,
+    expected_format: Option<&str>,
+    operations: impl IntoIterator<Item = (usize, &'a MetadataPlanOperation)>,
+) -> Result<(), ApplyPlanError> {
+    let mut reports = std::collections::BTreeMap::new();
+    for (index, operation) in operations {
+        if let MetadataPlanKind::DescriptorProperties {
+            name,
+            relative,
+            changes: DescriptorPropertyChanges::ReportVariantsStorage { target, .. },
+        } = &operation.kind
+        {
+            reports.insert(relative, (index, name, target));
+        }
+    }
+    for (relative, (index, report, target)) in reports {
+        let path = format!("ops[{index}].args.values.VariantsStorage");
+        let failed = |message| {
+            ApplyPlanError::new(ApplyPlanErrorKind::Postcondition, message).at_path(&path)
+        };
+        let Some(postimage) = staged
+            .read(relative)
+            .map_err(|error| ApplyPlanError::staging(error, &path))?
+        else {
+            continue;
+        };
+        let actual = crate::report_variants_storage::read(&postimage, report).map_err(failed)?;
+        if actual.as_ref() != Some(target) {
+            return Err(failed(format!(
+                "final Report.{report}.VariantsStorage does not name `{target}`"
+            )));
+        }
+        let format = expected_format.ok_or_else(|| {
+            failed("the admitted configuration format is unavailable".to_string())
+        })?;
+        prove_report_variants_storage_dependencies(staged, report, target, format, &path)?;
+    }
+    Ok(())
+}
+
 fn edits_configuration_xml_in_place(
     (property, value): &(DescriptorProperty, DescriptorPropertyValue),
 ) -> bool {
@@ -2359,6 +2457,50 @@ fn stage_descriptor_properties(
                 text
             };
             (NodeKind::WsReference, text)
+        }
+        DescriptorPropertyChanges::ReportVariantsStorage { target, properties } => {
+            let path = format!("ops[{op_index}].args.values.VariantsStorage");
+            let invalid = |message| {
+                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(&path)
+            };
+            if source_kind != SourceSetKind::Configuration {
+                return Err(invalid(
+                    "VariantsStorage can be assigned only in a configuration".into(),
+                ));
+            }
+            prove_report_variants_storage_dependencies(
+                staged,
+                name,
+                target,
+                authority.expected_format(),
+                &path,
+            )?;
+            let mut text =
+                crate::report_variants_storage::replace(&source, name, target).map_err(invalid)?;
+            if let Some(changes) = properties {
+                let lang = if changes.entries().iter().any(|(key, _)| key.is_localized()) {
+                    unica_source_designer::language::staged_text_language(
+                        staged,
+                        source_kind,
+                        op_index,
+                    )?
+                } else {
+                    String::new()
+                };
+                crate::edit::apply_typed_properties(&mut text, changes, &lang).map_err(
+                    |diagnostic| {
+                        let field = diagnostic.field.as_deref().unwrap_or("values");
+                        let kind = if diagnostic.code == MetaDiagnosticCode::InvalidArguments {
+                            ApplyPlanErrorKind::BadValue
+                        } else {
+                            ApplyPlanErrorKind::InvalidSource
+                        };
+                        ApplyPlanError::new(kind, diagnostic.message)
+                            .at_path(format!("ops[{op_index}].args.{field}"))
+                    },
+                )?;
+            }
+            (NodeKind::Report, text)
         }
         DescriptorPropertyChanges::Queue(values) => {
             let invalid = |message: String| {
@@ -2886,6 +3028,7 @@ fn stage_descriptor_properties(
             match kind {
                 NodeKind::Role => DomainEventKind::RoleChanged,
                 NodeKind::Subsystem => DomainEventKind::SubsystemChanged,
+                NodeKind::Report => DomainEventKind::MetadataChanged,
                 _ if source_kind == SourceSetKind::Extension => DomainEventKind::CfeChanged,
                 _ => DomainEventKind::ConfigXmlChanged,
             },

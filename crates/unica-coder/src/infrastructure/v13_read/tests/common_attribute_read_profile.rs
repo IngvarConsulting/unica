@@ -103,3 +103,33 @@ fn common_attribute_view_preserves_absence_and_reports_damaged_input_flags() {
         assert_eq!(node.get("limits").is_some_and(|limits| limits.as_array().unwrap().iter().any(|limit| limit.as_str().is_some_and(|text| text.contains("FillFromFillingValue")))), damaged);
     }
 }
+
+/// rule: INV.SOURCE.INCOMPLETE-METADATA-READ
+#[test]
+fn common_attribute_relation_pages_preserve_known_rows_if_many_items_are_damaged() {
+    let fixture = RealReaderFixture::new();
+    let valid =
+        "<xr:Item><xr:Metadata>Constant.Known</xr:Metadata><xr:Use>DontUse</xr:Use></xr:Item>";
+    let damaged_count = 130_000;
+    let damaged = "<xr:Bad/>".repeat(damaged_count);
+    let xml = descriptor().replace(
+        "<Content/>",
+        &format!("<Content>{damaged}{valid}</Content>"),
+    );
+    install(&fixture, &xml);
+
+    let service = fixture.view_service();
+    let relation = service.view(ViewRequest::new("main:CommonAttribute.Probe.Relation").unwrap());
+    assert!(relation.ok, "{:?}", relation.diagnostics);
+    let data = relation.data.unwrap();
+    assert_eq!(data["total"], 1);
+    assert_eq!(data["items"][0]["at"], "main:Constant.Known");
+    assert_eq!(data["items"][0]["use"], "DontUse");
+    let limits = data["limits"].as_array().unwrap();
+    assert_eq!(limits.len(), 65);
+    assert!(limits[0]
+        .as_str()
+        .unwrap()
+        .starts_with("relations.content[1] "));
+    assert!(limits[64].as_str().unwrap().contains("129936 additional"));
+}

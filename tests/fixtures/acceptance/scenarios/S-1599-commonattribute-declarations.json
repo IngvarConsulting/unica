@@ -1,0 +1,888 @@
+{
+  "id": "S-1599-commonattribute-declarations",
+  "issue": 1599,
+  "name": "commonattribute-declarations",
+  "area": "Общие реквизиты",
+  "task": "Прочитать объявленное использование и разделение данных общего реквизита, пройти страницы и открыть цели. Управляемые варианты 2.20 построены на платформенном Probe и целевых дескрипторах all_kinds.",
+  "workspace": "tests/fixtures/acceptance/workspace-commonattribute-declarations",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/effectiveSourceSet",
+          "eq": "main"
+        }
+      ],
+      "captures": {
+        "source0": {
+          "file": "src/Catalogs/Валюты.xml",
+          "kind": "sha256"
+        },
+        "source1": {
+          "file": "src/ChartsOfCharacteristicTypes/Codes.xml",
+          "kind": "sha256"
+        },
+        "source2": {
+          "file": "src/CommonAttributes/Damaged.xml",
+          "kind": "sha256"
+        },
+        "source3": {
+          "file": "src/CommonAttributes/Empty.xml",
+          "kind": "sha256"
+        },
+        "source4": {
+          "file": "src/CommonAttributes/Missing.xml",
+          "kind": "sha256"
+        },
+        "source5": {
+          "file": "src/CommonAttributes/Probe.xml",
+          "kind": "sha256"
+        },
+        "source6": {
+          "file": "src/Configuration.xml",
+          "kind": "sha256"
+        },
+        "source7": {
+          "file": "src/Constants/Enabled.xml",
+          "kind": "sha256"
+        },
+        "source8": {
+          "file": "src/DefinedTypes/Inner.xml",
+          "kind": "sha256"
+        },
+        "source9": {
+          "file": "src/Documents/Orders.xml",
+          "kind": "sha256"
+        },
+        "source10": {
+          "file": "src/Languages/Русский.xml",
+          "kind": "sha256"
+        },
+        "source11": {
+          "file": "src/SessionParameters/SessionProbe.xml",
+          "kind": "sha256"
+        },
+        "source12": {
+          "file": "src/SessionParameters/TenantUse.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:CommonAttribute"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:CommonAttribute.Damaged"
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "main:CommonAttribute.Empty"
+        },
+        {
+          "pointer": "/data/items/2/at",
+          "eq": "main:CommonAttribute.Missing"
+        },
+        {
+          "pointer": "/data/items/3/at",
+          "eq": "main:CommonAttribute.Probe"
+        }
+      ],
+      "captures": {
+        "damaged": {
+          "pointer": "/data/items/0/at"
+        },
+        "empty": {
+          "pointer": "/data/items/1/at"
+        },
+        "missing": {
+          "pointer": "/data/items/2/at"
+        },
+        "probe": {
+          "pointer": "/data/items/3/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.probe"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/AutoUse",
+          "eq": "Use"
+        },
+        {
+          "pointer": "/data/props/DataSeparation",
+          "eq": "Separate"
+        },
+        {
+          "pointer": "/data/props/SeparatedDataUse",
+          "eq": "IndependentlyAndSimultaneously"
+        },
+        {
+          "pointer": "/data/props/UsersSeparation",
+          "eq": "Separate"
+        },
+        {
+          "pointer": "/data/props/AuthenticationSeparation",
+          "eq": "Separate"
+        },
+        {
+          "pointer": "/data/props/ConfigurationExtensionsSeparation",
+          "eq": "Separate"
+        },
+        {
+          "pointer": "/data/props/DataSeparationValue",
+          "eq": "SessionParameter.SessionProbe"
+        },
+        {
+          "pointer": "/data/props/DataSeparationUse",
+          "eq": "SessionParameter.TenantUse"
+        },
+        {
+          "pointer": "/data/props/ConditionalSeparation",
+          "eq": "Constant.Enabled"
+        },
+        {
+          "pointer": "/data/props/Indexing",
+          "eq": "DontIndex"
+        },
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "main:CommonAttribute.Probe.Relation"
+        },
+        {
+          "pointer": "/data/branches/0/count",
+          "eq": 8
+        }
+      ],
+      "captures": {
+        "relation": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.relation",
+        "limit": 2
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 8
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "at": "main:SessionParameter.SessionProbe",
+              "kind": "SessionParameter",
+              "relation": "dataSeparationValue"
+            },
+            {
+              "at": "main:SessionParameter.TenantUse",
+              "kind": "SessionParameter",
+              "relation": "dataSeparationUse"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.content[5].metadata не прочитано: invalid CommonAttribute Content/Metadata reference"
+        }
+      ],
+      "captures": {
+        "cursor1": {
+          "pointer": "/cursor"
+        },
+        "value_at": {
+          "pointer": "/data/items/0/at"
+        },
+        "use_at": {
+          "pointer": "/data/items/1/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.relation",
+        "limit": 2,
+        "cursor": "$capture.cursor1"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 8
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "at": "main:Constant.Enabled",
+              "kind": "Constant",
+              "relation": "conditionalSeparation"
+            },
+            {
+              "at": "main:Catalog.Валюты",
+              "kind": "Catalog",
+              "relation": "content",
+              "metadata": "Catalog.Валюты",
+              "use": "DontUse",
+              "conditionalSeparation": "Constant.Enabled",
+              "conditionalSeparationAt": "main:Constant.Enabled"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.content[5].metadata не прочитано: invalid CommonAttribute Content/Metadata reference"
+        }
+      ],
+      "captures": {
+        "cursor2": {
+          "pointer": "/cursor"
+        },
+        "condition_at": {
+          "pointer": "/data/items/0/at"
+        },
+        "conditional_row_at": {
+          "pointer": "/data/items/1/conditionalSeparationAt"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.relation",
+        "limit": 2,
+        "cursor": "$capture.cursor2"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 8
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "at": "main:Document.Orders",
+              "kind": "Document",
+              "relation": "content",
+              "metadata": "Document.Orders",
+              "use": "Use",
+              "conditionalSeparation": ""
+            },
+            {
+              "at": "main:Constant.DeclaredButUnavailable",
+              "kind": "Constant",
+              "relation": "content",
+              "metadata": "Constant.DeclaredButUnavailable",
+              "use": "DontUse"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.content[5].metadata не прочитано: invalid CommonAttribute Content/Metadata reference"
+        }
+      ],
+      "captures": {
+        "cursor3": {
+          "pointer": "/cursor"
+        },
+        "unavailableat": {
+          "pointer": "/data/items/1/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.relation",
+        "limit": 2,
+        "cursor": "$capture.cursor3"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 8
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "at": "main:Constant.Enabled",
+              "kind": "Constant",
+              "relation": "content",
+              "metadata": "Constant.Enabled",
+              "use": "Use"
+            },
+            {
+              "at": "main:Constant.WrongNamespace",
+              "kind": "Constant",
+              "relation": "content",
+              "metadata": "Constant.WrongNamespace",
+              "use": "Use"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.content[5].metadata не прочитано: invalid CommonAttribute Content/Metadata reference"
+        },
+        {
+          "pointer": "/cursor",
+          "absent": true
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.content[4].conditionalSeparation не прочитано: invalid CommonAttribute Content/ConditionalSeparation reference"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.value_at"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:SessionParameter.SessionProbe"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "SessionParameter"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.use_at"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:SessionParameter.TenantUse"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "SessionParameter"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.condition_at"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Constant.Enabled"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Constant"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.conditional_row_at"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Constant.Enabled"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Constant"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.unavailableat"
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "not_found: metadata owner `Constant.DeclaredButUnavailable` is not registered",
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "not_found"
+        },
+        {
+          "pointer": "/at",
+          "eq": "main:Constant.DeclaredButUnavailable"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.empty"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/AutoUse",
+          "eq": "DontUse"
+        },
+        {
+          "pointer": "/data/props/DataSeparation",
+          "eq": "DontUse"
+        },
+        {
+          "pointer": "/data/props/SeparatedDataUse",
+          "eq": "Independently"
+        },
+        {
+          "pointer": "/data/branches/0/count",
+          "eq": 0
+        },
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "main:CommonAttribute.Empty.Relation"
+        },
+        {
+          "pointer": "/data/props/DataSeparationValue",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/DataSeparationUse",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/ConditionalSeparation",
+          "absent": true
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "empty_relation": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.empty_relation"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 0
+        },
+        {
+          "pointer": "/data/items",
+          "eq": []
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.missing"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/AutoUse",
+          "eq": "DontUse"
+        },
+        {
+          "pointer": "/data/props/DataSeparation",
+          "eq": "DontUse"
+        },
+        {
+          "pointer": "/data/props/SeparatedDataUse",
+          "eq": "Independently"
+        },
+        {
+          "pointer": "/data/branches/0/count",
+          "eq": 0
+        },
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "main:CommonAttribute.Missing.Relation"
+        },
+        {
+          "pointer": "/data/props/DataSeparationValue",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/DataSeparationUse",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/ConditionalSeparation",
+          "absent": true
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.content is absent; the relation list may be incomplete"
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.dataSeparationValue is absent; the relation list may be incomplete"
+        }
+      ],
+      "captures": {
+        "missing_relation": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.missing_relation"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 0
+        },
+        {
+          "pointer": "/data/items",
+          "eq": []
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.content is absent; the relation list may be incomplete"
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.dataSeparationValue is absent; the relation list may be incomplete"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.damaged"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/AutoUse",
+          "eq": "DontUse"
+        },
+        {
+          "pointer": "/data/props/DataSeparation",
+          "eq": "DontUse"
+        },
+        {
+          "pointer": "/data/props/SeparatedDataUse",
+          "eq": "Independently"
+        },
+        {
+          "pointer": "/data/branches/0/count",
+          "eq": 0
+        },
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "main:CommonAttribute.Damaged.Relation"
+        },
+        {
+          "pointer": "/data/props/DataSeparationValue",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/DataSeparationUse",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/ConditionalSeparation",
+          "absent": true
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.content не прочитано: invalid CommonAttribute Content container"
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.dataSeparationUse не прочитано: invalid CommonAttribute DataSeparationUse reference"
+        }
+      ],
+      "captures": {
+        "damaged_relation": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.damaged_relation"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 0
+        },
+        {
+          "pointer": "/data/items",
+          "eq": []
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.content не прочитано: invalid CommonAttribute Content container"
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "relations.dataSeparationUse не прочитано: invalid CommonAttribute DataSeparationUse reference"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:DefinedType.Inner"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:DefinedType.Inner"
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/Type",
+          "eq": {
+            "variants": [
+              {
+                "kind": "object",
+                "metadataPath": "Catalog.Валюты"
+              }
+            ],
+            "mutationCapability": "readOnly"
+          }
+        },
+        {
+          "pointer": "/data/props/Synonym",
+          "eq": "ru = 'Inner'"
+        },
+        {
+          "pointer": "/data/props/Comment",
+          "eq": ""
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:ChartOfCharacteristicTypes.Codes"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:ChartOfCharacteristicTypes.Codes"
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/Type",
+          "eq": {
+            "variants": [
+              {
+                "kind": "boolean"
+              },
+              {
+                "kind": "string",
+                "length": 100,
+                "allowedLength": "variable"
+              },
+              {
+                "kind": "date",
+                "fractions": "dateTime"
+              },
+              {
+                "kind": "number",
+                "digits": 15,
+                "fraction": 2,
+                "sign": "any"
+              }
+            ],
+            "mutationCapability": "editable"
+          }
+        },
+        {
+          "pointer": "/data/props/Synonym",
+          "eq": "ru = 'Codes'"
+        },
+        {
+          "pointer": "/data/props/Comment",
+          "eq": ""
+        },
+        {
+          "pointer": "/data/props/IncludeHelpInContents",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/Hierarchical",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/DefaultObjectForm",
+          "eq": ""
+        },
+        {
+          "pointer": "/data/props/ExecuteAfterWriteDataHistoryVersionProcessing",
+          "eq": false
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Catalogs/Валюты.xml",
+          "kind": "sha256",
+          "eq": "$capture.source0"
+        },
+        {
+          "path": "src/ChartsOfCharacteristicTypes/Codes.xml",
+          "kind": "sha256",
+          "eq": "$capture.source1"
+        },
+        {
+          "path": "src/CommonAttributes/Damaged.xml",
+          "kind": "sha256",
+          "eq": "$capture.source2"
+        },
+        {
+          "path": "src/CommonAttributes/Empty.xml",
+          "kind": "sha256",
+          "eq": "$capture.source3"
+        },
+        {
+          "path": "src/CommonAttributes/Missing.xml",
+          "kind": "sha256",
+          "eq": "$capture.source4"
+        },
+        {
+          "path": "src/CommonAttributes/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.source5"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.source6"
+        },
+        {
+          "path": "src/Constants/Enabled.xml",
+          "kind": "sha256",
+          "eq": "$capture.source7"
+        },
+        {
+          "path": "src/DefinedTypes/Inner.xml",
+          "kind": "sha256",
+          "eq": "$capture.source8"
+        },
+        {
+          "path": "src/Documents/Orders.xml",
+          "kind": "sha256",
+          "eq": "$capture.source9"
+        },
+        {
+          "path": "src/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.source10"
+        },
+        {
+          "path": "src/SessionParameters/SessionProbe.xml",
+          "kind": "sha256",
+          "eq": "$capture.source11"
+        },
+        {
+          "path": "src/SessionParameters/TenantUse.xml",
+          "kind": "sha256",
+          "eq": "$capture.source12"
+        }
+      ]
+    }
+  ]
+}
