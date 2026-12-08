@@ -101,6 +101,8 @@ pub mod test_support {
         create_test_directory_link, directory_is_owner_only, distinct_non_unicode_paths_for_test,
         inject_post_rename_sync_failure_for_test, supports_retained_root_replacement_test,
     };
+    #[cfg(feature = "test-support")]
+    pub use crate::platform::testing::hold_regular_file_without_delete_sharing_for_test;
     pub use crate::platform::testing::{
         attempt_retained_directory_replacement_for_test,
         attempt_retained_regular_file_relocation_for_test,
