@@ -52,6 +52,7 @@ struct IndexedCorpus {
     /// `pages`.
     retrieval: RetrievalIndex,
     type_names: BTreeMap<String, Vec<usize>>,
+    methods: Vec<(String, String, usize)>,
     /// Локаль, в которой корпус реально прочитан: она уходит в секцию ответа.
     language: String,
     /// Контейнеры, которые не прочитались или не разобрались. Молчаливый
@@ -103,6 +104,21 @@ fn corpus_from_pages(
             }
         }
     }
+    let mut methods = Vec::new();
+    for (document, page) in pages.iter().enumerate() {
+        if page.header.kind != unica_bsl_types::ArticleKind::Method {
+            continue;
+        }
+        if let Some(owner) = &page.header.owner {
+            let name = &page.header.name;
+            for (owner, method) in
+                std::iter::once((&owner.ru, &name.ru)).chain(owner.en.iter().zip(name.en.iter()))
+            {
+                methods.push((type_name_key(owner), type_name_key(method), document));
+            }
+        }
+    }
+    methods.sort_unstable();
     let pages = pages
         .into_iter()
         .map(|page| IndexedPage {
@@ -116,6 +132,7 @@ fn corpus_from_pages(
         pages,
         retrieval,
         type_names,
+        methods,
         language: language.to_string(),
         unreadable,
     }
@@ -433,17 +450,39 @@ fn rank_pages(
         .get(&type_name_key(query))
         .map(Vec::as_slice)
         .unwrap_or_default();
+    let mut preferred = exact.to_vec();
+    if let Some((owner, method)) = query.trim().rsplit_once(char::is_whitespace) {
+        let owner = type_name_key(owner);
+        let method = type_name_key(method);
+        let start = corpus.methods.partition_point(|entry| entry.0 < owner);
+        let mut matches: Vec<_> = corpus.methods[start..]
+            .iter()
+            .take_while(|entry| entry.0.starts_with(&owner))
+            .filter(|entry| entry.1.starts_with(&method))
+            .map(|(o, m, doc)| (o != &owner, m != &method, o.len() + m.len(), *doc))
+            .collect();
+        matches.sort_unstable();
+        for (_, _, _, document) in matches {
+            if preferred.len() >= limit {
+                break;
+            }
+            if !preferred.contains(&document) {
+                preferred.push(document);
+            }
+        }
+    }
     let exact_score = lexical.first().map_or(1.0, |hit| hit.score + 1.0);
-    exact
+    preferred
         .iter()
-        .map(|&document| RetrievalHit {
+        .enumerate()
+        .map(|(rank, &document)| RetrievalHit {
             document,
-            score: exact_score,
+            score: exact_score + (preferred.len() - 1 - rank) as f32,
         })
         .chain(
             lexical
                 .into_iter()
-                .filter(|hit| !exact.contains(&hit.document)),
+                .filter(|hit| !preferred.contains(&hit.document)),
         )
         .take(limit)
         .enumerate()

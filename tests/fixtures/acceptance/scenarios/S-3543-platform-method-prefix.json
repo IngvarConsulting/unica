@@ -1,0 +1,41 @@
+{
+  "id": "S-3543-platform-method-prefix",
+  "issue": 3543,
+  "area": "Справка",
+  "task": "Найти метод справки платформы по началам имён типа и метода и по полному имени типа с пробелом",
+  "workspace": "tests/fixtures/acceptance/workspace-docs-article",
+  "wire": [
+    {
+      "tool": "unica.docs",
+      "args": {
+        "query": "табли ско",
+        "source": "platform-help"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/sections/0/hits/0/documentId",
+          "eq": "platform-syntax-help:8.3.27.2074:syntax-context:objects/SampleTable/methods/Copy1.html"
+        }
+      ]
+    },
+    {
+      "tool": "unica.docs",
+      "args": {
+        "query": "Таблица образца Скопировать",
+        "source": "platform-help"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/sections/0/hits/0/documentId",
+          "eq": "platform-syntax-help:8.3.27.2074:syntax-context:objects/SampleTable/methods/Copy1.html"
+        }
+      ]
+    }
+  ]
+}

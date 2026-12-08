@@ -124,3 +124,35 @@ fn retrieval_gate_finds_every_golden_query_within_budget() {
     }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
+
+#[test]
+#[ignore = "vendor help: needs UNICA_PLATFORM_HELP_DIR"]
+fn qualified_method_search_preserves_exact_type_lookup() {
+    let _serial = index_test_lock();
+    let provider = PlatformSyntaxHelpProvider::new();
+    let context = DocumentationContext {
+        platform_version: None,
+        installation_root: Some(platform_help_dir()),
+    };
+    for (query, kind, rank_limit) in [
+        ("табли най", "method", 5),
+        ("Таблица значений Найти", "method", 1),
+        ("ТаблицаЗначений", "type", 1),
+        ("Таблица значений", "type", 1),
+    ] {
+        let sections = provider.search(&request(query), &context);
+        let section = sections
+            .iter()
+            .find(|s| s.corpus == "syntax-context")
+            .unwrap();
+        let rank = section.hits.iter().position(|hit| {
+            hit.kind.as_deref() == Some(kind)
+                && if kind == "method" {
+                    hit.title.contains("ТаблицаЗначений.Найти (")
+                } else {
+                    hit.title.split(" (").next() == Some("ТаблицаЗначений")
+                }
+        });
+        assert!(rank.is_some_and(|r| r < rank_limit), "{query}: {rank:?}");
+    }
+}
