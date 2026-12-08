@@ -7,6 +7,71 @@ use unica_source_contract::SourceSetKind;
 
 mod catalog_attribute;
 
+/// rule: INV.SOURCE.INCOMPLETE-METADATA-READ
+#[test]
+fn accounting_members_read_direct_flags_independently() {
+    let xml = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:foreign="urn:test" version="2.20">
+<AccountingRegister uuid="a1640000-0000-4000-8000-000000000001"><Properties><Name>Ledger</Name></Properties><ChildObjects>
+  <Dimension uuid="a1640000-0000-4000-8000-000000000002"><Properties><Name>Currency</Name><FillChecking>DontCheck</FillChecking>
+    <Balance>false</Balance><AccountingFlag/>
+    <ExtDimensionAccountingFlag>ChartOfAccounts.Main.ExtDimensionAccountingFlag.Currency</ExtDimensionAccountingFlag>
+  </Properties></Dimension>
+  <Resource uuid="a1640000-0000-4000-8000-000000000003"><Properties><Name>Amount</Name><Balance>true</Balance>
+    <AccountingFlag>ChartOfAccounts.Main.AccountingFlag.Currency</AccountingFlag>
+    <ExtDimensionAccountingFlag>ChartOfAccounts.Main.ExtDimensionAccountingFlag.Currency</ExtDimensionAccountingFlag>
+  </Properties></Resource>
+  <Resource uuid="a1640000-0000-4000-8000-000000000004"><Properties><Name>Damaged</Name><Balance>false</Balance>
+    <AccountingFlag>ChartOfAccounts.Main.AccountingFlag.Currency</AccountingFlag><foreign:AccountingFlag/>
+  </Properties></Resource>
+  <Attribute uuid="a1640000-0000-4000-8000-000000000005"><Properties><Name>Header</Name><Balance>false</Balance></Properties></Attribute>
+</ChildObjects></AccountingRegister></MetaDataObject>"#;
+    let info = read(
+        xml,
+        "AccountingRegister.Ledger",
+        Some(SourceSetKind::Configuration),
+    );
+    let values = |member: &MetaElementData| {
+        let props = member.properties.iter().map(|property| {
+            (
+                property.name.clone(),
+                serde_json::to_value(&property.value).unwrap(),
+            )
+        });
+        serde_json::Value::Object(props.collect())
+    };
+    let dimension = &info.collections.dimensions[0];
+    assert_eq!(dimension.required, Some(false));
+    assert_eq!(
+        values(dimension),
+        json!({
+            "Balance": {"kind":"boolean", "value":false},
+            "AccountingFlag": {"kind":"text", "value":""},
+        })
+    );
+    assert_eq!(
+        values(&info.collections.resources[0]),
+        json!({
+            "Balance": {"kind":"boolean", "value":true},
+            "AccountingFlag": {"kind":"text", "value":"ChartOfAccounts.Main.AccountingFlag.Currency"},
+            "ExtDimensionAccountingFlag": {"kind":"text", "value":"ChartOfAccounts.Main.ExtDimensionAccountingFlag.Currency"},
+        })
+    );
+    let damaged = &info.collections.resources[1];
+    assert_eq!(
+        values(damaged),
+        json!({"Balance": {"kind":"boolean", "value":false}})
+    );
+    assert!(damaged
+        .property_limits
+        .iter()
+        .any(|limit| limit.contains(".properties.AccountingFlag is malformed")));
+    assert!(damaged
+        .property_limits
+        .iter()
+        .any(|limit| limit.contains(".properties.ExtDimensionAccountingFlag is absent")));
+    assert!(info.collections.attributes[0].properties.is_empty());
+}
+
 // These are retained native platform exports, not output of Unica's writer.
 const CATALOG: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),

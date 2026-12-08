@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:bad="urn:test" version="2.20">
+  <AccountingRegister uuid="d2e0dcac-c6e3-5c62-b05e-d6911758114a">
+    <Properties><Name>Ledger</Name><ChartOfAccounts>ChartOfAccounts.Ledger</ChartOfAccounts><Correspondence>true</Correspondence></Properties>
+    <ChildObjects>
+      <Dimension uuid="1df376eb-ef73-529a-b36e-215042b69ab9">
+        <Properties>
+          <Name>Organization</Name>
+          <Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>Organization title</v8:content></v8:item></Synonym>
+          <Type><v8:Type>cfg:CatalogRef.DimensionItems</v8:Type></Type>
+          <FillChecking>DontCheck</FillChecking>
+          <Balance>true</Balance>
+          <AccountingFlag/>
+        </Properties>
+      </Dimension>
+      <Dimension uuid="e7c92ff5-24cb-523c-9662-610b3ef92cd2">
+        <Properties>
+          <Name>Currency</Name>
+          <Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>Currency title</v8:content></v8:item></Synonym>
+          <Type><v8:Type>cfg:CatalogRef.DimensionItems</v8:Type></Type>
+          <FillChecking>DontCheck</FillChecking>
+          <Balance>false</Balance>
+          <AccountingFlag>ChartOfAccounts.Ledger.AccountingFlag.Currency</AccountingFlag>
+        </Properties>
+      </Dimension>
+      <Dimension uuid="dffd3762-bdfd-5fd7-b96e-8101d08a9d2e">
+        <Properties>
+          <Name>Subdivision</Name>
+          <Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>Subdivision title</v8:content></v8:item></Synonym>
+          <Type><v8:Type>cfg:CatalogRef.DimensionItems</v8:Type></Type>
+          <FillChecking>DontCheck</FillChecking>
+          <Balance>false</Balance>
+          <AccountingFlag>ChartOfAccounts.Ledger.AccountingFlag.TaxAccounting</AccountingFlag>
+        </Properties>
+      </Dimension>
+      <Resource uuid="d9314524-30ba-5d18-92fc-b6446da75962">
+        <Properties>
+          <Name>Amount</Name>
+          <Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>Amount title</v8:content></v8:item></Synonym>
+          <Type><v8:Type>xs:decimal</v8:Type><v8:NumberQualifiers><v8:Digits>15</v8:Digits><v8:FractionDigits>2</v8:FractionDigits><v8:AllowedSign>Any</v8:AllowedSign></v8:NumberQualifiers></Type>
+          <FillChecking>DontCheck</FillChecking>
+          <Balance>true</Balance>
+          <AccountingFlag/>
+          <ExtDimensionAccountingFlag>ChartOfAccounts.Ledger.ExtDimensionAccountingFlag.Amount</ExtDimensionAccountingFlag>
+        </Properties>
+      </Resource>
+      <Resource uuid="25061fad-647d-54dc-ad39-2a73c0d88ae2">
+        <Properties>
+          <Name>ForeignAmount</Name>
+          <Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>ForeignAmount title</v8:content></v8:item></Synonym>
+          <Type><v8:Type>xs:decimal</v8:Type><v8:NumberQualifiers><v8:Digits>15</v8:Digits><v8:FractionDigits>2</v8:FractionDigits><v8:AllowedSign>Any</v8:AllowedSign></v8:NumberQualifiers></Type>
+          <FillChecking>DontCheck</FillChecking>
+          <Balance>false</Balance>
+          <AccountingFlag>ChartOfAccounts.Ledger.AccountingFlag.Currency</AccountingFlag>
+          <ExtDimensionAccountingFlag>ChartOfAccounts.Ledger.ExtDimensionAccountingFlag.Currency</ExtDimensionAccountingFlag>
+        </Properties>
+      </Resource>
+      <Resource uuid="1525e83a-005e-550e-9eef-24c4a8f5ea7e">
+        <Properties>
+          <Name>Count</Name>
+          <Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>Count title</v8:content></v8:item></Synonym>
+          <Type><v8:Type>xs:decimal</v8:Type><v8:NumberQualifiers><v8:Digits>15</v8:Digits><v8:FractionDigits>2</v8:FractionDigits><v8:AllowedSign>Any</v8:AllowedSign></v8:NumberQualifiers></Type>
+          <FillChecking>DontCheck</FillChecking>
+          <Balance>false</Balance>
+          <AccountingFlag>ChartOfAccounts.Ledger.AccountingFlag.Quantity</AccountingFlag>
+          <ExtDimensionAccountingFlag>ChartOfAccounts.Ledger.ExtDimensionAccountingFlag.Amount</ExtDimensionAccountingFlag>
+        </Properties>
+      </Resource>
+      <Resource uuid="1f58d6aa-1bd4-5bb8-a70a-75a701b844de">
+        <Properties>
+          <Name>TaxAmount</Name>
+          <Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>TaxAmount title</v8:content></v8:item></Synonym>
+          <Type><v8:Type>xs:decimal</v8:Type><v8:NumberQualifiers><v8:Digits>15</v8:Digits><v8:FractionDigits>2</v8:FractionDigits><v8:AllowedSign>Any</v8:AllowedSign></v8:NumberQualifiers></Type>
+          <FillChecking>DontCheck</FillChecking>
+          <Balance>false</Balance>
+          <AccountingFlag>ChartOfAccounts.Ledger.AccountingFlag.TaxAccounting</AccountingFlag>
+          <ExtDimensionAccountingFlag>ChartOfAccounts.Ledger.ExtDimensionAccountingFlag.Amount</ExtDimensionAccountingFlag>
+        </Properties>
+      </Resource>
+      <Resource uuid="55b6d3fc-edd7-5dec-a7cb-5d33cede4536">
+        <Properties>
+          <Name>FixedDiff</Name>
+          <Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>FixedDiff title</v8:content></v8:item></Synonym>
+          <Type><v8:Type>xs:decimal</v8:Type><v8:NumberQualifiers><v8:Digits>15</v8:Digits><v8:FractionDigits>2</v8:FractionDigits><v8:AllowedSign>Any</v8:AllowedSign></v8:NumberQualifiers></Type>
+          <FillChecking>DontCheck</FillChecking>
+          <Balance>false</Balance>
+          <AccountingFlag>ChartOfAccounts.Ledger.AccountingFlag.TaxAccounting</AccountingFlag>
+          <ExtDimensionAccountingFlag>ChartOfAccounts.Ledger.ExtDimensionAccountingFlag.Amount</ExtDimensionAccountingFlag>
+        </Properties>
+      </Resource>
+      <Resource uuid="3b523265-69bb-565c-9555-2fbcf51b1adf">
+        <Properties>
+          <Name>TemporaryDiff</Name>
+          <Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>TemporaryDiff title</v8:content></v8:item></Synonym>
+          <Type><v8:Type>xs:decimal</v8:Type><v8:NumberQualifiers><v8:Digits>15</v8:Digits><v8:FractionDigits>2</v8:FractionDigits><v8:AllowedSign>Any</v8:AllowedSign></v8:NumberQualifiers></Type>
+          <FillChecking>DontCheck</FillChecking>
+          <Balance>false</Balance>
+          <AccountingFlag>ChartOfAccounts.Ledger.AccountingFlag.TaxAccounting</AccountingFlag>
+          <ExtDimensionAccountingFlag>ChartOfAccounts.Ledger.ExtDimensionAccountingFlag.Amount</ExtDimensionAccountingFlag>
+        </Properties>
+      </Resource>
+    </ChildObjects>
+  </AccountingRegister>
+</MetaDataObject>

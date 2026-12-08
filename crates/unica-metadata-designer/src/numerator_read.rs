@@ -33,6 +33,7 @@ const PROFILE: &[(&str, ValueKind)] = &[
 
 #[derive(Default)]
 pub struct NumeratorReadFacts {
+    pub name: Option<String>,
     pub properties: Vec<MetaObservedProperty>,
     pub unreadable: Vec<ProjectionError>,
 }
@@ -90,7 +91,19 @@ pub fn read(bytes: &[u8]) -> Result<NumeratorReadFacts, String> {
         [node] if node.tag_name().namespace() == Some(MD) => *node,
         _ => return Err("DocumentNumerator must contain one direct Properties container in the metadata namespace".to_string()),
     };
-    let mut facts = NumeratorReadFacts::default();
+    let name = direct_meta_info_property(properties, "DocumentNumerator", "Name")
+        .ok()
+        .flatten()
+        .filter(|node| {
+            crate::info_projection::strict_text_leaf_is_valid(*node)
+                && !node.children().any(|child| child.is_pi())
+        })
+        .map(direct_text_content)
+        .filter(|value| unica_metadata::identifier::is_1c_identifier(value));
+    let mut facts = NumeratorReadFacts {
+        name,
+        ..Default::default()
+    };
     for &(name, value_kind) in PROFILE {
         match observe(properties, name, value_kind) {
             Ok(Some(value)) => facts.properties.push(MetaObservedProperty {
@@ -221,6 +234,29 @@ mod tests {
                     value: period.to_string()
                 }
             );
+        }
+    }
+
+    /// rule: INV.SOURCE.RELATIONS-ANSWER-IN-ONE-BRANCH
+    #[test]
+    fn numerator_identity_cannot_be_taken_from_a_misplaced_or_ambiguous_name() {
+        let valid = descriptor(VALID);
+        assert_eq!(
+            read(valid.as_bytes()).unwrap().name.as_deref(),
+            Some("Probe")
+        );
+        for ambiguous in [
+            "",
+            "<Name>Probe</Name><Name>Other</Name>",
+            "<Name>Probe</Name><Name xmlns=\"urn:foreign\">Other</Name>",
+            "<Name xmlns=\"urn:foreign\">Probe</Name>",
+            "<Name><Other>Probe</Other></Name>",
+            "<Name>Probe<?test unexpected?></Name>",
+        ] {
+            let raw = valid.replace("<Name>Probe</Name>", ambiguous);
+            let facts = read(raw.as_bytes()).unwrap();
+            assert!(facts.name.is_none(), "{ambiguous}");
+            assert_eq!(facts.properties.len(), 4, "{ambiguous}");
         }
     }
 }

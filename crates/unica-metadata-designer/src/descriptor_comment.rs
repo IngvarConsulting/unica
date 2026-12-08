@@ -112,17 +112,36 @@ pub(crate) fn set_comment(
     if previous == value {
         return Ok(source.to_string());
     }
-    let spelling = &source[comment.range().start + 1..];
+    let updated = replace_text_leaf(source, comment, value)?;
+    let postimage = Document::parse(&updated)
+        .map_err(|error| format!("Comment is not valid XML text: {error}"))?;
+    let properties = descriptor_properties(&postimage, kind.as_str())?;
+    let observed = crate::info_projection::observe_collection_item_comment(properties)
+        .map_err(|error| error.message)?;
+    if observed.as_deref() != Some(value) {
+        return Err("Comment postimage does not contain the requested canonical value".into());
+    }
+    Ok(updated)
+}
+
+/// Replace only a proved text node, retaining its raw qualified spelling and namespaces.
+pub(crate) fn replace_text_leaf(
+    source: &str,
+    node: Node<'_, '_>,
+    value: &str,
+) -> Result<String, String> {
+    let field = node.tag_name().name();
+    let spelling = &source[node.range().start + 1..];
     let spelling = &spelling[..spelling
         .find(|ch: char| ch.is_whitespace() || ch == '/' || ch == '>')
-        .ok_or_else(|| "Comment start tag is malformed".to_string())?];
+        .ok_or_else(|| format!("{field} start tag is malformed"))?];
     // Character references retain CR even across the XML line-ending normalization.
     // Encoding line controls also avoids changing the descriptor's newline profile.
     let escaped = unica_xml_format::text::escape_xml(value)
         .replace('\r', "&#13;")
         .replace('\n', "&#10;")
         .replace('\t', "&#9;");
-    let raw = &source[comment.range()];
+    let raw = &source[node.range()];
     let mut quote = None;
     let opening_end = raw
         .char_indices()
@@ -135,7 +154,7 @@ pub(crate) fn set_comment(
             }
             None
         })
-        .ok_or_else(|| "Comment opening tag is malformed".to_string())?;
+        .ok_or_else(|| format!("{field} opening tag is malformed"))?;
     // Namespace declarations are not ordinary attributes. Keep the complete
     // opening tag so local prefix/default bindings survive scalar replacement.
     let opening = raw[..opening_end]
@@ -148,15 +167,7 @@ pub(crate) fn set_comment(
         format!("{opening}>{escaped}</{spelling}>")
     };
     let mut updated = source.to_string();
-    updated.replace_range(comment.range(), &replacement);
-    let postimage = Document::parse(&updated)
-        .map_err(|error| format!("Comment is not valid XML text: {error}"))?;
-    let properties = descriptor_properties(&postimage, kind.as_str())?;
-    let observed = crate::info_projection::observe_collection_item_comment(properties)
-        .map_err(|error| error.message)?;
-    if observed.as_deref() != Some(value) {
-        return Err("Comment postimage does not contain the requested canonical value".into());
-    }
+    updated.replace_range(node.range(), &replacement);
     Ok(updated)
 }
 

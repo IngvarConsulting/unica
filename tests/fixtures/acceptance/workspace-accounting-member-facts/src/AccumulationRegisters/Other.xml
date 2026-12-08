@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:bad="urn:test" version="2.20">
+  <AccumulationRegister uuid="f1bdb6e5-2ae3-54ba-bd2e-33d472cc89d0">
+    <Properties><Name>Other</Name><RegisterType>Balance</RegisterType></Properties>
+    <ChildObjects>
+      <Resource uuid="c8332ff5-99b0-5ca0-aa1e-2e7efaa78867">
+        <Properties>
+          <Name>Amount</Name>
+          <Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>Amount title</v8:content></v8:item></Synonym>
+          <Type><v8:Type>xs:decimal</v8:Type><v8:NumberQualifiers><v8:Digits>15</v8:Digits><v8:FractionDigits>2</v8:FractionDigits><v8:AllowedSign>Any</v8:AllowedSign></v8:NumberQualifiers></Type>
+          <FillChecking>DontCheck</FillChecking>
+          <Balance>false</Balance>
+          <AccountingFlag>ChartOfAccounts.Ledger.AccountingFlag.Currency</AccountingFlag>
+          <ExtDimensionAccountingFlag>ChartOfAccounts.Ledger.ExtDimensionAccountingFlag.Currency</ExtDimensionAccountingFlag>
+        </Properties>
+      </Resource>
+    </ChildObjects>
+  </AccumulationRegister>
+</MetaDataObject>

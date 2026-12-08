@@ -46,6 +46,40 @@ pub(crate) fn dimension_boolean_value(node: roxmltree::Node<'_, '_>) -> Option<b
     }
 }
 
+fn read_document_numerator(
+    properties: Option<roxmltree::Node<'_, '_>>,
+) -> Result<DocumentNumeratorDeclaration, ()> {
+    use crate::info_projection::{
+        direct_meta_info_property, direct_text_content, strict_text_leaf_is_valid,
+    };
+
+    let Some(properties) = properties else {
+        return Ok(DocumentNumeratorDeclaration::Absent);
+    };
+    let Some(node) =
+        direct_meta_info_property(properties, "Document", "Numerator").map_err(|_| ())?
+    else {
+        return Ok(DocumentNumeratorDeclaration::Absent);
+    };
+    if !strict_text_leaf_is_valid(node) || node.children().any(|child| child.is_pi()) {
+        return Err(());
+    }
+    let value = direct_text_content(node);
+    let reference = value.trim_matches(dimension_boolean_xml_space);
+    if reference.is_empty() {
+        return Ok(DocumentNumeratorDeclaration::Empty);
+    }
+    if !reference
+        .strip_prefix("DocumentNumerator.")
+        .is_some_and(unica_metadata::identifier::is_1c_identifier)
+    {
+        return Err(());
+    }
+    MetadataAddress::parse_logical(reference)
+        .map(DocumentNumeratorDeclaration::Target)
+        .map_err(|_| ())
+}
+
 pub fn typed_relations(
     document: &Document<'_>,
     properties: Option<roxmltree::Node<'_, '_>>,
@@ -227,7 +261,26 @@ pub fn typed_relations(
         }
         Err(_) => Default::default(),
     };
+    let document_numerator = if owner_kind == MetadataKind::Document {
+        match read_document_numerator(properties) {
+            Ok(observed) => Some(observed),
+            Err(()) => {
+                diagnostics.push(
+                    MetaDiagnostic::error(
+                        MetaDiagnosticCode::ValidationFailed,
+                        "Document Numerator declaration is malformed",
+                    )
+                    .with_metadata_path(target.clone())
+                    .with_field("relations.numerator"),
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
     MetaRelationsData {
+        document_numerator,
         content: (owner_kind == MetadataKind::ExchangePlan).then_some(None),
         owners,
         register_records,
@@ -849,7 +902,8 @@ pub fn parse_typed_meta_local_info_inner(
             resources: typed_root_collection(
                 xml,
                 child_objects,
-                collection_route("Resource", false, "collections.resources"),
+                collection_route("Resource", false, "collections.resources")
+                    .with_member_read_profile(member_read_profile),
                 target,
                 &mut diagnostics,
             ),

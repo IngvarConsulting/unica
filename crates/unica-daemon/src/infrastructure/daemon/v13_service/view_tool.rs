@@ -530,6 +530,28 @@ impl CanonicalV13ReadService {
                         .and_then(Value::as_str)
                         .unwrap_or_default()
                         .to_string();
+                    let integration_service_properties = op
+                        == unica_metadata::descriptor_operations::PropertiesOperation::Set.name()
+                        && source.source_kind() == SourceSetKind::Configuration
+                        && matches!(address.segments(), [owner] if owner.kind() == NodeKind::IntegrationService && owner.name().is_some());
+                    let can_context = if integration_service_properties
+                        && source
+                            .logical_view_read_authority(cancellation)
+                            .map_err(|message| {
+                                ViewError::detailed(RefusalDetail::ProviderAbsent, message)
+                            })?
+                            .configuration_is_extension(&address)?
+                    {
+                        // The operation retains the existing Comment profile in a CFE
+                        // even when the project declared the source as Configuration.
+                        unica_source_contract::context::SourceSetTraits::from_profiles(
+                            SourceSetKind::Extension,
+                            can_context.exact_writable_profile(),
+                            can_context.classification_profile(),
+                        )
+                    } else {
+                        can_context
+                    };
                     operation_node_with(&data, op, &owner_at, can_context, &color).map_err(
                         |error| {
                             let mut refused = ViewError::new(error.code(), error.to_string());

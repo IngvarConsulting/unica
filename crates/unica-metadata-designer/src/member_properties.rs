@@ -32,6 +32,23 @@ pub fn observe(
         }
         _ => None,
     };
+    let accounting = profile == MetaMemberReadProfile::AccountingRegisterMembers;
+    let properties = properties.filter(|properties| {
+        !accounting
+            || crate::info_projection::direct_meta_info_property(
+                *properties,
+                "accounting register member",
+                "Name",
+            )
+            .ok()
+            .flatten()
+            .is_some_and(|name| {
+                crate::info_projection::strict_text_leaf_is_valid(name)
+                    && unica_metadata::identifier::is_1c_identifier(
+                        &crate::info_projection::direct_text_content(name),
+                    )
+            })
+    });
     let mut observed = Vec::new();
     let mut limits = Vec::new();
     for spec in profile.properties(context) {
@@ -41,6 +58,9 @@ pub fn observe(
             .filter(|child| child.is_element() && child.tag_name().name() == spec.name)
             .collect::<Vec<_>>();
         if properties.is_some() && nodes.is_empty() {
+            if accounting {
+                limits.push(format!("{field}.properties.{} is absent", spec.name));
+            }
             continue;
         }
         let value = match nodes.as_slice() {

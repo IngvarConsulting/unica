@@ -1129,7 +1129,14 @@ XML-элемент: `<AccountingRegister>`.
 
 **Стандартные реквизиты** включают Account, ExtDimension1-3, ExtDimensionType1-3 — субконто и виды субконто, привязанные к счёту через LinkByType.
 
-**Дочерние объекты:** `<Dimension>` (доп. разрезы, напр. Организация). Ресурсы и реквизиты в ChildObjects обычно отсутствуют — суммы определяются через корреспонденцию.
+**Дочерние объекты:** `ChildObjects` может содержать измерения (`Dimension`), ресурсы (`Resource`) и реквизиты (`Attribute`).
+
+У измерения и ресурса `Properties/Balance` — логическое значение, а
+`Properties/AccountingFlag` — ссылка вида
+`ChartOfAccounts.<план>.AccountingFlag.<имя>`. У ресурса также встречается
+`Properties/ExtDimensionAccountingFlag` со ссылкой вида
+`ChartOfAccounts.<план>.ExtDimensionAccountingFlag.<имя>`. Пустой тег признака
+означает явно незаданную ссылку.
 
 ### 9.6. Регистры расчёта (CalculationRegisters)
 

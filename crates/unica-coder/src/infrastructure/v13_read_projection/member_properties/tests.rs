@@ -7,6 +7,66 @@ use unica_source_contract::SourceSetKind;
 
 mod catalog_attribute;
 
+/// rule: INV.SOURCE.METADATA-NODE-PROPERTIES
+#[test]
+fn accounting_profile_projects_flags_only_for_the_direct_member_kind() {
+    let properties = json!([
+        {"name": "Balance", "value": {"kind": "boolean", "value": false}},
+        {"name": "AccountingFlag", "value": {"kind": "text", "value": ""}},
+        {"name": "ExtDimensionAccountingFlag", "value": {"kind": "text", "value": "ChartOfAccounts.Main.ExtDimensionAccountingFlag.Currency"}},
+    ]);
+    let item = json!({"name": "Currency", "required": false, "properties": properties});
+    let payload = json!({
+        "kind": "AccountingRegister",
+        "name": "Ledger",
+        "memberReadProfile": "accountingRegisterMembers",
+        "collections": {"dimensions": [item.clone()], "resources": [item]},
+    });
+    for (branch, ext_flag) in [
+        ("Dimension", None),
+        (
+            "Resource",
+            Some("ChartOfAccounts.Main.ExtDimensionAccountingFlag.Currency"),
+        ),
+    ] {
+        let at = format!("main:AccountingRegister.Ledger.{branch}");
+        let source = Some(SourceSetKind::Configuration);
+        let collection = project(&at, payload.clone(), source);
+        let row = &collection["items"][0];
+        let detail = project(row["at"].as_str().unwrap(), payload.clone(), source);
+        for node in [row, &detail] {
+            assert_eq!(node["props"]["Balance"], false, "{node}");
+            assert_eq!(node["props"]["AccountingFlag"], "", "{node}");
+            assert_eq!(node["props"]["required"], false, "{node}");
+            assert_eq!(
+                node["props"]["ExtDimensionAccountingFlag"].as_str(),
+                ext_flag,
+                "{node}"
+            );
+        }
+    }
+
+    let mut invalid = payload;
+    invalid["collections"]["resources"][0]["properties"][1]["value"]["value"] =
+        json!("ChartOfAccounts.Main.ExtDimensionAccountingFlag.Currency");
+    let detail = project(
+        "main:AccountingRegister.Ledger.Resource.Currency",
+        invalid,
+        Some(SourceSetKind::Configuration),
+    );
+    assert_eq!(detail["props"]["Balance"], false, "{detail}");
+    assert!(detail["props"].get("AccountingFlag").is_none(), "{detail}");
+    assert!(
+        detail["limits"].as_array().unwrap().iter().any(|limit| {
+            limit
+                .as_str()
+                .unwrap()
+                .contains("AccountingFlag has an invalid")
+        }),
+        "{detail}"
+    );
+}
+
 fn observed_properties() -> Value {
     json!([
         {"name": "LineNumberLength", "value": {"kind": "unsignedInteger", "value": 5}},
