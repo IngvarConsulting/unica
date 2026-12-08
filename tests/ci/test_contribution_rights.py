@@ -293,6 +293,8 @@ elif "/git/commits/" in args:
 elif "/commits" in args:
     for item in fixture["commits"]:
         print(json.dumps(item))
+elif args.startswith("api graphql"):
+    print(fixture["pr"]["head"]["sha"] + " " + fixture["queue_head"])
 elif "--jq .head.sha" in args:
     print(fixture["pr"]["head"]["sha"])
 else:
@@ -312,7 +314,7 @@ class StepTests(unittest.TestCase):
         self.step = next(step for step in yaml.safe_load(METADATA.read_text(encoding="utf-8"))["jobs"]["metadata"]["steps"]
                          if step["name"] == "Права на вклад")
 
-    def run_step(self, *, commits, merged_registry=None, preview_parents=None, request=None, coherent_commits=True, script=True, strict=True, **variables):
+    def run_step(self, *, commits, merged_registry=None, preview_parents=None, request=None, coherent_commits=True, queue_head=None, script=True, strict=True, **variables):
         bash = shutil.which("bash")
         if bash is None:
             self.skipTest("bash is not available")
@@ -332,6 +334,7 @@ class StepTests(unittest.TestCase):
                 "pr": {**(pr("bob", 202, "") if request is None else request), "mergeable": True, "state": "open",
                        "base": {"sha": BASE}, "head": {"sha": HEAD}, "merge_commit_sha": RESULT},
                 "commits": [*commits, commit("bob@example.com", sha=HEAD)] if coherent_commits else commits,
+                "queue_head": QUEUE_RESULT if queue_head is None else queue_head,
                 "parents": {RESULT: [BASE, HEAD] if preview_parents is None else preview_parents,
                             QUEUE_RESULT: [QUEUE_PARENT]},
                 "registry": {
@@ -383,7 +386,7 @@ class StepTests(unittest.TestCase):
     def test_commits_for_another_head_are_not_checked_with_the_preview(self) -> None:
         completed, _ = self.run_step(commits=[commit("bob@example.com")], coherent_commits=False)
         self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
-        self.assertIn("Вершина PR изменилась во время проверки", completed.stdout)
+        self.assertIn("Список коммитов не содержит проверяемую вершину PR", completed.stdout)
 
     def test_registration_in_the_merge_result_still_requires_and_accepts_consent(self) -> None:
         for body, code in [(OFFER, 0), ("", 1)]:
@@ -442,6 +445,16 @@ class StepTests(unittest.TestCase):
         completed, _ = self.run_step(commits=[], GITHUB_REF="refs/heads/main", PR_NUMBER="")
         self.assertEqual(completed.returncode, 1)
         self.assertIn("Номер PR не определён", completed.stdout)
+
+
+    def test_a_replaced_queue_entry_cannot_validate_the_old_tree(self) -> None:
+        ref = "refs/heads/gh-readonly-queue/main/pr-2494-b8d576dca6e9ffa40b9b10fe006472736fcc5a23"
+        completed, _ = self.run_step(
+            commits=[commit("bob@example.com")], queue_head=RESULT, GITHUB_EVENT_NAME="merge_group",
+            GITHUB_SHA=QUEUE_RESULT, GITHUB_REF=ref, PR_NUMBER="",
+        )
+        self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
+        self.assertIn("Запись очереди изменилась во время проверки", completed.stdout)
 
 
 if __name__ == "__main__":

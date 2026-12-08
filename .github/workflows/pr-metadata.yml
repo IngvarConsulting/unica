@@ -267,8 +267,23 @@ jobs:
             exit 1
           fi
           head="$(jq -er '.head.sha' "$work/pr.json")"
-          if ! jq -se --arg head "$head" 'any(.[]; .sha == $head)' "$work/commits.jsonl" >/dev/null ||
-             [[ "$(gh api "$pr" --jq '.head.sha' 2>/dev/null)" != "$head" ]]; then
+          if ! jq -se --arg head "$head" 'any(.[]; .sha == $head)' "$work/commits.jsonl" >/dev/null; then
+            echo "::error::Список коммитов не содержит проверяемую вершину PR"
+            exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
+            query='query ($owner: String!, $name: String!, $number: Int!) {
+              repository(owner: $owner, name: $name) {
+                pullRequest(number: $number) { headRefOid mergeQueueEntry { headCommit { oid } } }
+              }
+            }'
+            queue_state="$(gh api graphql -f query="$query" -f owner="${GITHUB_REPOSITORY%/*}" -f name="${GITHUB_REPOSITORY#*/}" -F number="$number" \
+              --jq '.data.repository.pullRequest | [.headRefOid, .mergeQueueEntry.headCommit.oid] | join(" ")' 2>/dev/null)" || queue_state=""
+            if [[ "$queue_state" != "$head $result" ]]; then
+              echo "::error::Запись очереди изменилась во время проверки прав на вклад"
+              exit 1
+            fi
+          elif [[ "$(gh api "$pr" --jq '.head.sha' 2>/dev/null)" != "$head" ]]; then
             echo "::error::Вершина PR изменилась во время проверки прав на вклад"
             exit 1
           fi
