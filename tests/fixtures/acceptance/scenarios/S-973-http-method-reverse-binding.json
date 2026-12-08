@@ -1,0 +1,143 @@
+{
+  "id": "S-973-http-method-reverse-binding",
+  "issue": 973,
+  "area": "Навигация по исходникам",
+  "task": "В нативной выгрузке от HTTP-метода перейти в обработчик и открыть обратную привязку к тому же HTTP-методу.",
+  "workspace": "tests/fixtures/acceptance/workspace-all-kinds",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:HTTPService.ПроверкаСвязи.URLTemplate.Пинг.Method.GET"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/httpMethod",
+          "eq": "GET"
+        },
+        {
+          "pointer": "/data/props/handler",
+          "eq": "ПингGET"
+        },
+        {
+          "pointer": "/data/props/implementationAt",
+          "eq": "main:HTTPService.ПроверкаСвязи.Module.HTTPService.Method.ПингGET"
+        }
+      ],
+      "captures": {
+        "handler": {
+          "pointer": "/data/props/implementationAt"
+        },
+        "descriptor": {
+          "file": "src/HTTPServices/ПроверкаСвязи.xml",
+          "kind": "sha256"
+        },
+        "module": {
+          "file": "src/HTTPServices/ПроверкаСвязи/Ext/Module.bsl",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.handler"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/handles",
+          "eq": [
+            {
+              "owner": "httpMethod",
+              "event": "Request",
+              "at": "main:HTTPService.ПроверкаСвязи.URLTemplate.Пинг.Method.GET",
+              "binding": "property"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/branches/1",
+          "eq": {
+            "at": "main:HTTPService.ПроверкаСвязи.Module.HTTPService.Method.ПингGET.Binding",
+            "count": 1
+          }
+        },
+        {
+          "pointer": "/data/branches/2",
+          "absent": true
+        },
+        {
+          "pointer": "/data/can",
+          "eq": [
+            {
+              "op": "code.insert",
+              "args": "text"
+            },
+            {
+              "op": "code.replace",
+              "args": "text"
+            }
+          ]
+        }
+      ],
+      "captures": {
+        "binding": {
+          "pointer": "/data/branches/1/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.binding"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:HTTPService.ПроверкаСвязи.Module.HTTPService.Method.ПингGET.Binding"
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "owner": "httpMethod",
+              "event": "Request",
+              "at": "main:HTTPService.ПроверкаСвязи.URLTemplate.Пинг.Method.GET",
+              "binding": "property",
+              "kind": "Method"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/can",
+          "eq": []
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/HTTPServices/ПроверкаСвязи.xml",
+          "kind": "sha256",
+          "eq": "$capture.descriptor"
+        },
+        {
+          "path": "src/HTTPServices/ПроверкаСвязи/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.module"
+        }
+      ]
+    }
+  ]
+}

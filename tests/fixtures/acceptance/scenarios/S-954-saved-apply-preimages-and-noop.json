@@ -1,0 +1,379 @@
+{
+  "id": "S-954-saved-apply-preimages-and-noop",
+  "issue": 954,
+  "area": "Публикация изменений",
+  "task": "Опубликовать типизированное свойство и BSL одним планом, выполнить свежий повтор и отменяющийся набор без новых эффектов, повторить правку корня конфигурации и сохранить постороннюю запись при устаревшем плане.",
+  "workspace": "tests/fixtures/acceptance/workspace",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Валюты"
+      },
+      "expect": ["ok"],
+      "captures": {
+        "ownerOriginal": {"kind": "sha256", "file": "src/Catalogs/Валюты.xml"},
+        "codeOriginal": {"kind": "sha256", "file": "src/Catalogs/Валюты/Ext/ObjectModule.bsl"},
+        "configOriginal": {"kind": "sha256", "file": "src/Configuration.xml"}
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Catalog.Валюты",
+        "ops": [
+          {"op": "props.set", "args": {"values": {"Comment": "verified"}}},
+          {
+            "op": "code.replace",
+            "args": {
+              "at": "main:Catalog.Валюты.Module.Object.Method.ПередЗаписью",
+              "text": "Процедура ПередЗаписью(Отказ)\n\t// verified\nКонецПроцедуры\n"
+            }
+          }
+        ]
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "preview"},
+        {"pointer": "/data/effects", "eq": 2},
+        {
+          "pointer": "/changed",
+          "eq": [
+            {"at": "main:Catalog.Валюты", "event": "MetadataChanged"},
+            {"at": "main:Catalog.Валюты.Module.Object", "event": "ModuleChanged"}
+          ]
+        }
+      ],
+      "captures": {"firstToken": {"pointer": "/data/executionToken"}},
+      "fileAssertions": [
+        {"kind": "sha256", "path": "src/Catalogs/Валюты.xml", "eq": "$capture.ownerOriginal"},
+        {"kind": "sha256", "path": "src/Catalogs/Валюты/Ext/ObjectModule.bsl", "eq": "$capture.codeOriginal"},
+        {"kind": "sha256", "path": "src/Configuration.xml", "eq": "$capture.configOriginal"}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "published"},
+        {"pointer": "/data/effects", "eq": 2},
+        {
+          "pointer": "/changed",
+          "eq": [
+            {"at": "main:Catalog.Валюты", "event": "MetadataChanged"},
+            {"at": "main:Catalog.Валюты.Module.Object", "event": "ModuleChanged"}
+          ]
+        }
+      ],
+      "captures": {
+        "ownerPublished": {"kind": "sha256", "file": "src/Catalogs/Валюты.xml"},
+        "codePublished": {"kind": "sha256", "file": "src/Catalogs/Валюты/Ext/ObjectModule.bsl"},
+        "cacheAfterMixed": {"kind": "sha256", "file": ".build/unica/state.json"}
+      },
+      "fileAssertions": [
+        {"kind": "sha256", "path": "src/Catalogs/Валюты.xml", "notEq": "$capture.ownerOriginal"},
+        {"kind": "sha256", "path": "src/Catalogs/Валюты/Ext/ObjectModule.bsl", "notEq": "$capture.codeOriginal"},
+        {"kind": "sha256", "path": "src/Configuration.xml", "eq": "$capture.configOriginal"},
+        {
+          "kind": "xml",
+          "path": "src/Catalogs/Валюты.xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Catalog/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Comment",
+          "eq": ["verified"]
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Catalog.Валюты",
+        "ops": [
+          {"op": "props.set", "args": {"values": {"Comment": "verified"}}},
+          {
+            "op": "code.replace",
+            "args": {
+              "at": "main:Catalog.Валюты.Module.Object.Method.ПередЗаписью",
+              "text": "Процедура ПередЗаписью(Отказ)\n\t// verified\nКонецПроцедуры\n"
+            }
+          }
+        ]
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "preview"},
+        {"pointer": "/data/effects", "eq": 0},
+        {"pointer": "/changed", "absent": true},
+        {"pointer": "/data/executionToken", "notEq": "$capture.firstToken"}
+      ],
+      "captures": {"repeatRev": {"pointer": "/rev"}},
+      "fileAssertions": [
+        {"kind": "sha256", "path": "src/Catalogs/Валюты.xml", "eq": "$capture.ownerPublished"},
+        {"kind": "sha256", "path": "src/Catalogs/Валюты/Ext/ObjectModule.bsl", "eq": "$capture.codePublished"},
+        {"kind": "sha256", "path": "src/Configuration.xml", "eq": "$capture.configOriginal"},
+        {"kind": "sha256", "path": ".build/unica/state.json", "eq": "$capture.cacheAfterMixed"}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "published"},
+        {"pointer": "/data/effects", "eq": 0},
+        {"pointer": "/changed", "absent": true},
+        {"pointer": "/rev", "eq": "$capture.repeatRev"}
+      ],
+      "fileAssertions": [
+        {"kind": "sha256", "path": "src/Catalogs/Валюты.xml", "eq": "$capture.ownerPublished"},
+        {"kind": "sha256", "path": "src/Catalogs/Валюты/Ext/ObjectModule.bsl", "eq": "$capture.codePublished"},
+        {"kind": "sha256", "path": "src/Configuration.xml", "eq": "$capture.configOriginal"},
+        {"kind": "sha256", "path": ".build/unica/state.json", "eq": "$capture.cacheAfterMixed"}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Catalog.Валюты",
+        "ops": [
+          {"op": "props.set", "args": {"values": {"Comment": "transient"}}},
+          {
+            "op": "code.replace",
+            "args": {
+              "at": "main:Catalog.Валюты.Module.Object.Method.ПередЗаписью",
+              "text": "Процедура ПередЗаписью(Отказ)\n\t// transient\nКонецПроцедуры\n"
+            }
+          },
+          {"op": "props.set", "args": {"values": {"Comment": "verified"}}},
+          {
+            "op": "code.replace",
+            "args": {
+              "at": "main:Catalog.Валюты.Module.Object.Method.ПередЗаписью",
+              "text": "Процедура ПередЗаписью(Отказ)\n\t// verified\nКонецПроцедуры\n"
+            }
+          }
+        ]
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "preview"},
+        {"pointer": "/data/effects", "eq": 0},
+        {"pointer": "/changed", "absent": true}
+      ],
+      "fileAssertions": [
+        {"kind": "sha256", "path": "src/Catalogs/Валюты.xml", "eq": "$capture.ownerPublished"},
+        {"kind": "sha256", "path": "src/Catalogs/Валюты/Ext/ObjectModule.bsl", "eq": "$capture.codePublished"},
+        {"kind": "sha256", "path": "src/Configuration.xml", "eq": "$capture.configOriginal"},
+        {"kind": "sha256", "path": ".build/unica/state.json", "eq": "$capture.cacheAfterMixed"}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "published"},
+        {"pointer": "/data/effects", "eq": 0},
+        {"pointer": "/changed", "absent": true}
+      ],
+      "fileAssertions": [
+        {"kind": "sha256", "path": "src/Catalogs/Валюты.xml", "eq": "$capture.ownerPublished"},
+        {"kind": "sha256", "path": "src/Catalogs/Валюты/Ext/ObjectModule.bsl", "eq": "$capture.codePublished"},
+        {"kind": "sha256", "path": "src/Configuration.xml", "eq": "$capture.configOriginal"},
+        {"kind": "sha256", "path": ".build/unica/state.json", "eq": "$capture.cacheAfterMixed"}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Configuration",
+        "ops": [
+          {"op": "props.set", "args": {"values": {"Name": "VerifiedConfiguration"}}}
+        ]
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "preview"},
+        {"pointer": "/data/effects", "eq": 1}
+      ],
+      "fileAssertions": [
+        {"kind": "sha256", "path": "src/Catalogs/Валюты.xml", "eq": "$capture.ownerPublished"},
+        {"kind": "sha256", "path": "src/Catalogs/Валюты/Ext/ObjectModule.bsl", "eq": "$capture.codePublished"},
+        {"kind": "sha256", "path": "src/Configuration.xml", "eq": "$capture.configOriginal"},
+        {"kind": "sha256", "path": ".build/unica/state.json", "eq": "$capture.cacheAfterMixed"}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "published"},
+        {"pointer": "/data/effects", "eq": 1},
+        {"pointer": "/changed", "eq": [{"at": "main:Configuration", "event": "ConfigXmlChanged"}]}
+      ],
+      "captures": {
+        "configPublished": {"kind": "sha256", "file": "src/Configuration.xml"},
+        "cacheAfterConfig": {"kind": "sha256", "file": ".build/unica/state.json"}
+      },
+      "fileAssertions": [
+        {"kind": "sha256", "path": "src/Configuration.xml", "notEq": "$capture.configOriginal"},
+        {
+          "kind": "xml",
+          "path": "src/Configuration.xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Configuration/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Name",
+          "eq": ["VerifiedConfiguration"]
+        },
+        {"kind": "sha256", "path": "src/Catalogs/Валюты.xml", "eq": "$capture.ownerPublished"},
+        {"kind": "sha256", "path": "src/Catalogs/Валюты/Ext/ObjectModule.bsl", "eq": "$capture.codePublished"}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Configuration",
+        "ops": [
+          {"op": "props.set", "args": {"values": {"Name": "VerifiedConfiguration"}}}
+        ]
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "preview"},
+        {"pointer": "/data/effects", "eq": 0},
+        {"pointer": "/changed", "absent": true}
+      ],
+      "fileAssertions": [
+        {"kind": "sha256", "path": "src/Catalogs/Валюты.xml", "eq": "$capture.ownerPublished"},
+        {"kind": "sha256", "path": "src/Catalogs/Валюты/Ext/ObjectModule.bsl", "eq": "$capture.codePublished"},
+        {"kind": "sha256", "path": "src/Configuration.xml", "eq": "$capture.configPublished"},
+        {"kind": "sha256", "path": ".build/unica/state.json", "eq": "$capture.cacheAfterConfig"}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "published"},
+        {"pointer": "/data/effects", "eq": 0},
+        {"pointer": "/changed", "absent": true}
+      ],
+      "fileAssertions": [
+        {"kind": "sha256", "path": "src/Catalogs/Валюты.xml", "eq": "$capture.ownerPublished"},
+        {"kind": "sha256", "path": "src/Catalogs/Валюты/Ext/ObjectModule.bsl", "eq": "$capture.codePublished"},
+        {"kind": "sha256", "path": "src/Configuration.xml", "eq": "$capture.configPublished"},
+        {"kind": "sha256", "path": ".build/unica/state.json", "eq": "$capture.cacheAfterConfig"}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Catalog.Валюты",
+        "ops": [
+          {"op": "props.set", "args": {"values": {"Comment": "stale metadata"}}},
+          {
+            "op": "code.replace",
+            "args": {
+              "at": "main:Catalog.Валюты.Module.Object.Method.ПередЗаписью",
+              "text": "Процедура ПередЗаписью(Отказ)\n\t// stale bsl\nКонецПроцедуры\n"
+            }
+          }
+        ]
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "preview"},
+        {"pointer": "/data/effects", "eq": 2},
+        {
+          "pointer": "/changed",
+          "eq": [
+            {"at": "main:Catalog.Валюты", "event": "MetadataChanged"},
+            {"at": "main:Catalog.Валюты.Module.Object", "event": "ModuleChanged"}
+          ]
+        }
+      ],
+      "captures": {"staleToken": {"pointer": "/data/executionToken"}},
+      "fileAssertions": [
+        {"kind": "sha256", "path": "src/Catalogs/Валюты.xml", "eq": "$capture.ownerPublished"},
+        {"kind": "sha256", "path": "src/Catalogs/Валюты/Ext/ObjectModule.bsl", "eq": "$capture.codePublished"},
+        {"kind": "sha256", "path": "src/Configuration.xml", "eq": "$capture.configPublished"},
+        {"kind": "sha256", "path": ".build/unica/state.json", "eq": "$capture.cacheAfterConfig"}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Catalog.Валюты",
+        "ops": [
+          {
+            "op": "code.replace",
+            "args": {
+              "at": "main:Catalog.Валюты.Module.Object.Method.ПередЗаписью",
+              "text": "Процедура ПередЗаписью(Отказ)\n\t// independent bsl\nКонецПроцедуры\n"
+            }
+          }
+        ]
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "preview"},
+        {"pointer": "/data/effects", "eq": 1}
+      ],
+      "fileAssertions": [
+        {"kind": "sha256", "path": "src/Catalogs/Валюты.xml", "eq": "$capture.ownerPublished"},
+        {"kind": "sha256", "path": "src/Catalogs/Валюты/Ext/ObjectModule.bsl", "eq": "$capture.codePublished"},
+        {"kind": "sha256", "path": "src/Configuration.xml", "eq": "$capture.configPublished"},
+        {"kind": "sha256", "path": ".build/unica/state.json", "eq": "$capture.cacheAfterConfig"}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "published"},
+        {"pointer": "/data/effects", "eq": 1},
+        {"pointer": "/changed", "eq": [{"at": "main:Catalog.Валюты.Module.Object", "event": "ModuleChanged"}]}
+      ],
+      "captures": {
+        "codeForeign": {"kind": "sha256", "file": "src/Catalogs/Валюты/Ext/ObjectModule.bsl"},
+        "cacheAfterForeign": {"kind": "sha256", "file": ".build/unica/state.json"}
+      },
+      "fileAssertions": [
+        {"kind": "sha256", "path": "src/Catalogs/Валюты/Ext/ObjectModule.bsl", "notEq": "$capture.codePublished"},
+        {"kind": "sha256", "path": "src/Catalogs/Валюты.xml", "eq": "$capture.ownerPublished"},
+        {"kind": "sha256", "path": "src/Configuration.xml", "eq": "$capture.configPublished"}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.staleToken"
+      },
+      "expect": ["refused"],
+      "refusal": "stale_revision: retained apply preimage changed: Catalogs/Валюты/Ext/ObjectModule.bsl; input `Catalogs/Валюты/Ext/ObjectModule.bsl`: source write target; the plan retains its o",
+      "assertions": [
+        {"pointer": "/diagnostics/0/code", "eq": "stale_revision"},
+        {"pointer": "/data", "absent": true},
+        {"pointer": "/changed", "absent": true}
+      ],
+      "fileAssertions": [
+        {"kind": "sha256", "path": "src/Catalogs/Валюты.xml", "eq": "$capture.ownerPublished"},
+        {"kind": "sha256", "path": "src/Catalogs/Валюты/Ext/ObjectModule.bsl", "eq": "$capture.codeForeign"},
+        {"kind": "sha256", "path": "src/Configuration.xml", "eq": "$capture.configPublished"},
+        {"kind": "sha256", "path": ".build/unica/state.json", "eq": "$capture.cacheAfterForeign"}
+      ]
+    }
+  ]
+}

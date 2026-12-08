@@ -269,7 +269,16 @@ impl CanonicalV13ReadService {
                 }
             }
         };
-        self.text_search_page(&sources, scan, binding, stored, offset, mode, cancellation)
+        self.text_search_page(
+            &sources,
+            scan,
+            binding,
+            stored,
+            offset,
+            mode,
+            SearchPageContinuation(arguments),
+            cancellation,
+        )
     }
 
     /// Checks a text-search scope against the admitted source set before
@@ -387,6 +396,7 @@ impl CanonicalV13ReadService {
         stored: Option<StoredSearchCursor>,
         offset: usize,
         mode: &str,
+        continuation: SearchPageContinuation<'_>,
         cancellation: &CancellationToken,
     ) -> DomainResult {
         use crate::application::v13::view::PREFERRED_PAGE_BYTES;
@@ -489,20 +499,27 @@ impl CanonicalV13ReadService {
                 totals.to_value(MAX_TEXT_TOTALS_LEADING_MODULES),
             );
         }
-        // A cursor also carries the path it re-enters.
-        let resume_bytes = scan
+        // Probe both copies of the longest re-entry token without prescribing a page boundary.
+        let longest_resume_file = scan
             .hits
             .iter()
             .map(|hit| &hit.next.0)
             .chain(scan.time_next.as_ref().map(|next| &next.0))
-            .map(|next| match next {
-                TextContinuation::Resume(resume) => 2 * (16 + resume.file.len()),
-                TextContinuation::Start => 0,
+            .filter_map(|next| match next {
+                TextContinuation::Resume(resume) => Some(resume.file.len()),
+                TextContinuation::Start => None,
             })
             .max()
             .unwrap_or(0);
+        let cursor_probe = SearchCursorStore::resume_token_probe(longest_resume_file);
+        let continuation_bytes = if scan.hits.len() > 1 || scan.time_next.is_some() {
+            continuation.additional_bytes(&cursor_probe)
+        } else {
+            0
+        };
         let measured_bytes = |items: &[Value]| {
-            search_page_probe_bytes(mode, items, &summary, &extra_data, None) + resume_bytes
+            search_page_probe_bytes(mode, items, &summary, &extra_data, None, &cursor_probe)
+                .saturating_add(continuation_bytes)
         };
         if measured_bytes(&[]) > MAX_CANONICAL_RESULT_BYTES {
             return error_result(
@@ -551,12 +568,12 @@ impl CanonicalV13ReadService {
         let mut result = DomainResult::success(summary);
         result.data = Some(search_page_data(mode, &page, &extra_data));
         result.page = Some(json!({"stoppedBy": stopped_by}));
-        if let Some((continuation, fingerprint)) = next {
+        if let Some((next_position, fingerprint)) = next {
             let next_offset = match SearchCursorStore::next_offset(offset, consumed) {
                 Ok(offset) => offset,
                 Err(error) => return error.into_result(None),
             };
-            let resume = match continuation {
+            let resume = match next_position {
                 TextContinuation::Resume(resume) => resume,
                 TextContinuation::Start => SearchResume::START,
             };
@@ -571,7 +588,7 @@ impl CanonicalV13ReadService {
                     .insert_first_resumable(binding, next_offset, &resume),
             };
             match issued {
-                Ok(token) => result.cursor = Some(token),
+                Ok(token) => continuation.publish(&mut result, token),
                 Err(error) => return error.into_result(None),
             }
         }
@@ -585,6 +602,7 @@ impl CanonicalV13ReadService {
         binding: SearchCursorBinding,
         summary: String,
         extra_data: Map<String, Value>,
+        continuation: SearchPageContinuation<'_>,
     ) -> DomainResult {
         self.search_page_keyed(
             matches,
@@ -594,6 +612,7 @@ impl CanonicalV13ReadService {
             binding,
             summary,
             extra_data,
+            continuation,
         )
     }
 
@@ -610,6 +629,7 @@ impl CanonicalV13ReadService {
         binding: SearchCursorBinding,
         summary: String,
         extra_data: Map<String, Value>,
+        continuation: SearchPageContinuation<'_>,
     ) -> DomainResult {
         use crate::application::v13::view::PREFERRED_PAGE_BYTES;
         use unica_execution_contract::result_size::MAX_CANONICAL_RESULT_BYTES;
@@ -620,8 +640,13 @@ impl CanonicalV13ReadService {
         let revision: Option<String> = None;
         let mut page_matches = Vec::new();
         let mut byte_stop = false;
+        let continuation_bytes = if matches.len() > 1 {
+            continuation.additional_bytes(cursor_probe)
+        } else {
+            0
+        };
         let measured_bytes = |items: &[Value]| {
-            search_page_probe_bytes_with(
+            search_page_probe_bytes(
                 mode,
                 items,
                 &summary,
@@ -629,6 +654,7 @@ impl CanonicalV13ReadService {
                 revision.as_deref(),
                 cursor_probe,
             )
+            .saturating_add(continuation_bytes)
         };
         if measured_bytes(&[]) > MAX_CANONICAL_RESULT_BYTES {
             return error_result(
@@ -691,7 +717,7 @@ impl CanonicalV13ReadService {
                 Ok(token) => token,
                 Err(error) => return error.into_result(None),
             };
-            result.cursor = Some(issued);
+            continuation.publish(&mut result, issued);
         }
         result
     }
@@ -966,6 +992,7 @@ impl CanonicalV13ReadService {
             binding,
             cursor,
             cancellation,
+            SearchPageContinuation(arguments),
             &project_hits,
         )
     }
@@ -1153,8 +1180,13 @@ impl CanonicalV13ReadService {
         // A name continuation is keyed by the rank of its last item; the
         // probe reserves a key as long as the longest address.
         let cursor_probe = SearchCursorStore::keyed_token_probe(found.largest_address_bytes.max(1));
-        let empty_page_bytes =
-            search_page_probe_bytes_with("names", &[], &summary, &extra_data, None, &cursor_probe);
+        let continuation = SearchPageContinuation(arguments);
+        let mut empty_page_bytes =
+            search_page_probe_bytes("names", &[], &summary, &extra_data, None, &cursor_probe);
+        if found.matched > 1 {
+            empty_page_bytes =
+                empty_page_bytes.saturating_add(continuation.additional_bytes(&cursor_probe));
+        }
         if empty_page_bytes > unica_execution_contract::result_size::MAX_CANONICAL_RESULT_BYTES {
             return error_result(
                 None,
@@ -1218,6 +1250,7 @@ impl CanonicalV13ReadService {
             binding,
             summary,
             extra_data,
+            continuation,
         );
         if let Some(refusal) = name_search_interruption(deadline, cancellation) {
             return refusal;

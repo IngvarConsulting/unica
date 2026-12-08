@@ -195,81 +195,99 @@ fn missing_owner_module_branch_is_not_invented_but_registered_owner_without_bsl_
 /// rule: INV.SOURCE.MODULE-CURRENT-SOURCE
 #[test]
 pub(crate) fn one_read_parses_each_module_source_once_per_actor_revision() {
+    const MODULE_FILE: &str = "CommonModules/РеактивныйСервер/Ext/Module.bsl";
+    const TARGET: &str = "CommonModule.РеактивныйСервер.Module";
+    const METHOD_BRANCH: &str = "main:CommonModule.РеактивныйСервер.Method";
+    const OLD_AT: &str = "main:CommonModule.РеактивныйСервер.Method.ReplaceOld";
+    const NEW_AT: &str = "main:CommonModule.РеактивныйСервер.Method.ReplaceNew";
+    const STABLE_AT: &str = "main:CommonModule.РеактивныйСервер.Method.Stable";
+    const ACTOR_METHOD_AT: &str = "main:CommonModule.РеактивныйСервер.Method.ActorLocal";
+    let related_addresses = [
+        METHOD_BRANCH,
+        "main:Catalog.Items",
+        "main:Catalog.Items.TabularSection.Lines",
+        "main:Catalog.Items.TabularSection.Lines.Attribute.Quantity",
+        "main:Configuration",
+    ];
     let fixture = RealReaderFixture::new();
-    let authority = fixture.read_authority();
-    assert_reader_reaches(
-        &authority,
-        &[
-            "main:CommonModule.РеактивныйСервер.Method",
-            "main:Catalog.Items",
-            "main:Catalog.Items.TabularSection.Lines",
-            "main:Catalog.Items.TabularSection.Lines.Attribute.Quantity",
-            "main:Configuration",
-        ],
-    );
-    assert_eq!(
-        authority.module_source_read_count("CommonModule.РеактивныйСервер.Module"),
-        1,
-        "one actor-owned revision must parse each module source once",
-    );
-    assert_eq!(
-        authority.configuration_payload_read_count(),
-        1,
-        "one actor-owned revision must parse its source-set inventory once",
-    );
+    let other = RealReaderFixture::new();
+    let module = fixture.source.join(MODULE_FILE);
+    let initial_source = "Procedure ReplaceOld()
+EndProcedure
 
-    let module = fixture
-        .source
-        .join("CommonModules/РеактивныйСервер/Ext/Module.bsl");
-    let mut changed = fs::read_to_string(&module).unwrap();
-    changed.push_str("\nProcedure AfterRevisionChange()\nEndProcedure\n");
-    fs::write(&module, changed).unwrap();
-    assert_reader_reaches(
-        &authority,
-        &[
-            "main:CommonModule.РеактивныйСервер.Method",
-            "main:Catalog.Items",
-            "main:Catalog.Items.TabularSection.Lines",
-            "main:Catalog.Items.TabularSection.Lines.Attribute.Quantity",
-            "main:Configuration",
-        ],
-    );
-    assert_eq!(
-        authority.module_source_read_count("CommonModule.РеактивныйСервер.Module"),
-        1,
-        "one read keeps its own projection; it is not a snapshot of later edits",
-    );
-    assert_eq!(authority.configuration_payload_read_count(), 1);
-    let changed_methods = ViewService::new(fixture.read_authority(), ViewCursorStore::default())
-        .view(ViewRequest::new("main:CommonModule.РеактивныйСервер.Method").unwrap());
-    assert!(
-        changed_methods.ok,
-        "a new read of the changed module must succeed"
-    );
-    assert!(
-        serde_json::to_string(&changed_methods.data)
+Procedure Stable()
+EndProcedure
+";
+    fs::write(&module, initial_source).unwrap();
+    fs::write(
+        other.source.join(MODULE_FILE),
+        "Procedure ActorLocal()
+EndProcedure
+",
+    )
+    .unwrap();
+    let other_actor = || {
+        let root = Arc::new(unica_workspace::read::open_source_directory(&other.source).unwrap());
+        LogicalViewReadAuthority::new(
+            &other.cancellation,
+            "main",
+            "actor-other-module",
+            SourceSetKind::Configuration,
+            root,
+            PlatformProfile::v8_3_27(),
+        )
+    };
+    let method_addresses = |authority: &LogicalViewReadAuthority<'_>| {
+        let at = QualifiedAddress::parse(METHOD_BRANCH).unwrap();
+        let admitted = authority.snapshot(&at).unwrap();
+        let projected = authority.read_exact(&at, &admitted).unwrap();
+        let data = serde_json::to_value(projected).unwrap();
+        data["items"]
+            .as_array()
             .unwrap()
-            .contains("AfterRevisionChange"),
-        "a new read must parse the changed module source"
-    );
+            .iter()
+            .map(|item| item["at"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
 
-    let second_authority = fixture.read_authority();
-    assert_reader_reaches(
-        &second_authority,
-        &[
-            "main:CommonModule.РеактивныйСервер.Method",
-            "main:Catalog.Items",
-            "main:Catalog.Items.TabularSection.Lines",
-            "main:Catalog.Items.TabularSection.Lines.Attribute.Quantity",
-            "main:Configuration",
-        ],
-    );
+    let authority = fixture.read_authority();
+    assert_reader_reaches(&authority, &related_addresses);
+    assert_eq!(method_addresses(&authority), [OLD_AT, STABLE_AT]);
+    assert_eq!(method_addresses(&other_actor()), [ACTOR_METHOD_AT]);
+    assert_eq!(authority.module_source_read_count(TARGET), 1);
+    assert_eq!(authority.configuration_payload_read_count(), 1);
+
+    // Замена имени не меняет размер исходника, но следующее чтение должно
+    // заменить логический адрес метода.
+    fs::write(&module, initial_source.replace("ReplaceOld", "ReplaceNew")).unwrap();
+    assert_reader_reaches(&authority, &related_addresses);
+    assert_eq!(authority.module_source_read_count(TARGET), 1);
+    assert_eq!(authority.configuration_payload_read_count(), 1);
+
+    let changed = fixture.view_service();
+    let methods = changed.view(ViewRequest::new(METHOD_BRANCH).unwrap());
+    assert!(methods.ok, "{:?}", methods.diagnostics);
     assert_eq!(
-        second_authority.module_source_read_count("CommonModule.РеактивныйСервер.Module"),
-        1,
-        "a second actor must own an independent operation-local projection",
+        methods.data.unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["at"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [NEW_AT, STABLE_AT],
     );
-    assert_eq!(second_authority.configuration_payload_read_count(), 1);
+    let removed = changed.view(ViewRequest::new(OLD_AT).unwrap());
+    assert!(!removed.ok);
+    assert_eq!(removed.diagnostics[0]["code"], "not_found");
+    let new = changed.view(ViewRequest::new(NEW_AT).unwrap());
+    assert!(new.ok, "{:?}", new.diagnostics);
+    assert_eq!(new.data.unwrap()["at"], NEW_AT);
+
+    let neighbor = other_actor();
+    assert_reader_reaches(&neighbor, &related_addresses);
+    assert_eq!(method_addresses(&neighbor), [ACTOR_METHOD_AT]);
+    assert_eq!(neighbor.module_source_read_count(TARGET), 1);
+    assert_eq!(neighbor.configuration_payload_read_count(), 1);
 }
 
 #[test]

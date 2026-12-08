@@ -628,6 +628,46 @@ fn provider_search_failure(
     result
 }
 
+/// Only the public search arguments may travel with a continuation. The
+/// captured invocation can also contain transport and workspace context.
+struct SearchPageContinuation<'a>(&'a Map<String, Value>);
+
+impl SearchPageContinuation<'_> {
+    fn hint(&self, cursor: &str) -> Value {
+        let mut arguments = Map::new();
+        for name in [
+            "query",
+            "corpus",
+            "kind",
+            "role",
+            "scope",
+            "regex",
+            "ignoreCase",
+            "limit",
+        ] {
+            if let Some(value) = self.0.get(name) {
+                arguments.insert(name.to_owned(), value.clone());
+            }
+        }
+        arguments.insert("cursor".into(), json!(cursor));
+        json!({"tool": "unica.search", "args": arguments, "reason": "Fetch the next search page"})
+    }
+
+    fn additional_bytes(&self, cursor_probe: &str) -> usize {
+        let hint = self.hint(cursor_probe);
+        // Replace the two object braces with one separator in the result.
+        serde_json::to_vec(&json!({"next": [hint]}))
+            .expect("search continuation is serializable")
+            .len()
+            - 1
+    }
+
+    fn publish(&self, result: &mut DomainResult, cursor: String) {
+        result.next.push(self.hint(&cursor));
+        result.cursor = Some(cursor);
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn provider_search_page(
     cursors: &SearchCursorStore,
@@ -637,6 +677,14 @@ pub(crate) fn provider_search_page(
     cursor_token: Option<&str>,
     cancellation: &CancellationToken,
 ) -> DomainResult {
+    let mut arguments = Map::from_iter([
+        ("query".into(), json!(binding.query)),
+        ("role".into(), json!(role.as_str())),
+        ("limit".into(), json!(binding.page_limit)),
+    ]);
+    if let Some(scope) = &binding.scope {
+        arguments.insert("scope".into(), json!(scope));
+    }
     provider_search_page_projected(
         cursors,
         role,
@@ -644,10 +692,12 @@ pub(crate) fn provider_search_page(
         binding,
         cursor_token,
         cancellation,
+        SearchPageContinuation(&arguments),
         &|hits| Ok(vec![Map::new(); hits.len()]),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn provider_search_page_projected<F>(
     cursors: &SearchCursorStore,
     role: ProviderRole,
@@ -655,6 +705,7 @@ fn provider_search_page_projected<F>(
     mut binding: SearchCursorBinding,
     cursor_token: Option<&str>,
     cancellation: &CancellationToken,
+    continuation: SearchPageContinuation<'_>,
     project_hits: &F,
 ) -> DomainResult
 where
@@ -752,6 +803,11 @@ where
         },
     };
     let cursor_placeholder = SearchCursorStore::token_probe();
+    let continuation_bytes = if hits.len() > 1 {
+        continuation.additional_bytes(&cursor_placeholder)
+    } else {
+        0
+    };
     let probe = |page_hits: &[Value]| {
         serde_json::to_vec(&provider_search_page_result(
             role,
@@ -764,6 +820,7 @@ where
         ))
         .expect("provider search page is serializable")
         .len()
+        .saturating_add(continuation_bytes)
     };
     if probe(&[]) > MAX_CANONICAL_RESULT_BYTES {
         return error_result(
@@ -849,7 +906,7 @@ where
             Ok(token) => token,
             Err(error) => return error.into_result(None),
         };
-        result.cursor = Some(issued);
+        continuation.publish(&mut result, issued);
     }
     result
 }
@@ -1099,23 +1156,6 @@ fn search_page_data(mode: &str, matches: &[Value], extra: &Map<String, Value>) -
 }
 
 fn search_page_probe_bytes(
-    mode: &str,
-    matches: &[Value],
-    summary: &str,
-    extra_data: &Map<String, Value>,
-    revision: Option<&str>,
-) -> usize {
-    search_page_probe_bytes_with(
-        mode,
-        matches,
-        summary,
-        extra_data,
-        revision,
-        &SearchCursorStore::token_probe(),
-    )
-}
-
-fn search_page_probe_bytes_with(
     mode: &str,
     matches: &[Value],
     summary: &str,
