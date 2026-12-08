@@ -209,6 +209,48 @@ pub fn validate_final_numerators<'a>(
     Ok(())
 }
 
+/// Check the pair on the final staged descriptor, including no-op flag edits.
+pub fn validate_final_exchange_plan_flags<'a>(
+    staged: &mut ApplyProposal<'_>,
+    source_kind: SourceSetKind,
+    operations: impl IntoIterator<Item = (usize, &'a MetadataPlanOperation)>,
+) -> Result<(), ApplyPlanError> {
+    let mut targets = std::collections::BTreeMap::new();
+    for (index, operation) in operations {
+        let MetadataPlanKind::Edit {
+            target,
+            operation: MetaEditOperation::SetProperties { values },
+            ..
+        } = &operation.kind
+        else {
+            continue;
+        };
+        let Some(field) = crate::exchange_plan_flags::edited_field(values) else {
+            continue;
+        };
+        let relative = metadata_descriptor_relative(target, source_kind).map_err(|message| {
+            ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message)
+                .at_path(format!("ops[{index}].args.at"))
+        })?;
+        targets.insert(relative, (index, field));
+    }
+
+    for (relative, (index, field)) in targets {
+        let path = format!("ops[{index}].args.values.{field}");
+        let Some(bytes) = staged
+            .read(&relative)
+            .map_err(|error| ApplyPlanError::staging(error, path.clone()))?
+        else {
+            // A later operation can remove the edited object from the plan.
+            continue;
+        };
+        crate::exchange_plan_flags::validate_final(&bytes, field).map_err(|diagnostic| {
+            ApplyPlanError::new(ApplyPlanErrorKind::BadValue, diagnostic.message).at_path(path)
+        })?;
+    }
+    Ok(())
+}
+
 /// The source classes and the event a subscription descriptor binds.
 fn event_subscription_binding(
     bytes: &[u8],
@@ -658,6 +700,13 @@ pub fn plan_metadata_batch<R: MetadataPlanningRead>(
                     }
                 }
                 (None, None) => format!("ops[{op_index}].args"),
+                (None, Some(field))
+                    if matches!(edit, MetaEditOperation::SetProperties { values }
+                        if crate::exchange_plan_flags::edited_field(values).is_some()) =>
+                {
+                    let field = field.strip_prefix("operations[0].").unwrap_or(&field);
+                    format!("ops[{op_index}].args.{field}")
+                }
                 (None, Some(field)) => format!("ops[{op_index}].args.{field}"),
             };
             ApplyPlanError::new(kind, diagnostic.message).at_path(path)

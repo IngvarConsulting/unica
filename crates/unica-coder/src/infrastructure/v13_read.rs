@@ -440,6 +440,17 @@ impl<'a> LogicalViewReadAuthority<'a> {
                 ));
             }
         }
+        if is_style_item_collection(at) {
+            let target = route.reader_metadata_path().ok_or_else(|| {
+                ViewError::new(RefusalCode::NotFound, "the Style items route has no owner")
+            })?;
+            if !self.read.attached_resource_exists(target, "Style.xml")? {
+                return Err(ViewError::new(
+                    RefusalCode::NotFound,
+                    "the local Style.xml source file does not exist",
+                ));
+            }
+        }
         if route.reader() == LogicalReader::Form {
             let target = route
                 .reader_metadata_path()
@@ -666,6 +677,9 @@ impl ViewReadAuthority for LogicalViewReadAuthority<'_> {
         let target_depth = target.as_str().split('.').count().div_ceil(2);
         let is_detail = at.segments().len() > target_depth;
         let path = match route.reader() {
+            LogicalReader::Metadata if is_style_item_collection(at) => self
+                .read
+                .attached_resource_export_path(target, "Style.xml")?,
             LogicalReader::Metadata
                 if matches!(at.segments(), [owner, definition]
                 if owner.kind() == NodeKind::WsReference && definition.kind() == NodeKind::Definition) =>
@@ -1460,6 +1474,11 @@ fn mxl_content_requested(route: &LogicalTreeRoute) -> bool {
         && area.name().is_some()
         && body.kind() == NodeKind::Body
         && body.name().is_none()
+}
+
+fn is_style_item_collection(at: &QualifiedAddress) -> bool {
+    matches!(at.segments(), [owner, items] if owner.kind() == NodeKind::Style
+        && owner.name().is_some() && items.kind() == NodeKind::Item && items.name().is_none())
 }
 
 fn module_prefix(

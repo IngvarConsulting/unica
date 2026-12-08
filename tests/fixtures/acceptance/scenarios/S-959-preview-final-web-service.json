@@ -1,0 +1,514 @@
+{
+  "id": "S-959-preview-final-web-service",
+  "issue": 959,
+  "area": "Метаданные",
+  "task": "Предпросмотр отклоняет недопустимое итоговое пространство имён веб-сервиса. Тот же промежуточный ввод проходит в пакете с корректным итогом и публикует сохранённый план.",
+  "workspace": "tests/fixtures/acceptance/workspace-all-kinds",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:WebService.ОбменДанными"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "WebService"
+        },
+        {
+          "pointer": "/data/props/Namespace",
+          "eq": "urn:example:exchange"
+        }
+      ],
+      "captures": {
+        "service": {
+          "file": "src/WebServices/ОбменДанными.xml",
+          "kind": "sha256"
+        },
+        "config": {
+          "file": "src/Configuration.xml",
+          "kind": "sha256"
+        },
+        "module": {
+          "file": "src/WebServices/ОбменДанными/Ext/Module.bsl",
+          "kind": "sha256"
+        },
+        "schema": {
+          "file": "src/XDTOPackages/EnterpriseData_1_17_3/Ext/Package.bin",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.check",
+      "args": {
+        "at": "main:WebService.ОбменДанными"
+      },
+      "expect": [
+        "ok"
+      ],
+      "status": "passed",
+      "validators": [
+        "meta"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:WebService.ОбменДанными"
+        },
+        {
+          "pointer": "/data/diagnostics",
+          "eq": []
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/WebServices/ОбменДанными.xml",
+          "kind": "sha256",
+          "eq": "$capture.service"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.config"
+        },
+        {
+          "path": "src/WebServices/ОбменДанными/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.module"
+        },
+        {
+          "path": "src/XDTOPackages/EnterpriseData_1_17_3/Ext/Package.bin",
+          "kind": "sha256",
+          "eq": "$capture.schema"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:WebService.ОбменДанными.Can.props.set"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/Namespace",
+          "eq": {
+            "type": "string"
+          }
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/WebServices/ОбменДанными.xml",
+          "kind": "sha256",
+          "eq": "$capture.service"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.config"
+        },
+        {
+          "path": "src/WebServices/ОбменДанными/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.module"
+        },
+        {
+          "path": "src/XDTOPackages/EnterpriseData_1_17_3/Ext/Package.bin",
+          "kind": "sha256",
+          "eq": "$capture.schema"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:WebService.ОбменДанными",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "Namespace": "   "
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: WebService rejects this object: Empty name space. Provide the required fields in the same apply batch: set a non-empty `Namespace`",
+      "assertions": [
+        {
+          "pointer": "/at",
+          "eq": "main:WebService.ОбменДанными"
+        },
+        {
+          "pointer": "/diagnostics",
+          "eq": [
+            {
+              "code": "bad_value",
+              "outcome": "fixCall",
+              "message": "WebService rejects this object: Empty name space. Provide the required fields in the same apply batch: set a non-empty `Namespace`"
+            }
+          ]
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        },
+        {
+          "pointer": "/changed",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/WebServices/ОбменДанными.xml",
+          "kind": "sha256",
+          "eq": "$capture.service"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.config"
+        },
+        {
+          "path": "src/WebServices/ОбменДанными/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.module"
+        },
+        {
+          "path": "src/XDTOPackages/EnterpriseData_1_17_3/Ext/Package.bin",
+          "kind": "sha256",
+          "eq": "$capture.schema"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:WebService.ОбменДанными"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Namespace",
+          "eq": "urn:example:exchange"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/WebServices/ОбменДанными.xml",
+          "kind": "sha256",
+          "eq": "$capture.service"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.config"
+        },
+        {
+          "path": "src/WebServices/ОбменДанными/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.module"
+        },
+        {
+          "path": "src/XDTOPackages/EnterpriseData_1_17_3/Ext/Package.bin",
+          "kind": "sha256",
+          "eq": "$capture.schema"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:WebService.ОбменДанными",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "Namespace": "   "
+              }
+            }
+          },
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "Namespace": "urn:example:exchange:verified"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/validated",
+          "eq": true
+        },
+        {
+          "pointer": "/data/operationCount",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "captures": {
+        "saved": {
+          "pointer": "/data/executionToken"
+        }
+      },
+      "fileAssertions": [
+        {
+          "path": "src/WebServices/ОбменДанными.xml",
+          "kind": "sha256",
+          "eq": "$capture.service"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.config"
+        },
+        {
+          "path": "src/WebServices/ОбменДанными/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.module"
+        },
+        {
+          "path": "src/XDTOPackages/EnterpriseData_1_17_3/Ext/Package.bin",
+          "kind": "sha256",
+          "eq": "$capture.schema"
+        }
+      ]
+    },
+    {
+      "tool": "unica.diff",
+      "args": {
+        "executionToken": "$capture.saved"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/truncated",
+          "eq": false
+        },
+        {
+          "pointer": "/data/chunks/0/path",
+          "eq": "WebServices/ОбменДанными.xml"
+        },
+        {
+          "pointer": "/data/chunks/0/side",
+          "eq": "before"
+        },
+        {
+          "pointer": "/data/chunks/0/content",
+          "contains": "<Namespace>urn:example:exchange</Namespace>\r\n"
+        },
+        {
+          "pointer": "/data/chunks/1/path",
+          "eq": "WebServices/ОбменДанными.xml"
+        },
+        {
+          "pointer": "/data/chunks/1/side",
+          "eq": "after"
+        },
+        {
+          "pointer": "/data/chunks/1/content",
+          "contains": "<Namespace>urn:example:exchange:verified</Namespace>\r\n"
+        },
+        {
+          "pointer": "/data/chunks/2",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/WebServices/ОбменДанными.xml",
+          "kind": "sha256",
+          "eq": "$capture.service"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.config"
+        },
+        {
+          "path": "src/WebServices/ОбменДанными/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.module"
+        },
+        {
+          "path": "src/XDTOPackages/EnterpriseData_1_17_3/Ext/Package.bin",
+          "kind": "sha256",
+          "eq": "$capture.schema"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.saved"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        },
+        {
+          "pointer": "/data/operationCount",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        },
+        {
+          "pointer": "/changed",
+          "eq": [
+            {
+              "at": "main:WebService.ОбменДанными",
+              "event": "MetadataChanged"
+            }
+          ]
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/WebServices/ОбменДанными.xml",
+          "kind": "sha256",
+          "notEq": "$capture.service"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.config"
+        },
+        {
+          "path": "src/WebServices/ОбменДанными/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.module"
+        },
+        {
+          "path": "src/XDTOPackages/EnterpriseData_1_17_3/Ext/Package.bin",
+          "kind": "sha256",
+          "eq": "$capture.schema"
+        },
+        {
+          "path": "src/WebServices/ОбменДанными.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}WebService/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Namespace",
+          "eq": [
+            "urn:example:exchange:verified"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:WebService.ОбменДанными"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Namespace",
+          "eq": "urn:example:exchange:verified"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/WebServices/ОбменДанными.xml",
+          "kind": "sha256",
+          "notEq": "$capture.service"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.config"
+        },
+        {
+          "path": "src/WebServices/ОбменДанными/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.module"
+        },
+        {
+          "path": "src/XDTOPackages/EnterpriseData_1_17_3/Ext/Package.bin",
+          "kind": "sha256",
+          "eq": "$capture.schema"
+        }
+      ]
+    },
+    {
+      "tool": "unica.check",
+      "args": {
+        "at": "main:WebService.ОбменДанными"
+      },
+      "expect": [
+        "ok"
+      ],
+      "status": "passed",
+      "validators": [
+        "meta"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:WebService.ОбменДанными"
+        },
+        {
+          "pointer": "/data/diagnostics",
+          "eq": []
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/WebServices/ОбменДанными.xml",
+          "kind": "sha256",
+          "notEq": "$capture.service"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.config"
+        },
+        {
+          "path": "src/WebServices/ОбменДанными/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.module"
+        },
+        {
+          "path": "src/XDTOPackages/EnterpriseData_1_17_3/Ext/Package.bin",
+          "kind": "sha256",
+          "eq": "$capture.schema"
+        }
+      ]
+    }
+  ]
+}

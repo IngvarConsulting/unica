@@ -2508,14 +2508,22 @@ fn plan_apply(
     }
 
     code_type_plan.validate_final(&mut staged.proposal(), binding.source_kind())?;
-    unica_metadata_designer::planner::validate_final_numerators(
-        &mut staged.proposal(),
+    let metadata_operations = || {
         parsed.iter().filter_map(|operation| match operation {
             ParsedApplyOperation::Metadata(operation) => {
                 Some((operation.index(), operation.operation()))
             }
             _ => None,
-        }),
+        })
+    };
+    unica_metadata_designer::planner::validate_final_numerators(
+        &mut staged.proposal(),
+        metadata_operations(),
+    )?;
+    unica_metadata_designer::planner::validate_final_exchange_plan_flags(
+        &mut staged.proposal(),
+        binding.source_kind(),
+        metadata_operations(),
     )?;
     unica_metadata_designer::planner::validate_final_object_integrity(
         &mut staged.proposal(),

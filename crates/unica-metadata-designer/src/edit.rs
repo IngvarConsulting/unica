@@ -1731,6 +1731,9 @@ pub fn apply_typed_properties(
             None,
         )
     })?;
+    let exchange_flags = crate::exchange_plan_flags::edited_field(changes)
+        .map(|field| crate::exchange_plan_flags::ExchangePlanFlags::read(object, field))
+        .transpose()?;
     let previous_type = if changes
         .entries()
         .iter()
@@ -1762,6 +1765,11 @@ pub fn apply_typed_properties(
     let indent = meta_edit_property_child_indent(&text);
     let mut replacements = Vec::new();
     for (key, value) in changes.entries() {
+        if matches!(value, MetaPropertyValue::Boolean(next)
+            if exchange_flags.and_then(|flags| flags.current(*key)) == Some(*next))
+        {
+            continue;
+        }
         let spec = METADATA_PROPERTY_SPECS
             .iter()
             .find(|spec| spec.key == *key && spec.allowed_kinds.contains(&kind))
