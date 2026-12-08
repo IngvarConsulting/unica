@@ -459,7 +459,7 @@ pub fn meta_edit_ensure_top_child_name_free(
     let object = meta_edit_object_node(&doc)?;
     if matches!(tag, "Attribute" | "TabularSection") {
         if let Some(children) = direct_member_field(object, "ChildObjects")? {
-            if find_unique_member(children, tag, name)?.is_some() {
+            if find_unique_member(children, tag, name, AMBIGUOUS_SOURCE_MEMBER)?.is_some() {
                 return Err(format!("{tag} '{name}' already exists"));
             }
         }
@@ -486,6 +486,9 @@ pub fn meta_edit_find_tabular_section<'a, 'input>(
         .flatten()
 }
 
+const AMBIGUOUS_SOURCE_MEMBER: &str = "the source member name is ambiguous";
+const AMBIGUOUS_SOURCE_SECTION: &str = "the source tabular section name is ambiguous";
+
 fn find_unique_tabular_section<'a, 'input>(
     object: roxmltree::Node<'a, 'input>,
     section_name: &str,
@@ -493,13 +496,20 @@ fn find_unique_tabular_section<'a, 'input>(
     let Some(children) = direct_member_field(object, "ChildObjects")? else {
         return Ok(None);
     };
-    Ok(find_unique_member(children, "TabularSection", section_name)?.map(|(node, _)| node))
+    Ok(find_unique_member(
+        children,
+        "TabularSection",
+        section_name,
+        AMBIGUOUS_SOURCE_SECTION,
+    )?
+    .map(|(node, _)| node))
 }
 
 fn find_unique_member<'a, 'input>(
     children: roxmltree::Node<'a, 'input>,
     tag: &str,
     wanted: &str,
+    ambiguous: &str,
 ) -> Result<Option<(roxmltree::Node<'a, 'input>, String)>, String> {
     let mut selected = None;
     for member in children.children().filter(|node| {
@@ -514,7 +524,7 @@ fn find_unique_member<'a, 'input>(
             return Err(format!("{tag} has an invalid Name"));
         }
         if metadata_name_eq(&name, wanted) && selected.replace((member, name)).is_some() {
-            return Err(format!("{tag} '{wanted}' is ambiguous"));
+            return Err(ambiguous.to_string());
         }
     }
     Ok(selected)
@@ -533,7 +543,7 @@ pub fn meta_edit_ensure_tabular_child_name_free(
         .ok_or_else(|| format!("TabularSection '{section_name}' not found"))?;
     if let Some(child_objects) = direct_member_field(section, "ChildObjects")? {
         if tag == "Attribute" {
-            if find_unique_member(child_objects, tag, name)?.is_some() {
+            if find_unique_member(child_objects, tag, name, AMBIGUOUS_SOURCE_MEMBER)?.is_some() {
                 return Err(format!("{tag} '{section_name}.{name}' already exists"));
             }
             return Ok(());
@@ -2572,13 +2582,17 @@ fn find_typed_member<'a, 'input>(
         )
     })?;
     let owner = if let Some(section_name) = scope {
-        meta_edit_find_tabular_section(object, section_name).ok_or_else(|| {
-            typed_diagnostic(
-                MetaDiagnosticCode::TargetNotFound,
-                "tabular section scope was not found",
-                Some("scope.tabularSection"),
-            )
-        })?
+        find_unique_tabular_section(object, section_name)
+            .map_err(|message| {
+                typed_diagnostic(MetaDiagnosticCode::InvalidArguments, message, Some("at"))
+            })?
+            .ok_or_else(|| {
+                typed_diagnostic(
+                    MetaDiagnosticCode::TargetNotFound,
+                    "tabular section scope was not found",
+                    Some("scope.tabularSection"),
+                )
+            })?
     } else {
         object
     };
@@ -2592,7 +2606,7 @@ fn find_typed_member<'a, 'input>(
             )
         })?;
     if matches!(tag, "Attribute" | "TabularSection") {
-        return find_unique_member(parent, tag, name)
+        return find_unique_member(parent, tag, name, AMBIGUOUS_SOURCE_MEMBER)
             .map_err(|message| {
                 typed_diagnostic(MetaDiagnosticCode::InvalidArguments, message, Some("at"))
             })?
@@ -3426,7 +3440,7 @@ where
     };
     let parent = source.parent().expect("a member has its collection");
     if ambiguous_name(parent, tag, &source_name) {
-        return Err(unsupported("the source member name is ambiguous"));
+        return Err(unsupported(AMBIGUOUS_SOURCE_MEMBER));
     }
     if let Some(section_name) = scope {
         let section = parent
@@ -3436,7 +3450,7 @@ where
             .parent()
             .is_some_and(|owner| ambiguous_name(owner, "TabularSection", section_name))
         {
-            return Err(unsupported("the source tabular section name is ambiguous"));
+            return Err(unsupported(AMBIGUOUS_SOURCE_SECTION));
         }
     }
     let elements = source
@@ -5138,7 +5152,7 @@ mod external_member_identity {
                 for members in [format!("{bad}{good}"), format!("{good}{bad}")] {
                     let xml = format!("<ChildObjects>{members}</ChildObjects>");
                     let doc = roxmltree::Document::parse(&xml).unwrap();
-                    assert!(super::find_unique_member(doc.root_element(), tag, "Rows").is_err());
+                    assert!(super::find_unique_member(doc.root_element(), tag, "Rows", "ambiguous").is_err());
                 }
             }
         }
