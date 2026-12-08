@@ -1,6 +1,6 @@
 use super::*;
 
-fn limits(value: &Value) -> Vec<String> {
+pub(super) fn limits(value: &Value) -> Vec<String> {
     value
         .get("limits")
         .and_then(Value::as_array)

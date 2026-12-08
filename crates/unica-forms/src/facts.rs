@@ -39,6 +39,9 @@ pub struct FormInfoData {
     pub commands: Vec<FormInfoCommand>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conditional_appearance: Option<FormInfoConditionalAppearance>,
+    /// Observations withheld at the form root.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub limits: Vec<String>,
     /// Parsed semantic context retained for the hidden V13 event projector.
     /// V12 `form.info` keeps its established public JSON shape.
     #[serde(skip)]
