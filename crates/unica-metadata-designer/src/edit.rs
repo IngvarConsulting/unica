@@ -206,6 +206,15 @@ pub fn meta_edit_replace_or_insert_property(
         return Ok(());
     }
 
+    insert_member_property(properties, &prefix, &replacement, child_indent)
+}
+
+fn insert_member_property(
+    properties: &mut String,
+    prefix: &str,
+    replacement: &str,
+    child_indent: &str,
+) -> Result<(), String> {
     let Some(close_pos) = properties.rfind(&format!("</{prefix}Properties>")) else {
         return Err(format!("No closing </{prefix}Properties> found"));
     };
@@ -272,6 +281,54 @@ fn qualify_property_element(replacement: &str, tag: &str, prefix: &str) -> Strin
     text
 }
 
+fn direct_member_field<'a, 'input>(
+    owner: roxmltree::Node<'a, 'input>,
+    name: &str,
+) -> Result<Option<roxmltree::Node<'a, 'input>>, String> {
+    let candidates = owner
+        .children()
+        .filter(|node| node.is_element() && node.tag_name().name() == name);
+    let mut fields = candidates
+        .clone()
+        .filter(|node| node.tag_name().namespace() == owner.tag_name().namespace());
+    let field = fields.next();
+    if fields.next().is_some() {
+        return Err(format!("duplicate member property `{name}`"));
+    }
+    if field.is_none() && candidates.count() != 0 {
+        return Err(format!("member property `{name}` has a foreign namespace"));
+    }
+    Ok(field)
+}
+
+fn set_member_property(
+    properties: &mut String,
+    tag: &str,
+    replacement: &str,
+    indent: &str,
+    namespaces: &str,
+) -> Result<(), String> {
+    let opening = format!("<w{namespaces}>");
+    let wrapped = format!("{opening}{properties}</w>");
+    let document = Document::parse(&wrapped).map_err(|error| error.to_string())?;
+    let owner = document
+        .root_element()
+        .first_element_child()
+        .ok_or("metadata member has no Properties")?;
+    let prefix = properties_prefix(properties).to_owned();
+    let replacement = qualify_property_element(replacement, tag, &prefix);
+    if let Some(field) = direct_member_field(owner, tag)? {
+        let range = field.range();
+        properties.replace_range(
+            range.start - opening.len()..range.end - opening.len(),
+            replacement.trim_start(),
+        );
+        Ok(())
+    } else {
+        insert_member_property(properties, &prefix, &replacement, indent)
+    }
+}
+
 /// Writes all translations using the namespace bindings of the owner.
 fn meta_edit_set_mltext_values(
     properties: &mut String,
@@ -312,11 +369,12 @@ fn meta_edit_set_mltext_values(
         Some(edit) => edit,
         None if items.is_empty() => return Ok(()),
         None => {
-            meta_edit_replace_or_insert_property(
+            set_member_property(
                 properties,
                 tag,
                 &format!("{indent}<{tag}/>"),
                 indent,
+                namespaces,
             )?;
             render(properties)?
                 .ok_or_else(|| format!("multilingual property `{tag}` is missing"))?
@@ -1018,14 +1076,7 @@ pub fn typed_operation_target(
 }
 fn typed_operation_profile(kind: &str, operation: &MetaEditOperation) -> Option<MetadataKind> {
     MetadataKind::parse(kind).ok().or_else(|| {
-        if !matches!(
-            operation,
-            MetaEditOperation::Add {
-                collection: MetaCollection::Attributes,
-                scope: None,
-                ..
-            }
-        ) {
+        if !operation.edits_header_attributes() {
             return None;
         }
         let kind = unica_address::address::NodeKind::parse(kind).ok()?;
@@ -2463,37 +2514,50 @@ pub fn find_typed_element_identity(
             None,
         )
     })?;
-    let object = meta_edit_object_node(&doc).map_err(|_| {
+    find_typed_member(&doc, tag, scope, name).map(|(node, name)| (node.range(), name))
+}
+
+fn find_typed_member<'a, 'input>(
+    doc: &'a Document<'input>,
+    tag: &str,
+    scope: Option<&str>,
+    name: &str,
+) -> Result<(roxmltree::Node<'a, 'input>, String), MetaDiagnostic> {
+    let object = meta_edit_object_node(doc).map_err(|_| {
         typed_diagnostic(
             MetaDiagnosticCode::ProviderUnavailable,
             "metadata object is unavailable",
             None,
         )
     })?;
-    let parent = if let Some(section_name) = scope {
-        let section = meta_edit_find_tabular_section(object, section_name).ok_or_else(|| {
+    let owner = if let Some(section_name) = scope {
+        meta_edit_find_tabular_section(object, section_name).ok_or_else(|| {
             typed_diagnostic(
                 MetaDiagnosticCode::TargetNotFound,
                 "tabular section scope was not found",
                 Some("scope.tabularSection"),
             )
-        })?;
-        unica_xml_format::read::child_element(section, "ChildObjects")
+        })?
     } else {
-        unica_xml_format::read::child_element(object, "ChildObjects")
-    }
-    .ok_or_else(|| {
-        typed_diagnostic(
-            MetaDiagnosticCode::TargetNotFound,
-            "metadata collection is empty",
-            Some("name"),
-        )
-    })?;
+        object
+    };
+    let parent = direct_member_field(owner, "ChildObjects")
+        .map_err(|message| localized_update_error("name", message))?
+        .ok_or_else(|| {
+            typed_diagnostic(
+                MetaDiagnosticCode::TargetNotFound,
+                "metadata collection is empty",
+                Some("name"),
+            )
+        })?;
     unica_xml_format::read::child_elements(parent, tag)
         .into_iter()
+        .filter(|node| node.tag_name().namespace() == parent.tag_name().namespace())
         .find_map(|node| {
-            let canonical_name = meta_edit_child_object_name(node)?;
-            metadata_name_eq(&canonical_name, name).then(|| (node.range(), canonical_name))
+            let properties = direct_member_field(node, "Properties").ok()??;
+            let name_field = direct_member_field(properties, "Name").ok()??;
+            let canonical_name = unica_xml_format::read::direct_text(name_field);
+            metadata_name_eq(&canonical_name, name).then_some((node, canonical_name))
         })
         .ok_or_else(|| {
             typed_diagnostic(
@@ -2578,11 +2642,6 @@ pub(crate) fn boolean_text_edits(
     (!edits.is_empty()).then_some(edits)
 }
 
-struct DimensionBooleanEdit {
-    properties_range: std::ops::Range<usize>,
-    replacements: Vec<(std::ops::Range<usize>, &'static str)>,
-}
-
 // Read the original document so inherited namespace bindings remain authoritative.
 // Replace only the boolean text; markup and unrelated bytes stay unchanged.
 fn dimension_boolean_edit(
@@ -2591,7 +2650,7 @@ fn dimension_boolean_edit(
     tag: &str,
     field: &str,
     value: bool,
-) -> Result<DimensionBooleanEdit, MetaDiagnostic> {
+) -> Result<Vec<(std::ops::Range<usize>, &'static str)>, MetaDiagnostic> {
     const MD: &str = "http://v8.1c.ru/8.3/MDClasses";
     let refused =
         || {
@@ -2633,10 +2692,7 @@ fn dimension_boolean_edit(
         let replacement = if value { "true" } else { "false" };
         boolean_text_edits(xml, *flag, replacement).ok_or_else(refused)?
     };
-    Ok(DimensionBooleanEdit {
-        properties_range: properties.range(),
-        replacements,
-    })
+    Ok(replacements)
 }
 
 pub fn update_typed_element(
@@ -2646,7 +2702,10 @@ pub fn update_typed_element(
     update: &MetaElementUpdate,
 ) -> Result<(), MetaDiagnostic> {
     let tag = collection_tag(collection);
-    let range = find_typed_element_range(xml_text, tag, scope, &update.name)?;
+    let document = Document::parse(xml_text)
+        .map_err(|error| localized_update_error("name", error.to_string()))?;
+    let (element, _) = find_typed_member(&document, tag, scope, &update.name)?;
+    let range = element.range();
     if let Some(new_name) = update
         .new_name
         .as_deref()
@@ -2655,7 +2714,6 @@ pub fn update_typed_element(
         ensure_typed_name_free(xml_text, tag, scope, new_name)?;
     }
     let node_xml = xml_text[range.clone()].to_string();
-    let mut flag_properties_range = None;
     let mut flag_edits = Vec::new();
     for (tag, field, value) in [
         ("Master", "master", update.master),
@@ -2668,24 +2726,29 @@ pub fn update_typed_element(
     ] {
         if let Some(value) = value {
             let edit = dimension_boolean_edit(xml_text, range.clone(), tag, field, value)?;
-            flag_properties_range.get_or_insert(edit.properties_range);
             flag_edits.extend(
-                edit.replacements
-                    .into_iter()
+                edit.into_iter()
                     .map(|(range, value)| (range, value.to_owned())),
             );
         }
     }
-    let properties_range = flag_properties_range
-        .map(|properties| properties.start - range.start..properties.end - range.start)
-        .or_else(|| typed_properties_text_range(&node_xml))
+    let properties = direct_member_field(element, "Properties")
+        .map_err(|message| localized_update_error("name", message))?
         .ok_or_else(|| {
-            typed_diagnostic(
-                MetaDiagnosticCode::ProviderUnavailable,
-                "metadata element has no Properties",
-                None,
-            )
+            localized_update_error("name", "metadata element has no Properties".into())
         })?;
+    let mut namespaces = String::new();
+    for namespace in properties.namespaces() {
+        let prefix = namespace
+            .name()
+            .map_or(String::new(), |name| format!(":{name}"));
+        namespaces.push_str(&format!(
+            " xmlns{prefix}=\"{}\"",
+            unica_xml_format::text::escape_xml(namespace.uri())
+        ));
+    }
+    let property_span = properties.range();
+    let properties_range = property_span.start - range.start..property_span.end - range.start;
     let mut properties_text = node_xml[properties_range.clone()].to_string();
     if let Some(value) = &update.type_reduction_mode {
         if let Some(edit) = crate::dimension_reduction::edit(xml_text, range.clone(), value)? {
@@ -2759,8 +2822,14 @@ pub fn update_typed_element(
             "{indent}<Name>{}</Name>",
             unica_xml_format::text::escape_xml(new_name)
         );
-        meta_edit_replace_or_insert_property(&mut properties_text, "Name", &replacement, &indent)
-            .map_err(|_| {
+        set_member_property(
+            &mut properties_text,
+            "Name",
+            &replacement,
+            &indent,
+            &namespaces,
+        )
+        .map_err(|_| {
             typed_diagnostic(
                 MetaDiagnosticCode::ProviderUnavailable,
                 "metadata element name could not be updated",
@@ -2769,29 +2838,6 @@ pub fn update_typed_element(
         })?;
     }
     if update.synonym.is_some() || update.tool_tip.is_some() {
-        let field = if update.synonym.is_some() {
-            "synonym"
-        } else {
-            "toolTip"
-        };
-        let document = Document::parse(xml_text)
-            .map_err(|error| localized_update_error(field, error.to_string()))?;
-        let properties = document
-            .descendants()
-            .find(|node| node.is_element() && node.range().start == properties_start)
-            .ok_or_else(|| {
-                localized_update_error(field, "metadata element has no Properties".to_string())
-            })?;
-        let mut namespaces = String::new();
-        for namespace in properties.namespaces() {
-            let prefix = namespace
-                .name()
-                .map_or(String::new(), |name| format!(":{name}"));
-            namespaces.push_str(&format!(
-                " xmlns{prefix}=\"{}\"",
-                unica_xml_format::text::escape_xml(namespace.uri())
-            ));
-        }
         for (field, tag, items) in [
             ("synonym", "Synonym", update.synonym.as_ref()),
             ("toolTip", "ToolTip", update.tool_tip.as_ref()),
@@ -2811,11 +2857,12 @@ pub fn update_typed_element(
                 unica_xml_format::text::escape_xml(comment)
             )
         };
-        meta_edit_replace_or_insert_property(
+        set_member_property(
             &mut properties_text,
             "Comment",
             &replacement,
             &indent,
+            &namespaces,
         )
         .map_err(|_| {
             typed_diagnostic(
@@ -2828,11 +2875,12 @@ pub fn update_typed_element(
     if let Some(metadata_type) = &update.r#type {
         let mut lines = Vec::new();
         emit_meta_typed_value_type(&mut lines, &indent, metadata_type);
-        meta_edit_replace_or_insert_property(
+        set_member_property(
             &mut properties_text,
             "Type",
             &lines.join("\n"),
             &indent,
+            &namespaces,
         )
         .map_err(|_| {
             typed_diagnostic(
@@ -2845,11 +2893,12 @@ pub fn update_typed_element(
     if let Some(fill_value) = &update.fill_value {
         let mut lines = Vec::new();
         emit_meta_typed_fill_value(&mut lines, &indent, Some(fill_value));
-        meta_edit_replace_or_insert_property(
+        set_member_property(
             &mut properties_text,
             "FillValue",
             &lines.join("\n"),
             &indent,
+            &namespaces,
         )
         .map_err(|_| {
             typed_diagnostic(
@@ -2864,11 +2913,12 @@ pub fn update_typed_element(
             "{indent}<FillChecking>{}</FillChecking>",
             if required { "ShowError" } else { "DontCheck" }
         );
-        meta_edit_replace_or_insert_property(
+        set_member_property(
             &mut properties_text,
             "FillChecking",
             &replacement,
             &indent,
+            &namespaces,
         )
         .map_err(|_| {
             typed_diagnostic(
@@ -2883,11 +2933,12 @@ pub fn update_typed_element(
             "{indent}<Indexing>{}</Indexing>",
             unica_xml_format::text::escape_xml(indexing)
         );
-        meta_edit_replace_or_insert_property(
+        set_member_property(
             &mut properties_text,
             "Indexing",
             &replacement,
             &indent,
+            &namespaces,
         )
         .map_err(|_| {
             typed_diagnostic(

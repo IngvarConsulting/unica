@@ -71,6 +71,9 @@ allowed-tools:
 обработки или отчёта. Для EPF и ERF укажи адрес именованного владельца,
 например `epf:ExternalDataProcessor.Импорт` или `erf:ExternalReport.Продажи`.
 Проверь `Can.attribute.add` у этого владельца перед предпросмотром.
+Чтобы изменить существующий реквизит шапки, прочитай его
+`Can.attribute.set`, например `epf:ExternalDataProcessor.Импорт.Attribute.Комментарий.Can.attribute.set`.
+Передай новые значения в `values`. Состав полей задаёт словарь реквизита.
 
 `props.set` изменяет только строковый `Comment` у существующих
 `CommonAttribute`, `FunctionalOptionsParameter`,

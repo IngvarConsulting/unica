@@ -1,6 +1,6 @@
 //! Shared metadata owner and collection facts, independent of representation.
 use crate::{metadata_kind_collections, MetaCollection, MetadataKind};
-use unica_address::address::NodeKind;
+use unica_address::address::{AddressSegment, NodeKind};
 use unica_source_contract::context::OperationSite;
 use unica_source_contract::route::RouteClass;
 
@@ -12,17 +12,28 @@ pub fn external_header_attribute_profile(kind: NodeKind) -> Option<MetadataKind>
     }
 }
 
-pub fn external_header_attribute_site(site: &OperationSite<'_>) -> Option<MetadataKind> {
-    match site.segments() {
-        [owner]
-            if owner.name().is_some()
-                && site.source().kind().is_external()
-                && owner.kind() == crate::source_creation::anchor(site.source().kind()) =>
+pub fn external_header_attribute_owner(
+    op: crate::apply_operations::MetadataOperation,
+    source: unica_source_contract::SourceSetKind,
+    segments: &[AddressSegment],
+) -> Option<MetadataKind> {
+    use crate::apply_operations::MetadataOperation::{AttributeAdd, AttributeSet};
+    let owner = match (op, segments) {
+        (AttributeAdd, [owner]) => owner,
+        (AttributeSet, [owner, leaf])
+            if leaf.kind() == NodeKind::Attribute && leaf.name().is_some() =>
         {
-            external_header_attribute_profile(owner.kind())
+            owner
         }
-        _ => None,
+        _ => return None,
+    };
+    if !source.is_external()
+        || owner.kind() != crate::source_creation::anchor(source)
+        || owner.name().is_none()
+    {
+        return None;
     }
+    external_header_attribute_profile(owner.kind())
 }
 
 pub fn metadata_collection_matches(kind: NodeKind, collection: MetaCollection) -> bool {

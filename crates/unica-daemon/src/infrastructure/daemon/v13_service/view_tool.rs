@@ -403,6 +403,11 @@ impl CanonicalV13ReadService {
                             form || attribute
                         }
                     })
+            } else if matches!(remaining, [attribute] if attribute.kind() == NodeKind::Attribute && attribute.name().is_some())
+            {
+                authority
+                    .external_member_add_availability(name, format, true)
+                    .map(|(_, attribute)| attribute)
             } else if remaining.last().is_some_and(|segment| {
                 matches!(
                     segment.kind(),
