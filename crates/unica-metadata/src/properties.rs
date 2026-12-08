@@ -7,6 +7,8 @@ use std::collections::HashSet;
 // public name, so a new property does not edit a shared list here.
 include!(concat!(env!("OUT_DIR"), "/properties_modules.rs"));
 
+pub const TASK_NUMBER_AUTO_PREFIX_MODES: &[&str] = &["DontUse", "BusinessProcessNumber"];
+
 impl MetaPropertyKey {
     /// Многоязычное свойство: принимается строкой НСтр или списком переводов
     /// и пишется по языкам, как синоним.
@@ -358,10 +360,30 @@ pub struct MetaPropertyChanges {
     entries: Vec<(MetaPropertyKey, MetaPropertyValue)>,
 }
 
+/// Existing root objects with the addressed-only Boolean QuickChoice profile.
+pub const fn has_addressed_quick_choice(kind: MetadataKind) -> bool {
+    matches!(
+        kind,
+        MetadataKind::Enum
+            | MetadataKind::ChartOfCharacteristicTypes
+            | MetadataKind::ChartOfCalculationTypes
+            | MetadataKind::ChartOfAccounts
+            | MetadataKind::ExchangePlan
+    )
+}
+
 impl MetaPropertyChanges {
     pub fn convert(
         kind: MetadataKind,
         inputs: Vec<MetaPropertyInput>,
+    ) -> Result<Self, MetaDiagnostic> {
+        Self::convert_for_properties_site(kind, inputs, false)
+    }
+
+    pub(crate) fn convert_for_properties_site(
+        kind: MetadataKind,
+        inputs: Vec<MetaPropertyInput>,
+        addressed_quick_choice: bool,
     ) -> Result<Self, MetaDiagnostic> {
         if inputs.is_empty() {
             return Err(MetaDiagnostic::error(
@@ -385,10 +407,12 @@ impl MetaPropertyChanges {
                 )
                 .with_field(&field));
             }
-            let Some(spec) = matching
-                .into_iter()
-                .find(|spec| spec.allowed_kinds.contains(&kind))
-            else {
+            let Some(spec) = matching.into_iter().find(|spec| {
+                spec.allowed_kinds.contains(&kind)
+                    || (addressed_quick_choice
+                        && spec.key == MetaPropertyKey::QuickChoice
+                        && has_addressed_quick_choice(kind))
+            }) else {
                 return Err(MetaDiagnostic::error(
                     MetaDiagnosticCode::UnsupportedKind,
                     format!(

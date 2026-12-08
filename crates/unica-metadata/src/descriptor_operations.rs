@@ -705,6 +705,14 @@ impl PropertiesSite {
             }
             Self::Metadata { kind, source_kind } => {
                 properties = metadata_property_schemas(Some(kind));
+                if crate::has_addressed_quick_choice(kind)
+                    && source_kind == SourceSetKind::Configuration
+                {
+                    properties.insert("QuickChoice".into(), json!({
+                        "type":"boolean",
+                        "description":"Change the existing flag while the current and final ChoiceMode are BothWays. When setting both fields together, supply ChoiceMode=BothWays."
+                    }));
+                }
                 if kind == MetadataKind::EventSubscription {
                     properties["Handler"]["pattern"] = json!(
                         r"^(?:[^:]+:CommonModule\.[^.]+\.Method\.[^.]+|CommonModule\.[^.]+\.[^.]+)$"
@@ -713,9 +721,10 @@ impl PropertiesSite {
                         "Copy the Handler address from view. Use <set>:CommonModule.<module>.Method.<method> in the subscription's source set."
                     );
                 }
-                // EditType is written only in a configuration's own objects.
+                // These declarations are written only in an ordinary configuration.
                 if source_kind != SourceSetKind::Configuration {
                     properties.remove("EditType");
+                    properties.remove("TaskNumberAutoPrefix");
                 }
             }
             Self::StyleItem
@@ -855,6 +864,21 @@ impl PropertiesSite {
         }
         let mut values = json!({"type":"object", "additionalProperties":false,
             "minProperties":1, "properties":properties});
+        if matches!(
+            self,
+            Self::Metadata {
+                kind: MetadataKind::InformationRegister,
+                source_kind: SourceSetKind::Configuration
+            }
+        ) {
+            use crate::property_input::REGISTER_SLICE_TOTALS_FIELDS;
+            for field in REGISTER_SLICE_TOTALS_FIELDS {
+                values["properties"][field] = json!({"type":"boolean"});
+            }
+            values["if"] = json!({"anyOf": REGISTER_SLICE_TOTALS_FIELDS.map(|field| json!({"required":[field]}))});
+            values["then"] = json!({"propertyNames":{"enum":REGISTER_SLICE_TOTALS_FIELDS}});
+        }
+
         if !groups.is_empty() {
             values["not"] = json!({"anyOf":groups.iter()
                 .map(|names| json!({"required":names})).collect::<Vec<_>>()});

@@ -2508,6 +2508,26 @@ fn plan_apply(
     }
 
     code_type_plan.validate_final(&mut staged.proposal(), binding.source_kind())?;
+    unica_metadata_designer::planner::validate_final_task_number_auto_prefix(
+        &mut staged.proposal(),
+        binding.source_kind(),
+        parsed.iter().filter_map(|operation| match operation {
+            ParsedApplyOperation::Metadata(operation) => {
+                Some((operation.index(), operation.operation()))
+            }
+            _ => None,
+        }),
+    )?;
+    unica_metadata_designer::planner::validate_final_quick_choice(
+        &mut staged.proposal(),
+        binding.source_kind(),
+        parsed.iter().filter_map(|operation| match operation {
+            ParsedApplyOperation::Metadata(operation) => {
+                Some((operation.index(), operation.operation()))
+            }
+            _ => None,
+        }),
+    )?;
     unica_metadata_designer::planner::validate_final_numerators(
         &mut staged.proposal(),
         parsed.iter().filter_map(|operation| match operation {
@@ -2521,6 +2541,13 @@ fn plan_apply(
         &mut staged.proposal(),
         binding.source_set_name(),
         binding.source_kind(),
+    )?;
+    unica_metadata_designer::planner::validate_final_slice_totals(
+        &mut staged.proposal(),
+        parsed.iter().filter_map(|operation| match operation {
+            ParsedApplyOperation::Metadata(operation) => Some(operation),
+            _ => None,
+        }),
     )?;
     let dcs_edits = parsed
         .iter()

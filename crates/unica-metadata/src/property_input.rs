@@ -3,7 +3,7 @@
 use crate::descriptor_operations::{
     DescriptorProperty, DescriptorPropertyKind, PropertiesOperation, PropertiesSite,
 };
-use crate::request::{json_u32, parse_property_changes};
+use crate::request::{json_u32, parse_property_changes_for_site};
 use crate::{MetaPropertyChanges, MetaPropertyValueKind, METADATA_PROPERTY_SPECS};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -69,11 +69,32 @@ pub struct WsReferencePropertyChanges {
     pub comment: Option<String>,
 }
 
+pub const ENABLE_TOTALS_SLICE_FIRST: &str = "EnableTotalsSliceFirst";
+pub const ENABLE_TOTALS_SLICE_LAST: &str = "EnableTotalsSliceLast";
+pub const REGISTER_SLICE_TOTALS_FIELDS: [&str; 2] =
+    [ENABLE_TOTALS_SLICE_FIRST, ENABLE_TOTALS_SLICE_LAST];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RegisterSliceTotals {
+    pub first: Option<bool>,
+    pub last: Option<bool>,
+}
+
+impl RegisterSliceTotals {
+    pub fn fields(self) -> [(&'static str, Option<bool>); 2] {
+        [
+            (ENABLE_TOTALS_SLICE_FIRST, self.first),
+            (ENABLE_TOTALS_SLICE_LAST, self.last),
+        ]
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PropertiesIntent {
     ExternalDataSource(crate::external_data_source::Changes),
     DocumentNumerator(crate::document_numerator::DocumentNumeratorChanges),
     Metadata(MetaPropertyChanges),
+    RegisterSliceTotals(RegisterSliceTotals),
     LanguageCode {
         code: String,
         comment: Option<String>,
@@ -820,29 +841,71 @@ fn decode_with_contract(
                         }
                     }
                 }
-                PropertiesSite::Metadata { kind, .. } => {
-                    // Preserve Metadata's existing conversion diagnostics and
-                    // structured Type model, then verify the shared shape.
-                    let changes =
-                        parse_property_changes(values_reader.object, kind).map_err(|error| {
+                PropertiesSite::Metadata { kind, source_kind } => {
+                    let addressed_quick_choice = crate::has_addressed_quick_choice(kind)
+                        && source_kind == unica_source_contract::SourceSetKind::Configuration;
+                    let mut read = |key| {
+                        if values_reader.shape.property(key).is_some() {
+                            values_reader
+                                .field(key, false)
+                                .map(|value| value.and_then(Value::as_bool))
+                        } else {
+                            Ok(None)
+                        }
+                    };
+                    let totals = RegisterSliceTotals {
+                        first: read(ENABLE_TOTALS_SLICE_FIRST)?,
+                        last: read(ENABLE_TOTALS_SLICE_LAST)?,
+                    };
+                    let intent = if totals != RegisterSliceTotals::default() {
+                        if values_reader
+                            .object
+                            .keys()
+                            .any(|name| !REGISTER_SLICE_TOTALS_FIELDS.contains(&name.as_str()))
+                        {
+                            return Err(invalid(&values_path, "set slice totals in a separate props.set operation from other register properties"));
+                        }
+                        PropertiesIntent::RegisterSliceTotals(totals)
+                    } else {
+                        // Preserve the existing conversion diagnostics and structured Type model.
+                        let changes = parse_property_changes_for_site(
+                            values_reader.object,
+                            kind,
+                            addressed_quick_choice,
+                        )
+                        .map_err(|error| {
                             invalid(
                                 format!("{path}.{}", error.field.as_deref().unwrap_or("values")),
                                 error.message,
                             )
                         })?;
-                    for spec in METADATA_PROPERTY_SPECS
-                        .iter()
-                        .filter(|spec| spec.allowed_kinds.contains(&kind))
-                    {
-                        if values_reader.shape.property(spec.public_name).is_none() {
-                            continue;
+                        if addressed_quick_choice
+                            && values_reader.object.contains_key("QuickChoice")
+                            && values_reader
+                                .object
+                                .get("ChoiceMode")
+                                .is_some_and(|mode| mode != "BothWays")
+                        {
+                            return Err(invalid(
+                                format!("{values_path}.ChoiceMode"),
+                                "ChoiceMode must stay BothWays when QuickChoice is supplied",
+                            ));
                         }
-                        values_reader.field(
-                            spec.public_name,
-                            spec.value_kind == MetaPropertyValueKind::UnsignedInteger,
-                        )?;
+                        PropertiesIntent::Metadata(changes)
+                    };
+                    for spec in METADATA_PROPERTY_SPECS.iter().filter(|spec| {
+                        spec.allowed_kinds.contains(&kind)
+                            || (addressed_quick_choice
+                                && spec.key == crate::MetaPropertyKey::QuickChoice)
+                    }) {
+                        if values_reader.shape.property(spec.public_name).is_some() {
+                            values_reader.field(
+                                spec.public_name,
+                                spec.value_kind == MetaPropertyValueKind::UnsignedInteger,
+                            )?;
+                        }
                     }
-                    PropertiesIntent::Metadata(changes)
+                    intent
                 }
                 PropertiesSite::Language => {
                     let comment = values_reader.string(DescriptorProperty::Comment)?;
@@ -1033,6 +1096,7 @@ fn decode_with_contract(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::request::parse_property_changes;
     use crate::{MetaPropertyKey, MetaPropertyValue, MetadataKind, MetadataTypeVariant};
     use serde_json::json;
 
@@ -1185,6 +1249,52 @@ mod tests {
             decode(site, serde_json::json!({"values":{"Comment":"x"}})),
             Ok(PropertiesIntent::CommentOnly { .. })
         ));
+    }
+
+    #[test]
+    fn register_slice_totals_are_a_closed_canonical_intent_alongside_existing_properties() {
+        use unica_source_contract::SourceSetKind;
+        let kind = crate::MetadataKind::InformationRegister;
+        let site = PropertiesSite::Metadata {
+            kind,
+            source_kind: SourceSetKind::Configuration,
+        };
+        let contract = PropertiesOperation::Set.contract(site);
+        let schema = jsonschema::validator_for(&contract.schema).unwrap();
+        let flags = json!({"values":{"EnableTotalsSliceFirst":false,"EnableTotalsSliceLast":true}});
+        assert!(schema.is_valid(&flags));
+        assert_eq!(
+            decode(site, flags).unwrap(),
+            PropertiesIntent::RegisterSliceTotals(RegisterSliceTotals {
+                first: Some(false),
+                last: Some(true)
+            })
+        );
+        let old = json!({"values":{"Periodicity":"Month","WriteMode":"Independent"}});
+        assert!(schema.is_valid(&old));
+        assert!(matches!(
+            decode(site, old),
+            Ok(PropertiesIntent::Metadata(_))
+        ));
+        for arguments in [
+            json!({"values":{"EnableTotalsSliceFirst":true,"Periodicity":"Month"}}),
+            json!({"values":{"EnableTotalsSliceFirst":null}}),
+            json!({"values":{"EnableTotalsSliceFirst":0}}),
+            json!({"values":{"EnableTotalsSliceFirst":"true"}}),
+        ] {
+            assert!(!schema.is_valid(&arguments), "{arguments}");
+            assert!(decode(site, arguments).is_err());
+        }
+        let extension = PropertiesSite::Metadata {
+            kind,
+            source_kind: SourceSetKind::Extension,
+        };
+        assert!(decode(extension, json!({"values":{"EnableTotalsSliceFirst":true}})).is_err());
+        assert!(parse_property_changes(
+            json!({"EnableTotalsSliceFirst":true}).as_object().unwrap(),
+            kind
+        )
+        .is_err());
     }
 
     #[test]
