@@ -1131,7 +1131,7 @@ pub fn typed_operation_target(
 }
 fn typed_operation_profile(kind: &str, operation: &MetaEditOperation) -> Option<MetadataKind> {
     MetadataKind::parse(kind).ok().or_else(|| {
-        if !operation.edits_attribute_or_section() {
+        if !operation.edits_attribute_or_section() && !operation.edits_external_root_properties() {
             return None;
         }
         let kind = unica_address::address::NodeKind::parse(kind).ok()?;
@@ -1713,7 +1713,18 @@ pub fn apply_typed_properties(
         .entries()
         .iter()
         .any(|(key, _)| *key == MetaPropertyKey::Key);
-    let properties = if changes_key {
+    let external_kind = match object.tag_name().name() {
+        "ExternalDataProcessor" => Some(MetadataKind::DataProcessor),
+        "ExternalReport" => Some(MetadataKind::Report),
+        _ => None,
+    };
+    let properties = if external_kind.is_some() {
+        direct_member_field(object, "Properties")
+            .map_err(|error| localized_update_error("values", error))?
+            .ok_or_else(|| {
+                localized_update_error("values", "missing descriptor Properties".into())
+            })?
+    } else if changes_key {
         super::scheduled_job_key::properties(object)?
     } else {
         unica_xml_format::read::child_element(object, "Properties").ok_or_else(|| {
@@ -1724,13 +1735,26 @@ pub fn apply_typed_properties(
             )
         })?
     };
-    let kind = MetadataKind::parse(object.tag_name().name()).map_err(|_| {
-        typed_diagnostic(
-            MetaDiagnosticCode::ProviderUnavailable,
-            "metadata descriptor kind is unavailable",
-            None,
-        )
-    })?;
+    if external_kind.is_some() {
+        let name = direct_member_field(properties, "Name")
+            .map_err(|error| localized_update_error("at", error))?
+            .ok_or_else(|| localized_update_error("at", "missing descriptor Name".into()))?;
+        if name.children().any(|n| n.is_element()) {
+            return Err(localized_update_error(
+                "at",
+                "invalid descriptor Name".into(),
+            ));
+        }
+    }
+    let kind = external_kind
+        .or_else(|| MetadataKind::parse(object.tag_name().name()).ok())
+        .ok_or_else(|| {
+            typed_diagnostic(
+                MetaDiagnosticCode::ProviderUnavailable,
+                "metadata descriptor kind is unavailable",
+                None,
+            )
+        })?;
     let previous_type = if changes
         .entries()
         .iter()
@@ -1803,7 +1827,19 @@ pub fn apply_typed_properties(
             continue;
         }
         let tag = spec.xml_name;
-        let property = if *key == MetaPropertyKey::Key {
+        let property = if external_kind.is_some() {
+            if !matches!(key, MetaPropertyKey::Comment | MetaPropertyKey::Synonym) {
+                return Err(localized_update_error(
+                    "values",
+                    format!("unsupported external property {tag}"),
+                ));
+            }
+            direct_member_field(properties, tag)
+                .map_err(|error| localized_update_error("values", error))?
+                .ok_or_else(|| {
+                    localized_update_error("values", format!("missing property {tag}"))
+                })?
+        } else if *key == MetaPropertyKey::Key {
             let (node, previous) = super::scheduled_job_key::leaf(properties)?;
             if matches!(value, MetaPropertyValue::String(next) if next == &previous) {
                 continue;

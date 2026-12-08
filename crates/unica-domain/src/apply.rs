@@ -2283,8 +2283,8 @@ mod tests {
         for (name, raw, expected) in cases {
             assert_eq!(applies(name, raw), expected, "{name} at {raw}");
         }
-        // Внешний набор исходников не пишется ни одной операцией.
-        assert!(!applies_in(
+        // Внешняя обработка допускает правку свойств своего корня.
+        assert!(applies_in(
             SourceSetKind::ExternalProcessor,
             "props.set",
             "main:ExternalDataProcessor.Tool"

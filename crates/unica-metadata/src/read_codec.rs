@@ -30,6 +30,16 @@ use unica_source_contract::SourceSetKind;
 
 /// Разбор дескрипторов метаданных для чтения.
 pub trait MetadataReadCodec: Send + Sync {
+    /// Проверяет формат макета и его регистрацию у выбранного внешнего объекта.
+    fn external_template_matches_owner(
+        &self,
+        owner: &str,
+        descriptor: &[u8],
+        address: &unica_address::source_target::MetadataAddress,
+        name: &str,
+        format: &str,
+    ) -> bool;
+
     /// Расписание регламентного задания из текста `Schedule.xml`.
     fn job_schedule(&self, text: &str) -> Result<Value, String>;
 

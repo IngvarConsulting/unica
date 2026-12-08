@@ -153,16 +153,42 @@ impl unica_operations::FamilyOperation for FormOperation {
         self.applicability().shape()
     }
     fn matches(self, site: &unica_source_contract::context::OperationSite<'_>) -> bool {
-        if self == Self::Add && site.source().kind().is_external() {
-            return matches!(site.segments(), [owner]
-                if owner.name().is_some()
-                    && owner.kind() == unica_metadata::source_creation::anchor(site.source().kind()));
+        if site.source().kind().is_external() {
+            let Some(owner) = site.segments().first() else {
+                return false;
+            };
+            if owner.name().is_none()
+                || owner.kind() != unica_metadata::source_creation::anchor(site.source().kind())
+            {
+                return false;
+            }
+            if matches!(self, Self::Add | Self::Set) {
+                return site.segments().len() == 1;
+            }
+            if self == Self::Remove {
+                return matches!(site.segments(), [_, form] if form.kind() == unica_address::address::NodeKind::Form && form.name().is_some());
+            }
+            if self.content_resource().is_none() {
+                return false;
+            }
+        }
+        if !site.source().kind().is_external()
+            && site.segments().first().is_some_and(|owner| {
+                matches!(
+                    owner.kind(),
+                    unica_address::address::NodeKind::ExternalDataProcessor
+                        | unica_address::address::NodeKind::ExternalReport
+                )
+            })
+        {
+            return false;
         }
         self.applicability().matches(site)
     }
     fn accepts_source(self, source: unica_source_contract::context::SourceSetTraits) -> bool {
         source.is_writable()
-            || (self == Self::Add
+            || ((matches!(self, Self::Add | Self::Set | Self::Remove)
+                || self.content_resource().is_some())
                 && source.kind().is_external()
                 && source.exact_writable_profile()
                     == Some(unica_source_contract::format_identity::INITIAL_DESIGNER_PROFILE))

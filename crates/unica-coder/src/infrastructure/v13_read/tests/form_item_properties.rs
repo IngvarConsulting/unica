@@ -117,7 +117,7 @@ fn form_item_properties_confirm_namespaces_and_keep_damage_local() {
 fn form_item_properties_do_not_read_foreign_or_nilled_element_owners() {
     let xml = XML.replace(
         "</ChildItems>\n</Form>",
-        r#"<InputField name="Nilled" id="101" xsi:nil="true"><SpinButton>true</SpinButton>
+        r#"<InputField name="Nilled" id="101" xsi:nil="true"><SpinButton>true</SpinButton><VerticalStretch>true</VerticalStretch>
              <Title><v8:item><v8:lang>en</v8:lang><v8:content>Broken title</v8:content></v8:item></Title>
              <InputHint><v8:item><v8:lang>en</v8:lang><v8:content>Broken hint</v8:content></v8:item></InputHint>
            </InputField>
@@ -133,11 +133,17 @@ fn form_item_properties_do_not_read_foreign_or_nilled_element_owners() {
              <InputField name="Child" id="107"><SpinButton>true</SpinButton></InputField>
            </ChildItems><ChildItems/></UsualGroup>
            <InputField name="NilFlag" id="108"><SpinButton xsi:nil="true"/><Width>0</Width></InputField>
+           <InputField name="ExplicitStretch" id="109"><VerticalStretch>false</VerticalStretch></InputField>
            </ChildItems></Form>"#,
     );
     let fixture = fixture(&xml);
     let nilled = read(&fixture, &format!("{FORM}.Item.Nilled"));
     assert!(nilled["props"].get("SpinButton").is_none());
+    assert!(nilled["props"].get("VerticalStretch").is_none());
+    assert!(nilled["props"].get("verticalStretch").is_none());
+    let explicit_stretch = read(&fixture, &format!("{FORM}.Item.ExplicitStretch"));
+    assert_eq!(explicit_stretch["props"]["VerticalStretch"], false);
+    assert_eq!(explicit_stretch["props"]["verticalStretch"], false);
     assert_eq!(nilled["title"], "Nilled");
     assert!(nilled["props"].get("title").is_none());
     assert!(nilled["props"].get("inputHint").is_none());

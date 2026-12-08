@@ -50,12 +50,15 @@ pub struct PlatformXmlSourceSetOwnerEvidence {
 struct Registrations {
     known: BTreeSet<(String, String)>,
     ordered: Vec<(String, String)>,
+    repeated: BTreeSet<(String, String)>,
 }
 
 impl Registrations {
     fn insert(&mut self, registration: (String, String)) {
         if self.known.insert(registration.clone()) {
             self.ordered.push(registration);
+        } else {
+            self.repeated.insert(registration);
         }
     }
 }
@@ -69,6 +72,11 @@ impl PlatformXmlSourceSetOwnerEvidence {
         self.registrations
             .known
             .contains(&(kind.to_string(), name.to_string()))
+    }
+
+    pub fn registers_once(&self, kind: &str, name: &str) -> bool {
+        let entry = (kind.to_owned(), name.to_owned());
+        self.registrations.known.contains(&entry) && !self.registrations.repeated.contains(&entry)
     }
 
     pub fn artifact_kind(&self) -> &str {
@@ -160,7 +168,20 @@ pub fn prove_already_read_source_set_owner(
             .children()
             .filter(|node| node.is_element() && node.tag_name().namespace() == Some(MD_CLASSES_NS))
         {
-            if let Some(name) = registered_child_name(registration) {
+            let name = if configured_kind.is_external()
+                && matches!(registration.tag_name().name(), "Form" | "Template")
+            {
+                (!registration.children().any(|n| n.is_element()))
+                    .then(|| {
+                        unica_xml_format::read::direct_text(registration)
+                            .trim()
+                            .to_owned()
+                    })
+                    .filter(|name| !name.is_empty())
+            } else {
+                registered_child_name(registration)
+            };
+            if let Some(name) = name {
                 registrations.insert((registration.tag_name().name().to_string(), name));
             }
         }
@@ -168,7 +189,11 @@ pub fn prove_already_read_source_set_owner(
     Ok(PlatformXmlSourceSetOwnerEvidence {
         version: root_version_literal(source, root),
         artifact_kind: artifact.tag_name().name().to_string(),
-        artifact_name: metadata_artifact_property(artifact, "Name"),
+        artifact_name: if configured_kind.is_external() {
+            unique_metadata_artifact_property(artifact, "Name")
+        } else {
+            metadata_artifact_property(artifact, "Name")
+        },
         artifact_uuid: artifact.attribute("uuid").map(str::to_ascii_lowercase),
         registrations,
         configuration_extension: is_configuration_extension_artifact(artifact),
@@ -178,6 +203,21 @@ pub fn prove_already_read_source_set_owner(
 pub fn prove_already_read_metadata_owner(
     path: &Path,
     raw: &[u8],
+) -> Result<PlatformXmlSourceSetOwnerEvidence, PlatformXmlOwnerError> {
+    metadata_owner_evidence(path, raw, metadata_artifact_property)
+}
+
+pub(crate) fn prove_external_member_owner(
+    path: &Path,
+    raw: &[u8],
+) -> Result<PlatformXmlSourceSetOwnerEvidence, PlatformXmlOwnerError> {
+    metadata_owner_evidence(path, raw, unique_metadata_artifact_property)
+}
+
+fn metadata_owner_evidence(
+    path: &Path,
+    raw: &[u8],
+    property: fn(roxmltree::Node<'_, '_>, &str) -> Option<String>,
 ) -> Result<PlatformXmlSourceSetOwnerEvidence, PlatformXmlOwnerError> {
     let (source, document) = parse_platform_xml_document(path, raw)?;
     classify_platform_xml_owner(path, &document, OwnerExpectation::Standalone)?;
@@ -209,7 +249,7 @@ pub fn prove_already_read_metadata_owner(
     Ok(PlatformXmlSourceSetOwnerEvidence {
         version: root_version_literal(source, root),
         artifact_kind: artifact.tag_name().name().to_string(),
-        artifact_name: metadata_artifact_property(artifact, "Name"),
+        artifact_name: property(artifact, "Name"),
         artifact_uuid: artifact.attribute("uuid").map(str::to_ascii_lowercase),
         registrations,
         configuration_extension: false,
@@ -234,6 +274,29 @@ pub fn metadata_artifact_property(artifact: roxmltree::Node<'_, '_>, name: &str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string)
+}
+
+fn unique_metadata_artifact_property(
+    artifact: roxmltree::Node<'_, '_>,
+    name: &str,
+) -> Option<String> {
+    let mut properties = artifact
+        .children()
+        .filter(|n| n.has_tag_name((MD_CLASSES_NS, "Properties")));
+    let props = properties.next()?;
+    if properties.next().is_some() {
+        return None;
+    }
+    let mut fields = props
+        .children()
+        .filter(|n| n.has_tag_name((MD_CLASSES_NS, name)));
+    let field = fields.next()?;
+    if fields.next().is_some() || field.children().any(|n| n.is_element()) {
+        return None;
+    }
+    let value = unica_xml_format::read::direct_text(field);
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_owned())
 }
 
 pub fn parse_platform_xml_owner(

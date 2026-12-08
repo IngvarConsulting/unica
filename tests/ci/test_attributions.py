@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -122,6 +123,42 @@ class AttributionTests(unittest.TestCase):
         )[("tool", "bsl-analyzer")]
         for name in expected_hashes:
             self.assertIn(f"third-party/licenses/bsl-analyzer/{name}", section)
+
+    def test_bsl_analyzer_license_survives_checkout_in_both_autocrlf_modes(self) -> None:
+        root = self.repo_root()
+        license_path = Path("plugins/unica/third-party/licenses/bsl-analyzer/LICENSE-MIT")
+        license_bytes = (root / license_path).read_bytes()
+        with tempfile.TemporaryDirectory(prefix="license-checkout-") as temporary:
+            base = Path(temporary)
+            repo = base / "source"
+            repo.mkdir()
+            empty_attributes = base / "empty-attributes"
+            empty_attributes.touch()
+
+            def git(*arguments: str, autocrlf: str = "false") -> None:
+                subprocess.run(
+                    [
+                        "git", "-c", f"core.autocrlf={autocrlf}",
+                        "-c", f"core.attributesFile={empty_attributes}", *arguments,
+                    ],
+                    cwd=repo,
+                    check=True,
+                    capture_output=True,
+                )
+
+            git("init", "--quiet")
+            (repo / ".gitattributes").write_bytes((root / ".gitattributes").read_bytes())
+            target = repo / license_path
+            target.parent.mkdir(parents=True)
+            target.write_bytes(license_bytes)
+            (repo / "conversion-control.txt").write_bytes(b"first\nsecond\n")
+            git("add", "--all")
+            for autocrlf, expected in (("true", b"first\r\nsecond\r\n"), ("false", b"first\nsecond\n")):
+                with self.subTest(autocrlf=autocrlf):
+                    checkout = base / f"checkout-{autocrlf}"
+                    git("checkout-index", "--all", f"--prefix={checkout.as_posix()}/", autocrlf=autocrlf)
+                    self.assertEqual((checkout / "conversion-control.txt").read_bytes(), expected)
+                    self.assertEqual((checkout / license_path).read_bytes(), license_bytes)
 
     def test_bsl_analyzer_attribution_and_notice_match_current_contract(self) -> None:
         root = self.repo_root()

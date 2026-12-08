@@ -1399,10 +1399,13 @@ fn form_info_element(
             vec![format!("Item properties are unreadable: {reason}")],
         ),
     };
-    let vertical_stretch = if child.has_tag_name((FORM_LOGFORM_NS, "InputField")) {
-        form_validation_child_text(child, "VerticalStretch").and_then(|value| value.parse().ok())
-    } else {
-        None
+    let vertical_stretch = match observed_properties.get("VerticalStretch") {
+        Some(unica_forms::item_properties::ItemPropertyValue::Flag(value))
+            if child.has_tag_name((FORM_LOGFORM_NS, "InputField")) =>
+        {
+            Some(*value)
+        }
+        _ => None,
     };
     FormInfoElement {
         tag: form_element_tag(child),
@@ -4141,7 +4144,21 @@ fn form_edit_plan_removals(
             }
         };
 
-        let range = xml_element_line_range(xml_text, target.range());
+        let child_items = target
+            .parent_element()
+            .expect("public item is in ChildItems");
+        let remove_container = child_items.parent_element() != Some(root)
+            && child_items.attributes().len() == 0
+            && child_items.children().all(|node| {
+                node == target
+                    || (node.is_text() && node.text().is_some_and(|text| text.trim().is_empty()))
+            });
+        let element = if remove_container {
+            child_items
+        } else {
+            target
+        };
+        let range = xml_element_line_range(xml_text, element.range());
         if let Some(existing) = planned
             .iter()
             .find(|existing: &&FormEditPlannedRemoval| ranges_overlap(&existing.range, &range))
