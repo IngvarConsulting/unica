@@ -1,5 +1,5 @@
-use super::{RealReaderFixture, ViewRequest, write};
-use serde_json::{Value, json};
+use super::{write, RealReaderFixture, ViewRequest};
+use serde_json::{json, Value};
 use unica_workspace::test_support::tree_snapshot;
 
 const XML: &str = include_str!(
@@ -213,31 +213,25 @@ fn form_data_properties_report_malformed_and_duplicate_observations_locally() {
     let date = detail(&fixture, &format!("{FORM}.Attribute.EntryDate"));
     assert_eq!(date["props"]["fillCheck"], "ShowError");
     assert!(date.get("branches").is_none());
-    assert!(
-        date["limits"][0]
-            .as_str()
-            .unwrap()
-            .starts_with("AdditionalColumns ")
-    );
+    assert!(date["limits"][0]
+        .as_str()
+        .unwrap()
+        .starts_with("AdditionalColumns "));
 
     let at = format!("{FORM}.Attribute.Object.AdditionalColumns");
     let groups = detail(&fixture, &at);
     assert_eq!(groups["total"], 2);
-    assert!(
-        groups["limits"][0]
-            .as_str()
-            .unwrap()
-            .starts_with("AdditionalColumns ")
-    );
+    assert!(groups["limits"][0]
+        .as_str()
+        .unwrap()
+        .starts_with("AdditionalColumns "));
     let columns = detail(&fixture, &format!("{at}.Rows.Column"));
     assert_eq!(columns["total"], 29);
     assert_eq!(columns["items"][0]["title"], "Extra02");
-    assert!(
-        columns["limits"][0]
-            .as_str()
-            .unwrap()
-            .starts_with("Column ")
-    );
+    assert!(columns["limits"][0]
+        .as_str()
+        .unwrap()
+        .starts_with("Column "));
     assert_eq!(
         detail(&fixture, &format!("{at}.Other.Column.Extra01"))["props"]["type"],
         "boolean"
@@ -260,12 +254,10 @@ fn form_data_properties_distinguish_non_nil_columns_from_unreadable_groups() {
     );
     let malformed = detail(&fixture, &format!("{group}.Empty"));
     assert!(malformed.get("branches").is_none());
-    assert!(
-        malformed["limits"][0]
-            .as_str()
-            .unwrap()
-            .starts_with("Column ")
-    );
+    assert!(malformed["limits"][0]
+        .as_str()
+        .unwrap()
+        .starts_with("Column "));
 }
 
 #[test]
@@ -292,12 +284,10 @@ fn form_data_properties_reject_additional_columns_under_competing_main_attribute
         for observation in [row, &node] {
             assert_eq!(observation["props"]["isMain"], true);
             assert!(observation.get("branches").is_none());
-            assert!(
-                observation["limits"][0]
-                    .as_str()
-                    .unwrap()
-                    .starts_with("AdditionalColumns ")
-            );
+            assert!(observation["limits"][0]
+                .as_str()
+                .unwrap()
+                .starts_with("AdditionalColumns "));
         }
         let unavailable = fixture
             .view_service()
@@ -330,11 +320,9 @@ fn form_data_properties_keep_oversized_field_lists_readable_by_the_named_propert
     let at = format!("{FORM}.Attribute.Object");
     let compact = detail(&fixture, &at);
     assert!(compact["props"].get("useAlways").is_none());
-    assert!(
-        compact["limits"]
-            .to_string()
-            .contains(&format!("{at}.Props.useAlways"))
-    );
+    assert!(compact["limits"]
+        .to_string()
+        .contains(&format!("{at}.Props.useAlways")));
     let whole = crate::infrastructure::v13_read_projection::with_whole_prop("useAlways", || {
         detail(&fixture, &at)
     });
@@ -355,13 +343,11 @@ fn form_data_properties_require_one_non_nil_attribute_section() {
         let collection = detail(&fixture, &format!("{FORM}.Attribute"));
         assert_eq!(collection["total"], 0);
         for node in [&root, &collection] {
-            assert!(
-                node["limits"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|limit| limit.as_str().unwrap().starts_with("Attributes "))
-            );
+            assert!(node["limits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|limit| limit.as_str().unwrap().starts_with("Attributes ")));
         }
         let request = ViewRequest::new(&format!("{FORM}.Attribute.Object")).unwrap();
         assert!(!fixture.view_service().view(request).ok);
@@ -382,22 +368,18 @@ fn form_data_properties_require_definite_main_markers_from_every_attribute() {
         ));
         let other = detail(&fixture, &format!("{FORM}.Attribute.Other"));
         assert!(other["props"].get("isMain").is_none());
-        assert!(
-            other["limits"][0]
-                .as_str()
-                .unwrap()
-                .starts_with("MainAttribute ")
-        );
+        assert!(other["limits"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("MainAttribute "));
         let object = detail(&fixture, &format!("{FORM}.Attribute.Object"));
         assert_eq!(object["props"]["isMain"], true);
         assert_eq!(object["props"]["savedData"], true);
         assert!(object.get("branches").is_none());
-        assert!(
-            object["limits"][0]
-                .as_str()
-                .unwrap()
-                .starts_with("AdditionalColumns ")
-        );
+        assert!(object["limits"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("AdditionalColumns "));
         let request =
             ViewRequest::new(&format!("{FORM}.Attribute.Object.AdditionalColumns.Rows")).unwrap();
         assert!(!fixture.view_service().view(request).ok);

@@ -164,11 +164,7 @@ fn canonical_type(node: Node<'_, '_>) -> Result<(String, Vec<String>), ColumnTyp
     {
         return Err(invalid("existing column Type has an invalid shape"));
     }
-    let (normalized, children) = canonical_type_contents(node)?;
-    if children.is_empty() {
-        return Err(invalid("existing column type is empty"));
-    }
-    Ok((normalized, children))
+    canonical_type_contents(node)
 }
 
 fn canonical_type_contents(node: Node<'_, '_>) -> Result<(String, Vec<String>), ColumnTypeError> {
@@ -222,10 +218,10 @@ pub(crate) fn read_type_description(node: Node<'_, '_>) -> Result<Option<String>
     if !unica_xml_format::read::direct_text(node).trim().is_empty() {
         return Err(invalid("TypeDescription has mixed content"));
     }
-    let (normalized, shape) = canonical_type_contents(node)?;
-    if shape.is_empty() {
+    if !node.children().any(|child| child.is_element()) {
         return Ok(None);
     }
+    let (normalized, shape) = canonical_type_contents(node)?;
     let document = Document::parse(&normalized).map_err(|error| invalid(error.to_string()))?;
     let type_name = crate::codec::form_format_type(document.root_element());
     let emitted = emit(&type_name)?;

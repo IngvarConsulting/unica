@@ -52,7 +52,7 @@ pub(super) const BRANCH_KINDS: &[NodeKind] = &[
 /// Свойства корня формы под теми же именами и с теми же типами, что
 /// принимает `props.set` на форме; публикуются прочитанные значения.
 fn root_properties(payload: &Value) -> Option<Value> {
-    use unica_forms::root_properties::{RootProperty, RootValue, root_property};
+    use unica_forms::root_properties::{root_property, RootProperty, RootValue};
     let mut properties = payload["properties"]
         .as_array()
         .into_iter()

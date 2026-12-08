@@ -1,7 +1,7 @@
 //! Read form data declarations without supplying inferred runtime defaults.
 use super::{
-    FORM_LOGFORM_NS as FORM, FORM_V8_NS as CORE, form_child, form_format_type, form_info_optional,
-    form_localized_properties,
+    form_child, form_format_type, form_info_optional, form_localized_properties,
+    FORM_LOGFORM_NS as FORM, FORM_V8_NS as CORE,
 };
 use roxmltree::Node;
 use std::collections::HashSet;
