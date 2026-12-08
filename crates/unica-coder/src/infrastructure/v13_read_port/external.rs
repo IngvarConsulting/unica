@@ -218,20 +218,14 @@ impl ProviderReadAuthority {
         let Ok(address) = MetadataAddress::parse_logical(&format!("{root}.{name}")) else {
             return Ok(false);
         };
-        use unica_metadata_designer::validation::{
-            validate_external_template_format, validate_template_removal_identity,
-        };
-        Ok(
-            validate_external_template_format(&template_bytes, format).is_ok()
-                && validate_template_removal_identity(
-                    owner_source,
-                    &template_bytes,
-                    &address,
-                    template,
-                    false,
-                )
-                .is_ok(),
-        )
+        Ok(crate::infrastructure::family_codecs::metadata_read_codec()
+            .external_template_matches_owner(
+                owner_source,
+                &template_bytes,
+                &address,
+                template,
+                format,
+            ))
     }
 
     pub(crate) fn can_write_external_module(
