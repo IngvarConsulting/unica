@@ -373,22 +373,44 @@ enum Resolved {
     Local(LocalSymbol),
     /// A metadata object: its location, name and kind.
     Metadata(SymbolLocation, String, &'static str),
-    /// An exported method of a common module: its location and name.
-    CommonMethod(SymbolLocation, String),
+    /// An exported method: its location and name.
+    ExportedMethod(SymbolLocation, String),
     Unknown(NamePath),
 }
 
-/// A common module named in code, parsed once per request.
-struct CommonModule {
+/// The exports of a module named in code.
+struct ModuleExports {
     text: String,
     methods: Vec<LocalMethod>,
 }
+
+/// The receiver of a qualified call whose export an editor can look up.
+#[derive(Debug, Clone, Copy)]
+pub enum DefinitionModule<'a> {
+    Common {
+        name: &'a str,
+        local_address: Option<&'a str>,
+    },
+    Manager {
+        kind: &'a str,
+        object: &'a str,
+    },
+}
+
+/// Reads the canonical address and current text of one visible module.
+pub type DefinitionModuleRead<'a> =
+    dyn Fn(DefinitionModule<'_>) -> Result<Option<(String, String)>, Incompleteness> + 'a;
 
 /// Finds a visible common module in the dependencies of the current source set.
 pub type DependencyCommonModule<'a> =
     dyn Fn(&str) -> Result<Option<(String, String)>, Incompleteness> + 'a;
 
-impl CommonModule {
+enum DefinitionSources<'a> {
+    Saved(&'a DependencyCommonModule<'a>),
+    Editor(&'a DefinitionModuleRead<'a>),
+}
+
+impl ModuleExports {
     fn parse(text: String) -> Self {
         let methods = unica_bsl_parser::parse(&text).local_methods();
         Self { text, methods }
@@ -413,7 +435,7 @@ pub struct SymbolService<'a> {
     provider: Option<&'a dyn SymbolProvider>,
     environment: &'a dyn SymbolEnvironment,
     names: Option<&'a dyn NameLookup>,
-    common_modules: RefCell<HashMap<String, Option<CommonModule>>>,
+    common_modules: RefCell<HashMap<String, Option<ModuleExports>>>,
 }
 
 /// One request's parsed module and its line index.
@@ -466,13 +488,19 @@ impl<'a> SymbolService<'a> {
     }
 
     fn resolve(&self, request: &Request<'_, '_>) -> Option<Resolved> {
-        self.resolve_with_dependency(request, |_, _| None)
+        self.resolve_with_modules(request, |module, method| match module {
+            DefinitionModule::Common {
+                local_address: Some(at),
+                ..
+            } => self.common_method(at, method),
+            _ => None,
+        })
     }
 
-    fn resolve_with_dependency(
+    fn resolve_with_modules(
         &self,
         request: &Request<'_, '_>,
-        dependency_method: impl FnOnce(&str, &str) -> Option<SymbolLocation>,
+        visible_method: impl FnOnce(DefinitionModule<'_>, &str) -> Option<SymbolLocation>,
     ) -> Option<Resolved> {
         let path = request.module.name_path_at(request.offset)?;
         if !path.plain {
@@ -494,8 +522,6 @@ impl<'a> SymbolService<'a> {
             return Some(Resolved::Unknown(path));
         }
         if let Some(kind) = unica_address::source_target::metadata_collection_kind(head) {
-            // `Справочники.Валюты` names the catalog; a segment past the
-            // object is a manager method, which only a provider knows.
             if path.cursor == 0 {
                 return None;
             }
@@ -509,28 +535,37 @@ impl<'a> SymbolService<'a> {
                     ));
                 }
             }
+            if path.cursor == 2 && path.segments.len() == 3 && path.is_call {
+                let object = &path.segments[1].0;
+                let method = &path.segments[2].0;
+                if let Some(location) =
+                    visible_method(DefinitionModule::Manager { kind, object }, method)
+                {
+                    return Some(Resolved::ExportedMethod(location, method.clone()));
+                }
+            }
             return Some(Resolved::Unknown(path));
         }
         if path.segments.len() >= 2 && path.cursor <= 1 {
-            if let Some(at) = self
+            let local = self
                 .environment
-                .metadata_address("CommonModule", head, None)
-            {
-                if path.cursor == 0 {
+                .metadata_address("CommonModule", head, None);
+            if path.cursor == 0 {
+                if let Some(at) = local {
                     return Some(Resolved::Metadata(
                         SymbolLocation { at, range: None },
                         head.clone(),
                         "CommonModule",
                     ));
                 }
-                let name = &path.segments[1].0;
-                if let Some(location) = self.common_method(&at, name) {
-                    return Some(Resolved::CommonMethod(location, name.clone()));
-                }
-            } else if path.cursor == 1 && path.segments.len() == 2 && path.is_call {
-                let name = &path.segments[1].0;
-                if let Some(location) = dependency_method(head, name) {
-                    return Some(Resolved::CommonMethod(location, name.clone()));
+            } else if local.is_some() || (path.segments.len() == 2 && path.is_call) {
+                let module = DefinitionModule::Common {
+                    name: head,
+                    local_address: local.as_deref(),
+                };
+                let method = &path.segments[1].0;
+                if let Some(location) = visible_method(module, method) {
+                    return Some(Resolved::ExportedMethod(location, method.clone()));
                 }
             }
         }
@@ -545,7 +580,7 @@ impl<'a> SymbolService<'a> {
             .or_insert_with(|| {
                 self.environment
                     .module_text(module_at)
-                    .map(CommonModule::parse)
+                    .map(ModuleExports::parse)
             })
             .as_ref()?
             .exported_method(module_at, name)
@@ -710,36 +745,94 @@ impl<'a> SymbolService<'a> {
         context: &SymbolRequestContext<'_>,
         dependency_module: &DependencyCommonModule<'_>,
     ) -> SymbolAnswer<Vec<SymbolLocation>> {
+        self.definition_from(
+            document,
+            position,
+            context,
+            DefinitionSources::Saved(dependency_module),
+        )
+    }
+
+    /// Resolves qualified calls using the target module visible to this editor.
+    pub fn definition_with_modules(
+        &self,
+        document: &SymbolDocument<'_>,
+        position: SymbolPosition,
+        context: &SymbolRequestContext<'_>,
+        read_module: &DefinitionModuleRead<'_>,
+    ) -> SymbolAnswer<Vec<SymbolLocation>> {
+        self.definition_from(
+            document,
+            position,
+            context,
+            DefinitionSources::Editor(read_module),
+        )
+    }
+
+    fn definition_from(
+        &self,
+        document: &SymbolDocument<'_>,
+        position: SymbolPosition,
+        context: &SymbolRequestContext<'_>,
+        sources: DefinitionSources<'_>,
+    ) -> SymbolAnswer<Vec<SymbolLocation>> {
         if context.cancellation.is_cancelled() {
             return SymbolAnswer::partial(Vec::new(), vec![Incompleteness::ProviderNotReady]);
         }
         let request = Request::new(document, position);
         let mut dependency_gap = None;
-        let resolved = self.resolve_with_dependency(&request, |module, method| {
-            match dependency_module(module) {
-                Ok(Some((at, text))) => CommonModule::parse(text).exported_method(&at, method),
+        let mut checked_module = Ok(None);
+        let resolved = self.resolve_with_modules(&request, |module, method| {
+            let result = match sources {
+                DefinitionSources::Editor(read) => read(module),
+                DefinitionSources::Saved(dependency) => match module {
+                    DefinitionModule::Common {
+                        local_address: Some(at),
+                        ..
+                    } => return self.common_method(at, method),
+                    DefinitionModule::Common { name, .. } => dependency(name),
+                    DefinitionModule::Manager { .. } => return None,
+                },
+            };
+            match result {
+                Ok(Some((at, text))) => {
+                    let location = ModuleExports::parse(text).exported_method(&at, method);
+                    if matches!(sources, DefinitionSources::Editor(_)) {
+                        checked_module = Ok(Some(at));
+                    }
+                    location
+                }
                 Ok(None) => None,
                 Err(gap) => {
-                    dependency_gap = Some(gap);
+                    match module {
+                        DefinitionModule::Common {
+                            local_address: None,
+                            ..
+                        } => dependency_gap = Some(gap),
+                        _ => checked_module = Err(gap),
+                    }
                     None
                 }
             }
         });
+        let checked_module = match checked_module {
+            Ok(module) => module,
+            Err(reason) => return SymbolAnswer::partial(Vec::new(), vec![reason]),
+        };
         match resolved {
             None => SymbolAnswer::complete(Vec::new()),
             Some(Resolved::Local(local)) => {
                 SymbolAnswer::complete(vec![request.location(local.range)])
             }
-            Some(Resolved::Metadata(location, ..)) | Some(Resolved::CommonMethod(location, _)) => {
-                SymbolAnswer::complete(vec![location])
-            }
+            Some(Resolved::Metadata(location, ..))
+            | Some(Resolved::ExportedMethod(location, _)) => SymbolAnswer::complete(vec![location]),
             Some(unknown @ Resolved::Unknown(_)) => {
                 let Some(query) = self.query(&request, &unknown) else {
                     return unasked(Vec::new());
                 };
                 let (symbol, mut reasons) =
                     self.ask(&request, |provider| provider.symbol(&query, context));
-                let locations = symbol
+                let mut locations = symbol
                     .flatten()
                     .map(|symbol| {
                         if !symbol.complete {
@@ -748,6 +841,9 @@ impl<'a> SymbolService<'a> {
                         self.places(&symbol.definitions, &mut reasons)
                     })
                     .unwrap_or_default();
+                // The provider knows the saved module. Its old range cannot
+                // locate an export absent from the text we just checked.
+                locations.retain(|place| Some(&place.at) != checked_module.as_ref());
                 reasons.extend(dependency_gap);
                 SymbolAnswer::partial(locations, reasons)
             }
@@ -788,7 +884,7 @@ impl<'a> SymbolService<'a> {
             Some(Resolved::Metadata(location, name, _)) => {
                 SymbolAnswer::complete(Some(info(name, SymbolKind::Metadata, location)))
             }
-            Some(Resolved::CommonMethod(location, name)) => {
+            Some(Resolved::ExportedMethod(location, name)) => {
                 SymbolAnswer::complete(Some(info(name, SymbolKind::Method, location)))
             }
             Some(unknown @ Resolved::Unknown(_)) => {
@@ -881,7 +977,7 @@ impl<'a> SymbolService<'a> {
                 kind: (*kind).to_string(),
                 object: object.clone(),
             },
-            Resolved::CommonMethod(location, method) => {
+            Resolved::ExportedMethod(location, method) => {
                 match self.environment.module_owner(&location.at) {
                     ModuleOwner::Common { name, global } => Target::Common {
                         module: name,
@@ -992,7 +1088,10 @@ impl<'a> SymbolService<'a> {
                 return SymbolAnswer::partial(locations, vec![Incompleteness::ProviderNotReady]);
             }
             own_module = Some(document.at);
-        } else if !matches!(resolved, Resolved::Unknown(_) | Resolved::CommonMethod(..)) {
+        } else if !matches!(
+            resolved,
+            Resolved::Unknown(_) | Resolved::ExportedMethod(..)
+        ) {
             return SymbolAnswer::complete(Vec::new());
         }
         let Some(query) = self.query(&request, &resolved) else {
