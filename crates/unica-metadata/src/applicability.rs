@@ -1,23 +1,78 @@
 use crate::descriptor_operations::PropertiesSite;
 use crate::site::{metadata_collection_matches, MetadataSiteExt};
 use crate::MetaCollection;
-use unica_address::address::NodeKind;
+use unica_address::address::{AddressSegment, NodeKind};
 use unica_source_contract::context::OperationSite;
 use unica_source_contract::route::RouteClass;
 use unica_source_contract::SourceSetKind;
+
+/// Kinds with a descriptor, registration and supported removal in this source set.
+pub fn supports_object_remove(kind: NodeKind, source: SourceSetKind) -> bool {
+    crate::MetadataKind::parse(kind.as_str()).is_ok()
+        || kind == NodeKind::CommonTemplate
+        || (source == SourceSetKind::Configuration && tracks_removal_reference_ids(kind))
+        || (source == SourceSetKind::Configuration
+            && matches!(
+                kind,
+                NodeKind::Role
+                    | NodeKind::CommonForm
+                    | NodeKind::DocumentNumerator
+                    | NodeKind::SessionParameter
+                    | NodeKind::SettingsStorage
+                    | NodeKind::WsReference
+                    | NodeKind::Language
+            ))
+}
+
+/// These configuration objects may also be named by UUID in typed XML slots.
+pub fn tracks_removal_reference_ids(kind: NodeKind) -> bool {
+    matches!(
+        kind,
+        NodeKind::Bot
+            | NodeKind::WebSocketClient
+            | NodeKind::FilterCriterion
+            | NodeKind::Sequence
+            | NodeKind::IntegrationService
+            | NodeKind::Queue
+    )
+}
+
+pub fn object_copy_collection(segments: &[AddressSegment]) -> Option<NodeKind> {
+    match segments {
+        [root]
+            if root.name().is_none()
+                && matches!(root.kind(), NodeKind::Catalog | NodeKind::Document) =>
+        {
+            Some(root.kind())
+        }
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperationApplicability {
     ExchangePlan,
     Configuration,
     ConfigurationRoot,
+    DeclaredConfigurationRoot,
+    DeclaredExtensionRoot,
+    DeclaredExternalRoot,
+    ObjectCopyCollection,
+    RenamableCatalog,
     Event,
     ExtensionRoot,
+    ExternalDataSourceRoot,
+    ExternalDataCube,
+    ExternalDataTable,
+    MetadataDimensionsOrExternalCube,
+    MetadataResourcesOrExternalCube,
     Interface,
     InterfaceGroup,
     Metadata,
+    /// A typed metadata object whose descriptor may carry `Ext/Help`.
+    MetadataWithHelp,
     MetadataRelations,
-    MetadataOrCommonTemplate,
+    RemovableObject,
     MetadataAttribute,
     MetadataAttributeContainer,
     /// An attribute of a catalog tabular section in a configuration source.
@@ -65,6 +120,9 @@ pub fn support_record_path(segments: &[unica_address::address::AddressSegment]) 
     {
         return false;
     }
+    if owner.kind() == NodeKind::ExternalDataSource {
+        return crate::external_data_source::kind(segments).is_some();
+    }
     let kinds = rest
         .iter()
         .map(|segment| segment.kind())
@@ -88,12 +146,23 @@ impl OperationApplicability {
             Self::ExchangePlan => "`ExchangePlan.Name`",
             Self::Configuration => "`Configuration`",
             Self::ConfigurationRoot => "`Configuration` of a configuration, not of an extension",
+            Self::DeclaredConfigurationRoot => "`Configuration` of an empty declared configuration set",
+            Self::DeclaredExtensionRoot => "`Configuration` of an empty declared extension set",
+            Self::DeclaredExternalRoot => "`ExternalDataProcessor` or `ExternalReport` of the corresponding empty declared set",
+            Self::ObjectCopyCollection => "`Catalog` or `Document` collection of an ordinary configuration",
+            Self::RenamableCatalog => "a named `Catalog` of an ordinary Designer XML 2.20 configuration",
             Self::ExtensionRoot => "`Configuration` of an extension",
+            Self::ExternalDataSourceRoot => "`ExternalDataSource.Name` of an ordinary configuration",
+            Self::ExternalDataCube => "`ExternalDataSource.S.Cube.C` of an ordinary configuration",
+            Self::ExternalDataTable => "`ExternalDataSource.S.Table.T` or `ExternalDataSource.S.Cube.C.DimensionTable.T` of an ordinary configuration",
+            Self::MetadataDimensionsOrExternalCube => "a register with dimensions or `ExternalDataSource.S.Cube.C`",
+            Self::MetadataResourcesOrExternalCube => "a register with resources or `ExternalDataSource.S.Cube.C`",
             Self::Metadata => "`Kind.Name`",
             Self::MetadataRelations => "`Kind.Name` of a kind with supported relations",
-            Self::MetadataOrCommonTemplate => "`Kind.Name` or `CommonTemplate.Name`",
+            Self::MetadataWithHelp => "`Kind.Name` of a kind with a help page",
+            Self::RemovableObject => "a named metadata object supported by object.remove",
             Self::SupportRule => {
-                "`Configuration` of a configuration, `Kind.Name` or its node with an own support record: `.Form.F`, `.Template.T`, `.Command.C`, `.Attribute.A`, `.TabularSection.T[.Attribute.A]`, `.Dimension.D`, `.Resource.R`; `Subsystem.A[.Subsystem.B…]`"
+                "`Configuration` of a configuration, `Kind.Name` or its node with an own support record: `.Form.F`, `.Template.T`, `.Command.C`, `.Attribute.A`, `.TabularSection.T[.Attribute.A]`, `.Dimension.D`, `.Resource.R`; external data source descendants; `Subsystem.A[.Subsystem.B…]`"
             }
             Self::MetadataOrRoleOrSubsystem => {
                 "`Configuration`, `Kind.Name`, `CommonForm.Name.Metadata`, `Kind.Name.Form.Name.Metadata`, `Role.Name`, `Subsystem.Name[.Subsystem.Child]` or `Catalog.Name.StandardAttribute.Owner`"
@@ -131,11 +200,55 @@ impl OperationApplicability {
     pub fn matches(self, site: &OperationSite<'_>) -> bool {
         let segments = site.segments();
         let terminal = site.terminal();
+        let external = || {
+            (site.source().kind() == SourceSetKind::Configuration
+                && site.route() == RouteClass::Metadata)
+                .then(|| crate::external_data_source::kind(segments))
+                .flatten()
+        };
         match self {
+            Self::ExternalDataSourceRoot => external() == Some(NodeKind::ExternalDataSource),
+            Self::ExternalDataCube => external() == Some(NodeKind::Cube),
+            Self::ExternalDataTable => {
+                matches!(external(), Some(NodeKind::Table | NodeKind::DimensionTable))
+            }
+            Self::MetadataDimensionsOrExternalCube => {
+                external() == Some(NodeKind::Cube)
+                    || site.metadata_owner_with(MetaCollection::Dimensions)
+            }
+            Self::MetadataResourcesOrExternalCube => {
+                external() == Some(NodeKind::Cube)
+                    || site.metadata_owner_with(MetaCollection::Resources)
+            }
             Self::ExchangePlan => {
                 matches!(segments, [only] if only.kind() == NodeKind::ExchangePlan && only.name().is_some())
             }
             Self::Configuration => site.route() == RouteClass::Configuration,
+            Self::DeclaredConfigurationRoot
+            | Self::DeclaredExtensionRoot
+            | Self::DeclaredExternalRoot => {
+                use crate::apply_operations::MetadataOperation;
+                let operation = match self {
+                    Self::DeclaredConfigurationRoot => MetadataOperation::ConfigurationCreate,
+                    Self::DeclaredExtensionRoot => MetadataOperation::ExtensionCreate,
+                    Self::DeclaredExternalRoot => MetadataOperation::ExternalCreate,
+                    _ => unreachable!(),
+                };
+                crate::source_creation::destination_kind(operation, segments)
+                    == Some(site.source().kind())
+            }
+            Self::ObjectCopyCollection => {
+                site.source().kind() == SourceSetKind::Configuration
+                    && site.route() == RouteClass::Metadata
+                    && object_copy_collection(segments).is_some()
+            }
+            Self::RenamableCatalog => {
+                site.route() == RouteClass::Metadata
+                    && site.source().kind() == SourceSetKind::Configuration
+                    && site.source().exact_writable_profile()
+                        == Some(unica_source_contract::format_identity::INITIAL_DESIGNER_PROFILE)
+                    && matches!(segments, [catalog] if catalog.kind() == NodeKind::Catalog && catalog.name().is_some())
+            }
             Self::ConfigurationRoot => {
                 site.route() == RouteClass::Configuration
                     && site.source().kind() == SourceSetKind::Configuration
@@ -145,14 +258,19 @@ impl OperationApplicability {
                     && site.source().kind() == SourceSetKind::Extension
             }
             Self::Metadata => site.metadata_object().is_some(),
+            Self::MetadataWithHelp => site
+                .metadata_object()
+                .is_some_and(crate::metadata_kind_has_help),
             Self::MetadataRelations => site
                 .metadata_object()
                 .is_some_and(|kind| !crate::metadata_relation_specs(kind).is_empty()),
-            // A common template is a top-level object the configurator
-            // removes like any other, though it has no typed metadata kind.
-            Self::MetadataOrCommonTemplate => {
-                site.metadata_object().is_some()
-                    || matches!(segments, [only] if only.kind() == NodeKind::CommonTemplate && only.name().is_some())
+            Self::RemovableObject => {
+                matches!(segments, [owner] if owner.name().is_some()
+                    && supports_object_remove(owner.kind(), site.source().kind())
+                    && crate::kind_line_refusal(
+                        owner.kind().as_str(),
+                        site.source().exact_writable_profile().and_then(|profile| profile.semantic_line())
+                    ).is_none())
             }
             Self::MetadataOrRoleOrSubsystem => PropertiesSite::from_site(site).is_some(),
             Self::MetadataAttributeContainer => {
@@ -265,7 +383,7 @@ impl OperationApplicability {
                         // Событие объекта пишется в модуль платформы, которого
                         // у расширения нет.
                         RouteClass::Module | RouteClass::Metadata => {
-                            site.source().kind() == SourceSetKind::Configuration
+                            site.source().kind() != SourceSetKind::Extension
                         }
                         _ => false,
                     }

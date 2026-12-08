@@ -1,5 +1,13 @@
 //! Existing configuration Designer algorithms; publication stays with trusted composition.
-use crate::dialect::root_version::{self, RootVersionReport};
+mod mobile_functionalities;
+pub(crate) use mobile_functionalities::{
+    set_enabled as set_mobile_functionalities, set_messages as set_mobile_permission_messages,
+};
+
+use crate::dialect::{
+    root_version::{self, RootVersionReport},
+    MetadataDialect,
+};
 use roxmltree::Document;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -200,6 +208,9 @@ pub fn parse_cf_info_xml(
             .filter(|(_, key)| !matches!(*key, "synonym" | "caption" | "shortCaption"))
             .filter_map(|(tag, key)| localized(tag).map(|value| (key.to_string(), value.into())))
             .collect();
+    let purpose = read_cf_purpose_properties(props)?;
+    property_limits.extend(purpose.mobile_list_limits.iter().cloned());
+    property_limits.extend(purpose.reference_list_limits.iter().cloned());
     let data = CfInfoData {
         format: version.to_string(),
         name: cf_prop_text(props, "Name"),
@@ -213,7 +224,7 @@ pub fn parse_cf_info_xml(
         extension_purpose,
         properties: CfInfoProperties {
             localized_properties,
-            purpose: read_cf_purpose_properties(props)?,
+            purpose,
             compatibility_mode: optional(cf_prop_text(props, "CompatibilityMode")),
             default_run_mode: optional(cf_prop_text(props, "DefaultRunMode")),
             script_variant: optional(cf_prop_text(props, "ScriptVariant")),
@@ -305,65 +316,70 @@ pub fn read_cf_purpose_properties_xml(xml: &str) -> Result<CfPurposeProperties, 
     read_cf_purpose_properties(doc.root_element())
 }
 
+fn raw_scalar(node: roxmltree::Node<'_, '_>) -> Result<String, String> {
+    if node.children().any(|child| child.is_element()) {
+        return Err(format!(
+            "{} must contain scalar text",
+            node.tag_name().name()
+        ));
+    }
+    Ok(node
+        .children()
+        .filter(|child| child.is_text())
+        .filter_map(|child| child.text())
+        .collect())
+}
+
+fn scalar(node: roxmltree::Node<'_, '_>) -> Result<String, String> {
+    Ok(raw_scalar(node)?.trim().to_string())
+}
+
+fn boolean(node: roxmltree::Node<'_, '_>) -> Result<bool, String> {
+    match scalar(node)?.as_str() {
+        "true" | "1" => Ok(true),
+        "false" | "0" => Ok(false),
+        _ => Err(format!(
+            "{} must contain an XML boolean",
+            node.tag_name().name()
+        )),
+    }
+}
+
+fn children<'a, 'input>(
+    node: roxmltree::Node<'a, 'input>,
+    names: &[&str],
+    namespace: &str,
+) -> Result<Vec<roxmltree::Node<'a, 'input>>, String> {
+    if node
+        .children()
+        .any(|child| child.is_text() && !child.text().unwrap_or_default().trim().is_empty())
+    {
+        return Err(format!(
+            "{} has unexpected scalar text",
+            node.tag_name().name()
+        ));
+    }
+    node.children()
+        .filter(|child| child.is_element())
+        .map(|child| {
+            if names.contains(&child.tag_name().name())
+                && child.tag_name().namespace() == Some(namespace)
+            {
+                Ok(child)
+            } else {
+                Err(format!(
+                    "{} has an unexpected list member {}",
+                    node.tag_name().name(),
+                    child.tag_name().name()
+                ))
+            }
+        })
+        .collect()
+}
+
 fn read_cf_purpose_properties(
     props: roxmltree::Node<'_, '_>,
 ) -> Result<CfPurposeProperties, String> {
-    fn scalar(node: roxmltree::Node<'_, '_>) -> Result<String, String> {
-        if node.children().any(|child| child.is_element()) {
-            return Err(format!(
-                "{} must contain scalar text",
-                node.tag_name().name()
-            ));
-        }
-        Ok(node
-            .children()
-            .filter(|child| child.is_text())
-            .filter_map(|child| child.text())
-            .collect::<String>()
-            .trim()
-            .to_string())
-    }
-    fn boolean(node: roxmltree::Node<'_, '_>) -> Result<bool, String> {
-        match scalar(node)?.as_str() {
-            "true" | "1" => Ok(true),
-            "false" | "0" => Ok(false),
-            _ => Err(format!(
-                "{} must contain an XML boolean",
-                node.tag_name().name()
-            )),
-        }
-    }
-    fn children<'a, 'input>(
-        node: roxmltree::Node<'a, 'input>,
-        name: &str,
-        namespace: &str,
-    ) -> Result<Vec<roxmltree::Node<'a, 'input>>, String> {
-        if node
-            .children()
-            .any(|child| child.is_text() && !child.text().unwrap_or_default().trim().is_empty())
-        {
-            return Err(format!(
-                "{} has unexpected scalar text",
-                node.tag_name().name()
-            ));
-        }
-        node.children()
-            .filter(|child| child.is_element())
-            .map(|child| {
-                if child.tag_name().name() == name
-                    && child.tag_name().namespace() == Some(namespace)
-                {
-                    Ok(child)
-                } else {
-                    Err(format!(
-                        "{} has an unexpected list member {}",
-                        node.tag_name().name(),
-                        child.tag_name().name()
-                    ))
-                }
-            })
-            .collect()
-    }
     let section = |name: &str| -> Result<Option<roxmltree::Node<'_, '_>>, String> {
         let mut matches = props.children().filter(|node| {
             node.is_element()
@@ -378,7 +394,7 @@ fn read_cf_purpose_properties(
     };
     let use_purposes = section("UsePurposes")?
         .map(|node| {
-            children(node, "Value", CF_V8_NS)?
+            children(node, &["Value"], CF_V8_NS)?
                 .into_iter()
                 .map(|child| {
                     let value = scalar(child)?;
@@ -392,7 +408,7 @@ fn read_cf_purpose_properties(
         .transpose()?;
     let default_roles = section("DefaultRoles")?
         .map(|node| {
-            children(node, "Item", CF_XR_NS)?
+            children(node, &["Item"], CF_XR_NS)?
                 .into_iter()
                 .map(|child| {
                     let value = scalar(child)?;
@@ -407,51 +423,75 @@ fn read_cf_purpose_properties(
                 .collect::<Result<Vec<_>, String>>()
         })
         .transpose()?;
-    let used_mobile_application_functionalities = section("UsedMobileApplicationFunctionalities")?
-        .map(|node| {
-            children(node, "functionality", CF_CAI_NS)?
-                .into_iter()
-                .map(|item| {
-                    if item.children().any(|child| {
-                        child.is_text() && !child.text().unwrap_or_default().trim().is_empty()
-                    }) {
-                        return Err("mobile functionality has unexpected scalar text".to_string());
-                    }
-                    let mut functionality = None;
-                    let mut use_flag = None;
-                    for child in item.children().filter(|child| child.is_element()) {
-                        if child.tag_name().namespace() != Some(CF_CAI_NS) {
-                            return Err("mobile functionality has a foreign member".to_string());
-                        }
-                        match child.tag_name().name() {
-                            "functionality" if functionality.is_none() => {
-                                functionality = Some(scalar(child)?)
-                            }
-                            "use" if use_flag.is_none() => use_flag = Some(boolean(child)?),
-                            _ => {
-                                return Err(
-                                    "mobile functionality has an unexpected or duplicate member"
-                                        .to_string(),
-                                )
-                            }
-                        }
-                    }
-                    Ok(CfMobileFunctionality {
-                        functionality: functionality
-                            .filter(|value| !value.is_empty())
-                            .ok_or("mobile functionality has no name")?,
-                        r#use: use_flag.ok_or("mobile functionality has no use flag")?,
-                    })
-                })
-                .collect::<Result<Vec<_>, String>>()
-        })
-        .transpose()?;
-    Ok(CfPurposeProperties {
+    use unica_metadata::configuration::ConfigurationMobileList;
+    use unica_metadata::descriptor_operations::DescriptorProperty;
+    let mut mobile_list_limits = Vec::new();
+    let mut read_list = |property| match crate::configuration_mobile_lists::read(props, property) {
+        Ok(value) => value,
+        Err(error) => {
+            mobile_list_limits.push(format!("source_unreadable: {error}"));
+            None
+        }
+    };
+    let mobile_application_urls = match read_list(DescriptorProperty::MobileApplicationUrls) {
+        Some(ConfigurationMobileList::Urls(items)) => Some(items),
+        _ => None,
+    };
+    let allowed_incoming_share_request_types =
+        match read_list(DescriptorProperty::AllowedIncomingShareRequestTypes) {
+            Some(ConfigurationMobileList::ShareTypes(items)) => Some(items),
+            _ => None,
+        };
+    let mut reference_list_limits = Vec::new();
+    let mut read_reference_list =
+        |property| match crate::configuration_reference_lists::read(props, property) {
+            Ok(value) => value,
+            Err(error) => {
+                reference_list_limits.push(format!("source_unreadable: {error}"));
+                None
+            }
+        };
+    let additional_full_text_search_dictionaries =
+        read_reference_list(DescriptorProperty::AdditionalFullTextSearchDictionaries);
+    let standalone_configuration_restriction_roles =
+        read_reference_list(DescriptorProperty::StandaloneConfigurationRestrictionRoles);
+    let mut reference_targets = std::collections::BTreeMap::new();
+    let mut reference_limits = Vec::new();
+    for &property in unica_metadata::descriptor_operations::CONFIGURATION_REFERENCES {
+        let [tag, key] = property.names() else {
+            unreachable!()
+        };
+        match crate::configuration_references::read(props, property) {
+            Ok(Some(target)) => {
+                reference_targets.insert((*key).to_owned(), target);
+            }
+            Ok(None) => {}
+            Err(crate::configuration_references::ConfigurationReferenceError::Malformed) => {
+                reference_limits.push(format!("source_unreadable: malformed {tag}"))
+            }
+            Err(crate::configuration_references::ConfigurationReferenceError::UnsupportedKind) => {
+                reference_limits.push(format!("unsupported reference kind in {tag}"))
+            }
+        }
+    }
+    let mut purpose = CfPurposeProperties {
+        reference_targets,
+        reference_limits,
         use_purposes,
         default_roles,
-        used_mobile_application_functionalities,
+        additional_full_text_search_dictionaries,
+        standalone_configuration_restriction_roles,
+        reference_list_limits,
+        mobile_application_urls,
+        allowed_incoming_share_request_types,
+        mobile_list_limits,
         include_help_in_contents: section("IncludeHelpInContents")?.map(boolean).transpose()?,
-    })
+        ..Default::default()
+    };
+    if let Some(node) = section("UsedMobileApplicationFunctionalities")? {
+        mobile_functionalities::read(node, &mut purpose)?;
+    }
+    Ok(purpose)
 }
 
 /// Whether the line of a dialect has a configuration root `value` of
@@ -467,6 +507,19 @@ fn line_adds_root_value(platform_line: &str, property: &str, value: &str) -> boo
         && !configuration_root_additions_after(PlatformLine::parse(platform_line))
             .iter()
             .any(added)
+}
+
+pub(crate) fn configuration_root_enum_is_allowed(
+    dialect: &MetadataDialect,
+    property: &str,
+    value: &str,
+) -> bool {
+    cf_validate_enum_allowed(property).contains(&value)
+        || (matches!(
+            property,
+            "CompatibilityMode" | "ConfigurationExtensionCompatibilityMode"
+        ) && dialect.knows_line_compatibility_mode(value))
+        || line_adds_root_value(dialect.platform_line, property, value)
 }
 
 /// The parts of the first composite root property `local_name` by their
@@ -2046,6 +2099,43 @@ impl CfValidationReporter {
     }
 }
 
+/// A property the platform requires before it loads an object of the kind,
+/// although the Configurator creates the object without it.
+struct CfValidateRequiredProperty {
+    kind: &'static str,
+    directory: &'static str,
+    property: &'static str,
+    /// The platform's refusal when it loads the object without the property.
+    platform: &'static str,
+}
+
+const CF_VALIDATE_REQUIRED_PROPERTIES: &[CfValidateRequiredProperty] = &[
+    CfValidateRequiredProperty {
+        kind: "FunctionalOption",
+        directory: "FunctionalOptions",
+        property: "Location",
+        platform: "Не установлено Хранение функциональной опции",
+    },
+    CfValidateRequiredProperty {
+        kind: "FunctionalOptionsParameter",
+        directory: "FunctionalOptionsParameters",
+        property: "Use",
+        platform: "Не установлено Использование параметра функциональной опции",
+    },
+    CfValidateRequiredProperty {
+        kind: "Sequence",
+        directory: "Sequences",
+        property: "Documents",
+        platform: "Не один документ не участвует в последовательности",
+    },
+    CfValidateRequiredProperty {
+        kind: "CommonCommand",
+        directory: "CommonCommands",
+        property: "Group",
+        platform: "Не указана группа, в которую входит команда по умолчанию",
+    },
+];
+
 pub fn validate_cf_source(
     reader: &dyn ProjectDiscoveryRead,
     args: &Map<String, Value>,
@@ -2058,6 +2148,7 @@ pub fn validate_cf_source(
     const HP_NS: &str = "http://v8.1c.ru/8.3/xcf/extrnprops";
 
     let config_dir = resolved_path.parent().unwrap_or(cwd);
+    let mut required_to_check = Vec::<(&CfValidateRequiredProperty, String)>::new();
     let detailed = unica_operation_contract::input::bool_arg(args, &["detailed", "Detailed"]);
     let owner_shape_only = scope == CfValidationScope::OwnerShape;
     let max_errors = unica_operation_contract::input::int_arg(args, &["maxErrors", "MaxErrors"])
@@ -2278,19 +2369,11 @@ pub fn validate_cf_source(
 
         let mut enum_checked = 0usize;
         let mut check4_ok = true;
+        let dialect = crate::dialect::for_version(version_literal.as_deref());
         for property in cf_validate_enum_properties() {
             let value = cf_validate_child_text(props_node, property, Some(MD_NS));
             if !value.is_empty() {
-                let allowed = cf_validate_enum_allowed(property);
-                let dialect = crate::dialect::for_version(version_literal.as_deref());
-                let line_mode = matches!(
-                    *property,
-                    "CompatibilityMode" | "ConfigurationExtensionCompatibilityMode"
-                ) && dialect.knows_line_compatibility_mode(&value);
-                if !allowed.contains(&value.as_str())
-                    && !line_mode
-                    && !line_adds_root_value(dialect.platform_line, property, &value)
-                {
+                if !configuration_root_enum_is_allowed(dialect, property, &value) {
                     report.error(format!(
                         "4. Property '{property}' has invalid value '{value}'"
                     ));
@@ -2444,6 +2527,14 @@ pub fn validate_cf_source(
             if type_name == "Language" {
                 continue;
             }
+            if let Some(required) = CF_VALIDATE_REQUIRED_PROPERTIES
+                .iter()
+                .find(|required| required.kind == type_name)
+            {
+                if let Some(name) = child.text().map(str::trim).filter(|name| !name.is_empty()) {
+                    required_to_check.push((required, name.to_string()));
+                }
+            }
             if let Some(dir_name) = cf_validate_child_type_dir(type_name) {
                 if let Some((_, count)) = dirs_to_check
                     .iter_mut()
@@ -2544,6 +2635,58 @@ pub fn validate_cf_source(
     } else {
         for error in form_ref_errors {
             report.error(format!("9. {error}"));
+        }
+    }
+
+    if !owner_shape_only {
+        let mut unset = 0usize;
+        for (required, name) in &required_to_check {
+            let path = config_dir
+                .join(required.directory)
+                .join(format!("{name}.xml"));
+            let mut unreadable = |reason: String| {
+                unset += 1;
+                report.error(format!(
+                    "10. {}.{name}: {} cannot be checked: {reason}",
+                    required.kind, required.property
+                ));
+            };
+            let text = match read_utf8_sig(reader, &path) {
+                Ok(text) => text,
+                Err(error) => {
+                    unreadable(error);
+                    continue;
+                }
+            };
+            let document = match Document::parse(&text) {
+                Ok(document) => document,
+                Err(error) => {
+                    unreadable(format!("{} is not XML: {error}", path.display()));
+                    continue;
+                }
+            };
+            let properties = document
+                .descendants()
+                .find(|node| node.is_element() && node.tag_name().name() == "Properties");
+            let property = properties
+                .and_then(|node| unica_xml_format::read::child_element(node, required.property));
+            let set = property.is_some_and(|node| {
+                node.children().any(|child| child.is_element())
+                    || unica_xml_format::read::direct_text(node).trim() != ""
+            });
+            if !set {
+                unset += 1;
+                report.error(format!(
+                    "10. {}.{name}: {} is not set; the platform refuses to load it: «{}»",
+                    required.kind, required.property, required.platform
+                ));
+            }
+        }
+        if unset == 0 {
+            report.ok(format!(
+                "10. Required properties: {} objects checked",
+                required_to_check.len()
+            ));
         }
     }
 

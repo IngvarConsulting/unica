@@ -2,25 +2,66 @@
 
 use crate::{MetadataKind, RelationEditMode};
 use serde_json::{json, Map, Value};
-use unica_operation_contract::{object, text, OperationContract};
+use unica_address::address::NodeKind;
+use unica_operation_contract::{object, text, FormatValidator, OperationContract};
 
 const METADATA_HELP: &str = "skills/meta-edit/SKILL.md";
+
+pub const XDTO_NAMESPACE_FORMATS: &[FormatValidator] = &[FormatValidator {
+    name: "uri",
+    validate: validate_xdto_namespace_uri,
+}];
+
+fn validate_xdto_namespace_uri(value: &Value) -> Result<(), String> {
+    // Use the same RFC URI parser as JSON Schema's standard URI format.
+    value
+        .as_str()
+        .filter(|text| fluent_uri::Uri::parse(*text).is_ok())
+        .map(|_| ())
+        .ok_or_else(|| "namespace must be an absolute URI".to_string())
+}
 
 pub fn metadata_object_create_input_schema() -> &'static Value {
     static SCHEMA: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
     SCHEMA.get_or_init(|| {
-        object(
+        let kinds = crate::CreatableKind::all().collect::<Vec<_>>();
+        let typed = kinds
+            .iter()
+            .copied()
+            .filter(|kind| kind.requires_creation_type())
+            .map(crate::CreatableKind::as_str)
+            .collect::<Vec<_>>();
+        let namespaced = kinds
+            .iter()
+            .copied()
+            .filter(|kind| kind.requires_creation_namespace())
+            .map(crate::CreatableKind::as_str)
+            .collect::<Vec<_>>();
+        let specialized = typed.iter().chain(&namespaced).copied().collect::<Vec<_>>();
+        let mut values = object(
             &[
-                ("at", text(true)),
-                ("values", object(&[
-                    ("kind", json!({"type":"string","enum":crate::MetadataKind::ALL.iter().map(|kind| kind.as_str()).collect::<Vec<_>>()})),
-                    // The identifier is checked during staging. Raw decoding
-                    // must not move it ahead of a later operation's error.
-                    ("name", json!({"type":"string","minLength":1})),
-                ], &["kind", "name"])),
+                ("kind", json!({"type":"string","enum":kinds.into_iter().map(crate::CreatableKind::as_str).collect::<Vec<_>>()})),
+                // The identifier is checked during staging. Raw decoding
+                // must not move it ahead of a later operation's error.
+                ("name", json!({"type":"string","minLength":1})),
+                ("type", crate::metadata_type_schema()),
+                ("namespace", json!({
+                    "type":"string",
+                    "pattern":r"^[A-Za-z][A-Za-z0-9+.-]*:(?:[A-Za-z0-9._~:/?@\[\]!$&'()*+,;=-]|%[A-Fa-f0-9]{2})+(?:#(?:[A-Za-z0-9._~:/?@\[\]!$&'()*+,;=-]|%[A-Fa-f0-9]{2})*)?$",
+                    "format":"uri",
+                    "description":"Explicit namespace URI for a new XDTOPackage. The server validates URI syntax and preserves the supplied spelling."
+                })),
             ],
-            &["values"],
-        )
+            &["kind", "name"],
+        );
+        values["anyOf"] = json!([
+            {"properties":{"kind":{"enum":typed}},"required":["type"],"not":{"required":["namespace"]}},
+            {"properties":{"kind":{"enum":namespaced}},"required":["namespace"],"not":{"required":["type"]}},
+            {"properties":{"kind":{"not":{"enum":specialized}}},"not":{"anyOf":[
+                {"required":["type"]},{"required":["namespace"]}
+            ]}}
+        ]);
+        object(&[("at", text(true)), ("values", values)], &["values"])
     })
 }
 
@@ -487,9 +528,76 @@ pub fn metadata_object_create() -> OperationContract {
         schema,
         target: "The Configuration root: <source-set>:Configuration.",
         effect: "Create and register a new metadata object with its minimal supported files.",
-        notes: "Choose an unused valid 1C identifier. The operation accepts kind and name; configure properties and members with subsequent operations in the same apply call.",
+        notes: "Choose an unused valid 1C identifier. FilterCriterion also requires type as a structured metadata type and starts with empty content. XDTOPackage requires an explicit namespace URI and starts with no types. Configure other properties and members with subsequent operations in the same apply call.",
         example_args: json!({"values":{"kind":"Catalog","name":"Sample"}}),
         help: "skills/meta-add/SKILL.md",
+        format_validators: XDTO_NAMESPACE_FORMATS,
+    }
+}
+
+pub fn metadata_object_copy(kind: Option<NodeKind>) -> OperationContract {
+    let (kinds, example_kind, target) = match kind {
+        Some(NodeKind::Catalog) => (
+            "Catalog",
+            "Catalog",
+            "The Catalog collection of an ordinary configuration: <source-set>:Catalog.",
+        ),
+        Some(NodeKind::Document) => (
+            "Document",
+            "Document",
+            "The Document collection of an ordinary configuration: <source-set>:Document.",
+        ),
+        _ => (
+            "(?:Catalog|Document)",
+            "Document",
+            "A Catalog or Document collection of an ordinary configuration.",
+        ),
+    };
+    let from_pattern = format!(
+        r"^[^:]+:{kinds}\.{}",
+        IDENTIFIER_PATTERN.trim_start_matches('^')
+    );
+    OperationContract {
+        schema: object(
+            &[
+                ("at", text(true)),
+                ("values", object(
+                    &[
+                        ("from", json!({"type":"string", "pattern": from_pattern,
+                            "description":"Qualified address of a registered object of the same kind in this source set."})),
+                        ("name", json!({"type":"string", "pattern": IDENTIFIER_PATTERN})),
+                    ],
+                    &["from", "name"],
+                )),
+            ],
+            &["values"],
+        ),
+        target,
+        effect: "Copy the object and its owned resources, and register it under the new name.",
+        notes: "Use a registered object of the same kind in the addressed source set and an unused 1C identifier. Managed forms are copied with catalogs and documents. Documents also support known ordinary form layouts.",
+        example_args: json!({"values":{"from":format!("main:{example_kind}.Source"),"name":"Copy"}}),
+        help: METADATA_HELP,
+        format_validators: &[],
+    }
+}
+
+pub fn metadata_object_rename() -> OperationContract {
+    OperationContract {
+        schema: object(
+            &[
+                ("at", text(true)),
+                ("values", object(
+                    &[("newName", json!({"type":"string", "pattern": IDENTIFIER_PATTERN}))],
+                    &["newName"],
+                )),
+            ],
+            &["values"],
+        ),
+        target: "An existing Catalog in an ordinary Designer XML 2.20 configuration.",
+        effect: "Rename the catalog, its registration and owned resources, preserving its identifiers. Update recognized XML references to its type in the same source set.",
+        notes: "Choose an unused 1C identifier and preview this operation by itself. The selected source set is checked for XML and BSL references. A change of letter case only, an unsupported dependency or a ConfigDumpInfo.xml file refuses the plan. The existing vendor support policy applies to the catalog and the changed references. Publishing the execution token applies all edits together.",
+        example_args: json!({"values":{"newName":"NewName"}}),
+        help: METADATA_HELP,
         format_validators: &[],
     }
 }
@@ -499,9 +607,34 @@ pub fn metadata_object_remove() -> OperationContract {
         schema: metadata_object_remove_input_schema().clone(),
         target: "The existing metadata object: <source-set>:<Kind>.<Name>.",
         effect: "Remove the object descriptor, its resource directory and its registration; update subsystem membership.",
-        notes: "References from other metadata refuse the removal and are listed by the referring address and property; remove them first. References only in module code or in query-language text (form and data composition queries, data composition expressions of templates and dynamic lists, role access restriction conditions; English or Russian kind names) are listed by address and line in the code_references warning of the plan; that text is left as it is, and executing its token confirms the removal. Compositions that list the object — subsystem content, role rights, command interfaces, the home page, exchange plan and functional option content — lose its entries in the same apply, named in the composition_cleaned warning of the plan. An editable vendor object is removed while staying on support; a locked vendor object, or one with a locked child, refuses under the deny support policy until a separate supportRule.set apply takes it off support, warns support_locked under warn and is removed silently under off. The support marker is not changed.",
+        notes: "References from other metadata refuse the removal and are listed by the referring address and property; remove them first. References only in module code or in query-language text (form and data composition queries, data composition expressions of templates and dynamic lists, role access restriction conditions; English or Russian kind names) are listed by address and line in the code_references warning of the plan; that text is left as it is, and executing its token confirms the removal. Compositions that list the object — subsystem content, role rights, command interfaces, the home page, exchange plan and functional option content — lose its entries in the same apply, named in the composition_cleaned warning of the plan. A removed command group also leaves the command interfaces of subsystems, the main section and forms: a form item keeps its other settings and goes whole only when nothing but the command and its type is left; the commands placed in the group return to their default groups. An editable vendor object is removed while staying on support; a locked vendor object, or one with a locked child, refuses under the deny support policy until a separate supportRule.set apply takes it off support, warns support_locked under warn and is removed silently under off. The support marker is not changed.",
         example_args: json!({}),
         help: METADATA_HELP,
+        format_validators: &[],
+    }
+}
+
+pub(crate) fn metadata_extension_update() -> OperationContract {
+    let values = object(
+        &[
+            (
+                "input",
+                json!({"type":"string", "minLength":1, "description":"Workspace-relative path to the new .cfe file."}),
+            ),
+            (
+                "baseline",
+                json!({"type":"string", "minLength":1, "description":"Workspace-relative path to the installed .cfe when a confirmed baseline is unavailable."}),
+            ),
+        ],
+        &["input"],
+    );
+    OperationContract {
+        schema: object(&[("at", text(true)), ("values", values)], &["values"]),
+        target: "The Configuration root of an existing Designer extension set.",
+        effect: "Prepare replacement of the selected extension from a CFE package after checking the baseline.",
+        notes: "The packages must match the extension's name, UUID and Designer format. Apply publishes only this source set; applying it to the infobase is a separate operation.",
+        example_args: json!({"values":{"input":"imports/Delivery-1.1.cfe","baseline":"imports/Delivery-1.0.cfe"}}),
+        help: "skills/cfe-init/SKILL.md",
         format_validators: &[],
     }
 }

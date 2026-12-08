@@ -146,6 +146,29 @@ pub fn call_tool_result(
     Ok(projected)
 }
 
+pub fn compatibility_task_result(
+    result: &DomainResult,
+    budget: ResponseBudget,
+) -> Result<CallToolResult, TaskProjectionError> {
+    let mut projected = call_tool_result(result, budget)?;
+    if result.ok && projected.content.is_empty() {
+        let task = result.data.as_ref().and_then(|data| data.get("task"));
+        let text = match task {
+            Some(task) => match (task["taskId"].as_str(), task["status"].as_str()) {
+                (Some(id), Some("queued" | "working")) => {
+                    let args = serde_json::json!({"taskId": id});
+                    format!("Task is still working. Call unica.task.result with {args}.")
+                }
+                _ => result.summary.chars().take(512).collect(),
+            },
+            None => result.summary.chars().take(512).collect(),
+        };
+        projected.content.push(ContentBlock::text(text));
+        ensure_projection_bounded(&projected)?;
+    }
+    Ok(projected)
+}
+
 /// Ответ с исходным текстом BSL: два текстовых блока без `structuredContent`.
 /// Первый — конверт результата JSON без самого текста, второй — текст UTF-8
 /// как в файле. Хост, видящий `structuredContent`, может передать модели
@@ -325,6 +348,7 @@ mod tests {
             version: 2,
             cancel_requested: false,
             awaits_interrupted_work: false,
+            progress: None,
         }
     }
 
@@ -496,6 +520,7 @@ mod tests {
         };
         let (task_id, invocation_id, receipt_key_digest) = v5_common();
         let completed = V5DaemonTaskSnapshot::Completed {
+            choice_request: None,
             task_id,
             invocation_id,
             receipt_key_digest,
@@ -654,6 +679,7 @@ mod tests {
             let maximum_timestamp =
                 chrono::DateTime::<chrono::Utc>::MAX_UTC.timestamp_millis() as u64;
             let snapshot = V5DaemonTaskSnapshot::Completed {
+                choice_request: None,
                 task_id,
                 invocation_id,
                 receipt_key_digest,
@@ -760,6 +786,7 @@ mod tests {
         let canonical_before = serde_json::to_vec(&result).unwrap();
         let (task_id, invocation_id, receipt_key_digest) = v5_common();
         let completed = V5DaemonTaskSnapshot::Completed {
+            choice_request: None,
             task_id,
             invocation_id,
             receipt_key_digest,
@@ -889,6 +916,7 @@ mod tests {
         // Завершённое задание встраивает тот же ответ.
         let (task_id, invocation_id, receipt_key_digest) = v5_common();
         let completed = V5DaemonTaskSnapshot::Completed {
+            choice_request: None,
             task_id,
             invocation_id,
             receipt_key_digest,

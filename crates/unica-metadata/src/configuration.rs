@@ -1,5 +1,6 @@
 //! Existing configuration semantic values and closed capabilities.
 use crate::support_state::ConfigurationSupportData;
+use unica_source_contract::format_identity::{configuration_root_additions_after, PlatformLine};
 
 /// Typed answer of `unica.cf.info` (ADR-0023). Every declared property is
 /// present: an absent value is `null`, never a missing key, so "not set" and
@@ -76,15 +77,218 @@ pub struct CfInfoProperties {
 pub struct CfPurposeProperties {
     pub use_purposes: Option<Vec<String>>,
     pub default_roles: Option<Vec<String>>,
+    pub additional_full_text_search_dictionaries: Option<Vec<String>>,
+    pub standalone_configuration_restriction_roles: Option<Vec<String>>,
+    #[serde(skip)]
+    pub reference_list_limits: Vec<String>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub reference_targets: std::collections::BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reference_limits: Vec<String>,
     pub used_mobile_application_functionalities: Option<Vec<CfMobileFunctionality>>,
+    pub mobile_application_permission_messages: Option<Vec<MobilePermissionMessage>>,
     pub include_help_in_contents: Option<bool>,
+    #[serde(rename = "mobileApplicationURLs")]
+    pub mobile_application_urls: Option<Vec<String>>,
+    pub allowed_incoming_share_request_types: Option<Vec<IncomingShareRequestType>>,
+    #[serde(skip)]
+    pub mobile_list_limits: Vec<String>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IncomingShareRequestType {
+    pub mime: String,
+    pub uti: String,
+    pub ext: String,
+    pub processing_variant: u8,
+    pub is_custom: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigurationMobileList {
+    Urls(Vec<String>),
+    ShareTypes(Vec<IncomingShareRequestType>),
+}
+
+/// Each permission has one localized description. Read and wire values use NStr.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MobilePermissionMessage<T = String> {
+    pub permission: String,
+    pub description: T,
+}
+
+/// RequiredMobileApplicationPermissionMessages in the managed application XDTO.
+pub const MOBILE_PERMISSION_CODES: &[&str] = &[
+    "Biometrics",
+    "Location",
+    "BackgroundLocation",
+    "BluetoothPrinters",
+    "Contacts",
+    "Calendars",
+    "NumberDialing",
+    "CallProcessing",
+    "CallLog",
+    "AutoSendSMS",
+    "ReceiveSMS",
+    "SMSLog",
+    "Camera",
+    "Microphone",
+    "MusicLibrary",
+    "PictureAndVideoLibraries",
+    "AudioPlaybackAndVibration",
+    "PermissionGroupPhone",
+    "PermissionGroupCallLog",
+    "PermissionGroupSMS",
+    "PostNotifications",
+];
 
 #[derive(serde::Serialize)]
 pub struct CfMobileFunctionality {
     pub functionality: String,
     pub r#use: bool,
 }
+
+/// Native Designer export order. TextToSpeech first occurs in the 2.18
+/// fixtures (8.3.25). The exported managed-application XSD omits both speech
+/// capabilities even where the platform accepts and exports their flags.
+pub const MOBILE_FUNCTIONALITIES: &[&str] = &[
+    "Biometrics",
+    "Location",
+    "BackgroundLocation",
+    "BluetoothPrinters",
+    "WiFiPrinters",
+    "Contacts",
+    "Calendars",
+    "PushNotifications",
+    "LocalNotifications",
+    "InAppPurchases",
+    "PersonalComputerFileExchange",
+    "Ads",
+    "NumberDialing",
+    "CallProcessing",
+    "CallLog",
+    "AutoSendSMS",
+    "ReceiveSMS",
+    "SMSLog",
+    "Camera",
+    "Microphone",
+    "MusicLibrary",
+    "PictureAndVideoLibraries",
+    "AudioPlaybackAndVibration",
+    "BackgroundAudioPlaybackAndVibration",
+    "InstallPackages",
+    "OSBackup",
+    "ApplicationUsageStatistics",
+    "BarcodeScanning",
+    "BackgroundAudioRecording",
+    "AllFilesAccess",
+    "Videoconferences",
+    "NFC",
+    "DocumentScanning",
+    "SpeechToText",
+    "Geofences",
+    "IncomingShareRequests",
+    "AllIncomingShareRequestsTypesProcessing",
+    "TextToSpeech",
+];
+
+pub fn mobile_functionalities_in(line: Option<PlatformLine>) -> Vec<&'static str> {
+    let later = configuration_root_additions_after(line);
+    MOBILE_FUNCTIONALITIES
+        .iter()
+        .copied()
+        .filter(|name| {
+            !later.iter().any(|addition| {
+                addition.property == "UsedMobileApplicationFunctionalities"
+                    && addition.value == Some(*name)
+            })
+        })
+        .collect()
+}
+
+pub fn mobile_functionality_default(name: &str) -> bool {
+    matches!(name, "Biometrics" | "OSBackup")
+}
+
+/// Every form slot `form.set` writes: the contract key and its Platform XML
+/// element.
+pub const FORM_SLOTS: [(&str, &str); 40] = [
+    ("defaultObjectForm", "DefaultObjectForm"),
+    ("defaultFolderForm", "DefaultFolderForm"),
+    ("defaultListForm", "DefaultListForm"),
+    ("defaultChoiceForm", "DefaultChoiceForm"),
+    ("defaultFolderChoiceForm", "DefaultFolderChoiceForm"),
+    ("defaultRecordForm", "DefaultRecordForm"),
+    ("defaultForm", "DefaultForm"),
+    ("defaultSettingsForm", "DefaultSettingsForm"),
+    ("defaultVariantForm", "DefaultVariantForm"),
+    ("defaultSaveForm", "DefaultSaveForm"),
+    ("defaultLoadForm", "DefaultLoadForm"),
+    ("auxiliaryObjectForm", "AuxiliaryObjectForm"),
+    ("auxiliaryFolderForm", "AuxiliaryFolderForm"),
+    ("auxiliaryListForm", "AuxiliaryListForm"),
+    ("auxiliaryChoiceForm", "AuxiliaryChoiceForm"),
+    ("auxiliaryFolderChoiceForm", "AuxiliaryFolderChoiceForm"),
+    ("auxiliaryRecordForm", "AuxiliaryRecordForm"),
+    ("auxiliaryForm", "AuxiliaryForm"),
+    ("auxiliarySettingsForm", "AuxiliarySettingsForm"),
+    ("auxiliarySaveForm", "AuxiliarySaveForm"),
+    ("auxiliaryLoadForm", "AuxiliaryLoadForm"),
+    // From 8.5.1 (format 2.21): the slot of a report kind a later line adds.
+    ("auxiliaryVariantForm", "AuxiliaryVariantForm"),
+    // The configuration root: its default forms, and from 8.5.1 its
+    // auxiliary ones, name forms of the set.
+    ("defaultReportForm", "DefaultReportForm"),
+    ("defaultReportVariantForm", "DefaultReportVariantForm"),
+    ("defaultReportSettingsForm", "DefaultReportSettingsForm"),
+    (
+        "defaultDynamicListSettingsForm",
+        "DefaultDynamicListSettingsForm",
+    ),
+    ("defaultSearchForm", "DefaultSearchForm"),
+    (
+        "defaultDataHistoryChangeHistoryForm",
+        "DefaultDataHistoryChangeHistoryForm",
+    ),
+    (
+        "defaultDataHistoryVersionDataForm",
+        "DefaultDataHistoryVersionDataForm",
+    ),
+    (
+        "defaultDataHistoryVersionDifferencesForm",
+        "DefaultDataHistoryVersionDifferencesForm",
+    ),
+    (
+        "defaultCollaborationSystemUsersChoiceForm",
+        "DefaultCollaborationSystemUsersChoiceForm",
+    ),
+    ("defaultConstantsForm", "DefaultConstantsForm"),
+    ("auxiliaryReportForm", "AuxiliaryReportForm"),
+    ("auxiliaryReportVariantForm", "AuxiliaryReportVariantForm"),
+    ("auxiliaryReportSettingsForm", "AuxiliaryReportSettingsForm"),
+    (
+        "auxiliaryDynamicListSettingsForm",
+        "AuxiliaryDynamicListSettingsForm",
+    ),
+    (
+        "auxiliaryDataHistoryChangeHistoryForm",
+        "AuxiliaryDataHistoryChangeHistoryForm",
+    ),
+    (
+        "auxiliaryDataHistoryVersionDataForm",
+        "AuxiliaryDataHistoryVersionDataForm",
+    ),
+    (
+        "auxiliaryDataHistoryVersionDifferencesForm",
+        "AuxiliaryDataHistoryVersionDifferencesForm",
+    ),
+    (
+        "auxiliaryCollaborationSystemUsersChoiceForm",
+        "AuxiliaryCollaborationSystemUsersChoiceForm",
+    ),
+];
 
 /// The form slots of a configuration root in the order the platform writes
 /// them; the auxiliary ones exist from 8.5.1.

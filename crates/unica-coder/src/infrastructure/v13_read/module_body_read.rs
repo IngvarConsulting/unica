@@ -53,12 +53,6 @@ impl<'a> LogicalViewReadAuthority<'a> {
             ));
         }
         self.verify_module_owner(&module_at, capability, admitted)?;
-        if capability.role() == ModuleRole::WebSocketClient {
-            return Err(ViewError::detailed(
-                RefusalDetail::ProviderAbsent,
-                "WebSocketClient source layout is not specified for platform profile 8.3.27",
-            ));
-        }
         if module_body {
             let target = module_source_address(&module_at, capability)?;
             let count = self
@@ -230,6 +224,51 @@ impl<'a> LogicalViewReadAuthority<'a> {
         })
     }
 
+    /// A file missing on the editor's fast path can be an empty logical
+    /// module. Prove that module and point-read its retained source again.
+    pub fn read_missing_editor_module(
+        cancellation: &'a CancellationToken,
+        read: ProviderReadAuthority,
+        profile: PlatformProfile,
+        deadline: ProviderDeadline,
+        module: &QualifiedAddress,
+    ) -> Result<String, ViewError> {
+        Self::over_artifacts(cancellation, read, profile, deadline).editor_module_text(module)
+    }
+
+    /// Reads the admitted module's BSL, including the session buffer when present.
+    /// Compilation properties are only needed by the semantic projection.
+    pub fn editor_module_text(&self, module: &QualifiedAddress) -> Result<String, ViewError> {
+        self.read_checkpoint()?;
+        let admitted = self.snapshot(module)?;
+        let capability = self.profile.module_capability(module).ok_or_else(|| {
+            ViewError::new(
+                RefusalCode::NotFound,
+                "the address does not name a BSL module",
+            )
+        })?;
+        self.verify_module_owner(module, capability, &admitted)?;
+        let route = route_logical_address(module, self.profile)
+            .map_err(|error| ViewError::new(RefusalCode::NotFound, error.to_string()))?;
+        if self.inherited_route_part(&route, &admitted)?.is_some() {
+            return Err(ViewError::new(
+                RefusalCode::NotFound,
+                "an inherited form has no local BSL module",
+            ));
+        }
+
+        let target = module_source_address(module, capability)?;
+        let text = self.read.module_source(&target)?;
+        self.read_checkpoint()?;
+        if self.snapshot(module)? != admitted {
+            return Err(ViewError::new(
+                RefusalCode::ConcurrentChange,
+                "source changed during the editor module read",
+            ));
+        }
+        Ok(text.unwrap_or_default())
+    }
+
     /// The saved text of the module at a source-root-relative path, read as
     /// is, without projecting it.
     pub(crate) fn module_source_at_path(&self, path: &str) -> Option<String> {
@@ -333,13 +372,7 @@ impl<'a> LogicalViewReadAuthority<'a> {
         };
         let (module_at, prefix_len) = module_prefix(route.at(), self.profile, capability)?;
         self.verify_module_owner(&module_at, capability, admitted)?;
-        if capability.role() == ModuleRole::WebSocketClient {
-            return Err(ViewError::detailed(
-                RefusalDetail::ProviderAbsent,
-                "WebSocketClient source layout is not specified for platform profile 8.3.27",
-            ));
-        }
-        if self.read.source_set_kind() == SourceSetKind::Configuration
+        if self.read.source_set_kind() != SourceSetKind::Extension
             && route.at().segments().last().is_some_and(|segment| {
                 segment.kind() == NodeKind::Event && segment.name().is_some()
             })
@@ -395,7 +428,7 @@ impl<'a> LogicalViewReadAuthority<'a> {
         }
         let mut view = module_projection_view(route.at(), prefix_len, &projections, binding_items)?;
         if capability.role() == ModuleRole::Common && route.at() == &module_at {
-            let (synonym, limits) = self.common_module_synonym(&module_at)?;
+            let (synonym, limits) = self.object_synonym(&module_at)?;
             if let Some(synonym) = synonym {
                 view = view.with_prop("synonym", synonym);
             }
@@ -447,12 +480,12 @@ impl<'a> LogicalViewReadAuthority<'a> {
         Ok(view)
     }
 
-    pub(super) fn common_module_synonym(
+    pub(super) fn object_synonym(
         &self,
         at: &QualifiedAddress,
     ) -> Result<(Option<Value>, Vec<String>), ViewError> {
         self.read_checkpoint()?;
-        self.read.common_module_synonym(at)
+        self.read.object_synonym(at)
     }
 
     pub(super) fn module_projection(
@@ -518,7 +551,7 @@ impl<'a> LogicalViewReadAuthority<'a> {
                     _ => PlatformEventWriteCapability::Proven,
                 },
             })
-            .map_err(|error| ViewError::new(RefusalCode::ProviderUnavailable, error))?,
+            .map_err(|error| self.module_projection_failure(module_at, source.as_deref(), error))?,
         );
         cache.insert(key, Arc::clone(&projection));
         Ok(projection)
@@ -541,22 +574,7 @@ impl<'a> LogicalViewReadAuthority<'a> {
                 "external source sets have no configuration runtime module branch",
             ));
         }
-        if let Some(owner) = branch
-            .segments()
-            .first()
-            .filter(|owner| owner.kind() == NodeKind::WebSocketClient)
-        {
-            self.ensure_owner_registered_parts(
-                NodeKind::WebSocketClient.as_str(),
-                owner.name().ok_or_else(|| {
-                    ViewError::new(
-                        RefusalCode::NotFound,
-                        "WebSocketClient owner name is absent",
-                    )
-                })?,
-                admitted,
-            )?;
-        } else if let Some(owner) = module_branch_owner(branch)? {
+        if let Some(owner) = module_branch_owner(branch)? {
             self.verify_registered_module_owner(&owner, admitted)?;
         }
         project_module_branch(branch, self.profile)
@@ -582,21 +600,6 @@ impl<'a> LogicalViewReadAuthority<'a> {
                     ))
                 }
             };
-        }
-        if capability.role() == ModuleRole::WebSocketClient {
-            let owner = module_at.segments().first().ok_or_else(|| {
-                ViewError::new(RefusalCode::NotFound, "WebSocketClient owner is absent")
-            })?;
-            return self.ensure_owner_registered_parts(
-                NodeKind::WebSocketClient.as_str(),
-                owner.name().ok_or_else(|| {
-                    ViewError::new(
-                        RefusalCode::NotFound,
-                        "WebSocketClient owner name is absent",
-                    )
-                })?,
-                admitted,
-            );
         }
         let owner = module_owner_address(module_at, capability)?;
         self.verify_registered_module_owner(&owner, admitted)

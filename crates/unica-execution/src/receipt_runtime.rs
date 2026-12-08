@@ -99,7 +99,7 @@ const AUTHORITY_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(2);
 // origin: коммит 33e880a19 (feat(d0): enforce independent receipt and task capacities)
 // problem: неизвестно
 // on-reach: старт рантайма завершается ошибкой срока
-const STARTUP_RECONCILIATION_TIMEOUT: Duration = Duration::from_secs(30);
+pub const STARTUP_RECONCILIATION_TIMEOUT: Duration = Duration::from_secs(30);
 
 // resource-limit: receipt.task-terminal-publication-timeout
 // class: deadline
@@ -317,7 +317,7 @@ impl V5ActiveTaskCancellations {
                 "Task already owns an active cancellation token",
             ));
         }
-        let token = CancellationToken::new();
+        let token = CancellationToken::new().with_task_progress();
         tokens.insert(task_id, token.clone());
         Ok((
             token,
@@ -2508,7 +2508,7 @@ fn task_bound_matches_record(
     Ok(exact_projection || one_step_successor)
 }
 
-fn task_terminal_bound_matches_record(
+pub(crate) fn task_terminal_bound_matches_record(
     expected: &TaskTerminalBoundReceipt,
     record: &V5StoredInvocationRecord,
 ) -> Result<bool, V5TaskProjectionFailure> {
@@ -2528,7 +2528,7 @@ fn task_terminal_bound_matches_record(
         ))
 }
 
-fn task_retirement_pending_matches_record(
+pub(crate) fn task_retirement_pending_matches_record(
     expected: &TaskRetirementPendingReceipt,
     record: &V5StoredInvocationRecord,
 ) -> Result<bool, V5TaskProjectionFailure> {
@@ -6474,6 +6474,22 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                 .active_task_cancellations
                 .awaits_interrupted_work(*task_id);
         }
+        if let response::V5DaemonTaskSnapshot::Working {
+            task_id, progress, ..
+        } = &mut snapshot
+        {
+            if let Some((revision, mut value)) = self
+                .active_task_cancellations
+                .tokens
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(task_id)
+                .and_then(CancellationToken::task_progress)
+            {
+                value["revision"] = serde_json::json!(revision);
+                *progress = Some(value);
+            }
+        }
         snapshot
     }
 
@@ -6512,6 +6528,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
             }
             Ok(ReceiptState::DirectTerminalUnacked(receipt)) => Ok(terminal_task_snapshot(
                 TerminalSnapshotIdentity {
+                    choice_request: Some((key.tool(), key.normalized_arguments_hash().clone())),
                     task_id,
                     invocation_id: key.invocation_id(),
                     receipt_key_digest: digest.clone(),
@@ -6633,6 +6650,12 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                     cancel_requested: common.8,
                     terminal_epoch_ms: receipt.terminal_epoch_ms(),
                     terminal_digest: receipt.terminal().digest().clone(),
+                    choice_request: result.human_choice.as_ref().map(|_| {
+                        (
+                            receipt.key().tool(),
+                            receipt.key().normalized_arguments_hash().clone(),
+                        )
+                    }),
                     result: result.clone(),
                 }
             }
@@ -7246,7 +7269,7 @@ fn queued_receipt_task_snapshot(
     }
 }
 
-fn receipt_state_task_snapshot(
+pub(crate) fn receipt_state_task_snapshot(
     state: ReceiptState,
 ) -> Result<response::V5DaemonTaskSnapshot, ReceiptLedgerError> {
     let receipt = match state {
@@ -7306,6 +7329,12 @@ fn receipt_state_task_snapshot(
             cancel_requested: common.8,
             terminal_epoch_ms: receipt.terminal_epoch_ms(),
             terminal_digest: receipt.terminal().digest().clone(),
+            choice_request: result.human_choice.as_ref().map(|_| {
+                (
+                    receipt.key().tool(),
+                    receipt.key().normalized_arguments_hash().clone(),
+                )
+            }),
             result: result.clone(),
         },
         ReceiptTerminalOutcome::Failed { reason } => response::V5DaemonTaskSnapshot::Failed {
@@ -7338,7 +7367,9 @@ fn receipt_state_task_snapshot(
     })
 }
 
-fn task_store_snapshot(record: &V5StoredInvocationRecord) -> response::V5DaemonTaskSnapshot {
+pub(crate) fn task_store_snapshot(
+    record: &V5StoredInvocationRecord,
+) -> response::V5DaemonTaskSnapshot {
     let common = (
         record.task_id,
         record.invocation_id,
@@ -7373,6 +7404,7 @@ fn task_store_snapshot(record: &V5StoredInvocationRecord) -> response::V5DaemonT
             version: common.7,
             cancel_requested: common.8,
             awaits_interrupted_work: false,
+            progress: None,
         },
         V5StoredTask::Completed {
             terminal_epoch_ms,
@@ -7390,6 +7422,10 @@ fn task_store_snapshot(record: &V5StoredInvocationRecord) -> response::V5DaemonT
             cancel_requested: common.8,
             terminal_epoch_ms: *terminal_epoch_ms,
             terminal_digest: terminal_digest.clone(),
+            choice_request: result
+                .human_choice
+                .as_ref()
+                .map(|_| (record.tool, record.normalized_arguments_hash.clone())),
             result: result.clone(),
         },
         V5StoredTask::Failed {
@@ -7471,6 +7507,10 @@ fn pending_reserved_response(receipt: &crate::receipt_ledger::ReservedReceipt) -
 
 /// Identity and times of a Task snapshot built from a terminal.
 struct TerminalSnapshotIdentity {
+    choice_request: Option<(
+        crate::receipt_ledger::V5ToolIdentity,
+        unica_execution_contract::invocation::NormalizedArgumentsHash,
+    )>,
     task_id: unica_execution_contract::invocation::TaskId,
     invocation_id: unica_execution_contract::invocation::InvocationId,
     receipt_key_digest: ReceiptKeyDigest,
@@ -7488,6 +7528,7 @@ fn terminal_task_snapshot(
     terminal: &crate::receipt_ledger::V5CanonicalTerminal,
 ) -> response::V5DaemonTaskSnapshot {
     let TerminalSnapshotIdentity {
+        choice_request,
         task_id,
         invocation_id,
         receipt_key_digest,
@@ -7513,6 +7554,7 @@ fn terminal_task_snapshot(
             cancel_requested,
             terminal_epoch_ms,
             terminal_digest,
+            choice_request: result.human_choice.as_ref().and(choice_request),
             result: result.clone(),
         },
         ReceiptTerminalOutcome::Failed { reason } => response::V5DaemonTaskSnapshot::Failed {
@@ -7558,6 +7600,7 @@ fn joined_task_snapshot(
             .expect("the canonical cancelled terminal has a fixed encoding");
         return terminal_task_snapshot(
             TerminalSnapshotIdentity {
+                choice_request: None,
                 task_id: holder.task_id,
                 invocation_id: holder.invocation_id,
                 receipt_key_digest: holder.receipt_key_digest.clone(),

@@ -185,11 +185,23 @@ pub type CanonicalTaskWaitHandler = dyn Fn(
     + Send
     + Sync;
 
+type RetainedTaskResultHandler = dyn Fn(
+        TaskId,
+        [u8; 16],
+        &unica_bootstrap::HostRequest,
+        Instant,
+        Instant,
+    ) -> Result<V5DaemonTaskSnapshot, V5TaskExchangeError>
+    + Send
+    + Sync;
+
 #[derive(Clone)]
 pub struct CanonicalDaemonRouter {
+    pub choice_scope: Arc<ChoiceScopeVerifier>,
     pub call: Arc<CanonicalCallHandler>,
     pub get: Arc<CanonicalTaskHandler>,
     pub wait: Arc<CanonicalTaskWaitHandler>,
+    pub(crate) retained_result: Option<Arc<RetainedTaskResultHandler>>,
     pub cancel: Arc<CanonicalTaskHandler>,
 }
 
@@ -212,6 +224,42 @@ pub fn canonical_daemon_router_observed(
     build_router(owner.into(), workspace_hint.into(), Some(observer))
 }
 
+pub type ChoiceScopeVerifier =
+    dyn Fn(&unica_bootstrap::HostRequest, &V5DaemonTaskSnapshot) -> bool + Send + Sync;
+
+/// Reconstruct the original receipt key from durable Task coordinates and the
+/// current host hint before presenting a saved choice in this workspace.
+pub(crate) fn choice_scope_verifier(
+    choice_workspace: unica_bootstrap::HostWorkspaceContext,
+    core: unica_execution::receipt_ledger::CoreIdentityDigest,
+) -> Arc<ChoiceScopeVerifier> {
+    Arc::new(
+        move |host: &unica_bootstrap::HostRequest, snapshot: &V5DaemonTaskSnapshot| {
+            let V5DaemonTaskSnapshot::Completed {
+                choice_request: Some((tool, arguments)),
+                ..
+            } = snapshot
+            else {
+                return false;
+            };
+            let Some(scope) = choice_workspace
+                .resolve_request(host)
+                .ok()
+                .and_then(|workspace| request_scope_hash(&workspace.directory).ok())
+            else {
+                return false;
+            };
+            let key = ReceiptKey::new(
+                snapshot.invocation_id(),
+                snapshot.task_id(),
+                RequestIdentity::new(core.clone(), *tool, arguments.clone(), scope),
+            );
+            &unica_execution::receipt_ledger::receipt_key_digest(&key)
+                == snapshot.receipt_key_digest()
+        },
+    )
+}
+
 fn build_router(
     client: V5DaemonClient,
     workspace: unica_bootstrap::HostWorkspaceContext,
@@ -221,6 +269,23 @@ fn build_router(
     // invocation runs on its own peer session so a slow direct response cannot
     // serialize another call behind it.
     let client = Arc::new(client);
+    let choice_scope =
+        choice_scope_verifier(workspace.clone(), client.core_identity().digest().clone());
+    let retained_workspace = workspace.clone();
+    let retained_client = Arc::clone(&client);
+    let retained_result: Arc<RetainedTaskResultHandler> =
+        Arc::new(move |id, instance, host, wait_until, cutoff| {
+            let resolved = retained_workspace
+                .resolve_request(host)
+                .map_err(|_| V5TaskExchangeError::Protocol(V5DaemonErrorCode::Unauthorized))?;
+            retained_client.retained_task_result(
+                id,
+                instance,
+                &resolved.directory,
+                wait_until,
+                cutoff,
+            )
+        });
     let call_client = Arc::clone(&client);
     let call: Arc<CanonicalCallHandler> =
         Arc::new(move |tool, arguments, host, deadline, cancellation| {
@@ -290,6 +355,7 @@ fn build_router(
             // and by the response margin; neither cutoff ever moves.
             let bounded_wait_ms = bounded_wait_ms(wait_ms, wait_cutoff, Instant::now());
             peer.wait_task_before(task_id, bounded_wait_ms, cutoff)
+                .map_err(|error| peer.bind_task_result_miss(error))
         });
     let cancel: Arc<CanonicalTaskHandler> = Arc::new(move |task_id, deadline| {
         let cutoff = deadline.transport_cutoff();
@@ -297,9 +363,11 @@ fn build_router(
         peer.cancel_task_before(task_id, cutoff)
     });
     CanonicalDaemonRouter {
+        choice_scope,
         call,
         get,
         wait,
+        retained_result: Some(retained_result),
         cancel,
     }
 }

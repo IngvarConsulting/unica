@@ -53,8 +53,9 @@ fn production_mcp_surface_exposes_only_canonical_v13_tools_and_task_compatibilit
             "unica.diff",
             "unica.run",
             "unica.docs",
+            "unica.dependencies.install",
         ],
-        "the native Tasks-capable profile must expose exactly the eight canonical tools"
+        "the native Tasks-capable profile must expose exactly the nine canonical tools"
     );
 
     let compatibility = v13_tool_definitions(V13TaskProfile::Compatibility)
@@ -72,6 +73,7 @@ fn production_mcp_surface_exposes_only_canonical_v13_tools_and_task_compatibilit
             "unica.diff",
             "unica.run",
             "unica.docs",
+            "unica.dependencies.install",
             "unica.task.get",
             "unica.task.result",
             "unica.task.cancel",
@@ -107,6 +109,25 @@ fn every_tool_that_can_return_source_text_declares_its_result_size() {
     // Бюджет любого хоста в байтах не длиннее объявленного предела
     // в символах: символ занимает хотя бы байт.
     assert!(unica_bootstrap::MAX_RESPONSE_BUDGET as u64 <= chars);
+}
+
+#[test]
+fn only_non_mutating_tools_declare_read_only_hint() {
+    for profile in [V13TaskProfile::Native, V13TaskProfile::Compatibility] {
+        for tool in v13_tool_definitions(profile) {
+            let expected = match tool.name.as_ref() {
+                "unica.view" | "unica.resolve" | "unica.search" | "unica.check" | "unica.diff"
+                | "unica.docs" | "unica.task.get" => Some(true),
+                "unica.dependencies.install" | "unica.task.result" => Some(false),
+                _ => None,
+            };
+            let actual = tool
+                .annotations
+                .as_ref()
+                .and_then(|hints| hints.read_only_hint);
+            assert_eq!(actual, expected, "{profile:?}: {}", tool.name);
+        }
+    }
 }
 
 /// rule: INV.WIRE.SOURCE-TEXT-RESPONSE-BUDGET
@@ -1205,7 +1226,7 @@ fn compatibility_wait_authenticated_transport_bounds_7000_and_earlier_host_cutof
 }
 
 #[tokio::test]
-async fn compatibility_result_uses_wait_handler_and_preserves_terminal_direct_bytes() {
+async fn compatibility_result_uses_wait_handler_and_preserves_terminal_structured_content() {
     compatibility_terminal_result_case().await;
 }
 
@@ -2199,6 +2220,9 @@ async fn a_lost_submit_is_a_task_for_native_clients_and_a_task_receipt_for_other
             );
             assert_eq!(receipt["data"]["task"]["status"], "queued", "{answer}");
             assert_eq!(receipt["next"][0]["tool"], "unica.task.result", "{answer}");
+            let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains("unica.task.result"));
+            assert!(text.contains(receipt["data"]["task"]["taskId"].as_str().unwrap()));
             assert_eq!(
                 receipt["next"][0]["args"]["taskId"],
                 task_id.to_string(),
@@ -2209,242 +2233,82 @@ async fn a_lost_submit_is_a_task_for_native_clients_and_a_task_receipt_for_other
     }
 }
 
-/// Хост объявляет Tasks в `tools/list`, но не в `tools/call` (#3220).
-/// Каталог 2026-07-28 — восемь инструментов, что бы ни объявил `tools/list`;
-/// вызов без Tasks, ставший заданием, ждёт его конца и отвечает итогом,
-/// а клиента с progressToken держит прогресс.
+/// A lost observation can be retried by UUID without repeating the call.
 /// rule: CTR.WIRE.CANONICAL-TOOL-PROFILES
 /// rule: INV.WIRE.NATIVE-TASK-CAPABILITY
 #[tokio::test]
-async fn a_call_without_tasks_on_2026_07_28_answers_with_the_task_result() {
+async fn a_modern_receipt_survives_lost_reads_and_only_an_explicit_cancel_stops_work() {
     use unica_execution_contract::invocation::{InvocationStatus, TaskId};
-
-    let task_id = TaskId::new();
+    let id = TaskId::new();
+    let submits = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&submits);
     let call: Arc<CanonicalCallHandler> = Arc::new(move |_, _, _, _, _| {
+        calls.fetch_add(1, Ordering::SeqCst);
         Ok(CanonicalCallOutcome::Task(canonical_snapshot(
-            task_id,
+            id,
             InvocationStatus::Working,
             None,
         )))
     });
-    let waits = Arc::new(AtomicUsize::new(0));
-    let observed = Arc::clone(&waits);
-    let get: Arc<CanonicalTaskHandler> =
-        Arc::new(move |_, _| Ok(canonical_snapshot(task_id, InvocationStatus::Working, None)));
-    let wait: Arc<CanonicalTaskWaitHandler> = Arc::new(move |_, _, _, _| {
-        let status = if observed.fetch_add(1, Ordering::SeqCst) < 2 {
-            InvocationStatus::Working
-        } else {
-            InvocationStatus::Completed
-        };
-        let result = (status == InvocationStatus::Completed)
-            .then(|| canonical_result("preview of the push"))
-            .map(|mut result| {
-                result.ok = true;
-                result
-            });
-        Ok(canonical_snapshot(task_id, status, result))
+    let cancelled = Arc::new(AtomicUsize::new(0));
+    let cancels = Arc::clone(&cancelled);
+    let cancel: Arc<CanonicalTaskHandler> = Arc::new(move |task_id, _| {
+        assert_eq!(task_id, id);
+        cancels.fetch_add(1, Ordering::SeqCst);
+        Ok(canonical_snapshot(id, InvocationStatus::Cancelled, None))
     });
-    let server = UnicaServer::with_canonical_v13_task_handlers(call, Arc::clone(&get), wait, get);
-    let (mut client, _) = spawn_unica_server(server);
-
-    let catalog = listed_tool_names(&mut client, 1, Some(modern_tasks_meta())).await;
-    assert_v13_profile_names(&catalog, true);
-
-    let mut meta = modern_meta();
-    meta["progressToken"] = json!("push-preview");
-    client
-        .send(json!({
-            "jsonrpc":"2.0", "id":100, "method":"tools/call",
-            "params":{"name":"unica.run", "arguments":{"op":"push", "dryRun":true}, "_meta":meta}
-        }))
-        .await;
-    let mut progress = 0;
-    let answer = loop {
-        let message = client.receive().await;
-        if message["method"] == "notifications/progress" {
-            assert_eq!(
-                message["params"]["progressToken"], "push-preview",
-                "{message}"
-            );
-            assert!(message["params"].get("total").is_none(), "{message}");
-            progress += 1;
-            continue;
+    let reads = Arc::new(AtomicUsize::new(0));
+    let waits = Arc::clone(&reads);
+    let wait: Arc<CanonicalTaskWaitHandler> = Arc::new(move |task_id, _, _, _| {
+        assert_eq!(task_id, id);
+        match waits.fetch_add(1, Ordering::SeqCst) {
+            0 => Err(V5TaskExchangeError::Transport(
+                TaskObservationTimer::start(Instant::now()).failed(
+                    TaskObservationStage::AcquirePeer,
+                    Instant::now(),
+                    None,
+                ),
+            )),
+            _ => Ok(canonical_snapshot(id, InvocationStatus::Working, None)),
         }
-        break message;
-    };
-    assert_eq!(answer["id"], 100, "{answer}");
-    assert_eq!(answer["result"]["resultType"], "complete", "{answer}");
-    let structured = &answer["result"]["structuredContent"];
-    assert_eq!(structured["summary"], "preview of the push", "{answer}");
-    assert!(structured["data"].get("task").is_none(), "{answer}");
-    for tool in structured["next"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|step| step["tool"].as_str())
-    {
-        assert!(catalog.iter().any(|name| name == tool), "{answer}");
-    }
-    assert_eq!(waits.load(Ordering::SeqCst), 3);
-    assert_eq!(progress, 3, "one progress notification per wait");
-    client.shutdown().await;
-}
-
-/// A server whose accepted call becomes a Task and whose wait answers by
-/// `wait`, for a direct 2026-07-28 call without Tasks.
-fn awaited_task_server(
-    task_id: unica_execution_contract::invocation::TaskId,
-    wait: Arc<CanonicalTaskWaitHandler>,
-) -> UnicaServer {
-    use unica_execution_contract::invocation::InvocationStatus;
-
-    let call: Arc<CanonicalCallHandler> = Arc::new(move |_, _, _, _, _| {
-        Ok(CanonicalCallOutcome::Task(canonical_snapshot(
-            task_id,
-            InvocationStatus::Working,
-            None,
-        )))
     });
     let get: Arc<CanonicalTaskHandler> =
-        Arc::new(move |_, _| Ok(canonical_snapshot(task_id, InvocationStatus::Working, None)));
-    UnicaServer::with_canonical_v13_task_handlers(call, Arc::clone(&get), wait, get)
-}
-
-async fn awaited_call(server: UnicaServer) -> Value {
-    let (mut client, _) = spawn_unica_server(server);
-    client
-        .send(json!({
-            "jsonrpc":"2.0", "id":1, "method":"tools/call",
-            "params":{"name":"unica.run", "arguments":{}, "_meta":modern_meta()}
-        }))
-        .await;
-    let answer = client.receive().await;
-    client.shutdown().await;
-    answer
-}
-
-fn lost_observation() -> V5TaskExchangeError {
-    V5TaskExchangeError::Transport(TaskObservationTimer::start(Instant::now()).failed(
-        TaskObservationStage::AcquirePeer,
-        Instant::now(),
-        None,
-    ))
-}
-
-/// The call was accepted: a lost observation is read again for the same
-/// Task, and a Task that can no longer be observed never invites repeating
-/// the call. A failed Task answers with its diagnostic, without a snapshot.
-/// rule: INV.WIRE.NATIVE-TASK-CAPABILITY
-#[tokio::test]
-async fn an_awaited_call_never_invites_repeating_an_accepted_operation() {
-    use unica_execution_contract::invocation::{InvocationStatus, TaskId};
-
-    let task_id = TaskId::new();
-    let waits = Arc::new(AtomicUsize::new(0));
-    let observed = Arc::clone(&waits);
-    let recovering: Arc<CanonicalTaskWaitHandler> = Arc::new(move |_, _, _, _| {
-        if observed.fetch_add(1, Ordering::SeqCst) == 0 {
-            return Err(lost_observation());
-        }
-        let mut result = canonical_result("finished after a lost read");
-        result.ok = true;
-        Ok(canonical_snapshot(
-            task_id,
-            InvocationStatus::Completed,
-            Some(result),
-        ))
-    });
-    let answer = awaited_call(awaited_task_server(task_id, recovering)).await;
-    assert_eq!(
-        answer["result"]["structuredContent"]["summary"], "finished after a lost read",
-        "{answer}"
-    );
-    assert_eq!(waits.load(Ordering::SeqCst), 2);
-
-    let lost: Arc<CanonicalTaskWaitHandler> = Arc::new(|_, _, _, _| Err(lost_observation()));
-    let answer = awaited_call(awaited_task_server(task_id, lost)).await;
-    let refusal = &answer["result"]["structuredContent"];
-    assert_eq!(refusal["ok"], false, "{answer}");
-    assert_eq!(
-        refusal["diagnostics"][0]["code"], "task_backend_failed",
-        "{answer}"
-    );
-    assert_eq!(
-        refusal["diagnostics"][0]["outcome"], "needsHuman",
-        "{answer}"
-    );
-    assert!(
-        refusal["summary"]
-            .as_str()
-            .unwrap()
-            .contains(&task_id.to_string()),
-        "{answer}"
-    );
-
-    let failed: Arc<CanonicalTaskWaitHandler> =
-        Arc::new(move |_, _, _, _| Ok(canonical_snapshot(task_id, InvocationStatus::Failed, None)));
-    let answer = awaited_call(awaited_task_server(task_id, failed)).await;
-    let refusal = &answer["result"]["structuredContent"];
-    assert_eq!(refusal["diagnostics"][0]["code"], "task_failed", "{answer}");
-    assert!(refusal.get("data").is_none(), "{answer}");
-    assert!(refusal.get("next").is_none(), "{answer}");
-}
-
-/// The cancellation of a call that waits for its Task cancels the Task.
-/// rule: INV.WIRE.NATIVE-TASK-CAPABILITY
-#[tokio::test]
-async fn cancelling_a_call_that_waits_for_its_task_cancels_the_task() {
-    use unica_execution_contract::invocation::{InvocationStatus, TaskId};
-
-    let task_id = TaskId::new();
-    let call: Arc<CanonicalCallHandler> = Arc::new(move |_, _, _, _, _| {
-        Ok(CanonicalCallOutcome::Task(canonical_snapshot(
-            task_id,
-            InvocationStatus::Working,
-            None,
-        )))
-    });
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let waited = Arc::clone(&cancelled);
-    let wait: Arc<CanonicalTaskWaitHandler> = Arc::new(move |_, _, _, _| {
-        std::thread::sleep(Duration::from_millis(10));
-        let status = if waited.load(Ordering::SeqCst) {
-            InvocationStatus::Cancelled
-        } else {
-            InvocationStatus::Working
-        };
-        Ok(canonical_snapshot(task_id, status, None))
-    });
-    let get: Arc<CanonicalTaskHandler> =
-        Arc::new(move |_, _| Ok(canonical_snapshot(task_id, InvocationStatus::Working, None)));
-    let requested = Arc::clone(&cancelled);
-    let cancel: Arc<CanonicalTaskHandler> = Arc::new(move |_, _| {
-        requested.store(true, Ordering::SeqCst);
-        Ok(canonical_snapshot(task_id, InvocationStatus::Working, None))
-    });
+        Arc::new(move |_, _| Ok(canonical_snapshot(id, InvocationStatus::Working, None)));
     let server = UnicaServer::with_canonical_v13_task_handlers(call, get, wait, cancel);
-    let in_flight = server.in_flight_registry();
     let (mut client, _) = spawn_unica_server(server);
-    client
-        .send(json!({
-            "jsonrpc":"2.0", "id":7, "method":"tools/call",
-            "params":{"name":"unica.run", "arguments":{}, "_meta":modern_meta()}
-        }))
-        .await;
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert!(!cancelled.load(Ordering::SeqCst));
-    client
-        .send(json!({
-            "jsonrpc":"2.0", "method":"notifications/cancelled",
-            "params":{"requestId":7, "reason":"test"}
-        }))
-        .await;
-    let deadline = Instant::now() + TEST_STEP;
-    while !cancelled.load(Ordering::SeqCst) || in_flight.running() > 0 {
-        assert!(Instant::now() < deadline, "the Task was not cancelled");
-        tokio::time::sleep(Duration::from_millis(5)).await;
+    let mut meta = modern_meta();
+    meta["progressToken"] = json!("original-call");
+    client.send(json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"unica.run","arguments":{"op":"push","dryRun":true},"_meta":meta}})).await;
+    let receipt = client.receive().await;
+    assert_eq!(
+        receipt["result"]["structuredContent"]["data"]["task"]["taskId"],
+        id.to_string(),
+        "{receipt}"
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    client.send(json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7,"reason":"original caller disconnected"}})).await;
+    for number in [8, 9] {
+        client.send(json!({"jsonrpc":"2.0","id":number,"method":"tools/call","params":{"name":"unica.task.result","arguments":{"taskId":id,"waitMs":0},"_meta":modern_meta()}})).await;
+        let answer = client.receive().await;
+        let result = &answer["result"]["structuredContent"];
+        if number == 8 {
+            assert_eq!(
+                result["diagnostics"][0]["code"], "task_transport_failed",
+                "{answer}"
+            );
+        } else {
+            assert_eq!(result["data"]["task"]["status"], "working", "{answer}");
+        }
     }
+    assert_eq!(cancelled.load(Ordering::SeqCst), 0);
+    client.send(json!({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"unica.task.cancel","arguments":{"taskId":id.to_string()},"_meta":modern_meta()}})).await;
+    let answer = client.receive().await;
+    assert_eq!(
+        answer["result"]["structuredContent"]["data"]["task"]["status"], "cancelled",
+        "{answer}"
+    );
+    assert_eq!(cancelled.load(Ordering::SeqCst), 1);
+    assert_eq!(submits.load(Ordering::SeqCst), 1);
     client.shutdown().await;
 }
 
@@ -3023,8 +2887,7 @@ async fn modern_partial_meta_opener_is_rejected_before_serving() {
         let (client_io, server_io) = tokio::io::duplex(4 * 1024 * 1024);
         let handle = tokio::spawn(async move {
             let (read, write) = tokio::io::split(server_io);
-            let transport = rmcp::transport::async_rw::AsyncRwTransport::new_server(read, write);
-            let transport = DiscoveryProbeTransport::new(transport, &server);
+            let transport = DiscoveryProbeTransport::new(read, write, &server);
             server
                 .serve(transport)
                 .await
@@ -3585,8 +3448,7 @@ fn admission_identifier_overflow_preserves_existing_call_ownership() {
         let state = registry.state.lock().unwrap();
         assert_eq!(state.next_id, u64::MAX);
         assert_eq!(state.running.len(), 1);
-        assert_eq!(state.running[0].0, existing.id);
-        assert!(!state.running[0].1.is_cancelled());
+        assert!(!state.running[&existing.id].is_cancelled());
     }
     registry.cancel_all();
     assert!(existing_token.is_cancelled());
@@ -3780,9 +3642,11 @@ fn compatibility_result_keeps_original_cutoff_after_frontend_admission_delay() {
         ))
     });
     let router = CanonicalDaemonRouter {
+        choice_scope: Arc::new(|_, _| false),
         call: Arc::new(|_, _, _, _, _| panic!("observation must not submit")),
         get: Arc::new(|_, _| panic!("result must use wait")),
         wait,
+        retained_result: None,
         cancel: Arc::new(|_, _| panic!("observation must not cancel")),
     };
     let received = Instant::now() - Duration::from_millis(100);
@@ -3798,10 +3662,124 @@ fn compatibility_result_keeps_original_cutoff_after_frontend_admission_delay() {
         request,
         deadline,
         CanonicalCancellation::default(),
+        &unica_bootstrap::HostRequest::default(),
+        TaskDelivery::Receipt,
     );
     assert!(result.result().ok, "{:?}", result.result());
     assert_eq!(*observed.lock().unwrap(), Some(received + Duration::from_millis(7125)), "admission time must shrink daemon wait without shortening the original transport cutoff twice");
 }
+/// rule: CTR.WIRE.COMPATIBILITY-TASK-TOOLS
+#[test]
+fn compatibility_retained_result_uses_current_workspace_cutoff_and_never_reopens_choice() {
+    use unica_execution_contract::invocation::{HumanChoice, InvocationStatus, TaskId};
+
+    let task_id = TaskId::new();
+    let received = Instant::now() - Duration::from_millis(125);
+    let deadline = FrontendInvocationDeadline::new(received, Some(Duration::from_secs(3)));
+    let roots = unica_bootstrap::ClientRoots::Listed(vec!["file:///projects/current".into()]);
+    let host = unica_bootstrap::HostRequest {
+        roots: roots.clone(),
+        ..Default::default()
+    };
+    let router = CanonicalDaemonRouter {
+        choice_scope: Arc::new(|_, _| panic!("an archived choice must never be offered")),
+        call: Arc::new(|_, _, _, _, _| panic!("reading a receipt must not submit the operation")),
+        get: Arc::new(|_, _| panic!("result uses wait")),
+        wait: Arc::new(move |id, _, _, _| {
+            assert_eq!(id, task_id);
+            Err(V5TaskExchangeError::TaskNotFoundAtInstance([13; 16]))
+        }),
+        retained_result: Some(Arc::new(move |id, instance, host, wait_until, cutoff| {
+            assert_eq!(id, task_id);
+            assert_eq!(instance, [13; 16]);
+            assert_eq!(host.roots, roots);
+            assert_eq!(cutoff, received + Duration::from_secs(3));
+            assert_eq!(wait_until, received, "waitMs:0 grants no further waiting");
+            let mut saved = canonical_result("original terminal");
+            saved.human_choice = Some(Box::new(HumanChoice::confirmation(
+                "confirm",
+                "Proceed?",
+                "Proceed",
+                "Run again",
+                "unica.run",
+                &Map::new(),
+            )));
+            Ok(canonical_snapshot(
+                id,
+                InvocationStatus::Completed,
+                Some(saved),
+            ))
+        })),
+        cancel: Arc::new(|_, _| panic!("reading a receipt must not cancel it")),
+    };
+    let arguments = json!({"taskId":task_id.to_string(),"waitMs":0});
+    for delivery in [TaskDelivery::Receipt, TaskDelivery::ModernReceipt] {
+        let request = crate::application::v13::task_tools::parse_task_tool_call(
+            "unica.task.result",
+            arguments.as_object().unwrap(),
+        )
+        .unwrap();
+        let answer = execute_compatibility_task_tool(
+            &router,
+            request,
+            deadline,
+            CanonicalCancellation::default(),
+            &host,
+            delivery,
+        );
+        assert_eq!(answer.result(), &canonical_result("original terminal"));
+    }
+}
+
+/// rule: CTR.WIRE.COMPATIBILITY-TASK-TOOLS
+#[test]
+fn compatibility_retained_result_is_only_read_after_a_result_not_found() {
+    let router = CanonicalDaemonRouter {
+        choice_scope: Arc::new(|_, _| false),
+        call: Arc::new(|_, _, _, _, _| panic!("observation must not submit")),
+        get: Arc::new(|_, _| {
+            Err(V5TaskExchangeError::Protocol(
+                V5DaemonErrorCode::TaskNotFound,
+            ))
+        }),
+        wait: Arc::new(|_, _, _, _| {
+            Err(V5TaskExchangeError::Protocol(
+                V5DaemonErrorCode::TaskExpired,
+            ))
+        }),
+        retained_result: Some(Arc::new(|_, _, _, _, _| {
+            panic!("this request must not read history")
+        })),
+        cancel: Arc::new(|_, _| {
+            Err(V5TaskExchangeError::Protocol(
+                V5DaemonErrorCode::TaskNotFound,
+            ))
+        }),
+    };
+    let arguments =
+        json!({"taskId":unica_execution_contract::invocation::TaskId::new().to_string()});
+    for (tool, code) in [
+        ("unica.task.get", "task_not_found"),
+        ("unica.task.cancel", "task_not_found"),
+        ("unica.task.result", "task_expired"),
+    ] {
+        let request = crate::application::v13::task_tools::parse_task_tool_call(
+            tool,
+            arguments.as_object().unwrap(),
+        )
+        .unwrap();
+        let answer = execute_compatibility_task_tool(
+            &router,
+            request,
+            FrontendInvocationDeadline::new(Instant::now(), None),
+            CanonicalCancellation::default(),
+            &unica_bootstrap::HostRequest::default(),
+            TaskDelivery::Receipt,
+        );
+        assert_eq!(answer.result().diagnostics[0]["code"], code);
+    }
+}
+
 /// rule: CTR.WIRE.COMPATIBILITY-TASK-TOOLS
 #[test]
 fn compatibility_final_projection_obeys_cutoff_and_same_result_remains_recoverable() {
@@ -3816,10 +3794,7 @@ fn compatibility_final_projection_obeys_cutoff_and_same_result_remains_recoverab
         received + Duration::from_millis(224)
     })
     .unwrap();
-    assert_eq!(
-        serde_json::to_value(before).unwrap(),
-        serde_json::to_value(&direct).unwrap()
-    );
+    assert_eq!(before.structured_content, direct.structured_content);
     LOGGED_TASK_OBSERVATIONS.with(|logged| logged.borrow_mut().clear());
     let late = compatibility_result_before(&result, budget, received, timing, || {
         received + Duration::from_millis(226)
@@ -3849,7 +3824,7 @@ fn compatibility_final_projection_obeys_cutoff_and_same_result_remains_recoverab
     .unwrap();
     assert_eq!(
         serde_json::to_value(recovered).unwrap(),
-        serde_json::to_value(direct).unwrap()
+        serde_json::to_value(before).unwrap()
     );
 }
 
@@ -3893,9 +3868,13 @@ fn compatibility_final_projection_preserves_exchange_failure_stage_and_generatio
         Some(&record),
     );
     let router = CanonicalDaemonRouter {
+        choice_scope: Arc::new(|_, _| false),
         call: Arc::new(|_, _, _, _, _| panic!("observation must not submit")),
         get: Arc::new(|_, _| panic!("result uses wait")),
         wait: Arc::new(move |_, _, _, _| Err(V5TaskExchangeError::Transport(observation))),
+        retained_result: Some(Arc::new(|_, _, _, _, _| {
+            panic!("a transport error must not open history")
+        })),
         cancel: Arc::new(|_, _| panic!("observation must not cancel")),
     };
     let args = json!({"taskId":task_id.to_string(),"waitMs":100});
@@ -3910,6 +3889,8 @@ fn compatibility_final_projection_preserves_exchange_failure_stage_and_generatio
         request,
         FrontendInvocationDeadline::new(start, None),
         CanonicalCancellation::default(),
+        &unica_bootstrap::HostRequest::default(),
+        TaskDelivery::Receipt,
     );
     let logged = LOGGED_TASK_OBSERVATIONS.with(|logged| logged.borrow().clone());
     assert_eq!(
@@ -4033,4 +4014,217 @@ async fn compatibility_recovers_same_task_after_partial_malformed_and_late_frame
         );
         client.shutdown().await;
     }
+}
+
+/// rule: INV.WIRE.COOPERATIVE-CANCELLATION
+#[tokio::test]
+async fn request_id_reuse_requires_complete_frame_but_not_flush() {
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, BufReader, DuplexStream};
+
+    struct HoldFlush(DuplexStream);
+
+    impl AsyncWrite for HoldFlush {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            bytes: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            Pin::new(&mut self.0).poll_write(cx, bytes)
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Pending
+        }
+
+        fn poll_shutdown(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.0).poll_shutdown(cx)
+        }
+    }
+
+    let (write, peer) = tokio::io::duplex(1);
+    let server = canonical_direct_server();
+    let calls = server.manual_calls.clone();
+    let mut transport = DiscoveryProbeTransport::new(tokio::io::empty(), HoldFlush(write), &server);
+    let id = rmcp::model::RequestId::Number(7);
+    assert!(calls.admit(id.clone(), true));
+    let mut sending = Box::pin(transport.send(ServerJsonRpcMessage::error(
+        ErrorData::invalid_request("test", None),
+        Some(id.clone()),
+    )));
+    assert!(
+        !calls.admit(id.clone(), true),
+        "an enqueued response must keep its request ID"
+    );
+    let mut peer = BufReader::new(peer);
+    let first_byte = timeout(Duration::from_secs(2), peer.read_u8())
+        .await
+        .expect("the frame prefix must reach the peer")
+        .unwrap();
+    assert_eq!(first_byte, b'{');
+    assert!(
+        !calls.admit(id.clone(), true),
+        "a partial frame must keep its request ID"
+    );
+    let mut frame = String::from("{");
+    tokio::time::timeout(Duration::from_secs(2), peer.read_line(&mut frame))
+        .await
+        .expect("a complete response frame must reach the peer")
+        .unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&frame).unwrap()["id"], 7);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(1), &mut sending)
+            .await
+            .is_err(),
+        "flush must still be pending"
+    );
+    assert!(
+        calls.admit(id, true),
+        "a complete frame allows reuse while flush is pending"
+    );
+    timeout(Duration::from_secs(2), transport.close())
+        .await
+        .expect("transport close must release the held flush")
+        .unwrap();
+}
+
+/// rule: INV.WIRE.COOPERATIVE-CANCELLATION
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn request_id_reuse_over_child_stdio_requires_complete_frame() {
+    use std::io::{BufRead as _, Read as _, Write as _};
+    use std::pin::Pin;
+    use std::process::{Command, Stdio};
+    use std::task::{Context, Poll};
+    use tokio::io::AsyncWrite;
+
+    const CHILD: &str = "UNICA_TEST_MCP_ID_REUSE_CHILD";
+    const PREFIX_CHECKED: &str = "partial frame kept the request ID";
+
+    if std::env::var_os(CHILD).is_none() {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "medium_tests::request_id_reuse_over_child_stdio_requires_complete_frame",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
+        let exit = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    return status;
+                }
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("stdio test child exceeded its deadline");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let send_ping = |stdin: &mut std::process::ChildStdin, id| {
+            writeln!(
+                stdin,
+                "{}",
+                json!({"jsonrpc":"2.0","id":id,"method":"ping"})
+            )
+            .unwrap();
+        };
+
+        // Skip the child test harness and read only the first byte of the response.
+        let mut prefix = Vec::new();
+        stdout.read_until(b'{', &mut prefix).unwrap();
+        assert_eq!(prefix.last(), Some(&b'{'));
+        send_ping(&mut stdin, 7);
+        send_ping(&mut stdin, 8);
+        let mut checked = String::new();
+        stderr.read_line(&mut checked).unwrap();
+        assert_eq!(checked.trim(), PREFIX_CHECKED);
+
+        let mut response = String::from("{");
+        stdout.read_line(&mut response).unwrap();
+        send_ping(&mut stdin, 7);
+        assert_eq!(serde_json::from_str::<Value>(&response).unwrap()["id"], 7);
+        drop(stdin);
+
+        let status = exit.join().unwrap();
+        let mut details = String::new();
+        stderr.read_to_string(&mut details).unwrap();
+        assert!(status.success(), "{details}");
+        return;
+    }
+
+    struct HoldFlush(crate::frame_writer::StdioWriter);
+
+    impl AsyncWrite for HoldFlush {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            bytes: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            let written = Pin::new(&mut self.0).poll_write(cx, bytes);
+            if matches!(written, Poll::Ready(Ok(n)) if n == bytes.len())
+                && bytes.last() == Some(&b'\n')
+            {
+                // Give the parent time to receive the frame and reuse the ID
+                // while the child writer has yet to return from poll_write.
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            written
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Pending
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            self.poll_flush(cx)
+        }
+    }
+
+    let server = canonical_direct_server();
+    let calls = server.manual_calls.clone();
+    let writer = crate::frame_writer::StdioWriter::new().unwrap();
+    assert!(matches!(&writer, crate::frame_writer::StdioWriter::Pipe(_)));
+    let mut transport =
+        DiscoveryProbeTransport::new(tokio::io::stdin(), HoldFlush(writer), &server);
+    let id = rmcp::model::RequestId::Number(7);
+    assert!(calls.admit(id.clone(), true));
+    let sending = transport.send(ServerJsonRpcMessage::error(
+        ErrorData::invalid_request("x".repeat(512 * 1024), None),
+        Some(id.clone()),
+    ));
+    let next_id = |message| match message {
+        Some(ClientJsonRpcMessage::Request(request)) => request.id,
+        other => panic!("expected an admitted request, got {other:?}"),
+    };
+    let first = timeout(Duration::from_secs(10), transport.receive())
+        .await
+        .unwrap();
+    assert_eq!(next_id(first), rmcp::model::RequestId::Number(8));
+    eprintln!("{PREFIX_CHECKED}");
+    let second = timeout(Duration::from_secs(10), transport.receive())
+        .await
+        .unwrap();
+    assert_eq!(next_id(second), id);
+    timeout(Duration::from_secs(2), transport.close())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        sending.await.is_err(),
+        "the held flush ended only when the transport closed"
+    );
 }

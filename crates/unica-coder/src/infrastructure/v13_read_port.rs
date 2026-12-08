@@ -1,7 +1,12 @@
 include!(concat!(env!("OUT_DIR"), "/v13_read_port_modules.rs"));
+pub(crate) use child_resources::ChildResourceRevision;
 pub(crate) use editability::{attach_editability, own_rule, shows_editability};
 pub use editability::{NodeEditability, SupportReason};
 use metadata::identity_metadata_payload_from_evidence;
+pub use module_completion_api::{
+    CompletionApiLookup, CompletionApiMethod, CompletionModuleApi, CompletionModuleApiCache,
+    CompletionModuleApiReader,
+};
 pub(crate) use support::object_support_by_uuid;
 use support::{metadata_support_status, object_support_from_state, object_support_rule};
 use unica_execution_contract::view_error::ViewError;
@@ -293,13 +298,12 @@ impl ProviderReadAuthority {
                         return;
                     };
                     let _ = read.metadata_owner_evidence(&target, &mut || Ok(()));
-                    if layout.tag == NodeKind::CommonModule.as_str() {
-                        if let Ok(at) = unica_address::address::QualifiedAddress::parse(&format!(
-                            "{}:{}.{name}",
-                            read.source_set, layout.tag
-                        )) {
-                            let _ = read.common_module_synonym(&at);
-                        }
+                    // Строка коллекции называет синоним каждого объекта.
+                    if let Ok(at) = unica_address::address::QualifiedAddress::parse(&format!(
+                        "{}:{}.{name}",
+                        read.source_set, layout.tag
+                    )) {
+                        let _ = read.object_synonym(&at);
                     }
                 }
             }

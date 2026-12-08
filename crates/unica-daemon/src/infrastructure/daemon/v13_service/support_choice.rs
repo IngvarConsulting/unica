@@ -134,7 +134,41 @@ pub(super) fn mode_choice(
     source_set: &str,
     call: &Map<String, Value>,
 ) -> HumanChoice {
-    let question = mode_question(read_only, source_set);
+    compatibility_choice(
+        read_only,
+        source_set,
+        mode_question(read_only, source_set),
+        call,
+    )
+}
+
+pub(super) fn extension_package_mode_choice(
+    read_only: &ReadOnlyMode,
+    source_set: &str,
+    installed_mode: Option<CompatibilityMode>,
+    call: &Map<String, Value>,
+) -> HumanChoice {
+    let target = human_mode(minimum_editable_mode());
+    let mut choice = compatibility_choice(
+        read_only,
+        source_set,
+        extension_package_mode_question(read_only, source_set, installed_mode),
+        call,
+    );
+    choice.options[0].title = format!("Обновить расширение с режимом {target}");
+    if let Some(data) = choice.data.as_mut() {
+        data["currentMode"] = json!(installed_mode.map(human_mode));
+        data["resultingMode"] = json!(target);
+    }
+    choice
+}
+
+fn compatibility_choice(
+    read_only: &ReadOnlyMode,
+    source_set: &str,
+    question: String,
+    call: &Map<String, Value>,
+) -> HumanChoice {
     HumanChoice {
         code: MODE_CODE.to_string(),
         options: vec![HumanChoiceOption {
@@ -163,6 +197,16 @@ pub(super) fn mode_raise_chosen(
     call: &Map<String, Value>,
 ) -> bool {
     let question = mode_question(read_only, source_set);
+    HumanChoice::is_confirmed(&format!("{question}\n{RAISE_MODE}"), APPLY_TOOL, call)
+}
+
+pub(super) fn extension_package_mode_raise_chosen(
+    read_only: &ReadOnlyMode,
+    source_set: &str,
+    installed_mode: Option<CompatibilityMode>,
+    call: &Map<String, Value>,
+) -> bool {
+    let question = extension_package_mode_question(read_only, source_set, installed_mode);
     HumanChoice::is_confirmed(&format!("{question}\n{RAISE_MODE}"), APPLY_TOOL, call)
 }
 
@@ -228,6 +272,36 @@ fn mode_question(read_only: &ReadOnlyMode, source_set: &str) -> String {
     )
 }
 
+fn extension_package_mode_question(
+    read_only: &ReadOnlyMode,
+    source_set: &str,
+    installed_mode: Option<CompatibilityMode>,
+) -> String {
+    let resulting_mode = minimum_editable_mode();
+    let resulting = human_mode(resulting_mode);
+    let transition = match installed_mode {
+        Some(CompatibilityMode::Version(current))
+            if current > unica_source_contract::compatibility::MINIMUM_EDITABLE_MODE =>
+        {
+            format!(
+                "Режим выбранного набора понизится с {} до {resulting}.",
+                human_mode(CompatibilityMode::Version(current))
+            )
+        }
+        Some(current) => format!(
+            "Текущий режим набора {}. После обновления будет режим {resulting}.",
+            human_mode(current)
+        ),
+        None => {
+            format!("Текущий режим набора не определён. После обновления будет режим {resulting}.")
+        }
+    };
+    format!(
+        "В файле CFE для набора «{source_set}» указан режим совместимости {}. Для публикации его нужно повысить до {resulting}. {transition}",
+        human_mode(read_only.mode),
+    )
+}
+
 /// The oldest mode Unica edits, the one the answer raises the set to.
 fn minimum_editable_mode() -> CompatibilityMode {
     CompatibilityMode::Version(unica_source_contract::compatibility::MINIMUM_EDITABLE_MODE)
@@ -239,6 +313,27 @@ fn human_mode(mode: CompatibilityMode) -> String {
     recorded
         .strip_prefix("Version")
         .map_or(recorded.clone(), |version| version.replace('_', "."))
+}
+
+#[cfg(test)]
+#[test]
+fn extension_package_confirmation_is_bound_to_the_installed_mode() {
+    let read_only = ReadOnlyMode {
+        mode: CompatibilityMode::Version([8, 2, 13]),
+        property: "ConfigurationExtensionCompatibilityMode".to_string(),
+    };
+    let call = json!({"at":"ext:Configuration","ops":[{"op":"extension.update","args":{"values":{"input":"imports/ext.cfe"}}}]});
+    let current = Some(CompatibilityMode::Version([8, 3, 10]));
+    let changed = Some(CompatibilityMode::Version([8, 3, 11]));
+    let choice =
+        extension_package_mode_choice(&read_only, "ext", current, call.as_object().unwrap());
+    let confirmed = &choice.options[0].arguments;
+    assert!(extension_package_mode_raise_chosen(
+        &read_only, "ext", current, confirmed
+    ));
+    assert!(!extension_package_mode_raise_chosen(
+        &read_only, "ext", changed, confirmed
+    ));
 }
 
 /// The apply requests that make the chosen change of support: editing of

@@ -48,6 +48,11 @@ pub fn role_text_content(node: roxmltree::Node<'_, '_>) -> String {
         .collect()
 }
 
+pub(crate) fn role_name_matches(node: roxmltree::Node<'_, '_>, expected: &str) -> bool {
+    let names = direct_role_children(node, "name", ROLE_RIGHTS_NAMESPACE);
+    matches!(names.as_slice(), [name] if role_text_content(*name) == expected)
+}
+
 fn role_direct_boolean(node: roxmltree::Node<'_, '_>) -> Option<bool> {
     let mut text_nodes = node.children().filter(|child| child.is_text());
     let value = text_nodes.next()?.text()?;
@@ -156,11 +161,7 @@ pub fn apply_role_edit_operation(
     let root = document.root_element();
     let mut objects = direct_role_children(root, "object", ROLE_RIGHTS_NAMESPACE)
         .into_iter()
-        .filter(|object| {
-            let names = direct_role_children(*object, "name", ROLE_RIGHTS_NAMESPACE);
-            names.len() == 1
-                && role_text_content(names[0]).as_str() == operation.object_name.as_str()
-        })
+        .filter(|object| role_name_matches(*object, &operation.object_name))
         .collect::<Vec<_>>();
     if objects.len() > 1 {
         return Err(format!(
@@ -171,6 +172,14 @@ pub fn apply_role_edit_operation(
     let mut segments = operation.object_name.split('.');
     let top_level =
         segments.next().is_some() && segments.next().is_some() && segments.next().is_none();
+    // Исправление старой записи: отзыв удаляет только указанное право.
+    // У объекта без прав умолчание роли к этому праву неприменимо.
+    let revoke_invalid_right = match unica_roles::validate_role_right_owner(&operation.object_name)
+    {
+        Ok(()) => false,
+        Err(message) if operation.value => return Err(message),
+        Err(_) => true,
+    };
     let data_processor_cascade = !operation.value
         && operation.right == "Use"
         && top_level
@@ -179,8 +188,10 @@ pub fn apply_role_edit_operation(
     // от умолчания роли (`setForNewObjects`), и выбрасывает опустевший блок
     // `object`; явное право с умолчанием — не платформенная форма, и запись
     // до умолчания выражается удалением элемента.
-    let stores_to_default =
-        top_level && !data_processor_cascade && operation.value == role_set_for_new_objects(root);
+    let stores_to_default = revoke_invalid_right
+        || (top_level
+            && !data_processor_cascade
+            && operation.value == role_set_for_new_objects(root));
     let Some(object) = objects.pop() else {
         if data_processor_cascade {
             return Ok((
@@ -220,10 +231,7 @@ pub fn apply_role_edit_operation(
 
     let matching_rights = direct_role_children(object, "right", ROLE_RIGHTS_NAMESPACE)
         .into_iter()
-        .filter(|right| {
-            let names = direct_role_children(*right, "name", ROLE_RIGHTS_NAMESPACE);
-            names.len() == 1 && role_text_content(names[0]).as_str() == operation.right.as_str()
-        })
+        .filter(|right| role_name_matches(*right, &operation.right))
         .collect::<Vec<_>>();
     if matching_rights.len() > 1 {
         return Err(format!(
@@ -238,11 +246,21 @@ pub fn apply_role_edit_operation(
             .flatten()
     });
 
-    let removes_whole_block = stores_to_default
-        && matching_rights.len() == 1
-        && before != Some(operation.value)
-        && direct_role_children(object, "right", ROLE_RIGHTS_NAMESPACE).len() == 1
-        && object.children().filter(|child| child.is_element()).count() == 2;
+    let removes_right =
+        stores_to_default && (revoke_invalid_right || before != Some(operation.value));
+    let removes_whole_block = removes_right
+        && matching_rights.first().is_some_and(|right| {
+            object.children().all(|child| {
+                child == *right
+                    || child.has_tag_name((ROLE_RIGHTS_NAMESPACE, "name"))
+                    || (child.is_text()
+                        && child
+                            .text()
+                            .unwrap_or_default()
+                            .trim_matches([' ', '\t', '\r', '\n'])
+                            .is_empty())
+            })
+        });
     // `removeObject` — только платформенное правило DataProcessor; каноническое
     // опустошение блока остаётся логическим `setRight`: физическая форма
     // хранения не меняет смысла операции.
@@ -254,9 +272,7 @@ pub fn apply_role_edit_operation(
     let edit = if data_processor_cascade {
         RoleTextEdit::Remove(line_aware_removal_range(text, object.range()))
     } else if let Some(right) = matching_rights.first() {
-        if before == Some(operation.value) {
-            RoleTextEdit::None
-        } else if stores_to_default {
+        if removes_right {
             // Переход к умолчанию — удаление элемента: платформа хранит только
             // отличающиеся права, а опустевший блок `object` не переживает её
             // экспорт. Блок с неизвестными детьми сохраняется — уходит лишь
@@ -266,6 +282,8 @@ pub fn apply_role_edit_operation(
             } else {
                 RoleTextEdit::Remove(line_aware_removal_range(text, right.range()))
             }
+        } else if before == Some(operation.value) {
+            RoleTextEdit::None
         } else {
             let values = direct_role_children(*right, "value", ROLE_RIGHTS_NAMESPACE);
             if values.len() != 1 {

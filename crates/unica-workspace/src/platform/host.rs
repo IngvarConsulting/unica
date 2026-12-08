@@ -3,7 +3,7 @@
 
 use std::fs::{File, OpenOptions, Permissions};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostPlatform {
@@ -25,6 +25,20 @@ pub fn current_host_platform() -> HostPlatform {
     {
         HostPlatform::Other
     }
+}
+
+/// Candidate parents in search order. The caller checks separation from its
+/// workspace and verifies ownership and write access when creating a child.
+pub fn temporary_directory_candidates() -> Vec<PathBuf> {
+    let mut parents = vec![std::env::temp_dir()];
+    for variable in ["TMPDIR", "TMP", "TEMP"] {
+        parents.extend(std::env::var_os(variable).map(PathBuf::from));
+    }
+    #[cfg(windows)]
+    parents.extend(std::env::var_os("LOCALAPPDATA").map(|path| PathBuf::from(path).join("Temp")));
+    #[cfg(unix)]
+    parents.push(PathBuf::from("/var/tmp"));
+    parents
 }
 
 /// Creates `path` anew for writing. On Unix the file is created with the mode

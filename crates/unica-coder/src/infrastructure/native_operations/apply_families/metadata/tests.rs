@@ -3921,6 +3921,116 @@ fn configuration_root_properties_match_the_platform_reexport() {
 }
 
 #[test]
+fn changing_help_keeps_mobile_permission_messages_verbatim() {
+    let original = include_str!("../../../../../../../tests/fixtures/acceptance/workspace-configuration-purpose/src/Configuration.xml");
+    let fixture = MetadataFixture::with_files(&[("Configuration.xml", original)]);
+    let (staged, _) = plan_all_with_effects(
+        &fixture,
+        &[(
+            "props.set",
+            json!({"at":"main:Configuration","values":{"IncludeHelpInContents":true}}),
+        )],
+    )
+    .unwrap();
+    let texts = staged_texts(&staged);
+    let changed = &texts[Path::new("Configuration.xml")];
+    assert!(changed.contains("<IncludeHelpInContents>true</IncludeHelpInContents>"));
+    let (start, end, _) = unica_metadata_designer::configuration::cf_edit_element_range(
+        original,
+        "UsedMobileApplicationFunctionalities",
+    )
+    .unwrap();
+    assert!(changed.contains(&original[start..end]));
+}
+
+#[test]
+fn mixed_mobile_flag_edits_publish_only_the_requested_xml_bytes() {
+    let urls = r#"<MobileApplicationURLs><v8:Value xsi:type="xs:string">example</v8:Value></MobileApplicationURLs>"#;
+    let original = format!(
+        concat!(
+            "\u{feff}<MetaDataObject xmlns=\"http://v8.1c.ru/8.3/MDClasses\" version=\"2.20\" ",
+            "xmlns:app=\"http://v8.1c.ru/8.2/managed-application/core\" xmlns:v8=\"http://v8.1c.ru/8.1/data/core\" ",
+            "xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xmlns:xs=\"http://www.w3.org/2001/XMLSchema\">\r\n",
+            "<Configuration uuid=\"30930000-0000-4000-8000-000000000001\"><Properties><Name>ConfigurationPurpose</Name>\r\n",
+            "<UsedMobileApplicationFunctionalities>\r\n",
+            "<app:functionality><app:functionality>Location</app:functionality><app:use>false</app:use></app:functionality>\n",
+            "<app:functionality><app:functionality>Biometrics</app:functionality><app:use>true</app:use></app:functionality>\r\n",
+            "<app:permissionMessage><app:permission>Location</app:permission>\n",
+            "<app:description><v8:item><v8:lang>ru</v8:lang><v8:content>Геопозиция</v8:content></v8:item></app:description></app:permissionMessage>\r\n",
+            "</UsedMobileApplicationFunctionalities><IncludeHelpInContents>false</IncludeHelpInContents>\r\n",
+            "{}</Properties><ChildObjects/></Configuration></MetaDataObject>\r\n"
+        ),
+        urls
+    );
+    for clear_urls in [false, true] {
+        let fixture = MetadataFixture::with_files(&[("Configuration.xml", &original)]);
+        let descriptor = fixture.binding.source_root().join("Configuration.xml");
+        let mut values = json!({
+            "UsedMobileApplicationFunctionalities":["Location", "OSBackup"],
+            "IncludeHelpInContents":true
+        });
+        let mut expected = original
+            .replace(
+                "Location</app:functionality><app:use>false",
+                "Location</app:functionality><app:use>true",
+            )
+            .replace(
+                "Biometrics</app:functionality><app:use>true",
+                "Biometrics</app:functionality><app:use>false",
+            )
+            .replace(
+                "<IncludeHelpInContents>false",
+                "<IncludeHelpInContents>true",
+            );
+        if clear_urls {
+            values["MobileApplicationURLs"] = json!([]);
+            expected = expected.replace(urls, "<MobileApplicationURLs/>");
+        }
+        let admission = fixture.admission();
+        let authority = admission
+            .metadata_planning_authority(&fixture.binding)
+            .unwrap();
+        let operations = [fixture.parse(
+            "props.set",
+            json!({"at":"main:Configuration","values":values}),
+            0,
+        )];
+        let (state, provisional) = plan_metadata_batch_owned_for_test(
+            admission.staged_state().unwrap(),
+            authority,
+            &operations,
+        )
+        .unwrap();
+        let effects = unica_source_contract::proposal::reconcile_effects(
+            state.planned_changes(),
+            provisional,
+        );
+        let prepared = admission.prepare_with_effects(state, effects).unwrap();
+        let token = fixture
+            .actor
+            .save_prepared_apply(
+                prepared,
+                unica_execution_contract::invocation::DomainResult::success("test preview"),
+            )
+            .unwrap();
+        assert_eq!(std::fs::read(&descriptor).unwrap(), original.as_bytes());
+        fixture
+            .actor
+            .execute_saved_apply(
+                &token,
+                ProviderDeadline::from_budget(Duration::from_secs(5)),
+                &CancellationToken::new(),
+                |preview, publication| {
+                    publication.unwrap();
+                    preview
+                },
+            )
+            .unwrap();
+        assert_eq!(std::fs::read(&descriptor).unwrap(), expected.as_bytes());
+    }
+}
+
+#[test]
 fn extension_root_properties_match_the_platform_reexport() {
     let fixture = MetadataFixture::with_kind_and_files(
         SourceSetKind::Extension,

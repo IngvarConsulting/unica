@@ -1,5 +1,5 @@
 use unica_source_contract::portable_path::PortablePathExt;
-use unica_source_contract::{ProjectSourceMap, SourceFormat, SourceSetKind};
+use unica_source_contract::{ProjectSourceMap, SourceFormat, SourceSetKind, SourceSetState};
 use unica_work_control::cancellation::CancellationToken;
 use unica_work_control::provider_deadline::ProviderDeadline;
 
@@ -12,6 +12,9 @@ use std::ffi::OsString;
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+
+mod source_create;
+use source_create::SourceCreateEvidence;
 
 // resource-limit: workspace.selection-read-chunk-bytes
 // class: step
@@ -440,6 +443,7 @@ pub struct RetainedSourceSelectionEvidence {
     memberships: BTreeMap<PathBuf, Vec<SelectionMember>>,
     admitted_semantic: CompleteProjectSourceSelection,
     discovery: Arc<dyn unica_source_contract::read::SourceMapDiscovery>,
+    source_create: Option<SourceCreateEvidence>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -459,6 +463,7 @@ struct CompleteSourceSetSelection {
     kind: SourceSetKind,
     path: String,
     source_format: SourceFormat,
+    source_state: SourceSetState,
     format_evidence: Vec<String>,
     format_probe_error: Option<String>,
 }
@@ -498,11 +503,14 @@ struct SelectionMember {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SelectionMemberKind {
+pub(crate) enum SelectionMemberKind {
     Directory,
     RegularFile,
     ReparseOrUnsupported,
 }
+
+/// Only exact entries created or held by the current publication journal.
+pub(crate) type PublishedRootMembers = BTreeMap<OsString, (SelectionMemberKind, FileIdentity)>;
 
 struct SelectionPassSnapshot {
     workspace: FileIdentity,
@@ -573,6 +581,11 @@ impl std::fmt::Debug for RetainedSourceSelectionEvidence {
 }
 
 impl ResolvedProjectSourceAdmission {
+    /// The physical workspace root held by source-map admission.
+    pub fn workspace_path(&self) -> &Path {
+        self.evidence.workspace_path()
+    }
+
     pub fn map(&self) -> &ProjectSourceMap {
         &self.map
     }
@@ -586,12 +599,9 @@ impl ResolvedProjectSourceAdmission {
     }
 }
 
-pub fn discover_project_source_admission(
+fn retain_source_selection_workspace(
     workspace_root: &Path,
-    discovery: Arc<dyn unica_source_contract::read::SourceMapDiscovery>,
-    checkpoint: &mut dyn FnMut() -> Result<(), String>,
-) -> Result<ResolvedProjectSourceAdmission, String> {
-    checkpoint()?;
+) -> Result<RetainedDirectoryCapability, String> {
     let canonical_workspace = crate::paths::normalize_path_identity(workspace_root)?;
     let workspace = RetainedDirectoryCapability::open(&canonical_workspace).map_err(|error| {
         format!("project source-map workspace cannot be retained without following links: {error}")
@@ -599,7 +609,23 @@ pub fn discover_project_source_admission(
     workspace
         .validate_named_identity()
         .map_err(|error| format!("project source-map workspace identity changed: {error}"))?;
+    Ok(workspace)
+}
 
+/// Opens a single read pass for queries that do not retain evidence for a later write.
+pub fn open_source_selection_read_pass(
+    workspace_root: &Path,
+) -> Result<impl unica_source_contract::read::SourceSelectionReadPass, String> {
+    RetainedSelectionPass::new(retain_source_selection_workspace(workspace_root)?)
+}
+
+pub fn discover_project_source_admission(
+    workspace_root: &Path,
+    discovery: Arc<dyn unica_source_contract::read::SourceMapDiscovery>,
+    checkpoint: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<ResolvedProjectSourceAdmission, String> {
+    checkpoint()?;
+    let workspace = retain_source_selection_workspace(workspace_root)?;
     let (first_map, first_pass) =
         discover_source_map_pass(workspace.clone(), discovery.as_ref(), checkpoint)?;
     let first_semantic = CompleteProjectSourceSelection::from_map(&first_map, workspace.path());
@@ -631,6 +657,7 @@ pub fn discover_project_source_admission(
             memberships: second_pass.memberships,
             admitted_semantic: second_semantic,
             discovery,
+            source_create: None,
         },
     })
 }
@@ -731,6 +758,7 @@ impl CompleteProjectSourceSelection {
                 kind: source.kind,
                 path: source.path.clone(),
                 source_format: source.source_format,
+                source_state: source.source_state,
                 format_evidence: source.format_evidence.clone(),
                 format_probe_error: source.format_probe_error.clone(),
             })
@@ -1565,6 +1593,7 @@ impl CompleteProjectSourceSelection {
         for (left, right) in self.source_sets.iter().zip(&other.source_sets) {
             checkpoint()?;
             if left.kind != right.kind
+                || left.source_state != right.source_state
                 || left.source_format != right.source_format
                 || !checkpointed_bytes_equal(
                     left.name.as_bytes(),
@@ -1804,6 +1833,10 @@ impl RetainedSourceSelectionEvidence {
         self.workspace.path()
     }
 
+    pub(crate) fn workspace_directory(&self) -> &RetainedDirectoryCapability {
+        &self.workspace
+    }
+
     pub fn validate(
         &self,
         deadline: ProviderDeadline,
@@ -1811,6 +1844,12 @@ impl RetainedSourceSelectionEvidence {
     ) -> Result<(), SourceSelectionEvidenceError> {
         self.validate_complete_pass(None, deadline, cancellation)?;
         self.validate_complete_pass(None, deadline, cancellation)
+    }
+
+    pub(crate) fn created_source_workspace_identity(&self) -> Option<FileIdentity> {
+        self.source_create
+            .as_ref()
+            .map(|_| self.workspace.identity())
     }
 
     /// Final validation after a retained apply published its files. A file the
@@ -1824,13 +1863,28 @@ impl RetainedSourceSelectionEvidence {
         deadline: ProviderDeadline,
         cancellation: &CancellationToken,
     ) -> Result<(), SourceSelectionEvidenceError> {
+        self.validate_published_source(published, None, deadline, cancellation)
+    }
+
+    pub(crate) fn validate_published_source(
+        &self,
+        published: &BTreeMap<PathBuf, Vec<u8>>,
+        root_members: Option<(&Path, &PublishedRootMembers)>,
+        deadline: ProviderDeadline,
+        cancellation: &CancellationToken,
+    ) -> Result<(), SourceSelectionEvidenceError> {
+        if let Some(create) = &self.source_create {
+            return self.validate_created_source(create, deadline, cancellation);
+        }
         let touches_retained = published
             .keys()
             .any(|relative| self.paths.contains_key(relative));
-        if !touches_retained {
+        let root_members = root_members
+            .filter(|(root, members)| !members.is_empty() && self.memberships.contains_key(*root));
+        if !touches_retained && root_members.is_none() {
             return self.validate(deadline, cancellation);
         }
-        self.validate_complete_pass(Some(published), deadline, cancellation)?;
+        self.validate_retained_pass(Some(published), None, root_members, deadline, cancellation)?;
         let mut checkpoint =
             || selection_checkpoint(deadline, cancellation).map_err(|error| error.to_string());
         let (map, _pass) = discover_source_map_pass(
@@ -1850,12 +1904,23 @@ impl RetainedSourceSelectionEvidence {
                 "project source-map semantics changed with the published files",
             ));
         }
-        self.validate_complete_pass(Some(published), deadline, cancellation)
+        self.validate_retained_pass(Some(published), None, root_members, deadline, cancellation)
     }
 
     fn validate_complete_pass(
         &self,
         published: Option<&BTreeMap<PathBuf, Vec<u8>>>,
+        deadline: ProviderDeadline,
+        cancellation: &CancellationToken,
+    ) -> Result<(), SourceSelectionEvidenceError> {
+        self.validate_retained_pass(published, None, None, deadline, cancellation)
+    }
+
+    fn validate_retained_pass(
+        &self,
+        published: Option<&BTreeMap<PathBuf, Vec<u8>>>,
+        created_root: Option<&Path>,
+        root_members: Option<(&Path, &PublishedRootMembers)>,
         deadline: ProviderDeadline,
         cancellation: &CancellationToken,
     ) -> Result<(), SourceSelectionEvidenceError> {
@@ -1877,6 +1942,9 @@ impl RetainedSourceSelectionEvidence {
         }
         for (relative, observation) in &self.paths {
             selection_checkpoint(deadline, cancellation)?;
+            if created_root.is_some_and(|root| relative.starts_with(root)) {
+                continue;
+            }
             let planned = published.and_then(|published| published.get(relative));
             match observation {
                 RetainedPathObservation::RegularFile {
@@ -2011,12 +2079,18 @@ impl RetainedSourceSelectionEvidence {
         }
         for (relative, members) in &self.memberships {
             selection_checkpoint(deadline, cancellation)?;
+            if created_root == Some(relative.as_path()) {
+                continue;
+            }
             let directory = self.directories.get(relative).ok_or_else(|| {
                 SourceSelectionEvidenceError::provider(
                     "project source-map membership directory authority is unavailable",
                 )
             })?;
-            validate_membership(directory, members, deadline, cancellation)?;
+            let extra = root_members
+                .filter(|(root, _)| *root == relative)
+                .map(|(_, extra)| extra);
+            validate_membership(directory, members, extra, deadline, cancellation)?;
             selection_checkpoint(deadline, cancellation)?;
         }
         self.workspace
@@ -2046,6 +2120,7 @@ impl RetainedSourceSelectionEvidence {
 fn validate_membership(
     directory: &RetainedDirectoryCapability,
     expected: &[SelectionMember],
+    extra: Option<&PublishedRootMembers>,
     deadline: ProviderDeadline,
     cancellation: &CancellationToken,
 ) -> Result<(), SourceSelectionEvidenceError> {
@@ -2053,7 +2128,10 @@ fn validate_membership(
         .validate_named_identity()
         .map_err(changed_identity)?;
     let mut checkpoint_error = None;
-    let names = directory.read_immediate_names_bounded(expected.len().saturating_add(1), || {
+    let expected_count = expected
+        .len()
+        .saturating_add(extra.map_or(0, |members| members.len()));
+    let names = directory.read_immediate_names_bounded(expected_count.saturating_add(1), || {
         match selection_checkpoint(deadline, cancellation) {
             Ok(()) => Ok(()),
             Err(error) => {
@@ -2074,16 +2152,21 @@ fn validate_membership(
         ))
     })?;
     let mut observed = Vec::with_capacity(names.len());
+    let mut verified_extra = 0;
     for name in names {
         selection_checkpoint(deadline, cancellation)?;
-        let kind = match directory.retain_immediate_child_nofollow(&name) {
-            Ok(RetainedChildCapability::Directory(_)) => SelectionMemberKind::Directory,
-            Ok(RetainedChildCapability::RegularFile(_)) => SelectionMemberKind::RegularFile,
+        let (kind, identity) = match directory.retain_immediate_child_nofollow(&name) {
+            Ok(RetainedChildCapability::Directory(child)) => {
+                (SelectionMemberKind::Directory, Some(child.identity()))
+            }
+            Ok(RetainedChildCapability::RegularFile(child)) => {
+                (SelectionMemberKind::RegularFile, Some(child.identity()))
+            }
             Ok(RetainedChildCapability::ReparsePoint | RetainedChildCapability::Unsupported) => {
-                SelectionMemberKind::ReparseOrUnsupported
+                (SelectionMemberKind::ReparseOrUnsupported, None)
             }
             Err(error) if open_error_is_wrong_kind(&error) => {
-                SelectionMemberKind::ReparseOrUnsupported
+                (SelectionMemberKind::ReparseOrUnsupported, None)
             }
             Err(error) => {
                 return Err(SourceSelectionEvidenceError::changed(format!(
@@ -2091,9 +2174,20 @@ fn validate_membership(
                 )));
             }
         };
+        if let Some(&(expected_kind, expected_identity)) =
+            extra.and_then(|members| members.get(&name))
+        {
+            if kind != expected_kind || identity != Some(expected_identity) {
+                return Err(SourceSelectionEvidenceError::changed(
+                    "project source-map publication entry changed",
+                ));
+            }
+            verified_extra += 1;
+            continue;
+        }
         observed.push(SelectionMember { name, kind });
     }
-    if observed == expected {
+    if observed == expected && verified_extra == extra.map_or(0, |members| members.len()) {
         directory
             .validate_named_identity()
             .map_err(changed_identity)
@@ -2433,6 +2527,71 @@ pub(crate) mod tests {
             );
         }
         assert_eq!(pass.usage.exact_retained_bytes, bytes.len());
+    }
+
+    /// rule: INV.APP.RETAINED-SOURCE-SELECTION-FINALITY
+    #[test]
+    fn published_root_membership_accepts_only_the_exact_journal_entries() {
+        use std::ffi::OsStr;
+
+        let root = tempfile::tempdir().unwrap();
+        let selected = root.path().join("selected");
+        std::fs::create_dir_all(selected.join("Payload")).unwrap();
+        write(&selected.join("Owner.xml"), b"postimage");
+        write(&selected.join(".unica-apply-known"), b"preimage");
+        let directory =
+            RetainedDirectoryCapability::open(&selected.canonicalize().unwrap()).unwrap();
+        let expected = [SelectionMember {
+            name: OsString::from("Owner.xml"),
+            kind: SelectionMemberKind::RegularFile,
+        }];
+        let RetainedChildCapability::Directory(payload) = directory
+            .retain_immediate_child_nofollow(OsStr::new("Payload"))
+            .unwrap()
+        else {
+            panic!("expected published payload")
+        };
+        let RetainedChildCapability::RegularFile(recovery) = directory
+            .retain_immediate_child_nofollow(OsStr::new(".unica-apply-known"))
+            .unwrap()
+        else {
+            panic!("expected journal-owned preimage")
+        };
+        let additions = PublishedRootMembers::from([
+            (
+                OsString::from("Payload"),
+                (SelectionMemberKind::Directory, payload.identity()),
+            ),
+            (
+                OsString::from(".unica-apply-known"),
+                (SelectionMemberKind::RegularFile, recovery.identity()),
+            ),
+        ]);
+        drop(recovery);
+        let verify = || {
+            validate_membership(
+                &directory,
+                &expected,
+                Some(&additions),
+                ProviderDeadline::no_deadline(),
+                &CancellationToken::default(),
+            )
+        };
+        assert!(verify().is_ok());
+        let foreign = selected.join(".unica-apply-foreign");
+        write(&foreign, b"a file outside the journal");
+        assert_eq!(
+            verify().unwrap_err().kind(),
+            SourceSelectionEvidenceErrorKind::Changed
+        );
+        std::fs::remove_file(foreign).unwrap();
+        let recovery = selected.join(".unica-apply-known");
+        std::fs::rename(&recovery, root.path().join("displaced-recovery")).unwrap();
+        write(&recovery, b"preimage");
+        assert_eq!(
+            verify().unwrap_err().kind(),
+            SourceSelectionEvidenceErrorKind::Changed
+        );
     }
 
     #[test]

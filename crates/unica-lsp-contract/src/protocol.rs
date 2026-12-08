@@ -182,7 +182,16 @@ pub enum V5LspCall {
     Completion {
         uri: String,
         position: V5LspPosition,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locale: Option<V5LspLocale>,
     },
+    #[serde(rename = "textDocument/signatureHelp")]
+    SignatureHelp {
+        uri: String,
+        position: V5LspPosition,
+    },
+    #[serde(rename = "textDocument/semanticTokens/full")]
+    SemanticTokens { uri: String },
     /// Описание элемента, который служба выдала в `Completion`.
     #[serde(rename = "completionItem/resolve")]
     CompletionResolve { item: Box<V5LspCompletionItem> },
@@ -201,6 +210,8 @@ impl V5LspCall {
             | Self::References { uri, .. }
             | Self::Diagnostic { uri }
             | Self::Completion { uri, .. }
+            | Self::SignatureHelp { uri, .. }
+            | Self::SemanticTokens { uri }
             | Self::TextDocumentContent { uri } => Some(uri),
             Self::CompletionResolve { item } => item.data.as_ref().map(|data| data.uri.as_str()),
         }
@@ -254,12 +265,17 @@ pub enum V5LspNotification {
     },
     #[serde(rename = "textDocument/didClose")]
     DidClose { uri: String },
+    #[serde(rename = "workspace/didChangeWatchedFiles")]
+    ProjectDeclarationChanged { uri: String },
 }
 
 impl V5LspNotification {
     pub fn document_uri(&self) -> &str {
         match self {
-            Self::DidOpen { uri, .. } | Self::DidChange { uri, .. } | Self::DidClose { uri } => uri,
+            Self::DidOpen { uri, .. }
+            | Self::DidChange { uri, .. }
+            | Self::DidClose { uri }
+            | Self::ProjectDeclarationChanged { uri } => uri,
         }
     }
 
@@ -271,7 +287,9 @@ impl V5LspNotification {
             Self::DidOpen { language_id, .. } => {
                 validate_short_text(language_id, MAX_LSP_LANGUAGE_ID_BYTES, "v5 lsp language id")
             }
-            Self::DidChange { .. } | Self::DidClose { .. } => Ok(()),
+            Self::DidChange { .. }
+            | Self::DidClose { .. }
+            | Self::ProjectDeclarationChanged { .. } => Ok(()),
         }
     }
 }
@@ -292,6 +310,9 @@ impl fmt::Debug for V5LspNotification {
                 .field("changes", &changes.len())
                 .finish_non_exhaustive(),
             Self::DidClose { .. } => formatter.write_str("V5LspDidClose"),
+            Self::ProjectDeclarationChanged { .. } => {
+                formatter.write_str("V5LspProjectDeclarationChanged")
+            }
         }
     }
 }
@@ -323,6 +344,10 @@ pub struct V5LspCapabilities {
     /// `textDocument/completion` и `completionItem/resolve`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub completion: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub signature_help: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub semantic_tokens: bool,
     /// `workspace/textDocumentContent` для адресов `unica://`.
     pub text_document_content: bool,
 }
@@ -339,8 +364,43 @@ impl V5LspCapabilities {
         references: false,
         diagnostics: false,
         completion: false,
+        signature_help: false,
+        semantic_tokens: false,
         text_document_content: false,
     };
+}
+
+/// Token indexes are positions in this public LSP legend.
+pub const SEMANTIC_TOKEN_TYPES: [&str; 11] = [
+    "namespace",
+    "type",
+    "parameter",
+    "variable",
+    "property",
+    "method",
+    "keyword",
+    "modifier",
+    "comment",
+    "string",
+    "number",
+];
+pub const SEMANTIC_TOKEN_MODIFIERS: [&str; 1] = ["declaration"];
+
+/// Index of a token type in SEMANTIC_TOKEN_TYPES.
+#[derive(Clone, Copy, Debug)]
+#[repr(u32)]
+pub enum SemanticTokenType {
+    Namespace,
+    Type,
+    Parameter,
+    Variable,
+    Property,
+    Method,
+    Keyword,
+    Modifier,
+    Comment,
+    String,
+    Number,
 }
 
 /// Чем стала одна рабочая папка соединения: пространством адресов
@@ -450,11 +510,33 @@ pub struct V5LspTextEdit {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct V5LspCompletionData {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform_owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied_owner: Option<String>,
     pub uri: String,
     pub method: String,
     /// Общий модуль, который экспортирует метод; иначе метод самого модуля.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub common_module: Option<String>,
+}
+
+/// Supported primary languages from the LSP client's initialize locale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum V5LspLocale {
+    Ru,
+    En,
+}
+
+/// Стабильная группа выдачи и объяснение для приглушённого кандидата.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct V5LspCompletionRecommendation {
+    pub group: u8,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 /// Элемент дополнения.
@@ -464,6 +546,8 @@ pub struct V5LspCompletionItem {
     pub label: String,
     pub kind: V5LspCompletionKind,
     pub sort_text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommendation: Option<V5LspCompletionRecommendation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -528,6 +612,8 @@ pub enum V5LspOutcome {
     Hover {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         contents: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        range: Option<V5LspRange>,
     },
     /// Текст документа.
     Text {
@@ -542,6 +628,14 @@ pub enum V5LspOutcome {
     CompletionList {
         incomplete: bool,
         items: Vec<V5LspCompletionItem>,
+    },
+    /// Сигнатура вызова у курсора; None означает, что вызов не разрешён.
+    SignatureHelp {
+        signature: Option<V5LspSignature>,
+    },
+    /// Full semantic token list in LSP relative encoding.
+    SemanticTokens {
+        data: Vec<u32>,
     },
     /// Элемент с описанием.
     CompletionItem {
@@ -565,6 +659,14 @@ pub enum V5LspMessageLevel {
     Error,
     Warning,
     Info,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct V5LspSignature {
+    pub label: String,
+    pub parameters: Vec<String>,
+    pub active_parameter: usize,
 }
 
 /// Уведомление демона редактору.

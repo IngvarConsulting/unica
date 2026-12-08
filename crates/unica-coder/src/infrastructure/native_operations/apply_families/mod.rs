@@ -1,7 +1,8 @@
-use crate::domain::apply::SourceSetWriteSupport;
-
 mod borrow;
 mod compatibility_warnings;
+pub mod extension_update;
+mod source_creation;
+pub use source_creation::{plan_source_creation, stage_created_sources};
 pub(crate) mod dcs_mxl;
 pub(crate) mod form_resource;
 #[cfg(any(test, feature = "test-support"))]
@@ -62,6 +63,11 @@ fn refuse_targets_outside_writable_profile(
     binding: &ProviderRootBinding,
     staged: &mut ApplyStagedState,
 ) -> Result<(), ApplyPlanError> {
+    if binding.source_kind().is_external() {
+        // An external owner need not be named like its file. The staged
+        // external inventory proves the profile of every actual descriptor.
+        return Ok(());
+    }
     let at = request.at().to_string();
     let mut owner_chain = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -81,40 +87,47 @@ fn refuse_targets_outside_writable_profile(
         else {
             continue;
         };
-        if let Some(finding) =
-            crate::infrastructure::format_guard::classify_staged_platform_xml_root_in_set(
-                &relative,
-                &bytes,
-                binding.source_profile().serialization_format(),
-            )
-        {
-            let set_format = binding.source_profile().serialization_format();
-            // An older or mixed export the person may re-export in a writable
-            // format (INV.SOURCE.WRITABLE-PROFILE); other findings have no way out.
-            let reexport = match (finding.code, finding.actual.clone(), set_format) {
-                ("formatMigrationAvailable", Some(actual), _) => {
-                    Some(unica_source_contract::proposal::FormatReexportKind::Old { actual })
-                }
-                ("formatVersionMixed", Some(other), Some(set_format)) => {
-                    Some(unica_source_contract::proposal::FormatReexportKind::Mixed {
-                        set_format: set_format.to_string(),
-                        other,
-                    })
-                }
-                _ => None,
-            };
-            let error =
-                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, finding.message).at_path(at);
-            return Err(match reexport {
-                Some(kind) => {
-                    error.with_format_reexport(unica_source_contract::proposal::FormatReexport {
-                        source_set: binding.source_set_name().to_string(),
-                        kind,
-                    })
-                }
-                None => error,
-            });
-        }
+        let set_format = binding.source_profile().serialization_format();
+        let finding = crate::infrastructure::format_guard::classify_staged_platform_xml_root_in_set(
+            &relative, &bytes, set_format,
+        );
+        require_writable_root(finding, binding.source_set_name(), set_format, &at)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn require_writable_root(
+    finding: Option<crate::infrastructure::format_guard::StagedRootFormatFinding>,
+    source_set: &str,
+    set_format: Option<&str>,
+    at: &str,
+) -> Result<(), ApplyPlanError> {
+    if let Some(finding) = finding {
+        // An older or mixed export the person may re-export in a writable
+        // format (INV.SOURCE.WRITABLE-PROFILE); other findings have no way out.
+        let reexport = match (finding.code, finding.actual.clone(), set_format) {
+            ("formatMigrationAvailable", Some(actual), _) => {
+                Some(unica_source_contract::proposal::FormatReexportKind::Old { actual })
+            }
+            ("formatVersionMixed", Some(other), Some(set_format)) => {
+                Some(unica_source_contract::proposal::FormatReexportKind::Mixed {
+                    set_format: set_format.to_string(),
+                    other,
+                })
+            }
+            _ => None,
+        };
+        let error =
+            ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, finding.message).at_path(at);
+        return Err(match reexport {
+            Some(kind) => {
+                error.with_format_reexport(unica_source_contract::proposal::FormatReexport {
+                    source_set: source_set.to_string(),
+                    kind,
+                })
+            }
+            None => error,
+        });
     }
     Ok(())
 }
@@ -254,10 +267,17 @@ fn refuse_targets_on_locked_vendor_objects(
 ) -> Result<Vec<GateWarning>, ApplyPlanError> {
     let policy = admission.support_policy_mode();
     let mut warnings = Vec::new();
-    for (target, removes) in gate_targets(request, binding) {
-        warnings.extend(refuse_target_on_locked_vendor_object(
-            target, removes, policy, binding, staged,
-        )?);
+    for target in gate_targets(request, binding) {
+        if let Some(mut warning) = refuse_target_on_locked_vendor_object(
+            target.at,
+            target.removes,
+            policy,
+            binding.source_kind(),
+            &mut staged.proposal(),
+        )? {
+            warning.operation_indices = target.operation_indices;
+            warnings.push(warning);
+        }
     }
     Ok(warnings)
 }
@@ -273,8 +293,14 @@ fn locks_on_targets(
 ) -> Result<Vec<SupportLock>, ApplyPlanError> {
     let policy = admission.support_policy_mode();
     let mut locks = Vec::new();
-    for (target, removes) in gate_targets(request, binding) {
-        match refuse_target_on_locked_vendor_object(target, removes, policy, binding, staged) {
+    for target in gate_targets(request, binding) {
+        match refuse_target_on_locked_vendor_object(
+            target.at,
+            target.removes,
+            policy,
+            binding.source_kind(),
+            &mut staged.proposal(),
+        ) {
             Ok(_) => {}
             Err(error) => match error.support_lock() {
                 Some(lock) => locks.push(lock.clone()),
@@ -285,22 +311,47 @@ fn locks_on_targets(
     Ok(locks)
 }
 
+struct GateTarget<'a> {
+    at: &'a unica_address::address::QualifiedAddress,
+    removes: bool,
+    operation_indices: Option<Vec<usize>>,
+}
+
 /// The targets the gate checks: every operation answers for its own target,
 /// since an `args.at` below the request's node may sit under a node with its
 /// own `locked` record; with whether an operation removes it.
 fn gate_targets<'a>(
     request: &'a ApplyRequest,
     binding: &ProviderRootBinding,
-) -> Vec<(&'a unica_address::address::QualifiedAddress, bool)> {
-    let mut targets: Vec<(&unica_address::address::QualifiedAddress, bool)> = Vec::new();
-    for operation in request.ops() {
+) -> Vec<GateTarget<'a>> {
+    let mut targets: Vec<GateTarget<'_>> = Vec::new();
+    for (index, operation) in request.ops().iter().enumerate() {
         if changes_support_state(operation.name(), Some(operation.at()), binding) {
             continue;
         }
         let removes = removes_support_node(operation.name(), operation.at());
-        match targets.iter_mut().find(|(at, _)| *at == operation.at()) {
-            Some((_, target_removes)) => *target_removes |= removes,
-            None => targets.push((operation.at(), removes)),
+        match targets
+            .iter_mut()
+            .find(|target| target.at == operation.at())
+        {
+            Some(target) => {
+                target.removes |= removes;
+                if let Some(indices) = &mut target.operation_indices {
+                    indices.push(index);
+                }
+            }
+            None => targets.push(GateTarget {
+                at: operation.at(),
+                removes,
+                operation_indices: operation
+                    .at()
+                    .segments()
+                    .first()
+                    .is_some_and(|segment| {
+                        segment.kind() == unica_address::address::NodeKind::ExternalDataSource
+                    })
+                    .then(|| vec![index]),
+            }),
         }
     }
     targets
@@ -335,6 +386,9 @@ struct GateWarning {
     /// The paths of a locked node below its owner: the warning stands only
     /// when the plan changes one of them. `None`: any change of the plan.
     scope: Option<Vec<std::path::PathBuf>>,
+    /// External-source nodes can share a descriptor. Require an effect of
+    /// an operation checked for this target even if another target edits it.
+    operation_indices: Option<Vec<usize>>,
 }
 
 /// The gate's warnings that the plan's changes bear out, one per node: a
@@ -343,16 +397,34 @@ struct GateWarning {
 fn planned_gate_warnings(
     warnings: Vec<GateWarning>,
     changed: &[unica_source_contract::proposal::StagedApplyChange],
+    provisional: &[ProvisionalApplyEffect],
 ) -> Vec<serde_json::Value> {
     let mut kept: Vec<serde_json::Value> = Vec::new();
-    for GateWarning { warning, scope } in warnings {
-        let touched = match &scope {
-            None => !changed.is_empty(),
-            Some(scope) => changed.iter().any(|change| {
-                scope
-                    .iter()
-                    .any(|path| change.relative_path.starts_with(path))
-            }),
+    if warnings.is_empty() || changed.is_empty() {
+        return kept;
+    }
+    let changed_paths: std::collections::BTreeSet<_> = changed
+        .iter()
+        .map(|change| change.relative_path.as_path())
+        .collect();
+    for GateWarning {
+        warning,
+        scope,
+        operation_indices,
+    } in warnings
+    {
+        let in_scope = |candidate: &std::path::Path| {
+            scope
+                .as_ref()
+                .is_none_or(|paths| paths.iter().any(|path| candidate.starts_with(path)))
+        };
+        let touched = match operation_indices {
+            None => changed_paths.iter().any(|path| in_scope(path)),
+            Some(indices) => provisional
+                .iter()
+                .filter(|effect| indices.contains(&effect.operation_index()))
+                .flat_map(ProvisionalApplyEffect::paths)
+                .any(|path| in_scope(path) && changed_paths.contains(path.as_path())),
         };
         if touched && !kept.iter().any(|seen| seen["at"] == warning["at"]) {
             kept.push(warning);
@@ -367,8 +439,8 @@ fn refuse_target_on_locked_vendor_object(
     target: &unica_address::address::QualifiedAddress,
     removes: bool,
     policy: unica_source_contract::proposal::SupportPolicyMode,
-    binding: &ProviderRootBinding,
-    staged: &mut ApplyStagedState,
+    source_kind: SourceSetKind,
+    staged: &mut unica_source_contract::proposal::ApplyProposal<'_>,
 ) -> Result<Option<GateWarning>, ApplyPlanError> {
     use unica_source_contract::proposal::SupportPolicyMode;
 
@@ -388,7 +460,7 @@ fn refuse_target_on_locked_vendor_object(
     let staged = std::cell::RefCell::new(staged);
     let facts = support_gate_facts(
         target,
-        binding.source_kind(),
+        source_kind,
         // `off` asks only whether the marker can be read: no child listing.
         removes && policy != SupportPolicyMode::Off,
         &mut |relative| staged.borrow_mut().read(relative),
@@ -406,7 +478,7 @@ fn refuse_target_on_locked_vendor_object(
     if let Some(unreadable) = facts.unreadable {
         let reason = unreadable.reason;
         if policy == SupportPolicyMode::Warn {
-            let owner = support_owner_relative(target, binding.source_kind())
+            let owner = support_owner_relative(target, source_kind)
                 .map_or_else(|| "Configuration".to_string(), |(owner, _)| owner);
             return Ok(Some(GateWarning {
                 warning: support_locked(
@@ -414,6 +486,7 @@ fn refuse_target_on_locked_vendor_object(
                     format!("{reason}; the project support policy `warn` permits this edit"),
                 ),
                 scope: None,
+                operation_indices: None,
             }));
         }
         if !unreadable.marker {
@@ -480,6 +553,7 @@ fn refuse_target_on_locked_vendor_object(
         return Ok(Some(GateWarning {
             warning: support_locked(&lock.owner, message),
             scope: lock.scope,
+            operation_indices: None,
         }));
     }
     let mut error = ApplyPlanError::new(ApplyPlanErrorKind::InvalidState, message)
@@ -487,7 +561,7 @@ fn refuse_target_on_locked_vendor_object(
         .with_support_lock(support_lock);
     if lock.kind == SupportLockKind::ObjectLocked
         && lock.owner == "Configuration"
-        && binding.source_kind() == SourceSetKind::Configuration
+        && source_kind == SourceSetKind::Configuration
     {
         error = error.with_next(serde_json::json!({
             "tool": "unica.apply",
@@ -499,6 +573,34 @@ fn refuse_target_on_locked_vendor_object(
         }));
     }
     Err(error)
+}
+
+/// A rename also changes nodes found during its reference scan. Check their
+/// actual addresses against the same support policy before staging any edits.
+pub(crate) fn check_rename_support(
+    target: &unica_address::address::QualifiedAddress,
+    include_owned_nodes: bool,
+    policy: unica_source_contract::proposal::SupportPolicyMode,
+    source_kind: SourceSetKind,
+    staged: &mut unica_source_contract::proposal::ApplyProposal<'_>,
+) -> Result<Option<serde_json::Value>, ApplyPlanError> {
+    refuse_target_on_locked_vendor_object(target, include_owned_nodes, policy, source_kind, staged)
+        .map(|warning| warning.map(|warning| warning.warning))
+        .map_err(|error| {
+            if error.support_lock().is_some() || error.support_state_unreadable() {
+                // A lock discovered during scanning does not occur in the
+                // caller's target list for the interactive retry protocol.
+                let next = error.next().cloned();
+                let mut refusal = ApplyPlanError::new(error.kind(), error.to_string())
+                    .at_path(target.to_string());
+                if let Some(next) = next {
+                    refusal = refusal.with_next(next);
+                }
+                refusal
+            } else {
+                error
+            }
+        })
 }
 
 /// Reads one source file relative to the source root: `None` when absent.
@@ -579,6 +681,9 @@ pub(crate) fn support_gate_facts<E>(
         lock: None,
         unreadable: None,
     };
+    if source_kind.is_external() {
+        return Ok(free(None, None));
+    }
     let source_set = at.source_set();
     let marker = read(std::path::Path::new("Ext/ParentConfigurations.bin"))?;
     let state = match parse_support_state_strict_bytes(marker.as_deref()) {
@@ -635,7 +740,23 @@ pub(crate) fn support_gate_facts<E>(
     let Some(bytes) = read(&owner_relative)? else {
         return Ok(free(marker, None));
     };
-    let owner_uuid = if owner == "Configuration" && source_kind == SourceSetKind::Configuration {
+    let external_path = if at.segments().first().is_some_and(|segment| {
+        segment.kind() == unica_address::address::NodeKind::ExternalDataSource
+    }) {
+        Some(support_records_on_path(
+            at,
+            &owner,
+            &owner_relative,
+            &bytes,
+            &state,
+            read,
+        )?)
+    } else {
+        None
+    };
+    let owner_uuid = if let Some(path) = &external_path {
+        path.owner_uuid.clone()
+    } else if owner == "Configuration" && source_kind == SourceSetKind::Configuration {
         configuration_support_uuid(&bytes)
     } else {
         support_root_uuid_from_bytes(&bytes)
@@ -651,7 +772,9 @@ pub(crate) fn support_gate_facts<E>(
             node_rule: None,
             lock: None,
             unreadable: Some(SupportUnreadable {
-                reason: format!("the descriptor of `{source_set}:{owner}` names no uuid, so its vendor support rule cannot be read"),
+                reason: external_path.and_then(|path| path.unreadable).unwrap_or_else(|| {
+                    format!("the descriptor of `{source_set}:{owner}` names no uuid, so its vendor support rule cannot be read")
+                }),
                 marker: false,
             }),
         });
@@ -720,7 +843,10 @@ pub(crate) fn support_gate_facts<E>(
     }
     // A node under the owner with its own record answers for itself too:
     // the first `locked` record on the path closes the target.
-    let path = support_records_on_path(at, &owner, &owner_relative, &bytes, &state, read)?;
+    let path = match external_path {
+        Some(path) => path,
+        None => support_records_on_path(at, &owner, &owner_relative, &bytes, &state, read)?,
+    };
     if support_rule == Some(0) {
         let subject = if owner == "Configuration" {
             "has its own vendor support rule `locked`"
@@ -796,6 +922,19 @@ pub(crate) fn support_gate_facts<E>(
             return Ok(facts);
         }
     }
+    if let Some(reason) = path.unreadable {
+        return Ok(SupportGateFacts {
+            marker,
+            owner_rule: support_rule,
+            owner_uuid_missing,
+            node_rule: path.node_rule,
+            lock: None,
+            unreadable: Some(SupportUnreadable {
+                reason,
+                marker: false,
+            }),
+        });
+    }
     let mut facts = free(marker, support_rule);
     facts.node_rule = path.node_rule;
     Ok(facts)
@@ -803,6 +942,8 @@ pub(crate) fn support_gate_facts<E>(
 
 /// The own support records on the path from the owner to `at`.
 struct PathRecords {
+    /// The strictly identified owner, when the path has an external source root.
+    owner_uuid: Option<String>,
     /// The first node (owner excluded) whose own record is `locked`, with
     /// the source paths that hold it.
     locked: Option<(String, Vec<std::path::PathBuf>)>,
@@ -811,6 +952,8 @@ struct PathRecords {
     /// `at` itself when the walk reaches it below the owner: where the nodes
     /// under it are described.
     reached: Option<ReachedNode>,
+    /// A registered descendant exists but its exact UUID cannot be proved.
+    unreadable: Option<String>,
 }
 
 /// A node below the owner that the walk reached, and the descriptor that
@@ -849,15 +992,45 @@ fn support_records_on_path<E>(
     use unica_metadata_designer::support::support_root_uuid_from_bytes;
 
     let mut records = PathRecords {
+        owner_uuid: None,
         locked: None,
         node_rule: None,
         reached: None,
+        unreadable: None,
     };
     let segments = at.segments();
     let Some(first) = segments.first() else {
         return Ok(records);
     };
     if first.kind() == NodeKind::Configuration || !first.kind().is_metadata_kind() {
+        return Ok(records);
+    }
+    if first.kind() == NodeKind::ExternalDataSource {
+        let path = unica_metadata_designer::external_data_source_support::walk(
+            at,
+            owner_relative,
+            owner_bytes,
+            read,
+        )?;
+        records.owner_uuid = path.nodes.first().map(|root| root.uuid.clone());
+        let logical = at.logical_path();
+        // Scope the warning to the checked target's physical files. A locked
+        // cube covers a dimension table, without covering a sibling target.
+        let mut scope = path.nodes.last().map(|target| {
+            std::iter::once(target.descriptor.clone())
+                .chain(target.directory.clone())
+                .collect::<Vec<_>>()
+        });
+        for node in path.nodes.into_iter().skip(1) {
+            let rule = state.object_rule(&node.uuid);
+            if node.logical == logical {
+                records.node_rule = rule;
+            }
+            if rule == Some(0) && records.locked.is_none() {
+                records.locked = scope.take().map(|scope| (node.logical, scope));
+            }
+        }
+        records.unreadable = path.unreadable;
         return Ok(records);
     }
     let mut node = owner.to_string();
@@ -1021,6 +1194,7 @@ pub(crate) fn support_owner_relative(
 ) -> Option<(String, std::path::PathBuf)> {
     use unica_address::address::NodeKind;
     use unica_address::source_target::MetadataAddress;
+    use unica_metadata::applicability::object_copy_collection;
     use unica_source_designer::layout::metadata_descriptor_relative;
 
     let segments = at.segments();
@@ -1029,7 +1203,13 @@ pub(crate) fn support_owner_relative(
         source_kind,
         SourceSetKind::Configuration | SourceSetKind::Extension
     );
-    if owner.kind() == NodeKind::Configuration || !owner.kind().is_metadata_kind() {
+    // A copy writes the configuration registration and reads the source object.
+    let copy_collection =
+        source_kind == SourceSetKind::Configuration && object_copy_collection(segments).is_some();
+    if copy_collection
+        || owner.kind() == NodeKind::Configuration
+        || !owner.kind().is_metadata_kind()
+    {
         return root_owned.then(|| {
             (
                 "Configuration".to_string(),
@@ -1158,8 +1338,6 @@ fn batch_effects_as_provisional(
         .collect()
 }
 
-/// Политику записи семейства задаёт `SourceSetWriteSupport`; предварительная
-/// проверка `apply`, планировщик и словарь `can` спрашивают одного владельца.
 /// Запись реестра для вызова: общее имя (`attribute.add` и `command.add`
 /// объекта и формы, #1465) выбирает её адрес вызова, как предварительная
 /// проверка `apply`.
@@ -1189,8 +1367,9 @@ fn validate_platform_xml_binding(
         binding.source_format(),
         binding.source_profile(),
     );
-    let writes = crate::application::v13::apply::dispatch_family(operation)
-        .is_none_or(|family| traits.writes(family));
+    let writes = crate::domain::apply::operation_registry()
+        .lookup(operation)
+        .is_none_or(|descriptor| descriptor.accepts_source(traits));
     if !writes {
         return Err(ApplyPlanError::new(
             ApplyPlanErrorKind::ProviderUnavailable,
@@ -1251,9 +1430,31 @@ fn parse_apply_operation(
     if crate::application::v13::apply::dispatch_family(operation.name()).is_none() {
         return Err(hidden_apply_family_unimplemented(op_index));
     }
+    refuse_kind_outside_line(op_index, operation, binding)?;
     refuse_misplaced_operation(op_index, operation, binding)?;
     refuse_inherited_content(op_index, operation, binding)?;
     parse_family_operation(op_index, operation, binding)
+}
+
+/// An operation whose address names a top-level kind the set's platform line
+/// does not have is refused with the kind's line and the set's, not as
+/// a missing object (INV.SOURCE.PROFILE-CAPABILITIES).
+fn refuse_kind_outside_line(
+    op_index: usize,
+    operation: &crate::domain::apply::ApplyOp,
+    binding: &ProviderRootBinding,
+) -> Result<(), ApplyPlanError> {
+    let Some(kind) = operation.at().segments().first() else {
+        return Ok(());
+    };
+    match unica_metadata::kind_line_refusal(
+        kind.kind().as_str(),
+        binding.source_profile().semantic_line(),
+    ) {
+        Some(reason) => Err(ApplyPlanError::new(ApplyPlanErrorKind::BadValue, reason)
+            .at_path(format!("ops[{op_index}].args.at"))),
+        None => Ok(()),
+    }
 }
 
 /// Содержимое заимствованного объекта, которого расширение не несёт
@@ -1826,6 +2027,7 @@ pub fn plan_hidden_v13_apply(
             support: Vec::new(),
             remove_support: false,
         },
+        None,
     )
 }
 
@@ -1856,6 +2058,7 @@ pub fn plan_hidden_v13_apply_with_person_chosen_support(
             support: vec![change],
             remove_support: false,
         },
+        None,
     )
 }
 
@@ -1887,8 +2090,9 @@ pub fn plan_hidden_v13_apply_with_person_choices(
     binding: &ProviderRootBinding,
     admission: &ApplyAdmission,
     chosen: PersonChosenChanges<'_>,
+    observe_removal_scan: Option<&dyn Fn(usize, usize)>,
 ) -> Result<(ApplyStagedState, PlannedApplyEffects), ApplyPlanError> {
-    plan_apply(request, binding, admission, chosen)
+    plan_apply(request, binding, admission, chosen, observe_removal_scan)
 }
 
 fn plan_apply(
@@ -1896,6 +2100,7 @@ fn plan_apply(
     binding: &ProviderRootBinding,
     admission: &ApplyAdmission,
     chosen: PersonChosenChanges<'_>,
+    observe_removal_scan: Option<&dyn Fn(usize, usize)>,
 ) -> Result<(ApplyStagedState, PlannedApplyEffects), ApplyPlanError> {
     let PersonChosenChanges {
         mode_raise,
@@ -1909,13 +2114,41 @@ fn plan_apply(
         .map(|(op_index, operation)| parse_apply_operation(op_index, operation, binding))
         .collect::<Result<Vec<_>, ApplyPlanError>>()?;
 
+    if binding.source_kind().is_external()
+        && parsed
+            .iter()
+            .any(|operation| matches!(operation, ParsedApplyOperation::Code(_)))
+    {
+        if let Some(index) = parsed
+            .iter()
+            .position(|operation| !matches!(operation, ParsedApplyOperation::Code(_)))
+        {
+            return Err(ApplyPlanError::new(
+                ApplyPlanErrorKind::BadValue,
+                "an external module edit must have a separate apply plan",
+            )
+            .at_path(format!("ops[{index}].op")));
+        }
+        if mode_raise.is_some() || !chosen_support.is_empty() || remove_support {
+            return Err(ApplyPlanError::new(
+                ApplyPlanErrorKind::BadValue,
+                "an external module edit cannot change configuration or support settings",
+            )
+            .at_path("ops"));
+        }
+    }
+
     let mut staged = admission
         .staged_state()
         .map_err(|error| ApplyPlanError::staging(error, "ops"))?;
     // A set older than the oldest editable compatibility mode is read-only.
-    let configuration = staged
-        .read(std::path::Path::new("Configuration.xml"))
-        .map_err(|error| ApplyPlanError::staging(error, request.at().to_string()))?;
+    let configuration = if binding.source_kind().is_external() {
+        None
+    } else {
+        staged
+            .read(std::path::Path::new("Configuration.xml"))
+            .map_err(|error| ApplyPlanError::staging(error, request.at().to_string()))?
+    };
     let mode_check = unica_source_designer::extension_mode::refuse_edit_below_minimum_mode(
         configuration.as_deref(),
         binding.source_kind(),
@@ -1947,6 +2180,17 @@ fn plan_apply(
         }
     }
     refuse_targets_outside_writable_profile(request, binding, &mut staged)?;
+    if request.ops().len() > 1
+        && request.ops().iter().any(|op| {
+            op.name() == unica_metadata::apply_operations::MetadataOperation::ObjectRename.name()
+        })
+    {
+        return Err(ApplyPlanError::new(
+            ApplyPlanErrorKind::BadValue,
+            "preview object.rename separately so its dependency scan covers the complete change",
+        )
+        .at_path("ops"));
+    }
     let gate = refuse_targets_on_locked_vendor_objects(request, binding, admission, &mut staged);
     let gate = match gate {
         // The person takes the configuration off support: its unreadable
@@ -2096,6 +2340,7 @@ fn plan_apply(
             _ => None,
         }),
     );
+    let first_request_effect = chosen_planned.len();
     let mut provisional = chosen_planned;
     let mut code_support_warnings = Vec::new();
     let mut xdto_validation = unica_xdto_designer::planner::XdtoValidationLedger::default();
@@ -2163,18 +2408,11 @@ fn plan_apply(
                     .into_iter()
                     .map(|change| change.relative_path)
                     .collect::<Vec<_>>();
-                let authority = admission.metadata_planning_authority(binding)?;
+                let authority = admission.event_planning_authority(binding)?;
                 let planned =
                     crate::infrastructure::native_operations::event_implementation::plan_event_implement_batch(
                         &mut staged.proposal(),
-                        authority.source_set_name(),
-                        authority.source_kind(),
-                        crate::domain::source_capabilities::bsl_profile_for_source(
-                            authority.source_profile(),
-                        )
-                        .expect(
-                            "an issued metadata authority has the exact writable source profile",
-                        ),
+                        &authority,
                         &operations,
                         cursor,
                     )?;
@@ -2208,9 +2446,27 @@ fn plan_apply(
                         _ => unreachable!("the selected run is metadata-only"),
                     })
                     .collect::<Vec<_>>();
-                let authority = admission.metadata_planning_authority(binding)?;
-                let planned =
-                    unica_metadata_designer::planner::plan_metadata_batch(&crate::infrastructure::native_operations::meta::template_source::MetadataPlanningReadAdapter::new(&authority),unica_metadata_designer::planner::TemplateSeedEmitter(unica_templates_designer::mxl_root::empty_spreadsheet_document_xml),&mut staged.proposal(), &authority, &operations, &code_type_plan)?;
+                let authority = if binding.source_kind().is_external()
+                    && operations
+                        .iter()
+                        .all(|operation| operation.operation().edits_external_members())
+                {
+                    admission.external_members_planning_authority(binding)?
+                } else {
+                    admission.metadata_planning_authority(binding)?
+                };
+                let source = crate::infrastructure::native_operations::meta::template_source::MetadataPlanningReadAdapter::new(&authority)
+                    .with_removal_scan_observer(observe_removal_scan);
+                let planned = unica_metadata_designer::planner::plan_metadata_batch(
+                    &source,
+                    unica_metadata_designer::planner::TemplateSeedEmitter(
+                        unica_templates_designer::mxl_root::empty_spreadsheet_document_xml,
+                    ),
+                    &mut staged.proposal(),
+                    &authority,
+                    &operations,
+                    &code_type_plan,
+                )?;
                 provisional.extend(planned);
             }
             ParsedApplyOperation::FormResource(_) => {
@@ -2221,7 +2477,11 @@ fn plan_apply(
                         _ => unreachable!("the selected run is form/resource-only"),
                     })
                     .collect::<Vec<_>>();
-                let authority = admission.form_resource_planning_authority(binding)?;
+                let authority = if binding.source_kind().is_external() {
+                    admission.external_form_add_planning_authority(binding)?
+                } else {
+                    admission.form_resource_planning_authority(binding)?
+                };
                 let planned = form_resource::plan_form_resource_batch(
                     &mut staged.proposal(),
                     &authority,
@@ -2321,11 +2581,17 @@ fn plan_apply(
         binding.source_kind(),
     )?;
     let legacy_inline = collapse_legacy_inline_registrations(&mut staged, binding)?;
-    let mut effects = reconcile_effects(staged.planned_changes(), provisional);
+    let changed = staged.planned_changes();
+    let gate_warnings = planned_gate_warnings(
+        support_warning,
+        &changed,
+        &provisional[first_request_effect..],
+    );
+    let mut effects = reconcile_effects(changed, provisional);
     // A plan whose operations cancel out edits nothing protected. The gate's
     // warnings go first: a module whose own owner is the locked node then
     // reports it once.
-    for warning in planned_gate_warnings(support_warning, &staged.planned_changes()) {
+    for warning in gate_warnings {
         effects.push_warning(warning);
     }
     for warning in code_support_warnings {

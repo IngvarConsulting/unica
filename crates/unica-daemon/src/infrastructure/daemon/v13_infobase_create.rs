@@ -3,8 +3,8 @@
 //! силами `v8-runner infobase create` (A-3 зонтика #871). Пара к `infobase.restore`: тот
 //! наполняет базу из DT, этот заводит новую.
 //!
-//! Аргументов нет: соединение задаёт проектный файл, и словарь его не
-//! принимает — как у выгрузок. Превью зовёт `infobase create --dry-run` и читает шаги
+//! Соединение задаёт проектный файл. Явные файловые режимы в `file`
+//! создают пустую базу либо загружают готовый CF/DT. Превью зовёт `infobase create --dry-run` и читает шаги
 //! раннера по их статусам: базу можно создать только если шаг `infobase`
 //! запланирован. Существующую файловую базу раннер 0.15 отвергает отказом
 //! проверки с проваленным шагом `infobase` ещё в превью; это отказ до применения,
@@ -49,6 +49,8 @@ use unica_refusal::RefusalCode;
 use unica_source_contract::workspace::WorkspaceContext;
 use unica_work_control::cancellation::CancellationToken;
 
+mod file;
+
 pub(super) const OPERATION: &str = "infobase.create";
 /// Команда раннера: в командной строке два слова, в конверте — они же через
 /// пробел. `init` у раннера 0.12 — другая команда: она пишет проектный файл.
@@ -61,6 +63,7 @@ const EDT_STEP: &str = "edt_workspace";
 pub(super) struct PreparedInfobaseCreate {
     dry_run: bool,
     context: WorkspaceContext,
+    file: Option<file::Seed>,
     /// The call as made: a question about the busy infobase repeats it.
     call: Map<String, Value>,
 }
@@ -90,14 +93,7 @@ impl PreparedInfobaseCreate {
             .get("args")
             .and_then(Value::as_object)
             .ok_or_else(|| reject(RefusalCode::BadValue, "run args must be an object"))?;
-        // Соединение задаёт проектный файл: аргумент с соединением означал бы
-        // вторую правду о том, где база.
-        if let Some(unknown) = args.keys().next() {
-            return Err(reject(
-                RefusalCode::BadValue,
-                format!("infobase.create does not accept `{unknown}`: it takes no args, the connection comes from v8project.yaml"),
-            ));
-        }
+        let file = file::Seed::parse(args)?;
         let dry_run = arguments
             .get("dryRun")
             .and_then(Value::as_bool)
@@ -107,16 +103,30 @@ impl PreparedInfobaseCreate {
                     "infobase.create requires dryRun: true to preview or dryRun: false to execute",
                 )
             })?;
-        let context =
-            discover_workspace(Some(PathBuf::from(request.workspace_hint()))).map_err(|error| {
+        let mut context = discover_workspace(Some(PathBuf::from(request.workspace_hint())))
+            .map_err(|error| {
                 reject(
                     RefusalCode::ProviderUnavailable,
                     format!("workspace discovery failed: {error}"),
                 )
             })?;
+        if file.is_some() {
+            // The host may name the workspace through an alias. Bind the runner and
+            // the no-follow input reads to the same physical root.
+            context.workspace_root = unica_workspace::paths::normalize_path_identity(
+                &context.workspace_root,
+            )
+            .map_err(|_| {
+                reject(
+                    RefusalCode::InvalidState,
+                    "the selected workspace directory cannot be resolved",
+                )
+            })?;
+        }
         Ok(Self {
             dry_run,
             context,
+            file,
             call: request.arguments().clone(),
         })
     }
@@ -129,6 +139,15 @@ impl PreparedInfobaseCreate {
     }
 
     pub(super) fn execute(&self, cancellation: CancellationToken) -> DomainResult {
+        if self.file.is_some() {
+            // A wizard may have no XML. Persisting the source-derived platform line
+            // would change its profile and replace the runner's platform selection.
+            return execute_with_runner(
+                self,
+                &super::runner::PinnedRunner::default(),
+                cancellation,
+            );
+        }
         let result = super::runner::with_bundled_runner(
             &self.context.workspace_root,
             &self.context.cwd,
@@ -241,6 +260,9 @@ fn execute_with_resolved_runner(
             RefusalCode::Cancelled,
             "infobase.create cancelled before preflight",
         );
+    }
+    if let Some(seed) = &prepared.file {
+        return seed.execute(prepared, runner, tool, &cancellation);
     }
     // «Создать свою базу» (вопрос `infobase.another_copy`): сначала раннер
     // объявляет этой копии свою базу в местном слое, затем она создаётся как
@@ -769,6 +791,23 @@ fn invoke_runner(
         Pass::Preview { recreate } => (true, recreate),
         Pass::Apply { recreate } => (false, recreate),
     };
+    let flags = if recreate {
+        vec!["--recreate".to_owned()]
+    } else {
+        Vec::new()
+    };
+    let output = run_create(prepared, tool, runner, cancellation, &flags, dry_run)?;
+    parse_runner_output(output, contents)
+}
+
+fn run_create(
+    prepared: &PreparedInfobaseCreate,
+    tool: &BundledTool,
+    runner: &dyn ProcessRunner,
+    cancellation: &CancellationToken,
+    flags: &[String],
+    dry_run: bool,
+) -> Result<ProcessOutput, DomainResult> {
     if cancellation.is_cancelled() {
         return Err(reject(
             RefusalCode::Cancelled,
@@ -785,14 +824,15 @@ fn invoke_runner(
             .to_string(),
         "--json-message".to_string(),
     ];
-    args.extend(RUNNER_ARGV.map(str::to_string));
-    if recreate {
-        args.push("--recreate".to_string());
+    if prepared.file.is_some() {
+        args.extend(["--infobase".to_owned(), INFOBASE_NAME.to_owned()]);
     }
+    args.extend(RUNNER_ARGV.map(str::to_string));
+    args.extend_from_slice(flags);
     if dry_run {
         args.push("--dry-run".to_string());
     }
-    let output = runner
+    runner
         .run_staged(&ProcessCommand {
             program: tool.program.clone(),
             args,
@@ -807,10 +847,7 @@ fn invoke_runner(
                 cancellation.protect_process_on_spawn()
             },
         })
-        .map_err(|error| {
-            runner_start_rejection(Some(OPERATION.to_string()), &error, &tool.program)
-        })?;
-    parse_runner_output(output, contents)
+        .map_err(|error| runner_start_rejection(Some(OPERATION.to_string()), &error, &tool.program))
 }
 
 /// Конверт раннера; неудачный — отказом, кроме отказа на существующей файловой
@@ -819,6 +856,32 @@ fn parse_runner_output(
     output: ProcessOutput,
     contents: &CreationContents,
 ) -> Result<Value, DomainResult> {
+    let envelope = read_envelope(&output)?;
+    if refuses_an_existing_file_infobase(&envelope, contents) {
+        return Ok(envelope);
+    }
+    if !output.status_success || envelope["ok"] != true {
+        let code = envelope["error"]["code"]
+            .as_str()
+            .unwrap_or("provider_failed");
+        let message = envelope["error"]["message"]
+            .as_str()
+            .map(redactor)
+            .unwrap_or_else(|| "v8-runner failed without a typed message".to_string());
+        return Err(runner_envelope_refusal(
+            runner_rejection(
+                Some(OPERATION.to_string()),
+                code,
+                envelope["error"]["layer"].as_str(),
+                message,
+            ),
+            &envelope,
+        ));
+    }
+    Ok(envelope)
+}
+
+fn read_envelope(output: &ProcessOutput) -> Result<Value, DomainResult> {
     if output.cancelled {
         return Err(reject(RefusalCode::Cancelled, "v8-runner was cancelled"));
     }
@@ -846,27 +909,6 @@ fn parse_runner_output(
             "v8-runner returned a result for a different operation",
         ));
     }
-    if refuses_an_existing_file_infobase(&envelope, contents) {
-        return Ok(envelope);
-    }
-    if !output.status_success || envelope["ok"] != true {
-        let code = envelope["error"]["code"]
-            .as_str()
-            .unwrap_or("provider_failed");
-        let message = envelope["error"]["message"]
-            .as_str()
-            .map(redactor)
-            .unwrap_or_else(|| "v8-runner failed without a typed message".to_string());
-        return Err(runner_envelope_refusal(
-            runner_rejection(
-                Some(OPERATION.to_string()),
-                code,
-                envelope["error"]["layer"].as_str(),
-                message,
-            ),
-            &envelope,
-        ));
-    }
     Ok(envelope)
 }
 
@@ -882,6 +924,8 @@ fn reject_absent_runner(absence: RunnerAbsence) -> DomainResult {
 
 #[cfg(test)]
 mod tests {
+    mod file_modes;
+
     use super::super::v13_infobase_exports::map_runner_code;
     use super::*;
     use std::fs;
@@ -938,7 +982,13 @@ mod tests {
     }
 
     fn workspace() -> tempfile::TempDir {
-        let root = tempfile::tempdir().unwrap();
+        let parent =
+            unica_workspace::paths::normalize_path_identity(&std::env::temp_dir()).unwrap();
+        workspace_in(&parent)
+    }
+
+    fn workspace_in(parent: &Path) -> tempfile::TempDir {
+        let root = tempfile::tempdir_in(parent).unwrap();
         fs::write(
             root.path().join(CONFIG_NAME),
             "format: DESIGNER\ninfobase:\n  connection: 'File=build/ib'\n",
@@ -951,6 +1001,7 @@ mod tests {
         PreparedInfobaseCreate {
             call: Map::new(),
             dry_run,
+            file: None,
             context: WorkspaceContext {
                 cwd: root.to_path_buf(),
                 workspace_root: root.to_path_buf(),

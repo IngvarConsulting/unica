@@ -5,15 +5,17 @@ public stdio MCP server named `unica`. Prompt-visible skills call native
 `unica.*` tools; bundled analyzers, runners, indexes, and the standards adapter
 remain private implementation details.
 
-One plugin directory serves Codex, Claude Code, and ZCode. Their native
-manifests are `.codex-plugin/plugin.json`, `.claude-plugin/plugin.json`, and
-`.zcode-plugin/plugin.json`; all use the same `.mcp.json`, skills, and runtime.
-ZCode prefers its native manifest rather than loading a second plugin.
+One plugin directory serves Codex, Claude Code, ZCode, and DeepSeek Harness.
+Codex, Claude Code and ZCode use their native manifests and the shared
+`.mcp.json`. DeepSeek Harness reads the bundle manifest `package.json` and
+`dsh/cordis.patch.yml` to register its tool bridge and skill provider. All
+four hosts use the same Unica runtime and `skills/` directory.
 
 ## Public installation
 
-Prerequisites are Git 2.31 or newer (2.46 or newer for a partial clone) and one host: Codex CLI, Claude Code 2.1.69 or newer,
-or ZCode Desktop.
+Choose Codex CLI, Claude Code 2.1.69 or newer, ZCode Desktop, or DeepSeek Harness
+in the [installation guide](https://ingvarconsulting.github.io/unica/#install).
+Codex, Claude Code and ZCode require Git 2.31 or newer (2.46 or newer for a partial clone).
 Node.js, Python, download utilities, and archive utilities are not consumer
 dependencies.
 
@@ -41,6 +43,17 @@ claude plugin install unica@unica
 Claude Code 2.1.68 and earlier reject the catalog's `git-subdir` source type and
 cannot load it at all; 2.1.69 is the first release that accepts it.
 
+### Uninstalling
+
+- **Codex** — run `codex plugin remove unica@unica`, then `codex plugin marketplace remove unica`.
+- **Claude Code** — run `claude plugin uninstall unica@unica`, then `claude plugin marketplace remove unica`.
+- **ZCode** — in **Settings → Plugins**, open the **…** menu for Unica and select **Uninstall**.
+- **DeepSeek Harness** — in **Plugins → Installed**, select Unica and choose **Remove**.
+
+Codex and Claude Code can reuse the cached runtime on a later installation.
+The CLI commands above use the stable catalog name. For the candidate channel,
+use `unica-next` as the catalog name and `unica@unica-next` as the plugin ID.
+
 ### A branch or an exact version
 
 The marketplace is added by branch or by tag. A branch follows its channel:
@@ -57,7 +70,7 @@ codex plugin add unica@unica-next
 ```
 
 Tags `v0.9.1` through `v0.13.0-rc.5` carry the previous version's catalog and
-install that version instead of their own: install those versions by branch.
+install that previous version.
 From `v0.13.0-rc.6` on, a tag installs its own version.
 
 A marketplace with the same name (`unica` or `unica-next`) that is already
@@ -68,9 +81,13 @@ it is added by tag.
 
 ### ZCode
 
-In **Plugin Marketplace → Add → Add Plugin Marketplace**, add a release
-marketplace containing the native ZCode manifest, or the root of a generated
-local-debug marketplace. Install Unica from **Personal** and manage it in
+In **Plugin Marketplace → Add → Add Plugin Marketplace**, add the ZCode catalog URL
+from the [installation guide](https://ingvarconsulting.github.io/unica/#zcode)
+or the [candidate channel guide](https://ingvarconsulting.github.io/unica/next.html#zcode).
+If you previously added the Claude catalog URL, add the ZCode URL for the same channel
+to update the existing marketplace and keep the installed plugin. For a local
+development build, add the root of the generated marketplace.
+Install Unica from **Personal** and manage it in
 **Settings → Plugins**. Keep only one Unica installation enabled. Refresh the
 marketplace and update the whole plugin; do not replace just the runtime binary
 or edit the installed cache.
@@ -82,6 +99,20 @@ schema. A successful package build or direct MCP `tools/list` does not prove
 that the model received the schema unchanged; the fresh-task trial is a separate
 acceptance step. The reported optional-field discrepancy is tracked in
 [#1032](https://github.com/IngvarConsulting/unica/issues/1032).
+
+### DeepSeek Harness
+
+In **Plugins → Experimental plugins**, enable **Custom plugin indexes**.
+Open **Discover → Add index source** and paste the marketplace index URL shown in the [installation guide](https://ingvarconsulting.github.io/unica/index.html#dsh)
+or the [next channel guide](https://ingvarconsulting.github.io/unica/next.html#dsh).
+Select **Install** on the Unica card and enable the plugin.
+For subsequent releases, refresh **Discover** and select **Update**.
+
+Choose the workspace in DSH before asking the agent to use Unica. The bridge
+sends the calling session's workspace with each tool request. Sessions sharing
+a host can therefore work on different projects. To verify the selection, ask
+the agent to read the workspace with `unica.view` and check the returned
+`workspaceRoot`.
 
 ## Release candidates
 
@@ -317,6 +348,46 @@ are read when a Unica process starts; the background process is shared by all
 sessions and exits after 15 minutes without work. If the OS does not trust the presented certificate, the refusal
 names TLS interception by security software or a gateway as the likely cause.
 
+
+## Shared daemon owner on Windows
+
+The standard launcher keeps the normal process lifetime. To share one daemon
+across Codex sessions with separate Windows process groups, explicitly run the
+daemon owner from the installed release package.
+
+1. Use a regular PowerShell session outside the MCP host. Set
+   UNICA_PROVIDER_STATE_DIR and UNICA_RUNTIME_CACHE_DIR to the same absolute
+   directories that your MCP host will use. Use a state directory dedicated to
+   this installation.
+2. Run the installed bootstrap in that session and leave it open until you are
+   done. The owner prints Unica daemon owner ready when it accepts local
+   connections. The first MCP request starts the daemon if needed.
+
+   ~~~powershell
+   & '<plugin root>\bootstrap\bin\win-x64\unica-bootstrap.exe' daemon-owner --plugin-root '<plugin root>'
+   ~~~
+
+3. Set UNICA_WINDOWS_DAEMON_OWNER to 1 in the MCP server environment. Restart
+   any existing MCP sessions. Use the same release, runtime cache and provider
+   state for every client in this mode. In Codex, pass the variables in the
+   MCP server's explicit env configuration. Setting them in the owner terminal
+   alone does not configure Codex. Use the command, arguments and working
+   directory from the installed .mcp.json for the Git entry, or the installed
+   bootstrap with run --plugin-root for the native entry.
+
+The owner runs as your Windows user and accepts requests from the verified
+runtime of that installation. The usual host process groups still govern MCP
+frontends and their ordinary descendants. When the owner is unavailable, an
+opted-in frontend can reuse a live matching daemon. A request that needs a new
+daemon reports that the approved owner is unavailable.
+
+To disable this mode, remove UNICA_WINDOWS_DAEMON_OWNER from the MCP
+environment and restart those sessions. To stop or update the owner, close
+the MCP clients, let their daemon finish its work and exit on idle, then
+press Ctrl+C in the owner terminal. The daemon removes its connection
+record when it exits normally. For an upgrade, start the owner using the
+newly installed bootstrap and reconnect the clients to that installation.
+
 ## Skills
 
 The `skills/` tree covers configuration and extension metadata, forms, roles,
@@ -348,8 +419,8 @@ scripts/dev/install-local-unica.sh
 ```
 
 On native Windows x64, run the script from **Git Bash** included with 64-bit Git
-for Windows. The local build requires Python 3.12 or newer, stable Rust with the
-native MSVC toolchain, Microsoft C++ Build Tools, and the Windows SDK. A current
+for Windows. The local build requires Python 3.12 or newer, Rust of the version
+pinned in `rust-toolchain.toml` with the native MSVC toolchain, Microsoft C++ Build Tools, and the Windows SDK. A current
 Codex CLI is required for the install and fresh-prompt verification steps.
 
 WSL keeps Linux semantics and builds `linux-x64`. MSYS2 and Cygwin are not
@@ -380,6 +451,38 @@ and an absolute-root binary launcher. Add the generated `marketplace/`
 directory in the Desktop marketplace UI; do not install the source checkout's
 Cargo launcher as the local binary package. Registration, installation and
 fresh-task acceptance are manual steps. No global ZCode CLI is required.
+
+## Internal error reports
+
+Versions containing the error reporter send internal Unica failures to
+`https://glitch.ingvar.pro` (Ingvar Consulting's GlitchTip). Reporting is on by
+default. It covers Rust panics and explicitly classified internal failures;
+ordinary operation refusals and diagnostics in your BSL code are not reports.
+
+Reports contain the Unica version, operating system/architecture, a fixed failure
+category and cleaned frames from Unica's own code. They exclude panic/error text,
+source contents, project paths and object names, MCP arguments, 1C data, user or
+computer names, logs, breadcrumbs and persistent installation identifiers. The
+receiving server necessarily sees technical connection information, including
+the network IP address. Performance, session and usage tracking are disabled.
+
+To disable reporting, set `UNICA_ERROR_REPORTING=0` in the environment of the
+application that starts Unica, for example:
+
+```sh
+UNICA_ERROR_REPORTING=0 codex
+UNICA_ERROR_REPORTING=0 claude
+```
+
+For a desktop host, configure its process environment before starting it. Close
+all Unica sessions and stop remaining Unica processes before restarting the host:
+an existing shared daemon retains its old environment. The setting is inherited
+by newly launched child processes. Disabled reporting makes no reporting network
+requests. A full queue or unavailable receiver drops reports; it never prevents
+working locally. Reports are not queued on disk.
+
+The public data policy is available in [Russian](https://ingvar.pro/products/unica/privacy)
+and [English](https://ingvar.pro/products/unica/privacy/en).
 
 ## Release pipeline
 

@@ -54,7 +54,22 @@ impl RevisionArtifactPolicy {
             source_kind,
             SourceSetKind::Configuration | SourceSetKind::Extension
         );
+        if owns_configuration_collections
+            && unica_source_designer::layout::common_picture_resource_owner(relative).is_some()
+        {
+            return RevisionArtifactDisposition::Content;
+        }
 
+        // Ordinary document forms are a platform-owned named binary body.
+        // Mutation planning separately proves registration, form type and bytes.
+        if source_kind == SourceSetKind::Configuration
+            && matches_exact(
+                &components,
+                &["Documents", "*", "Forms", "*", "Ext", "Form.bin"],
+            )
+        {
+            return RevisionArtifactDisposition::Content;
+        }
         if owns_configuration_collections
             && (matches_exact(&components, &["Ext", "ParentConfigurations.bin"])
                 || matches_exact(&components, &["XDTOPackages", "*", "Ext", "Package.bin"]))
@@ -138,7 +153,8 @@ fn configuration_owner_capabilities(owner_kind: &str) -> ConfigurationOwnerCapab
         // The typed metadata registry is the closed set whose XML owners carry
         // Ext/Help. Subsystems and the direct CommonForm layout are the two
         // established non-typed owners with the same capability.
-        help: metadata_kind.is_some() || matches!(owner_kind, "Subsystem" | "CommonForm"),
+        help: metadata_kind.is_some_and(unica_metadata::metadata_kind_has_help)
+            || matches!(owner_kind, "Subsystem" | "CommonForm"),
     }
 }
 
@@ -223,12 +239,15 @@ pub(crate) mod tests {
             "Ext/Help/ru.html",
             "Ext/ParentConfigurations.bin",
             "XDTOPackages/Sample/Ext/Package.bin",
+            "Documents/Orders/Forms/Ordinary/Ext/Form.bin",
             "Catalogs/Items/Templates/Binary/Ext/Template.bin",
             "Catalogs/Items/Templates/Text/Ext/Template.txt",
             "Catalogs/Items/Templates/Html/Ext/Template/page.html",
             "Catalogs/Items/Ext/Help/ru.html",
             "Catalogs/Items/Forms/Main/Ext/Form/Items/icon.png",
             "CommonForms/Main/Ext/Form/Items/icon.png",
+            "CommonPictures/Mark/Ext/Picture/Picture.png",
+            "CommonPictures/Mark/Ext/Picture/Picture.svg",
             "CommonForms/Main/Ext/Help/ru.html",
             "CommonTemplates/Logo/Ext/Template.bin",
             "Subsystems/Sales/Subsystems/Retail/Ext/Help/ru.html",
@@ -246,6 +265,9 @@ pub(crate) mod tests {
         for ignored in [
             "scratch.bin",
             "Loose/Package.bin",
+            "Loose/CommonPictures/Mark/Ext/Picture/Picture.png",
+            "CommonPictures/Mark/Ext/Picture/Untracked.png",
+            "CommonPictures/Mark/Ext/Picture/Picture.bin",
             "Ext/Nested/ParentConfigurations/Vendor.cf",
             "XDTOPackages/Sample/Package.bin",
             "Loose/Templates/Junk/Ext/Template.bin",
@@ -256,6 +278,9 @@ pub(crate) mod tests {
             "CommonForms/Main/Ext/Template.bin",
             "CommonTemplates/Logo/Ext/Form/Items/asset.bin",
             "CommonTemplates/Logo/Ext/Help/ru.html",
+            "Loose/Documents/Orders/Forms/Fake/Ext/Form.bin",
+            "Documents/Orders/Templates/Fake/Ext/Form.bin",
+            "Documents/Orders/Forms/Fake/Ext/Other.bin",
             "Roles/Seller/Templates/Fake/Ext/Template.bin",
             "Roles/Seller/Forms/Fake/Ext/Form/Items/icon.png",
             "Roles/Seller/Ext/Help/ru.html",

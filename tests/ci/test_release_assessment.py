@@ -181,6 +181,7 @@ class ReleaseAssessmentTests(unittest.TestCase):
                 "unica.diff",
                 "unica.run",
                 "unica.docs",
+                "unica.dependencies.install",
                 "unica.task.get",
                 "unica.task.result",
                 "unica.task.cancel",
@@ -312,6 +313,7 @@ TOOLS = [
     "unica.diff",
     "unica.run",
     "unica.docs",
+    "unica.dependencies.install",
     "unica.task.get",
     "unica.task.result",
     "unica.task.cancel",
@@ -576,6 +578,48 @@ for raw in sys.stdin:
             self.assertEqual(executions.read_text(encoding="utf-8"), "1")
             self.assertIsNone(payload)
 
+    def test_v13_structured_result_accepts_supplementary_text(self) -> None:
+        module = load_assessment_module()
+        task_id = "06df3829-6993-4d54-847e-aaad8f55a962"
+        next_actions = [{"tool": "unica.view", "arguments": {}}]
+        cases = (
+            (
+                {"ok": True, "data": {"task": {"status": "working", "taskId": task_id}}},
+                [f'Task is still working. Call unica.task.result with {{"taskId":"{task_id}"}}.'],
+            ),
+            ({"ok": True, "data": {"status": "passed"}}, ["Workspace check finished"]),
+            (
+                {"ok": False, "summary": "Invalid source", "next": next_actions},
+                ["Invalid source", json.dumps({"next": next_actions})],
+            ),
+        )
+        for structured, texts in cases:
+            with self.subTest(text=texts[0]):
+                response = {"result": {
+                    "structuredContent": structured,
+                    "content": [{"type": "text", "text": text} for text in texts],
+                }}
+                self.assertEqual(module.parse_tool_payload(response), (structured, []))
+
+    def test_v13_structured_result_rejects_duplicate_and_malformed_blocks(self) -> None:
+        module = load_assessment_module()
+        structured = {"ok": True, "summary": "Workspace check finished", "data": {"status": "passed"}}
+        duplicate = [{"type": "text", "text": json.dumps(structured, indent=2, sort_keys=True)}]
+        for blocks, expected in (
+            (duplicate, "duplicates structuredContent"),
+            ([{"type": "text", "text": "Workspace check finished"}, *duplicate], "duplicates structuredContent"),
+            ("Workspace check finished", "invalid text content blocks"),
+            ([None], "invalid text content blocks"),
+            ([{"type": "image", "text": "ignored"}], "invalid text content blocks"),
+            ([{"type": "text", "text": 1}], "invalid text content blocks"),
+        ):
+            with self.subTest(content=blocks):
+                payload, errors = module.parse_tool_payload({"result": {
+                    "structuredContent": structured, "content": blocks,
+                }})
+                self.assertIsNone(payload)
+                self.assertIn(expected, errors[0])
+
     def test_v13_scenario_polls_until_the_task_is_terminal(self) -> None:
         # Снимок задачи несёт статус из словаря продукта
         # (`project_task_snapshot`): `queued` и `working` ещё не результат и
@@ -627,9 +671,19 @@ for raw in sys.stdin:
     elif message["method"] == "tools/call":
         calls = cache / "tool-calls"
         with calls.open("a", encoding="utf-8") as log:
-            log.write(message["params"]["name"] + "\\n")
+            log.write(json.dumps(message["params"]) + "\\n")
         content = answers[len(calls.read_text(encoding="utf-8").splitlines()) - 1]
-        response["result"] = {"content": [], "structuredContent": content, "isError": not content["ok"]}
+        task = content.get("data", {}).get("task")
+        if task and task["status"] in {"queued", "working"}:
+            task_arguments = json.dumps({"taskId": task["taskId"]})
+            text = "Task is still working. Call unica.task.result with " + task_arguments + "."
+        else:
+            text = content.get("summary", "Invocation completed")
+        response["result"] = {
+            "content": [{"type": "text", "text": text}],
+            "structuredContent": content,
+            "isError": not content["ok"],
+        }
     print(json.dumps(response), flush=True)
 """,
                 encoding="utf-8",
@@ -656,8 +710,14 @@ for raw in sys.stdin:
                     self.assertEqual(scenario["status"], status, scenario)
                     self.assertEqual(scenario["metrics"]["taskPolls"], polls)
                     self.assertEqual(payload, answers[-1])
-                    calls = (cache / "tool-calls").read_text(encoding="utf-8").splitlines()
-                    self.assertEqual(calls, ["unica.view"] + ["unica.task.result"] * polls)
+                    calls = [
+                        json.loads(line)
+                        for line in (cache / "tool-calls").read_text(encoding="utf-8").splitlines()
+                    ]
+                    self.assertEqual(calls, [
+                        {"name": "unica.view", "arguments": {"at": "main:Configuration"}},
+                        *([{"name": "unica.task.result", "arguments": {"taskId": task_id, "waitMs": 1}}] * polls),
+                    ])
 
     def test_mcp_client_surfaces_injected_handshake_error(self) -> None:
         module = load_assessment_module()

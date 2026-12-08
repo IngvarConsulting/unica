@@ -1,4 +1,5 @@
 //! Role operation decoding and planning over an existing source proposal.
+use crate::writer::{role_name_matches, ROLE_RIGHTS_NAMESPACE};
 use serde_json::{Map, Value};
 use std::path::PathBuf;
 use unica_address::address::{member_address, NodeKind, QualifiedAddress};
@@ -148,11 +149,14 @@ pub fn parse_role_operation(
                         ))
                     }
                 }
+                unica_roles::validate_role_right_owner(&object)
+                    .map_err(|message| bad(op_index, &format!("{location}.object"), message))?;
                 // Вложенный объект роли — закрытый набор раскладок, которые
                 // платформа пишет в Rights.xml: команда, реквизит, стандартный
                 // реквизит, табличная часть и её реквизиты, измерение, ресурс,
                 // операция веб-сервиса, метод шаблона URL, канал сервиса
-                // интеграции, реквизит адресации задачи, вложенная подсистема.
+                // интеграции, реквизит адресации задачи, вложенная подсистема,
+                // объекты внешнего источника и их поля, измерения и ресурсы.
                 // Опечатка вида (`Comand`) или вложенный объект у корня
                 // конфигурации иначе ушли бы в Rights.xml записью, которой
                 // у платформы нет.
@@ -162,7 +166,7 @@ pub fn parse_role_operation(
                         op_index,
                         &format!("{location}.object"),
                         format!(
-                            "`{object}` is not a nested object a role lists: use Kind.Name.Command|Attribute|StandardAttribute|TabularSection|Dimension|Resource|Operation|AddressingAttribute|IntegrationServiceChannel.X, Kind.Name.TabularSection.T.Attribute|StandardAttribute.X, HTTPService.S.URLTemplate.T.Method.M or Subsystem.S.Subsystem.X"
+                            "`{object}` is not a nested object a role lists: use Kind.Name.Command|Attribute|StandardAttribute|TabularSection|Dimension|Resource|Operation|AddressingAttribute|IntegrationServiceChannel.X, Kind.Name.TabularSection.T.Attribute|StandardAttribute.X, HTTPService.S.URLTemplate.T.Method.M, Subsystem.S.Subsystem.X, ExternalDataSource.S.Table|Cube|Function.X, ExternalDataSource.S.Table.T.Field.X, ExternalDataSource.S.Cube.C.Dimension|Resource|DimensionTable.X or ExternalDataSource.S.Cube.C.DimensionTable.D.Field.X"
                         ),
                     ));
                 }
@@ -273,6 +277,8 @@ pub fn parse_role_operation(
             let rls = match values.get("rls") {
                 None => None,
                 Some(Value::String(condition)) if !condition.trim().is_empty() => {
+                    unica_roles::validate_role_right_owner(&object)
+                        .map_err(|message| bad(op_index, "values.rls", message))?;
                     Some(condition.trim().to_string())
                 }
                 Some(_) => {
@@ -393,6 +399,15 @@ pub fn staged_rights_entry_exists(bytes: &[u8], object: &str) -> Option<bool> {
 fn rights_object_exists(body: &str, object: &str) -> Result<bool, ApplyPlanError> {
     Ok(rights_entry_size(body, object)?.is_some())
 }
+fn named_role_child<'a, 'input>(
+    parent: roxmltree::Node<'a, 'input>,
+    tag: &str,
+    name: &str,
+) -> Option<roxmltree::Node<'a, 'input>> {
+    parent.children().find(|child| {
+        child.has_tag_name((ROLE_RIGHTS_NAMESPACE, tag)) && role_name_matches(*child, name)
+    })
+}
 /// Число прав в записи роли на объект; `None` — записи нет.
 fn rights_entry_size(body: &str, object: &str) -> Result<Option<usize>, ApplyPlanError> {
     let document = roxmltree::Document::parse(body).map_err(|_| {
@@ -401,22 +416,13 @@ fn rights_entry_size(body: &str, object: &str) -> Result<Option<usize>, ApplyPla
             "Rights.xml is not well-formed XML",
         )
     })?;
-    let named = |node: &roxmltree::Node<'_, '_>, tag: &str| {
-        node.is_element() && node.tag_name().name() == tag
-    };
-    Ok(document
-        .root_element()
-        .children()
-        .filter(|node| named(node, "object"))
-        .find(|node| {
+    Ok(
+        named_role_child(document.root_element(), "object", object).map(|node| {
             node.children()
-                .any(|child| named(&child, "name") && child.text().map(str::trim) == Some(object))
-        })
-        .map(|node| {
-            node.children()
-                .filter(|child| named(child, "right"))
+                .filter(|child| child.has_tag_name((ROLE_RIGHTS_NAMESPACE, "right")))
                 .count()
-        }))
+        }),
+    )
 }
 // Only whitespace between a preceding newline and this XML node is layout.
 fn structural_line_start(body: &str, offset: usize) -> Option<usize> {
@@ -434,23 +440,13 @@ fn ensure_rights_object(body: &str, object: &str) -> Result<String, String> {
     let document = roxmltree::Document::parse(body)
         .map_err(|_| "Rights.xml is not well-formed XML".to_string())?;
     let root = document.root_element();
-    let exists = root
-        .children()
-        .filter(|node| node.is_element() && node.tag_name().name() == "object")
-        .any(|node| {
-            node.children().any(|child| {
-                child.is_element()
-                    && child.tag_name().name() == "name"
-                    && child.text().map(str::trim) == Some(object)
-            })
-        });
-    if exists {
+    if named_role_child(root, "object", object).is_some() {
         return Ok(body.to_string());
     }
     // Insert before the first restriction template, else before the root close.
     let insert_at = root
         .children()
-        .find(|node| node.is_element() && node.tag_name().name() == "restrictionTemplate")
+        .find(|node| node.has_tag_name((ROLE_RIGHTS_NAMESPACE, "restrictionTemplate")))
         .map(|node| node.range().start)
         .or_else(|| body.rfind("</Rights>"))
         .ok_or_else(|| "Rights.xml has no closing root element".to_string())?;
@@ -777,6 +773,20 @@ mod eol_tests {
             "<name>Catalog.New</name><right><name>Read</name><value>true</value></right></object>"
         ));
         assert!(granted.contains("WHERE\nfalse\r\nAND true"));
+    }
+
+    #[test]
+    fn stored_enum_entry_uses_role_namespace_and_its_complete_direct_name() {
+        let body = format!(
+            r#"<Rights xmlns="{ROLE_RIGHTS_NAMESPACE}" xmlns:ext="urn:extension"><ext:object><name>Enum.Codes</name></ext:object><object><ext:name>Enum.Codes</ext:name><name>Catalog.Demo</name></object><object><name>En<!--part-->um.Codes</name><ext:right/><right><name>View</name><value>true</value></right></object></Rights>"#
+        );
+        assert_eq!(rights_entry_size(&body, "Enum.Codes").unwrap(), Some(1));
+        assert_eq!(rights_entry_size(&body, "Catalog.Demo").unwrap(), Some(0));
+        let repaired = set_role_right(&body, "Enum.Codes", "View", false, 0).unwrap();
+        assert_eq!(
+            repaired,
+            body.replace("<right><name>View</name><value>true</value></right>", "")
+        );
     }
 
     #[test]

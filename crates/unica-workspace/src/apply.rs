@@ -20,17 +20,7 @@ use unica_work_control::provider_deadline::ProviderDeadline;
 // membership; depth still guards against cycles.
 // resource-limit-excluded: usize::MAX: предел числа записей снят в #1119, тесты подставляют свой предел через entry_limit
 pub(super) const MAX_APPLY_NAMESPACE_ENTRIES: usize = usize::MAX;
-// resource-limit: apply.namespace-depth
-// class: format
-// unit: depth
-// scope: traversal
-// value: 256
-// resource: Глубина перечисления пространства имён оверлея apply и удаления каталогов.
-// status: unproven
-// origin: #1772
-// problem: неизвестно
-// on-reach: ошибка staging UnsupportedProvider «directory removal exceeds namespace depth bound»
-pub(super) const MAX_APPLY_NAMESPACE_DEPTH: usize = 256;
+pub(super) use unica_source_contract::read::SOURCE_TREE_TRAVERSAL_MAX_DEPTH as MAX_APPLY_NAMESPACE_DEPTH;
 
 /// A filesystem call on the planned route failed: access denied, I/O, or
 /// a retained name that no longer resolves. The source cannot be read, which
@@ -550,6 +540,27 @@ impl ApplyStagedState {
         self
     }
 
+    fn retain_namespace(
+        &mut self,
+        path: &Path,
+        limit: usize,
+    ) -> Result<&RetainedNamespaceGuard, ApplyStagingError> {
+        use std::collections::btree_map::Entry;
+        match self.namespaces.entry(path.to_path_buf()) {
+            Entry::Occupied(entry) => {
+                entry.get().validate(&[])?;
+                Ok(entry.into_mut())
+            }
+            Entry::Vacant(entry) => Ok(entry.insert(RetainedNamespaceGuard::capture(
+                Arc::clone(&self.root),
+                path.to_path_buf(),
+                limit,
+                self.deadline,
+                self.cancellation.clone(),
+            )?)),
+        }
+    }
+
     /// Enumerate only a subtree needed by this planner and retain its membership.
     pub fn enumerate_tree(&mut self, relative: &Path) -> Result<Vec<PathBuf>, ApplyStagingError> {
         self.enumerate_tree_with_limits(
@@ -592,13 +603,7 @@ impl ApplyStagedState {
                     "namespace input exceeds maximum depth",
                 ));
             }
-            let guard = RetainedNamespaceGuard::capture(
-                Arc::clone(&self.root),
-                path.clone(),
-                max_entries.saturating_sub(count),
-                self.deadline,
-                self.cancellation.clone(),
-            )?;
+            let guard = self.retain_namespace(&path, max_entries.saturating_sub(count))?;
             if let Some(children) = &guard.children {
                 count = count.checked_add(children.len()).ok_or_else(|| {
                     ApplyStagingError::new(
@@ -619,11 +624,6 @@ impl ApplyStagedState {
                         files.push(path.join(name));
                     }
                 }
-            }
-            if let Some(previous) = self.namespaces.get(&path) {
-                previous.validate(&[])?;
-            } else {
-                self.namespaces.insert(path, guard);
             }
         }
         files.sort();
@@ -1491,6 +1491,19 @@ impl unica_source_contract::proposal::SourceProposal for ApplyStagedState {
             self.root.identity(),
             self.writer_authority.scope_identity(),
         )
+    }
+    fn child_names(&mut self, relative: &Path) -> Result<Vec<OsString>, ApplyStagingError> {
+        let relative = if relative.as_os_str().is_empty() {
+            PathBuf::new()
+        } else {
+            strict_relative(relative)?
+        };
+        let guard = self.retain_namespace(&relative, MAX_APPLY_NAMESPACE_ENTRIES)?;
+        Ok(guard
+            .children
+            .iter()
+            .flat_map(|children| children.keys().cloned())
+            .collect())
     }
     fn enumerate_tree(&mut self, relative: &Path) -> Result<Vec<PathBuf>, ApplyStagingError> {
         self.enumerate_tree(relative)
