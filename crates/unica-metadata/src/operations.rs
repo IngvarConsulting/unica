@@ -1458,6 +1458,23 @@ pub enum MetaEditOperation {
     },
 }
 
+impl MetaEditOperation {
+    pub fn edits_header_attributes(&self) -> bool {
+        matches!(
+            self,
+            Self::Add {
+                collection: MetaCollection::Attributes,
+                scope: None,
+                ..
+            } | Self::Update {
+                collection: MetaCollection::Attributes,
+                scope: None,
+                ..
+            }
+        )
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum MetaPredefinedAccountType {
     #[serde(rename = "Active")]

@@ -2449,7 +2449,7 @@ fn plan_apply(
                 let authority = if binding.source_kind().is_external()
                     && operations
                         .iter()
-                        .all(|operation| operation.operation().is_external_header_attribute_add())
+                        .all(|operation| operation.operation().edits_external_header_attributes())
                 {
                     admission.external_attributes_planning_authority(binding)?
                 } else {

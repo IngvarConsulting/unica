@@ -546,37 +546,163 @@ fn public_external_form_add_retains_the_alias_owner_and_its_neighbors() {
     mcp.finish();
 }
 
+const EXTERNAL_ATTRIBUTE_CASES: [(&str, &str, &str, &str); 2] = [
+    (
+        "EXTERNAL_DATA_PROCESSORS",
+        "ExternalDataProcessor",
+        "epf",
+        "SyntheticProcessor",
+    ),
+    (
+        "EXTERNAL_REPORTS",
+        "ExternalReport",
+        "erf",
+        "SyntheticReport",
+    ),
+];
+
+fn external_attribute_fixture(
+    kind: &str,
+    extension: &str,
+    name: &str,
+) -> (tempfile::TempDir, String) {
+    let directory = source_fixture(kind, true);
+    let target = directory.path().join("source");
+    let native = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/formats/platform_xml/2.20/external_artifacts")
+        .join(extension);
+    let descriptor = std::fs::read_to_string(native.join(format!("{name}.xml"))).unwrap();
+    std::fs::write(target.join("alias.xml"), &descriptor).unwrap();
+    copy_tree(&native.join(name), &target.join("alias"));
+    let neighbor = target.join("neighbor.xml");
+    let neighbor_xml = descriptor.replace(name, "Neighbor");
+    std::fs::write(&neighbor, &neighbor_xml).unwrap();
+    (directory, descriptor)
+}
+
+/// rule: INV.SOURCE.EXTERNAL-ARTIFACT-ROOTS
+/// rule: INV.SOURCE.BOUND-PREIMAGES
+/// rule: INV.WIRE.V13-CAN-DICTIONARY
+#[test]
+fn public_external_attribute_set_preserves_sibling_artifacts_and_other_fields() {
+    for (kind, tag, extension, name) in EXTERNAL_ATTRIBUTE_CASES {
+        let (directory, descriptor) = external_attribute_fixture(kind, extension, name);
+        let target = directory.path().join("source");
+        let original = files(&target);
+        let at = format!("seed:{tag}.{name}.Attribute.TextValue");
+        let mut mcp = McpProcess::start(directory.path());
+        initialize_body_mcp(&mut mcp);
+        let can = view(&mut mcp, 2, &format!("{at}.Can.attribute.set"));
+        assert_eq!(can["data"]["props"]["op"], "attribute.set", "{can:#}");
+        let fields =
+            &can["data"]["props"]["contract"]["argsSchema"]["properties"]["values"]["properties"];
+        assert!(fields.get("synonym").is_some());
+        assert!(fields.get("indexing").is_none());
+        let refused = apply(
+            &mut mcp,
+            3,
+            request(&at, "attribute.set", json!({"indexing":"Index"})),
+        );
+        assert_eq!(refused["ok"], false, "{refused:#}");
+        let values = json!({"synonym":"ru = 'Новое значение'"});
+        for (id, refused_at) in [
+            (
+                8,
+                format!("seed:{tag}.{name}.TabularSection.Lines.Attribute.Item"),
+            ),
+            (10, format!("seed:Catalog.{name}.Attribute.TextValue")),
+        ] {
+            let can = view(&mut mcp, id, &format!("{refused_at}.Can.attribute.set"));
+            assert_eq!(can["ok"], false, "{can:#}");
+            let refused = apply(
+                &mut mcp,
+                id + 1,
+                request(&refused_at, "attribute.set", values.clone()),
+            );
+            assert_eq!(refused["ok"], false, "{refused:#}");
+        }
+        let preview = apply(&mut mcp, 4, request(&at, "attribute.set", values.clone()));
+        let token = preview_token(&preview);
+        assert_eq!(files(&target), original);
+        let published = apply(&mut mcp, 5, token);
+        assert_eq!(published["data"]["mode"], "published", "{published:#}");
+        let mut expected = original;
+        let edited = descriptor.replacen(
+            "<v8:content>Текст</v8:content>",
+            "<v8:content>Новое значение</v8:content>",
+            1,
+        );
+        assert_ne!(edited, descriptor);
+        expected.insert(PathBuf::from("alias.xml"), edited.into_bytes());
+        assert_eq!(files(&target), expected);
+        // Comments and nested markup can spell the same tags as the edited properties.
+        let leaf = "<Name>TextValue</Name>";
+        let start = descriptor[..descriptor.find(leaf).unwrap()]
+            .rfind("<Properties>")
+            .unwrap();
+        let mut annotated = descriptor.clone();
+        let decoy =
+            "<!-- <Properties><Name>Keep</Name><Comment>Keep</Comment><Synonym/></Properties> -->";
+        annotated.insert_str(start, decoy);
+        let first_name = annotated.find(leaf).unwrap();
+        let inner = "<!-- <Name>Comment</Name><Comment>Comment</Comment><Synonym/> -->";
+        annotated.insert_str(first_name, inner);
+        std::fs::write(target.join("alias.xml"), &annotated).unwrap();
+        let before = files(&target);
+        let changed_fields =
+            json!({"newName":"ChangedValue","comment":"Marker","synonym":"ru = 'Новое значение'"});
+        let preview = apply(&mut mcp, 12, request(&at, "attribute.set", changed_fields));
+        let token = preview_token(&preview);
+        assert_eq!(files(&target), before);
+        let published = apply(&mut mcp, 13, token);
+        assert_eq!(published["ok"], true, "{published:#}");
+        let (head, member) = annotated.split_at(annotated.find(leaf).unwrap());
+        let member = member
+            .replacen(leaf, "<Name>ChangedValue</Name>", 1)
+            .replacen("<Comment/>", "<Comment>Marker</Comment>", 1)
+            .replacen(
+                "<v8:content>Текст</v8:content>",
+                "<v8:content>Новое значение</v8:content>",
+                1,
+            );
+        assert_eq!(
+            std::fs::read_to_string(target.join("alias.xml")).unwrap(),
+            format!("{head}{member}")
+        );
+        std::fs::write(target.join("alias.xml"), &descriptor).unwrap();
+        let neighbor = target.join("neighbor.xml");
+        std::fs::write(
+            &neighbor,
+            descriptor
+                .replace(name, "Neighbor")
+                .replace("version=\"2.20\"", "version=\"2.21\""),
+        )
+        .unwrap();
+        let mixed = files(&target);
+        assert_eq!(
+            view(&mut mcp, 6, &format!("{at}.Can.attribute.set"))["ok"],
+            false
+        );
+        assert_eq!(
+            apply(&mut mcp, 7, request(&at, "attribute.set", values))["ok"],
+            false
+        );
+        assert_eq!(files(&target), mixed);
+        mcp.finish();
+    }
+}
+
 /// rule: INV.SOURCE.EXTERNAL-ARTIFACT-ROOTS
 /// rule: INV.SOURCE.BOUND-PREIMAGES
 /// rule: INV.WIRE.V13-CAN-DICTIONARY
 #[test]
 fn public_external_attribute_add_edits_only_the_descriptor_of_the_named_owner() {
-    for (kind, tag, extension, name) in [
-        (
-            "EXTERNAL_DATA_PROCESSORS",
-            "ExternalDataProcessor",
-            "epf",
-            "SyntheticProcessor",
-        ),
-        (
-            "EXTERNAL_REPORTS",
-            "ExternalReport",
-            "erf",
-            "SyntheticReport",
-        ),
-    ] {
-        let directory = source_fixture(kind, true);
+    for (kind, tag, extension, name) in EXTERNAL_ATTRIBUTE_CASES {
+        let (directory, descriptor) = external_attribute_fixture(kind, extension, name);
         let root = directory.path();
         let target = root.join("source");
-        let native = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/formats/platform_xml/2.20/external_artifacts")
-            .join(extension);
-        let descriptor = std::fs::read_to_string(native.join(format!("{name}.xml"))).unwrap();
-        std::fs::write(target.join("alias.xml"), &descriptor).unwrap();
-        copy_tree(&native.join(name), &target.join("alias"));
         let neighbor = target.join("neighbor.xml");
         let neighbor_xml = descriptor.replace(name, "Neighbor");
-        std::fs::write(&neighbor, &neighbor_xml).unwrap();
         let original = files(&target);
         let at = format!("seed:{tag}.{name}");
         let mut mcp = McpProcess::start(root);

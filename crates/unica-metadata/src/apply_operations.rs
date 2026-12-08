@@ -287,14 +287,24 @@ impl unica_operations::FamilyOperation for MetadataOperation {
         self.applicability().shape()
     }
     fn matches(self, site: &unica_source_contract::context::OperationSite<'_>) -> bool {
+        if matches!(self, Self::AttributeAdd | Self::AttributeSet)
+            && site.source().kind().is_external()
+        {
+            return crate::site::external_header_attribute_owner(
+                self,
+                site.source().kind(),
+                site.segments(),
+            )
+            .is_some();
+        }
         self.applicability().matches(site)
-            || (self == Self::AttributeAdd
-                && crate::site::external_header_attribute_site(site).is_some())
     }
     fn accepts_source(self, source: unica_source_contract::context::SourceSetTraits) -> bool {
         if self.creates_source_root() {
             source.is_declared_platform_xml()
-        } else if self == Self::AttributeAdd && source.kind().is_external() {
+        } else if matches!(self, Self::AttributeAdd | Self::AttributeSet)
+            && source.kind().is_external()
+        {
             source.exact_writable_profile()
                 == Some(unica_source_contract::format_identity::INITIAL_DESIGNER_PROFILE)
         } else {
@@ -337,20 +347,28 @@ impl unica_operations::FamilyOperation for MetadataOperation {
             }
             return Some(contract);
         }
-        if self == Self::AttributeAdd {
-            if let Some(owner) = crate::site::external_header_attribute_site(site) {
-                let mut contract = self.contract_at(Some(crate::contracts::MetadataSite {
-                    owner,
-                    in_section: false,
-                }));
+        if let Some(owner) = crate::site::external_header_attribute_owner(
+            self,
+            site.source().kind(),
+            site.segments(),
+        ) {
+            let mut contract = self.contract_at(Some(crate::contracts::MetadataSite {
+                owner,
+                in_section: false,
+            }));
+            let fields = if self == Self::AttributeAdd {
                 contract.target = "A named ExternalDataProcessor or ExternalReport root in a Designer XML 2.20 source set.";
                 contract.notes = "Read the Attribute branch before choosing a new valid 1C identifier. The new attribute is visible after the plan is executed.";
-                contract.schema["properties"]["items"]["items"]["properties"]
-                    .as_object_mut()
-                    .expect("attribute.add element schema")
-                    .remove("indexing");
-                return Some(contract);
-            }
+                &mut contract.schema["properties"]["items"]["items"]["properties"]
+            } else {
+                contract.target = "An existing header attribute of a named ExternalDataProcessor or ExternalReport in a Designer XML 2.20 source set.";
+                &mut contract.schema["properties"]["values"]["properties"]
+            };
+            fields
+                .as_object_mut()
+                .expect("attribute fields schema")
+                .remove("indexing");
+            return Some(contract);
         }
         let owner = site
             .segments()
