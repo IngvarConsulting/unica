@@ -196,11 +196,25 @@ mod tests {
         let search = MetaRemoveSearch::new("Items", &["CatalogRef.Items".into()], &[]);
         let refs = crate::remove::meta_remove_references("main", path, text, &search);
         assert_eq!(refs.len(), 1);
-        let target = target_key("main", "Catalog", "Items", "Catalogs", b"old descriptor", &search.owned_references);
+        let target = target_key(
+            "main",
+            "Catalog",
+            "Items",
+            "Catalogs",
+            b"old descriptor",
+            &search.owned_references,
+        );
         pass.record(path, fingerprint, text, target, &refs);
         let hit = pass.lookup(path, &search, &target).unwrap();
         assert_eq!(hit.references.as_deref(), Some(&refs[..]));
-        let changed = target_key("main", "Catalog", "Items", "Catalogs", b"new descriptor", &search.owned_references);
+        let changed = target_key(
+            "main",
+            "Catalog",
+            "Items",
+            "Catalogs",
+            b"new descriptor",
+            &search.owned_references,
+        );
         assert!(pass.lookup(path, &search, &changed).is_none());
         assert!(pass
             .lookup(Path::new("Documents/Another.xml"), &search, &target)

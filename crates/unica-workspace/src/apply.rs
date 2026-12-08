@@ -2495,6 +2495,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn removal_reference_validation_rejects_a_changed_file_in_a_large_plan() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let authority = crate::actor::apply_writer_authority_for_test();
+        let mut state = staged_with_authority(root, authority.clone());
+        for n in 0..300 {
+            let relative = PathBuf::from(format!("Ref{n}.bsl"));
+            std::fs::write(root.join(&relative), b"before").unwrap();
+            state.read_guarded_bounded(&relative, 16).unwrap();
+        }
+        std::fs::write(root.join("Owner.bsl"), b"before").unwrap();
+        state
+            .replace("Owner.bsl", b"before", b"after!".to_vec())
+            .unwrap();
+        let transaction = state.finalize().unwrap();
+        std::fs::write(root.join("Ref299.bsl"), b"edited").unwrap();
+        assert!(transaction
+            .commit_retained_apply_with(authority, || Ok(()), || Ok(()))
+            .is_err());
+        assert_eq!(std::fs::read(root.join("Owner.bsl")).unwrap(), b"before");
+    }
+
+    #[test]
     fn scanned_file_promoted_to_writer_accepts_its_own_postimage() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();

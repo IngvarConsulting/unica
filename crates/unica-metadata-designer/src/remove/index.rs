@@ -93,7 +93,7 @@ impl RemovalWordIndex {
     }
 
     pub fn bsl(text: &str) -> Self {
-        if text.len() > MAX_INDEXED_BYTES || contains_unindexed_case_variant(text) {
+        if text.len() > MAX_INDEXED_BYTES {
             return Self(Entries::Unindexed);
         }
         let words = text
@@ -102,12 +102,18 @@ impl RemovalWordIndex {
             .clamp(1, MAX_FILTER_WORDS)
             .next_power_of_two();
         let mut bits = vec![0; words].into_boxed_slice();
-        for word in text
-            .split(|ch| !is_reference_word_char(ch))
-            .filter(|word| !word.is_empty())
-        {
-            for bit in bsl_positions(words, word_hash(word)) {
-                bits[bit / 64] |= 1 << (bit % 64);
+        let mut hash = None;
+        for ch in text.chars().chain(std::iter::once(' ')) {
+            let basic = basic_word_char(ch);
+            if !basic && !ch.is_ascii() && is_unindexed_case_variant(ch) {
+                return Self(Entries::Unindexed);
+            }
+            if basic || is_reference_word_char(ch) {
+                hash = Some(hash_word_char(hash.unwrap_or(WORD_HASH_SEED), ch));
+            } else if let Some(word) = hash.take() {
+                for bit in bsl_positions(words, word) {
+                    bits[bit / 64] |= 1 << (bit % 64);
+                }
             }
         }
         Self(Entries::BslWords(bits))
@@ -211,29 +217,29 @@ fn basic_word_char(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || matches!(ch, '_' | 'А'..='я' | 'Ё' | 'ё')
 }
 
-fn contains_unindexed_case_variant(text: &str) -> bool {
+fn is_unindexed_case_variant(ch: char) -> bool {
     // Ask the exact matcher's regex engine about exceptional equivalents such
     // as K/K, ſ/S and historical Cyrillic letters. Arbitrary other scripts can
     // occur in the file without affecting a probe from the indexed alphabet.
     static BASIC_CASE_CLASS: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new("(?i:[a-zа-яё])").expect("literal identifier class"));
-    text.chars().any(|ch| {
-        !ch.is_ascii()
-            && !basic_word_char(ch)
-            && BASIC_CASE_CLASS.is_match(ch.encode_utf8(&mut [0; 4]))
-    })
+    BASIC_CASE_CLASS.is_match(ch.encode_utf8(&mut [0; 4]))
 }
 
+const WORD_HASH_SEED: u64 = 0xcbf29ce484222325;
+
 fn word_hash(word: &str) -> u64 {
-    word.chars().fold(0xcbf29ce484222325_u64, |hash, ch| {
-        let folded = match ch {
-            'A'..='Z' => ch.to_ascii_lowercase() as u32,
-            'А'..='Я' => ch as u32 + ('а' as u32 - 'А' as u32),
-            'Ё' => 'ё' as u32,
-            _ => ch as u32,
-        };
-        (hash ^ u64::from(folded)).wrapping_mul(0x100000001b3)
-    })
+    word.chars().fold(WORD_HASH_SEED, hash_word_char)
+}
+
+fn hash_word_char(hash: u64, ch: char) -> u64 {
+    let folded = match ch {
+        'A'..='Z' => ch.to_ascii_lowercase() as u32,
+        'А'..='Я' => ch as u32 + ('а' as u32 - 'А' as u32),
+        'Ё' => 'ё' as u32,
+        _ => ch as u32,
+    };
+    (hash ^ u64::from(folded)).wrapping_mul(0x100000001b3)
 }
 
 #[cfg(test)]

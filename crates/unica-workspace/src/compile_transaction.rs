@@ -1034,15 +1034,53 @@ impl CompileTransaction {
     }
 
     fn validate_retained_apply_read_guards(&self) -> Result<(), RetainedApplyValidationError> {
-        for guard in &self.retained_apply_read_guards {
-            validate_retained_apply_read_guard(guard).map_err(|error| {
-                error.with_input(ApplyInputContext {
-                    relative_path: guard.relative_path.clone(),
-                    role: ApplyInputRole::ReadOnly,
-                })
-            })?;
+        let guards = &self.retained_apply_read_guards;
+        // resource-limit: apply.reference-validation-workers
+        // class: concurrency
+        // unit: count
+        // scope: operation
+        // value: 4
+        // resource: Число одновременных читателей при проверке входных файлов плана.
+        // status: unproven
+        // origin: #2168
+        // problem: Последовательное открытие и хеширование задерживает проверку большой конфигурации.
+        // on-reach: остальные входы обрабатываются теми же читателями
+        const MAX_READERS: usize = 4;
+        // Keep small plans on the calling thread. Each reader traverses and
+        // validates its own file routes and observes the operation's cancellation.
+        let lanes = guards.len().div_ceil(256).min(MAX_READERS);
+        if lanes < 2 {
+            return validate_read_guard_slice(guards);
         }
-        Ok(())
+        let lanes = std::thread::available_parallelism().map_or(1, |n| lanes.min(n.get()));
+        if lanes == 1 {
+            return validate_read_guard_slice(guards);
+        }
+        std::thread::scope(|scope| {
+            let mut chunks = guards.chunks(guards.len().div_ceil(lanes));
+            let first = chunks.next().expect("a parallel plan has read guards");
+            let workers: Vec<_> = chunks
+                .map(|chunk| {
+                    let worker = std::thread::Builder::new()
+                        .spawn_scoped(scope, move || validate_read_guard_slice(chunk));
+                    (chunk, worker)
+                })
+                .collect();
+            let mut result = validate_read_guard_slice(first);
+            for (chunk, worker) in workers {
+                let checked = match worker {
+                    Ok(worker) => worker.join().unwrap_or_else(|_| {
+                        Err(RetainedApplyValidationError::new(
+                            RetainedApplyValidationErrorKind::Invariant,
+                            "reference input validation thread panicked",
+                        ))
+                    }),
+                    Err(_) => validate_read_guard_slice(chunk),
+                };
+                result = result.and(checked);
+            }
+            result
+        })
     }
 
     #[cfg(test)]
@@ -3050,6 +3088,20 @@ impl RetainedApplyReadGuardBinding {
             )),
         }
     }
+}
+
+fn validate_read_guard_slice(
+    guards: &[RetainedApplyReadGuardBinding],
+) -> Result<(), RetainedApplyValidationError> {
+    for guard in guards {
+        validate_retained_apply_read_guard(guard).map_err(|error| {
+            error.with_input(ApplyInputContext {
+                relative_path: guard.relative_path.clone(),
+                role: ApplyInputRole::ReadOnly,
+            })
+        })?;
+    }
+    Ok(())
 }
 
 fn validate_retained_apply_read_guard(
