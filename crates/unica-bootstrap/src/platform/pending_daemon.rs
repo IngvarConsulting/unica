@@ -30,6 +30,16 @@ use windows_sys::Win32::System::Threading::{
     STARTUPINFOEXW,
 };
 
+enum StartupIo {
+    Bootstrap,
+    Workspace {
+        stdout: OwnedHandle,
+        stderr: OwnedHandle,
+    },
+    #[cfg(test)]
+    Silent,
+}
+
 pub(super) struct PendingDaemonProcess {
     process: OwnedHandle,
     job: Option<RuntimeJob>,
@@ -46,7 +56,14 @@ impl PendingDaemonProcess {
         environment: Vec<(OsString, OsString)>,
         deadline: Instant,
     ) -> io::Result<(Self, OwnedHandle)> {
-        Self::create_suspended(program, args, cwd, environment, deadline, true)
+        Self::create_suspended(
+            program,
+            args,
+            cwd,
+            environment,
+            deadline,
+            StartupIo::Bootstrap,
+        )
     }
 
     pub(super) fn resume(&self, thread: OwnedHandle, deadline: Instant) -> io::Result<()> {
@@ -68,13 +85,24 @@ impl PendingDaemonProcess {
         cwd: &Path,
         mut environment: Vec<(OsString, OsString)>,
         deadline: Instant,
-        gated: bool,
+        io: StartupIo,
     ) -> io::Result<(Self, OwnedHandle)> {
         let job = RuntimeJob::create_pending()?;
         let stdio = open_inheritable_null()?;
         let jobs = [job.raw()];
         let mut handles = vec![stdio.as_raw_handle() as HANDLE];
-        let gate = gated.then(StartupGate::new).transpose()?;
+        let gate = matches!(io, StartupIo::Bootstrap)
+            .then(StartupGate::new)
+            .transpose()?;
+        let (stdout, stderr) = match &io {
+            StartupIo::Workspace { stdout, stderr } => {
+                let stdout = stdout.as_raw_handle();
+                let stderr = stderr.as_raw_handle();
+                handles.extend([stdout, stderr]);
+                (stdout, stderr)
+            }
+            _ => (handles[0], handles[0]),
+        };
         environment.retain(|(key, _)| !key.eq_ignore_ascii_case(GATE_ENV));
         if let Some((_, child)) = gate.as_ref() {
             handles.extend(child.handles());
@@ -91,13 +119,13 @@ impl PendingDaemonProcess {
         startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
         startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
         startup.StartupInfo.hStdInput = handles[0];
-        startup.StartupInfo.hStdOutput = handles[0];
-        startup.StartupInfo.hStdError = handles[0];
+        startup.StartupInfo.hStdOutput = stdout;
+        startup.StartupInfo.hStdError = stderr;
         startup.lpAttributeList = attributes.raw();
         check_deadline(deadline)?;
 
         // SAFETY: paths, command line, environment and attribute data outlive the call.
-        // Inherit only null stdio and the least-privilege private gate handles.
+        // Only the specified stdio and private gate handles are inherited.
         // The startup Job owns the child from creation, before its thread can run.
         // A ready daemon also has no console lifetime tied to the owner terminal.
         if unsafe {
@@ -218,6 +246,67 @@ impl PendingDaemonProcess {
         self.job.take();
         self.aborted = true;
         Ok(())
+    }
+}
+
+/// Owns the workspace service until its manager verifies readiness under the spawn lock.
+pub struct PendingWorkspaceService(PendingDaemonProcess);
+
+impl PendingWorkspaceService {
+    /// Start with a private stdin and the two log files opened by the manager.
+    pub fn spawn(
+        command: &std::process::Command,
+        stdout: std::fs::File,
+        stderr: std::fs::File,
+        deadline: Instant,
+    ) -> io::Result<Self> {
+        let (child, thread) = Self::create_suspended(command, stdout, stderr, deadline)?;
+        child.0.resume(thread, deadline)?;
+        Ok(child)
+    }
+
+    fn create_suspended(
+        command: &std::process::Command,
+        stdout: std::fs::File,
+        stderr: std::fs::File,
+        deadline: Instant,
+    ) -> io::Result<(Self, OwnedHandle)> {
+        let cwd = command.get_current_dir().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "workspace service requires a working directory",
+            )
+        })?;
+        let args = command.get_args().map(OsStr::to_owned).collect::<Vec<_>>();
+        let logs = StartupIo::Workspace {
+            stdout: super::daemon_gate::inheritable(&stdout.into(), GENERIC_WRITE)?,
+            stderr: super::daemon_gate::inheritable(&stderr.into(), GENERIC_WRITE)?,
+        };
+        let (child, thread) = PendingDaemonProcess::create_suspended(
+            command.get_program().as_ref(),
+            &args,
+            cwd,
+            super::process::inherited_environment(command),
+            deadline,
+            logs,
+        )?;
+        Ok((Self(child), thread))
+    }
+
+    pub fn id(&self) -> u32 {
+        self.0.pid()
+    }
+
+    pub fn try_wait_status(&self) -> io::Result<Option<ExitStatus>> {
+        self.0.try_wait()
+    }
+
+    pub fn detach_before(&mut self, deadline: Instant) -> io::Result<()> {
+        self.0.commit(deadline)
+    }
+
+    pub fn terminate_bounded(&mut self, wait: std::time::Duration) -> io::Result<()> {
+        self.0.abort(Instant::now() + wait)
     }
 }
 
@@ -412,7 +501,7 @@ mod tests {
             &system32,
             std::env::vars_os().collect(),
             Instant::now() + Duration::from_secs(10),
-            false,
+            StartupIo::Silent,
         )
         .expect("launch suspended fixture")
     }
@@ -422,6 +511,36 @@ mod tests {
         assert_eq!(
             unsafe { WaitForSingleObject(process, 10_000) },
             WAIT_OBJECT_0
+        );
+    }
+
+    /// rule: INV.PLATFORM.PROCESS-TREE-LIFECYCLE
+    #[test]
+    fn medium_workspace_job_owns_the_child_before_its_first_instruction() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command.current_dir(dir.path());
+        let (child, _thread) = PendingWorkspaceService::create_suspended(
+            &command,
+            std::fs::File::create(dir.path().join("stdout")).unwrap(),
+            std::fs::File::create(dir.path().join("stderr")).unwrap(),
+            Instant::now() + Duration::from_secs(10),
+        )
+        .unwrap();
+        let process = child.0.process.try_clone().unwrap();
+        drop(child);
+        let handle = process.as_raw_handle();
+        // SAFETY: the clone retains this fixture's exact process throughout both waits.
+        let state = unsafe { WaitForSingleObject(handle, 10_000) };
+        if state != WAIT_OBJECT_0 {
+            // A regression in creation-time ownership must not leave the suspended fixture alive.
+            // SAFETY: the test created and still holds this exact process.
+            unsafe { TerminateProcess(handle, 1) };
+            wait_for_exit(handle);
+        }
+        assert_eq!(
+            state, WAIT_OBJECT_0,
+            "the suspended workspace service survived its owner"
         );
     }
 

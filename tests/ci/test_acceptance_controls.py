@@ -167,6 +167,32 @@ class FileAndCaptureTests(FileFixtureTests):
         source.write_bytes(b"modified\r\n")
         self.assertTrue(self.check_file(assertion, context))
 
+    def test_xml_capture_compares_selected_text_across_publication(self):
+        source = self.workspace / "before.xml"
+        source.write_text('<r xmlns="urn:test"><id>original</id></r>')
+        selector = "./{urn:test}id"
+        descriptor = {"file": "before.xml", "kind": "xml", "select": selector}
+        step = {"captures": {"typeId": descriptor}}
+        validate_controls(step)
+        context = {"captures": capture_values(step, {}, self.workspace, {})}
+
+        destination = self.workspace / "after.xml"
+        destination.write_text('<r xmlns="urn:test"><id>original</id></r>')
+        assertion = {"path": "after.xml", "kind": "xml", "select": selector, "eq": "$capture.typeId"}
+        self.assertEqual(self.check_file(assertion, context), [])
+        destination.write_text('<r xmlns="urn:test"><id>changed</id></r>')
+        self.assertTrue(self.check_file(assertion, context))
+
+        for invalid in [{**descriptor, "file": "../outside.xml"}, {**descriptor, "select": ".//["}]:
+            with self.subTest(descriptor=invalid), self.assertRaises(ValueError):
+                validate_controls({"captures": {"typeId": invalid}})
+        source.write_text('<r xmlns="urn:test"/>')
+        with self.assertRaisesRegex(ValueError, "points at missing data"):
+            capture_values(step, {}, self.workspace, {})
+        source.unlink()
+        with self.assertRaises(FileNotFoundError):
+            capture_values(step, {}, self.workspace, {})
+
     def test_xml_preserves_order_duplicates_and_whitespace(self):
         (self.workspace / "data.xml").write_text('<r xmlns="urn:test"><x> first </x><x>second</x><x>second</x></r>')
         assertion = {"path": "data.xml", "kind": "xml", "select": ".//{urn:test}x", "eq": [" first ", "second", "second"]}

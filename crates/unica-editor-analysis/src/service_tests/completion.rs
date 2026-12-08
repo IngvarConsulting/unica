@@ -39,6 +39,7 @@ impl LspCompletion for ScriptedCompletion {
             completion: Some(Completion {
                 items: vec![
                     CompletionItem {
+                        recommendation: None,
                         label: "Сумма".into(),
                         kind: CompletionKind::Variable,
                         rank: 0,
@@ -46,11 +47,14 @@ impl LspCompletion for ScriptedCompletion {
                         method: None,
                     },
                     CompletionItem {
+                        recommendation: None,
                         label: "Пересчитать".into(),
                         kind: CompletionKind::Method,
                         rank: 1,
                         detail: Some("Пересчитать()".into()),
                         method: Some(CompletionMethod {
+                            platform_owner: None,
+                            applied_owner: None,
                             name: "Пересчитать".into(),
                             common_module: None,
                         }),
@@ -68,10 +72,15 @@ impl LspCompletion for ScriptedCompletion {
         _: &str,
         module: &crate::ModuleDocument,
         method: &CompletionMethod,
+        _: Option<unica_lsp_contract::protocol::V5LspLocale>,
         _: &unica_work_control::cancellation::CancellationToken,
-    ) -> Option<String> {
-        (module.module() == "main:CommonModule.Main" && method.name == "Пересчитать")
-            .then(|| "Пересчитывает строки.".to_owned())
+    ) -> Option<crate::ResolvedDocumentation> {
+        (module.module() == "main:CommonModule.Main" && method.name == "Пересчитать").then(|| {
+            crate::ResolvedDocumentation {
+                detail: None,
+                documentation: Some("Пересчитывает строки.".to_owned()),
+            }
+        })
     }
 }
 
@@ -84,6 +93,7 @@ fn completion_at(
     host.call(
         session,
         V5LspCall::Completion {
+            locale: None,
             uri: BODY_URI.into(),
             position: V5LspPosition { line, character },
         },
@@ -135,11 +145,13 @@ fn completion_asks_about_the_buffer_and_replaces_the_typed_name() {
             }
         )
     );
-    assert_eq!(items[0].sort_text, "0сумма");
+    assert_eq!(items[0].sort_text, "00сумма");
     assert_eq!(items[1].kind, V5LspCompletionKind::Method);
     assert_eq!(
         items[1].data,
         Some(V5LspCompletionData {
+            platform_owner: None,
+            applied_owner: None,
             uri: BODY_URI.into(),
             method: "Пересчитать".into(),
             common_module: None,
@@ -205,6 +217,7 @@ fn a_cancelled_completion_gives_no_list() {
     let outcome = host.call(
         &session,
         V5LspCall::Completion {
+            locale: None,
             uri: BODY_URI.into(),
             position: V5LspPosition {
                 line: 0,

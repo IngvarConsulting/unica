@@ -3419,12 +3419,22 @@ fn materialize_startup_task_bound(
     identity: &CoreIdentity,
     phase: AttemptPhase,
 ) -> (ReceiptKey, V5StoredInvocationRecord, TaskBoundReceipt) {
+    materialize_startup_task_bound_at(runtime, identity, phase, V5ToolIdentity::View, 1_009)
+}
+
+fn materialize_startup_task_bound_at(
+    runtime: &V5ReceiptRuntime,
+    identity: &CoreIdentity,
+    phase: AttemptPhase,
+    tool: V5ToolIdentity,
+    epoch: u64,
+) -> (ReceiptKey, V5StoredInvocationRecord, TaskBoundReceipt) {
     let key = ReceiptKey::new(
         InvocationId::new(),
         TaskId::new(),
         RequestIdentity::new(
             identity.digest().clone(),
-            V5ToolIdentity::View,
+            tool,
             normalized_arguments_hash(&serde_json::Map::new()),
             request_scope_hash("workspace-a").expect("request scope"),
         ),
@@ -3458,7 +3468,7 @@ fn materialize_startup_task_bound(
         .begin_bound_task_handoff(
             key.clone(),
             receipt_version,
-            1_009,
+            epoch,
             3_600_000,
             V5_TASK_POLL_INTERVAL_MS,
             deadline,
@@ -3467,7 +3477,7 @@ fn materialize_startup_task_bound(
     let (record, task_bound) = materialize_bound_handoff_for_fixture(
         runtime,
         &handoff,
-        1_009,
+        epoch,
         deadline,
         runtime.hooks().as_ref(),
     )
@@ -3630,6 +3640,137 @@ fn startup_terminalizes_already_materialized_not_begun_task_bound() {
             (_, other) => panic!("unexpected materialized TaskBound recovery: {other:?}"),
         }
     }
+}
+
+/// rule: INV.APP.DAEMON-TERMINAL-RECONCILIATION
+#[test]
+fn startup_finishes_materialized_terminal_after_lifecycle_counter_gains_a_digit() {
+    let root = tempfile::tempdir().expect("temporary daemon state");
+    let state_root = std::fs::canonicalize(root.path()).expect("physical daemon state root");
+    let identity = CoreIdentity::production_v5();
+    let state = DaemonStateDirectory::open(&state_root, &identity).expect("open daemon state");
+    let service = Arc::new(SourceAdmissionProbe::default());
+    let config = DaemonServerConfig::new(state_root, identity.clone(), Duration::from_millis(50))
+        .with_invocation_service(service.clone());
+    let epoch = 1_790_000_000_000;
+    let clock = Arc::new(ManualEpochClock::new(epoch));
+    let open = || {
+        V5ReceiptRuntime::open_with_epoch_clock(
+            &state,
+            &config.receipt_runtime_config(),
+            clock.clone(),
+        )
+    };
+    let runtime = open().expect("open initial runtime");
+    let (key, queued, bound) = materialize_startup_task_bound_at(
+        &runtime,
+        &identity,
+        AttemptPhase::Begun,
+        V5ToolIdentity::DependenciesInstall,
+        epoch,
+    );
+    let deadline = Instant::now() + TEST_STEP;
+    let (working, bound) = start_bound_task_for_fixture(&runtime, &bound, queued, deadline)
+        .unwrap_or_else(|failure| panic!("start exact Task: {}", failure.error()));
+    let provider_deadline = unica_work_control::provider_deadline::ProviderDeadline::new(deadline);
+    let links = lifecycle_links_for_fixture(&runtime);
+    for sequence in bound.mutation_sequence()..9 {
+        let other = ReceiptKey::new(
+            InvocationId::new(),
+            TaskId::new(),
+            RequestIdentity::new(
+                identity.digest().clone(),
+                V5ToolIdentity::View,
+                normalized_arguments_hash(&serde_json::Map::new()),
+                request_scope_hash("workspace-a").expect("request scope"),
+            ),
+        );
+        let link = TaskLinkReference::new(
+            receipt_key_digest(&other),
+            other.reserved_task_id(),
+            other.invocation_id(),
+            bound.link().workspace_identity_hash().clone(),
+        );
+        let reservation = links
+            .reserve_task_link(other, link, provider_deadline)
+            .expect("reserve an independent lifecycle slot");
+        assert_eq!(reservation.mutation_sequence(), sequence + 1);
+    }
+    assert_eq!(
+        links
+            .catalog_snapshot(provider_deadline)
+            .unwrap()
+            .generation(),
+        9
+    );
+    let outcome = ReceiptTerminalOutcome::Completed {
+        result: Box::new(DomainResult::success("saved terminal result")),
+    };
+    let canonical = canonical_v5_terminal(&outcome, unica_bootstrap::MAX_RESPONSE_BUDGET).unwrap();
+    let ReceiptTerminalOutcome::Completed { result } = outcome else {
+        unreachable!("test publishes a successful result");
+    };
+    // Simulate a stop between the TaskStore commit and publication of its link.
+    let terminal = task_store_for_fixture(&runtime)
+        .publish_terminal_exact(
+            &working.identity(),
+            working.version,
+            V5TerminalPublication::Completed {
+                terminal_epoch_ms: epoch,
+                terminal_digest: canonical.digest().clone(),
+                result,
+            },
+            provider_deadline,
+        )
+        .expect("commit terminal Task before its link");
+    assert_eq!(
+        links
+            .read_by_task_id(key.reserved_task_id(), provider_deadline)
+            .unwrap(),
+        TaskLifecycleLinkRecord::TaskBound(bound),
+    );
+    drop(runtime);
+
+    let reopened = open().expect("finish terminal link at sequence 10");
+    let deadline = Instant::now() + TEST_STEP;
+    let provider_deadline = unica_work_control::provider_deadline::ProviderDeadline::new(deadline);
+    let link = lifecycle_links_for_fixture(&reopened)
+        .read_by_task_id(key.reserved_task_id(), provider_deadline)
+        .unwrap();
+    let TaskLifecycleLinkRecord::TaskTerminalBound(link) = link else {
+        panic!("startup did not complete the terminal link");
+    };
+    assert_eq!(link.mutation_sequence(), 10);
+    assert_eq!(link.terminal_digest(), canonical.digest());
+    assert_eq!(
+        task_store_for_fixture(&reopened)
+            .get(key.reserved_task_id(), provider_deadline)
+            .unwrap(),
+        terminal,
+    );
+    let snapshot = reopened
+        .resolve_task(key.reserved_task_id(), deadline)
+        .unwrap();
+    assert!(matches!(snapshot, V5DaemonTaskSnapshot::Completed { .. }));
+    assert_eq!(
+        service.prepares.load(Ordering::SeqCst),
+        0,
+        "startup must not replay"
+    );
+
+    let (next, _, _) = materialize_startup_task_bound_at(
+        &reopened,
+        &identity,
+        AttemptPhase::NotBegun,
+        V5ToolIdentity::View,
+        epoch,
+    );
+    assert!(matches!(
+        reopened
+            .resolve_task(next.reserved_task_id(), Instant::now() + TEST_STEP)
+            .unwrap(),
+        V5DaemonTaskSnapshot::Queued { .. }
+    ));
 }
 
 #[test]

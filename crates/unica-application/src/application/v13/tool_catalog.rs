@@ -42,6 +42,7 @@ pub(crate) struct CatalogSemantics {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunIntent {
     InfobaseCheck,
+    Yaxunit,
     InfobaseCreate,
     SourceImport,
     SourceExport,
@@ -80,6 +81,7 @@ impl RunOperation {
     pub const fn name(&self) -> &'static str {
         match self.intent {
             RunIntent::InfobaseCheck => "infobase.check",
+            RunIntent::Yaxunit => "test.yaxunit",
             RunIntent::InfobaseCreate => "infobase.create",
             RunIntent::SourceImport => "push",
             RunIntent::SourceExport => "pull",
@@ -105,6 +107,7 @@ impl RunOperation {
 
     pub const fn description(&self) -> &'static str {
         match self.intent {
+            RunIntent::Yaxunit => "Plan preparation or run YAxUnit on a named file infobase and return its full test report.",
             RunIntent::InfobaseCheck => "Check login to the configured origin infobase without exporting sources. Success gives platformVersion of the 1C client used for login.",
             RunIntent::InfobaseCreate => {
                 "Create origin. With no arguments a file infobase is initialized from the project's CONFIGURATION source set and a cluster infobase is created empty. For a new file infobase use empty:true or input with a workspace-relative .cf (applied configuration) or .dt (configuration and data). These two forms require no source set and refuse an existing infobase."
@@ -196,6 +199,7 @@ impl RunOperation {
             | RunIntent::CfImport
             | RunIntent::InfobaseImport => &["infobase"],
             RunIntent::ClientRun => &["clientSession"],
+            RunIntent::Yaxunit => &["infobase", "clientSession"],
             RunIntent::WebPublish => &["webPublication"],
             RunIntent::DebugServerStart | RunIntent::DebugServerStop => &["debugServerSession"],
             RunIntent::InfobaseCheck | RunIntent::ExtensionList => &["infobaseRead"],
@@ -207,6 +211,24 @@ impl RunOperation {
 
     pub fn args_schema(&self) -> Option<Value> {
         match self.intent {
+            RunIntent::Yaxunit => Some(json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["infobase", "sourceSet", "scope"],
+                "properties": {
+                    "infobase": {"type":"string", "minLength":1, "description":"Named file infobase in the workspace."},
+                    "sourceSet": {"type":"string", "minLength":1, "description":"Test extension source set."},
+                    "debugUrl": {"type":"string", "format":"uri", "description":"Address of the prepared dbgs endpoint."},
+                    "scope": {
+                        "oneOf": [
+                            {"type":"object","additionalProperties":false,"required":["mode"],"properties":{"mode":{"const":"all"}}},
+                            {"type":"object","additionalProperties":false,"required":["mode","module"],"properties":{"mode":{"const":"module"},"module":{"type":"string","minLength":1}}},
+                            {"type":"object","additionalProperties":false,"required":["mode","module","name"],"properties":{"mode":{"const":"procedure"},"module":{"type":"string","minLength":1},"name":{"type":"string","minLength":1}}},
+                            {"type":"object","additionalProperties":false,"required":["mode","tests"],"properties":{"mode":{"const":"rerun"},"tests":{"type":"array","minItems":1,"items":{"type":"string","minLength":1}}}}
+                        ]
+                    }
+                }
+            })),
             RunIntent::InfobaseCheck | RunIntent::ExtensionList => {
                 Some(json!({"type":"object","additionalProperties":false,"properties":{}}))
             }
@@ -319,15 +341,18 @@ pub struct RunnerContract {
     pub interactive_login: bool,
     pub debug_server_start_v2: bool,
     pub read_only_snapshots: bool,
+    pub pinned_dependency_download: bool,
 }
 
 pub const DEBUG_SERVER_START_CONTRACT_VERSION: u8 = 2;
+pub const YAXUNIT_RUNNER_VERSION: &str = PINNED_RUNNER.version;
 
 pub const PINNED_RUNNER: RunnerContract = RunnerContract {
-    version: "0.19.6",
+    version: "0.19.14",
     interactive_login: true,
     debug_server_start_v2: true,
     read_only_snapshots: true,
+    pinned_dependency_download: true,
 };
 
 fn client_run_args_schema(supports_interactive_login: bool) -> Value {
@@ -517,6 +542,17 @@ pub fn catalog_for(release: SurfaceRelease) -> Option<V13Catalog> {
                         json!(["query"]),
                     ),
                 },
+                V13ToolContract {
+                    name: "dependencies.install",
+                    description: "Install selected pinned dependencies in the managed cache and return their verified versions. Discover project dependencies with unica.view.",
+                    input_schema: schema(
+                        json!({
+                            "components": super::dependencies::components_input(),
+                            "version": {"type": "string", "description": "Exact YAxUnit release version on record in this Unica package. Only accepted with components [\"yaxunit\"]. Omit to install the default pinned version."},
+                        }),
+                        json!(["components"]),
+                    ),
+                },
             ],
             semantics: CatalogSemantics {
                 find_projection: FindProjection::AddressCandidates,
@@ -623,6 +659,7 @@ fn cursor(description: &'static str) -> Value {
 pub fn run_dictionary(runner: Option<&RunnerContract>) -> Vec<RunOperation> {
     [
         RunIntent::InfobaseCheck,
+        RunIntent::Yaxunit,
         RunIntent::InfobaseCreate,
         RunIntent::SourceImport,
         RunIntent::SourceExport,
@@ -660,6 +697,9 @@ pub fn run_dictionary(runner: Option<&RunnerContract>) -> Vec<RunOperation> {
                 }
                 RunIntent::SourceFetch | RunIntent::SourceFetchAccept => {
                     runner.is_some_and(|runner| runner.read_only_snapshots)
+                }
+                RunIntent::Yaxunit => {
+                    runner.is_some_and(|runner| runner.version == YAXUNIT_RUNNER_VERSION)
                 }
                 RunIntent::CfImport
                 | RunIntent::ConfigurationApply
@@ -747,6 +787,7 @@ mod tests {
             names,
             [
                 "infobase.check",
+                "test.yaxunit",
                 "infobase.create",
                 "push",
                 "pull",
@@ -975,7 +1016,17 @@ mod tests {
                 .iter()
                 .map(|contract| contract.name)
                 .collect::<Vec<_>>(),
-            ["view", "apply", "resolve", "search", "check", "diff", "run", "docs"]
+            [
+                "view",
+                "apply",
+                "resolve",
+                "search",
+                "check",
+                "diff",
+                "run",
+                "docs",
+                "dependencies.install"
+            ]
         );
         assert_eq!(
             SurfaceRelease::from_package_version(),
@@ -1213,6 +1264,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 RunIntent::InfobaseCheck,
+                RunIntent::Yaxunit,
                 RunIntent::InfobaseCreate,
                 RunIntent::SourceImport,
                 RunIntent::SourceExport,
@@ -1255,6 +1307,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 "infobase.check",
+                "test.yaxunit",
                 "infobase.create",
                 "push",
                 "pull",
@@ -1382,6 +1435,7 @@ mod tests {
             names,
             [
                 "infobase.check",
+                "test.yaxunit",
                 "infobase.create",
                 "push",
                 "pull",
@@ -1428,6 +1482,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 "infobase.check",
+                "test.yaxunit",
                 "infobase.create",
                 "push",
                 "pull",
@@ -1471,7 +1526,7 @@ mod tests {
                 .iter()
                 .filter(|operation| operation.implemented)
                 .count()
-                == 18,
+                == 19,
             "the implemented dictionary includes all snapshot and runtime operations"
         );
     }

@@ -60,6 +60,7 @@ V13_COMPATIBILITY_TOOL_NAMES = {
     "unica.diff",
     "unica.run",
     "unica.docs",
+    "unica.dependencies.install",
     "unica.task.get",
     "unica.task.result",
     "unica.task.cancel",

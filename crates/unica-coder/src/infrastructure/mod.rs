@@ -41,6 +41,7 @@ pub mod plugin_runtime;
 pub mod project_sources;
 mod revision_artifact_policy;
 
+mod analyzer_source_graph;
 pub mod runtime_composition;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod runtime_jobs_integration;

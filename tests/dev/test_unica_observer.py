@@ -24,6 +24,8 @@ import urllib.error
 import urllib.request
 from collections import deque
 from pathlib import Path
+
+from jsonschema import Draft202012Validator
 from scripts.ci.prepared_binary import ensure_binary
 from scripts.ci.temp_tree import remove_tree
 
@@ -284,7 +286,10 @@ class UnicaObserverTests(unittest.TestCase):
             "task.result": {"taskId": own_task, "waitMs": 0},
             "task.cancel": {"taskId": own_task},
         }
-        self.assertEqual(set(tools), set(cases), "every tool from tools/list needs a schema-valid case")
+        install = {"tool": "unica.dependencies.install", "arguments": {"components": ["bsl-analyzer"]}}
+        Draft202012Validator(tools["dependencies.install"]["inputSchema"]).validate(install["arguments"])
+        self.assertEqual(tools["dependencies.install"]["policy"], "deny")
+        self.assertEqual(set(tools), set(cases) | {"dependencies.install"}, "every tool from tools/list needs a schema-valid case")
         for verb, arguments in cases.items():
             with self.subTest(tool=verb):
                 self.assertIsNotNone(tools[verb]["policy"], f"{verb} is classified by the observer policy")
@@ -299,6 +304,7 @@ class UnicaObserverTests(unittest.TestCase):
         # запись и чужие задачи — 403. Ни один из них не доходит до unica.
         token = "observer-test-token"
         refused = (
+            (install, 403),
             ({"tool": "search", "arguments": {}}, 400),
             ({"tool": "view", "arguments": {"at": at, "limit": 0}}, 400),
             ({"tool": "diff", "arguments": {"left": at, "right": at, "extra": 1}}, 400),

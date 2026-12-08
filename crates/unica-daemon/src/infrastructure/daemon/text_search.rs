@@ -178,7 +178,7 @@ impl<'a> SearchHitOwners<'a> {
         let binding =
             ExternalArtifactBinding::new(self.source_kind, name, std::path::Path::new(descriptor))
                 .map_err(|error| ViewError::new(RefusalCode::InvalidSource, error))?;
-        if admitted.is_some_and(|admitted| *admitted != binding) {
+        if admitted.is_some_and(|admitted| !admitted.same_placement(&binding)) {
             return Err(ViewError::new(
                 RefusalCode::ConcurrentChange,
                 "external search placement changed after admission",
@@ -217,7 +217,10 @@ impl<'a> SearchHitOwners<'a> {
                 .expect("external inventory observed")
                 .as_ref()
                 .map_err(Clone::clone)?;
-            if inventory.get(name) != Some(&binding) {
+            if inventory
+                .get(name)
+                .is_none_or(|observed| !observed.same_placement(&binding))
+            {
                 return Err(ViewError::new(
                     RefusalCode::ConcurrentChange,
                     "external logical owner differs from its physical placement",
@@ -225,7 +228,7 @@ impl<'a> SearchHitOwners<'a> {
             }
         }
         if let Some(proved) = self.external.get(binding.descriptor()) {
-            if proved.binding != binding {
+            if !proved.binding.same_placement(&binding) {
                 return Err(ViewError::new(
                     RefusalCode::ConcurrentChange,
                     "external owner identity changed during search",

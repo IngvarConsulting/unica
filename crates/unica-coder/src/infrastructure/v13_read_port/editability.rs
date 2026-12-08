@@ -9,6 +9,7 @@ use crate::infrastructure::native_operations::apply_families::{
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use unica_address::address::{NodeKind, QualifiedAddress};
+use unica_metadata::applicability::object_copy_collection;
 use unica_refusal::RefusalDetail;
 use unica_source_contract::proposal::{SupportLockKind, SupportPolicyMode};
 use unica_source_contract::read::{SourceDirectory, SourceEntry};
@@ -97,6 +98,10 @@ pub fn shows_editability(at: &QualifiedAddress, kind: SourceSetKind) -> bool {
     // nodes, otherwise the named top-level object. A branch of a kind has no
     // owner of its own: its items carry `support`.
     match at.segments() {
+        // Adding a copy here edits the configuration's registration.
+        segments if object_copy_collection(segments).is_some() => {
+            kind == SourceSetKind::Configuration
+        }
         [root, ..] if root.kind() == NodeKind::Configuration => true,
         [module, ..] if module.kind() == NodeKind::Module => module.name().is_some(),
         [owner, ..] => owner.kind().is_metadata_kind() && owner.name().is_some(),
@@ -105,7 +110,8 @@ pub fn shows_editability(at: &QualifiedAddress, kind: SourceSetKind) -> bool {
 }
 
 fn is_support_owner(at: &QualifiedAddress) -> bool {
-    matches!(at.segments(), [owner] if owner.kind() != NodeKind::Module)
+    matches!(at.segments(), [owner] if owner.kind() != NodeKind::Module
+        && (owner.kind() == NodeKind::Configuration || owner.name().is_some()))
 }
 
 const SUPPORT_OPERATIONS: &[&str] = &["supportCapability.set", "supportRule.set"];

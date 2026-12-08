@@ -29,6 +29,14 @@ fn busy() -> io::Error {
     )
 }
 
+fn admission_error(error: io::Error) -> io::Error {
+    if state_fs::is_file_sharing_violation(&error) {
+        busy()
+    } else {
+        error
+    }
+}
+
 /// These are the objects old Windows participants actually lock. Do not
 /// create a missing one or retain its parent after admission: the exclusive
 /// root open must conflict with every other process holding the old directory.
@@ -201,13 +209,7 @@ pub(super) fn prepare_archive(
     let live = format!("daemon-p5-{}", origin.core);
     let live = OsStr::new(&live);
     let (identity, fenced) =
-        state_fs::observe_in_place_history_origin(provider, live).map_err(|error| {
-            if state_fs::is_file_sharing_violation(&error) {
-                busy()
-            } else {
-                error
-            }
-        })?;
+        state_fs::observe_in_place_history_origin(provider, live).map_err(admission_error)?;
     if identity != origin.fence_request().source_identity {
         return Err(invalid("legacy Windows directory identity changed"));
     }
@@ -219,17 +221,14 @@ pub(super) fn prepare_archive(
         let manifest = verify_prepared(&generation, &origin, &seal, cutoff)?;
         sync_intent(&generation, INTENT, id)?;
         check_time(cutoff)?;
-        state_fs::resume_in_place_history_seal(provider, live, identity)?;
+        state_fs::resume_in_place_history_seal(provider, live, identity)
+            .map_err(admission_error)?;
         return Ok(manifest);
     }
 
-    let source = provider.retain_directory_child(live).map_err(|error| {
-        if state_fs::is_file_sharing_violation(&error) {
-            busy()
-        } else {
-            error
-        }
-    })?;
+    let source = provider
+        .retain_directory_child(live)
+        .map_err(admission_error)?;
     if source.identity() != identity {
         return Err(invalid("legacy Windows directory identity changed"));
     }
@@ -241,13 +240,7 @@ pub(super) fn prepare_archive(
     // legacy source DELETE/LIST handle prevents the following exclusive open.
     drop(source);
     check_time(cutoff)?;
-    state_fs::seal_in_place_history_origin(provider, live, identity).map_err(|error| {
-        if state_fs::is_file_sharing_violation(&error) {
-            busy()
-        } else {
-            error
-        }
-    })?;
+    state_fs::seal_in_place_history_origin(provider, live, identity).map_err(admission_error)?;
     Ok(manifest)
 }
 
@@ -258,7 +251,7 @@ pub(super) fn verify_committed_seal(
     digest: &ArtifactSha256,
     cutoff: Instant,
 ) -> io::Result<FileIdentity> {
-    state_fs::verify_in_place_history_parent(provider)?;
+    state_fs::verify_in_place_history_delete_fence(provider)?;
     let live = format!("daemon-p5-{}", origin.core);
     if origin.provider != provider.identity().stable_bytes() {
         return Err(invalid("Windows archive belongs to a different provider"));
