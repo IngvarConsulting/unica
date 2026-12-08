@@ -1620,17 +1620,117 @@ mod medium_tests {
             .any(|action| action["tool"] == "unica.check"));
     }
 
-    #[test]
-    fn view_path_classifies_undeclared_source_directories_without_writes() {
+    fn call_directory_view(
+        root: &std::path::Path,
+        pages: &std::sync::Arc<super::ViewCursorStore>,
+        arguments: serde_json::Value,
+    ) -> super::DomainResult {
         use super::{prepare, Preparation};
         use crate::infrastructure::daemon::protocol::InvocationRequest;
-        use serde_json::json;
-        use std::fs;
         use std::sync::Arc;
         use unica_execution::clock::TokioClock;
         use unica_execution::invocation::InvocationResponseDeadline;
         use unica_execution::invocation_store::ToolIdentity;
         use unica_work_control::cancellation::CancellationToken;
+
+        let request =
+            InvocationRequest::new(ToolIdentity::View, arguments, root.to_string_lossy(), 7_000)
+                .unwrap();
+        match prepare(
+            &request,
+            InvocationResponseDeadline::capture(Arc::new(TokioClock)),
+            &Default::default(),
+            pages,
+        ) {
+            Preparation::Ready(inspection) => inspection.execute(CancellationToken::new()).unwrap(),
+            Preparation::Rejected(result) => *result,
+            Preparation::NotApplicable => {
+                panic!("directory inspection must precede source admission")
+            }
+        }
+    }
+
+    fn source_directory_link_fixture() -> (tempfile::TempDir, tempfile::TempDir) {
+        use std::fs;
+
+        let workspace = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let inside = workspace.path().join("inside");
+        fs::create_dir(&inside).unwrap();
+        let descriptor = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"><Configuration><Properties><Name>Sample</Name></Properties></Configuration></MetaDataObject>"#;
+        fs::write(inside.join("Configuration.xml"), descriptor).unwrap();
+        fs::write(outside.path().join("Configuration.xml"), descriptor).unwrap();
+        let result = call_directory_view(
+            workspace.path(),
+            &Default::default(),
+            serde_json::json!({"path":"inside"}),
+        );
+        assert_eq!(result.data.unwrap()["kind"], "configuration");
+        (workspace, outside)
+    }
+
+    #[test]
+    fn view_path_rejects_directory_symlink() {
+        use unica_process::test_support::{skip_without_host_capability, HostCapability};
+        use unica_workspace::test_support::{
+            create_directory_link_fixture_for_test, FileLinkFixtureOutcome,
+        };
+
+        let (workspace, outside) = source_directory_link_fixture();
+        if create_directory_link_fixture_for_test(outside.path(), workspace.path().join("alias"))
+            .unwrap()
+            != FileLinkFixtureOutcome::Created
+        {
+            skip_without_host_capability(
+                HostCapability::Symlink,
+                "checking a directory alias requires directory symlinks",
+            );
+            return;
+        }
+        let result = call_directory_view(
+            workspace.path(),
+            &Default::default(),
+            serde_json::json!({"path":"alias"}),
+        );
+        assert!(!result.ok);
+    }
+
+    #[test]
+    fn view_path_rejects_descriptor_symlink() {
+        use unica_process::test_support::{skip_without_host_capability, HostCapability};
+        use unica_workspace::test_support::{
+            create_file_link_fixture_for_test, FileLinkFixtureOutcome,
+        };
+
+        let (workspace, outside) = source_directory_link_fixture();
+        let directory = workspace.path().join("file_alias");
+        std::fs::create_dir(&directory).unwrap();
+        if create_file_link_fixture_for_test(
+            outside.path().join("Configuration.xml"),
+            directory.join("Configuration.xml"),
+        )
+        .unwrap()
+            != FileLinkFixtureOutcome::Created
+        {
+            skip_without_host_capability(
+                HostCapability::Symlink,
+                "checking a descriptor alias requires file symlinks",
+            );
+            return;
+        }
+        let result = call_directory_view(
+            workspace.path(),
+            &Default::default(),
+            serde_json::json!({"path":"file_alias"}),
+        );
+        assert!(!result.ok);
+    }
+
+    #[test]
+    fn view_path_classifies_undeclared_source_directories_without_writes() {
+        use serde_json::json;
+        use std::fs;
+        use std::sync::Arc;
 
         let workspace = tempfile::tempdir().unwrap();
         let root = workspace.path().canonicalize().unwrap();
@@ -1698,29 +1798,7 @@ mod medium_tests {
         fs::create_dir(root.join("linked")).unwrap();
         fs::hard_link(&outside_owner, root.join("linked/Configuration.xml")).unwrap();
         let pages = Arc::new(Default::default());
-        let inspect = |arguments| {
-            let request = InvocationRequest::new(
-                ToolIdentity::View,
-                arguments,
-                root.to_string_lossy(),
-                7_000,
-            )
-            .unwrap();
-            match prepare(
-                &request,
-                InvocationResponseDeadline::capture(Arc::new(TokioClock)),
-                &Default::default(),
-                &pages,
-            ) {
-                Preparation::Ready(inspection) => {
-                    inspection.execute(CancellationToken::new()).unwrap()
-                }
-                Preparation::Rejected(result) => *result,
-                Preparation::NotApplicable => {
-                    panic!("directory inspection must precede source admission")
-                }
-            }
-        };
+        let inspect = |arguments| call_directory_view(&root, &pages, arguments);
         let object = |kind, name| json!({"kind":kind,"name":name});
         for (path, kind, objects) in [
             (
@@ -1793,28 +1871,6 @@ mod medium_tests {
                 inspect(json!({"path":name})).data.unwrap()["kind"],
                 "unsupported"
             );
-        }
-        use unica_workspace::test_support::{
-            create_directory_link_fixture_for_test, create_file_link_fixture_for_test,
-            FileLinkFixtureOutcome,
-        };
-        let outside_directory = outside.path().join("sources");
-        fs::create_dir(&outside_directory).unwrap();
-        fs::write(outside_directory.join("Configuration.xml"), &main).unwrap();
-        if create_directory_link_fixture_for_test(&outside_directory, root.join("alias")).unwrap()
-            == FileLinkFixtureOutcome::Created
-        {
-            assert!(!inspect(json!({"path":"alias"})).ok);
-        }
-        fs::create_dir(root.join("file_alias")).unwrap();
-        if create_file_link_fixture_for_test(
-            outside_directory.join("Configuration.xml"),
-            root.join("file_alias/Configuration.xml"),
-        )
-        .unwrap()
-            == FileLinkFixtureOutcome::Created
-        {
-            assert!(!inspect(json!({"path":"file_alias"})).ok);
         }
         for args in [
             json!({"path":".."}),
