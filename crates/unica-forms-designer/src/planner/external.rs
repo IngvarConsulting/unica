@@ -79,7 +79,9 @@ pub(super) fn validate_body(
     platform_line: Option<PlatformLine>,
 ) -> Result<(), String> {
     let attributes = parse_form_attributes_xml(body)?;
-    let mut main = attributes.iter().filter(|attribute| attribute.is_main);
+    let mut main = attributes
+        .iter()
+        .filter(|attribute| attribute.is_main == Some(true));
     let type_name = format!("{}Object.{}", binding.kind(), binding.name());
     if main
         .next()
