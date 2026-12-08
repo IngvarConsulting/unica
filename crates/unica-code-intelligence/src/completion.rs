@@ -264,16 +264,17 @@ impl Items {
         owner: Option<(&str, Option<&str>)>,
     ) {
         let mut names = [russian, english];
+        let offered = |name: &str| !name.is_empty() && !completion_metadata::placeholder(name);
         let alternate = preference.filter(|_| {
-            !russian.is_empty()
-                && !english.is_empty()
+            offered(russian)
+                && offered(english)
                 && !unica_bsl_parser::symbols::same_name(russian, english)
         });
         if alternate.is_some_and(|preference| preference.variant() == ScriptVariant::English) {
             names.swap(0, 1);
         }
         for (index, label) in names.into_iter().enumerate() {
-            if label.is_empty() || !self.accepts(label) || self.seen.contains(&label.to_lowercase())
+            if !offered(label) || !self.accepts(label) || self.seen.contains(&label.to_lowercase())
             {
                 continue;
             }
