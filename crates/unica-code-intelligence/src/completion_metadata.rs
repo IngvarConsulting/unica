@@ -93,11 +93,39 @@ impl<'a> TypedReceiver<'a> {
         }
     }
 
+    fn catalog_manager_text(&self, sources: &dyn CompletionSources) -> Option<String> {
+        let (kind, name) = self.owner.as_ref()?;
+        if *kind != "Catalog" {
+            return None;
+        }
+        let catalog = sources.platform_catalog()?;
+        let collection =
+            collection_type(catalog, super::metadata_collection_names(kind)?.first()?)?;
+        if self.ty.id != manager_template(catalog, collection)?.id {
+            return None;
+        }
+        sources.manager_module_text(kind, name)
+    }
+
     pub(super) fn items(self, sources: &dyn CompletionSources, items: &mut Items) {
         let applied_name = self.owner.as_ref().map(|(_, name)| name.as_str());
         if let Some((kind, object)) = self.owner.as_ref().filter(|_| shows_object_fields(self.ty)) {
             if let Some(members) = sources.object_members(kind, object) {
                 super::object_items(&members, 2, items);
+            }
+        }
+        if let Some(text) = self.catalog_manager_text(sources) {
+            for method in super::methods(&super::parse(&text).editor_symbols())
+                .into_iter()
+                .filter(|method| method.is_export)
+            {
+                items.push(
+                    &method.name,
+                    super::CompletionKind::Method,
+                    0,
+                    Some(method.signature_label()),
+                    None,
+                );
             }
         }
         platform_items(self.ty, applied_name, sources, items);
