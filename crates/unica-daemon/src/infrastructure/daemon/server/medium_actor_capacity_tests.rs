@@ -12499,7 +12499,7 @@ fn symbol_port_answers_in_unica_places_with_a_substituted_provider() {
     let ask =
         |buffer: Option<&str>,
          needle: &str,
-         operation: crate::infrastructure::daemon::v13_service::SymbolOperation| {
+         operation: crate::infrastructure::daemon::v13_service::SymbolOperation<'_>| {
             let request = InvocationRequest::new(
                 ToolIdentity::View,
                 serde_json::json!({"at": "main:CommonModule.Handlers"}),
@@ -12531,7 +12531,7 @@ fn symbol_port_answers_in_unica_places_with_a_substituted_provider() {
                     buffer,
                     position: position(buffer.unwrap_or(MODULE), needle),
                     operation,
-                    definition_module: None,
+                    read_module: None,
                 },
                 &cancellation,
             );
@@ -12549,14 +12549,18 @@ fn symbol_port_answers_in_unica_places_with_a_substituted_provider() {
     assert_eq!(helper["complete"], true);
     assert_eq!(helper["value"][0]["range"]["start"]["line"], 6);
     // A procedure no other module sees is answered by the module alone.
-    let references = ask(None, "Помощник();", SymbolOperation::References);
+    let find_references = SymbolOperation::References {
+        buffers: &[],
+        include_declaration: true,
+    };
+    let references = ask(None, "Помощник();", find_references);
     assert_eq!(references["value"].as_array().unwrap().len(), 2);
     assert_eq!(references["complete"], true);
     // An exported one is looked for in other modules by the set's name
     // index: built in the background, not ready on the first request.
     let (export, index_build) =
         crate::infrastructure::name_index::capture_name_index_build_for_test(|| {
-            ask(None, "Run()", SymbolOperation::References)
+            ask(None, "Run()", find_references)
         });
     assert_eq!(export["value"].as_array().unwrap().len(), 1);
     assert_eq!(
@@ -12564,7 +12568,7 @@ fn symbol_port_answers_in_unica_places_with_a_substituted_provider() {
         serde_json::json!([{"kind": "namesNotIndexed"}]),
     );
     index_build.join().expect("name index worker panicked");
-    let export = ask(None, "Run()", SymbolOperation::References);
+    let export = ask(None, "Run()", find_references);
     assert_eq!(export["complete"], true, "{export}");
     assert!(stub.0.lock().unwrap().is_empty(), "Unica answered alone");
 

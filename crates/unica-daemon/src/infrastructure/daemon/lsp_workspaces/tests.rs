@@ -141,21 +141,25 @@ fn definition(
     )
 }
 
+fn symbol_location(uri: &str, line: u32, start: u32, end: u32) -> V5LspLocation {
+    V5LspLocation {
+        uri: uri.into(),
+        range: V5LspRange {
+            start: V5LspPosition {
+                line,
+                character: start,
+            },
+            end: V5LspPosition {
+                line,
+                character: end,
+            },
+        },
+    }
+}
+
 fn location(uri: &str, line: u32, start: u32, end: u32) -> V5LspOutcome {
     V5LspOutcome::Locations {
-        locations: vec![V5LspLocation {
-            uri: uri.into(),
-            range: V5LspRange {
-                start: V5LspPosition {
-                    line,
-                    character: start,
-                },
-                end: V5LspPosition {
-                    line,
-                    character: end,
-                },
-            },
-        }],
+        locations: vec![symbol_location(uri, line, start, end)],
     }
 }
 
@@ -1557,6 +1561,44 @@ fn definition_opens_exported_methods_in_source_set_dependencies() {
             "{dependencies}, mixed case"
         );
         assert_eq!(definition(at(4, 10)), location(uri, at(0, 10), at(0, 15)));
+
+        let references = |uri: &str, position, include_declaration| {
+            ask(
+                &host,
+                &editor,
+                V5LspCall::References {
+                    uri: uri.into(),
+                    position,
+                    include_declaration,
+                },
+            )
+        };
+        let edited = caller.replace("EndProcedure", "    Service.GetValue();\nEndProcedure");
+        replace_buffer(&host, &editor, uri, 2, &edited);
+        let V5LspOutcome::Locations { locations } = references(
+            "unica://work/main/CommonModule.Service.Body",
+            at(1, 10),
+            false,
+        ) else {
+            panic!("expected calls from the dependent source set");
+        };
+        assert_eq!(locations.len(), 3, "{dependencies}");
+        for (line, start, end) in [(1, 20, 28), (3, 20, 28), (5, 12, 20)] {
+            assert!(locations.contains(&symbol_location(uri, line, start, end)));
+        }
+
+        // Main in checks shadows the module of the same name in main.
+        open_buffer(
+            &host,
+            &editor,
+            BODY_URI,
+            "Procedure Check() Export\nEndProcedure\n",
+        );
+        assert_eq!(
+            references(BODY_URI, at(0, 11), true),
+            location(BODY_URI, at(0, 10), at(0, 15)),
+            "{dependencies}"
+        );
         host.close(&editor);
     }
 }
@@ -1606,6 +1648,27 @@ fn medium_definition_tracks_the_manager_export_in_each_editors_document() {
         definition(&host, &editor, 1, 37),
         location(manager.as_str(), 2, 8, 23)
     );
+    let references = |include_declaration| {
+        ask(
+            &host,
+            &editor,
+            V5LspCall::References {
+                uri: manager.to_string(),
+                position: V5LspPosition {
+                    line: 2,
+                    character: 10,
+                },
+                include_declaration,
+            },
+        )
+    };
+    assert_eq!(references(false), location(BODY_URI, 1, 37, 52));
+    let V5LspOutcome::Locations { locations } = references(true) else {
+        panic!("expected the declaration and the call");
+    };
+    assert_eq!(locations.len(), 2);
+    assert!(locations.contains(&symbol_location(BODY_URI, 1, 37, 52)));
+    assert!(locations.contains(&symbol_location(manager.as_str(), 2, 8, 23)));
     assert_no_definition(definition(&host, &editor, 2, 30));
     assert_eq!(
         definition(&host, &other, 2, 30),
@@ -1637,6 +1700,9 @@ fn medium_definition_tracks_the_manager_export_in_each_editors_document() {
         location(manager.as_str(), 2, 8, 23)
     );
     assert_no_definition(definition(&host, &editor, 2, 30));
+    // Only the other editor still has the call in its buffer.
+    replace_buffer(&host, &editor, BODY_URI, 3, DISK);
+    assert_eq!(references(true), location(manager.as_str(), 2, 8, 23));
     host.close(&editor);
     host.close(&other);
 }

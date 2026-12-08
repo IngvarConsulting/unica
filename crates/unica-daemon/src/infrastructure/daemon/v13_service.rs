@@ -1477,10 +1477,13 @@ fn run_bsl_diagnostics(
 
 /// Что спрашивают у порта символов (#2177).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SymbolOperation {
+pub(crate) enum SymbolOperation<'a> {
     Definition,
     Hover,
-    References,
+    References {
+        buffers: &'a [(String, String)],
+        include_declaration: bool,
+    },
     IncomingCalls,
     OutgoingCalls,
 }
@@ -1491,9 +1494,8 @@ pub(crate) struct SymbolRequest<'a> {
     pub(crate) module: QualifiedAddress,
     pub(crate) buffer: Option<&'a str>,
     pub(crate) position: unica_code_intelligence::symbols::SymbolPosition,
-    pub(crate) operation: SymbolOperation,
-    pub(crate) definition_module:
-        Option<&'a unica_code_intelligence::symbols::DefinitionModuleRead<'a>>,
+    pub(crate) operation: SymbolOperation<'a>,
+    pub(crate) read_module: Option<&'a unica_code_intelligence::symbols::ReferenceModuleRead<'a>>,
 }
 
 /// Ответ службы символов в модели Unica: места или сведения об имени.
@@ -1605,18 +1607,28 @@ impl CanonicalV13ReadService {
             SymbolService::new(provider.as_deref(), &environment).with_names(&environment);
         let position = request.position;
         let outcome = match request.operation {
-            SymbolOperation::Definition => SymbolOutcome::Places(match request.definition_module {
+            SymbolOperation::Definition => SymbolOutcome::Places(match request.read_module {
                 Some(read_module) => {
-                    service.definition_with_modules(&document, position, context, read_module)
+                    service.definition_with_modules(&document, position, context, &|module| {
+                        read_module(document.at, module)
+                    })
                 }
                 None => service.definition(&document, position, context),
             }),
             SymbolOperation::Hover => {
                 SymbolOutcome::Info(service.hover(&document, position, context))
             }
-            SymbolOperation::References => {
-                SymbolOutcome::Places(service.references(&document, position, context))
-            }
+            SymbolOperation::References {
+                buffers,
+                include_declaration,
+            } => SymbolOutcome::Places(service.references_with_buffers(
+                &document,
+                position,
+                context,
+                buffers,
+                include_declaration,
+                request.read_module,
+            )),
             SymbolOperation::IncomingCalls => SymbolOutcome::Places(service.calls(
                 &document,
                 position,

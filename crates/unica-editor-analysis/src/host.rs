@@ -600,11 +600,16 @@ struct SymbolCall {
     source_set: String,
     module: ModuleDocument,
     buffer: Option<String>,
+    buffers: Vec<(String, String)>,
     symbols: Arc<dyn LspSymbols>,
     client: LspClientChannel,
 }
 
-fn symbol_call(session: &Session, uri: &str) -> Result<SymbolCall, V5LspFailure> {
+fn symbol_call(
+    session: &Session,
+    uri: &str,
+    operation: LspSymbolOperation,
+) -> Result<SymbolCall, V5LspFailure> {
     let location = session
         .documents
         .locate(uri)
@@ -622,7 +627,12 @@ fn symbol_call(session: &Session, uri: &str) -> Result<SymbolCall, V5LspFailure>
         .document
         .module()
         .ok_or(V5LspFailure::DocumentUnknown)?;
+    let buffers = match operation {
+        LspSymbolOperation::References => session.documents.other_module_buffers(&location),
+        _ => Vec::new(),
+    };
     Ok(SymbolCall {
+        buffers,
         session: session.documents.session().to_owned(),
         symbols: Arc::clone(&space.symbols),
         client: session.client.clone(),
@@ -642,10 +652,15 @@ fn symbol_answer(
     operation: LspSymbolOperation,
     context: &LspCallContext,
 ) -> Result<V5LspOutcome, V5LspFailure> {
-    let (uri, position) = match call {
-        V5LspCall::Hover { uri, position }
-        | V5LspCall::Definition { uri, position }
-        | V5LspCall::References { uri, position } => (uri, *position),
+    let (uri, position, include_declaration) = match call {
+        V5LspCall::Hover { uri, position } | V5LspCall::Definition { uri, position } => {
+            (uri, *position, true)
+        }
+        V5LspCall::References {
+            uri,
+            position,
+            include_declaration,
+        } => (uri, *position, *include_declaration),
         V5LspCall::TextDocumentContent { .. }
         | V5LspCall::Diagnostic { .. }
         | V5LspCall::SemanticTokens { .. }
@@ -653,7 +668,7 @@ fn symbol_answer(
         | V5LspCall::Completion { .. }
         | V5LspCall::CompletionResolve { .. } => return Err(V5LspFailure::NotSupported),
     };
-    let asked = symbol_call(&read(session), uri)?;
+    let asked = symbol_call(&read(session), uri, operation)?;
     let cancellation = context.cancellation();
     let answer = asked.symbols.ask(
         LspSymbolRequest {
@@ -661,6 +676,8 @@ fn symbol_answer(
             source_set: &asked.source_set,
             module: &asked.module,
             buffer: asked.buffer.as_deref(),
+            buffers: &asked.buffers,
+            include_declaration,
             position: SymbolPosition {
                 line: position.line as usize,
                 column: position.character as usize,
