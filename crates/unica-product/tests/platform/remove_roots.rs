@@ -7,13 +7,14 @@ const FORM: &str = "CommonForms/MainA/Ext/Form.xml";
 
 fn all_kinds(version: &str) -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
-    copy_tree(
-        &Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/formats/platform_xml")
-            .join(version)
-            .join("all_kinds"),
-        root.path(),
-    );
+    let fixture = match version {
+        "2.20" => Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/formats/platform_xml/2.20/all_kinds"),
+        "2.22" => Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/formats/platform_xml/2.22/all_kinds"),
+        _ => panic!("unexpected removal fixture version {version}"),
+    };
+    copy_tree(&fixture, root.path());
     root
 }
 

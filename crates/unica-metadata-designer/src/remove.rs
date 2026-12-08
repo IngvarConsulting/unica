@@ -169,8 +169,14 @@ pub fn remove_composition_entries(
 ) -> Result<(String, usize), String> {
     let document =
         Document::parse(xml_text).map_err(|error| format!("XML parse error: {error}"))?;
-    if !owned.is_empty() && document.descendants().any(|node| owned.duplicate_owner(node)) {
-        return Err(format!("a metadata UUID of {qualified_object_name} is also declared by another object"));
+    if !owned.is_empty()
+        && document
+            .descendants()
+            .any(|node| owned.duplicate_owner(node))
+    {
+        return Err(format!(
+            "a metadata UUID of {qualified_object_name} is also declared by another object"
+        ));
     }
     let child_prefix = format!("{qualified_object_name}.");
     let names_object = |value: &str| {
@@ -208,7 +214,10 @@ fn scalar_text<'a>(node: Node<'a, '_>) -> Option<Cow<'a, str>> {
     if node.children().any(|n| n.is_element()) {
         return None;
     }
-    let mut parts = node.children().filter(Node::is_text).filter_map(|n| n.text());
+    let mut parts = node
+        .children()
+        .filter(Node::is_text)
+        .filter_map(|n| n.text());
     let mut value = Cow::Borrowed(parts.next()?);
     for part in parts {
         value.to_mut().push_str(part);
@@ -1409,7 +1418,8 @@ impl MetaRemoveSearch {
             || self.owned_references.may_mention_uuid(text)
             || (!self.owned_references.is_empty()
                 && (memmem::find(bytes, b"<!--").is_some()
-                    || memmem::find(bytes.strip_prefix(b"<?xml ").unwrap_or(bytes), b"<?").is_some()))
+                    || memmem::find(bytes.strip_prefix(b"<?xml ").unwrap_or(bytes), b"<?")
+                        .is_some()))
             || memmem::find(bytes, b"&#").is_some()
             || memmem::find(bytes, b"<![CDATA[").is_some()
     }

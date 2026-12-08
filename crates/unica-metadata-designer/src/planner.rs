@@ -1327,10 +1327,7 @@ fn stage_object_remove<R: MetadataPlanningRead>(
             })
             .collect::<Vec<_>>();
         let check_slots = !dedicated_slots.is_empty();
-        if check_slots
-            || !properties.is_empty()
-            || !metadata_search.owned_references.is_empty()
-        {
+        if check_slots || !properties.is_empty() || !metadata_search.owned_references.is_empty() {
             let root = staged
                 .read(Path::new("Configuration.xml"))
                 .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?;
@@ -1345,10 +1342,15 @@ fn stage_object_remove<R: MetadataPlanningRead>(
                         ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
                             .at_path(&at_path)
                     })?;
-                if configuration.parent_element().is_some_and(|node| metadata_search.owned_references.duplicate_owner(node)) {
-                    return Err(ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource,
-                        format!("a metadata UUID of {qualified} is also declared by Configuration"))
-                        .at_path(&at_path));
+                if configuration
+                    .parent_element()
+                    .is_some_and(|node| metadata_search.owned_references.duplicate_owner(node))
+                {
+                    return Err(ApplyPlanError::new(
+                        ApplyPlanErrorKind::InvalidSource,
+                        format!("a metadata UUID of {qualified} is also declared by Configuration"),
+                    )
+                    .at_path(&at_path));
                 }
                 if check_slots {
                     let invalid = |message| {

@@ -130,25 +130,35 @@ impl OwnedRemovalReferences {
     pub(crate) fn duplicate_owner(&self, mut node: Node<'_, '_>) -> bool {
         if self.is_empty()
             || !node.is_element()
-            || node.attribute("uuid").and_then(|id| self.lookup(id)).is_none()
+            || node
+                .attribute("uuid")
+                .and_then(|id| self.lookup(id))
+                .is_none()
         {
             return false;
         }
         loop {
             if node.tag_name().namespace() != Some(CF_MD_NS)
-                || !node.children().any(|n| n.has_tag_name((CF_MD_NS, "Properties"))
-                    && n.children().any(|name| name.has_tag_name((CF_MD_NS, "Name"))))
+                || !node.children().any(|n| {
+                    n.has_tag_name((CF_MD_NS, "Properties"))
+                        && n.children()
+                            .any(|name| name.has_tag_name((CF_MD_NS, "Name")))
+                })
             {
                 return false;
             }
-            let Some(parent) = node.parent_element() else { return false; };
+            let Some(parent) = node.parent_element() else {
+                return false;
+            };
             if parent == node.document().root_element() {
                 return parent.has_tag_name((CF_MD_NS, "MetaDataObject"));
             }
             if !parent.has_tag_name((CF_MD_NS, "ChildObjects")) {
                 return false;
             }
-            let Some(owner) = parent.parent_element() else { return false; };
+            let Some(owner) = parent.parent_element() else {
+                return false;
+            };
             node = owner;
         }
     }
@@ -195,7 +205,8 @@ impl OwnedRemovalReferences {
             && unica_metadata::configuration::FORM_SLOTS
                 .iter()
                 .any(|(_, slot)| *slot == parent.tag_name().name())
-            && super::scalar_text(parent).is_some_and(|v| matches!(self.lookup(&v), Some(OwnedKind::Form(_))))
+            && super::scalar_text(parent)
+                .is_some_and(|v| matches!(self.lookup(&v), Some(OwnedKind::Form(_))))
     }
 
     /// The caller already identified the file and the surrounding composition rule.
@@ -226,9 +237,10 @@ impl OwnedRemovalReferences {
         if root.has_tag_name((RIGHTS_NS, "Rights")) {
             return named
                 && entry.has_tag_name((RIGHTS_NS, "object"))
-                && entry
-                    .children()
-                    .any(|n| n.has_tag_name((RIGHTS_NS, "name")) && super::scalar_text(n).as_deref() == Some(key));
+                && entry.children().any(|n| {
+                    n.has_tag_name((RIGHTS_NS, "name"))
+                        && super::scalar_text(n).as_deref() == Some(key)
+                });
         }
         if root.has_tag_name((CF_HP_NS, "ExchangePlanContent"))
             && entry.has_tag_name((CF_HP_NS, "Item"))
