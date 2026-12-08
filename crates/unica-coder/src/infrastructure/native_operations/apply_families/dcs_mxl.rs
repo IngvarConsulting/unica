@@ -117,7 +117,7 @@ pub(crate) fn parse_dcs_mxl_plan_operation_in(
     op_index: usize,
     binding: &ProviderRootBinding,
 ) -> Result<DcsMxlPlanOperation, ApplyPlanError> {
-    validate_platform_xml_binding(binding, operation, op_index)?;
+    validate_platform_xml_binding(binding, descriptor, op_index)?;
     let object = args.as_object().ok_or_else(|| {
         ApplyPlanError::new(
             ApplyPlanErrorKind::BadValue,

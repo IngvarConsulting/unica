@@ -50,12 +50,15 @@ pub struct PlatformXmlSourceSetOwnerEvidence {
 struct Registrations {
     known: BTreeSet<(String, String)>,
     ordered: Vec<(String, String)>,
+    repeated: BTreeSet<(String, String)>,
 }
 
 impl Registrations {
     fn insert(&mut self, registration: (String, String)) {
         if self.known.insert(registration.clone()) {
             self.ordered.push(registration);
+        } else {
+            self.repeated.insert(registration);
         }
     }
 }
@@ -69,6 +72,11 @@ impl PlatformXmlSourceSetOwnerEvidence {
         self.registrations
             .known
             .contains(&(kind.to_string(), name.to_string()))
+    }
+
+    pub(crate) fn registers_once(&self, kind: &str, name: &str) -> bool {
+        let entry = (kind.to_owned(), name.to_owned());
+        self.registrations.known.contains(&entry) && !self.registrations.repeated.contains(&entry)
     }
 
     pub fn artifact_kind(&self) -> &str {
@@ -217,23 +225,23 @@ pub fn prove_already_read_metadata_owner(
 }
 
 pub fn metadata_artifact_property(artifact: roxmltree::Node<'_, '_>, name: &str) -> Option<String> {
-    artifact
+    let mut properties = artifact
         .children()
-        .find(|node| {
-            node.is_element()
-                && node.tag_name().namespace() == Some(MD_CLASSES_NS)
-                && node.tag_name().name() == "Properties"
-        })?
+        .filter(|n| n.has_tag_name((MD_CLASSES_NS, "Properties")));
+    let props = properties.next()?;
+    if properties.next().is_some() {
+        return None;
+    }
+    let mut fields = props
         .children()
-        .find(|node| {
-            node.is_element()
-                && node.tag_name().namespace() == Some(MD_CLASSES_NS)
-                && node.tag_name().name() == name
-        })?
-        .text()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
+        .filter(|n| n.has_tag_name((MD_CLASSES_NS, name)));
+    let field = fields.next()?;
+    if fields.next().is_some() || field.children().any(|n| n.is_element()) {
+        return None;
+    }
+    let value = unica_xml_format::read::direct_text(field);
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_owned())
 }
 
 pub fn parse_platform_xml_owner(

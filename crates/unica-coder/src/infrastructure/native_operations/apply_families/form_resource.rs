@@ -7,7 +7,6 @@ use unica_address::address::QualifiedAddress;
 use unica_forms_designer::planner::FormPlan;
 use unica_metadata_designer::resource_planner::{self, MetadataResourcePlan};
 use unica_operations::{OperationDescriptor, OperationFamily};
-use unica_source_contract::portable_path::PortablePathExt;
 use unica_source_contract::proposal::{
     empty_apply_family_batch, hidden_apply_family_unimplemented, ApplyPlanError,
     ApplyPlanErrorKind, ApplyProposal, ApplySourceAuthority, IndexedPlanOperation,
@@ -61,7 +60,7 @@ pub(crate) fn parse_form_resource_plan_operation_in(
     op_index: usize,
     binding: &ProviderRootBinding,
 ) -> Result<FormResourcePlanOperation, ApplyPlanError> {
-    validate_platform_xml_binding(binding, operation, op_index)?;
+    validate_platform_xml_binding(binding, descriptor, op_index)?;
     let object = args.as_object().ok_or_else(|| {
         ApplyPlanError::new(
             ApplyPlanErrorKind::BadValue,
@@ -143,6 +142,66 @@ pub(crate) fn parse_form_resource_plan_operation_in(
     })
 }
 
+fn prove_external_form(
+    staged: &mut ApplyProposal<'_>,
+    authority: &dyn ApplySourceAuthority,
+    owner: &unica_address::source_target::MetadataAddress,
+    form: &str,
+    binding: &unica_source_designer::external_artifact::ExternalArtifactBinding,
+    at: &str,
+) -> Result<(), ApplyPlanError> {
+    use crate::infrastructure::external_artifact_inventory::{
+        has_literal_managed_form_format, is_managed_form_descriptor,
+    };
+    use unica_address::source_target::MetadataAddress;
+    use unica_source_designer::module_layout::{form_descriptor_requirements, form_module_target};
+    let invalid = |message: String| {
+        ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(at)
+    };
+    let form_at = MetadataAddress::parse_logical(&format!("{}.Form.{form}", owner.as_str()))
+        .map_err(|e| invalid(e.to_string()))?;
+    let module = form_module_target(&form_at).map_err(invalid)?;
+    let descriptors =
+        form_descriptor_requirements(&form_at, authority.source_kind()).map_err(invalid)?;
+    let logical = unica_source_designer::owner::owner_evidence_plan(
+        authority.source_kind(),
+        &module,
+        &descriptors,
+    )
+    .map_err(invalid)?;
+    let plan = binding.physical_owner_plan(logical).map_err(invalid)?;
+    let descriptor = &plan
+        .descriptors
+        .last()
+        .expect("named form has a descriptor")
+        .relative;
+    unica_source_designer::event_owner::prove_observed_owner_plan(
+        &plan,
+        Some(authority.expected_format()),
+        |relative| {
+            let bytes = staged
+                .read(relative)
+                .map_err(|err| ApplyPlanError::staging(err, at))?;
+            Ok(bytes.filter(|bytes| relative != descriptor || is_managed_form_descriptor(bytes)))
+        },
+        |error| error.at_path(at),
+    )?;
+    let body = descriptor.with_extension("").join("Ext/Form.xml");
+    if !staged
+        .read(&body)
+        .map_err(|err| ApplyPlanError::staging(err, at))?
+        .is_some_and(|bytes| {
+            has_literal_managed_form_format(&body, &bytes, authority.expected_format())
+        })
+    {
+        return Err(invalid(format!(
+            "external managed form must use literal XML format {}",
+            authority.expected_format()
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn plan_form_resource_batch(
     staged: &mut ApplyProposal<'_>,
     authority: &dyn ApplySourceAuthority,
@@ -159,72 +218,58 @@ pub(crate) fn plan_form_resource_batch(
         .at_path("ops"));
     }
     let mut provisional = Vec::new();
-    let external_inventory = if authority.source_kind().is_external() {
-        let at = format!("ops[{}].args.at", operations[0].index());
-        let inventory = crate::infrastructure::external_artifact_inventory::staged_inventory(
-            staged,
-            authority.source_kind(),
-            &at,
-        )?;
-        let format = unica_source_contract::format_identity::INITIAL_DESIGNER_FORMAT;
-        if let Some(binding) = inventory
-            .iter()
-            .find(|binding| binding.version() != Some(format))
-        {
-            return Err(ApplyPlanError::new(
-                ApplyPlanErrorKind::InvalidSource,
-                format!("form.add requires external Designer sources in format {format}; {} has version {}",
-                    binding.descriptor().portable(), binding.version().unwrap_or("1.0")),
-            ).at_path(at));
-        }
-        let comparator = authority
-            .source_reader()
-            .child_name_comparator()
-            .map_err(|error| {
-                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, error.to_string())
-                    .at_path(&at)
-            })?;
-        Some((inventory, comparator))
-    } else {
-        None
-    };
     for operation in operations {
         let op_index = operation.index();
-        if let Some((inventory, comparator)) = &external_inventory {
-            let FormResourcePlanKind::Form(FormPlan::FormAdd { owner, forms }) =
-                &operation.operation().kind
-            else {
+        if authority.source_kind().is_external() {
+            let at = format!("ops[{op_index}].args.at");
+            let FormResourcePlanKind::Form(plan) = &operation.operation().kind else {
                 return Err(hidden_apply_family_unimplemented(op_index));
             };
-            let at = format!("ops[{op_index}].args.at");
-            let (_, name, _) =
-                unica_source_designer::layout::external_owner_parts(owner, authority.source_kind())
-                    .map_err(|message| {
-                        ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message).at_path(&at)
-                    })?;
-            let binding = inventory
-                .owner_with_exclusive_payload(name, |left, right| {
-                    comparator.names_equivalent(left, right)
-                })
-                .map_err(|message| {
-                    ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(&at)
-                })?
-                .ok_or_else(|| {
-                    ApplyPlanError::new(
-                        ApplyPlanErrorKind::NotFound,
-                        format!("external form owner `{owner}` was not found"),
-                    )
-                    .at_path(&at)
-                })?;
-            unica_forms_designer::planner::stage_form_add(
-                staged,
-                authority,
-                owner,
-                forms,
-                op_index,
-                &mut provisional,
-                Some(binding),
-            )?;
+            match plan {
+                FormPlan::FormAdd { owner, forms } => {
+                    let binding =
+                        crate::infrastructure::external_artifact_inventory::staged_write_owner(
+                            staged, authority, owner, &at,
+                        )?;
+                    unica_forms_designer::planner::stage_form_add(
+                        staged,
+                        authority,
+                        owner,
+                        forms,
+                        op_index,
+                        &mut provisional,
+                        Some(&binding),
+                    )?;
+                }
+                FormPlan::FormEdit {
+                    owner,
+                    form,
+                    subject,
+                    definitions,
+                } => {
+                    let binding =
+                        crate::infrastructure::external_artifact_inventory::staged_write_owner(
+                            staged, authority, owner, &at,
+                        )?;
+                    prove_external_form(staged, authority, owner, form, &binding, &at)?;
+                    let reader = unica_workspace::discovery::ProjectDiscoveryReader::new(
+                        &authority.workspace_context().cwd,
+                    );
+                    unica_forms_designer::planner::stage_form_edit(
+                        staged,
+                        authority,
+                        owner,
+                        form,
+                        subject,
+                        definitions,
+                        op_index,
+                        &mut provisional,
+                        &reader,
+                        Some(&binding),
+                    )?;
+                }
+                _ => return Err(hidden_apply_family_unimplemented(op_index)),
+            }
             continue;
         }
         match &operation.operation().kind {

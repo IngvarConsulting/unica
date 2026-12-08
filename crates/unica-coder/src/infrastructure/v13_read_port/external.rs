@@ -192,6 +192,41 @@ impl ProviderReadAuthority {
         format: &str,
         checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
     ) -> Result<bool, ViewError> {
+        self.can_write_external_resource(target, route, form_xml, true, format, checkpoint)
+    }
+
+    pub(crate) fn can_write_external_form(
+        &self,
+        form: &MetadataAddress,
+        format: &str,
+        checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
+    ) -> Result<bool, ViewError> {
+        let invalid = |message| ViewError::detailed(RefusalDetail::SourceUnreadable, message);
+        let target =
+            unica_source_designer::module_layout::form_module_target(form).map_err(invalid)?;
+        let wrapper =
+            unica_source_designer::layout::metadata_descriptor_relative(form, self.source_set_kind)
+                .map_err(invalid)?;
+        let body = wrapper.with_extension("").join("Ext/Form.xml");
+        self.can_write_external_resource(
+            &target,
+            ModuleRouteKind::NestedForm,
+            Some(&body),
+            false,
+            format,
+            checkpoint,
+        )
+    }
+
+    fn can_write_external_resource(
+        &self,
+        target: &MetadataAddress,
+        route: ModuleRouteKind,
+        form_xml: Option<&Path>,
+        check_module: bool,
+        format: &str,
+        checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
+    ) -> Result<bool, ViewError> {
         let unavailable = |error| ViewError::detailed(RefusalDetail::SourceUnreadable, error);
         let (_, name, _) =
             unica_source_designer::layout::external_owner_parts(target, self.source_set_kind)
@@ -255,6 +290,9 @@ impl ProviderReadAuthority {
             if !valid {
                 return Ok(false);
             }
+        }
+        if !check_module {
+            return Ok(true);
         }
         let logical =
             unica_source_designer::module_layout::module_relative(target, self.source_set_kind)

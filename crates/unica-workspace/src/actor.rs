@@ -1323,15 +1323,23 @@ impl ApplyAdmission {
         .map(FormResourceApplyAuthority)
     }
 
-    /// The form-add planner proves the exact profile from the retained
+    /// The external form planner proves the exact profile from the retained
     /// external descriptors before proposing a change.
-    pub fn external_form_add_planning_authority<'a>(
+    pub fn external_form_planning_authority<'a>(
         &'a self,
         binding: &'a ProviderRootBinding,
     ) -> Result<FormResourceApplyAuthority<'a>, ApplyPlanError> {
+        if binding.source_profile()
+            != unica_source_contract::format_identity::INITIAL_DESIGNER_PROFILE
+        {
+            return Err(ApplyPlanError::new(
+                ApplyPlanErrorKind::ProviderUnavailable,
+                "external forms require Designer XML 2.20",
+            ));
+        }
         self.platform_xml_family_authority(
             binding,
-            "external form addition",
+            "external managed form",
             &[
                 SourceSetKind::ExternalProcessor,
                 SourceSetKind::ExternalReport,

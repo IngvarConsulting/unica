@@ -235,6 +235,29 @@ impl<'a> LogicalViewReadAuthority<'a> {
         )
     }
 
+    pub fn can_edit_external_form(
+        &self,
+        at: &QualifiedAddress,
+        format: &str,
+    ) -> Result<bool, ViewError> {
+        let [owner, form, ..] = at.segments() else {
+            return Ok(false);
+        };
+        if form.kind() != NodeKind::Form {
+            return Ok(false);
+        }
+        let (Some(name), Some(form_name)) = (owner.name(), form.name()) else {
+            return Ok(false);
+        };
+        let form_at = unica_address::source_target::MetadataAddress::parse_logical(&format!(
+            "{}.{name}.Form.{form_name}",
+            owner.kind().as_str()
+        ))
+        .map_err(|error| ViewError::detailed(RefusalDetail::SourceUnreadable, error.to_string()))?;
+        self.read
+            .can_write_external_form(&form_at, format, &mut || self.read_checkpoint())
+    }
+
     pub fn can_implement_external_event(
         &self,
         at: &QualifiedAddress,

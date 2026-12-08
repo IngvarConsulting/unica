@@ -52,7 +52,15 @@ pub fn prove_observed_owner_plan<E>(
                     )
                 })
                 .map_err(&mut invalid)?;
-            if !parent.registers(&step.expected_kind, name) {
+            let registered = if matches!(
+                plan.source_set_kind,
+                SourceSetKind::ExternalProcessor | SourceSetKind::ExternalReport
+            ) {
+                parent.registers_once(&step.expected_kind, name)
+            } else {
+                parent.registers(&step.expected_kind, name)
+            };
+            if !registered {
                 return Err(invalid(ApplyPlanError::new(
                     ApplyPlanErrorKind::NotFound,
                     format!(

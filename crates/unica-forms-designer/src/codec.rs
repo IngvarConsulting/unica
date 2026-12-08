@@ -4104,7 +4104,21 @@ fn form_edit_plan_removals(
             }
         };
 
-        let range = xml_element_line_range(xml_text, target.range());
+        let child_items = target
+            .parent_element()
+            .expect("public item is in ChildItems");
+        let remove_container = child_items.parent_element() != Some(root)
+            && child_items.attributes().len() == 0
+            && child_items.children().all(|node| {
+                node == target
+                    || (node.is_text() && node.text().is_some_and(|text| text.trim().is_empty()))
+            });
+        let element = if remove_container {
+            child_items
+        } else {
+            target
+        };
+        let range = xml_element_line_range(xml_text, element.range());
         if let Some(existing) = planned
             .iter()
             .find(|existing: &&FormEditPlannedRemoval| ranges_overlap(&existing.range, &range))

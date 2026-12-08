@@ -17,7 +17,7 @@ fn parse_metadata_plan_operation_in(
     op_index: usize,
     binding: &ProviderRootBinding,
 ) -> Result<MetadataPlanOperation, ApplyPlanError> {
-    validate_platform_xml_binding(binding, operation, op_index)?;
+    validate_platform_xml_binding(binding, descriptor, op_index)?;
     unica_metadata_designer::decode::parse_metadata_plan_operation_in(
         descriptor,
         operation,

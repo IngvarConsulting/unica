@@ -1905,14 +1905,32 @@ pub fn stage_form_edit(
     op_index: usize,
     provisional: &mut Vec<ProvisionalApplyEffect>,
     reader: &dyn unica_source_contract::discovery::ProjectDiscoveryRead,
+    external_owner: Option<&ExternalArtifactBinding>,
 ) -> Result<(), ApplyPlanError> {
     let at_path = format!("ops[{op_index}].args.at");
-    let owner_relative = owner_descriptor_relative(owner, authority, op_index)?;
-    let relative = owner_relative
+    let canonical = owner_descriptor_relative(owner, authority, op_index)?
         .with_extension("")
         .join("Forms")
         .join(form)
         .join("Ext/Form.xml");
+    let relative = match external_owner {
+        Some(binding) => {
+            let physical = binding.physical_path(&canonical).map_err(|message| {
+                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(&at_path)
+            })?;
+            staged
+                .retained_relative_path(&physical)
+                .map_err(|error| ApplyPlanError::staging(error, &at_path))?
+        }
+        None if !authority.source_kind().is_external() => canonical,
+        None => {
+            return Err(ApplyPlanError::new(
+                ApplyPlanErrorKind::InvalidSource,
+                "external form edit requires a proven owner",
+            )
+            .at_path(&at_path))
+        }
+    };
     let preimage = read_required(staged, &relative, "the form (Ext/Form.xml)", &at_path)?;
     let mut xml_text = utf8_body(&preimage, "the form", &at_path)?;
     let root_start = {
@@ -2159,6 +2177,7 @@ pub fn stage_form_plan(
                 op_index,
                 provisional,
                 reader,
+                None,
             )?;
         }
     }

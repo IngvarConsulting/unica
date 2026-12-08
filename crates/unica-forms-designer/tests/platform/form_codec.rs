@@ -3,6 +3,26 @@ use super::*;
 use serde_json::{json, Map};
 
 #[test]
+fn removing_the_last_nested_item_drops_only_an_empty_child_items_section() {
+    let head = format!("<Form xmlns=\"{FORM_LOGFORM_NS}\" version=\"2.20\">\r\n\t<ChildItems>\r\n\t\t<UsualGroup name=\"Group\" id=\"1\">\r\n");
+    let tail = "\t\t</UsualGroup>\r\n\t</ChildItems>\r\n</Form>";
+    let item = "\t\t\t\t<InputField name=\"Drop\" id=\"2\"/>\r\n";
+    for keep in ["", "\t\t\t\t<!-- retained annotation -->\r\n"] {
+        let section = format!("\t\t\t<ChildItems>\r\n{keep}{item}\t\t\t</ChildItems>\r\n");
+        let mut form = format!("{head}{section}{tail}");
+        let planned =
+            form_edit_plan_removals(&json!({"removeElements":[{"name":"Drop"}]}), &form).unwrap();
+        form_edit_apply_planned_removals(&mut form, &planned);
+        let remaining = if keep.is_empty() {
+            String::new()
+        } else {
+            section.replace(item, "")
+        };
+        assert_eq!(form, format!("{head}{remaining}{tail}"));
+    }
+}
+
+#[test]
 fn form_item_binding_facts_preserve_both_targets_and_legacy_normalization() {
     let data = parse_form_event_evidence_xml(
         r#"<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><ChildItems>

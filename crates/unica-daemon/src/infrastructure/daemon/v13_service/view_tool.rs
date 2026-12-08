@@ -438,7 +438,16 @@ impl CanonicalV13ReadService {
                 .last()
                 .is_some_and(|segment| segment.kind() == NodeKind::Event)
             {
-                authority.can_implement_external_event(&address, format)
+                if operation.as_deref() == Some("event.bind") {
+                    authority.can_edit_external_form(&address, format)
+                } else {
+                    authority.can_implement_external_event(&address, format)
+                }
+            } else if remaining
+                .first()
+                .is_some_and(|node| node.kind() == NodeKind::Form && node.name().is_some())
+            {
+                authority.can_edit_external_form(&address, format)
             } else {
                 Ok(true)
             };
