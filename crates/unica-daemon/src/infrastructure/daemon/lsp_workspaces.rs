@@ -1340,15 +1340,21 @@ impl LspSymbols for ProductSymbols {
         let operation = match request.operation {
             LspSymbolOperation::Definition => SymbolOperation::Definition,
             LspSymbolOperation::Hover => SymbolOperation::Hover,
-            LspSymbolOperation::References => SymbolOperation::References,
+            LspSymbolOperation::References => SymbolOperation::References {
+                buffers: request.buffers,
+                include_declaration: request.include_declaration,
+            },
         };
-        let definition_module = |module: DefinitionModule<'_>| {
+        let read_module = |caller: &str, module: DefinitionModule<'_>| {
             use unica_code_intelligence::symbols::Incompleteness;
 
             let find = || {
+                let caller = QualifiedAddress::parse(caller)
+                    .map_err(|_| completion_dependency_unavailable())?;
+                let source_set = caller.source_set();
                 let local = self.space.registered_module_in(
                     request.session,
-                    request.source_set,
+                    source_set,
                     module,
                     context,
                 )?;
@@ -1362,7 +1368,7 @@ impl LspSymbols for ProductSymbols {
                 if local.is_some() {
                     return Ok(local);
                 }
-                let levels = self.space.dependency_levels(request.source_set)?;
+                let levels = self.space.dependency_levels(source_set)?;
                 self.space
                     .dependency_module(request.session, &levels, name, context)
             };
@@ -1380,7 +1386,7 @@ impl LspSymbols for ProductSymbols {
                     buffer: request.buffer,
                     position: request.position,
                     operation,
-                    definition_module: Some(&definition_module),
+                    read_module: Some(&read_module),
                 },
                 context,
                 true,
