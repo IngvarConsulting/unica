@@ -2977,9 +2977,16 @@ pub fn emit_meta_attribute<F>(
         &attr.synonym,
     );
     lines.push(format!("{indent}\t\t<Comment/>"));
-    lines.push(format!("{indent}\t\t<Type>"));
-    lines.push(format!("{indent}\t\t\t<v8:Type>xs:string</v8:Type>"));
-    lines.push(format!("{indent}\t\t</Type>"));
+    crate::xml_model::emit_meta_typed_value_type(
+        lines,
+        &format!("{indent}\t\t"),
+        &unica_metadata::MetadataType {
+            variants: vec![unica_metadata::MetadataTypeVariant::String {
+                length: 0,
+                allowed_length: unica_metadata::StringLengthMode::Variable,
+            }],
+        },
+    );
     lines.push(format!("{indent}\t\t<PasswordMode>false</PasswordMode>"));
     lines.push(format!("{indent}\t\t<Format/>"));
     lines.push(format!("{indent}\t\t<EditFormat/>"));
@@ -3145,6 +3152,11 @@ pub fn emit_meta_tabular_section<F>(
         ));
     }
     lines.push(format!("{indent}\t</Properties>"));
+    if section.columns.is_empty() {
+        lines.push(format!("{indent}\t<ChildObjects/>"));
+        lines.push(format!("{indent}</TabularSection>"));
+        return;
+    }
     lines.push(format!("{indent}\t<ChildObjects>"));
     for column in &section.columns {
         emit_meta_attribute(

@@ -67,13 +67,16 @@ allowed-tools:
 операции (`argsSchema` подробного `can`). Общие прикладные правила — в
 [соглашениях по метаданным](../../references/platform/metadata-conventions.md).
 
-В Designer XML 2.20 `attribute.add` добавляет реквизит также у внешней
-обработки или отчёта. Для EPF и ERF укажи адрес именованного владельца,
-например `epf:ExternalDataProcessor.Импорт` или `erf:ExternalReport.Продажи`.
-Проверь `Can.attribute.add` у этого владельца перед предпросмотром.
-Чтобы изменить существующий реквизит шапки, прочитай его
-`Can.attribute.set`, например `epf:ExternalDataProcessor.Импорт.Attribute.Комментарий.Can.attribute.set`.
-Передай новые значения в `values`. Состав полей задаёт словарь реквизита.
+В Designer XML 2.20 внешняя обработка и отчёт поддерживают `attribute.add`,
+`attribute.set`, `attribute.remove` и те же три операции для `tabularSection`.
+Укажи именованный артефакт, например `epf:ExternalDataProcessor.Импорт`
+или `erf:ExternalReport.Продажи`. Добавляй табличную часть или реквизит
+шапки по адресу артефакта, а колонку — по адресу табличной части.
+Для изменения и удаления укажи адрес существующего узла. Например,
+доступные поля колонки перечисляет
+`erf:ExternalReport.Продажи.TabularSection.Строки.Attribute.Сумма.Can.attribute.set`.
+В предпросмотре `data.changedFiles` перечисляет пути от корня набора в полях
+`path` и `pathEncoding`, как в `unica.diff`.
 
 `props.set` изменяет только строковый `Comment` у существующих
 `CommonAttribute`, `FunctionalOptionsParameter`,

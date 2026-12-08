@@ -457,6 +457,14 @@ pub fn meta_edit_ensure_top_child_name_free(
     let doc = Document::parse(xml_text.trim_start_matches('\u{feff}'))
         .map_err(|err| format!("XML parse error: {err}"))?;
     let object = meta_edit_object_node(&doc)?;
+    if matches!(tag, "Attribute" | "TabularSection") {
+        if let Some(children) = direct_member_field(object, "ChildObjects")? {
+            if find_unique_member(children, tag, name, AMBIGUOUS_SOURCE_MEMBER)?.is_some() {
+                return Err(format!("{tag} '{name}' already exists"));
+            }
+        }
+        return Ok(());
+    }
     if let Some(child_objects) = unica_xml_format::read::child_element(object, "ChildObjects") {
         for child in unica_xml_format::read::child_elements(child_objects, tag) {
             // Forms and templates may be registered by name only (#1325).
@@ -473,14 +481,55 @@ pub fn meta_edit_find_tabular_section<'a, 'input>(
     object: roxmltree::Node<'a, 'input>,
     section_name: &str,
 ) -> Option<roxmltree::Node<'a, 'input>> {
-    let child_objects = unica_xml_format::read::child_element(object, "ChildObjects")?;
-    unica_xml_format::read::child_elements(child_objects, "TabularSection")
-        .into_iter()
-        .find(|section| {
-            meta_edit_child_object_name(*section)
-                .is_some_and(|candidate| metadata_name_eq(&candidate, section_name))
-        })
+    find_unique_tabular_section(object, section_name)
+        .ok()
+        .flatten()
 }
+
+const AMBIGUOUS_SOURCE_MEMBER: &str = "the source member name is ambiguous";
+const AMBIGUOUS_SOURCE_SECTION: &str = "the source tabular section name is ambiguous";
+
+fn find_unique_tabular_section<'a, 'input>(
+    object: roxmltree::Node<'a, 'input>,
+    section_name: &str,
+) -> Result<Option<roxmltree::Node<'a, 'input>>, String> {
+    let Some(children) = direct_member_field(object, "ChildObjects")? else {
+        return Ok(None);
+    };
+    Ok(find_unique_member(
+        children,
+        "TabularSection",
+        section_name,
+        AMBIGUOUS_SOURCE_SECTION,
+    )?
+    .map(|(node, _)| node))
+}
+
+fn find_unique_member<'a, 'input>(
+    children: roxmltree::Node<'a, 'input>,
+    tag: &str,
+    wanted: &str,
+    ambiguous: &str,
+) -> Result<Option<(roxmltree::Node<'a, 'input>, String)>, String> {
+    let mut selected = None;
+    for member in children.children().filter(|node| {
+        node.has_tag_name(tag) && node.tag_name().namespace() == children.tag_name().namespace()
+    }) {
+        let props = direct_member_field(member, "Properties")?
+            .ok_or_else(|| format!("{tag} is missing Properties"))?;
+        let field =
+            direct_member_field(props, "Name")?.ok_or_else(|| format!("{tag} is missing Name"))?;
+        let name = unica_xml_format::read::direct_text(field);
+        if field.children().any(|child| child.is_element()) || name.trim().is_empty() {
+            return Err(format!("{tag} has an invalid Name"));
+        }
+        if metadata_name_eq(&name, wanted) && selected.replace((member, name)).is_some() {
+            return Err(ambiguous.to_string());
+        }
+    }
+    Ok(selected)
+}
+
 pub fn meta_edit_ensure_tabular_child_name_free(
     xml_text: &str,
     section_name: &str,
@@ -492,7 +541,13 @@ pub fn meta_edit_ensure_tabular_child_name_free(
     let object = meta_edit_object_node(&doc)?;
     let section = meta_edit_find_tabular_section(object, section_name)
         .ok_or_else(|| format!("TabularSection '{section_name}' not found"))?;
-    if let Some(child_objects) = unica_xml_format::read::child_element(section, "ChildObjects") {
+    if let Some(child_objects) = direct_member_field(section, "ChildObjects")? {
+        if tag == "Attribute" {
+            if find_unique_member(child_objects, tag, name, AMBIGUOUS_SOURCE_MEMBER)?.is_some() {
+                return Err(format!("{tag} '{section_name}.{name}' already exists"));
+            }
+            return Ok(());
+        }
         for child in unica_xml_format::read::child_elements(child_objects, tag) {
             if meta_edit_child_object_name(child)
                 .is_some_and(|candidate| metadata_name_eq(&candidate, name))
@@ -583,7 +638,7 @@ pub fn meta_edit_insert_tabular_child_object(
         .ok_or_else(|| format!("TabularSection '{section_name}' not found"))?;
     // Как и у владельца, новый член без позиции встаёт после существующих:
     // платформа выгружает реквизиты части в порядке добавления.
-    if let Some(child_objects) = unica_xml_format::read::child_element(section, "ChildObjects") {
+    if let Some(child_objects) = direct_member_field(section, "ChildObjects")? {
         let range = child_objects.range();
         drop(doc);
         return meta_edit_insert_lines_into_child_objects(xml_text, range, "\t\t\t\t", lines);
@@ -613,7 +668,7 @@ pub fn meta_edit_insert_tabular_child_object_with_position(
     let object = meta_edit_object_node(&doc)?;
     let section = meta_edit_find_tabular_section(object, section_name)
         .ok_or_else(|| format!("TabularSection '{section_name}' not found"))?;
-    let child_objects = unica_xml_format::read::child_element(section, "ChildObjects")
+    let child_objects = direct_member_field(section, "ChildObjects")?
         .ok_or_else(|| format!("TabularSection '{section_name}' has no ChildObjects"))?;
     let (target_name, after) = position
         .target()
@@ -1076,11 +1131,11 @@ pub fn typed_operation_target(
 }
 fn typed_operation_profile(kind: &str, operation: &MetaEditOperation) -> Option<MetadataKind> {
     MetadataKind::parse(kind).ok().or_else(|| {
-        if !operation.edits_header_attributes() {
+        if !operation.edits_attribute_or_section() {
             return None;
         }
         let kind = unica_address::address::NodeKind::parse(kind).ok()?;
-        unica_metadata::site::external_header_attribute_profile(kind)
+        unica_metadata::site::external_member_profile(kind)
     })
 }
 
@@ -1345,15 +1400,8 @@ pub fn typed_collection_effect_value<'a>(
 ) -> Result<Value, MetaDiagnostic> {
     let top = unica_xml_format::read::child_element(object, "ChildObjects");
     let parent = if let Some(scope) = scope {
-        let section = top
-            .into_iter()
-            .flat_map(|node| unica_xml_format::read::child_elements(node, "TabularSection"))
-            .find(|node| {
-                meta_edit_child_object_name(*node).is_some_and(|candidate| {
-                    metadata_name_eq(&candidate, scope.tabular_section.as_str())
-                })
-            })
-            .ok_or_else(|| {
+        let section =
+            meta_edit_find_tabular_section(object, &scope.tabular_section).ok_or_else(|| {
                 typed_diagnostic(
                     MetaDiagnosticCode::TargetNotFound,
                     "metadata effect scope was not found",
@@ -1496,7 +1544,7 @@ where
             for (index, element) in elements.iter().enumerate() {
                 add_typed_element(
                     xml_text,
-                    &object_kind,
+                    owner_kind.as_str(),
                     &object_name,
                     *collection,
                     scope.as_ref().map(|scope| scope.tabular_section.as_str()),
@@ -1616,7 +1664,10 @@ pub fn ensure_typed_scope_exists(
             None,
         )
     })?;
-    if meta_edit_find_tabular_section(object, scope).is_some() {
+    let section = find_unique_tabular_section(object, scope).map_err(|message| {
+        typed_diagnostic(MetaDiagnosticCode::InvalidArguments, message, Some("at"))
+    })?;
+    if section.is_some() {
         Ok(())
     } else {
         Err(typed_diagnostic(
@@ -2531,13 +2582,17 @@ fn find_typed_member<'a, 'input>(
         )
     })?;
     let owner = if let Some(section_name) = scope {
-        meta_edit_find_tabular_section(object, section_name).ok_or_else(|| {
-            typed_diagnostic(
-                MetaDiagnosticCode::TargetNotFound,
-                "tabular section scope was not found",
-                Some("scope.tabularSection"),
-            )
-        })?
+        find_unique_tabular_section(object, section_name)
+            .map_err(|message| {
+                typed_diagnostic(MetaDiagnosticCode::InvalidArguments, message, Some("at"))
+            })?
+            .ok_or_else(|| {
+                typed_diagnostic(
+                    MetaDiagnosticCode::TargetNotFound,
+                    "tabular section scope was not found",
+                    Some("scope.tabularSection"),
+                )
+            })?
     } else {
         object
     };
@@ -2550,6 +2605,19 @@ fn find_typed_member<'a, 'input>(
                 Some("name"),
             )
         })?;
+    if matches!(tag, "Attribute" | "TabularSection") {
+        return find_unique_member(parent, tag, name, AMBIGUOUS_SOURCE_MEMBER)
+            .map_err(|message| {
+                typed_diagnostic(MetaDiagnosticCode::InvalidArguments, message, Some("at"))
+            })?
+            .ok_or_else(|| {
+                typed_diagnostic(
+                    MetaDiagnosticCode::TargetNotFound,
+                    format!("element `{name}` was not found"),
+                    Some("name"),
+                )
+            });
+    }
     unica_xml_format::read::child_elements(parent, tag)
         .into_iter()
         .filter(|node| node.tag_name().namespace() == parent.tag_name().namespace())
@@ -3007,10 +3075,12 @@ pub fn rename_tabular_section_generated_types(
     let object = meta_edit_object_node(&doc).map_err(|_| unavailable())?;
     let section = meta_edit_find_tabular_section(object, section_name).ok_or_else(unavailable)?;
     let mut edits = Vec::new();
-    if let Some(internal_info) = unica_xml_format::read::child_element(section, "InternalInfo") {
+    if let Some(internal_info) =
+        direct_member_field(section, "InternalInfo").map_err(|_| unavailable())?
+    {
         for generated in internal_info
             .children()
-            .filter(|node| node.is_element() && node.tag_name().name() == "GeneratedType")
+            .filter(|node| node.has_tag_name(("http://v8.1c.ru/8.3/xcf/readable", "GeneratedType")))
         {
             if !matches!(
                 generated.attribute("category"),
@@ -3330,7 +3400,9 @@ where
     let tag = collection_tag(collection);
     let (source_range, source_name) = find_typed_element_identity(xml_text, tag, scope, name)
         .map_err(|mut diagnostic| {
-            diagnostic.field = None;
+            if diagnostic.code == MetaDiagnosticCode::TargetNotFound {
+                diagnostic.field = None;
+            }
             diagnostic
         })?;
     // A taken name is the caller's to change, not a provider failure.
@@ -3368,7 +3440,7 @@ where
     };
     let parent = source.parent().expect("a member has its collection");
     if ambiguous_name(parent, tag, &source_name) {
-        return Err(unsupported("the source member name is ambiguous"));
+        return Err(unsupported(AMBIGUOUS_SOURCE_MEMBER));
     }
     if let Some(section_name) = scope {
         let section = parent
@@ -3378,7 +3450,7 @@ where
             .parent()
             .is_some_and(|owner| ambiguous_name(owner, "TabularSection", section_name))
         {
-            return Err(unsupported("the source tabular section name is ambiguous"));
+            return Err(unsupported(AMBIGUOUS_SOURCE_SECTION));
         }
     }
     let elements = source
@@ -5045,6 +5117,43 @@ mod export_format_tests {
                     assert_eq!(before, "UsePurposes");
                 }
                 None => assert_eq!(last.tag_name().name(), "UsePurposes"),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod external_member_identity {
+    #[test]
+    fn rename_writes_only_the_named_sections_generated_types() {
+        let input = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:n="urn:note"><ExternalReport><ChildObjects>
+<n:TabularSection><Properties><Name>Rows</Name></Properties><InternalInfo><xr:GeneratedType name="Shadow.Rows" category="TabularSection"/></InternalInfo></n:TabularSection>
+<TabularSection><InternalInfo><n:GeneratedType name="Extra.Original" category="TabularSection"/><xr:GeneratedType name="ReportTabularSection.Sales.Original" category="TabularSection"/></InternalInfo><Properties><Name>Rows</Name></Properties></TabularSection>
+</ChildObjects></ExternalReport></MetaDataObject>"#;
+        let mut xml = input.to_owned();
+        super::rename_tabular_section_generated_types(&mut xml, "Rows").unwrap();
+        assert_eq!(
+            xml,
+            input.replace(
+                "ReportTabularSection.Sales.Original",
+                "ReportTabularSection.Sales.Rows"
+            )
+        );
+    }
+    #[test]
+    fn malformed_siblings_cannot_hide_a_second_member_with_the_requested_name() {
+        for tag in ["Attribute", "TabularSection"] {
+            let good = format!("<{tag}><Properties><Name>Rows</Name></Properties></{tag}>");
+            for malformed in [
+                "<Properties><Name>Other</Name><Name>Rows</Name></Properties>",
+                "<Properties><Name>Other</Name></Properties><Properties><Name>Rows</Name></Properties>",
+            ] {
+                let bad = format!("<{tag}>{malformed}</{tag}>");
+                for members in [format!("{bad}{good}"), format!("{good}{bad}")] {
+                    let xml = format!("<ChildObjects>{members}</ChildObjects>");
+                    let doc = roxmltree::Document::parse(&xml).unwrap();
+                    assert!(super::find_unique_member(doc.root_element(), tag, "Rows", "ambiguous").is_err());
+                }
             }
         }
     }

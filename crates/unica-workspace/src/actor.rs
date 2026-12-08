@@ -1288,7 +1288,7 @@ impl ApplyAdmission {
         .map(EventApplyAuthority)
     }
 
-    pub fn external_attributes_planning_authority<'a>(
+    pub fn external_members_planning_authority<'a>(
         &'a self,
         binding: &'a ProviderRootBinding,
     ) -> Result<MetadataApplyAuthority<'a>, ApplyPlanError> {
@@ -1297,12 +1297,12 @@ impl ApplyAdmission {
         {
             return Err(ApplyPlanError::new(
                 ApplyPlanErrorKind::ProviderUnavailable,
-                "external header attributes require the initial Designer XML profile",
+                "external attributes and tabular sections require the initial Designer XML profile",
             ));
         }
         self.platform_xml_family_authority(
             binding,
-            "external header attributes",
+            "external attributes and tabular sections",
             &[
                 SourceSetKind::ExternalProcessor,
                 SourceSetKind::ExternalReport,
@@ -1583,6 +1583,22 @@ impl<R, C> RetainedApplyFinalGate<'_, R, C> {
         self.source_selection
             .validate_published_source(&published, root_members, self.deadline, &self.cancellation)
             .map_err(source_selection_publication_error)
+    }
+}
+
+impl PreparedApplyBatch {
+    /// Names of the source images the saved diff will describe. Cache and workspace
+    /// participants in the same publication are outside this collection.
+    pub fn changed_source_files(&self) -> Vec<(&'static str, String)> {
+        let mut paths = self
+            .transaction
+            .saved_source_images()
+            .into_iter()
+            .filter(|image| image.before != image.after)
+            .map(|image| (image.path_encoding, image.path))
+            .collect::<Vec<_>>();
+        paths.sort_unstable();
+        paths
     }
 }
 

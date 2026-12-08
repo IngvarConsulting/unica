@@ -250,6 +250,10 @@
               "args": "items"
             },
             {
+              "op": "tabularSection.add",
+              "args": "items"
+            },
+            {
               "op": "form.add",
               "args": "items"
             }
@@ -792,6 +796,10 @@
           "eq": [
             {
               "op": "attribute.add",
+              "args": "items"
+            },
+            {
+              "op": "tabularSection.add",
               "args": "items"
             },
             {

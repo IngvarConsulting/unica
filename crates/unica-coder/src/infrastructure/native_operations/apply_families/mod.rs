@@ -2449,9 +2449,9 @@ fn plan_apply(
                 let authority = if binding.source_kind().is_external()
                     && operations
                         .iter()
-                        .all(|operation| operation.operation().edits_external_header_attributes())
+                        .all(|operation| operation.operation().edits_external_members())
                 {
-                    admission.external_attributes_planning_authority(binding)?
+                    admission.external_members_planning_authority(binding)?
                 } else {
                     admission.metadata_planning_authority(binding)?
                 };

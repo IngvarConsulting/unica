@@ -431,7 +431,7 @@ fn public_external_form_add_uses_its_own_plan_after_blank_creation() {
         let node = view(&mut mcp, 5, &at);
         assert_eq!(
             node["data"]["can"],
-            json!([{"op":"attribute.add","args":"items"},{"op":"form.add","args":"items"}]),
+            json!([{"op":"attribute.add","args":"items"},{"op":"tabularSection.add","args":"items"},{"op":"form.add","args":"items"}]),
             "{node:#}"
         );
         let can = view(&mut mcp, 6, &format!("{at}.Can.form.add"));
@@ -484,6 +484,7 @@ fn public_external_form_add_uses_its_own_plan_after_blank_creation() {
     }
 }
 
+/// rule: INV.SOURCE.EXTERNAL-ARTIFACT-WRITE
 /// rule: INV.SOURCE.EXTERNAL-ARTIFACT-ROOTS
 /// rule: INV.SOURCE.BOUND-PREIMAGES
 #[test]
@@ -529,6 +530,28 @@ fn public_external_form_add_retains_the_alias_owner_and_its_neighbors() {
     assert_eq!(published["data"]["mode"], "published", "{published:#}");
     let after = files(&target);
     assert_eq!(after.len(), before.len() + 3);
+    let actual_changes: std::collections::BTreeSet<_> = after
+        .iter()
+        .filter(|(path, bytes)| before.get(*path) != Some(*bytes))
+        .map(|(path, _)| {
+            path.to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/")
+        })
+        .collect();
+    let previewed_changes: std::collections::BTreeSet<_> = preview["data"]["changedFiles"]
+        .as_array()
+        .expect("planned source files")
+        .iter()
+        .map(|path| {
+            assert_eq!(path["pathEncoding"], "utf8");
+            path["path"]
+                .as_str()
+                .expect("relative file name")
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(previewed_changes, actual_changes);
+
     for (path, bytes) in &before {
         if path != Path::new("alias.xml") {
             assert_eq!(&after[path], bytes, "{}", path.display());
@@ -580,6 +603,195 @@ fn external_attribute_fixture(
     (directory, descriptor)
 }
 
+/// rule: INV.SOURCE.EXTERNAL-ARTIFACT-WRITE
+#[test]
+fn public_external_members_refuse_ambiguous_descriptors_without_writes() {
+    for (kind, tag, extension, name) in EXTERNAL_ATTRIBUTE_CASES {
+        for (member, marker, duplicate, target, op) in [
+            ("Attribute", "<Attribute uuid=", "<Properties><Name>Other</Name><Name>Flag</Name></Properties>", ".Attribute.Flag", "attribute.remove"),
+            ("TabularSection", "<TabularSection uuid=", "<Properties><Name>Other</Name></Properties><Properties><Name>Lines</Name></Properties>", ".TabularSection.Lines.Attribute.Item", "attribute.remove"),
+        ] {
+            let (directory, descriptor) = external_attribute_fixture(kind, extension, name);
+            let root = directory.path().join("source");
+            let bad = format!("<{member} uuid=\"323e4567-e89b-42d3-a456-426614174000\">{duplicate}</{member}>");
+            let xml = descriptor.replacen(marker, &format!("{bad}{marker}"), 1);
+            assert_ne!(xml, descriptor);
+            std::fs::write(root.join("alias.xml"), xml).unwrap();
+            let original = files(&root);
+            let mut mcp = McpProcess::start(directory.path());
+            initialize_body_mcp(&mut mcp);
+            let at = format!("seed:{tag}.{name}{target}");
+            let refused = apply(&mut mcp, 2, json!({"at":at,"ops":[{"op":op,"args":{}}]}));
+            assert_eq!(refused["ok"], false, "{refused:#}");
+            assert!(refused["data"].get("executionToken").is_none());
+            assert_eq!(files(&root), original);
+            mcp.finish();
+        }
+    }
+}
+
+/// rule: INV.SOURCE.EXTERNAL-ARTIFACT-WRITE
+#[test]
+fn public_external_apply_cannot_redirect_an_operation_to_a_second_named_artifact() {
+    for (kind, tag, extension, name) in EXTERNAL_ATTRIBUTE_CASES {
+        let (directory, _) = external_attribute_fixture(kind, extension, name);
+        let root = directory.path().join("source");
+        copy_tree(&root.join("alias"), &root.join("neighbor"));
+        let at = format!("seed:{tag}.{name}");
+        let mut mcp = McpProcess::start(directory.path());
+        initialize_body_mcp(&mut mcp);
+        let original = files(&root);
+        let mut ops = Vec::new();
+        for (i, owner) in [at.as_str(), &format!("seed:{tag}.Neighbor")]
+            .into_iter()
+            .enumerate()
+        {
+            let leaf = format!("{owner}.Attribute.Flag");
+            let op = json!({"op":"attribute.set","args":{"at":leaf,"values":{"comment":"Edited"}}});
+            let standalone = apply(&mut mcp, 2 + i as u64, json!({"at":owner,"ops":[op]}));
+            preview_token(&standalone);
+            ops.push(op);
+        }
+        let refused = apply(&mut mcp, 4, json!({"at":at,"ops":ops}));
+        assert_eq!(refused["ok"], false, "{refused:#}");
+        assert!(
+            refused.to_string().contains("ops[1].args.at"),
+            "{refused:#}"
+        );
+        assert_eq!(files(&root), original);
+        mcp.finish();
+    }
+}
+
+/// rule: INV.SOURCE.EXTERNAL-ARTIFACT-WRITE
+/// rule: INV.SOURCE.BOUND-PREIMAGES
+/// rule: INV.WIRE.V13-CAN-DICTIONARY
+#[test]
+fn public_external_tabular_sections_and_attributes_follow_the_same_saved_plan() {
+    for (kind, tag, extension, name) in EXTERNAL_ATTRIBUTE_CASES {
+        let (directory, _) = external_attribute_fixture(kind, extension, name);
+        let root = directory.path().join("source");
+        let at = format!("seed:{tag}.{name}");
+        let mut mcp = McpProcess::start(directory.path());
+        initialize_body_mcp(&mut mcp);
+        let section = ".TabularSection.NewLines";
+        let column = ".TabularSection.NewLines.Attribute.NewColumn";
+        let renamed = ".TabularSection.RenamedLines";
+        let renamed_column = ".TabularSection.RenamedLines.Attribute.Updated";
+        let cases = [
+            (
+                "tabularSection.add",
+                "",
+                json!({"items":[{"name":"NewLines","attributes":[{"name":"FirstColumn"}]}]}),
+                "<Name>FirstColumn</Name>",
+                true,
+            ),
+            (
+                "attribute.add",
+                section,
+                json!({"items":[{"name":"NewColumn"}]}),
+                "<Name>NewColumn</Name>",
+                true,
+            ),
+            (
+                "attribute.set",
+                column,
+                json!({"values":{"newName":"Updated","comment":"Changed column"}}),
+                "<Comment>Changed column</Comment>",
+                true,
+            ),
+            (
+                "tabularSection.set",
+                section,
+                json!({"values":{"newName":"RenamedLines"}}),
+                ".RenamedLines\" category=\"TabularSectionRow\"",
+                true,
+            ),
+            (
+                "attribute.remove",
+                renamed_column,
+                json!({}),
+                "<Name>Updated</Name>",
+                false,
+            ),
+            (
+                "tabularSection.remove",
+                renamed,
+                json!({}),
+                "<Name>RenamedLines</Name>",
+                false,
+            ),
+            (
+                "attribute.remove",
+                ".Attribute.Flag",
+                json!({}),
+                "<Name>Flag</Name>",
+                false,
+            ),
+        ];
+        for (i, (op, tail, args, marker, present)) in cases.into_iter().enumerate() {
+            let id = 2 + 5 * i as u64;
+            let target = format!("{at}{tail}");
+            let can = view(&mut mcp, id, &format!("{target}.Can.{op}"));
+            assert_eq!(can["data"]["props"]["op"], op, "{can:#}");
+            if op == "tabularSection.add" {
+                let schema = &can["data"]["props"]["contract"]["argsSchema"]["properties"]["items"]
+                    ["items"]["properties"]["attributes"]["items"]["properties"];
+                assert!(
+                    schema["type"].is_object() && schema.get("indexing").is_none(),
+                    "{schema:#}"
+                );
+                let invalid = json!({"at":target,"ops":[{"op":op,"args":{"items":[{"name":"Bad","attributes":[{"name":"Column","indexing":"Index"}]}]}}]});
+                let before = files(&root);
+                assert_eq!(apply(&mut mcp, id + 1, invalid)["ok"], false);
+                assert_eq!(files(&root), before);
+            }
+            let before = files(&root);
+            let preview = apply(
+                &mut mcp,
+                id + 2,
+                json!({"at":target,"ops":[{"op":op,"args":args}]}),
+            );
+            let token = preview_token(&preview);
+            assert_eq!(
+                preview["data"]["changedFiles"],
+                json!([{"pathEncoding":"utf8","path":"alias.xml"}])
+            );
+            assert_eq!(files(&root), before);
+            let published = apply(&mut mcp, id + 3, token);
+            assert_eq!(published["data"]["mode"], "published", "{published:#}");
+            let mut after = files(&root);
+            let path = Path::new("alias.xml");
+            let bytes = after.insert(path.to_owned(), before[path].clone()).unwrap();
+            let xml = std::str::from_utf8(&bytes).unwrap();
+            assert_eq!(xml.contains(marker), present, "{op}: {marker}");
+            if op == "tabularSection.add" {
+                let prefix = if extension == "epf" {
+                    "DataProcessor"
+                } else {
+                    "Report"
+                };
+                assert!(xml.contains(&format!("name=\"{prefix}TabularSection.{name}.NewLines\"")));
+                assert!(xml.contains(&format!(
+                    "name=\"{prefix}TabularSectionRow.{name}.NewLines\""
+                )));
+
+                let new_section = xml.split_once("<Name>NewLines</Name>").unwrap().1;
+                let first_column = new_section
+                    .split_once("<Name>FirstColumn</Name>")
+                    .unwrap()
+                    .1;
+                let column_type = first_column.split_once("</Type>").unwrap().0;
+                assert!(column_type.contains("<v8:Length>0</v8:Length>"));
+                assert!(column_type.contains("<v8:AllowedLength>Variable</v8:AllowedLength>"));
+            }
+            assert_eq!(after, before, "{op} changed a second file");
+        }
+        mcp.finish();
+    }
+}
+
+/// rule: INV.SOURCE.EXTERNAL-ARTIFACT-WRITE
 /// rule: INV.SOURCE.EXTERNAL-ARTIFACT-ROOTS
 /// rule: INV.SOURCE.BOUND-PREIMAGES
 /// rule: INV.WIRE.V13-CAN-DICTIONARY
@@ -608,7 +820,7 @@ fn public_external_attribute_set_preserves_sibling_artifacts_and_other_fields() 
         for (id, refused_at) in [
             (
                 8,
-                format!("seed:{tag}.{name}.TabularSection.Lines.Attribute.Item"),
+                format!("seed:{tag}.{name}.TabularSection.Lines.Attribute"),
             ),
             (10, format!("seed:Catalog.{name}.Attribute.TextValue")),
         ] {
@@ -692,6 +904,7 @@ fn public_external_attribute_set_preserves_sibling_artifacts_and_other_fields() 
     }
 }
 
+/// rule: INV.SOURCE.EXTERNAL-ARTIFACT-WRITE
 /// rule: INV.SOURCE.EXTERNAL-ARTIFACT-ROOTS
 /// rule: INV.SOURCE.BOUND-PREIMAGES
 /// rule: INV.WIRE.V13-CAN-DICTIONARY
@@ -789,6 +1002,7 @@ fn public_external_attribute_add_edits_only_the_descriptor_of_the_named_owner() 
     }
 }
 
+/// rule: INV.SOURCE.EXTERNAL-ARTIFACT-WRITE
 /// rule: INV.SOURCE.EXTERNAL-ARTIFACT-CODE-WRITE
 /// rule: INV.SOURCE.BOUND-PREIMAGES
 /// rule: INV.SOURCE.WRITABLE-PROFILE
@@ -889,6 +1103,15 @@ fn public_code_edits_publish_only_the_proved_external_module() {
                 &mut mcp,
                 id,
                 json!({"at": at, "ops": [{"op": op, "args": {"text": text}}]}),
+            );
+            let relative_module = module_path
+                .strip_prefix(&target)
+                .unwrap()
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            assert_eq!(
+                preview["data"]["changedFiles"],
+                json!([{"pathEncoding":"utf8","path":relative_module}])
             );
             let token = preview_token(&preview);
             assert_eq!(files(&target), before);
@@ -1436,7 +1659,7 @@ fn public_external_form_add_requires_a_usable_collection_path() {
         assert_eq!(readable["ok"], true, "{readable:#}");
         assert_eq!(
             readable["data"]["can"],
-            json!([{"op":"attribute.add","args":"items"}]),
+            json!([{"op":"attribute.add","args":"items"},{"op":"tabularSection.add","args":"items"}]),
             "{readable:#}"
         );
         let can = view(&mut mcp, id + 1, &format!("{at}.Can.form.add"));

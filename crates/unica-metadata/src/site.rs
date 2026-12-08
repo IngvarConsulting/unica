@@ -4,7 +4,7 @@ use unica_address::address::{AddressSegment, NodeKind};
 use unica_source_contract::context::OperationSite;
 use unica_source_contract::route::RouteClass;
 
-pub fn external_header_attribute_profile(kind: NodeKind) -> Option<MetadataKind> {
+pub fn external_member_profile(kind: NodeKind) -> Option<MetadataKind> {
     match kind {
         NodeKind::ExternalDataProcessor => Some(MetadataKind::DataProcessor),
         NodeKind::ExternalReport => Some(MetadataKind::Report),
@@ -12,28 +12,42 @@ pub fn external_header_attribute_profile(kind: NodeKind) -> Option<MetadataKind>
     }
 }
 
-pub fn external_header_attribute_owner(
+/// The external XML member has the same value profile as its ordinary counterpart.
+pub fn external_member_site(
     op: crate::apply_operations::MetadataOperation,
     source: unica_source_contract::SourceSetKind,
     segments: &[AddressSegment],
-) -> Option<MetadataKind> {
-    use crate::apply_operations::MetadataOperation::{AttributeAdd, AttributeSet};
-    let owner = match (op, segments) {
-        (AttributeAdd, [owner]) => owner,
-        (AttributeSet, [owner, leaf])
-            if leaf.kind() == NodeKind::Attribute && leaf.name().is_some() =>
-        {
-            owner
-        }
-        _ => return None,
-    };
+) -> Option<crate::contracts::MetadataSite> {
+    use crate::apply_operations::MetadataOperation as Op;
+    let (root, tail) = segments.split_first()?;
     if !source.is_external()
-        || owner.kind() != crate::source_creation::anchor(source)
-        || owner.name().is_none()
+        || root.kind() != crate::source_creation::anchor(source)
+        || segments.iter().any(|segment| segment.name().is_none())
     {
         return None;
     }
-    external_header_attribute_profile(owner.kind())
+    let in_section = match (op, tail) {
+        (Op::AttributeAdd | Op::TabularSectionAdd, []) => false,
+        (Op::AttributeSet | Op::AttributeRemove, [leaf]) if leaf.kind() == NodeKind::Attribute => {
+            false
+        }
+        (Op::TabularSectionSet | Op::TabularSectionRemove, [section])
+            if section.kind() == NodeKind::TabularSection =>
+        {
+            false
+        }
+        (Op::AttributeAdd, [section]) if section.kind() == NodeKind::TabularSection => true,
+        (Op::AttributeSet | Op::AttributeRemove, [section, leaf])
+            if section.kind() == NodeKind::TabularSection && leaf.kind() == NodeKind::Attribute =>
+        {
+            true
+        }
+        _ => return None,
+    };
+    Some(crate::contracts::MetadataSite {
+        owner: external_member_profile(root.kind())?,
+        in_section,
+    })
 }
 
 pub fn metadata_collection_matches(kind: NodeKind, collection: MetaCollection) -> bool {
