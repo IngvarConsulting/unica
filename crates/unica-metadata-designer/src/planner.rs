@@ -1,6 +1,7 @@
 //! Canonical metadata descriptor/resource planning over an issued proposal and read observations.
 mod catalog_rename;
 mod document_copy;
+mod external_templates;
 mod predefined_code_type_plan;
 pub use predefined_code_type_plan::PredefinedCodeTypePlan;
 
@@ -337,7 +338,7 @@ fn final_object_inherits_composition(kind: MetadataKind, bytes: &[u8]) -> bool {
 
 pub fn plan_metadata_batch<R: MetadataPlanningRead>(
     reader: &R,
-    template_seed: TemplateSeedEmitter,
+    template_seed: crate::child_resources::TemplateSeedEmitters,
     staged: &mut ApplyProposal<'_>,
     authority: &dyn ApplySourceAuthority,
     operations: &[IndexedPlanOperation<MetadataPlanOperation>],
@@ -456,9 +457,9 @@ pub fn plan_metadata_batch<R: MetadataPlanningRead>(
             }
             MetadataPlanKind::TemplateAdd { owner, items } => {
                 stage_template_add(
+                    TemplateSource { reader, authority },
                     template_seed,
                     staged,
-                    authority,
                     owner,
                     items,
                     op_index,
@@ -472,8 +473,8 @@ pub fn plan_metadata_batch<R: MetadataPlanningRead>(
                 values,
             } => {
                 stage_template_set(
+                    TemplateSource { reader, authority },
                     staged,
-                    authority,
                     owner,
                     name,
                     values,
@@ -483,7 +484,14 @@ pub fn plan_metadata_batch<R: MetadataPlanningRead>(
                 continue;
             }
             MetadataPlanKind::TemplateRemove { owner, name } => {
-                stage_template_remove(staged, authority, owner, name, op_index, &mut provisional)?;
+                stage_template_remove(
+                    TemplateSource { reader, authority },
+                    staged,
+                    owner,
+                    name,
+                    op_index,
+                    &mut provisional,
+                )?;
                 continue;
             }
             MetadataPlanKind::DescriptorProperties {
@@ -3247,6 +3255,35 @@ fn owner_descriptor_and_text(
         metadata_descriptor_relative(owner, authority.source_kind()).map_err(|message| {
             ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message).at_path(at_path.clone())
         })?;
+    descriptor_and_text_at(staged, relative, at_path)
+}
+
+struct TemplateSource<'a, R> {
+    reader: &'a R,
+    authority: &'a dyn ApplySourceAuthority,
+}
+
+impl<R: MetadataPlanningRead> TemplateSource<'_, R> {
+    fn owner_and_text(
+        &self,
+        staged: &mut ApplyProposal<'_>,
+        owner: &MetadataAddress,
+        op_index: usize,
+    ) -> Result<(PathBuf, Vec<u8>, String), ApplyPlanError> {
+        if !self.authority.source_kind().is_external() {
+            return owner_descriptor_and_text(staged, self.authority, owner, op_index);
+        }
+        let at = format!("ops[{op_index}].args.at");
+        let relative = self.reader.external_write_descriptor(staged, owner, &at)?;
+        descriptor_and_text_at(staged, relative, at)
+    }
+}
+
+fn descriptor_and_text_at(
+    staged: &mut ApplyProposal<'_>,
+    relative: PathBuf,
+    at_path: String,
+) -> Result<(PathBuf, Vec<u8>, String), ApplyPlanError> {
     let preimage = staged
         .read(&relative)
         .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?
@@ -3279,18 +3316,19 @@ fn bom_bytes(text: &str) -> Vec<u8> {
     bytes
 }
 
-fn stage_template_add(
-    template_seed: TemplateSeedEmitter,
+fn stage_template_add<R: MetadataPlanningRead>(
+    source: TemplateSource<'_, R>,
+    template_seed: crate::child_resources::TemplateSeedEmitters,
     staged: &mut ApplyProposal<'_>,
-    authority: &dyn ApplySourceAuthority,
     owner: &MetadataAddress,
     items: &[(String, unica_metadata::MetaTemplateKind)],
     op_index: usize,
     provisional: &mut Vec<ProvisionalApplyEffect>,
 ) -> Result<(), ApplyPlanError> {
+    let authority = source.authority;
     use unica_metadata::MetaTemplateKind;
     let (owner_relative, owner_preimage, owner_source) =
-        owner_descriptor_and_text(staged, authority, owner, op_index)?;
+        source.owner_and_text(staged, owner, op_index)?;
     if unica_source_designer::extension_mode::descriptor_is_borrowed(&owner_preimage) {
         unica_source_designer::extension_mode::admit_extension_operation(
             staged,
@@ -3299,13 +3337,17 @@ fn stage_template_add(
             &format!("ops[{op_index}]"),
         )?;
     }
-    // The registration writes `<Template>` in the default namespace; a
-    // prefixed owner is edited in that form and restored before writing.
-    let (mut owner_text, owner_form) =
+    let (mut owner_text, owner_form) = if authority.source_kind().is_external() {
+        (
+            owner_source.clone(),
+            unica_xml_format::prefix_form::PrefixForm::Default,
+        )
+    } else {
         unica_xml_format::prefix_form::PrefixForm::normalize(&owner_source).map_err(|message| {
             ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
                 .at_path(format!("ops[{op_index}].args.at"))
-        })?;
+        })?
+    };
     let templates_dir = owner_relative.with_extension("").join("Templates");
     let lang = unica_source_designer::language::staged_text_language(
         staged,
@@ -3315,16 +3357,54 @@ fn stage_template_add(
     let mut touched = Vec::new();
     for (index, (name, kind)) in items.iter().enumerate() {
         let name_path = format!("ops[{op_index}].args.items[{index}].name");
-        if owner_text.contains(&format!("<Template>{name}</Template>")) {
+        if !authority.source_kind().is_external()
+            && owner_text.contains(&format!("<Template>{name}</Template>"))
+        {
             return Err(ApplyPlanError::new(
                 ApplyPlanErrorKind::InvalidState,
                 format!("template `{name}` already exists on `{}`", owner.as_str()),
             )
             .at_path(name_path));
         }
-        let content = match kind {
+        let payload_dir = templates_dir.join(name);
+        if authority.source_kind().is_external()
+            && !staged
+                .enumerate_tree_with_root_absence(&payload_dir)
+                .map_err(|error| ApplyPlanError::staging(error, name_path.clone()))?
+                .1
+        {
+            return Err(ApplyPlanError::new(
+                ApplyPlanErrorKind::InvalidState,
+                "template payload directory already exists",
+            )
+            .at_path(name_path));
+        }
+        let mut resources = Vec::new();
+        if authority.source_kind().is_external() {
+            use unica_metadata::validation_subject::MetadataTemplateType;
+            let template_type = MetadataTemplateType::from_descriptor_value(kind.as_str())
+                .expect("closed template kind");
+            // Designer omits the sidecar of a new empty external text document.
+            if template_type != MetadataTemplateType::TextDocument {
+                resources.push((
+                    payload_dir.join(crate::edit::typed_template_primary_path(template_type)),
+                    crate::child_resources::typed_template_initial_content(
+                        template_seed,
+                        template_type,
+                        authority.expected_format(),
+                    ),
+                ));
+            }
+            if template_type == MetadataTemplateType::HtmlDocument {
+                resources.push((
+                    payload_dir.join(crate::edit::typed_template_page_path("ru")),
+                    (template_seed.html_page)().as_bytes().to_vec(),
+                ));
+            }
+        } else {
+            let content = match kind {
             MetaTemplateKind::SpreadsheetDocument => unica_source_designer::layout::declare_format_namespaces(
-                (template_seed.0)(),
+                (template_seed.spreadsheet.0)(),
                 authority.expected_format(),
             ),
             MetaTemplateKind::DataCompositionSchema => {
@@ -3345,6 +3425,8 @@ fn stage_template_add(
                 .at_path(format!("ops[{op_index}].args.items[{index}].templateType")))
             }
         };
+            resources.push((payload_dir.join("Ext/Template.xml"), bom_bytes(&content)));
+        }
         let uuid = {
             use sha2::Digest;
             let digest = sha2::Sha256::digest(format!(
@@ -3361,13 +3443,10 @@ fn stage_template_add(
         let descriptor =
             template_descriptor_xml(name, *kind, authority.expected_format(), &uuid, &lang);
         let descriptor_relative = templates_dir.join(format!("{name}.xml"));
-        let content_relative = templates_dir.join(name).join("Ext/Template.xml");
-        for (relative, text) in [
-            (&descriptor_relative, &descriptor),
-            (&content_relative, &content),
-        ] {
+        resources.insert(0, (descriptor_relative, bom_bytes(&descriptor)));
+        for (relative, bytes) in resources {
             if staged
-                .read(relative)
+                .read(&relative)
                 .map_err(|error| ApplyPlanError::staging(error, name_path.clone()))?
                 .is_some()
             {
@@ -3378,17 +3457,23 @@ fn stage_template_add(
                 .at_path(name_path));
             }
             staged
-                .create(relative, bom_bytes(text))
+                .create(&relative, bytes)
                 .map_err(|error| ApplyPlanError::staging(error, name_path.clone()))?;
-            touched.push(relative.clone());
+            touched.push(relative);
         }
-        owner_text = register_owner_child_ref(&owner_text, "Template", name).ok_or_else(|| {
-            ApplyPlanError::new(
-                ApplyPlanErrorKind::InvalidSource,
-                "the owner descriptor has no ChildObjects block to register the template",
-            )
-            .at_path(format!("ops[{op_index}].args.at"))
-        })?;
+        owner_text = if authority.source_kind().is_external() {
+            external_templates::register(&owner_text, owner, name).map_err(|error| {
+                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, error).at_path(&name_path)
+            })?
+        } else {
+            register_owner_child_ref(&owner_text, "Template", name).ok_or_else(|| {
+                ApplyPlanError::new(
+                    ApplyPlanErrorKind::InvalidSource,
+                    "the owner descriptor has no ChildObjects block to register the template",
+                )
+                .at_path(format!("ops[{op_index}].args.at"))
+            })?
+        };
     }
     let owner_text = owner_form.restore(&owner_text).map_err(|message| {
         ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
@@ -3411,24 +3496,26 @@ fn stage_template_add(
     Ok(())
 }
 
-fn stage_template_set(
+fn stage_template_set<R: MetadataPlanningRead>(
+    source: TemplateSource<'_, R>,
     staged: &mut ApplyProposal<'_>,
-    authority: &dyn ApplySourceAuthority,
     owner: &MetadataAddress,
     name: &str,
     values: &Map<String, Value>,
     op_index: usize,
     provisional: &mut Vec<ProvisionalApplyEffect>,
 ) -> Result<(), ApplyPlanError> {
+    let authority = source.authority;
     let at_path = format!("ops[{op_index}].args.at");
-    let (owner_relative, _, owner_source) =
-        owner_descriptor_and_text(staged, authority, owner, op_index)?;
+    let (owner_relative, _, owner_source) = source.owner_and_text(staged, owner, op_index)?;
     let owner_source = unica_xml_format::prefix_form::PrefixForm::normalize(&owner_source)
         .map_err(|message| {
             ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(at_path.clone())
         })?
         .0;
-    if !owner_source.contains(&format!("<Template>{name}</Template>")) {
+    if !authority.source_kind().is_external()
+        && !owner_source.contains(&format!("<Template>{name}</Template>"))
+    {
         return Err(ApplyPlanError::new(
             ApplyPlanErrorKind::NotFound,
             format!("`{}` has no template `{name}`", owner.as_str()),
@@ -3449,6 +3536,43 @@ fn stage_template_set(
             )
             .at_path(at_path.clone())
         })?;
+    if authority.source_kind().is_external() {
+        crate::validation::validate_external_template_format(
+            &preimage,
+            authority.expected_format(),
+        )
+        .map_err(|why| {
+            ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, why).at_path(&at_path)
+        })?;
+        let identity = crate::validation::validate_template_removal_identity(
+            &owner_source,
+            &preimage,
+            owner,
+            name,
+            false,
+        )
+        .map_err(|why| {
+            ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, why).at_path(&at_path)
+        })?;
+        if let Some(next) = values.get("templateType").and_then(Value::as_str) {
+            if identity.is_main_data_composition_schema && next != "DataCompositionSchema" {
+                return Err(ApplyPlanError::new(ApplyPlanErrorKind::InvalidState,
+                    "the main data composition schema of an external report must remain a DataCompositionSchema")
+                    .at_path(format!("ops[{op_index}].args.values.templateType")));
+            }
+            if identity.template_type.as_deref() != Some(next)
+                && !staged
+                    .enumerate_tree_with_root_absence(&relative.with_extension(""))
+                    .map_err(|error| ApplyPlanError::staging(error, &at_path))?
+                    .0
+                    .is_empty()
+            {
+                return Err(ApplyPlanError::new(ApplyPlanErrorKind::InvalidState,
+                    "changing the type of an external template with existing resources would discard its content on export")
+                    .at_path(format!("ops[{op_index}].args.values.templateType")));
+            }
+        }
+    }
     let (_, body) = match preimage.strip_prefix(b"\xef\xbb\xbf") {
         Some(body) => (&b"\xef\xbb\xbf"[..], body),
         None => (&b""[..], preimage.as_slice()),
@@ -3461,80 +3585,85 @@ fn stage_template_set(
         .at_path(at_path.clone())
     })?;
     let source_text = text.clone();
-    // The template descriptor is edited in the default-namespace spelling and
-    // gets its own prefix back before writing.
-    let (normalized, template_form) = unica_xml_format::prefix_form::PrefixForm::normalize(&text)
-        .map_err(|message| {
-        ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(at_path.clone())
-    })?;
-    text = normalized;
-    let string_value = |key: &str| -> Result<Option<String>, ApplyPlanError> {
-        match values.get(key) {
-            None => Ok(None),
-            Some(Value::String(text)) => Ok(Some(text.clone())),
-            Some(_) => Err(ApplyPlanError::new(
-                ApplyPlanErrorKind::BadValue,
-                format!("`{key}` must be a string"),
-            )
-            .at_path(format!("ops[{op_index}].args.values.{key}"))),
-        }
-    };
-    let indent = "\t\t\t";
-    if let Some(synonym) = string_value("synonym")? {
-        // The whole value in NStr form names its languages (#2163).
-        let items = unica_metadata::parse_nstr(&synonym).map_err(|message| {
-            ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message)
-                .at_path(format!("ops[{op_index}].args.values.synonym"))
-        })?;
-        text = set_localized_property(&text, "Synonym", indent, &items).ok_or_else(|| {
-            ApplyPlanError::new(
-                ApplyPlanErrorKind::InvalidSource,
-                "the template descriptor has no Synonym property",
-            )
-            .at_path(at_path.clone())
-        })?;
-    }
-    if let Some(comment) = string_value("comment")? {
-        let block = if comment.is_empty() {
-            format!("{indent}<Comment/>")
-        } else {
-            format!(
-                "{indent}<Comment>{}</Comment>",
-                comment
-                    .replace('&', "&amp;")
-                    .replace('<', "&lt;")
-                    .replace('>', "&gt;")
-            )
+    let text = if authority.source_kind().is_external() {
+        external_templates::set_properties(&source_text, values, op_index)?
+    } else {
+        // The template descriptor is edited in the default-namespace spelling and
+        // gets its own prefix back before writing.
+        let (normalized, template_form) =
+            unica_xml_format::prefix_form::PrefixForm::normalize(&text).map_err(|message| {
+                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
+                    .at_path(at_path.clone())
+            })?;
+        text = normalized;
+        let string_value = |key: &str| -> Result<Option<String>, ApplyPlanError> {
+            match values.get(key) {
+                None => Ok(None),
+                Some(Value::String(text)) => Ok(Some(text.clone())),
+                Some(_) => Err(ApplyPlanError::new(
+                    ApplyPlanErrorKind::BadValue,
+                    format!("`{key}` must be a string"),
+                )
+                .at_path(format!("ops[{op_index}].args.values.{key}"))),
+            }
         };
-        text = replace_property_block(&text, "Comment", &block).ok_or_else(|| {
-            ApplyPlanError::new(
-                ApplyPlanErrorKind::InvalidSource,
-                "the template descriptor has no Comment property",
+        let indent = "\t\t\t";
+        if let Some(synonym) = string_value("synonym")? {
+            // The whole value in NStr form names its languages (#2163).
+            let items = unica_metadata::parse_nstr(&synonym).map_err(|message| {
+                ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message)
+                    .at_path(format!("ops[{op_index}].args.values.synonym"))
+            })?;
+            text = set_localized_property(&text, "Synonym", indent, &items).ok_or_else(|| {
+                ApplyPlanError::new(
+                    ApplyPlanErrorKind::InvalidSource,
+                    "the template descriptor has no Synonym property",
+                )
+                .at_path(at_path.clone())
+            })?;
+        }
+        if let Some(comment) = string_value("comment")? {
+            let block = if comment.is_empty() {
+                format!("{indent}<Comment/>")
+            } else {
+                format!(
+                    "{indent}<Comment>{}</Comment>",
+                    comment
+                        .replace('&', "&amp;")
+                        .replace('<', "&lt;")
+                        .replace('>', "&gt;")
+                )
+            };
+            text = replace_property_block(&text, "Comment", &block).ok_or_else(|| {
+                ApplyPlanError::new(
+                    ApplyPlanErrorKind::InvalidSource,
+                    "the template descriptor has no Comment property",
+                )
+                .at_path(at_path.clone())
+            })?;
+        }
+        if let Some(kind) = string_value("templateType")? {
+            let kind = unica_metadata::MetaTemplateKind::parse(&kind).map_err(|diagnostic| {
+                ApplyPlanError::new(ApplyPlanErrorKind::BadValue, diagnostic.message)
+                    .at_path(format!("ops[{op_index}].args.values.templateType"))
+            })?;
+            text = replace_property_block(
+                &text,
+                "TemplateType",
+                &format!("{indent}<TemplateType>{}</TemplateType>", kind.as_str()),
             )
-            .at_path(at_path.clone())
-        })?;
-    }
-    if let Some(kind) = string_value("templateType")? {
-        let kind = unica_metadata::MetaTemplateKind::parse(&kind).map_err(|diagnostic| {
-            ApplyPlanError::new(ApplyPlanErrorKind::BadValue, diagnostic.message)
-                .at_path(format!("ops[{op_index}].args.values.templateType"))
-        })?;
-        text = replace_property_block(
-            &text,
-            "TemplateType",
-            &format!("{indent}<TemplateType>{}</TemplateType>", kind.as_str()),
-        )
-        .ok_or_else(|| {
-            ApplyPlanError::new(
-                ApplyPlanErrorKind::InvalidSource,
-                "the template descriptor has no TemplateType property",
-            )
-            .at_path(at_path.clone())
-        })?;
-    }
-    let text = template_form.restore(&text).map_err(|message| {
-        ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(at_path.clone())
-    })?;
+            .ok_or_else(|| {
+                ApplyPlanError::new(
+                    ApplyPlanErrorKind::InvalidSource,
+                    "the template descriptor has no TemplateType property",
+                )
+                .at_path(at_path.clone())
+            })?;
+        }
+        template_form.restore(&text).map_err(|message| {
+            ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(at_path.clone())
+        })?
+    };
     let postimage = unica_source_designer::registration::preserve_descriptor_image(
         &preimage,
         &source_text,
@@ -3600,14 +3729,15 @@ fn emptied_child_objects_edit(
     Some((parent, replacement))
 }
 
-fn stage_template_remove(
+fn stage_template_remove<R: MetadataPlanningRead>(
+    source: TemplateSource<'_, R>,
     staged: &mut ApplyProposal<'_>,
-    authority: &dyn ApplySourceAuthority,
     owner: &MetadataAddress,
     name: &str,
     op_index: usize,
     provisional: &mut Vec<ProvisionalApplyEffect>,
 ) -> Result<(), ApplyPlanError> {
+    let authority = source.authority;
     let at_path = format!("ops[{op_index}].args.at");
     unica_source_designer::registration::require_untouched_staged_state(
         staged,
@@ -3615,7 +3745,7 @@ fn stage_template_remove(
         &at_path,
     )?;
     let (owner_relative, owner_preimage, owner_source) =
-        owner_descriptor_and_text(staged, authority, owner, op_index)?;
+        source.owner_and_text(staged, owner, op_index)?;
     let owner_source = owner_source.trim_start_matches('\u{feff}').to_string();
     let templates_dir = owner_relative.with_extension("").join("Templates");
     let descriptor_relative = templates_dir.join(format!("{name}.xml"));
@@ -3655,6 +3785,15 @@ fn stage_template_remove(
     } else {
         false
     };
+    if authority.source_kind().is_external() {
+        crate::validation::validate_external_template_format(
+            &descriptor_preimage,
+            authority.expected_format(),
+        )
+        .map_err(|why| {
+            ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, why).at_path(&at_path)
+        })?;
+    }
     let identity = crate::validation::validate_template_removal_identity(
         &owner_source,
         &descriptor_preimage,
@@ -3669,7 +3808,16 @@ fn stage_template_remove(
     // описанием, без каталога `Ext` (#2027): удалять у него нечего, кроме
     // описания и регистрации.
     let empty_binary = payload_absent && identity.template_type.as_deref() == Some("BinaryData");
-    if !inherited && !empty_binary && files.is_empty() {
+    // An external template without resource files can round-trip as its
+    // descriptor alone in all five externally creatable kinds.
+    let empty_external = authority.source_kind().is_external()
+        && files.is_empty()
+        && identity
+            .template_type
+            .as_deref()
+            .is_some_and(|kind| unica_metadata::MetaTemplateKind::parse(kind).is_ok());
+    let empty_content = empty_binary || empty_external;
+    if !inherited && !empty_content && files.is_empty() {
         return Err(ApplyPlanError::new(
             ApplyPlanErrorKind::InvalidSource,
             "template content is missing",
@@ -3689,7 +3837,7 @@ fn stage_template_remove(
                                 .at_path(at_path.clone())
                         })?
                 }
-                None if inherited || empty_binary => {}
+                None if inherited || empty_content => {}
                 None => {
                     return Err(ApplyPlanError::new(
                         ApplyPlanErrorKind::InvalidSource,
