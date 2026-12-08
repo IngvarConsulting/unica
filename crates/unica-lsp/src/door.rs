@@ -969,6 +969,9 @@ pub fn completion_item_json(item: &V5LspCompletionItem) -> Value {
         .find(|(kind, _)| *kind == item.kind)
         .map_or(1, |(_, number)| *number);
     let mut json = json!({"label": item.label, "kind": kind, "sortText": item.sort_text});
+    if let Some(filter) = &item.filter_text {
+        json["filterText"] = json!(filter);
+    }
     if let Some(detail) = &item.detail {
         json["detail"] = json!(detail);
     }
@@ -1009,6 +1012,7 @@ pub fn completion_item(params: &Value) -> Option<V5LspCompletionItem> {
     let data = params.get("data")?;
     Some(V5LspCompletionItem {
         label: text("label")?,
+        filter_text: text("filterText"),
         kind,
         sort_text: text("sortText").unwrap_or_default(),
         recommendation: data

@@ -441,6 +441,13 @@ pub struct CompletionSite {
     pub call_receiver: Option<Vec<ReceiverSegment>>,
 }
 
+/// Indentation of the typed terminator and its function declaration.
+pub struct FunctionEnd<'a> {
+    pub keyword: &'static str,
+    pub typed_indent: &'a str,
+    pub declaration_indent: &'a str,
+}
+
 /// Names the code at a point can use, as declared.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VisibleNames {
@@ -498,7 +505,7 @@ impl ParsedModule<'_> {
     }
 
     /// The function terminator matching a prefix at the start of a statement line.
-    pub fn function_end_keyword(&self, prefix: Range<usize>) -> Option<&'static str> {
+    pub fn function_end(&self, prefix: Range<usize>) -> Option<FunctionEnd<'_>> {
         let typed = self.source.get(prefix.clone())?;
         if typed.is_empty() {
             return None;
@@ -508,12 +515,21 @@ impl ParsedModule<'_> {
             .into_iter()
             .find(|keyword| keyword.to_lowercase().starts_with(&typed))?;
         let before = &self.source[..prefix.start];
-        let line = before.rsplit(['\r', '\n']).next()?;
-        if !line.trim().is_empty() {
+        let typed_indent = before.rsplit(['\r', '\n']).next()?;
+        if !typed_indent.trim().is_empty() {
             return None;
         }
         let method = self.enclosing_method(prefix.start)?;
-        (method.kind() == SyntaxKind::FUNCTION_DEF).then_some(keyword)
+        let header = direct_token(&method, SyntaxKind::KW_FUNCTION)?;
+        let before_header = &self.source[..usize::from(header.text_range().start())];
+        let header_line = before_header.rsplit(['\r', '\n']).next()?;
+        let header_line = header_line.trim_start_matches('\u{feff}');
+        let declaration_indent = &header_line[..header_line.len() - header_line.trim_start().len()];
+        Some(FunctionEnd {
+            keyword,
+            typed_indent,
+            declaration_indent,
+        })
     }
 
     /// All explicit returns of a function, if each expression is a name

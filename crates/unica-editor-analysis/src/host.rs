@@ -1160,6 +1160,7 @@ fn completion_answer(
         .items
         .into_iter()
         .map(|item| V5LspCompletionItem {
+            filter_text: item.edit.as_ref().map(|edit| edit.filter_text.clone()),
             sort_text: format!(
                 "{}{}{}",
                 item.recommendation.map_or(0, |advice| advice.group),
@@ -1184,9 +1185,18 @@ fn completion_answer(
                 CompletionKind::Keyword => V5LspCompletionKind::Keyword,
                 CompletionKind::Struct => V5LspCompletionKind::Struct,
             },
-            text_edit: Some(V5LspTextEdit {
-                range: replaces,
-                new_text: item.label.clone(),
+            text_edit: Some(match item.edit {
+                Some(edit) => V5LspTextEdit {
+                    range: V5LspRange {
+                        start: point(edit.replaces.start),
+                        end: point(edit.replaces.end),
+                    },
+                    new_text: edit.new_text,
+                },
+                None => V5LspTextEdit {
+                    range: replaces,
+                    new_text: item.label.clone(),
+                },
             }),
             data: item.method.map(|method| V5LspCompletionData {
                 platform_owner: method.platform_owner,

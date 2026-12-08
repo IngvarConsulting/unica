@@ -545,6 +545,8 @@ pub struct V5LspCompletionRecommendation {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct V5LspCompletionItem {
     pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter_text: Option<String>,
     pub kind: V5LspCompletionKind,
     pub sort_text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

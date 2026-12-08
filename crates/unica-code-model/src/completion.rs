@@ -40,12 +40,22 @@ pub struct CompletionRecommendation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompletionItem {
     pub label: String,
+    /// An item-specific replacement when inserting the label alone is insufficient.
+    pub edit: Option<CompletionEdit>,
     pub kind: CompletionKind,
     /// Orders items: the closer the name, the smaller.
     pub rank: u8,
     pub recommendation: Option<CompletionRecommendation>,
     pub detail: Option<String>,
     pub method: Option<CompletionMethod>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompletionEdit {
+    pub replaces: Range<usize>,
+    pub new_text: String,
+    /// The spelling the client matches against the text covered by the edit.
+    pub filter_text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
