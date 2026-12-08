@@ -9,6 +9,7 @@ use unica_refusal::{RefusalCode, RefusalDetail};
 
 mod form;
 mod form_appearance;
+mod form_settings;
 mod member_properties;
 mod metadata;
 #[cfg(test)]
@@ -1548,7 +1549,7 @@ struct InterfaceCommandLimits {
     malformed: Vec<String>,
 }
 
-fn named_interface_command(reference: &str) -> bool {
+pub(super) fn named_interface_command(reference: &str) -> bool {
     use unica_address::source_target::MetadataAddress;
     use unica_xml_format::names::xml_ncname_is_valid;
     let parts = reference.split('.').collect::<Vec<_>>();
