@@ -2422,6 +2422,88 @@ fn stage_descriptor_properties(
             };
             (NodeKind::WsReference, text)
         }
+        DescriptorPropertyChanges::SequenceBoundary { mode, comment } => {
+            let invalid = |message: String| {
+                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
+                    .at_path(at_path.clone())
+            };
+            let root_path = Path::new("Configuration.xml");
+            let root = staged
+                .read(root_path)
+                .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?
+                .ok_or_else(|| invalid("configuration descriptor was not found".to_string()))?;
+            let root = unica_source_designer::owner::prove_already_read_source_set_owner(
+                root_path,
+                &root,
+                source_kind,
+            )
+            .map_err(|error| invalid(error.message))?;
+            let owner = unica_source_designer::owner::prove_already_read_metadata_owner(
+                relative, &preimage,
+            )
+            .map_err(|error| invalid(error.message))?;
+            if source_kind != SourceSetKind::Configuration
+                || root.is_configuration_extension()
+                || !root_version::is_writable(root.version())
+                || root.version() != Some(authority.expected_format())
+                || owner.version() != root.version()
+                || !root.registers("Sequence", name)
+                || owner.artifact_kind() != "Sequence"
+                || owner.artifact_name() != Some(name)
+                || unica_source_designer::extension_mode::descriptor_is_borrowed(&preimage)
+            {
+                return Err(invalid("Sequence must match an existing registered configuration descriptor in the same writable format".to_string()));
+            }
+            let text = crate::sequence_boundary::patch(&source, name, *mode).map_err(invalid)?;
+            let text = if let Some(comment) = comment {
+                crate::descriptor_comment::set_comment(&text, NodeKind::Sequence, name, comment)
+                    .map_err(invalid)?
+            } else {
+                text
+            };
+            (NodeKind::Sequence, text)
+        }
+        DescriptorPropertyChanges::CommonPicture(values) => {
+            let invalid = |message: String| {
+                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
+                    .at_path(at_path.clone())
+            };
+            let root_path = Path::new("Configuration.xml");
+            let root = staged
+                .read(root_path)
+                .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?
+                .ok_or_else(|| invalid("configuration descriptor was not found".into()))?;
+            let root = unica_source_designer::owner::prove_already_read_source_set_owner(
+                root_path,
+                &root,
+                source_kind,
+            )
+            .map_err(|error| invalid(error.message))?;
+            let owner = unica_source_designer::owner::prove_already_read_metadata_owner(
+                relative, &preimage,
+            )
+            .map_err(|error| invalid(error.message))?;
+            let kind = NodeKind::CommonPicture;
+            if source_kind != SourceSetKind::Configuration
+                || root.is_configuration_extension()
+                || !root_version::is_writable(root.version())
+                || root.version() != Some(authority.expected_format())
+                || root.version() != owner.version()
+                || !root.registers(kind.as_str(), name)
+                || owner.artifact_kind() != kind.as_str()
+                || owner.artifact_name() != Some(name)
+            {
+                return Err(invalid("CommonPicture availability requires an existing registered picture in the writable configuration".into()));
+            }
+            let text = crate::common_picture::patch(&source, name, values).map_err(invalid)?;
+            let text = if let Some(comment) = &values.comment {
+                crate::descriptor_comment::set_comment(&text, kind, name, comment)
+                    .map_err(invalid)?
+            } else {
+                text
+            };
+            (kind, text)
+        }
         DescriptorPropertyChanges::Queue(values) => {
             let invalid = |message: String| {
                 ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
@@ -2920,7 +3002,9 @@ fn stage_descriptor_properties(
             | DescriptorPropertyChanges::StyleItem(_)
             | DescriptorPropertyChanges::PaletteColor(_)
             | DescriptorPropertyChanges::Queue(_)
+            | DescriptorPropertyChanges::SequenceBoundary { .. }
             | DescriptorPropertyChanges::WSReference(_)
+            | DescriptorPropertyChanges::CommonPicture(_)
     ) || matches!(changes, DescriptorPropertyChanges::FunctionalOption(values) if values.comment.is_some())
         || contains_in_place_edit
         || matches!(changes, DescriptorPropertyChanges::Configuration(configuration)

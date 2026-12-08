@@ -137,6 +137,7 @@ pub const MXL_ROOT: PlatformXmlRootExpectation =
     PlatformXmlRootExpectation::new("http://v8.1c.ru/8.2/data/spreadsheet", "document");
 
 pub const MD_CLASSES_NS: &str = "http://v8.1c.ru/8.3/MDClasses";
+pub const CONFIGURATION_EXTENSION_PURPOSE: &str = "ConfigurationExtensionPurpose";
 
 pub fn prove_already_read_source_set_owner(
     path: &Path,
@@ -399,7 +400,7 @@ pub fn is_configuration_extension_artifact(artifact: roxmltree::Node<'_, '_>) ->
                 properties.children().any(|node| {
                     node.is_element()
                         && node.tag_name().namespace() == Some(MD_CLASSES_NS)
-                        && node.tag_name().name() == "ConfigurationExtensionPurpose"
+                        && node.tag_name().name() == CONFIGURATION_EXTENSION_PURPOSE
                 })
             })
 }

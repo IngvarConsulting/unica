@@ -628,7 +628,7 @@ fn validate_bounds(property: &Property, findings: &mut Vec<Finding>) {
     }
 }
 
-fn is_canonical_positive_decimal(value: &str) -> bool {
+pub(super) fn is_canonical_positive_decimal(value: &str) -> bool {
     value
         .as_bytes()
         .first()

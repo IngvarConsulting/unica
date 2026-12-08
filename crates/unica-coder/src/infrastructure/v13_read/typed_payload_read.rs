@@ -3,6 +3,24 @@
 use super::*;
 
 impl<'a> LogicalViewReadAuthority<'a> {
+    /// The actual owner kind from the same configuration evidence as named reads.
+    pub fn configuration_is_extension(&self, at: &QualifiedAddress) -> Result<bool, ViewError> {
+        let admitted = self.snapshot(at)?;
+        if self.read.configuration_xml_requires_streaming() {
+            return self
+                .streamed_configuration_registration_index(&admitted)
+                .map(|index| index.is_configuration_extension());
+        }
+        self.configuration_payload(&admitted)?["configurationExtensionOwner"]
+            .as_bool()
+            .ok_or_else(|| {
+                ViewError::detailed(
+                    RefusalDetail::SourceUnreadable,
+                    "the configuration owner kind is unavailable",
+                )
+            })
+    }
+
     /// A capability comes from the same retained owner proof as its value,
     /// never from a truncated property projection or a guessed object name.
     pub fn style_item_properties_observation(

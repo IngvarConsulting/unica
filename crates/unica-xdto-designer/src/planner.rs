@@ -275,6 +275,7 @@ fn xdto_operation_at(operation: &XdtoPlanOperation) -> &QualifiedAddress {
         XdtoPlanOperation::RemoveType(args) => &args.at,
         XdtoPlanOperation::RemoveProperty(args) => &args.at,
         XdtoPlanOperation::RenameProperty(args) => &args.at,
+        XdtoPlanOperation::SetProperty(args) => &args.at,
         XdtoPlanOperation::SetType(args) => &args.at,
     }
 }
@@ -298,6 +299,7 @@ fn staged_xdto_package(
             | XdtoPlanOperation::RemoveType(_)
             | XdtoPlanOperation::RemoveProperty(_)
             | XdtoPlanOperation::RenameProperty(_)
+            | XdtoPlanOperation::SetProperty(_)
             | XdtoPlanOperation::SetType(_)
     );
     let package_name = match (type_target, at.segments()) {
@@ -555,6 +557,16 @@ pub fn staged_writer_operation(operation: &XdtoPlanOperation) -> writer::TypedWr
             name: args.name.as_str(),
             property_path: args.property_path.as_ref().map(XdtoPropertyPath::as_str),
         },
+        XdtoPlanOperation::SetProperty(args) => {
+            writer::TypedWriterOperation::SetPropertyUpperBound {
+                type_name: args.at.segments()[1]
+                    .name()
+                    .expect("closed XDTO type target has a name"),
+                name: args.name.as_str(),
+                property_path: args.property_path.as_ref().map(XdtoPropertyPath::as_str),
+                upper: args.max_occurs,
+            }
+        }
         XdtoPlanOperation::RenameProperty(args) => writer::TypedWriterOperation::RenameProperty {
             type_name: args.at.segments()[1]
                 .name()
@@ -601,7 +613,9 @@ pub fn staged_writer_error(
             _ => format!("{base}.values.property"),
         },
         // Цепочка свойств и имя удаляемого свойства задаются адресом.
-        writer::WriterErrorField::PropertyPath => format!("{base}.at"),
+        writer::WriterErrorField::PropertyPath | writer::WriterErrorField::PropertyBounds => {
+            format!("{base}.at")
+        }
         writer::WriterErrorField::PropertyName => match operation {
             XdtoPlanOperation::AddProperty(_) => format!("{base}.values.property.name"),
             _ => format!("{base}.at"),
@@ -613,7 +627,8 @@ pub fn staged_writer_error(
         writer::WriterErrorField::PropertyPath => "the addressed XDTO property chain does not reach a single nested anonymous type (typeDef); address a type or a property that declares one".to_string(),
         // An unsupported base and facet profile is the caller's to fix, so
         // the refusal says which profiles are supported.
-        writer::WriterErrorField::Facets | writer::WriterErrorField::ValueType => error.to_string(),
+        writer::WriterErrorField::Facets | writer::WriterErrorField::ValueType
+        | writer::WriterErrorField::PropertyBounds => error.to_string(),
         // A new base is refused for a reason the caller can act on: family,
         // cycle, missing declaration or restrictions the base cannot carry.
         writer::WriterErrorField::Base if matches!(operation, XdtoPlanOperation::SetType(_)) => {
@@ -632,6 +647,7 @@ fn xdto_operation_identity_path(operation: &XdtoPlanOperation, op_index: usize) 
         }
         XdtoPlanOperation::AddProperty(_) => format!("{base}.values.property.name"),
         XdtoPlanOperation::RenameProperty(_) => format!("{base}.values.newName"),
+        XdtoPlanOperation::SetProperty(_) => format!("{base}.values.upperBound"),
         XdtoPlanOperation::SetType(_) => format!("{base}.values.base"),
         XdtoPlanOperation::RemoveType(_) | XdtoPlanOperation::RemoveProperty(_) => {
             format!("{base}.at")
@@ -660,6 +676,7 @@ fn xdto_validation_error_path(operation: &XdtoPlanOperation, op_index: usize) ->
             }
         },
         XdtoPlanOperation::RenameProperty(_) => format!("{base}.values.newName"),
+        XdtoPlanOperation::SetProperty(_) => format!("{base}.values.upperBound"),
         XdtoPlanOperation::RemoveType(_) | XdtoPlanOperation::RemoveProperty(_) => {
             format!("{base}.at")
         }

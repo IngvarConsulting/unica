@@ -530,8 +530,41 @@ impl CanonicalV13ReadService {
                         .and_then(Value::as_str)
                         .unwrap_or_default()
                         .to_string();
-                    operation_node_with(&data, op, &owner_at, can_context, &color).map_err(
-                        |error| {
+                    let descriptor_props_set = match (op, address.segments()) {
+                        ("props.set", [owner]) if owner.name().is_some() => Some(owner.kind()),
+                        _ => None,
+                    };
+                    let ordinary_configuration_only = matches!(
+                        descriptor_props_set,
+                        Some(NodeKind::CommonPicture | NodeKind::Sequence)
+                    );
+                    let can_context = if ordinary_configuration_only
+                        && source.source_kind() == SourceSetKind::Configuration
+                    {
+                        let missing_sequence_mode = descriptor_props_set
+                            == Some(NodeKind::Sequence)
+                            && !data["props"]["MoveBoundaryOnPosting"].is_string();
+                        let actual_extension = !missing_sequence_mode
+                            && source
+                                .logical_view_read_authority(cancellation)
+                                .map_err(|message| {
+                                    ViewError::detailed(RefusalDetail::ProviderAbsent, message)
+                                })?
+                                .configuration_is_extension(&address)?;
+                        if missing_sequence_mode || actual_extension {
+                            unica_source_contract::context::SourceSetTraits::from_profiles(
+                                SourceSetKind::Extension,
+                                can_context.exact_writable_profile(),
+                                can_context.classification_profile(),
+                            )
+                        } else {
+                            can_context
+                        }
+                    } else {
+                        can_context
+                    };
+                    let mut result = operation_node_with(&data, op, &owner_at, can_context, &color)
+                        .map_err(|error| {
                             let mut refused = ViewError::new(error.code(), error.to_string());
                             refused.set_next(json!({
                                 "tool": "unica.view",
@@ -539,8 +572,23 @@ impl CanonicalV13ReadService {
                                 "reason": "операции, применимые к этому узлу",
                             }));
                             refused
-                        },
-                    )
+                        })?;
+                    if descriptor_props_set == Some(NodeKind::CommonPicture) {
+                        use unica_metadata::property_input::{
+                            AVAILABILITY_FOR_APPEARANCE, AVAILABILITY_FOR_CHOICE,
+                        };
+                        if let Some(properties) = result
+                            .pointer_mut("/props/contract/argsSchema/properties/values/properties")
+                            .and_then(Value::as_object_mut)
+                        {
+                            for field in [AVAILABILITY_FOR_CHOICE, AVAILABILITY_FOR_APPEARANCE] {
+                                if !data["props"][field].is_boolean() {
+                                    properties.remove(field);
+                                }
+                            }
+                        }
+                    }
+                    Ok(result)
                 }
                 None => {
                     attach_can_with_color(&mut data, can_context, &color);

@@ -1,6 +1,7 @@
 //! The addressed descriptor owns its property vocabulary and argument shape.
 
 use crate::applicability::OperationApplicability;
+use crate::property_input::SequenceBoundaryMode;
 use crate::{metadata_property_schemas, MetadataKind};
 use serde_json::{json, Map, Value};
 use unica_address::address::{NodeKind, QualifiedAddress};
@@ -61,7 +62,9 @@ pub enum PropertiesSite {
     CommonCommand,
     Role,
     WSReference,
+    CommonPicture,
     Subsystem,
+    Sequence,
     Language,
     StyleItem,
     /// A palette colour (8.5.1 and later): its `#RRGGBB` Color and Comment.
@@ -233,8 +236,8 @@ macro_rules! descriptor_properties {
                                     && member_property_exists(line, form_member(common), self.names()[0]))
                         }
                     }
-                    PropertiesSite::DocumentNumerator => self == Self::Comment,
-                    PropertiesSite::CommentOnly(_) | PropertiesSite::Language | PropertiesSite::CommonCommand => self == Self::Comment,
+                    PropertiesSite::DocumentNumerator | PropertiesSite::Sequence => self == Self::Comment,
+                    PropertiesSite::CommentOnly(_) | PropertiesSite::Language | PropertiesSite::CommonCommand | PropertiesSite::CommonPicture => self == Self::Comment,
                     PropertiesSite::FunctionalOption => matches!(self, Self::Location | Self::PrivilegedGetMode | Self::Comment),
                     PropertiesSite::StyleItem | PropertiesSite::PaletteColor | PropertiesSite::Queue => self == Self::Comment,
                     PropertiesSite::WSReference => matches!(self, Self::LocationUrl | Self::Comment),
@@ -603,7 +606,13 @@ impl PropertiesSite {
             NodeKind::Role => Some(Self::Role),
             NodeKind::Language => Some(Self::Language),
             NodeKind::WsReference => Some(Self::WSReference),
+            NodeKind::CommonPicture if source_kind == SourceSetKind::Configuration => {
+                Some(Self::CommonPicture)
+            }
             NodeKind::Subsystem => Some(Self::Subsystem),
+            NodeKind::Sequence if source_kind == SourceSetKind::Configuration => {
+                Some(Self::Sequence)
+            }
             NodeKind::CommonAttribute
             | NodeKind::FunctionalOptionsParameter
             | NodeKind::SessionParameter
@@ -662,6 +671,12 @@ impl PropertiesSite {
                 "Color".into(),
                 json!({"type":"string", "pattern":crate::property_input::PALETTE_COLOR_PATTERN}),
             );
+        }
+        if self == Self::CommonPicture {
+            use crate::property_input::{AVAILABILITY_FOR_APPEARANCE, AVAILABILITY_FOR_CHOICE};
+            for name in [AVAILABILITY_FOR_CHOICE, AVAILABILITY_FOR_APPEARANCE] {
+                properties.insert(name.into(), json!({"type":"boolean"}));
+            }
         }
         if self == Self::Queue {
             properties.insert("Transactioned".into(), json!({"type":"boolean"}));
@@ -722,11 +737,13 @@ impl PropertiesSite {
             | Self::PaletteColor
             | Self::Queue
             | Self::WSReference
+            | Self::CommonPicture
             | Self::FunctionalOption
             | Self::CommonCommand
             | Self::Language
             | Self::Role
             | Self::Subsystem
+            | Self::Sequence
             | Self::Configuration { .. }
             | Self::FormDescriptor { .. }
             | Self::CommentOnly(_) => {
@@ -851,6 +868,12 @@ impl PropertiesSite {
                     "type":"string", "minLength":1,
                     "pattern":crate::language_code::LANGUAGE_CODE_PATTERN
                 }),
+            );
+        }
+        if self == Self::Sequence {
+            properties.insert(
+                SequenceBoundaryMode::PROPERTY.into(),
+                json!({"type":"string","enum":SequenceBoundaryMode::ALL.map(SequenceBoundaryMode::as_str)}),
             );
         }
         let mut values = json!({"type":"object", "additionalProperties":false,
@@ -979,7 +1002,9 @@ impl PropertiesOperation {
                 target: match site {
                     PropertiesSite::Language => "An existing registered Language of an ordinary configuration. Its Comment can change; LanguageCode changes only for an unused additional language.",
                     PropertiesSite::WSReference => "An existing registered WSReference in a configuration source set, platform XML 2.20. Its Comment and existing LocationURL properties can change.",
+                    PropertiesSite::CommonPicture => "The existing registered common picture of an ordinary configuration at `<set>:CommonPicture.<name>`.",
                     PropertiesSite::PaletteColor => "The existing named PaletteColor of a configuration, platform 8.5.1 and later: `<set>:PaletteColor.<name>`.",
+                    PropertiesSite::Sequence => "The existing Sequence registered in an ordinary configuration: `<set>:Sequence.<name>`.",
                     PropertiesSite::Queue => "The existing named Queue of a configuration, platform 8.5.4 and later: `<set>:Queue.<name>`.",
                     PropertiesSite::StyleItem => "The existing named StyleItem with observed Type=Color and a supported explicit Value: `<set>:StyleItem.<name>`.",
                     PropertiesSite::Configuration { extension: false, .. } => "The configuration root `<set>:Configuration`. The address selects the root property profile.",
@@ -997,6 +1022,8 @@ impl PropertiesOperation {
                 notes: match site {
                     PropertiesSite::Language => "Comment/comment is an exact string; an empty string clears it. LanguageCode is a nonempty string without the platform's reserved characters; custom codes are allowed. A LanguageCode change requires an unused additional language, no code collision, and no texts or embedded help bound to either the old or new code. XML and literal NStr/НСтр dependencies are checked in original and final sources; an unprovable dependency refuses the change. No translation migration is performed. An equivalent value preserves bytes. In an extension a language is adopted: its code is set in the main configuration and only Comment changes. Preview writes nothing; execute only the saved execution token.",
                     PropertiesSite::WSReference => "LocationURL and optional Comment/comment are exact strings; an empty string clears the supplied field. Comment-only edits do not validate LocationURL; mixed edits validate both fields before publication. Missing or damaged fields are refused. Editing preserves identity, registration and the local WSDL; it does not download WSDL/imports or generate a client. Preview writes nothing; publish only its execution token. Changes to the descriptor or configuration registration invalidate the saved plan.",
+                    PropertiesSite::Sequence => "MoveBoundaryOnPosting is DontMove or Move. Changing the mode requires an existing valid XML property and preserves the sequence's identity, documents, dimensions and module. Comment/comment is independently editable. Preview writes nothing; publish only its execution token.",
+                    PropertiesSite::CommonPicture => "AvailabilityForChoice and AvailabilityForAppearance take JSON booleans. Each supplied flag requires an existing readable XML property. Omitted flags keep their values; an unchanged value preserves bytes. Comment/comment accepts an exact string, including empty. Preview writes nothing; execute only its saved execution token.",
                     PropertiesSite::Queue => "Transactioned, AutoProcessing, ProcessingPortionSize and Comment/comment are accepted, at least one of them. Transactioned and AutoProcessing are JSON booleans; ProcessingPortionSize is a whole number above zero. An empty Comment clears the comment, and simultaneous Comment/comment aliases are refused. Name, synonym, dimensions, attributes, identity and bytes outside the supplied properties stay. The same value is a byte-preserving no-op. Arguments are checked before descriptor state. Preview writes nothing; execute only its saved executionToken.",
                     PropertiesSite::PaletteColor => "Color and Comment/comment are accepted, at least one of them. Color is #RRGGBB; other color forms, an empty string and null are refused. An empty Comment clears the comment, and simultaneous Comment/comment aliases are refused. Name, synonym, identity and bytes outside the supplied Color/Comment stay. The same color in another letter case is a byte-preserving no-op. Arguments are checked before descriptor state. Preview writes nothing; execute only its saved executionToken.",
                     PropertiesSite::StyleItem => "Color Value and optional string Comment/comment are accepted: #RRGGBB or an enumerated web/builtin style color. Empty Value, null and arbitrary XML are refused; empty Comment clears the comment, and simultaneous Comment/comment aliases are refused. Type, identity and bytes outside supplied Value/Comment stay. Font/Border, missing/damaged Value and unmodelled colors have no color write capability. The same semantic color is a byte-preserving no-op, including prefix aliases and RGB case. Arguments are checked before descriptor state. Preview writes nothing; execute only its saved executionToken.",
@@ -1014,13 +1041,14 @@ impl PropertiesOperation {
                     PropertiesSite::Configuration { .. } => json!({"values":{"Version":"1.0.0.2"}}),
                     PropertiesSite::StyleItem => json!({"values":{"Value":"#F0F0F0"}}),
                     PropertiesSite::PaletteColor => json!({"values":{"Color":"#1A2B3C"}}),
+                    PropertiesSite::Sequence => json!({"values":{SequenceBoundaryMode::PROPERTY:SequenceBoundaryMode::Move.as_str()}}),
                     PropertiesSite::Queue => json!({"values":{"ProcessingPortionSize":500}}),
                     PropertiesSite::Language => json!({"values":{"LanguageCode":"de"}}),
                     PropertiesSite::FormDescriptor { extension: false, .. } => json!({"values":{"IncludeHelpInContents":true,"UsePurposes":["PlatformApplication"]}}),
                     _ => json!({"values":{"Comment":"Updated comment"}}),
                 },
                 help: match site {
-                    PropertiesSite::ExternalDataSource(_) | PropertiesSite::WSReference | PropertiesSite::Metadata { .. } | PropertiesSite::DocumentNumerator | PropertiesSite::CommentOnly(_) | PropertiesSite::FormDescriptor { .. } | PropertiesSite::FunctionalOption | PropertiesSite::CommonCommand | PropertiesSite::StyleItem | PropertiesSite::PaletteColor | PropertiesSite::Queue | PropertiesSite::Language | PropertiesSite::CatalogOwner => "skills/meta-edit/SKILL.md",
+                    PropertiesSite::ExternalDataSource(_) | PropertiesSite::WSReference | PropertiesSite::CommonPicture | PropertiesSite::Metadata { .. } | PropertiesSite::DocumentNumerator | PropertiesSite::CommentOnly(_) | PropertiesSite::FormDescriptor { .. } | PropertiesSite::FunctionalOption | PropertiesSite::CommonCommand | PropertiesSite::StyleItem | PropertiesSite::PaletteColor | PropertiesSite::Queue | PropertiesSite::Sequence | PropertiesSite::Language | PropertiesSite::CatalogOwner => "skills/meta-edit/SKILL.md",
                     PropertiesSite::Role => "skills/role-edit/SKILL.md",
                     PropertiesSite::Subsystem => "skills/subsystem-edit/SKILL.md",
                     PropertiesSite::Configuration { .. } => "skills/cf-edit/SKILL.md",
@@ -1793,6 +1821,88 @@ mod tests {
     }
 
     #[test]
+    fn sequence_boundary_mode_is_exact_and_configuration_only() {
+        let at = QualifiedAddress::parse("main:Sequence.Probe").unwrap();
+        let profile = PropertiesSite::from_address(&at, SourceSetKind::Configuration).unwrap();
+        let op = PropertiesOperation::Set;
+        let contract = op.contract(profile);
+        let schema = &contract.schema["properties"]["values"]["properties"];
+        assert_eq!(
+            schema,
+            &json!({
+                "MoveBoundaryOnPosting": {"type":"string","enum":["DontMove","Move"]},
+                "Comment": {"type":"string"}, "comment": {"type":"string"},
+            })
+        );
+        let parse = |values| {
+            crate::property_input::decode_properties(op, profile, &json!({"values":values}), "args")
+        };
+        assert_eq!(
+            parse(json!({"MoveBoundaryOnPosting":"Move","comment":"updated"})).unwrap(),
+            crate::property_input::PropertiesIntent::SequenceBoundary {
+                mode: SequenceBoundaryMode::Move,
+                comment: Some("updated".to_string()),
+            }
+        );
+        assert_eq!(
+            parse(json!({"Comment":"independent"})).unwrap(),
+            crate::property_input::PropertiesIntent::CommentOnly {
+                kind: NodeKind::Sequence,
+                comment: "independent".to_string(),
+            }
+        );
+        for contents in [json!("move"), json!(false), json!(null), json!("")] {
+            let error = parse(json!({"MoveBoundaryOnPosting":contents})).unwrap_err();
+            assert_eq!(error.path, "args.values.MoveBoundaryOnPosting");
+        }
+        let extension = PropertiesSite::from_address(&at, SourceSetKind::Extension).unwrap();
+        let contract = op.contract(extension);
+        assert!(contract.schema["properties"]["values"]["properties"]
+            .get(SequenceBoundaryMode::PROPERTY)
+            .is_none());
+    }
+
+    #[test]
+    fn common_picture_flags_and_comment_have_independent_argument_shapes() {
+        use crate::property_input::{
+            decode_properties, CommonPicturePropertyChanges, PropertiesIntent,
+            AVAILABILITY_FOR_APPEARANCE, AVAILABILITY_FOR_CHOICE,
+        };
+
+        let at = QualifiedAddress::parse("main:CommonPicture.Probe").unwrap();
+        let site = PropertiesSite::from_address(&at, SourceSetKind::Configuration).unwrap();
+        let operation = PropertiesOperation::Set;
+        let contract = operation.contract(site);
+        assert_eq!(
+            contract.schema["properties"]["values"]["properties"],
+            json!({
+                AVAILABILITY_FOR_CHOICE: {"type":"boolean"},
+                AVAILABILITY_FOR_APPEARANCE: {"type":"boolean"},
+                "Comment": {"type":"string"}, "comment": {"type":"string"},
+            }),
+        );
+        let decode =
+            |values| decode_properties(operation, site, &json!({"values": values}), "args");
+        assert_eq!(
+            decode(json!({AVAILABILITY_FOR_APPEARANCE: false})).unwrap(),
+            PropertiesIntent::CommonPicture(CommonPicturePropertyChanges {
+                choice: None,
+                appearance: Some(false),
+                comment: None,
+            })
+        );
+        assert_eq!(
+            decode(json!({"comment": ""})).unwrap(),
+            PropertiesIntent::CommentOnly {
+                kind: NodeKind::CommonPicture,
+                comment: String::new()
+            }
+        );
+        let error = decode(json!({AVAILABILITY_FOR_CHOICE: "false"})).unwrap_err();
+        assert_eq!(error.path, "args.values.AvailabilityForChoice");
+    }
+
+    #[test]
     fn additional_root_comments_have_a_closed_string_only_profile() {
         for kind in [
             "CommonAttribute",
@@ -1815,8 +1925,11 @@ mod tests {
             } else {
                 format!("main:{kind}.Probe")
             };
-            // A form or common command of an extension keeps the Comment-only profile.
-            let source = if matches!(kind, "CommonForm" | "CommonCommand") {
+            // These kinds keep the Comment-only profile in an extension.
+            let source = if matches!(
+                kind,
+                "CommonForm" | "CommonCommand" | "Sequence" | "CommonPicture"
+            ) {
                 SourceSetKind::Extension
             } else {
                 SourceSetKind::Configuration

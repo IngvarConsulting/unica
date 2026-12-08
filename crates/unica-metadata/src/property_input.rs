@@ -69,6 +69,16 @@ pub struct WsReferencePropertyChanges {
     pub comment: Option<String>,
 }
 
+pub const AVAILABILITY_FOR_CHOICE: &str = "AvailabilityForChoice";
+pub const AVAILABILITY_FOR_APPEARANCE: &str = "AvailabilityForAppearance";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommonPicturePropertyChanges {
+    pub choice: Option<bool>,
+    pub appearance: Option<bool>,
+    pub comment: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PropertiesIntent {
     ExternalDataSource(crate::external_data_source::Changes),
@@ -92,12 +102,40 @@ pub enum PropertiesIntent {
     },
     Role(RolePropertyChanges),
     WSReference(WsReferencePropertyChanges),
+    CommonPicture(CommonPicturePropertyChanges),
     Subsystem(SubsystemPropertyChanges),
+    SequenceBoundary {
+        mode: SequenceBoundaryMode,
+        comment: Option<String>,
+    },
     Configuration(ConfigurationPropertyChanges),
     FormDescriptor(FormDescriptorPropertyChanges),
     StyleItem(StyleItemPropertyChanges),
     PaletteColor(PaletteColorPropertyChanges),
     Queue(QueuePropertyChanges),
+}
+
+/// How an existing sequence moves its boundary when a document is posted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SequenceBoundaryMode {
+    DontMove,
+    Move,
+}
+
+impl SequenceBoundaryMode {
+    pub const PROPERTY: &'static str = "MoveBoundaryOnPosting";
+    pub const ALL: [Self; 2] = [Self::DontMove, Self::Move];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::DontMove => "DontMove",
+            Self::Move => "Move",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.as_str() == value)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -888,6 +926,29 @@ fn decode_with_contract(
                         },
                     }
                 }
+                PropertiesSite::CommonPicture => {
+                    let comment = values_reader.string(DescriptorProperty::Comment)?;
+                    let choice = values_reader
+                        .field(AVAILABILITY_FOR_CHOICE, false)?
+                        .and_then(Value::as_bool);
+                    let appearance = values_reader
+                        .field(AVAILABILITY_FOR_APPEARANCE, false)?
+                        .and_then(Value::as_bool);
+                    if choice.is_none() && appearance.is_none() {
+                        PropertiesIntent::CommentOnly {
+                            kind: unica_address::address::NodeKind::CommonPicture,
+                            comment: comment.ok_or_else(|| {
+                                invalid(&values_path, "AvailabilityForChoice, AvailabilityForAppearance or Comment is required")
+                            })?,
+                        }
+                    } else {
+                        PropertiesIntent::CommonPicture(CommonPicturePropertyChanges {
+                            choice,
+                            appearance,
+                            comment,
+                        })
+                    }
+                }
                 PropertiesSite::FunctionalOption => {
                     let changes = FunctionalOptionPropertyChanges {
                         comment: values_reader.string(DescriptorProperty::Comment)?,
@@ -930,6 +991,29 @@ fn decode_with_contract(
                                 invalid(&values_path, "Group or Comment is required")
                             })?,
                         },
+                    }
+                }
+                PropertiesSite::Sequence => {
+                    let comment = values_reader.string(DescriptorProperty::Comment)?;
+                    let key = SequenceBoundaryMode::PROPERTY;
+                    if let Some(value) = values_reader.field(key, false)? {
+                        let mode = value
+                            .as_str()
+                            .and_then(SequenceBoundaryMode::parse)
+                            .ok_or_else(|| {
+                                invalid(format!("{values_path}.{key}"), "expected DontMove or Move")
+                            })?;
+                        PropertiesIntent::SequenceBoundary { mode, comment }
+                    } else {
+                        PropertiesIntent::CommentOnly {
+                            kind: unica_address::address::NodeKind::Sequence,
+                            comment: comment.ok_or_else(|| {
+                                invalid(
+                                    &values_path,
+                                    "MoveBoundaryOnPosting or Comment is required",
+                                )
+                            })?,
+                        }
                     }
                 }
                 PropertiesSite::Role => PropertiesIntent::Role(RolePropertyChanges {
