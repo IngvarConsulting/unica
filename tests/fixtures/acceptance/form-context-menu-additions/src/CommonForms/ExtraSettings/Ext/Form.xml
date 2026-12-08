@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform"
+      xmlns:v8="http://v8.1c.ru/8.1/data/core"
+      xmlns:xs="http://www.w3.org/2001/XMLSchema"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.20">
+  <ChildItems>
+    <Table name="ExtraAttributes" id="2">
+      <ContextMenu name="ExtraAttributesMenu" id="3"/>
+      <SearchStringAddition name="ExtraSearch" id="17">
+        <AdditionSource><Item>ExtraAttributes</Item><Type>SearchStringRepresentation</Type></AdditionSource>
+        <ContextMenu name="ExtraSearchMenu" id="117"/>
+        <ExtendedTooltip name="ExtraSearchTooltip" id="137"/>
+      </SearchStringAddition>
+      <ViewStatusAddition name="ExtraStatus" id="18">
+        <AdditionSource><Item>ExtraAttributes</Item><Type>ViewStatusRepresentation</Type></AdditionSource>
+        <ContextMenu name="ExtraStatusMenu" id="118"/>
+        <ExtendedTooltip name="ExtraStatusTooltip" id="138"/>
+      </ViewStatusAddition>
+      <SearchControlAddition name="ExtraControl" id="19">
+        <AdditionSource><Item>ExtraAttributes</Item><Type>SearchControl</Type></AdditionSource>
+        <ContextMenu name="ExtraControlMenu" id="119"/>
+        <ExtendedTooltip name="ExtraControlTooltip" id="139"/>
+      </SearchControlAddition>
+      <ChildItems><InputField name="Column" id="20"><DataPath>Object.Code</DataPath></InputField></ChildItems>
+    </Table>
+  </ChildItems>
+  <Attributes><Attribute name="Status" id="1"><Type><v8:Type>xs:string</v8:Type></Type></Attribute></Attributes>
+</Form>
