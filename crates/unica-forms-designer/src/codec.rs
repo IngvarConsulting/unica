@@ -1603,6 +1603,7 @@ pub fn parse_form_info_xml(
     let event_evidence = form_event_evidence_from_root(root, platform_line);
     let mut attribute_limits = Vec::new();
     let attributes = form_info_attributes(root, &mut attribute_limits);
+    let mut limits = Vec::new();
     Ok(FormInfoData {
         name: form_name,
         title: form_title,
@@ -1624,7 +1625,8 @@ pub fn parse_form_info_xml(
             .map(form_info_parameters)
             .unwrap_or_default(),
         commands: event_evidence.commands,
-        conditional_appearance: conditional_appearance::read(root),
+        conditional_appearance: conditional_appearance::read(root, &mut limits),
+        limits,
         event_context: event_evidence.context,
     })
 }

@@ -213,6 +213,10 @@ type Head = Vec<(String, String)>;
 
 impl HttpStand {
     pub fn start(body: impl Into<Vec<u8>>, content_type: &str) -> Self {
+        Self::respond(200, body, content_type)
+    }
+
+    pub fn respond(status: u16, body: impl Into<Vec<u8>>, content_type: &str) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind HTTP stand");
         let port = listener.local_addr().expect("stand address").port();
         let heads = Arc::new(Mutex::new(Vec::new()));
@@ -226,7 +230,7 @@ impl HttpStand {
                 let body = Arc::clone(&body);
                 let content_type = content_type.clone();
                 thread::spawn(move || {
-                    let _ = serve_plain(stream, &heads, &body, &content_type);
+                    let _ = serve_plain(stream, &heads, status, &body, &content_type);
                 });
             }
         });
@@ -261,6 +265,7 @@ impl HttpStand {
 fn serve_plain(
     stream: TcpStream,
     heads: &Mutex<Vec<Head>>,
+    status: u16,
     body: &[u8],
     content_type: &str,
 ) -> std::io::Result<()> {
@@ -287,7 +292,7 @@ fn serve_plain(
     heads.lock().expect("stand log").push(head);
     let mut stream = stream;
     let answer = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} Test\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(answer.as_bytes())?;

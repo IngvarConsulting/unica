@@ -30,6 +30,7 @@ pub(super) const PAYLOAD_KEYS: &[&str] = &[
     "autoCommandBar",
     "commandBarLocation",
     "conditionalAppearance",
+    "limits",
     "localizedProperties",
     "localizedLimits",
     "elements",
@@ -118,6 +119,7 @@ pub(super) fn project_form(
         let mut limits = dropped_by_size(payload, &props, address, |probe| {
             selected_scalar_props(probe, FORM_ROOT_SCALAR_KEYS)
         });
+        limits.extend(super::form_appearance::limits(payload));
         localized_properties(address, payload, &mut props, &mut limits);
         limits.extend(data_properties::collection_limits(
             NodeKind::Attribute,
