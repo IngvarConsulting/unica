@@ -122,6 +122,13 @@ pub enum V5DaemonTaskSnapshot {
         poll_interval_ms: u64,
         version: u64,
         cancel_requested: bool,
+        /// A process of the Task was interrupted by its cancel and works on
+        /// until its own answer: the cancel waits for it. Live state, never
+        /// stored.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        awaits_interrupted_work: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        progress: Option<serde_json::Value>,
     },
     Completed {
         task_id: TaskId,
@@ -135,6 +142,12 @@ pub enum V5DaemonTaskSnapshot {
         cancel_requested: bool,
         terminal_epoch_ms: u64,
         terminal_digest: TerminalDigest,
+        /// Remaining receipt coordinates for verifying the workspace of a saved question.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        choice_request: Option<(
+            crate::receipt_ledger::V5ToolIdentity,
+            unica_execution_contract::invocation::NormalizedArgumentsHash,
+        )>,
         result: Box<DomainResult>,
     },
     Failed {
@@ -305,6 +318,26 @@ impl V5DaemonTaskSnapshot {
             Self::Failed { .. } => InvocationStatus::Failed,
             Self::Cancelled { .. } => InvocationStatus::Cancelled,
         }
+    }
+
+    /// Whether the cancel of a working Task waits for a process of it that
+    /// was interrupted by the cancel and works on until its own answer.
+    pub fn progress(&self) -> Option<&serde_json::Value> {
+        match self {
+            Self::Working { progress, .. } => progress.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub fn awaits_interrupted_work(&self) -> bool {
+        matches!(
+            self,
+            Self::Working {
+                cancel_requested: true,
+                awaits_interrupted_work: true,
+                ..
+            }
+        )
     }
 
     pub fn cancel_requested(&self) -> bool {

@@ -9,10 +9,10 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use unica_address::address::NodeKind;
 use unica_execution_contract::view_error::ViewError;
-use unica_metadata::subsystem_topology::SubsystemTopology;
+use unica_metadata::subsystem_topology::{SubsystemMembershipIndex, SubsystemTopology};
 use unica_metadata_designer::subsystem_topology::read_registered_subsystem_topology;
 use unica_metadata_designer::support::SupportState;
 use unica_refusal::RefusalDetail;
@@ -31,6 +31,7 @@ use xml::reader::{ParserConfig, XmlEvent};
 // problem: неизвестно
 // on-reach: порция сбрасывается, чтение продолжается следующей
 const REGISTRATION_RUN_BYTES: usize = 1024 * 1024;
+const DATA_CORE_NS: &str = "http://v8.1c.ru/8.1/data/core";
 const MD_NS: &str = "http://v8.1c.ru/8.3/MDClasses";
 
 /// Kind, name and the position in `ChildObjects`; a repeated key keeps the
@@ -254,12 +255,51 @@ pub struct RegistrationCache {
     configuration: Mutex<Option<(ConfigurationStamps, Arc<Value>)>>,
     support: Mutex<Option<RetainedSupportState>>,
     subsystems: Mutex<Option<RetainedSubsystemTopology>>,
+    completion_memberships: Mutex<Option<RetainedCompletionMemberships>>,
+    /// Объединённый состав планов обмена со стампами файлов, из которых он
+    /// собран; отсутствующий файл записан `None`.
+    exchange_membership: Mutex<Option<RetainedExchangeMembership>>,
     settle_window: std::time::Duration,
+    /// Proven owner descriptors by source-root-relative path, each under the
+    /// stamp it had before it was read.
+    owner_evidence: Mutex<
+        RetainedByDescriptor<unica_source_designer::owner::PlatformXmlSourceSetOwnerEvidence>,
+    >,
+    /// Top-level object synonyms (with the limits of a damaged one) by
+    /// descriptor path, each under the stamp it had before it was read.
+    object_synonyms: Mutex<RetainedByDescriptor<ObjectSynonym>>,
+    /// Child resource diagnostics of an object by its descriptor path, under
+    /// the revision of its form, template and command directories. Unlike
+    /// the other records, the revision walks those directories: their files
+    /// are stamped, not read.
+    child_resources: Mutex<RetainedChildResources>,
+    /// The background proof of all top-level descriptors has been started.
+    /// Test builds start it marked, so tests that watch which files a call
+    /// opens see only that call; the test of the warm-up clears the mark.
+    owner_warmup: std::sync::atomic::AtomicBool,
     #[cfg(any(test, feature = "test-support"))]
     registration_builds: std::sync::atomic::AtomicUsize,
     #[cfg(any(test, feature = "test-support"))]
     after_parse: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
+
+/// Child resource diagnostics by descriptor path, each under the revision
+/// of the object's child directories.
+type RetainedChildResources = std::collections::HashMap<
+    std::path::PathBuf,
+    (
+        crate::infrastructure::v13_read_port::ChildResourceRevision,
+        Arc<Vec<unica_metadata::MetaDiagnostic>>,
+    ),
+>;
+
+/// Records retained per descriptor path, each under the stamp the
+/// descriptor had before it was read.
+type RetainedByDescriptor<T> = std::collections::HashMap<std::path::PathBuf, (FileStamp, Arc<T>)>;
+
+/// The synonym of a top-level object as its descriptor states it: absent or
+/// empty is `Ok(None)`, an unreadable property is `Err` with its reason.
+pub(crate) type ObjectSynonym = Result<Option<String>, String>;
 
 /// Timestamp granularity window: a stamp younger than this is never cached.
 // resource-limit: view.registration-settle-window-ms
@@ -282,7 +322,16 @@ impl Default for RegistrationCache {
             configuration: Mutex::new(None),
             support: Mutex::new(None),
             subsystems: Mutex::new(None),
+            completion_memberships: Mutex::new(None),
+            exchange_membership: Mutex::new(None),
             settle_window: SETTLE_WINDOW,
+            owner_evidence: Mutex::new(std::collections::HashMap::new()),
+            object_synonyms: Mutex::new(std::collections::HashMap::new()),
+            child_resources: Mutex::new(std::collections::HashMap::new()),
+            owner_warmup: std::sync::atomic::AtomicBool::new(cfg!(any(
+                test,
+                feature = "test-support"
+            ))),
             #[cfg(any(test, feature = "test-support"))]
             registration_builds: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(any(test, feature = "test-support"))]
@@ -294,6 +343,31 @@ impl Default for RegistrationCache {
 /// The registered subsystem topology with the stamp of every file it was
 /// built from: `Configuration.xml` and each subsystem descriptor.
 type RetainedSubsystemTopology = (Vec<(std::path::PathBuf, FileStamp)>, Arc<SubsystemTopology>);
+
+/// Derived lazily from the exact retained topology, with the same invalidation.
+type RetainedCompletionMemberships = (Weak<SubsystemTopology>, Arc<SubsystemMembershipIndex>);
+
+/// Стамп регистраций в `Configuration.xml`, затем стампы описаний и составов планов.
+pub(crate) struct ExchangeMembershipStamps {
+    pub(crate) configuration: FileStamp,
+    pub(crate) plans: Vec<(std::path::PathBuf, Option<FileStamp>)>,
+}
+
+impl ExchangeMembershipStamps {
+    fn still_matches(&self, root: &SourceDirectory) -> bool {
+        root.relative_file_stamp(std::path::Path::new("Configuration.xml"))
+            .is_ok_and(|current| current == Some(self.configuration))
+            && self.plans.iter().all(|(path, stamp)| {
+                root.relative_file_stamp(path)
+                    .is_ok_and(|current| current == *stamp)
+            })
+    }
+}
+
+type RetainedExchangeMembership = (
+    ExchangeMembershipStamps,
+    Arc<crate::infrastructure::v13_read::ExchangeMembership>,
+);
 
 /// Reads descriptors for the topology builder and keeps the stamp each file
 /// had when its bytes were read.
@@ -387,6 +461,96 @@ impl RegistrationCache {
         &self.names
     }
 
+    pub(crate) fn retained_object_synonym(
+        &self,
+        relative: &std::path::Path,
+        stamp: &FileStamp,
+    ) -> Option<Arc<ObjectSynonym>> {
+        let synonyms = self.object_synonyms.lock().ok()?;
+        synonyms
+            .get(relative)
+            .filter(|(cached, _)| cached == stamp)
+            .map(|(_, fact)| Arc::clone(fact))
+    }
+
+    pub(crate) fn retain_object_synonym(
+        &self,
+        relative: std::path::PathBuf,
+        stamp: FileStamp,
+        fact: Arc<ObjectSynonym>,
+    ) {
+        if self.retains(&stamp) {
+            if let Ok(mut synonyms) = self.object_synonyms.lock() {
+                synonyms.insert(relative, (stamp, fact));
+            }
+        }
+    }
+
+    /// Lets a test build start the descriptor warm-up of this cache.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn allow_owner_warmup_for_test(&self) {
+        self.owner_warmup
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
+
+    /// True for the one caller that starts the descriptor warm-up.
+    pub(crate) fn claim_owner_warmup(&self) -> bool {
+        !self
+            .owner_warmup
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+    }
+
+    pub(crate) fn retained_owner_evidence(
+        &self,
+        relative: &std::path::Path,
+        stamp: &FileStamp,
+    ) -> Option<Arc<unica_source_designer::owner::PlatformXmlSourceSetOwnerEvidence>> {
+        let owners = self.owner_evidence.lock().ok()?;
+        owners
+            .get(relative)
+            .filter(|(cached, _)| cached == stamp)
+            .map(|(_, evidence)| Arc::clone(evidence))
+    }
+
+    pub(crate) fn retain_owner_evidence(
+        &self,
+        relative: std::path::PathBuf,
+        stamp: FileStamp,
+        evidence: Arc<unica_source_designer::owner::PlatformXmlSourceSetOwnerEvidence>,
+    ) {
+        if self.retains(&stamp) {
+            if let Ok(mut owners) = self.owner_evidence.lock() {
+                owners.insert(relative, (stamp, evidence));
+            }
+        }
+    }
+
+    pub(crate) fn retained_child_resources(
+        &self,
+        descriptor: &std::path::Path,
+        revision: &crate::infrastructure::v13_read_port::ChildResourceRevision,
+    ) -> Option<Arc<Vec<unica_metadata::MetaDiagnostic>>> {
+        let retained = self.child_resources.lock().ok()?;
+        retained
+            .get(descriptor)
+            .filter(|(cached, _)| cached == revision)
+            .map(|(_, diagnostics)| Arc::clone(diagnostics))
+    }
+
+    /// Kept only when every file of the revision has a settled stamp.
+    pub(crate) fn retain_child_resources(
+        &self,
+        descriptor: std::path::PathBuf,
+        revision: crate::infrastructure::v13_read_port::ChildResourceRevision,
+        diagnostics: Arc<Vec<unica_metadata::MetaDiagnostic>>,
+    ) {
+        if revision.file_stamps().all(|stamp| self.retains(stamp)) {
+            if let Ok(mut retained) = self.child_resources.lock() {
+                retained.insert(descriptor, (revision, diagnostics));
+            }
+        }
+    }
+
     fn retains(&self, stamp: &FileStamp) -> bool {
         stamp.settled(std::time::SystemTime::now(), self.settle_window)
     }
@@ -440,6 +604,28 @@ impl RegistrationCache {
         let settled = stamps.iter().flatten().all(|stamp| self.retains(stamp));
         *slot(&self.configuration) = settled.then(|| (stamps, Arc::clone(&built)));
         Ok(built)
+    }
+
+    /// Стамп прочитанных регистраций, подтверждённый тем же удержанным разбором.
+    pub(crate) fn configuration_stamp_for_payload(
+        &self,
+        payload: &Arc<Value>,
+    ) -> Option<FileStamp> {
+        let retained = slot(&self.configuration);
+        let (stamps, cached) = retained.as_ref()?;
+        if !Arc::ptr_eq(cached, payload) {
+            return None;
+        }
+        stamps[0]
+    }
+
+    pub(crate) fn configuration_stamp_for_index(
+        &self,
+        index: &Arc<RegistrationIndex>,
+    ) -> Option<FileStamp> {
+        let retained = slot(&self.registrations);
+        let (stamp, cached) = retained.as_ref()?;
+        Arc::ptr_eq(cached, index).then_some(*stamp)
     }
 
     /// The parsed support state of `Ext/ParentConfigurations.bin` (`None`
@@ -531,6 +717,57 @@ impl RegistrationCache {
         *slot(&self.subsystems) = settled.then(|| (stamps, Arc::clone(&topology)));
         checkpoint()?;
         Ok(topology)
+    }
+
+    pub(crate) fn completion_memberships(
+        &self,
+        root: &Arc<SourceDirectory>,
+        checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
+    ) -> Result<Arc<SubsystemMembershipIndex>, ViewError> {
+        let topology = self.subsystem_topology(root, checkpoint)?;
+        let topology_key = Arc::downgrade(&topology);
+        let mut retained = slot(&self.completion_memberships);
+        if let Some((key, index)) = retained.as_ref() {
+            if key.ptr_eq(&topology_key) {
+                return Ok(Arc::clone(index));
+            }
+        }
+        let index = Arc::new(SubsystemMembershipIndex::from_topology(&topology));
+        checkpoint()?;
+        *retained = Some((topology_key, Arc::clone(&index)));
+        Ok(index)
+    }
+
+    /// Сохранённый состав планов обмена, если ни один файл, из которых он
+    /// собран, не изменился и не появился.
+    pub(crate) fn retained_exchange_membership(
+        &self,
+        root: &SourceDirectory,
+        configuration: FileStamp,
+    ) -> Option<Arc<crate::infrastructure::v13_read::ExchangeMembership>> {
+        let retained = slot(&self.exchange_membership);
+        let (stamps, membership) = retained.as_ref()?;
+        (stamps.configuration == configuration && stamps.still_matches(root))
+            .then(|| Arc::clone(membership))
+    }
+
+    /// Сохраняет состав, если стампы всех его файлов устоялись: файл моложе
+    /// окна мог измениться, не изменив стампа.
+    pub(crate) fn retain_exchange_membership(
+        &self,
+        root: &SourceDirectory,
+        stamps: ExchangeMembershipStamps,
+        membership: Arc<crate::infrastructure::v13_read::ExchangeMembership>,
+    ) {
+        if self.retains(&stamps.configuration)
+            && stamps
+                .plans
+                .iter()
+                .all(|(_, stamp)| stamp.as_ref().is_none_or(|stamp| self.retains(stamp)))
+            && stamps.still_matches(root)
+        {
+            *slot(&self.exchange_membership) = Some((stamps, membership));
+        }
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -797,8 +1034,18 @@ fn read_field(reader: &mut impl Read, encoded_length: [u8; 8]) -> io::Result<Str
 }
 
 pub(crate) struct StreamedConfigurationRoot {
+    pub(crate) registered_reference_targets: std::collections::BTreeSet<String>,
     pub(crate) payload: Value,
     pub(crate) counts: BTreeMap<String, usize>,
+}
+
+pub(super) fn configuration_registration_kind(tag: &str) -> Option<NodeKind> {
+    if tag == unica_source_designer::layout::ORDINARY_INTERFACE_XML_TAG {
+        return Some(NodeKind::OrdinaryInterface);
+    }
+    NodeKind::parse(tag)
+        .ok()
+        .filter(|kind| kind.is_metadata_kind())
 }
 
 /// Reads the whole root owner through the retained descriptor. The XML parser
@@ -814,24 +1061,77 @@ pub(super) fn read_configuration_root(
     panels: Value,
     checkpoint: &dyn Fn() -> Result<(), ViewError>,
 ) -> Result<StreamedConfigurationRoot, ViewError> {
-    let state = parse_configuration_owner(file, checkpoint)?;
+    let state = parse_configuration_owner(file, checkpoint, RootCapture::Properties)?;
+    project_configuration_state(state, support, home_page, interface, panels, checkpoint)
+}
+
+/// Completion only needs the properties at the head of the descriptor.
+pub(super) fn read_configuration_script_variant(
+    file: impl Read + Seek,
+    checkpoint: &dyn Fn() -> Result<(), ViewError>,
+) -> Result<Option<unica_source_contract::ScriptVariant>, ViewError> {
+    use unica_source_contract::ScriptVariant;
+    let state = parse_configuration_owner(file, checkpoint, RootCapture::ScriptVariant)?;
+    Ok(
+        match state
+            .properties
+            .get("ScriptVariant")
+            .map(|value| value.trim())
+        {
+            Some("Russian") => Some(ScriptVariant::Russian),
+            Some("English") => Some(ScriptVariant::English),
+            _ => None,
+        },
+    )
+}
+
+pub(super) fn read_configuration_relations(
+    file: impl Read + Seek,
+    checkpoint: &dyn Fn() -> Result<(), ViewError>,
+) -> Result<StreamedConfigurationRoot, ViewError> {
+    let state = parse_configuration_owner(file, checkpoint, RootCapture::References)?;
+    project_configuration_state(
+        state,
+        Value::Null,
+        Value::Null,
+        Value::Null,
+        Value::Null,
+        checkpoint,
+    )
+}
+
+fn project_configuration_state(
+    state: RootState,
+    support: Value,
+    home_page: Value,
+    interface: Value,
+    panels: Value,
+    checkpoint: &dyn Fn() -> Result<(), ViewError>,
+) -> Result<StreamedConfigurationRoot, ViewError> {
     let RootState {
         properties,
+        purpose,
         version,
         total_objects,
         registrations,
+        mut property_limits,
         ..
     } = state;
+    property_limits.extend(purpose.mobile_list_limits);
+    property_limits.extend(purpose.reference_list_limits);
     let mut counts = BTreeMap::<String, usize>::new();
-    registrations.for_each_unique(checkpoint, |kind, _name| {
-        let Ok(kind_value) = NodeKind::parse(kind) else {
+    let mut registered_reference_targets = std::collections::BTreeSet::new();
+    registrations.for_each_unique(checkpoint, |kind, name| {
+        let Some(kind) = configuration_registration_kind(kind) else {
             return Ok(());
         };
-        if !kind_value.is_metadata_kind() {
-            return Ok(());
-        }
         checkpoint()?;
-        let count = counts.entry(kind.to_string()).or_default();
+        for logical in purpose.reference_targets.values() {
+            if logical.split_once('.') == Some((kind.as_str(), name)) {
+                registered_reference_targets.insert(logical.clone());
+            }
+        }
+        let count = counts.entry(kind.as_str().to_string()).or_default();
         *count = count.checked_add(1).ok_or_else(|| {
             ViewError::detailed(
                 RefusalDetail::SourceUnreadable,
@@ -842,15 +1142,48 @@ pub(super) fn read_configuration_root(
     })?;
     let property = |name: &str| properties.get(name).cloned();
     let optional = |name: &str| property(name).filter(|value| !value.is_empty());
-    let payload = json!({
+    // The parts of a composite property by their camel-case names, in the
+    // order the platform writes them, as the bounded reader keeps them; a
+    // set whose line lacks the property has `null`.
+    let parts = |name: &str| {
+        let mut parts = properties
+            .iter()
+            .filter_map(|(key, value)| Some((key.strip_prefix(name)?.strip_prefix('.')?, value)))
+            .collect::<Vec<_>>();
+        let order = |part: &str| {
+            unica_metadata::descriptor_operations::DescriptorProperty::ActionOnExtendedConfigurationObjectsMissing
+                .parts()
+                .iter()
+                .position(|names| names[0] == part)
+                .unwrap_or(usize::MAX)
+        };
+        parts.sort_by_key(|(part, _)| order(part));
+        let parts = parts
+            .into_iter()
+            .filter_map(|(part, value)| {
+                let mut chars = part.chars();
+                let first = chars.next()?.to_lowercase().collect::<String>();
+                Some((format!("{first}{}", chars.as_str()), json!(value)))
+            })
+            .collect::<serde_json::Map<_, _>>();
+        (!parts.is_empty()).then_some(Value::Object(parts))
+    };
+    let mut payload = json!({
         "format": version,
         "name": property("Name").unwrap_or_default(),
         "synonym": optional("Synonym"),
+        "caption": optional("Caption"),
+        "shortCaption": optional("ShortCaption"),
         "version": optional("Version"),
         "vendor": optional("Vendor"),
         "extensionPurpose": optional("ConfigurationExtensionPurpose"),
         "support": support,
         "properties": {
+            "usePurposes": purpose.use_purposes,
+            "defaultRoles": purpose.default_roles,
+            "additionalFullTextSearchDictionaries": purpose.additional_full_text_search_dictionaries,
+            "standaloneConfigurationRestrictionRoles": purpose.standalone_configuration_restriction_roles,
+            "includeHelpInContents": purpose.include_help_in_contents,
             "compatibilityMode": optional("CompatibilityMode"),
             "defaultRunMode": optional("DefaultRunMode"),
             "scriptVariant": optional("ScriptVariant"),
@@ -863,23 +1196,63 @@ pub(super) fn read_configuration_root(
             "synchronousCallUseMode": optional("SynchronousPlatformExtensionAndAddInCallUseMode"),
             "databaseTablespacesUseMode": optional("DatabaseTablespacesUseMode"),
             "mainWindowMode": optional("MainClientApplicationWindowMode"),
+            "mainWindowInterfaceVariant": optional("MainClientApplicationWindowInterfaceVariant"),
+            "clientApplicationTheme": optional("ClientApplicationTheme"),
+            "windowsOpenVariant": optional("ClientApplicationWindowsOpenVariant"),
+            "version85InterfaceMigrationMode": optional("Version85InterfaceMigrationMode"),
+            "actionOnConfigurationObjectMissing": optional("ActionOnConfigurationObjectMissing"),
+            "defaultExtensionPropertyCheckAction": optional("DefaultExtensionPropertyCheckAction"),
+            "typeReductionByConfigurationExtensionMode":
+                optional("TypeReductionByConfigurationExtensionMode"),
+            "actionOnExtendedConfigurationObjectsMissing":
+                parts("ActionOnExtendedConfigurationObjectsMissing"),
             "comment": optional("Comment"),
             "namePrefix": optional("NamePrefix"),
             "updateCatalogAddress": optional("UpdateCatalogAddress"),
+            "forms": unica_metadata::configuration::root_form_slots(|name| {
+                properties.get(name).map(String::as_str)
+            }),
         },
         "totalObjects": total_objects,
         "homePage": home_page,
         "interface": interface,
         "panels": panels,
     });
-    Ok(StreamedConfigurationRoot { payload, counts })
+    if !purpose.reference_targets.is_empty() {
+        payload["properties"]["referenceTargets"] = json!(purpose.reference_targets);
+    }
+    if !purpose.reference_limits.is_empty() {
+        payload["properties"]["referenceLimits"] = json!(purpose.reference_limits);
+    }
+    payload["properties"]["mobileApplicationURLs"] = json!(purpose.mobile_application_urls);
+    payload["properties"]["allowedIncomingShareRequestTypes"] =
+        json!(purpose.allowed_incoming_share_request_types);
+    payload["properties"]["usedMobileApplicationFunctionalities"] =
+        json!(purpose.used_mobile_application_functionalities);
+    payload["properties"]["mobileApplicationPermissionMessages"] =
+        json!(purpose.mobile_application_permission_messages);
+    if !property_limits.is_empty() {
+        payload["propertyLimits"] = json!(property_limits);
+    }
+    for (tag, key) in unica_metadata::descriptor_operations::CONFIGURATION_LOCALIZED_PROPERTIES {
+        if !matches!(*key, "synonym" | "caption" | "shortCaption") {
+            if let Some(value) = optional(tag) {
+                payload["properties"][key] = json!(value);
+            }
+        }
+    }
+    Ok(StreamedConfigurationRoot {
+        payload,
+        counts,
+        registered_reference_targets,
+    })
 }
 
 pub(crate) fn read_configuration_registration_index(
     file: impl Read + Seek,
     checkpoint: &dyn Fn() -> Result<(), ViewError>,
 ) -> Result<RegistrationIndex, ViewError> {
-    let state = parse_configuration_owner(file, checkpoint)?;
+    let state = parse_configuration_owner(file, checkpoint, RootCapture::Registrations)?;
     RegistrationIndex::from_sorter(state.registrations, checkpoint)
 }
 
@@ -980,9 +1353,18 @@ impl<R: Read> Read for RootHeaderRead<R> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RootCapture {
+    Registrations,
+    References,
+    Properties,
+    ScriptVariant,
+}
+
 fn parse_configuration_owner(
     mut file: impl Read + Seek,
     checkpoint: &dyn Fn() -> Result<(), ViewError>,
+    capture: RootCapture,
 ) -> Result<RootState, ViewError> {
     skip_leading_boms(&mut file, checkpoint)?;
     let checkpoint_failure = Rc::new(RefCell::new(None));
@@ -993,6 +1375,15 @@ fn parse_configuration_owner(
     };
     let mut parser = configuration_parser_config().create_reader(BufReader::new(checked));
     let mut state = RootState::new();
+    // Retain the structured configuration properties, using the same
+    // namespace-aware codec as the ordinary root. The rest remains streamed.
+    let mut purpose_xml = xml::writer::EmitterConfig::new()
+        .write_document_declaration(false)
+        .create_writer(Vec::new());
+    purpose_xml
+        .write(xml::writer::XmlEvent::start_element("Properties").default_ns(MD_NS))
+        .map_err(|error| source_unreadable(&error.to_string()))?;
+    let mut purpose_depth = 0_usize;
     loop {
         checkpoint()?;
         let event = match parser.next() {
@@ -1007,6 +1398,46 @@ fn parse_configuration_owner(
                 ));
             }
         };
+        if capture == RootCapture::ScriptVariant && state.ignored_depth == 0 {
+            let parent = state.stack.last().map(|frame| &frame.role);
+            let duplicate = matches!(parent, Some(FrameRole::Properties))
+                && matches!(&event, XmlEvent::StartElement { name, .. }
+                    if name.namespace.as_deref() == Some(MD_NS) && name.local_name == "ScriptVariant")
+                && state.properties.contains_key("ScriptVariant");
+            let non_scalar = matches!(parent, Some(FrameRole::Property(name)) if name == "ScriptVariant")
+                && matches!(
+                    event,
+                    XmlEvent::StartElement { .. }
+                        | XmlEvent::Comment(_)
+                        | XmlEvent::ProcessingInstruction { .. }
+                );
+            if duplicate || non_scalar {
+                return Err(source_unreadable(
+                    "Configuration.ScriptVariant is not a single scalar",
+                ));
+            }
+        }
+        let starts_purpose = matches!(capture, RootCapture::References | RootCapture::Properties)
+            && matches!(&event, XmlEvent::StartElement { name, .. }
+            if state.ignored_depth == 0
+                && matches!(state.stack.last().map(|frame| &frame.role), Some(FrameRole::Properties))
+                && (unica_metadata::descriptor_operations::CONFIGURATION_REFERENCES.iter().any(|field| field.names()[0] == name.local_name)
+                    || capture == RootCapture::Properties && name.namespace.as_deref() == Some(MD_NS)
+                && matches!(name.local_name.as_str(), "UsePurposes" | "DefaultRoles" | "UsedMobileApplicationFunctionalities" | "IncludeHelpInContents"
+                    | "MobileApplicationURLs" | "AllowedIncomingShareRequestTypes"
+                    | "AdditionalFullTextSearchDictionaries" | "StandaloneConfigurationRestrictionRoles")));
+        if purpose_depth != 0 || starts_purpose {
+            if let Some(writer_event) = event.as_writer_event() {
+                purpose_xml
+                    .write(writer_event)
+                    .map_err(|error| source_unreadable(&error.to_string()))?;
+            }
+            match &event {
+                XmlEvent::StartElement { .. } => purpose_depth += 1,
+                XmlEvent::EndElement { .. } => purpose_depth -= 1,
+                _ => {}
+            }
+        }
         match event {
             XmlEvent::StartDocument { .. } => {}
             XmlEvent::StartElement {
@@ -1014,7 +1445,18 @@ fn parse_configuration_owner(
             } => {
                 state.start(name, attributes, checkpoint)?;
             }
-            XmlEvent::EndElement { .. } => state.end(checkpoint)?,
+            XmlEvent::EndElement { .. } => {
+                let properties_complete = capture == RootCapture::ScriptVariant
+                    && state.ignored_depth == 0
+                    && matches!(
+                        state.stack.last().map(|frame| &frame.role),
+                        Some(FrameRole::Properties)
+                    );
+                state.end(checkpoint)?;
+                if properties_complete && state.root_children == 1 {
+                    return Ok(state);
+                }
+            }
             XmlEvent::Characters(text) | XmlEvent::CData(text) | XmlEvent::Whitespace(text) => {
                 state.text(text);
             }
@@ -1037,6 +1479,21 @@ fn parse_configuration_owner(
         return Err(source_unreadable(
             "Configuration.xml has no single Configuration/Properties owner",
         ));
+    }
+    purpose_xml
+        .write(xml::writer::XmlEvent::end_element())
+        .map_err(|error| source_unreadable(&error.to_string()))?;
+    let mut purpose_xml = String::from_utf8(purpose_xml.into_inner())
+        .map_err(|error| source_unreadable(&error.to_string()))?;
+    if matches!(capture, RootCapture::References | RootCapture::Properties) {
+        // The first XML reader normalized literal line endings. A remaining CR
+        // came from a character reference; preserve it across the second parse.
+        if purpose_xml.contains('\r') {
+            purpose_xml = purpose_xml.replace('\r', "&#13;");
+        }
+        state.purpose =
+            unica_metadata_designer::configuration::read_cf_purpose_properties_xml(&purpose_xml)
+                .map_err(|error| source_unreadable(&error))?;
     }
     Ok(state)
 }
@@ -1098,6 +1555,8 @@ struct RootState {
     saw_first_child_objects: bool,
     version: String,
     properties: BTreeMap<String, String>,
+    property_limits: Vec<String>,
+    purpose: unica_metadata::configuration::CfPurposeProperties,
     total_objects: usize,
     registrations: RegistrationSorter,
 }
@@ -1167,15 +1626,31 @@ impl RootState {
                 role = FrameRole::ChildObjects { primary };
             }
             Some(FrameRole::Properties) if md => {
-                if name.local_name == "Synonym" && !self.properties.contains_key("Synonym") {
+                if let Some(property) = localized_root_property(&name.local_name) {
                     role = FrameRole::Synonym {
-                        ru: None,
-                        fallback: None,
+                        property,
+                        values: Vec::new(),
+                        malformed: !attributes.is_empty() || self.properties.contains_key(property),
                     };
                 } else if is_root_property(&name.local_name)
                     && !self.properties.contains_key(&name.local_name)
                 {
                     role = FrameRole::Property(name.local_name);
+                } else if COMPOSITE_ROOT_PROPERTIES.contains(&name.local_name.as_str()) {
+                    // The first such property counts, like a scalar one, even
+                    // when it has no parts.
+                    if !self.properties.contains_key(&name.local_name) {
+                        self.properties
+                            .insert(name.local_name.clone(), String::new());
+                        role = FrameRole::Parts(name.local_name);
+                    }
+                }
+            }
+            // A part is read under `Property.Part`.
+            Some(FrameRole::Parts(property)) => {
+                let key = format!("{property}.{}", name.local_name);
+                if !self.properties.contains_key(&key) {
+                    role = FrameRole::Property(key);
                 }
             }
             Some(FrameRole::ChildObjects { primary }) => {
@@ -1207,20 +1682,48 @@ impl RootState {
                 *name_seen = true;
                 role = FrameRole::RegistrationName;
             }
-            Some(FrameRole::Synonym { .. }) => {
+            Some(FrameRole::Synonym { .. })
+                if name.namespace.as_deref() == Some(DATA_CORE_NS) && name.local_name == "item" =>
+            {
                 role = FrameRole::SynonymItem {
-                    lang: String::new(),
-                    last_content: String::new(),
-                    first_content: None,
-                }
+                    lang: None,
+                    content: None,
+                    malformed: !attributes.is_empty(),
+                };
             }
-            Some(FrameRole::SynonymItem { .. }) if name.local_name == "lang" => {
+            Some(FrameRole::SynonymItem { .. })
+                if name.namespace.as_deref() == Some(DATA_CORE_NS)
+                    && attributes.is_empty()
+                    && name.local_name == "lang" =>
+            {
                 role = FrameRole::SynonymLang
             }
-            Some(FrameRole::SynonymItem { .. }) if name.local_name == "content" => {
+            Some(FrameRole::SynonymItem { .. })
+                if name.namespace.as_deref() == Some(DATA_CORE_NS)
+                    && attributes.is_empty()
+                    && name.local_name == "content" =>
+            {
                 role = FrameRole::SynonymContent
             }
             _ => {}
+        }
+        if matches!(role, FrameRole::Other) {
+            if let Some(parent) = self.stack.last_mut() {
+                match &mut parent.role {
+                    FrameRole::Synonym { malformed, .. }
+                    | FrameRole::SynonymItem { malformed, .. } => *malformed = true,
+                    FrameRole::SynonymLang | FrameRole::SynonymContent => {
+                        if let Some(Frame {
+                            role: FrameRole::SynonymItem { malformed, .. },
+                            ..
+                        }) = self.stack.iter_mut().rev().nth(1)
+                        {
+                            *malformed = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
         if matches!(role, FrameRole::Other) {
             self.ignored_depth = 1;
@@ -1239,6 +1742,13 @@ impl RootState {
             return;
         }
         if let Some(frame) = self.stack.last_mut() {
+            if !text.trim().is_empty() {
+                match &mut frame.role {
+                    FrameRole::Synonym { malformed, .. }
+                    | FrameRole::SynonymItem { malformed, .. } => *malformed = true,
+                    _ => {}
+                }
+            }
             if !frame.first_text_closed
                 && matches!(
                     &frame.role,
@@ -1260,7 +1770,12 @@ impl RootState {
     fn text_boundary(&mut self) {
         if self.ignored_depth == 0 {
             if let Some(frame) = self.stack.last_mut() {
-                frame.first_text_closed = true;
+                if !matches!(
+                    frame.role,
+                    FrameRole::SynonymLang | FrameRole::SynonymContent
+                ) {
+                    frame.first_text_closed = true;
+                }
             }
         }
     }
@@ -1283,54 +1798,68 @@ impl RootState {
                     .entry(name)
                     .or_insert_with(|| frame.first_text.unwrap_or_default());
             }
-            FrameRole::Synonym { ru, fallback } => {
-                self.properties
-                    .entry("Synonym".to_string())
-                    .or_insert(ru.or(fallback).unwrap_or_default());
+            FrameRole::Synonym {
+                property,
+                values,
+                malformed,
+            } => {
+                match (!malformed)
+                    .then(|| unica_metadata::format_nstr(&values))
+                    .flatten()
+                {
+                    Some(value) => {
+                        self.properties.insert(property.to_string(), value);
+                    }
+                    None => {
+                        self.properties.insert(property.to_string(), String::new());
+                        self.property_limits.push(format!(
+                            "Configuration properties.{property} is unreadable as NStr"
+                        ));
+                    }
+                }
             }
             FrameRole::SynonymItem {
                 lang,
-                last_content,
-                first_content,
+                content,
+                malformed,
             } => {
                 if let Some(Frame {
-                    role: FrameRole::Synonym { ru, fallback },
-                    ..
-                }) = self.stack.last_mut()
-                {
-                    if ru.is_none() && lang == "ru" && !last_content.is_empty() {
-                        *ru = Some(last_content);
-                    }
-                    if fallback.is_none() {
-                        *fallback = first_content;
-                    }
-                }
-            }
-            FrameRole::SynonymLang => {
-                if let Some(Frame {
-                    role: FrameRole::SynonymItem { lang, .. },
-                    ..
-                }) = self.stack.last_mut()
-                {
-                    *lang = frame.first_text.unwrap_or_default();
-                }
-            }
-            FrameRole::SynonymContent => {
-                if let Some(Frame {
                     role:
-                        FrameRole::SynonymItem {
-                            last_content,
-                            first_content,
+                        FrameRole::Synonym {
+                            values,
+                            malformed: parent,
                             ..
                         },
                     ..
                 }) = self.stack.last_mut()
                 {
-                    let content = frame.first_text.unwrap_or_default();
-                    if first_content.is_none() && !content.is_empty() {
-                        *first_content = Some(content.clone());
+                    match (lang, content, malformed) {
+                        (Some(lang), Some(content), false) => {
+                            values.push(unica_metadata::LocalizedItem::new(lang, content))
+                        }
+                        _ => *parent = true,
                     }
-                    *last_content = content;
+                }
+            }
+            FrameRole::SynonymLang | FrameRole::SynonymContent => {
+                if let Some(Frame {
+                    role:
+                        FrameRole::SynonymItem {
+                            lang,
+                            content,
+                            malformed,
+                        },
+                    ..
+                }) = self.stack.last_mut()
+                {
+                    let field = if matches!(frame.role, FrameRole::SynonymLang) {
+                        lang
+                    } else {
+                        content
+                    };
+                    *malformed |= field
+                        .replace(frame.first_text.unwrap_or_default())
+                        .is_some();
                 }
             }
             FrameRole::RegistrationName if self.stack.len() >= 2 => {
@@ -1378,6 +1907,8 @@ enum FrameRole {
     Configuration,
     Properties,
     Property(String),
+    /// A root property of named parts.
+    Parts(String),
     ChildObjects {
         primary: bool,
     },
@@ -1391,17 +1922,27 @@ enum FrameRole {
     },
     RegistrationName,
     Synonym {
-        ru: Option<String>,
-        fallback: Option<String>,
+        property: &'static str,
+        values: Vec<unica_metadata::LocalizedItem>,
+        malformed: bool,
     },
     SynonymItem {
-        lang: String,
-        last_content: String,
-        first_content: Option<String>,
+        lang: Option<String>,
+        content: Option<String>,
+        malformed: bool,
     },
     SynonymLang,
     SynonymContent,
 }
+
+fn localized_root_property(name: &str) -> Option<&'static str> {
+    unica_metadata::descriptor_operations::CONFIGURATION_LOCALIZED_PROPERTIES
+        .iter()
+        .find_map(|(tag, _)| (*tag == name).then_some(*tag))
+}
+
+/// The root properties of named parts the view reads, from 8.5.4.
+const COMPOSITE_ROOT_PROPERTIES: &[&str] = &["ActionOnExtendedConfigurationObjectsMissing"];
 
 fn is_root_property(name: &str) -> bool {
     matches!(
@@ -1422,10 +1963,17 @@ fn is_root_property(name: &str) -> bool {
             | "SynchronousPlatformExtensionAndAddInCallUseMode"
             | "DatabaseTablespacesUseMode"
             | "MainClientApplicationWindowMode"
+            | "MainClientApplicationWindowInterfaceVariant"
+            | "ClientApplicationTheme"
+            | "ClientApplicationWindowsOpenVariant"
+            | "Version85InterfaceMigrationMode"
+            | "ActionOnConfigurationObjectMissing"
+            | "DefaultExtensionPropertyCheckAction"
+            | "TypeReductionByConfigurationExtensionMode"
             | "Comment"
             | "NamePrefix"
             | "UpdateCatalogAddress"
-    )
+    ) || unica_metadata::configuration::ROOT_FORM_SLOTS.contains(&name)
 }
 
 #[cfg(test)]
@@ -1501,6 +2049,75 @@ mod tests {
         source.push(0xff);
         source.extend_from_slice(b"</Ignored><ChildObjects/></Configuration></MetaDataObject>");
         assert!(parsed(&source, &|| Ok(())).is_err());
+    }
+
+    #[test]
+    fn streamed_mobile_lists_preserve_urls_when_a_share_type_is_incomplete() {
+        let source = format!(
+            r#"<MetaDataObject xmlns="{MD_NS}" xmlns:d="http://v8.1c.ru/8.1/data/core"
+                      xmlns:s="http://www.w3.org/2001/XMLSchema-instance"
+                      xmlns:t="http://www.w3.org/2001/XMLSchema"
+                      xmlns:m="http://v8.1c.ru/8.2/managed-application/core" version="2.20">
+                <Configuration>
+                    <Properties>
+                        <Name>Demo</Name>
+                        <MobileApplicationURLs>
+                            <d:Value s:type="t:string">https://one.example</d:Value>
+                            <d:Value s:type="t:string">https://two.example</d:Value>
+                        </MobileApplicationURLs>
+                        <AllowedIncomingShareRequestTypes>
+                            <d:Value s:type="m:AllowedIncomingShareRequestType"><m:mime>text/plain</m:mime></d:Value>
+                        </AllowedIncomingShareRequestTypes>
+                    </Properties>
+                    <ChildObjects/>
+                </Configuration>
+            </MetaDataObject>"#
+        );
+        let result = parsed(source.as_bytes(), &|| Ok(())).unwrap();
+        assert_eq!(result.payload["name"], "Demo");
+        assert_eq!(
+            result.payload["properties"]["mobileApplicationURLs"],
+            json!(["https://one.example", "https://two.example"])
+        );
+        assert!(result.payload["properties"]["allowedIncomingShareRequestTypes"].is_null());
+        assert!(result.payload["propertyLimits"][0]
+            .as_str()
+            .unwrap()
+            .contains("AllowedIncomingShareRequestTypes"));
+    }
+
+    #[test]
+    fn streamed_reference_lists_preserve_order_and_localize_malformed_values() {
+        let source = format!(
+            r#"<MetaDataObject xmlns="{MD_NS}" xmlns:r="http://v8.1c.ru/8.3/xcf/readable"
+                      xmlns:s="http://www.w3.org/2001/XMLSchema-instance" version="2.20">
+                <Configuration>
+                    <Properties>
+                        <Name>Demo</Name>
+                        <AdditionalFullTextSearchDictionaries>
+                            <r:Item s:type="r:MDObjectRef">Constant.Second</r:Item>
+                            <r:Item s:type="r:MDObjectRef">CommonTemplate.First</r:Item>
+                        </AdditionalFullTextSearchDictionaries>
+                        <StandaloneConfigurationRestrictionRoles>
+                            <r:Item s:type="r:WrongType">Role.Reader</r:Item>
+                        </StandaloneConfigurationRestrictionRoles>
+                    </Properties>
+                    <ChildObjects/>
+                </Configuration>
+            </MetaDataObject>"#
+        );
+
+        let result = parsed(source.as_bytes(), &|| Ok(())).unwrap();
+        assert_eq!(result.payload["name"], "Demo");
+        assert_eq!(
+            result.payload["properties"]["additionalFullTextSearchDictionaries"],
+            json!(["Constant.Second", "CommonTemplate.First"])
+        );
+        assert!(result.payload["properties"]["standaloneConfigurationRestrictionRoles"].is_null());
+        assert!(result.payload["propertyLimits"][0]
+            .as_str()
+            .unwrap()
+            .contains("StandaloneConfigurationRestrictionRoles"));
     }
 
     #[test]
@@ -1757,10 +2374,9 @@ mod tests {
         let root = Arc::new(unica_workspace::read::open_source_directory(&path).unwrap());
         let cache = settled_cache();
         let module = |name: &str| {
-            unica_address::source_target::MetadataAddress::parse(
-                unica_address::source_target::PLATFORM_XML_8_3_27_FORMAT_2_20,
-                &format!("CommonModule.{name}"),
-            )
+            unica_address::source_target::MetadataAddress::parse_logical(&format!(
+                "CommonModule.{name}"
+            ))
             .unwrap()
         };
 
@@ -1768,12 +2384,21 @@ mod tests {
         let same = cache.subsystem_topology(&root, &mut || Ok(())).unwrap();
         assert!(Arc::ptr_eq(&first, &same));
         assert_eq!(first.memberships_of(&module("First"), None).len(), 1);
+        let first_index = cache.completion_memberships(&root, &mut || Ok(())).unwrap();
+        let same_index = cache.completion_memberships(&root, &mut || Ok(())).unwrap();
+        assert!(Arc::ptr_eq(&first_index, &same_index));
+        let first_membership = first_index.membership(&module("First"), None);
+        assert!(first_membership.same_subsystem(&first_membership));
 
         rewrite_keeping_mtime(&descriptor, subsystem_xml("Library", "Other").as_bytes());
         let rebuilt = cache.subsystem_topology(&root, &mut || Ok(())).unwrap();
         assert!(!Arc::ptr_eq(&first, &rebuilt));
         assert!(rebuilt.memberships_of(&module("First"), None).is_empty());
         assert_eq!(rebuilt.memberships_of(&module("Other"), None).len(), 1);
+        let new_index = cache.completion_memberships(&root, &mut || Ok(())).unwrap();
+        assert!(!Arc::ptr_eq(&first_index, &new_index));
+        assert!(!first_membership.same_subsystem(&new_index.membership(&module("First"), None)));
+        assert!(first_membership.same_subsystem(&new_index.membership(&module("Other"), None)));
     }
 
     /// rule: INV.SOURCE.CONFIGURATION-ROOT-CACHE-REUSE
@@ -1916,7 +2541,7 @@ mod tests {
             parser
                 .feed(
                     &std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
-                        "../../tests/fixtures/platform_8_3_27/support-edit-bin-only/src/Ext/ParentConfigurations.bin",
+                        "../../tests/fixtures/formats/platform_xml/2.20/support-edit-bin-only/src/Ext/ParentConfigurations.bin",
                     ))
                     .unwrap(),
                 )

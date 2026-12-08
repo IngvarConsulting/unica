@@ -68,7 +68,7 @@ fn canonical_event_args(args: serde_json::Value) -> serde_json::Value {
             .map_or_else(|| name.to_string(), |(_, english)| (*english).to_string())
     };
     let rewritten = match segments {
-        [owner, event] if event.kind() == NodeKind::Event => {
+        [owner, event] if owner.kind().is_metadata_kind() && event.kind() == NodeKind::Event => {
             let (Some(owner_name), Some(event_name)) = (owner.name(), event.name()) else {
                 return args;
             };
@@ -248,6 +248,22 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.path(), Some("ops[6].args.at"));
+    }
+
+    #[test]
+    fn typed_event_entry_keeps_root_module_roles() {
+        for at in [
+            "main:Module.Session.Event.SessionParametersSetting",
+            "main:Module.ManagedApplication.Event.BeforeStart",
+        ] {
+            let parsed = parse_event_operation(
+                EventOperation::Implement,
+                serde_json::json!({"at": at}),
+                "ops[0].args",
+            )
+            .unwrap();
+            assert_eq!(parsed.at.to_string(), at);
+        }
     }
 
     #[test]

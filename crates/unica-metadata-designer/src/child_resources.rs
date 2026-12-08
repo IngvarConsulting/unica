@@ -3,9 +3,8 @@ use crate::edit::*;
 use crate::resource_plan::{TypedChildFileMutation, TypedChildObservation, TypedChildResourcePlan};
 use roxmltree::Document;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use unica_address::source_target::{MetadataAddress, PLATFORM_XML_8_3_27_FORMAT_2_20};
+use unica_address::source_target::MetadataAddress;
 use unica_metadata::{
     MetaCollection, MetaDiagnosticCode, MetaEditOperation, MetaPublicationAction,
     MetaPublicationPlanEntry, MetaPublicationResource,
@@ -28,7 +27,9 @@ pub struct TemplateSeedEmitters {
 pub struct ChildResourceBindings {
     pub observe_membership: DirectoryMembershipObserver,
     pub templates: TemplateSeedEmitters,
-    pub form_seed: fn(&str, &str) -> String,
+    /// The initial `Form.xml` of a new form: owner kind, owner name and the
+    /// export format version of its set.
+    pub form_seed: fn(&str, &str, &str) -> String,
 }
 
 pub fn plan_typed_child_resources<G>(
@@ -139,6 +140,7 @@ pub fn plan_typed_child_resources<G>(
         }
     }
 
+    let set_version = crate::dialect::root_version::of_set(post_image);
     let final_document =
         Document::parse(post_image.trim_start_matches('\u{feff}')).map_err(|_| {
             unica_metadata::request::MetaFailure::from(
@@ -266,12 +268,12 @@ pub fn plan_typed_child_resources<G>(
                     if matches!(&state.origin, Origin::Added)
                         && state.collection == MetaCollection::Templates
                     {
-                        return new_template_descriptor_image(&child_xml);
+                        return new_template_descriptor_image(&child_xml, &set_version);
                     }
                     Ok(initial_descriptor
                         .as_deref()
                         .and_then(|initial| splice_standalone_descriptor(initial, tag, &child_xml))
-                        .unwrap_or_else(|| wrap_standalone_descriptor(&child_xml)))
+                        .unwrap_or_else(|| wrap_standalone_descriptor(&child_xml, &set_version)))
                 })
                 .or_else(|failure| match &state.origin {
                     Origin::Existing(initial_name) if initial_name == final_name => {
@@ -323,7 +325,8 @@ pub fn plan_typed_child_resources<G>(
                     MetaCollection::Forms => {
                         final_payload_directories.push(PathBuf::new());
                         final_payload_directories.push(PathBuf::from("Ext"));
-                        let content = (form_seed)(object_kind, object_name).into_bytes();
+                        let content =
+                            (form_seed)(object_kind, object_name, &set_version).into_bytes();
                         final_payload.push((PathBuf::from("Ext/Form.xml"), content));
                     }
                     MetaCollection::Templates => {
@@ -333,7 +336,7 @@ pub fn plan_typed_child_resources<G>(
                             .expect("a planned template child publishes its TemplateType");
                         final_payload.push((
                             PathBuf::from(typed_template_primary_path(template_type)),
-                            typed_template_initial_content(templates, template_type),
+                            typed_template_initial_content(templates, template_type, &set_version),
                         ));
                         if template_type == unica_metadata::validation_subject::MetadataTemplateType::HtmlDocument {
                             final_payload_directories.push(PathBuf::from("Ext/Template"));
@@ -579,6 +582,61 @@ fn typed_physical_collection(
     typed_child_storage_profile(collection).map(|profile| (profile.directory, profile.resource))
 }
 
+/// The child collections the observation checks, with the tag that names a
+/// child in the owner descriptor.
+const OBSERVED_CHILD_COLLECTIONS: [(MetaCollection, &str); 3] = [
+    (MetaCollection::Forms, "Form"),
+    (MetaCollection::Templates, "Template"),
+    (MetaCollection::Commands, "Command"),
+];
+
+/// The directories under the object directory that hold everything the
+/// observation reads besides the owner descriptor.
+pub fn observed_child_directories() -> impl Iterator<Item = &'static str> {
+    OBSERVED_CHILD_COLLECTIONS.iter().map(|(collection, _)| {
+        typed_child_storage_profile(*collection)
+            .expect("closed observed child collection has a storage profile")
+            .directory
+    })
+}
+
+pub use unica_metadata::child_resources::{TypedChildEntryKind, TypedChildResourceRead};
+
+struct DiscoveryChildResources<'a>(&'a dyn ProjectDiscoveryRead);
+
+impl TypedChildResourceRead for DiscoveryChildResources<'_> {
+    fn read_file(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+        unica_source_designer::read::read_bytes(self.0, path)
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        unica_source_designer::read::path_exists(self.0, path)
+    }
+
+    fn entries(
+        &self,
+        path: &Path,
+    ) -> std::io::Result<Vec<(std::ffi::OsString, TypedChildEntryKind)>> {
+        self.0
+            .read_entries(path)?
+            .map(|entry| {
+                let entry = entry?;
+                let file_type = entry.file_type()?;
+                let kind = if file_type.is_symlink() {
+                    TypedChildEntryKind::Link
+                } else if file_type.is_dir() {
+                    TypedChildEntryKind::Directory
+                } else if file_type.is_file() {
+                    TypedChildEntryKind::File
+                } else {
+                    TypedChildEntryKind::Other
+                };
+                Ok((entry.file_name(), kind))
+            })
+            .collect()
+    }
+}
+
 pub fn observe_typed_child_resources(
     reader: &dyn ProjectDiscoveryRead,
     descriptor_path: &Path,
@@ -587,6 +645,38 @@ pub fn observe_typed_child_resources(
     object_name: &str,
     owner_xml: &str,
 ) -> Result<TypedChildObservation, unica_metadata::request::MetaFailure> {
+    observe_typed_child_resources_with(
+        &DiscoveryChildResources(reader),
+        TypedChildObservationScope::Validation,
+        descriptor_path,
+        owner,
+        object_kind,
+        object_name,
+        owner_xml,
+    )
+}
+
+/// What an observation keeps besides its diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypedChildObservationScope {
+    /// The images and footprints a validation subject needs.
+    Validation,
+    /// Diagnostics only: every file is still read, but its content is
+    /// dropped once checked, unless the check itself needs it.
+    Diagnostics,
+}
+
+/// The same observation over any reader of the child resources.
+pub fn observe_typed_child_resources_with(
+    reader: &dyn TypedChildResourceRead,
+    scope: TypedChildObservationScope,
+    descriptor_path: &Path,
+    owner: &MetadataAddress,
+    object_kind: &str,
+    object_name: &str,
+    owner_xml: &str,
+) -> Result<TypedChildObservation, unica_metadata::request::MetaFailure> {
+    let keep_images = scope == TypedChildObservationScope::Validation;
     let document = Document::parse(owner_xml.trim_start_matches('\u{feff}')).map_err(|_| {
         unica_metadata::request::MetaFailure::from(
             crate::edit::typed_diagnostic(
@@ -613,11 +703,7 @@ pub fn observe_typed_child_resources(
 
     let object_dir = descriptor_path.with_extension("");
     let mut observation = TypedChildObservation::default();
-    for (collection, tag) in [
-        (MetaCollection::Forms, "Form"),
-        (MetaCollection::Templates, "Template"),
-        (MetaCollection::Commands, "Command"),
-    ] {
+    for (collection, tag) in OBSERVED_CHILD_COLLECTIONS {
         let profile = typed_child_storage_profile(collection)
             .expect("closed observed child collection has a storage profile");
         let collection_dir = object_dir.join(profile.directory);
@@ -641,7 +727,7 @@ pub fn observe_typed_child_resources(
             let descriptor = match profile.descriptor {
                 crate::edit::TypedChildDescriptorStorage::Standalone => {
                     let path = collection_dir.join(format!("{name}.xml"));
-                    match unica_source_designer::read::read_bytes(reader, &path) {
+                    match reader.read_file(&path) {
                         Ok(bytes) => bytes,
                         Err(_) => {
                             observation.diagnostics.push(
@@ -667,12 +753,14 @@ pub fn observe_typed_child_resources(
                 }
             };
 
-            observation.validation_resources.push(
-                unica_metadata::validation_subject::MetadataResourceImage {
-                    role: typed_child_role(collection, owner, &name),
-                    bytes: descriptor.clone(),
-                },
-            );
+            if keep_images {
+                observation.validation_resources.push(
+                    unica_metadata::validation_subject::MetadataResourceImage {
+                        role: typed_child_role(collection, owner, &name),
+                        bytes: descriptor.clone(),
+                    },
+                );
+            }
             let template_type = (collection == MetaCollection::Templates)
                 .then(|| typed_template_type_from_descriptor(&descriptor, &child))
                 .transpose();
@@ -685,28 +773,27 @@ pub fn observe_typed_child_resources(
             };
 
             let payload_root = collection_dir.join(&name);
-            let (payload, directories) =
-                if unica_source_designer::read::path_exists(reader, &payload_root) {
-                    match read_typed_child_tree(reader, &payload_root) {
-                        Ok(value) => value,
-                        Err(error) => {
-                            observation.diagnostics.push(
-                                crate::edit::typed_diagnostic(
-                                    MetaDiagnosticCode::ProviderUnavailable,
-                                    format!(
-                                        "typed child resource topology is unavailable: {child}: {}",
-                                        error.public_message()
-                                    ),
-                                    Some("resources.child.topology"),
-                                )
-                                .with_metadata_path(child.clone()),
-                            );
-                            continue;
-                        }
+            let (payload, directories) = if reader.exists(&payload_root) {
+                match read_child_tree(reader, &payload_root, keep_images) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        observation.diagnostics.push(
+                            crate::edit::typed_diagnostic(
+                                MetaDiagnosticCode::ProviderUnavailable,
+                                format!(
+                                    "typed child resource topology is unavailable: {child}: {}",
+                                    error.public_message()
+                                ),
+                                Some("resources.child.topology"),
+                            )
+                            .with_metadata_path(child.clone()),
+                        );
+                        continue;
                     }
-                } else {
-                    (Vec::new(), Vec::new())
-                };
+                }
+            } else {
+                (Vec::new(), Vec::new())
+            };
             // Заимствованного ребёнка платформа выгружает без своего
             // содержимого (`Form.xml`, `Template.xml`), если расширение его не
             // меняет. Наблюдение не требует у него файлов; доказать
@@ -774,6 +861,9 @@ pub fn observe_typed_child_resources(
             };
             let retained = footprint.retained.clone();
             observation.validation_footprints.push(footprint);
+            if !keep_images {
+                continue;
+            }
             for (relative, bytes) in payload {
                 let role = match typed_child_payload_role(
                     collection,
@@ -802,21 +892,26 @@ pub fn observe_typed_child_resources(
 pub fn typed_template_initial_content(
     templates: TemplateSeedEmitters,
     template_type: unica_metadata::validation_subject::MetadataTemplateType,
+    set_version: &str,
 ) -> Vec<u8> {
     let xml = match template_type {
         unica_metadata::validation_subject::MetadataTemplateType::SpreadsheetDocument => {
-            (templates.spreadsheet.0)()
+            unica_source_designer::layout::declare_format_namespaces(
+                (templates.spreadsheet.0)(),
+                set_version,
+            )
         }
         // Платформенная форма HTMLDocument: primary — дескриптор страниц
         // `<Help>` (extrnprops), сами страницы лежат в Ext/Template/*.html.
         // Снимаемый template.add писал сюда сырой HTML — typed-канал пишет
         // форму, которую закрепил валидатор по реальным дампам 8.3.27.
-        unica_metadata::validation_subject::MetadataTemplateType::HtmlDocument => (templates.html_descriptor)(
-            unica_source_designer::format_profile::ACTIVE_FORMAT_PROFILE.export_format,
-        ),
+        unica_metadata::validation_subject::MetadataTemplateType::HtmlDocument => (templates.html_descriptor)(set_version),
         unica_metadata::validation_subject::MetadataTemplateType::DataCompositionSchema => {
-            (templates.content_xml)("DataCompositionSchema", "")
-                .expect("closed template kind")
+            unica_source_designer::layout::declare_element_format_namespaces(
+                (templates.content_xml)("DataCompositionSchema", "").expect("closed template kind"),
+                "dcsset:settings",
+                set_version,
+            )
         }
         unica_metadata::validation_subject::MetadataTemplateType::TextDocument
         | unica_metadata::validation_subject::MetadataTemplateType::BinaryData
@@ -1064,20 +1159,17 @@ fn typed_child_logical_address(
         }
         _ => unreachable!(),
     };
-    MetadataAddress::parse(
-        PLATFORM_XML_8_3_27_FORMAT_2_20,
-        &format!("{object_kind}.{object_name}.{child_kind}.{name}"),
-    )
-    .map_err(|_| {
-        unica_metadata::request::MetaFailure::from(
-            crate::edit::typed_diagnostic(
-                MetaDiagnosticCode::ProviderUnavailable,
-                "typed child logical address cannot be represented",
-                Some("collection"),
+    MetadataAddress::parse_logical(&format!("{object_kind}.{object_name}.{child_kind}.{name}"))
+        .map_err(|_| {
+            unica_metadata::request::MetaFailure::from(
+                crate::edit::typed_diagnostic(
+                    MetaDiagnosticCode::ProviderUnavailable,
+                    "typed child logical address cannot be represented",
+                    Some("collection"),
+                )
+                .with_metadata_path(owner.clone()),
             )
-            .with_metadata_path(owner.clone()),
-        )
-    })
+        })
 }
 
 fn read_typed_child_file(
@@ -1101,11 +1193,24 @@ pub fn read_typed_child_tree(
     reader: &dyn ProjectDiscoveryRead,
     root: &Path,
 ) -> Result<TypedChildTree, TypedChildTreeError> {
+    read_child_tree(&DiscoveryChildResources(reader), root, true)
+}
+
+/// The payload tree of one child. Without `keep_content` each file is still
+/// read, but only the HTML template descriptor, which the footprint check
+/// parses, keeps its bytes.
+fn read_child_tree(
+    reader: &dyn TypedChildResourceRead,
+    root: &Path,
+    keep_content: bool,
+) -> Result<TypedChildTree, TypedChildTreeError> {
+    #[allow(clippy::too_many_arguments)]
     fn visit(
-        reader: &dyn ProjectDiscoveryRead,
+        reader: &dyn TypedChildResourceRead,
         root: &Path,
         current: &Path,
         depth: usize,
+        keep_content: bool,
         files: &mut Vec<(PathBuf, Vec<u8>)>,
         directories: &mut Vec<PathBuf>,
     ) -> Result<(), TypedChildTreeError> {
@@ -1113,37 +1218,50 @@ pub fn read_typed_child_tree(
             return Err(TypedChildTreeError::Unavailable);
         }
         let entries = reader
-            .read_entries(current)
+            .entries(current)
             .map_err(|_| TypedChildTreeError::Unavailable)?;
-        for entry in entries {
-            let entry = entry.map_err(|_| TypedChildTreeError::Unavailable)?;
-            let file_type = entry
-                .file_type()
-                .map_err(|_| TypedChildTreeError::Unavailable)?;
-            if file_type.is_symlink() {
-                return Err(TypedChildTreeError::SymbolicLink);
-            }
-            if file_type.is_dir() {
-                directories.push(entry.path().strip_prefix(root).unwrap().to_path_buf());
-                visit(reader, root, &entry.path(), depth + 1, files, directories)?;
-            } else if file_type.is_file() {
-                let path = entry.path();
-                let mut bytes = Vec::new();
-                reader
-                    .open_input(&path)
-                    .map_err(|_| TypedChildTreeError::Unavailable)?
-                    .read_to_end(&mut bytes)
-                    .map_err(|_| TypedChildTreeError::Unavailable)?;
-                files.push((path.strip_prefix(root).unwrap().to_path_buf(), bytes));
-            } else {
-                return Err(TypedChildTreeError::UnsupportedNode);
+        for (name, kind) in entries {
+            let path = current.join(name);
+            match kind {
+                TypedChildEntryKind::Link => return Err(TypedChildTreeError::SymbolicLink),
+                TypedChildEntryKind::Directory => {
+                    directories.push(path.strip_prefix(root).unwrap().to_path_buf());
+                    visit(
+                        reader,
+                        root,
+                        &path,
+                        depth + 1,
+                        keep_content,
+                        files,
+                        directories,
+                    )?;
+                }
+                TypedChildEntryKind::File => {
+                    let mut bytes = reader
+                        .read_file(&path)
+                        .map_err(|_| TypedChildTreeError::Unavailable)?;
+                    let relative = path.strip_prefix(root).unwrap().to_path_buf();
+                    if !keep_content && relative != Path::new("Ext/Template.xml") {
+                        bytes = Vec::new();
+                    }
+                    files.push((relative, bytes));
+                }
+                TypedChildEntryKind::Other => return Err(TypedChildTreeError::UnsupportedNode),
             }
         }
         Ok(())
     }
     let mut files = Vec::new();
     let mut directories = vec![PathBuf::new()];
-    visit(reader, root, root, 0, &mut files, &mut directories)?;
+    visit(
+        reader,
+        root,
+        root,
+        0,
+        keep_content,
+        &mut files,
+        &mut directories,
+    )?;
     files.sort_by(|left, right| left.0.cmp(&right.0));
     directories.sort();
     Ok((files, directories))
@@ -1154,6 +1272,7 @@ pub fn read_typed_child_tree(
 /// including literal LF/TAB in comments and multilingual text.
 fn new_template_descriptor_image(
     child_xml: &str,
+    set_version: &str,
 ) -> Result<Vec<u8>, unica_metadata::request::MetaFailure> {
     /// Append one template subtree, preserving leaf markup and validating structural gaps.
     fn append(
@@ -1210,7 +1329,7 @@ fn new_template_descriptor_image(
             Some("elements"),
         ))
     };
-    let wrapped = wrap_standalone_descriptor(child_xml);
+    let wrapped = wrap_standalone_descriptor(child_xml, set_version);
     let source = std::str::from_utf8(&wrapped).map_err(|_| invalid())?;
     let document = Document::parse(source).map_err(|_| invalid())?;
     let template = document
@@ -1219,8 +1338,9 @@ fn new_template_descriptor_image(
         .find(|node| node.has_tag_name(("http://v8.1c.ru/8.3/MDClasses", "Template")))
         .ok_or_else(invalid)?;
     let mut output = format!(
-        "\u{feff}<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<MetaDataObject {} version=\"2.20\">\r\n",
-        crate::template_catalog::meta_xmlns_decl()
+        "\u{feff}<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<MetaDataObject {} version=\"{}\">\r\n",
+        crate::template_catalog::meta_xmlns_decl(set_version),
+        set_version
     );
     append(source, template, 1, &mut output).ok_or_else(invalid)?;
     output.push_str("\r\n</MetaDataObject>");
@@ -1277,4 +1397,105 @@ pub type TypedChildTree = (Vec<(PathBuf, Vec<u8>)>, Vec<PathBuf>);
 // origin: #309
 // problem: неизвестно
 // on-reach: отказ ProviderUnavailable «typed child resource topology is unavailable»
-const TYPED_CHILD_TREE_MAX_DEPTH: usize = 64;
+pub const TYPED_CHILD_TREE_MAX_DEPTH: usize = 64;
+
+#[cfg(test)]
+mod export_format_tests {
+    use unica_metadata::validation_subject::MetadataTemplateType;
+    use unica_metadata::MetadataKind;
+
+    /// The first start tag named `element`, as written.
+    fn start_tag<'a>(xml: &'a str, element: &str) -> &'a str {
+        let start = xml.find(&format!("<{element} ")).unwrap();
+        &xml[start..start + xml[start..].find('>').unwrap()]
+    }
+
+    fn emitters() -> super::TemplateSeedEmitters {
+        super::TemplateSeedEmitters {
+            spreadsheet: crate::planner::TemplateSeedEmitter(|| {
+                include_str!("../../../tests/fixtures/formats/platform_xml/2.20/all_kinds/src/DataProcessors/Обработка/Templates/Макет/Ext/Template.xml")
+                .trim_start_matches('\u{feff}')
+                .to_owned()
+            }),
+            html_descriptor: |_| String::new(),
+            html_page: || "",
+            content_xml: |_, _| {
+                Ok(include_str!("../../../tests/fixtures/formats/platform_xml/2.20/all_kinds/src/DataProcessors/Обработка/Templates/СхемаКомпоновки/Ext/Template.xml")
+                .trim_start_matches('\u{feff}')
+                .to_owned())
+            },
+        }
+    }
+
+    fn initial(template_type: MetadataTemplateType, version: &str) -> String {
+        let bytes = super::typed_template_initial_content(emitters(), template_type, version);
+        String::from_utf8(bytes).unwrap()
+    }
+
+    /// rule: INV.SOURCE.WRITABLE-PROFILE
+    #[test]
+    fn a_new_template_declares_the_namespaces_of_its_set_format() {
+        for (version, mxl, dcs) in [
+            (
+                "2.20",
+                include_str!("../../../tests/fixtures/formats/platform_xml/2.20/all_kinds/src/DataProcessors/Обработка/Templates/Макет/Ext/Template.xml"),
+                include_str!("../../../tests/fixtures/formats/platform_xml/2.20/all_kinds/src/DataProcessors/Обработка/Templates/СхемаКомпоновки/Ext/Template.xml"),
+            ),
+            (
+                "2.21",
+                include_str!("../../../tests/fixtures/formats/platform_xml/2.21/all_kinds/src/DataProcessors/Обработка/Templates/Макет/Ext/Template.xml"),
+                include_str!("../../../tests/fixtures/formats/platform_xml/2.21/all_kinds/src/DataProcessors/Обработка/Templates/СхемаКомпоновки/Ext/Template.xml"),
+            ),
+            (
+                "2.22",
+                include_str!("../../../tests/fixtures/formats/platform_xml/2.22/all_kinds/src/DataProcessors/Обработка/Templates/Макет/Ext/Template.xml"),
+                include_str!("../../../tests/fixtures/formats/platform_xml/2.22/all_kinds/src/DataProcessors/Обработка/Templates/СхемаКомпоновки/Ext/Template.xml"),
+            ),
+        ] {
+            let spreadsheet = initial(MetadataTemplateType::SpreadsheetDocument, version);
+            assert_eq!(
+                start_tag(&spreadsheet, "document"),
+                start_tag(mxl, "document")
+            );
+            let schema = initial(MetadataTemplateType::DataCompositionSchema, version);
+            assert_eq!(
+                start_tag(&schema, "DataCompositionSchema"),
+                start_tag(dcs, "DataCompositionSchema")
+            );
+            assert_eq!(
+                start_tag(&schema, "dcsset:settings"),
+                start_tag(dcs, "dcsset:settings")
+            );
+        }
+    }
+
+    /// rule: INV.SOURCE.WRITABLE-PROFILE
+    #[test]
+    fn a_new_flowchart_declares_the_namespaces_of_its_set_format() {
+        for (version, corpus) in [
+            (
+                "2.20",
+                include_str!("../../../tests/fixtures/formats/platform_xml/2.20/all_kinds/src/BusinessProcesses/Approval/Ext/Flowchart.xml"),
+            ),
+            (
+                "2.21",
+                include_str!("../../../tests/fixtures/formats/platform_xml/2.21/all_kinds/src/BusinessProcesses/Approval/Ext/Flowchart.xml"),
+            ),
+            (
+                "2.22",
+                include_str!("../../../tests/fixtures/formats/platform_xml/2.22/all_kinds/src/BusinessProcesses/Approval/Ext/Flowchart.xml"),
+            ),
+        ] {
+            let files = crate::template_catalog::minimal_auxiliary_files(
+                MetadataKind::BusinessProcess,
+                version,
+            );
+            let (_, _, flowchart) = &files[0];
+            assert_eq!(
+                start_tag(flowchart, "GraphicalSchema"),
+                start_tag(corpus, "GraphicalSchema"),
+                "{version}"
+            );
+        }
+    }
+}

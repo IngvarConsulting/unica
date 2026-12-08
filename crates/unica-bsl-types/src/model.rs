@@ -37,6 +37,8 @@ pub type TypeId = String;
 pub struct Property {
     pub ru: String,
     pub en: String,
+    #[serde(default)]
+    pub description: Option<String>,
     /// Empty when the help names no type: unknown, not guessed.
     pub types: Vec<TypeRef>,
     pub read_only: bool,
@@ -47,6 +49,8 @@ pub struct Property {
 pub struct Method {
     pub ru: String,
     pub en: String,
+    #[serde(default)]
+    pub description: Option<String>,
     /// One per syntax variant, in the order of the help.
     pub variants: Vec<Signature>,
     pub contexts: Vec<Context>,

@@ -99,7 +99,7 @@ const AUTHORITY_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(2);
 // origin: коммит 33e880a19 (feat(d0): enforce independent receipt and task capacities)
 // problem: неизвестно
 // on-reach: старт рантайма завершается ошибкой срока
-const STARTUP_RECONCILIATION_TIMEOUT: Duration = Duration::from_secs(30);
+pub const STARTUP_RECONCILIATION_TIMEOUT: Duration = Duration::from_secs(30);
 
 // resource-limit: receipt.task-terminal-publication-timeout
 // class: deadline
@@ -158,7 +158,6 @@ const CUTOFF_HANDOFF_COMMIT_BUDGET: Duration = TASK_RECONCILIATION_BUDGET;
 // problem: Короткий бюджет вызывающего не должен объявлять начатую запись неопределённой и переводить демон в fail-stop.
 // on-reach: шаг хранилища продолжается до этого срока; короткий бюджет ограничивает только ожидание ответа
 // decision: закреплено правилом
-// decision-date: 2026-10-12
 // decision-source: arch/rules/runtime/receipt-store-fail-stop.md
 pub const DURABLE_STEP_BUDGET: Duration = TASK_RECONCILIATION_BUDGET;
 
@@ -212,7 +211,6 @@ const RETIREMENT_RETRY_INITIAL_DELAY_MS: u64 = 60_000;
 // problem: Неочищаемая запись должна стоить одну попытку за паузу, а не одну за каждый опрос.
 // on-reach: пауза перестаёт удваиваться; попытки продолжаются без ограничения числа
 // decision: закреплено правилом
-// decision-date: 2026-10-07
 // decision-source: arch/rules/runtime/task-retirement.md
 const RETIREMENT_RETRY_MAX_DELAY_MS: u64 = 3_600_000;
 
@@ -319,7 +317,7 @@ impl V5ActiveTaskCancellations {
                 "Task already owns an active cancellation token",
             ));
         }
-        let token = CancellationToken::new();
+        let token = CancellationToken::new().with_task_progress();
         tokens.insert(task_id, token.clone());
         Ok((
             token,
@@ -330,14 +328,17 @@ impl V5ActiveTaskCancellations {
         ))
     }
 
+    /// The cancel waits on the token's dispatch gate, which a process launch
+    /// holds while it joins its group: the registry is not locked meanwhile,
+    /// so reads of other Tasks and of this one go on.
     fn cancel(&self, task_id: unica_execution_contract::invocation::TaskId) {
-        if let Some(token) = self
+        let token = self
             .tokens
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&task_id)
-            .cloned()
-        {
+            .cloned();
+        if let Some(token) = token {
             token.cancel();
         }
     }
@@ -363,15 +364,32 @@ impl V5ActiveTaskCancellations {
             .is_empty()
     }
 
+    /// Fail-stop waits for nothing: interrupted work ends at once instead of
+    /// waiting for its own answer.
     fn cancel_all(&self) {
-        for token in self
+        let tokens: Vec<CancellationToken> = self
             .tokens
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .values()
-        {
-            token.cancel();
+            .cloned()
+            .collect();
+        for token in tokens {
+            token.cancel_now();
         }
+    }
+
+    /// Whether a process of the task was interrupted by its cancel and still
+    /// waits for its own answer.
+    fn awaits_interrupted_work(
+        &self,
+        task_id: unica_execution_contract::invocation::TaskId,
+    ) -> bool {
+        self.tokens
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&task_id)
+            .is_some_and(CancellationToken::awaits_interrupted_work)
     }
 }
 
@@ -525,11 +543,39 @@ fn task_outcome_after_cancel(
     cancel_requested: bool,
     authority: FactualOutcomeAuthority,
 ) -> ReceiptTerminalOutcome {
-    if cancel_requested && authority == FactualOutcomeAuthority::Cancellable {
+    let result = match &candidate {
+        ReceiptTerminalOutcome::Completed { result } => Some(result.as_ref()),
+        _ => None,
+    };
+    if cancel_requested && cancel_stands(result, authority) {
         ReceiptTerminalOutcome::Cancelled
     } else {
         candidate
     }
+}
+
+/// Whether a requested cancel is the outcome of the call: the work confirmed
+/// nothing else, or it confirmed only that an interrupted process answered
+/// and the call itself still refused as cancelled (a later command of the
+/// call did not answer the cancel).
+fn cancel_stands(
+    result: Option<&unica_execution_contract::invocation::DomainResult>,
+    authority: FactualOutcomeAuthority,
+) -> bool {
+    match authority {
+        FactualOutcomeAuthority::Cancellable => true,
+        FactualOutcomeAuthority::AnsweredInterrupt => result.is_some_and(is_cancel_refusal),
+        _ => false,
+    }
+}
+
+fn is_cancel_refusal(result: &unica_execution_contract::invocation::DomainResult) -> bool {
+    !result.ok
+        && result
+            .diagnostics
+            .first()
+            .and_then(|diagnostic| diagnostic["code"].as_str())
+            == Some("cancelled")
 }
 
 /// What the inline worker hands back to the session handler.
@@ -2462,7 +2508,7 @@ fn task_bound_matches_record(
     Ok(exact_projection || one_step_successor)
 }
 
-fn task_terminal_bound_matches_record(
+pub(crate) fn task_terminal_bound_matches_record(
     expected: &TaskTerminalBoundReceipt,
     record: &V5StoredInvocationRecord,
 ) -> Result<bool, V5TaskProjectionFailure> {
@@ -2482,7 +2528,7 @@ fn task_terminal_bound_matches_record(
         ))
 }
 
-fn task_retirement_pending_matches_record(
+pub(crate) fn task_retirement_pending_matches_record(
     expected: &TaskRetirementPendingReceipt,
     record: &V5StoredInvocationRecord,
 ) -> Result<bool, V5TaskProjectionFailure> {
@@ -5012,7 +5058,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
         }
         let result = prepared.execute(cancellation.clone());
         let authority = cancellation.factual_outcome_authority();
-        if cancellation.is_cancelled() && authority == FactualOutcomeAuthority::Cancellable {
+        if cancellation.is_cancelled() && cancel_stands(result.as_ref().ok(), authority) {
             // A stop the process asked for on fail-stop is no cancel the
             // client requested.
             if self.restart_required() {
@@ -6406,6 +6452,45 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
             }
             other => other,
         }
+        .map(|snapshot| self.with_live_cancel_wait(snapshot))
+    }
+
+    /// A working Task whose cancel was requested shows whether a process of
+    /// it was interrupted by that cancel and still works on until its own
+    /// answer. Live state of this daemon, never stored.
+    fn with_live_cancel_wait(
+        &self,
+        mut snapshot: response::V5DaemonTaskSnapshot,
+    ) -> response::V5DaemonTaskSnapshot {
+        if let response::V5DaemonTaskSnapshot::Working {
+            task_id,
+            cancel_requested: true,
+            awaits_interrupted_work,
+            ..
+        } = &mut snapshot
+        {
+            // A joined holder's reply carries the flag of the shared Task.
+            *awaits_interrupted_work |= self
+                .active_task_cancellations
+                .awaits_interrupted_work(*task_id);
+        }
+        if let response::V5DaemonTaskSnapshot::Working {
+            task_id, progress, ..
+        } = &mut snapshot
+        {
+            if let Some((revision, mut value)) = self
+                .active_task_cancellations
+                .tokens
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(task_id)
+                .and_then(CancellationToken::task_progress)
+            {
+                value["revision"] = serde_json::json!(revision);
+                *progress = Some(value);
+            }
+        }
+        snapshot
     }
 
     /// The Task id a lost-submit refusal names while its call is no Task:
@@ -6443,6 +6528,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
             }
             Ok(ReceiptState::DirectTerminalUnacked(receipt)) => Ok(terminal_task_snapshot(
                 TerminalSnapshotIdentity {
+                    choice_request: Some((key.tool(), key.normalized_arguments_hash().clone())),
                     task_id,
                     invocation_id: key.invocation_id(),
                     receipt_key_digest: digest.clone(),
@@ -6488,7 +6574,24 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
         {
             return Ok(task_store_snapshot(&record));
         }
-        let state = self.receipt_ledger.resolve_task(task_id, deadline)?;
+        self.hooks
+            .pause(V5PausePoint::BeforeTaskLedgerRead, deadline)?;
+        let state = match self.receipt_ledger.resolve_task(task_id, deadline) {
+            // The receipt row leaves the ledger only once its Task link stands
+            // (`complete_bound_task_handoff`): a Task missed by both reads moved
+            // in between and is read once more, not answered as unknown (#2992).
+            Err(ReceiptLedgerError::ReceiptNotFound) => {
+                return match self
+                    .task_projection
+                    .read_bound_task(task_id, deadline)
+                    .map_err(|failure| self.project_task_failure(failure))?
+                {
+                    Some(record) => Ok(task_store_snapshot(&record)),
+                    None => Err(ReceiptLedgerError::ReceiptNotFound),
+                };
+            }
+            other => other?,
+        };
         let receipt = match state {
             ReceiptState::TaskPromisedUnbound(receipt) => {
                 return Ok(queued_receipt_task_snapshot(
@@ -6547,6 +6650,12 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                     cancel_requested: common.8,
                     terminal_epoch_ms: receipt.terminal_epoch_ms(),
                     terminal_digest: receipt.terminal().digest().clone(),
+                    choice_request: result.human_choice.as_ref().map(|_| {
+                        (
+                            receipt.key().tool(),
+                            receipt.key().normalized_arguments_hash().clone(),
+                        )
+                    }),
                     result: result.clone(),
                 }
             }
@@ -6620,7 +6729,9 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
             deadline,
         )?;
         match reply {
-            ReceiptReply::Json(ReceiptResponse::Task { snapshot }) => Ok(snapshot),
+            ReceiptReply::Json(ReceiptResponse::Task { snapshot }) => {
+                Ok(self.with_live_cancel_wait(snapshot))
+            }
             _ => unreachable!("Task normalization preserves the reply envelope"),
         }
     }
@@ -7158,7 +7269,7 @@ fn queued_receipt_task_snapshot(
     }
 }
 
-fn receipt_state_task_snapshot(
+pub(crate) fn receipt_state_task_snapshot(
     state: ReceiptState,
 ) -> Result<response::V5DaemonTaskSnapshot, ReceiptLedgerError> {
     let receipt = match state {
@@ -7218,6 +7329,12 @@ fn receipt_state_task_snapshot(
             cancel_requested: common.8,
             terminal_epoch_ms: receipt.terminal_epoch_ms(),
             terminal_digest: receipt.terminal().digest().clone(),
+            choice_request: result.human_choice.as_ref().map(|_| {
+                (
+                    receipt.key().tool(),
+                    receipt.key().normalized_arguments_hash().clone(),
+                )
+            }),
             result: result.clone(),
         },
         ReceiptTerminalOutcome::Failed { reason } => response::V5DaemonTaskSnapshot::Failed {
@@ -7250,7 +7367,9 @@ fn receipt_state_task_snapshot(
     })
 }
 
-fn task_store_snapshot(record: &V5StoredInvocationRecord) -> response::V5DaemonTaskSnapshot {
+pub(crate) fn task_store_snapshot(
+    record: &V5StoredInvocationRecord,
+) -> response::V5DaemonTaskSnapshot {
     let common = (
         record.task_id,
         record.invocation_id,
@@ -7284,6 +7403,8 @@ fn task_store_snapshot(record: &V5StoredInvocationRecord) -> response::V5DaemonT
             poll_interval_ms: common.6,
             version: common.7,
             cancel_requested: common.8,
+            awaits_interrupted_work: false,
+            progress: None,
         },
         V5StoredTask::Completed {
             terminal_epoch_ms,
@@ -7301,6 +7422,10 @@ fn task_store_snapshot(record: &V5StoredInvocationRecord) -> response::V5DaemonT
             cancel_requested: common.8,
             terminal_epoch_ms: *terminal_epoch_ms,
             terminal_digest: terminal_digest.clone(),
+            choice_request: result
+                .human_choice
+                .as_ref()
+                .map(|_| (record.tool, record.normalized_arguments_hash.clone())),
             result: result.clone(),
         },
         V5StoredTask::Failed {
@@ -7382,6 +7507,10 @@ fn pending_reserved_response(receipt: &crate::receipt_ledger::ReservedReceipt) -
 
 /// Identity and times of a Task snapshot built from a terminal.
 struct TerminalSnapshotIdentity {
+    choice_request: Option<(
+        crate::receipt_ledger::V5ToolIdentity,
+        unica_execution_contract::invocation::NormalizedArgumentsHash,
+    )>,
     task_id: unica_execution_contract::invocation::TaskId,
     invocation_id: unica_execution_contract::invocation::InvocationId,
     receipt_key_digest: ReceiptKeyDigest,
@@ -7399,6 +7528,7 @@ fn terminal_task_snapshot(
     terminal: &crate::receipt_ledger::V5CanonicalTerminal,
 ) -> response::V5DaemonTaskSnapshot {
     let TerminalSnapshotIdentity {
+        choice_request,
         task_id,
         invocation_id,
         receipt_key_digest,
@@ -7424,6 +7554,7 @@ fn terminal_task_snapshot(
             cancel_requested,
             terminal_epoch_ms,
             terminal_digest,
+            choice_request: result.human_choice.as_ref().and(choice_request),
             result: result.clone(),
         },
         ReceiptTerminalOutcome::Failed { reason } => response::V5DaemonTaskSnapshot::Failed {
@@ -7469,6 +7600,7 @@ fn joined_task_snapshot(
             .expect("the canonical cancelled terminal has a fixed encoding");
         return terminal_task_snapshot(
             TerminalSnapshotIdentity {
+                choice_request: None,
                 task_id: holder.task_id,
                 invocation_id: holder.invocation_id,
                 receipt_key_digest: holder.receipt_key_digest.clone(),
