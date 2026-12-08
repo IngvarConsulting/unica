@@ -27,6 +27,7 @@ mod conditional_appearance;
 mod description_keys;
 mod dynamic_list;
 mod item_properties;
+mod runtime_properties;
 
 pub const FORM_V8_NS: &str = "http://v8.1c.ru/8.1/data/core";
 
@@ -1605,6 +1606,7 @@ pub fn parse_form_info_xml(
         Vec::new()
     };
     let event_evidence = form_event_evidence_from_root(root, platform_line);
+    let mut limits = Vec::new();
     Ok(FormInfoData {
         name: form_name,
         title: form_title,
@@ -1616,6 +1618,7 @@ pub fn parse_form_info_xml(
         support,
         support_details: None,
         properties,
+        runtime_properties: runtime_properties::read(root),
         events: event_evidence.events,
         auto_command_bar,
         command_bar_location,
@@ -1627,7 +1630,8 @@ pub fn parse_form_info_xml(
             .map(form_info_parameters)
             .unwrap_or_default(),
         commands: event_evidence.commands,
-        conditional_appearance: conditional_appearance::read(root),
+        conditional_appearance: conditional_appearance::read(root, &mut limits),
+        limits,
         event_context: event_evidence.context,
     })
 }

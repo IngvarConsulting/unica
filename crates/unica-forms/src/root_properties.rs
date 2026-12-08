@@ -264,6 +264,24 @@ pub const ROOT_PROPERTIES: &[RootProperty] = &[
     ),
 ];
 
+impl RootProperty {
+    /// Canonical view validates these values directly in Form.xml.
+    pub fn is_runtime_observed(&self) -> bool {
+        self.value == RootValue::Flag || RUNTIME_PROPERTY_NAMES.contains(&self.name)
+    }
+}
+
+/// Настройки поведения формы из профиля чтения.
+pub const RUNTIME_PROPERTY_NAMES: &[&str] = &[
+    "WindowOpeningMode",
+    "AutoSaveDataInSettings",
+    "AutoTitle",
+    "UseForFoldersAndItems",
+    "AutoTime",
+    "UsePostingMode",
+    "RepostOnWrite",
+];
+
 /// Позиция и описание свойства по имени элемента `Form.xml`.
 pub fn root_property(name: &str) -> Option<(usize, &'static RootProperty)> {
     ROOT_PROPERTIES

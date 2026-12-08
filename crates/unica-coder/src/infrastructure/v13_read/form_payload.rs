@@ -156,12 +156,7 @@ impl<'a> LogicalViewReadAuthority<'a> {
         self.verify_module_owner(&module_at, capability, admitted)?;
         let module = self.module_projection(&module_at, capability, admitted)?;
         let events = form_event_projections(&form_at, &data, &module)?;
-        let payload = serde_json::to_value(data.as_ref()).map_err(|error| {
-            ViewError::new(
-                RefusalCode::ProviderUnavailable,
-                format!("form payload serialization failed: {error}"),
-            )
-        })?;
+        let payload = crate::infrastructure::v13_read_port::form_payload_value(&data)?;
         crate::infrastructure::v13_read_projection::project_typed_payload_with_form_events(
             route, payload, &events,
         )

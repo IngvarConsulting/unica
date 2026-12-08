@@ -358,3 +358,25 @@ fn frontend_refuses_an_insecure_acl_even_with_private_posix_mode() {
 fn frontend_refuses_an_insecure_directory_acl_even_with_private_posix_mode() {
     super::endpoint_ownership::insecure_endpoint_is_refused(true, InsecureAccess::install_acl);
 }
+
+#[cfg(windows)]
+#[test]
+fn failed_acl_restore_preserves_the_primary_panic() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("endpoint");
+    std::fs::write(&path, b"fixture").unwrap();
+    let original = SecuritySnapshot::capture(&path);
+    let primary = std::panic::catch_unwind(|| {
+        let _guard = InsecureAccess {
+            path: path.clone(),
+            original,
+        };
+        std::fs::remove_file(&path).unwrap();
+        panic!("primary fixture failure");
+    })
+    .expect_err("the primary failure should unwind to the caller");
+    assert_eq!(
+        primary.downcast_ref::<&str>(),
+        Some(&"primary fixture failure")
+    );
+}

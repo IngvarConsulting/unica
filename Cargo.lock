@@ -3171,6 +3171,7 @@ dependencies = [
  "unica-metadata",
  "unica-metadata-designer",
  "unica-navigation",
+ "unica-network",
  "unica-operations",
  "unica-process",
  "unica-project-health",
