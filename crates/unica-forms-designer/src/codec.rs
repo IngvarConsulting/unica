@@ -26,6 +26,7 @@ mod command_properties;
 mod conditional_appearance;
 mod description_keys;
 mod dynamic_list;
+mod runtime_properties;
 
 pub const FORM_V8_NS: &str = "http://v8.1c.ru/8.1/data/core";
 
@@ -1379,6 +1380,11 @@ fn form_info_element(child: roxmltree::Node<'_, '_>) -> FormInfoElement {
     let mut binding_limits = Vec::new();
     let data_path = form_info_binding_property(child, "DataPath", &mut binding_limits);
     let command_name = form_info_binding_property(child, "CommandName", &mut binding_limits);
+    let vertical_stretch = if child.has_tag_name((FORM_LOGFORM_NS, "InputField")) {
+        form_validation_child_text(child, "VerticalStretch").and_then(|value| value.parse().ok())
+    } else {
+        None
+    };
     FormInfoElement {
         tag: form_element_tag(child),
         event_kind: FormElementKind::from_xml_tag(child.tag_name().name()),
@@ -1399,10 +1405,37 @@ fn form_info_element(child: roxmltree::Node<'_, '_>) -> FormInfoElement {
         visible: form_child_text(child, "Visible").as_deref() != Some("false"),
         enabled: form_child_text(child, "Enabled").as_deref() != Some("false"),
         read_only: form_child_text(child, "ReadOnly").as_deref() == Some("true"),
+        vertical_stretch,
         events: form_child(child, "Events")
             .map(form_info_events_section)
             .unwrap_or_default(),
         children: form_info_children(child),
+    }
+}
+
+pub(crate) fn form_columns<'a, 'input>(
+    attribute: roxmltree::Node<'a, 'input>,
+) -> Result<Option<roxmltree::Node<'a, 'input>>, unica_forms::FormColumnsIssue> {
+    use unica_forms::FormColumnsIssue;
+    let mut declarations = attribute
+        .children()
+        .filter(|node| node.has_tag_name("Columns"));
+    let Some(columns) = declarations.next() else {
+        return Ok(None);
+    };
+    if declarations.next().is_some() {
+        return Err(FormColumnsIssue::Duplicate);
+    }
+    if !columns.has_tag_name((FORM_LOGFORM_NS, "Columns")) {
+        return Err(FormColumnsIssue::ForeignNamespace);
+    }
+    match columns
+        .attribute(("http://www.w3.org/2001/XMLSchema-instance", "nil"))
+        .map(|value| value.trim_matches([' ', '\t', '\r', '\n']))
+    {
+        None | Some("0" | "false") => Ok(Some(columns)),
+        Some("1" | "true") => Err(FormColumnsIssue::Nil),
+        Some(_) => Err(FormColumnsIssue::InvalidNil),
     }
 }
 
@@ -1430,9 +1463,13 @@ fn form_info_attributes(attrs: roxmltree::Node<'_, '_>) -> Vec<FormInfoAttribute
             let main_table = (type_name.as_deref() == Some("DynamicList"))
                 .then(|| form_child(attr, "Settings").and_then(|s| form_child_text(s, "MainTable")))
                 .flatten();
+            let column_block = form_columns(attr);
+            let columns_issue = column_block.as_ref().err().copied();
             let columns = if matches!(type_name.as_deref(), Some("ValueTable") | Some("ValueTree"))
             {
-                form_child(attr, "Columns")
+                column_block
+                    .ok()
+                    .flatten()
                     .map(|columns| {
                         form_children(columns, "Column")
                             .into_iter()
@@ -1457,6 +1494,7 @@ fn form_info_attributes(attrs: roxmltree::Node<'_, '_>) -> Vec<FormInfoAttribute
                 is_main: form_child_text(attr, "MainAttribute").as_deref() == Some("true"),
                 main_table,
                 dynamic_list,
+                columns_issue,
                 columns,
             }
         })
@@ -1566,6 +1604,7 @@ pub fn parse_form_info_xml(
         Vec::new()
     };
     let event_evidence = form_event_evidence_from_root(root, platform_line);
+    let mut limits = Vec::new();
     Ok(FormInfoData {
         name: form_name,
         title: form_title,
@@ -1577,6 +1616,7 @@ pub fn parse_form_info_xml(
         support,
         support_details: None,
         properties,
+        runtime_properties: runtime_properties::read(root),
         events: event_evidence.events,
         auto_command_bar,
         command_bar_location,
@@ -1588,7 +1628,8 @@ pub fn parse_form_info_xml(
             .map(form_info_parameters)
             .unwrap_or_default(),
         commands: event_evidence.commands,
-        conditional_appearance: conditional_appearance::read(root),
+        conditional_appearance: conditional_appearance::read(root, &mut limits),
+        limits,
         event_context: event_evidence.context,
     })
 }
@@ -4104,7 +4145,21 @@ fn form_edit_plan_removals(
             }
         };
 
-        let range = xml_element_line_range(xml_text, target.range());
+        let child_items = target
+            .parent_element()
+            .expect("public item is in ChildItems");
+        let remove_container = child_items.parent_element() != Some(root)
+            && child_items.attributes().len() == 0
+            && child_items.children().all(|node| {
+                node == target
+                    || (node.is_text() && node.text().is_some_and(|text| text.trim().is_empty()))
+            });
+        let element = if remove_container {
+            child_items
+        } else {
+            target
+        };
+        let range = xml_element_line_range(xml_text, element.range());
         if let Some(existing) = planned
             .iter()
             .find(|existing: &&FormEditPlannedRemoval| ranges_overlap(&existing.range, &range))
@@ -6697,7 +6752,7 @@ fn form_validate_requested_text_document_bindings(
             .filter(|path| !path.is_empty())
             .ok_or_else(|| {
                 format!(
-                    "TextDocumentField '{name}' requires non-empty path bound to a TextDocument attribute"
+                    "TextDocumentField '{name}' requires non-empty path bound to a String or TextDocument attribute"
                 )
             })?;
         let path = strip_form_binding_prefixes(path);
@@ -6743,24 +6798,32 @@ fn form_validate_requested_text_document_bindings(
         let valid = attribute
             .and_then(|node| form_child(node, "Type"))
             .is_some_and(|type_node| {
-                let types = type_node
-                    .descendants()
-                    .filter(|node| node.has_tag_name((FORM_V8_NS, "Type")))
-                    .collect::<Vec<_>>();
-                !types.is_empty()
-                    && types.iter().all(|node| {
-                        node.text()
-                            .and_then(|value| value.trim().split_once(':'))
-                            .is_some_and(|(prefix, local)| {
-                                local == "TextDocument"
-                                    && node.lookup_namespace_uri(Some(prefix))
-                                        == Some("http://v8.1c.ru/8.1/data/txtedt")
-                            })
+                let mut atoms = type_node
+                    .children()
+                    .filter(|node| {
+                        node.tag_name().namespace() == Some(FORM_V8_NS)
+                            && matches!(node.tag_name().name(), "Type" | "TypeSet" | "TypeId")
                     })
+                    .map(|node| {
+                        if node.tag_name().name() != "Type" {
+                            return None;
+                        }
+                        let (prefix, local) = node.text()?.trim().split_once(':')?;
+                        let namespace = node.lookup_namespace_uri(Some(prefix))?;
+                        Some((namespace, local))
+                    });
+                let binding_type = atoms.next().flatten();
+                matches!(
+                    binding_type,
+                    Some(
+                        ("http://www.w3.org/2001/XMLSchema", "string")
+                            | ("http://v8.1c.ru/8.1/data/txtedt", "TextDocument")
+                    )
+                ) && atoms.all(|other| other == binding_type)
             });
         if !valid {
             return Err(format!(
-                "TextDocumentField '{name}' path '{path}' requires a TextDocument attribute"
+                "TextDocumentField '{name}' path '{path}' requires a String or TextDocument attribute"
             ));
         }
     }
@@ -8476,13 +8539,13 @@ pub fn emit_form_input(
     ] {
         emit_form_binding_path_property(lines, element, json_key, xml_tag, &inner);
     }
-    for (key, tag) in [
-        ("horizontalStretch", "HorizontalStretch"),
-        ("verticalStretch", "VerticalStretch"),
-    ] {
-        if element.get(key).and_then(Value::as_bool) == Some(true) {
-            lines.push(format!("{inner}<{tag}>true</{tag}>"));
-        }
+    if element.get("horizontalStretch").and_then(Value::as_bool) == Some(true) {
+        lines.push(format!(
+            "{inner}<HorizontalStretch>true</HorizontalStretch>"
+        ));
+    }
+    if let Some(value) = element.get("verticalStretch").and_then(Value::as_bool) {
+        lines.push(format!("{inner}<VerticalStretch>{value}</VerticalStretch>"));
     }
     if let Some(value) = element.get("horizontalAlign").and_then(Value::as_str) {
         lines.push(format!(

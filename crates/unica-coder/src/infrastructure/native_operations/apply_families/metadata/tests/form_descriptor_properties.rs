@@ -318,8 +318,7 @@ fn a_form_of_an_extension_changes_only_its_comment() {
     }
 }
 
-/// The workspace plans no metadata write in an external processor, so
-/// `props.set` is not an operation of its form descriptors.
+/// An external form descriptor has its own edit surface.
 #[test]
 fn a_form_of_an_external_processor_has_no_property_edit() {
     let processor = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(

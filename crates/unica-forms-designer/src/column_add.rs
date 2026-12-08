@@ -73,7 +73,11 @@ pub(crate) fn observed_value_table_type(attribute: Node<'_, '_>) -> Option<Strin
         .map(|()| "ValueTable".to_string())
 }
 
-fn emit(addition: &ColumnAddition, id: usize) -> Result<String, ColumnAddError> {
+fn emit(
+    addition: &ColumnAddition,
+    id: usize,
+    parent: Node<'_, '_>,
+) -> Result<String, ColumnAddError> {
     if !unica_xml_format::names::xml_ncname_is_valid(&addition.name)
         || addition.type_name.trim().is_empty()
     {
@@ -93,16 +97,20 @@ fn emit(addition: &ColumnAddition, id: usize) -> Result<String, ColumnAddError> 
     crate::codec::emit_form_type(&mut lines, &addition.type_name, "\t").map_err(invalid)?;
     let body = lines.join("\n");
     let mut opening = format!(
-        "<Column xmlns=\"{FORM}\" name=\"{}\" id=\"{id}\"",
+        "<Column name=\"{}\" id=\"{id}\"",
         unica_xml_format::text::escape_xml(&addition.name)
     );
+    if parent.lookup_namespace_uri(None) != Some(FORM) {
+        opening.push_str(&format!(" xmlns=\"{FORM}\""));
+    }
     for (prefix, uri) in crate::codec::form_edit_emitter_namespaces() {
-        if body.contains(&format!("{prefix}:")) {
+        if body.contains(&format!("{prefix}:"))
+            && parent.lookup_namespace_uri(Some(prefix)) != Some(uri)
+        {
             opening.push_str(&format!(" xmlns:{prefix}=\"{uri}\""));
         }
     }
     let rendered = format!("{opening}>\n{body}\n</Column>");
-    Document::parse(&rendered).map_err(|_| invalid("New column is not valid XML"))?;
     Ok(rendered)
 }
 
@@ -114,16 +122,46 @@ fn append(
 ) -> Result<(std::ops::Range<usize>, String), ColumnAddError> {
     let range = node.range();
     let fragment = &source[range.clone()];
+    let eol = if source.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let indent = crate::codec::form_edit_whitespace_indent_at(source, range.start);
+    let line_start = source[..range.start].rfind('\n').map_or(0, |pos| pos + 1);
+    let own_line = source[line_start..range.start]
+        .bytes()
+        .all(|b| matches!(b, b' ' | b'\t'));
+    let child_indent = format!("{indent}\t");
+    let lines = content
+        .lines()
+        .map(|line| format!("{child_indent}{line}"))
+        .collect::<Vec<_>>()
+        .join(eol);
     if fragment.ends_with("/>") {
         let name = fragment[1..]
             .split(|ch: char| ch.is_whitespace() || ch == '/' || ch == '>')
             .next()
             .ok_or_else(|| invalid("Malformed container"))?;
-        return Ok((range.end - 2..range.end, format!(">{content}</{name}>")));
+        let insertion = if own_line {
+            format!(">{eol}{lines}{eol}{indent}</{name}>")
+        } else {
+            format!(">{content}</{name}>")
+        };
+        return Ok((range.end - 2..range.end, insertion));
     }
     let closing = fragment
         .rfind("</")
         .ok_or_else(|| invalid("Container closing tag is missing"))?;
+    let close = range.start + closing;
+    let close_line = source[..close].rfind('\n').map_or(0, |pos| pos + 1);
+    if own_line
+        && source[close_line..close]
+            .bytes()
+            .all(|b| matches!(b, b' ' | b'\t'))
+    {
+        return Ok((close_line..close_line, format!("{lines}{eol}")));
+    }
     Ok((
         range.start + closing..range.start + closing,
         content.to_owned(),
@@ -161,7 +199,8 @@ pub(crate) fn apply(
         ));
     }
     verify_table(target)?;
-    let columns = child(target, "Columns")?;
+    let columns =
+        crate::codec::form_columns(target).map_err(|issue| invalid(issue.write_refusal()))?;
     let mut names = HashSet::new();
     let mut ids = HashSet::new();
     let mut max_id = 0usize;
@@ -206,13 +245,23 @@ pub(crate) fn apply(
         max_id = max_id
             .checked_add(1)
             .ok_or_else(|| invalid("Column id range is exhausted"))?;
-        rendered.push(emit(addition, max_id)?);
+        rendered.push(emit(addition, max_id, columns.unwrap_or(target))?);
     }
     let body = rendered.join("\n");
     let content = if columns.is_some() {
         body
     } else {
-        format!("<Columns xmlns=\"{FORM}\">\n{body}\n</Columns>")
+        let declaration = if target.lookup_namespace_uri(None) == Some(FORM) {
+            String::new()
+        } else {
+            format!(" xmlns=\"{FORM}\"")
+        };
+        let nested = body
+            .lines()
+            .map(|line| format!("\t{line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!("<Columns{declaration}>\n{nested}\n</Columns>")
     };
     let content = if source.contains("\r\n") {
         content.replace('\n', "\r\n")
@@ -221,7 +270,10 @@ pub(crate) fn apply(
     };
     let (range, replacement) = append(source, columns.unwrap_or(target), &content)?;
     drop(doc);
-    xml.replace_range(range.start + offset..range.end + offset, &replacement);
+    let mut updated = xml.clone();
+    updated.replace_range(range.start + offset..range.end + offset, &replacement);
+    Document::parse(&updated).map_err(|_| invalid("New column is not valid XML"))?;
+    *xml = updated;
     Ok(())
 }
 
@@ -242,6 +294,21 @@ mod tests {
         format!("\u{feff}<Form xmlns=\"{FORM}\" xmlns:v8=\"{CORE}\" xmlns:cfg=\"urn:conflicting\"><ChildItems><InputField id=\"2\"><DataPath>A.Old</DataPath></InputField></ChildItems>\r\n<Attributes>{attributes}</Attributes></Form>")
     }
     const OLD: &str = "<Column name=\"Old\" id=\"7\"><Type><v8:FutureType strange=\"true\">opaque</v8:FutureType></Type></Column>";
+
+    #[test]
+    fn first_column_matches_the_parent_indent_and_namespace_declarations() {
+        let xs = "http://www.w3.org/2001/XMLSchema";
+        let before = format!("<Form xmlns=\"{FORM}\" xmlns:v8=\"{CORE}\" xmlns:xs=\"{xs}\">\r\n\t<Attributes>\r\n\t\t<Attribute name=\"Rows\" id=\"1\">\r\n\t\t\t<Type><v8:Type>v8:ValueTable</v8:Type></Type>\r\n\t\t</Attribute>\r\n\t</Attributes>\r\n</Form>");
+        let column = ColumnAddition {
+            name: "Extra".into(),
+            type_name: "Boolean".into(),
+            title: None,
+        };
+        let mut after = before.clone();
+        apply(&mut after, "Rows", &[column]).unwrap();
+        let native = "\t\t\t<Columns>\r\n\t\t\t\t<Column name=\"Extra\" id=\"1\">\r\n\t\t\t\t\t<Type>\r\n\t\t\t\t\t\t<v8:Type>xs:boolean</v8:Type>\r\n\t\t\t\t\t</Type>\r\n\t\t\t\t</Column>\r\n\t\t\t</Columns>\r\n\t\t</Attribute>";
+        assert_eq!(after, before.replace("\t\t</Attribute>", native));
+    }
     #[test]
     fn observed_valuetable_type_resolves_only_a_valid_core_qname() {
         let plain = form(&table("Rows", ""));
@@ -321,15 +388,22 @@ mod tests {
         assert!(after.contains(OLD));
         assert!(after.starts_with('\u{feff}'));
         assert!(!after.replace("\r\n", "").contains('\n'));
+        let doc = Document::parse(before.trim_start_matches('\u{feff}')).unwrap();
+        let scope = doc.root_element();
         let expected = before.replacen(
             "</Columns>",
-            &(emit(&addition("NewA"), 8).unwrap().replace('\n', "\r\n") + "</Columns>"),
+            &(emit(&addition("NewA"), 8, scope)
+                .unwrap()
+                .replace('\n', "\r\n")
+                + "</Columns>"),
             1,
         );
         let expected = expected.replacen(
             "<Column name=\"Other\" id=\"2\"/></Columns>",
             &("<Column name=\"Other\" id=\"2\"/>".to_owned()
-                + &emit(&addition("NewB"), 3).unwrap().replace('\n', "\r\n")
+                + &emit(&addition("NewB"), 3, scope)
+                    .unwrap()
+                    .replace('\n', "\r\n")
                 + "</Columns>"),
             1,
         );

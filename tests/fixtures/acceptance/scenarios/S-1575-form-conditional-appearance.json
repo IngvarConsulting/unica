@@ -245,6 +245,37 @@
           "eq": "$capture.unchanged4"
         }
       ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:CommonForm.NilForm"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/limits",
+          "contains": "ConditionalAppearance: корень Form помечен xsi:nil или значение xsi:nil недопустимо"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:CommonForm.NilForm.Setting.ConditionalAppearance.Item.Rule1"
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "not_found: form conditional appearance setting was not found",
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "not_found"
+        }
+      ]
     }
   ]
 }

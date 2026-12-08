@@ -324,12 +324,31 @@ impl unica_operations::FamilyOperation for MetadataOperation {
             return crate::site::external_member_site(self, site.source().kind(), site.segments())
                 .is_some();
         }
+        if site.source().kind().is_external()
+            && matches!(
+                self,
+                Self::TemplateAdd | Self::TemplateSet | Self::TemplateRemove
+            )
+        {
+            return crate::site::external_template_owner(
+                self,
+                site.source().kind(),
+                site.segments(),
+            )
+            .is_some();
+        }
         self.applicability().matches(site)
     }
     fn accepts_source(self, source: unica_source_contract::context::SourceSetTraits) -> bool {
         if self.creates_source_root() {
             source.is_declared_platform_xml()
-        } else if self.edits_external_members() && source.kind().is_external() {
+        } else if source.kind().is_external()
+            && (self.edits_external_members()
+                || matches!(
+                    self,
+                    Self::TemplateAdd | Self::TemplateSet | Self::TemplateRemove
+                ))
+        {
             source.exact_writable_profile()
                 == Some(unica_source_contract::format_identity::INITIAL_DESIGNER_PROFILE)
         } else {
@@ -347,6 +366,17 @@ impl unica_operations::FamilyOperation for MetadataOperation {
         self,
         site: &unica_source_contract::context::OperationSite<'_>,
     ) -> Option<unica_operation_contract::OperationContract> {
+        if self == Self::TemplateAdd && site.source().kind().is_external() {
+            let mut contract = crate::contracts::metadata_template_add();
+            contract.target = "A named ExternalDataProcessor or ExternalReport in a Designer XML 2.20 source set.";
+            contract.notes = "Each item names a new template and its type. The initial synonym is derived from the name. Use template.set to change it after execution.";
+            return Some(contract);
+        }
+        if self == Self::TemplateSet && site.source().kind().is_external() {
+            let mut contract = crate::contracts::metadata_template_set();
+            contract.notes = "Changing the template type requires a template without resource files. Existing resources keep their type.";
+            return Some(contract);
+        }
         if self == Self::ExternalCreate
             && site.source().kind() == unica_source_contract::SourceSetKind::ExternalReport
         {

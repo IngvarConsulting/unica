@@ -1359,7 +1359,7 @@ pub(super) fn resolved_descriptor(
 
 fn validate_platform_xml_binding(
     binding: &ProviderRootBinding,
-    operation: &str,
+    descriptor: Option<unica_operations::OperationDescriptor>,
     op_index: usize,
 ) -> Result<(), ApplyPlanError> {
     let traits = crate::domain::apply::source_set_traits_of_source(
@@ -1367,9 +1367,7 @@ fn validate_platform_xml_binding(
         binding.source_format(),
         binding.source_profile(),
     );
-    let writes = crate::domain::apply::operation_registry()
-        .lookup(operation)
-        .is_none_or(|descriptor| descriptor.accepts_source(traits));
+    let writes = descriptor.is_none_or(|descriptor| descriptor.accepts_source(traits));
     if !writes {
         return Err(ApplyPlanError::new(
             ApplyPlanErrorKind::ProviderUnavailable,
@@ -1394,7 +1392,7 @@ fn refuse_misplaced_operation(
     else {
         return Ok(());
     };
-    validate_platform_xml_binding(binding, operation.name(), op_index)?;
+    validate_platform_xml_binding(binding, Some(descriptor), op_index)?;
     let traits = crate::domain::apply::source_set_traits_of_source(
         binding.source_kind(),
         binding.source_format(),
@@ -1527,7 +1525,7 @@ fn parse_family_operation(
     }
     let parsed = match descriptor.family() {
         OperationFamily::Metadata | OperationFamily::Properties => {
-            validate_platform_xml_binding(binding, operation.name(), op_index)?;
+            validate_platform_xml_binding(binding, Some(descriptor), op_index)?;
             let parsed = unica_metadata_designer::decode::parse_metadata_plan_operation_in(
                 Some(descriptor),
                 operation.name(),
@@ -1816,8 +1814,12 @@ pub fn staged_form_observation(
     if found.next().is_some() {
         return None;
     }
-    if !column {
-        return unica_forms::FormObservation::from_attribute_type(attribute.type_name.as_deref()?);
+    let table = unica_forms::FormObservation::from_attribute(
+        attribute.type_name.as_deref()?,
+        attribute.columns_issue,
+    )?;
+    if !column || attribute.columns_issue.is_some() {
+        return Some(table);
     }
     let mut columns = attribute
         .columns
@@ -2447,10 +2449,10 @@ fn plan_apply(
                     })
                     .collect::<Vec<_>>();
                 let authority = if binding.source_kind().is_external()
-                    && operations
-                        .iter()
-                        .all(|operation| operation.operation().edits_external_members())
-                {
+                    && operations.iter().all(|operation| {
+                        operation.operation().edits_external_members()
+                            || operation.operation().edits_external_template()
+                    }) {
                     admission.external_members_planning_authority(binding)?
                 } else {
                     admission.metadata_planning_authority(binding)?
@@ -2459,9 +2461,7 @@ fn plan_apply(
                     .with_removal_scan_observer(observe_removal_scan);
                 let planned = unica_metadata_designer::planner::plan_metadata_batch(
                     &source,
-                    unica_metadata_designer::planner::TemplateSeedEmitter(
-                        unica_templates_designer::mxl_root::empty_spreadsheet_document_xml,
-                    ),
+                    crate::infrastructure::native_operations::meta::template_seed_emitters(),
                     &mut staged.proposal(),
                     &authority,
                     &operations,
@@ -2478,7 +2478,7 @@ fn plan_apply(
                     })
                     .collect::<Vec<_>>();
                 let authority = if binding.source_kind().is_external() {
-                    admission.external_form_add_planning_authority(binding)?
+                    admission.external_form_planning_authority(binding)?
                 } else {
                     admission.form_resource_planning_authority(binding)?
                 };

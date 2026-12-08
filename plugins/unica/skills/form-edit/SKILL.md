@@ -56,6 +56,12 @@ allowed-tools:
 
 ### Формы по умолчанию
 
+Для внешней обработки или отчёта в Designer XML 2.20 открой
+`<владелец>.Can.form.set` и назначь собственную форму в нужном слоте.
+Пустая строка снимает назначение. Чтобы удалить форму, используй
+`<владелец>.Form.<Имя>.Can.form.remove`. Предпросмотр покажет правку
+регистрации и удаление файлов формы.
+
 `form.set` вызывается на владельце, например `main:Report.Продажи`.
 Собственная форма задаётся именем или её логическим адресом; пустая строка
 снимает назначение. Для четырёх слотов можно передать адрес существующей
@@ -332,9 +338,11 @@ Preview и apply возвращают одинаковую типизирова�
 `autoRefreshPeriod`, `choiceFoldersAndItems`, `restoreCurrentRow`,
 `showRoot`, `allowRootChoice`, `updateOnDataChange`,
 `allowGettingCurrentRowURL`) пишутся только с `_dynList: true`; кнопка
-принимает одну команду. Флаги поля ввода `clearButton`, `spinButton`,
-`dropListButton`, `markIncomplete`, `skipOnInput`, `horizontalStretch`,
-`verticalStretch` и `autofill` командной панели принимают только `true`:
+принимает одну команду. Для поля ввода `verticalStretch` принимает
+`true` и `false` и пишет явно заданное значение. `unica.view` возвращает
+это свойство, когда оно есть в XML. Флаги поля ввода `clearButton`,
+`spinButton`, `dropListButton`, `markIncomplete`, `skipOnInput`,
+`horizontalStretch` и `autofill` командной панели принимают только `true`:
 явный `false` платформа отличает от умолчания, а операция его пока
 не пишет.
 
@@ -375,8 +383,9 @@ DOM-свойство `Document` относится к выполнению 1С �
 
 Поле текстового документа задаётся в `item.add` через `name`,
 `type: "TextDocumentField"` и `path`. Путь должен вести к реквизиту формы
-типа `d5p1:TextDocument`; при необходимости сначала создайте реквизит через
-`attribute.add`. Внутренний ключ `textDoc` публичная операция отклоняет.
+типа `String` (`xs:string` в XML) или `d5p1:TextDocument`. При необходимости
+сначала создайте реквизит через `attribute.add`. Внутренний ключ `textDoc`
+публичная операция отклоняет.
 
 Поддержаны общие свойства размещения и оформления из контракта
 `<адрес формы>.Can.item.add`; `skipOnInput` и `editMode` не поддержаны.

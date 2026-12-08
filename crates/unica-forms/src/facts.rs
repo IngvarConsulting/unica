@@ -27,6 +27,9 @@ pub struct FormInfoData {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub support_details: Option<FormSupportDetails>,
     pub properties: Vec<FormInfoProperty>,
+    /// Observations for canonical view; the legacy form.info payload keeps its shape.
+    #[serde(skip)]
+    pub runtime_properties: FormRuntimeProperties,
     pub events: Vec<FormInfoEvent>,
     /// Items of the form's own command bar; empty when it has none or when
     /// `CommandBarLocation` is `None`.
@@ -39,6 +42,9 @@ pub struct FormInfoData {
     pub commands: Vec<FormInfoCommand>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conditional_appearance: Option<FormInfoConditionalAppearance>,
+    /// Observations withheld at the form root.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub limits: Vec<String>,
     /// Parsed semantic context retained for the hidden V13 event projector.
     /// V12 `form.info` keeps its established public JSON shape.
     #[serde(skip)]
@@ -96,6 +102,19 @@ pub struct FormInfoProperty {
     pub value: String,
 }
 
+#[derive(Debug, Default, Serialize)]
+pub struct FormRuntimeProperties {
+    pub values: BTreeMap<&'static str, FormRuntimePropertyValue>,
+    pub limits: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum FormRuntimePropertyValue {
+    Boolean(bool),
+    Choice(&'static str),
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FormInfoEvent {
@@ -132,6 +151,8 @@ pub struct FormInfoElement {
     pub visible: bool,
     pub enabled: bool,
     pub read_only: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vertical_stretch: Option<bool>,
     pub events: Vec<FormInfoEvent>,
     pub children: Vec<FormInfoElement>,
 }
@@ -158,6 +179,8 @@ pub struct FormInfoAttribute {
     /// Observed settings, present only for DynamicList attributes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dynamic_list: Option<FormInfoDynamicList>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub columns_issue: Option<crate::FormColumnsIssue>,
     /// Columns of a value table or tree; empty for every other type.
     pub columns: Vec<FormInfoColumn>,
 }
