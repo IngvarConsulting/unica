@@ -1,8 +1,8 @@
 use crate::application::v13::resolve::{ModuleLine, ResolvedLines};
-use crate::application::v13::source_text::{admit_text, ModuleText};
+use crate::application::v13::source_text::{admit_text, ModuleText, ModuleTextObservation};
 use unica_bsl::projection::{
     CommonModuleProperties, EventProjection, MethodProjection, ModuleProjectionSet,
-    RegionProjection,
+    RegionProjection, VariableProjection,
 };
 use unica_metadata::validation_subject::{MetadataChildProfile, MetadataTemplateType};
 use unica_metadata::{MetaDiagnosticCode, MetaDiagnosticSeverity, MetadataKind};
@@ -17,7 +17,9 @@ use crate::domain::node_view::{
 };
 
 use crate::infrastructure::event_sources::module_prefix as shared_module_prefix;
-use crate::infrastructure::event_sources::{resolve_event_source, LogicalEventSource};
+use crate::infrastructure::event_sources::{
+    resolve_event_source, resolve_event_source_for_form_evidence, LogicalEventSource,
+};
 use unica_bindings::events::{
     form_semantic_inputs, project_platform_event_from_projection,
     project_property_events_from_projection,
@@ -25,6 +27,7 @@ use unica_bindings::events::{
 use unica_bindings::projection::{
     project_module, FormEventBindingInput, ModuleProjectionRequest, PlatformEventWriteCapability,
 };
+use unica_source_designer::layout::metadata_kind;
 use unica_source_designer::module_layout::module_source_address as shared_module_source_address;
 
 use crate::infrastructure::logical_tree::{route_logical_address, LogicalReader, LogicalTreeRoute};
@@ -40,9 +43,9 @@ use std::sync::{Arc, Mutex};
 use unica_address::address::{AddressSegment, NodeKind, QualifiedAddress};
 use unica_address::module_routes::ModuleRole;
 use unica_address::module_routes::ModuleRouteKind;
+use unica_address::source_target::MetadataAddress;
 #[cfg(any(test, feature = "test-support"))]
 use unica_address::source_target::SourceTarget;
-use unica_address::source_target::{MetadataAddress, PLATFORM_XML_8_3_27_FORMAT_2_20};
 use unica_bsl::profile::{ModuleCapability, PlatformProfile};
 use unica_forms::facts::{FormEventEvidence, FormInfoData};
 use unica_refusal::{RefusalCode, RefusalDetail};
@@ -113,6 +116,9 @@ pub struct LogicalViewReadAuthority<'a> {
     deadline: ProviderDeadline,
     module_projections: Mutex<BTreeMap<ModuleProjectionCacheKey, Arc<ModuleProjectionSet>>>,
     configuration_payloads: Mutex<BTreeMap<RevisionCacheKey, Arc<Value>>>,
+    exchange_memberships:
+        Mutex<BTreeMap<RevisionCacheKey, Arc<exchange_membership::ExchangeMembership>>>,
+    registered_owner_names: Mutex<BTreeMap<RevisionCacheKey, Arc<RegisteredOwnerNames>>>,
     verified_owners: Mutex<BTreeSet<OwnerProofCacheKey>>,
     owner_evidence: Mutex<BTreeMap<OwnerProofCacheKey, Arc<PlatformXmlSourceSetOwnerEvidence>>>,
     verified_owner_edges: Mutex<BTreeSet<OwnerEdgeCacheKey>>,
@@ -144,6 +150,8 @@ struct RevisionCacheKey {
     revision: String,
 }
 
+type RegisteredOwnerNames = BTreeSet<(String, String)>;
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct OwnerProofCacheKey {
     revision: RevisionCacheKey,
@@ -157,11 +165,25 @@ struct OwnerEdgeCacheKey {
     child: String,
 }
 
+mod body_syntax_read;
 mod diagnostic_scope;
+mod editability_view;
+mod exchange_membership;
+pub(crate) use exchange_membership::ExchangeMembership;
+mod configuration_relations;
 mod form_payload;
+mod http_service_handler;
+mod method_doc;
 mod module_body_read;
+mod module_variables;
+mod notification_bindings;
+mod ordinary_interface;
+mod scheduled_job_handler;
 mod typed_payload_read;
 mod validation_input;
+mod web_service_handler;
+
+use module_variables::{find_variable, variable_node, variable_node_value};
 
 impl<'a> LogicalViewReadAuthority<'a> {
     #[cfg(any(test, feature = "test-support"))]
@@ -192,18 +214,83 @@ impl<'a> LogicalViewReadAuthority<'a> {
         self.profile
     }
 
+    /// The read profile is a fallback for external sources. Write discovery
+    /// requires the literal version from the actual artifact descriptors.
+    pub fn can_edit_external_code(
+        &self,
+        at: &QualifiedAddress,
+        format: &str,
+    ) -> Result<bool, ViewError> {
+        let module =
+            unica_bsl::input::code_projection(at).map_or_else(|| at.clone(), |(module, _)| module);
+        let Some(capability) = self.profile.module_capability(&module) else {
+            return Ok(false);
+        };
+        self.read.can_write_external_module(
+            &module_source_address(&module, capability)?,
+            capability.route_kind(),
+            None,
+            format,
+            &mut || self.read_checkpoint(),
+        )
+    }
+
+    pub fn can_implement_external_event(
+        &self,
+        at: &QualifiedAddress,
+        format: &str,
+    ) -> Result<bool, ViewError> {
+        let kind = self.read.source_set_kind();
+        let (module, form_xml) = if let Some(capability) = self.profile.module_prefix_capability(at)
+        {
+            let (module, _) = module_prefix(at, self.profile, capability)?;
+            (module, None)
+        } else {
+            let Ok(source) = resolve_event_source_for_form_evidence(
+                self.read.source_set(),
+                kind,
+                self.profile,
+                at,
+            ) else {
+                return Ok(false);
+            };
+            (source.module_at, Some(source.form_xml_relative))
+        };
+        let Some(capability) = self.profile.module_capability(&module) else {
+            return Ok(false);
+        };
+        self.read.can_write_external_module(
+            &module_source_address(&module, capability)?,
+            capability.route_kind(),
+            form_xml.as_deref(),
+            format,
+            &mut || self.read_checkpoint(),
+        )
+    }
+
+    pub fn external_member_add_availability(
+        &self,
+        name: &str,
+        format: &str,
+        check_attribute: bool,
+    ) -> Result<(bool, bool), ViewError> {
+        self.read
+            .external_member_add_availability(name, format, check_attribute, &mut || {
+                self.read_checkpoint()
+            })
+    }
+
     pub(crate) fn with_read_authority(
         cancellation: &'a CancellationToken,
         read: ProviderReadAuthority,
         profile: PlatformProfile,
         deadline: ProviderDeadline,
     ) -> Self {
-        Self::with_read_authority_and_registration_cache(
+        Self::over_artifacts(
             cancellation,
-            read,
+            read.with_artifacts(Arc::new(RegistrationCache::default())),
             profile,
             deadline,
-            Arc::new(RegistrationCache::default()),
         )
     }
 
@@ -214,13 +301,29 @@ impl<'a> LogicalViewReadAuthority<'a> {
         deadline: ProviderDeadline,
         registration_cache: Arc<RegistrationCache>,
     ) -> Self {
+        let read = read.with_artifacts(registration_cache);
+        // The actor's retained artifacts: the first read of the set starts
+        // proving its top-level descriptors in the background, so a branch
+        // opened next finds them retained.
+        read.start_owner_warmup();
+        Self::over_artifacts(cancellation, read, profile, deadline)
+    }
+
+    fn over_artifacts(
+        cancellation: &'a CancellationToken,
+        read: ProviderReadAuthority,
+        profile: PlatformProfile,
+        deadline: ProviderDeadline,
+    ) -> Self {
         Self {
             cancellation,
-            read: read.with_artifacts(registration_cache),
+            read,
             profile,
             deadline,
             module_projections: Mutex::new(BTreeMap::new()),
             configuration_payloads: Mutex::new(BTreeMap::new()),
+            exchange_memberships: Mutex::new(BTreeMap::new()),
+            registered_owner_names: Mutex::new(BTreeMap::new()),
             verified_owners: Mutex::new(BTreeSet::new()),
             owner_evidence: Mutex::new(BTreeMap::new()),
             verified_owner_edges: Mutex::new(BTreeSet::new()),
@@ -258,6 +361,40 @@ impl<'a> LogicalViewReadAuthority<'a> {
             ));
         }
         Ok(())
+    }
+
+    /// Prove exactly the requested descriptor and its registered owners.
+    pub fn resolve_nested_subsystem_path(
+        &self,
+        at: &QualifiedAddress,
+    ) -> Result<String, ViewError> {
+        let snapshot = self.snapshot(at)?;
+        let route = route_logical_address(at, self.profile)
+            .map_err(|error| ViewError::new(RefusalCode::NotFound, error.to_string()))?;
+        let target = route
+            .reader_metadata_path()
+            .filter(|_| {
+                route.reader() == LogicalReader::Subsystem && !route.nested_subsystems().is_empty()
+            })
+            .ok_or_else(|| {
+                ViewError::new(
+                    RefusalCode::NotFound,
+                    "address has no nested subsystem descriptor",
+                )
+            })?;
+        self.verify_registered_owner(target, &snapshot)?;
+        let path = self.read.registered_nested_subsystem_export_path(
+            target,
+            route.nested_subsystems(),
+            &mut || self.read_checkpoint(),
+        )?;
+        if self.exact_revision()? != snapshot.revision {
+            return Err(ViewError::new(
+                RefusalCode::StaleCursor,
+                "source revision changed during source location resolution",
+            ));
+        }
+        Ok(path)
     }
 
     /// Resolve can reuse the typed identity locator only after reading the
@@ -381,6 +518,15 @@ impl ViewReadAuthority for LogicalViewReadAuthority<'_> {
         at: &QualifiedAddress,
         admitted: &ViewSourceSnapshot,
     ) -> Result<Option<ModuleText>, ViewError> {
+        self.read_module_body(at, admitted)
+            .map(|observation| observation.map(|observation| observation.text))
+    }
+
+    fn read_module_body(
+        &self,
+        at: &QualifiedAddress,
+        admitted: &ViewSourceSnapshot,
+    ) -> Result<Option<ModuleTextObservation>, ViewError> {
         let route = route_logical_address(at, self.profile)
             .map_err(|error| ViewError::new(RefusalCode::NotFound, error.to_string()))?;
         if route.reader() != LogicalReader::Module {
@@ -404,22 +550,14 @@ impl ViewReadAuthority for LogicalViewReadAuthority<'_> {
             ));
         }
         self.verify_module_owner(&module_at, capability, admitted)?;
-        if capability.role() == ModuleRole::WebSocketClient {
-            return Err(ViewError::detailed(
-                RefusalDetail::ProviderAbsent,
-                "WebSocketClient source layout is not specified for platform profile 8.3.27",
-            ));
-        }
         let target = module_source_address(&module_at, capability)?;
-        let text = match at.line_range() {
-            Some(range) => self
-                .read
-                .module_text_range(&target, range, || self.read_checkpoint())?,
-            None => self
-                .read
-                .module_text_within_limit(&target, || self.read_checkpoint())?,
-        };
-        Ok(Some(text))
+        let (text, full) =
+            self.read
+                .module_text_with_syntax_input(&target, at.line_range(), || {
+                    self.read_checkpoint()
+                })?;
+        self.body_syntax_observation(&module_at, text, full)
+            .map(Some)
     }
 
     fn snapshot(&self, at: &QualifiedAddress) -> Result<ViewSourceSnapshot, ViewError> {
@@ -483,6 +621,16 @@ impl ViewReadAuthority for LogicalViewReadAuthority<'_> {
         }
         let route = route_logical_address(at, self.profile)
             .map_err(|error| ViewError::new(RefusalCode::NotFound, error.to_string()))?;
+        if let [interface] = at.segments() {
+            if interface.kind() == NodeKind::OrdinaryInterface {
+                return Ok(interface.name().map(|name| {
+                    format!(
+                        "{}/{name}.xml",
+                        unica_source_designer::layout::ORDINARY_INTERFACE_DIRECTORY
+                    )
+                }));
+            }
+        }
         if route.reader() == LogicalReader::Configuration {
             return Ok(matches!(
                 self.read.source_set_kind(),
@@ -507,9 +655,6 @@ impl ViewReadAuthority for LogicalViewReadAuthority<'_> {
         let Some(target) = route.reader_metadata_path() else {
             return Ok(None);
         };
-        if target.as_str().split('.').next() == Some(NodeKind::WebSocketClient.as_str()) {
-            return Ok(None);
-        }
         if !route.nested_subsystems().is_empty() {
             let resource =
                 (route.reader() == LogicalReader::Interface).then_some("CommandInterface.xml");
@@ -559,12 +704,6 @@ impl ViewReadAuthority for LogicalViewReadAuthority<'_> {
         Ok(Some(path))
     }
 
-    fn permits_identity_fallback(&self, at: &QualifiedAddress) -> bool {
-        self.profile
-            .module_capability(at)
-            .is_some_and(|capability| capability.role() == ModuleRole::WebSocketClient)
-    }
-
     fn read_exact(
         &self,
         at: &QualifiedAddress,
@@ -581,11 +720,35 @@ impl ViewReadAuthority for LogicalViewReadAuthority<'_> {
         }
         let route = route_logical_address(at, self.profile)
             .map_err(|error| ViewError::new(RefusalCode::NotFound, error.to_string()))?;
+        if let [interface] = at.segments() {
+            if interface.kind() == NodeKind::OrdinaryInterface {
+                let view = self.ordinary_interface_view(at, interface.name(), admitted)?;
+                if admitted.revision != self.exact_revision()? {
+                    return Err(ViewError::new(
+                        RefusalCode::StaleCursor,
+                        "source revision changed during ordinary application interface read",
+                    ));
+                }
+                return Ok(view);
+            }
+        }
+        if at.is_configuration_relation()
+            && self.read.source_set_kind() != SourceSetKind::Configuration
+        {
+            return Err(ViewError::new(
+                RefusalCode::NotFound,
+                "these references belong to a configuration",
+            ));
+        }
         let inherited = self.inherited_route_part(&route, admitted)?;
         let projected = if let Some((borrowing, resource)) = &inherited {
             project_inherited_part(&route, borrowing, resource)?
         } else if route.reader() == LogicalReader::Module {
             self.module_view(&route, admitted)?
+        } else if route.reader() == LogicalReader::Configuration
+            && self.read.source_set_kind() == SourceSetKind::Configuration
+        {
+            self.configuration_with_relations(&route, admitted)?
         } else if route.reader() == LogicalReader::Configuration
             && matches!(
                 self.read.source_set_kind(),
@@ -599,7 +762,7 @@ impl ViewReadAuthority for LogicalViewReadAuthority<'_> {
             crate::infrastructure::v13_read_projection::project_configuration_with_counts(
                 route.at(),
                 &streamed.payload,
-                &[],
+                &at.segments()[1..],
                 streamed.counts,
             )?
         } else if route.reader() == LogicalReader::Metadata
@@ -618,25 +781,27 @@ impl ViewReadAuthority for LogicalViewReadAuthority<'_> {
                 .ok_or_else(|| {
                     ViewError::new(RefusalCode::NotFound, "metadata branch kind is absent")
                 })?;
-            if matches!(
+            let (branch, registrations) = if matches!(
                 self.read.source_set_kind(),
                 SourceSetKind::Configuration | SourceSetKind::Extension
             ) && self.read.configuration_xml_requires_streaming()
             {
+                // The branch proves every member: their stamps come from one
+                // pass over the kind directory.
+                self.read.stamp_descriptors_by_directory();
                 let index = self.streamed_configuration_registration_index(admitted)?;
                 let names =
                     index.names_for_kind(branch_kind.as_str(), &|| self.read_checkpoint())?;
-                if branch_kind != NodeKind::WebSocketClient {
-                    for name in &names {
-                        let owner = MetadataAddress::parse(
-                            PLATFORM_XML_8_3_27_FORMAT_2_20,
-                            &format!("{}.{name}", branch_kind.as_str()),
-                        )
-                        .map_err(|error| {
-                            ViewError::detailed(RefusalDetail::SourceUnreadable, error.to_string())
-                        })?;
-                        self.verify_registered_owner(&owner, admitted)?;
-                    }
+                for name in &names {
+                    let owner =
+                        MetadataAddress::parse_logical(&format!("{}.{name}", branch_kind.as_str()))
+                            .map_err(|error| {
+                                ViewError::detailed(
+                                    RefusalDetail::SourceUnreadable,
+                                    error.to_string(),
+                                )
+                            })?;
+                    self.verify_registered_owner(&owner, admitted)?;
                 }
                 let support = self.member_support(
                     route.at().source_set(),
@@ -644,38 +809,42 @@ impl ViewReadAuthority for LogicalViewReadAuthority<'_> {
                     names.iter().map(String::as_str),
                     admitted,
                 )?;
-                crate::infrastructure::v13_read_projection::project_registered_metadata_branch_names(
+                let branch = crate::infrastructure::v13_read_projection::project_registered_metadata_branch_names(
                     route.at(),
                     &names,
                     support,
-                )?
+                )?;
+                (
+                    branch,
+                    exchange_membership::ExchangePlanRegistrations::Streamed(index),
+                )
             } else {
+                self.read.stamp_descriptors_by_directory();
                 let payload = self.configuration_payload(admitted)?;
-                if branch_kind != NodeKind::WebSocketClient {
-                    for item in payload
-                        .get("registeredObjects")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .filter(|item| {
-                            item.get("kind").and_then(Value::as_str) == Some(branch_kind.as_str())
-                        })
-                    {
-                        let name = item.get("name").and_then(Value::as_str).ok_or_else(|| {
-                            ViewError::detailed(
-                                RefusalDetail::SourceUnreadable,
-                                "registered metadata owner has no name",
-                            )
-                        })?;
-                        let owner = MetadataAddress::parse(
-                            PLATFORM_XML_8_3_27_FORMAT_2_20,
-                            &format!("{}.{name}", branch_kind.as_str()),
+                for item in payload
+                    .get("registeredObjects")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter(|item| {
+                        item.get("kind").and_then(Value::as_str) == Some(branch_kind.as_str())
+                    })
+                {
+                    let name = item.get("name").and_then(Value::as_str).ok_or_else(|| {
+                        ViewError::detailed(
+                            RefusalDetail::SourceUnreadable,
+                            "registered metadata owner has no name",
                         )
-                        .map_err(|error| {
-                            ViewError::detailed(RefusalDetail::SourceUnreadable, error.to_string())
-                        })?;
-                        self.verify_registered_owner(&owner, admitted)?;
-                    }
+                    })?;
+                    let owner =
+                        MetadataAddress::parse_logical(&format!("{}.{name}", branch_kind.as_str()))
+                            .map_err(|error| {
+                                ViewError::detailed(
+                                    RefusalDetail::SourceUnreadable,
+                                    error.to_string(),
+                                )
+                            })?;
+                    self.verify_registered_owner(&owner, admitted)?;
                 }
                 let names = payload
                     .get("registeredObjects")
@@ -688,50 +857,75 @@ impl ViewReadAuthority for LogicalViewReadAuthority<'_> {
                     .filter_map(|item| item.get("name").and_then(Value::as_str));
                 let support =
                     self.member_support(route.at().source_set(), branch_kind, names, admitted)?;
-                crate::infrastructure::v13_read_projection::project_registered_metadata_branch(
-                    route.at(),
-                    payload.as_ref(),
-                    support,
-                )?
-            }
+                let branch =
+                    crate::infrastructure::v13_read_projection::project_registered_metadata_branch(
+                        route.at(),
+                        payload.as_ref(),
+                        support,
+                    )?;
+                (
+                    branch,
+                    exchange_membership::ExchangePlanRegistrations::Bounded(payload),
+                )
+            };
+            self.with_exchange_membership(branch, branch_kind, &registrations, admitted)?
         } else if route.reader() == LogicalReader::Form {
             self.form_view(&route, admitted)?
         } else {
             let payload = self.typed_payload_for(&route, admitted)?;
+            let handler = payload.pointer("/details/details/method").cloned();
+            let projected = if at
+                .segments()
+                .first()
+                .is_some_and(|owner| owner.kind() == NodeKind::HttpService)
+            {
+                self.http_service_view(&route, payload, admitted)?
+            } else {
+                self.web_service_view(&route, payload, admitted)?
+            };
             let projected =
-                crate::infrastructure::v13_read_projection::project_typed_payload_for_source(
-                    &route,
-                    payload,
-                    self.read.source_set_kind(),
-                )?;
+                self.with_scheduled_job_handler(projected, at, handler.as_ref(), admitted)?;
             self.with_template_body_branches(projected, &route)?
         };
+        // Строка коллекции объектов верхнего уровня называет синоним и число
+        // подчинённых из `ChildObjects` дескриптора: по ней агент выбирает
+        // объект, не открывая каждый (#548).
         let projected = match projected {
             NodeViewData::Collection(collection)
-                if matches!(at.segments(), [root]
-                    if root.kind() == NodeKind::CommonModule && root.name().is_none()) =>
+                if route.reader() == LogicalReader::Metadata
+                    && route.reader_metadata_path().is_none()
+                    && matches!(at.segments(), [root]
+                        if root.name().is_none() && metadata_kind(root.kind().as_str()).is_some()) =>
             {
                 NodeViewData::Collection(collection.try_map_items(|mut row| {
                     let owner = row["at"].as_str().ok_or_else(|| {
                         ViewError::detailed(
                             RefusalDetail::SourceUnreadable,
-                            "common module row has no address",
+                            "metadata object row has no address",
                         )
                     })?;
                     let owner = QualifiedAddress::parse(owner).map_err(|error| {
                         ViewError::detailed(RefusalDetail::SourceUnreadable, error.to_string())
                     })?;
-                    let (synonym, limits) = match self.common_module_synonym(&owner) {
+                    let target =
+                        MetadataAddress::parse_logical(&owner.logical_path()).map_err(|error| {
+                            ViewError::detailed(RefusalDetail::SourceUnreadable, error.to_string())
+                        })?;
+                    let children = self
+                        .owner_evidence(&target, admitted)?
+                        .registrations()
+                        .count();
+                    let (synonym, limits) = match self.object_synonym(&owner) {
                         Ok(fact) => fact,
-                        Err(error) if error.detail() == Some(RefusalDetail::SourceUnreadable) => (
-                            None,
-                            vec![format!("common module Synonym is unreadable: {error}")],
-                        ),
+                        Err(error) if error.detail() == Some(RefusalDetail::SourceUnreadable) => {
+                            (None, vec![format!("Synonym is unreadable: {error}")])
+                        }
                         Err(error) => return Err(error),
                     };
                     if let Some(synonym) = synonym {
-                        row["props"] = json!({"synonym": synonym});
+                        row["props"]["synonym"] = synonym;
                     }
+                    row["props"]["children"] = json!(children);
                     if !limits.is_empty() {
                         row["limits"] = json!(limits);
                     }
@@ -847,11 +1041,10 @@ impl LogicalViewReadAuthority<'_> {
         let Some(name) = owner.name() else {
             return Ok(());
         };
-        let target = MetadataAddress::parse(
-            PLATFORM_XML_8_3_27_FORMAT_2_20,
-            &format!("{}.{name}", owner.kind().as_str()),
-        )
-        .map_err(|error| ViewError::detailed(RefusalDetail::SourceUnreadable, error.to_string()))?;
+        let target = MetadataAddress::parse_logical(&format!("{}.{name}", owner.kind().as_str()))
+            .map_err(|error| {
+            ViewError::detailed(RefusalDetail::SourceUnreadable, error.to_string())
+        })?;
         self.verify_registered_owner(&target, admitted)
     }
 
@@ -920,9 +1113,9 @@ impl LogicalViewReadAuthority<'_> {
             }
             _ => return Ok(projected),
         };
-        let child = MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, &child_text).map_err(
-            |error| ViewError::detailed(RefusalDetail::SourceUnreadable, error.to_string()),
-        )?;
+        let child = MetadataAddress::parse_logical(&child_text).map_err(|error| {
+            ViewError::detailed(RefusalDetail::SourceUnreadable, error.to_string())
+        })?;
         let mut projected = projected;
         let profile = self.read.metadata_child_profile(&child);
         let format = match &profile {
@@ -1037,22 +1230,7 @@ impl LogicalViewReadAuthority<'_> {
         else {
             return Ok(projected);
         };
-        if let Some(owner) = parent
-            .segments()
-            .first()
-            .filter(|owner| owner.kind() == NodeKind::WebSocketClient)
-        {
-            self.ensure_owner_registered_parts(
-                NodeKind::WebSocketClient.as_str(),
-                owner.name().ok_or_else(|| {
-                    ViewError::new(
-                        RefusalCode::NotFound,
-                        "WebSocketClient owner name is absent",
-                    )
-                })?,
-                admitted,
-            )?;
-        } else if let Some(owner) = module_branch_owner_address(parent)? {
+        if let Some(owner) = module_branch_owner_address(parent)? {
             self.verify_registered_module_owner(&owner, admitted)?;
         }
         Ok(projected.with_branch(branch))
@@ -1153,31 +1331,9 @@ fn module_branch_owner(branch: &QualifiedAddress) -> Result<Option<MetadataAddre
         ));
     }
     let logical = render_segments(&segments[..segments.len() - 1]);
-    MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, &logical)
+    MetadataAddress::parse_logical(&logical)
         .map(Some)
         .map_err(|error| ViewError::detailed(RefusalDetail::SourceUnreadable, error.to_string()))
-}
-
-fn identity_only_metadata_payload(kind: &str, name: &str) -> Value {
-    json!({
-        "name": name,
-        "kind": kind,
-        "support": {"state": "not_supported"},
-        "properties": {},
-        "declarations": {},
-        "relations": {},
-        "collections": {
-            "attributes": [],
-            "tabularSections": [],
-            "dimensions": [],
-            "resources": [],
-            "enumValues": [],
-            "columns": [],
-            "forms": [],
-            "templates": [],
-            "commands": []
-        }
-    })
 }
 
 fn module_branch_owner_address(
@@ -1189,7 +1345,7 @@ fn module_branch_owner_address(
     ) {
         return Ok(None);
     }
-    MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, &parent.logical_path())
+    MetadataAddress::parse_logical(&parent.logical_path())
         .map(Some)
         .map_err(|error| ViewError::detailed(RefusalDetail::SourceUnreadable, error.to_string()))
 }
@@ -1200,10 +1356,9 @@ fn module_owner_address(
 ) -> Result<MetadataAddress, ViewError> {
     let segments = module_at.segments();
     if capability.role() == ModuleRole::Common {
-        return MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, &module_at.logical_path())
-            .map_err(|error| {
-                ViewError::detailed(RefusalDetail::SourceUnreadable, error.to_string())
-            });
+        return MetadataAddress::parse_logical(&module_at.logical_path()).map_err(|error| {
+            ViewError::detailed(RefusalDetail::SourceUnreadable, error.to_string())
+        });
     }
     let terminal = segments.last().ok_or_else(|| {
         ViewError::new(
@@ -1218,7 +1373,7 @@ fn module_owner_address(
         ));
     }
     let logical = render_segments(&segments[..segments.len() - 1]);
-    MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, &logical)
+    MetadataAddress::parse_logical(&logical)
         .map_err(|error| ViewError::detailed(RefusalDetail::SourceUnreadable, error.to_string()))
 }
 
@@ -1445,6 +1600,7 @@ fn module_projection_view(
     requested: &QualifiedAddress,
     prefix_len: usize,
     projections: &ModuleProjectionSet,
+    bindings: BTreeMap<String, Vec<Value>>,
 ) -> Result<NodeViewData, ViewError> {
     let unknown = projections
         .summary()
@@ -1452,9 +1608,8 @@ fn module_projection_view(
         .common_module
         .as_ref()
         .is_some_and(|common| !common.execution_environment_known());
-    let view = module_projection_view_data(requested, prefix_len, projections)?;
-    // `null` в контекстах — ответ «неизвестно»; предел называет причину на
-    // уровне узла, чтобы её видел и тот, кто контексты не читает (#1364).
+    let view = module_projection_view_data(requested, prefix_len, projections, bindings)?;
+    // Предел сообщает, что для заимствованного модуля известны не все флаги среды.
     Ok(if unknown {
         view.with_limit(UNKNOWN_CONTEXTS_LIMIT)
     } else {
@@ -1466,6 +1621,7 @@ fn module_projection_view_data(
     requested: &QualifiedAddress,
     prefix_len: usize,
     projections: &ModuleProjectionSet,
+    bindings: BTreeMap<String, Vec<Value>>,
 ) -> Result<NodeViewData, ViewError> {
     let suffix = &requested.segments()[prefix_len..];
     if suffix.is_empty() {
@@ -1490,7 +1646,7 @@ fn module_projection_view_data(
     if (branch == NodeKind::Method && suffix.len() > 2)
         || (matches!(
             branch,
-            NodeKind::Interface | NodeKind::Event | NodeKind::Compilation | NodeKind::Body
+            NodeKind::Interface | NodeKind::Event | NodeKind::Body | NodeKind::Variable
         ) && suffix.len() > 1)
     {
         return Err(ViewError::new(
@@ -1499,20 +1655,45 @@ fn module_projection_view_data(
         ));
     }
     match (branch, suffix[0].name(), suffix.get(1)) {
+        (NodeKind::Variable, None, None) => module_collection(
+            requested,
+            NodeKind::Variable,
+            projections
+                .variables()
+                .iter()
+                .map(variable_node_value)
+                .collect(),
+        ),
+        (NodeKind::Variable, Some(name), None) => {
+            let variable = find_variable(projections, name)?;
+            Ok(NodeViewData::Node(variable_node(variable)))
+        }
         (NodeKind::Method, None, None) => module_collection(
             requested,
             NodeKind::Method,
             projections
                 .methods()
                 .iter()
-                .map(method_node_value)
+                .map(|method| {
+                    method_node_value(
+                        method,
+                        bindings.get(&method.at).map_or(0, Vec::len),
+                        notification_bindings::can_receive(projections, method),
+                    )
+                })
                 .collect(),
         ),
         (NodeKind::Method, Some(name), None) => projections
             .methods()
             .iter()
             .find(|method| method.name == name)
-            .map(method_node)
+            .map(|method| {
+                method_node(
+                    method,
+                    bindings.get(&method.at).map_or(0, Vec::len),
+                    notification_bindings::can_receive(projections, method),
+                )
+            })
             .map(NodeViewData::Node)
             .ok_or_else(|| {
                 ViewError::new(
@@ -1528,21 +1709,8 @@ fn module_projection_view_data(
                 requested,
                 projections.method_text(method),
                 method.text_from_line,
+                projections.source_text(),
             )
-        }
-        (NodeKind::Method, Some(name), Some(detail))
-            if detail.name().is_none() && detail.kind() == NodeKind::Compilation =>
-        {
-            let method = find_method(projections, name)?;
-            let from = method.body_from_line.saturating_sub(1);
-            let to = method.body_to_line.saturating_add(1);
-            let items = projections
-                .compilation()
-                .iter()
-                .filter(|range| range.from_line <= to && range.to_line >= from)
-                .map(|range| serde_json::to_value(range).unwrap_or(Value::Null))
-                .collect();
-            module_collection(requested, NodeKind::Compilation, items)
         }
         (NodeKind::Region, None, None) => module_collection(
             requested,
@@ -1557,11 +1725,12 @@ fn module_projection_view_data(
             let region = projections
                 .region(&requested.to_string())
                 .map_err(|error| ViewError::new(RefusalCode::NotFound, error.to_string()))?;
-            Ok(NodeViewData::Node(region_node(requested, region)))
+            Ok(NodeViewData::Collection(region_contents(
+                requested,
+                region,
+                projections.methods(),
+            )))
         }
-        // Срез `Public`/`Library`/`Override` — элемент без адреса: у
-        // `Interface` нет имени, и `…Interface.Public` грамматика отвергает.
-        // Адресуются методы среза (#1467).
         (NodeKind::Interface, None, None) => module_collection(
             requested,
             NodeKind::Interface,
@@ -1570,15 +1739,41 @@ fn module_projection_view_data(
                 .iter()
                 .map(|interface| {
                     json!({
+                        "at": format!("{requested}.{}", interface.interface.as_str()),
                         "kind": NodeKind::Interface.as_str(),
                         "name": interface.interface.as_str(),
-                        "addressable": false,
                         "interface": interface.interface,
+                        "count": interface.methods.len(),
                         "methods": interface.methods,
                     })
                 })
                 .collect(),
         ),
+        (NodeKind::Interface, Some(name), None) => {
+            let interface = projections
+                .interfaces()
+                .iter()
+                .find(|interface| interface.interface.as_str() == name)
+                .ok_or_else(|| {
+                    ViewError::new(
+                        RefusalCode::NotFound,
+                        format!("module interface slice `{name}` was not found"),
+                    )
+                })?;
+            Ok(NodeViewData::Collection(CollectionView::new(
+                NodeView::new(
+                    requested.to_string(),
+                    NodeKind::Interface.as_str(),
+                    name,
+                    Map::new(),
+                ),
+                interface
+                    .methods
+                    .iter()
+                    .map(|at| json!({"at": at, "kind": NodeKind::Method.as_str()}))
+                    .collect(),
+            )))
+        }
         (NodeKind::Event, None, None) => module_collection(
             requested,
             NodeKind::Event,
@@ -1596,16 +1791,12 @@ fn module_projection_view_data(
                     format!("event `{name}` was not found"),
                 )
             }),
-        (NodeKind::Compilation, None, None) => module_collection(
+        (NodeKind::Body, None, None) => module_text(
             requested,
-            NodeKind::Compilation,
-            projections
-                .compilation()
-                .iter()
-                .map(|range| serde_json::to_value(range).unwrap_or(Value::Null))
-                .collect(),
+            projections.source_text(),
+            1,
+            projections.source_text(),
         ),
-        (NodeKind::Body, None, None) => module_text(requested, projections.source_text(), 1),
         _ => Err(ViewError::new(
             RefusalCode::NotFound,
             "module projection suffix is not available",
@@ -1618,6 +1809,7 @@ fn module_text(
     requested: &QualifiedAddress,
     text: &str,
     first_line: usize,
+    module_source: &str,
 ) -> Result<NodeViewData, ViewError> {
     let count = text.lines().count();
     let (from, to) = requested.line_range().map_or(
@@ -1648,31 +1840,42 @@ fn module_text(
     } else {
         text
     };
-    let text = if admit_text(text).is_ok() {
-        SourceText::Whole(text.to_string())
+    let (text, revision) = if admit_text(text).is_ok() {
+        (
+            SourceText::Whole(text.to_string()),
+            Some(unica_source_contract::read::module_text_revision(
+                module_source.as_bytes(),
+            )),
+        )
     } else {
-        SourceText::Oversized {
-            bytes: text.len() as u64,
-            prefix: unica_execution_contract::source_text_budget::complete_prefix(
-                text,
-                unica_bootstrap::MAX_RESPONSE_BUDGET,
-            )
-            .to_string(),
-        }
+        (
+            SourceText::Oversized {
+                bytes: text.len() as u64,
+                prefix: unica_execution_contract::source_text_budget::complete_prefix(
+                    text,
+                    unica_bootstrap::MAX_RESPONSE_BUDGET,
+                )
+                .to_string(),
+            },
+            None,
+        )
     };
-    Ok(NodeViewData::Text(TextView::new(
-        NodeView::new(
-            requested.to_string(),
-            NodeKind::Body.as_str(),
-            NodeKind::Body.as_str(),
-            Map::new(),
-        ),
-        SourceText::Window {
-            text: Box::new(text),
-            from,
-            to,
-        },
-    )))
+    Ok(NodeViewData::Text(
+        TextView::new(
+            NodeView::new(
+                requested.to_string(),
+                NodeKind::Body.as_str(),
+                NodeKind::Body.as_str(),
+                Map::new(),
+            ),
+            SourceText::Window {
+                text: Box::new(text),
+                from,
+                to,
+            },
+        )
+        .with_revision(revision),
+    ))
 }
 
 fn selected_lines(at: &QualifiedAddress, full: ResolvedLines) -> Result<ResolvedLines, ViewError> {
@@ -1733,20 +1936,29 @@ fn find_method<'a>(
         })
 }
 
-fn method_node(method: &MethodProjection) -> NodeView {
+fn method_node(method: &MethodProjection, binding_count: usize, notify: bool) -> NodeView {
     let mut props = Map::from_iter([
         ("signature".to_string(), json!(method.signature)),
         ("methodKind".to_string(), json!(method.method_kind)),
         ("export".to_string(), json!(method.export)),
-        ("compile".to_string(), json!(method.compile)),
         // Область называет свои строки; метод называет строки своего текста
         // `Body` — от документирующего комментария до строки окончания.
         // Это координата внутри модуля, а не физическая раскладка.
         ("line".to_string(), json!(method.text_from_line)),
         ("endLine".to_string(), json!(method.to_line)),
+        (
+            "declarationLine".to_string(),
+            json!(method.declaration_line),
+        ),
     ]);
+    if let Some(column) = method.name_column {
+        props.insert("nameColumn".to_string(), json!(column));
+    }
     if let Some(doc) = &method.doc {
         props.insert("doc".to_string(), json!(doc));
+        // Поля комментария идут рядом с его текстом, а не вместо него:
+        // нестандартный комментарий доходит без потерь.
+        props.insert("docFields".to_string(), method_doc::doc_fields(doc));
     }
     if !method.handles.is_empty() {
         props.insert("handles".to_string(), json!(method.handles));
@@ -1758,17 +1970,24 @@ fn method_node(method: &MethodProjection) -> NodeView {
     if let Some(area) = method.area {
         props.insert("area".to_string(), json!(area));
     }
-    NodeView::new(&method.at, NodeKind::Method.as_str(), &method.name, props).with_branches(vec![
-        BranchRef::new(
-            format!("{}.Compilation", method.at),
-            method.compilation_count,
-        ),
-        BranchRef::new(format!("{}.Body", method.at), method.text_line_count()),
-    ])
+    let mut branches = vec![BranchRef::new(
+        format!("{}.Body", method.at),
+        method.text_line_count(),
+    )];
+    if notify {
+        branches.push(BranchRef::uncounted(format!("{}.Binding", method.at)));
+    } else if binding_count > 0 {
+        branches.push(BranchRef::new(
+            format!("{}.Binding", method.at),
+            binding_count,
+        ));
+    }
+    NodeView::new(&method.at, NodeKind::Method.as_str(), &method.name, props)
+        .with_branches(branches)
 }
 
-fn method_node_value(method: &MethodProjection) -> Value {
-    serde_json::to_value(method_node(method)).unwrap_or(Value::Null)
+fn method_node_value(method: &MethodProjection, binding_count: usize, notify: bool) -> Value {
+    serde_json::to_value(method_node(method, binding_count, notify)).unwrap_or(Value::Null)
 }
 
 fn region_node(requested: &QualifiedAddress, region: &RegionProjection) -> NodeView {
@@ -1783,6 +2002,36 @@ fn region_node(requested: &QualifiedAddress, region: &RegionProjection) -> NodeV
             ("children".to_string(), json!(region.children)),
         ]),
     )
+}
+
+fn region_contents(
+    requested: &QualifiedAddress,
+    region: &RegionProjection,
+    methods: &[MethodProjection],
+) -> CollectionView {
+    let mut items = region
+        .children
+        .iter()
+        .map(|at| json!({"at": at, "kind": NodeKind::Region.as_str()}))
+        .collect::<Vec<_>>();
+    let node = region_node(requested, region);
+    if region.methods.is_empty() {
+        return CollectionView::new(node, items);
+    }
+
+    let mut counts = BTreeMap::new();
+    for method in methods {
+        *counts.entry(method.at.as_str()).or_insert(0usize) += 1;
+    }
+    let mut limits = BTreeSet::new();
+    for at in &region.methods {
+        if counts.get(at.as_str()) == Some(&1) {
+            items.push(json!({"at": at, "kind": NodeKind::Method.as_str()}));
+        } else {
+            limits.insert(format!("method address `{at}` is ambiguous"));
+        }
+    }
+    CollectionView::new(node.with_limits(limits.into_iter().collect()), items)
 }
 
 fn region_item_value(region: &RegionProjection) -> Value {

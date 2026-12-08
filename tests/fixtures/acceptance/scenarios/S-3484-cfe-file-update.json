@@ -1,0 +1,71 @@
+{
+  "id": "S-3484-cfe-file-update",
+  "issue": 3484,
+  "area": "Создание и удаление объектов",
+  "task": "Обновить импортированное расширение из CFE по подтверждённому отпечатку исходников.",
+  "workspace": "tests/fixtures/acceptance/workspace-cfe-file-import",
+  "wire": [
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "Delivery:Configuration",
+        "ops": [{"op":"extension.import","args":{"values":{"input":"imports/Delivery-18.0.cfe","parent":"main:Configuration"}}}]
+      },
+      "expect": ["ok"],
+      "awaitTask": true,
+      "captures": {
+        "import": {"pointer":"/data/executionToken"},
+        "project": {"file":"v8project.yaml","kind":"sha256"},
+        "package": {"file":"imports/Delivery-2.0.cfe","kind":"sha256"}
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"executionToken":"$capture.import"},
+      "expect": ["ok"],
+      "awaitTask": true,
+      "assertions": [{"pointer":"/data/mode","eq":"published"}]
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at":"Delivery:Configuration.Can.extension.update"},
+      "expect": ["ok"],
+      "assertions": [{"pointer":"/data/props/op","eq":"extension.update"}]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at":"Delivery:Configuration",
+        "ops":[{"op":"extension.update","args":{"values":{"input":"imports/Delivery-2.0.cfe"}}}]
+      },
+      "expect": ["ok"],
+      "awaitTask": true,
+      "captures": {"update":{"pointer":"/data/executionToken"}},
+      "assertions": [
+        {"pointer":"/data/mode","eq":"preview"},
+        {"pointer":"/data/extensionUpdate/previousVersion","eq":"1.2.3"},
+        {"pointer":"/data/extensionUpdate/version","eq":"2.0.0"}
+      ],
+      "fileAssertions": [
+        {"path":"destination/CommonModules/Probe/Ext/Module.bsl","kind":"exists","eq":true},
+        {"path":"destination/CommonModules/Fresh/Ext/Module.bsl","kind":"exists","eq":false}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"executionToken":"$capture.update"},
+      "expect": ["ok"],
+      "awaitTask": true,
+      "assertions": [
+        {"pointer":"/data/mode","eq":"published"},
+        {"pointer":"/changed/0/at","eq":"Delivery:Configuration"}
+      ],
+      "fileAssertions": [
+        {"path":"destination/CommonModules/Probe/Ext/Module.bsl","kind":"exists","eq":false},
+        {"path":"destination/CommonModules/Fresh/Ext/Module.bsl","kind":"exists","eq":true},
+        {"path":"v8project.yaml","kind":"sha256","eq":"$capture.project"},
+        {"path":"imports/Delivery-2.0.cfe","kind":"sha256","eq":"$capture.package"}
+      ]
+    }
+  ]
+}

@@ -987,6 +987,64 @@ fn committed_canonical_apply_and_saved_replay_keep_their_receipts_after_task_can
 }
 
 /// rule: INV.RUNTIME.RUNNER-MUTATION-CANCELLATION
+/// The answer of a process that the cancel reached as an interrupt is
+/// what the work confirmed: the call publishes it. Without that answer the
+/// call ends cancelled, whatever the executor returned later.
+/// rule: INV.APP.ADMISSION-FAILURE-ISOLATION
+#[test]
+fn an_answer_to_the_interrupt_is_the_outcome_and_nothing_else_replaces_the_cancel() {
+    let abandoned = || ReceiptTerminalOutcome::Completed {
+        result: Box::new(DomainResult::canonical_rejection(
+            None,
+            unica_refusal::RefusalCode::ConcurrentChange,
+            "the runner abandoned the command of the Designer agent",
+        )),
+    };
+    let answered = CancellationToken::new();
+    answered.cancel();
+    answered.note_interrupt_answered();
+    answered.record_answered_interrupt();
+    assert_eq!(
+        answered.factual_outcome_authority(),
+        FactualOutcomeAuthority::AnsweredInterrupt
+    );
+    assert!(matches!(
+        task_outcome_after_cancel(abandoned(), true, answered.factual_outcome_authority()),
+        ReceiptTerminalOutcome::Completed { result } if !result.ok
+    ));
+    // A later command of the call that did not answer the cancel leaves the
+    // call cancelled although an earlier one answered.
+    let refused_as_cancelled = ReceiptTerminalOutcome::Completed {
+        result: Box::new(DomainResult::canonical_rejection(
+            None,
+            unica_refusal::RefusalCode::Cancelled,
+            "v8-runner was cancelled",
+        )),
+    };
+    assert!(matches!(
+        task_outcome_after_cancel(
+            refused_as_cancelled,
+            true,
+            answered.factual_outcome_authority()
+        ),
+        ReceiptTerminalOutcome::Cancelled
+    ));
+    // An applied change stays the stronger fact.
+    answered.record_committed_apply();
+    answered.record_answered_interrupt();
+    assert_eq!(
+        answered.factual_outcome_authority(),
+        FactualOutcomeAuthority::CommittedWorkspaceApply
+    );
+
+    let unanswered = CancellationToken::new();
+    unanswered.cancel();
+    assert!(matches!(
+        task_outcome_after_cancel(abandoned(), true, unanswered.factual_outcome_authority()),
+        ReceiptTerminalOutcome::Cancelled
+    ));
+}
+
 #[test]
 fn protected_mutation_preserves_success_and_failure_after_cancel_request() {
     let cancellation = CancellationToken::new();
@@ -3361,12 +3419,22 @@ fn materialize_startup_task_bound(
     identity: &CoreIdentity,
     phase: AttemptPhase,
 ) -> (ReceiptKey, V5StoredInvocationRecord, TaskBoundReceipt) {
+    materialize_startup_task_bound_at(runtime, identity, phase, V5ToolIdentity::View, 1_009)
+}
+
+fn materialize_startup_task_bound_at(
+    runtime: &V5ReceiptRuntime,
+    identity: &CoreIdentity,
+    phase: AttemptPhase,
+    tool: V5ToolIdentity,
+    epoch: u64,
+) -> (ReceiptKey, V5StoredInvocationRecord, TaskBoundReceipt) {
     let key = ReceiptKey::new(
         InvocationId::new(),
         TaskId::new(),
         RequestIdentity::new(
             identity.digest().clone(),
-            V5ToolIdentity::View,
+            tool,
             normalized_arguments_hash(&serde_json::Map::new()),
             request_scope_hash("workspace-a").expect("request scope"),
         ),
@@ -3400,7 +3468,7 @@ fn materialize_startup_task_bound(
         .begin_bound_task_handoff(
             key.clone(),
             receipt_version,
-            1_009,
+            epoch,
             3_600_000,
             V5_TASK_POLL_INTERVAL_MS,
             deadline,
@@ -3409,7 +3477,7 @@ fn materialize_startup_task_bound(
     let (record, task_bound) = materialize_bound_handoff_for_fixture(
         runtime,
         &handoff,
-        1_009,
+        epoch,
         deadline,
         runtime.hooks().as_ref(),
     )
@@ -3572,6 +3640,137 @@ fn startup_terminalizes_already_materialized_not_begun_task_bound() {
             (_, other) => panic!("unexpected materialized TaskBound recovery: {other:?}"),
         }
     }
+}
+
+/// rule: INV.APP.DAEMON-TERMINAL-RECONCILIATION
+#[test]
+fn startup_finishes_materialized_terminal_after_lifecycle_counter_gains_a_digit() {
+    let root = tempfile::tempdir().expect("temporary daemon state");
+    let state_root = std::fs::canonicalize(root.path()).expect("physical daemon state root");
+    let identity = CoreIdentity::production_v5();
+    let state = DaemonStateDirectory::open(&state_root, &identity).expect("open daemon state");
+    let service = Arc::new(SourceAdmissionProbe::default());
+    let config = DaemonServerConfig::new(state_root, identity.clone(), Duration::from_millis(50))
+        .with_invocation_service(service.clone());
+    let epoch = 1_790_000_000_000;
+    let clock = Arc::new(ManualEpochClock::new(epoch));
+    let open = || {
+        V5ReceiptRuntime::open_with_epoch_clock(
+            &state,
+            &config.receipt_runtime_config(),
+            clock.clone(),
+        )
+    };
+    let runtime = open().expect("open initial runtime");
+    let (key, queued, bound) = materialize_startup_task_bound_at(
+        &runtime,
+        &identity,
+        AttemptPhase::Begun,
+        V5ToolIdentity::DependenciesInstall,
+        epoch,
+    );
+    let deadline = Instant::now() + TEST_STEP;
+    let (working, bound) = start_bound_task_for_fixture(&runtime, &bound, queued, deadline)
+        .unwrap_or_else(|failure| panic!("start exact Task: {}", failure.error()));
+    let provider_deadline = unica_work_control::provider_deadline::ProviderDeadline::new(deadline);
+    let links = lifecycle_links_for_fixture(&runtime);
+    for sequence in bound.mutation_sequence()..9 {
+        let other = ReceiptKey::new(
+            InvocationId::new(),
+            TaskId::new(),
+            RequestIdentity::new(
+                identity.digest().clone(),
+                V5ToolIdentity::View,
+                normalized_arguments_hash(&serde_json::Map::new()),
+                request_scope_hash("workspace-a").expect("request scope"),
+            ),
+        );
+        let link = TaskLinkReference::new(
+            receipt_key_digest(&other),
+            other.reserved_task_id(),
+            other.invocation_id(),
+            bound.link().workspace_identity_hash().clone(),
+        );
+        let reservation = links
+            .reserve_task_link(other, link, provider_deadline)
+            .expect("reserve an independent lifecycle slot");
+        assert_eq!(reservation.mutation_sequence(), sequence + 1);
+    }
+    assert_eq!(
+        links
+            .catalog_snapshot(provider_deadline)
+            .unwrap()
+            .generation(),
+        9
+    );
+    let outcome = ReceiptTerminalOutcome::Completed {
+        result: Box::new(DomainResult::success("saved terminal result")),
+    };
+    let canonical = canonical_v5_terminal(&outcome, unica_bootstrap::MAX_RESPONSE_BUDGET).unwrap();
+    let ReceiptTerminalOutcome::Completed { result } = outcome else {
+        unreachable!("test publishes a successful result");
+    };
+    // Simulate a stop between the TaskStore commit and publication of its link.
+    let terminal = task_store_for_fixture(&runtime)
+        .publish_terminal_exact(
+            &working.identity(),
+            working.version,
+            V5TerminalPublication::Completed {
+                terminal_epoch_ms: epoch,
+                terminal_digest: canonical.digest().clone(),
+                result,
+            },
+            provider_deadline,
+        )
+        .expect("commit terminal Task before its link");
+    assert_eq!(
+        links
+            .read_by_task_id(key.reserved_task_id(), provider_deadline)
+            .unwrap(),
+        TaskLifecycleLinkRecord::TaskBound(bound),
+    );
+    drop(runtime);
+
+    let reopened = open().expect("finish terminal link at sequence 10");
+    let deadline = Instant::now() + TEST_STEP;
+    let provider_deadline = unica_work_control::provider_deadline::ProviderDeadline::new(deadline);
+    let link = lifecycle_links_for_fixture(&reopened)
+        .read_by_task_id(key.reserved_task_id(), provider_deadline)
+        .unwrap();
+    let TaskLifecycleLinkRecord::TaskTerminalBound(link) = link else {
+        panic!("startup did not complete the terminal link");
+    };
+    assert_eq!(link.mutation_sequence(), 10);
+    assert_eq!(link.terminal_digest(), canonical.digest());
+    assert_eq!(
+        task_store_for_fixture(&reopened)
+            .get(key.reserved_task_id(), provider_deadline)
+            .unwrap(),
+        terminal,
+    );
+    let snapshot = reopened
+        .resolve_task(key.reserved_task_id(), deadline)
+        .unwrap();
+    assert!(matches!(snapshot, V5DaemonTaskSnapshot::Completed { .. }));
+    assert_eq!(
+        service.prepares.load(Ordering::SeqCst),
+        0,
+        "startup must not replay"
+    );
+
+    let (next, _, _) = materialize_startup_task_bound_at(
+        &reopened,
+        &identity,
+        AttemptPhase::NotBegun,
+        V5ToolIdentity::View,
+        epoch,
+    );
+    assert!(matches!(
+        reopened
+            .resolve_task(next.reserved_task_id(), Instant::now() + TEST_STEP)
+            .unwrap(),
+        V5DaemonTaskSnapshot::Queued { .. }
+    ));
 }
 
 #[test]
@@ -4432,11 +4631,18 @@ type ListenerOwnersLog = Arc<Mutex<Vec<(Instant, V5ListenerOwners)>>>;
 struct PromisedWorkIdleHooks {
     observations: mpsc::Sender<(Instant, bool)>,
     owners: ListenerOwnersLog,
+    /// Closed until the test lets the daemon retire: the listener keeps
+    /// deciding, but cannot leave before the test has read its decisions.
+    idle_exit: Arc<AtomicBool>,
 }
 
 impl V5RuntimeHooks<CanonicalInvocationHost> for PromisedWorkIdleHooks {
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+
+    fn idle_exit_permitted(&self) -> bool {
+        self.idle_exit.load(Ordering::SeqCst)
     }
 
     fn after_idle_owner_leases_read(&self, empty: bool) {
@@ -4475,7 +4681,13 @@ struct PromisedWorkIdleDaemon {
     observations: mpsc::Receiver<(Instant, bool)>,
     exited: mpsc::Receiver<()>,
     owners: ListenerOwnersLog,
+    idle_exit: Arc<AtomicBool>,
 }
+
+/// How many listener decisions without a client a test reads before it says
+/// what held the daemon. A count of decisions, not a span of time: the idle
+/// exit stays closed meanwhile, so a loaded machine only slows them down.
+const HELD_DECISIONS: usize = 3;
 
 impl PromisedWorkIdleDaemon {
     fn start(idle_grace: Duration) -> Self {
@@ -4491,13 +4703,17 @@ impl PromisedWorkIdleDaemon {
     ) -> Self {
         let owners = ListenerOwnersLog::default();
         let recorded = Arc::clone(&owners);
+        let idle_exit = Arc::new(AtomicBool::new(false));
+        let gate = Arc::clone(&idle_exit);
         let mut daemon = Self::with_service_and_hooks(idle_grace, service, |observations| {
             Arc::new(PromisedWorkIdleHooks {
                 observations,
                 owners: recorded,
+                idle_exit: gate,
             })
         });
         daemon.owners = owners;
+        daemon.idle_exit = idle_exit;
         daemon
     }
 
@@ -4510,6 +4726,8 @@ impl PromisedWorkIdleDaemon {
     ) -> Self {
         let owners = ListenerOwnersLog::default();
         let recorded = Arc::clone(&owners);
+        let idle_exit = Arc::new(AtomicBool::new(false));
+        let gate = Arc::clone(&idle_exit);
         let mut daemon = Self::start_configured(
             idle_grace,
             service,
@@ -4517,11 +4735,13 @@ impl PromisedWorkIdleDaemon {
                 Arc::new(PromisedWorkIdleHooks {
                     observations,
                     owners: recorded,
+                    idle_exit: gate,
                 })
             },
             Some(clock),
         );
         daemon.owners = owners;
+        daemon.idle_exit = idle_exit;
         daemon
     }
 
@@ -4581,6 +4801,8 @@ impl PromisedWorkIdleDaemon {
             observations: observed,
             exited,
             owners: ListenerOwnersLog::default(),
+            // Hooks other than the promised-work ones do not read it.
+            idle_exit: Arc::new(AtomicBool::new(true)),
         }
     }
 
@@ -4595,33 +4817,44 @@ impl PromisedWorkIdleDaemon {
             .collect()
     }
 
-    /// Observe the listener until it reads an owner set without a client
-    /// lease after `since`, so a slow handler that still holds its lease
-    /// does not leave the check empty.
-    fn observe_without_clients_since(&self, since: Instant) -> Vec<V5ListenerOwners> {
+    /// The owner sets of the listener decisions after `since` that `counts`
+    /// accepts, read until there are [`HELD_DECISIONS`] of them. The idle exit
+    /// is closed, so the listener keeps deciding however slowly the machine
+    /// runs; a daemon that leaves anyway was stopped or failed.
+    fn decisions_since(
+        &self,
+        since: Instant,
+        counts: impl Fn(&V5ListenerOwners) -> bool,
+    ) -> Vec<V5ListenerOwners> {
         let watchdog = Instant::now() + TEST_STEP;
         loop {
-            let observed = self.owners_without_clients_since(since);
-            if !observed.is_empty() || Instant::now() >= watchdog {
-                return observed;
+            let read: Vec<_> = self
+                .owners_since(since)
+                .into_iter()
+                .filter(|owners| counts(owners))
+                .collect();
+            if read.len() >= HELD_DECISIONS {
+                return read;
             }
-            assert!(
-                self.observe_until(Instant::now() + Duration::from_millis(20)),
-                "the daemon exited while its work was still owned"
-            );
+            match self
+                .observations
+                .recv_timeout(watchdog.saturating_duration_since(Instant::now()))
+            {
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    panic!("the daemon left while its idle exit was closed")
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    panic!("the listener did not decide {HELD_DECISIONS} times")
+                }
+            }
         }
     }
 
-    /// The owner sets the listener read after `since` with no client lease:
-    /// what kept the daemon once every client had left.
-    fn owners_without_clients_since(&self, since: Instant) -> Vec<V5ListenerOwners> {
-        self.owners
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(observed, owners)| *observed >= since && !owners.client_leases)
-            .map(|(_, owners)| *owners)
-            .collect()
+    /// What held the daemon once every client had left: the listener's own
+    /// decisions without a client lease after `since`.
+    fn held_without_clients_since(&self, since: Instant) -> Vec<V5ListenerOwners> {
+        self.decisions_since(since, |owners| !owners.client_leases)
     }
 
     fn owner(&mut self) -> (TcpStream, BufReader<TcpStream>) {
@@ -4639,25 +4872,6 @@ impl PromisedWorkIdleDaemon {
             .unwrap()
             .read_v5_endpoint_record()
             .unwrap()
-    }
-
-    /// Observe the actual listener past the requested interval. Its exit drops
-    /// the sole sender, so an early idle exit is also observed without sleeping.
-    fn observe_until(&self, threshold: Instant) -> bool {
-        let watchdog = Instant::now() + TEST_STEP;
-        loop {
-            match self
-                .observations
-                .recv_timeout(watchdog.saturating_duration_since(Instant::now()))
-            {
-                Ok((observed, _)) if observed >= threshold => return true,
-                Ok(_) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => return false,
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    panic!("listener did not reach the idle observation or exit")
-                }
-            }
-        }
     }
 
     /// Begin the interval only at a fresh observation of the actual empty
@@ -4697,6 +4911,8 @@ impl PromisedWorkIdleDaemon {
     /// Lease observations precede the idle decision, and visible terminal
     /// results can precede the last Task guard drop. Await the runtime itself.
     fn await_idle_exit_before(&self, watchdog: Instant) {
+        // The test has read what it checks: let the daemon retire.
+        self.idle_exit.store(true, Ordering::SeqCst);
         self.exited
             .recv_timeout(watchdog.saturating_duration_since(Instant::now()))
             .expect("promised-work daemon did not return within the idle watchdog");
@@ -4876,7 +5092,9 @@ struct IdleIndexProducerCleanup {
 impl IdleIndexProducerCleanup {
     fn release(&self) {
         let (released, changed) = &*self.release;
-        *released.lock().unwrap() = true;
+        *released
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
         changed.notify_all();
     }
 }
@@ -9463,6 +9681,207 @@ fn the_deadline_fixed_at_frame_receipt_governs_the_whole_call() {
 
     stop.store(true, Ordering::SeqCst);
     drop(owner);
+    server
+        .join()
+        .expect("daemon thread did not panic")
+        .expect("daemon exits cleanly");
+}
+
+/// A daemon on a busy machine: its own work before it reads the hello of
+/// each connection (`delay`) on top of threads that keep every core busy.
+struct SlowOwnerHandshakes {
+    delay: Duration,
+}
+
+impl V5RuntimeHooks<CanonicalInvocationHost> for SlowOwnerHandshakes {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn before_owner_handshake(&self, _peer_port: u16) {
+        thread::sleep(self.delay);
+    }
+}
+
+/// Frontends connect to a live daemon on a busy machine. The daemon's own
+/// delay before it reads a hello outlasts the 2 s it gives a silent client,
+/// and every core is busy. Every connection still stands in the time of a
+/// call, none is answered as an incompatible daemon, and no second daemon is
+/// started beside the live one: the executable the client would start is
+/// absent (#2969).
+/// rule: INV.WIRE.LOST-SUBMIT-TASK-ID
+#[test]
+fn connections_to_a_live_daemon_stand_on_a_busy_machine() {
+    use unica_daemon_protocol::client_v5::{V5DaemonClient, V5TransportError};
+    let root = tempfile::tempdir().unwrap();
+    let state_root = std::fs::canonicalize(root.path()).unwrap();
+    let identity = CoreIdentity::production_v5();
+    let config = DaemonServerConfig::new(
+        state_root.clone(),
+        identity.clone(),
+        Duration::from_secs(30),
+    )
+    .with_runtime_hooks_for_test(Arc::new(SlowOwnerHandshakes {
+        delay: Duration::from_millis(2_500),
+    }));
+    let stop = Arc::new(AtomicBool::new(false));
+    let server_stop = stop.clone();
+    let server = thread::spawn(move || {
+        run_daemon_configured_until(
+            (config).into_transport_config(),
+            |runtime| runtime,
+            || server_stop.load(Ordering::SeqCst),
+        )
+    });
+    wait_for_v5_record(&state_root, &identity);
+
+    // Two busy threads per core: the load of two parallel test runs.
+    let busy = Arc::new(AtomicBool::new(true));
+    let cores = thread::available_parallelism().map_or(8, usize::from);
+    let burners: Vec<_> = (0..cores * 2)
+        .map(|_| {
+            let busy = Arc::clone(&busy);
+            thread::spawn(move || {
+                let mut spin = 0u64;
+                while busy.load(Ordering::Relaxed) {
+                    spin = std::hint::black_box(spin.wrapping_mul(31).wrapping_add(7));
+                }
+            })
+        })
+        .collect();
+
+    let client = V5DaemonClient::connect(
+        state_root.clone(),
+        identity,
+        root.path().join("absent-daemon-executable"),
+        Duration::from_secs(30),
+    );
+    let peers: Vec<Result<(), V5TransportError>> = match &client {
+        Ok(client) => thread::scope(|scope| {
+            let peers: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(move || {
+                        client
+                            .connect_peer_before(Instant::now() + Duration::from_secs(7))
+                            .map(|_| ())
+                    })
+                })
+                .collect();
+            peers.into_iter().map(|peer| peer.join().unwrap()).collect()
+        }),
+        Err(_) => Vec::new(),
+    };
+
+    busy.store(false, Ordering::Relaxed);
+    for burner in burners {
+        burner.join().unwrap();
+    }
+    let client = client.expect("the live daemon answers the frontend's start");
+    drop(client);
+    stop.store(true, Ordering::SeqCst);
+    server.join().unwrap().unwrap();
+    for outcome in peers {
+        assert!(outcome.is_ok(), "{outcome:?}");
+    }
+}
+
+/// A Task read that found no bound Task yet and reads the receipt ledger
+/// only after the handoff completed — the link stood and the receipt row left
+/// the ledger in between — still reads the one Task: the Task did not vanish,
+/// it moved (#2992).
+/// rule: INV.APP.DAEMON-INVOCATION-OWNERSHIP
+#[test]
+fn a_task_read_racing_the_handoff_completion_reads_the_task() {
+    let state = tempfile::tempdir().expect("temporary daemon state");
+    let state_root = std::fs::canonicalize(state.path()).expect("physical state root");
+    let (_workspace, root) = catalog_workspace();
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let service = Arc::new(CountedKnownLongService {
+        prepares: AtomicUsize::new(0),
+        executions: AtomicUsize::new(0),
+        entered: Mutex::new(entered_tx),
+        release: Mutex::new(release_rx),
+    });
+    let (held_tx, held_rx) = mpsc::channel();
+    let (read_tx, read_rx) = mpsc::channel();
+    let hooks = Arc::new(ExactRepeatRaceHooks {
+        race_point: V5PausePoint::BeforeTaskLedgerRead,
+        race_pass: 0,
+        handoff_held: Mutex::new(held_tx),
+        handoff_gate: (Mutex::new(false), std::sync::Condvar::new()),
+        reservations: AtomicUsize::new(0),
+        repeat_at_reservation: Mutex::new(read_tx),
+        bound: (Mutex::new(false), std::sync::Condvar::new()),
+    });
+    let identity = CoreIdentity::production_v5();
+    let config = DaemonServerConfig::new(
+        state_root.clone(),
+        identity.clone(),
+        Duration::from_secs(60),
+    )
+    .with_invocation_service(service.clone())
+    .with_runtime_hooks_for_test(hooks.clone());
+    let stop = Arc::new(AtomicBool::new(false));
+    let server_stop = stop.clone();
+    let server = thread::spawn(move || {
+        run_daemon_configured_until(
+            (config).into_transport_config(),
+            |runtime| runtime,
+            || server_stop.load(Ordering::SeqCst),
+        )
+    });
+    wait_for_v5_record(&state_root, &identity);
+    let mut owner = V5DaemonProcessOwner::connect_or_spawn(
+        &state_root,
+        identity,
+        std::path::PathBuf::from("unused-existing-v5-endpoint"),
+        Duration::from_secs(2),
+    )
+    .expect("connect v5 owner");
+    let task_id = TaskId::new();
+    let call = view_catalog_request(task_id, &root);
+
+    let mut submit_session = owner
+        .connect_peer_before(Instant::now() + TEST_STEP)
+        .expect("connect the submitting session");
+    let submit_call = call.clone();
+    let submitted = thread::spawn(move || submit_session.submit_invocation(submit_call));
+    held_rx
+        .recv_timeout(TEST_STEP)
+        .expect("the handoff stops before its Task exists");
+    let mut read_session = owner
+        .connect_peer_before(Instant::now() + TEST_STEP)
+        .expect("connect the reading session");
+    let read = thread::spawn(move || read_session.get_task(task_id));
+    read_rx
+        .recv_timeout(TEST_STEP)
+        .expect("the read found no bound Task and stands before the ledger");
+    {
+        let (lock, changed) = &hooks.handoff_gate;
+        *lock.lock().unwrap() = true;
+        changed.notify_all();
+    }
+
+    let response = read.join().expect("read thread").expect("read answered");
+    let V5ServerResponse::Task { snapshot } = response else {
+        panic!("the Task moved, it did not vanish: {response:?}");
+    };
+    assert_eq!(snapshot.task_id(), task_id);
+    assert_eq!(snapshot.invocation_id(), call.invocation_id());
+    let answered = submitted_task_snapshot(submitted.join().expect("submit thread"));
+    assert_eq!(answered.task_id(), task_id);
+    entered_rx
+        .recv_timeout(TEST_STEP)
+        .expect("the single attempt executes");
+    release_tx.send(()).expect("release the execution");
+    let terminal = wait_task_terminal(&mut owner, task_id, Duration::from_secs(30));
+    assert!(
+        matches!(&terminal, V5DaemonTaskSnapshot::Completed { result, .. } if result.ok),
+        "{terminal:?}"
+    );
+    drop(owner);
+    stop.store(true, Ordering::SeqCst);
     server
         .join()
         .expect("daemon thread did not panic")

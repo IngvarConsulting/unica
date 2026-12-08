@@ -22,7 +22,7 @@
 
 Перед push выберите локальные тесты по
 [unica-testing](https://github.com/IngvarConsulting/unica/blob/main/.agents/skills/unica-testing/SKILL.md#что-запускать).
-Обязательные проверки Rust перед push и порядок слияния описаны в
+Порядок слияния описан в
 [подготовке PR](https://github.com/IngvarConsulting/unica/blob/main/.agents/skills/unica-development/references/pull-requests.md#вливание-через-очередь).
 Выполните `git diff --check`.
 
@@ -38,3 +38,6 @@
 - [ ] Новое поведение покрыто тестом, который можно назвать по имени.
 - [ ] Новый тест запускает процесс или сокет либо идёт дольше 3 с? Тогда — в `tests/` или в модуль `medium` (`medium_tests`, функция `medium_<имя>`).
 - [ ] Документация, описывающая изменённое поведение, обновлена в этом же PR.
+
+## Права на вклад
+- [ ] Я принимаю оферту Unica CLA версии 1.0 (CLA.md) как физическое лицо от своего имени, включая все мои прошлые вклады под почтами, указанными за мной в CONTRIBUTORS.md.

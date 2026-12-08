@@ -86,7 +86,7 @@ class AcceptanceFaultCorpusRunTests(unittest.TestCase):
                        scenario_driver=fault_driver(plugin, records))
             self.assertEqual(sum(record["tool"] == "unica.check" for record in records), 6)
 
-    def test_call_graph_branch_names_a_failed_analyzer_delivery(self):
+    def test_call_graph_branches_require_explicit_install_and_report_its_delivery_failure(self):
         from tests.ci.acceptance_faults import stage_missing_analyzer, delivery_failure_driver
         with temp_tree("unica-delivery-failure-") as raw:
             plugin = Path(raw).resolve() / "plugin"

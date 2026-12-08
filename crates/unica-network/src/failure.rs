@@ -96,69 +96,44 @@ impl NetworkError {
         ))
     }
 
-    /// Разобрать отказ `ureq`. `host` и `route` называют, куда и как шли.
+    pub(crate) fn timed_out(host: &str, route: &str) -> Self {
+        Self::new(
+            NetworkFailure::Transport,
+            format!("request to {host} timed out ({route})"),
+        )
+    }
+
+    /// Use the backend's typed cause without exposing diagnostic URL or headers.
     pub(crate) fn from_transport(
-        error: ureq::Error,
+        error: &reqwest::Error,
         host: &str,
         route: &str,
         trust: super::TrustSource,
     ) -> Self {
-        match error {
-            ureq::Error::Status(code, response) => Self::new(
-                NetworkFailure::Status(code),
-                format!(
-                    "{} answered HTTP {code} {} ({route})",
-                    super::diagnostics::url(response.get_url()),
-                    response.status_text()
-                ),
-            ),
-            ureq::Error::Transport(error) => {
-                let detail = transport_detail(&error);
-                match find_tls_error(&error) {
-                    Some(rustls::Error::InvalidCertificate(reason)) => {
-                        certificate_refusal(reason, &detail, host, route, trust)
-                    }
-                    _ => Self::new(
-                        NetworkFailure::Transport,
-                        format!("request to {host} failed ({route}): {detail}"),
-                    ),
-                }
-            }
+        if let Some(rustls::Error::InvalidCertificate(reason)) = find_tls_error(error) {
+            return certificate_refusal(
+                reason,
+                "certificate verification failed",
+                host,
+                route,
+                trust,
+            );
         }
-    }
-}
-
-/// Чужой `Transport::Display` включает исходный URL и непрозрачное сообщение.
-/// Адрес показываем отдельно, а причину берём из типизированного источника.
-fn transport_detail(error: &ureq::Transport) -> String {
-    let mut detail = match error.url() {
-        Some(url) => format!(
-            "{}: {}",
-            super::diagnostics::url(url.as_str()),
-            error.kind()
-        ),
-        None => error.kind().to_string(),
-    };
-    if let Some(tls) = find_tls_error(error) {
-        detail.push_str(&format!(": {tls}"));
-    } else if let Some(io) = find_io_error(error) {
-        detail.push_str(&format!(": {:?}", io.kind()));
-        if let Some(code) = io.raw_os_error() {
-            detail.push_str(&format!(" (OS error {code})"));
+        if error.is_timeout() {
+            return Self::timed_out(host, route);
         }
+        let reason = if error.is_connect() {
+            "could not connect"
+        } else if error.is_body() || error.is_decode() {
+            "response body could not be read completely"
+        } else {
+            "HTTP transport failed"
+        };
+        Self::new(
+            NetworkFailure::Transport,
+            format!("request to {host} failed ({route}): {reason}"),
+        )
     }
-    detail
-}
-
-fn find_io_error<'a>(error: &'a (dyn StdError + 'static)) -> Option<&'a std::io::Error> {
-    let mut current = Some(error);
-    while let Some(item) = current {
-        if let Some(io) = item.downcast_ref::<std::io::Error>() {
-            return Some(io);
-        }
-        current = item.source();
-    }
-    None
 }
 
 fn certificate_refusal(
@@ -251,26 +226,20 @@ fn apple_reason(reason: &CertificateError) -> Option<&'static CertificateError> 
     }
 }
 
-/// Найти ошибку rustls в цепочке источников. `ureq` заворачивает её в
+/// Найти ошибку rustls в цепочке источников. Транспорт заворачивает её в
 /// `io::Error`, а `io::Error::source` отдаёт не сам вложенный объект, а его
 /// источник, поэтому вложенный объект достаём через `get_ref`.
 fn find_tls_error<'a>(error: &'a (dyn StdError + 'static)) -> Option<&'a rustls::Error> {
-    let mut current = Some(error);
-    while let Some(item) = current {
-        if let Some(tls) = item.downcast_ref::<rustls::Error>() {
-            return Some(tls);
-        }
-        if let Some(io) = item.downcast_ref::<std::io::Error>() {
-            if let Some(tls) = io
-                .get_ref()
-                .and_then(|inner| inner.downcast_ref::<rustls::Error>())
-            {
-                return Some(tls);
-            }
-        }
-        current = item.source();
+    if let Some(tls) = error.downcast_ref::<rustls::Error>() {
+        return Some(tls);
     }
-    None
+    if let Some(inner) = error
+        .downcast_ref::<std::io::Error>()
+        .and_then(|io| io.get_ref())
+    {
+        return find_tls_error(inner);
+    }
+    error.source().and_then(find_tls_error)
 }
 
 impl fmt::Display for NetworkError {
@@ -301,7 +270,7 @@ mod tests {
 
     #[test]
     fn the_tls_error_is_found_inside_the_io_error_ureq_wraps_it_in() {
-        // Так `ureq` отдаёт сбой рукопожатия: `io::Error` с ошибкой rustls внутри.
+        // Транспорт отдаёт сбой рукопожатия как: `io::Error` с ошибкой rustls внутри.
         let io = std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer),
