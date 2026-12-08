@@ -1139,23 +1139,20 @@ fn public_code_edits_publish_only_the_proved_external_module() {
             (
                 &owner_at,
                 "props.set",
-                json!({"values": {"Comment": "blocked"}}),
+                json!({"values": {"Comment": "preview"}}),
             ),
             (&form, "form.remove", json!({})),
         ] {
             id += 1;
             let can = view(&mut mcp, id, &format!("{at}.Can.{operation}"));
-            assert_eq!(can["ok"], false, "{can:#}");
+            assert_eq!(can["ok"], true, "{can:#}");
             id += 1;
-            let refused = apply(
+            let preview = apply(
                 &mut mcp,
                 id,
                 json!({"at": at, "ops": [{"op": operation, "args": args}]}),
             );
-            assert_eq!(
-                refused["diagnostics"][0]["detailCode"], "wrong_source_kind",
-                "{refused:#}"
-            );
+            preview_token(&preview);
             assert_eq!(files(&target), before);
         }
         mcp.finish();
@@ -1177,24 +1174,47 @@ fn public_external_code_advertises_and_publishes_edits_for_only_one_proved_modul
     let relative = Path::new("SyntheticReport/Ext/ObjectModule.bsl");
     let form_descriptor = target.join("SyntheticReport/Forms/Main.xml");
     let original_form = std::fs::read_to_string(&form_descriptor).unwrap();
-    let incorrect_form = original_form.replace("<Name>Main</Name>", "<Name>Other</Name>");
-    assert_ne!(incorrect_form, original_form);
-
     let operation = |at: &str, text: &str| json!({"op":"code.insert","args":{"at":at,"text":text}});
     let mut mcp = McpProcess::start(root);
     initialize_body_mcp(&mut mcp);
-    std::fs::write(&form_descriptor, incorrect_form).unwrap();
-    let before = files(&target);
-    let can = view(&mut mcp, 2, &format!("{form}.Can.code.insert"));
+    for (id, names) in [
+        (2, "<Name>Other</Name>"),
+        (20, "<Name>Main</Name><Name>Other</Name>"),
+    ] {
+        let malformed = original_form.replace("<Name>Main</Name>", names);
+        assert_ne!(malformed, original_form);
+        std::fs::write(&form_descriptor, malformed).unwrap();
+        let before = files(&target);
+        let can = view(&mut mcp, id, &format!("{form}.Can.code.insert"));
+        assert_eq!(can["ok"], false, "{can:#}");
+        let plan = apply(
+            &mut mcp,
+            id + 1,
+            json!({"at":owner,"ops":[operation(&form, "// no write")]}),
+        );
+        assert_eq!(plan["ok"], false, "{plan:#}");
+        assert!(plan["data"].get("executionToken").is_none());
+        assert_eq!(files(&target), before);
+    }
+    std::fs::write(&form_descriptor, original_form).unwrap();
+
+    let descriptor = target.join("SyntheticReport.xml");
+    let registered = std::fs::read_to_string(&descriptor).unwrap();
+    let other = registered.replace("<Form>Main</Form>", "<Form>Main<!--split-->Other</Form>");
+    assert_ne!(other, registered);
+    std::fs::write(&descriptor, other).unwrap();
+    let snapshot = files(&target);
+    let can = view(&mut mcp, 22, &format!("{form}.Can.code.insert"));
     assert_eq!(can["ok"], false, "{can:#}");
-    let plan = apply(
+    let refused = apply(
         &mut mcp,
-        3,
+        23,
         json!({"at":owner,"ops":[operation(&form, "// no write")]}),
     );
-    assert_eq!(plan["ok"], false, "{plan:#}");
-    assert_eq!(files(&target), before);
-    std::fs::write(&form_descriptor, original_form).unwrap();
+    assert_eq!(refused["ok"], false, "{refused:#}");
+    assert!(refused["data"].get("executionToken").is_none());
+    assert_eq!(files(&target), snapshot);
+    std::fs::write(descriptor, registered).unwrap();
 
     let link = root.join("module-witness.bsl");
     std::fs::hard_link(target.join(relative), &link).unwrap();

@@ -1468,6 +1468,12 @@ pub fn parse_properties(
             .map(|site| site.at_line(binding.source_line))
     }
     .ok_or_else(|| {
+        if binding.source_kind.is_external() {
+            return ApplyPlanError::new(
+                ApplyPlanErrorKind::ProviderUnavailable,
+                "this external artifact node does not expose metadata property edits",
+            ).at_path(format!("ops[{op_index}].args.at"));
+        }
         ApplyPlanError::new(
             ApplyPlanErrorKind::BadValue,
             "properties require the configuration root, a named top-level metadata object, role or subsystem, or a nested subsystem",

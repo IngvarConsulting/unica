@@ -86,6 +86,9 @@ pub fn prove_observed_owner_plan<E>(
             EventOwnerDescriptorProof::SourceSet => {
                 prove_already_read_source_set_owner(&step.relative, &bytes, plan.source_set_kind)
             }
+            EventOwnerDescriptorProof::Metadata if plan.source_set_kind.is_external() => {
+                crate::owner::prove_external_member_owner(&step.relative, &bytes)
+            }
             EventOwnerDescriptorProof::Metadata => {
                 prove_already_read_metadata_owner(&step.relative, &bytes)
             }
