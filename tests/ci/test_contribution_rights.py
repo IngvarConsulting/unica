@@ -290,13 +290,17 @@ elif "/git/commits/" in args:
         print(" ".join(parents))
     elif len(parents) == 1:
         print(parents[0])
+elif "repos/o/r/git/ref/heads/main" in args:
+    with open(os.environ["FAKE_ARGS"], encoding="utf-8") as calls:
+        checked_registry = "contents/CONTRIBUTORS.md?ref=" in calls.read()
+    print(fixture["base_after"] if checked_registry else fixture["base_now"])
 elif "/commits" in args:
     for item in fixture["commits"]:
         print(json.dumps(item))
 elif args.startswith("api graphql"):
     print(fixture["pr"]["head"]["sha"] + " " + fixture["queue_head"])
-elif "--jq .head.sha" in args:
-    print(fixture["pr"]["head"]["sha"])
+elif '--jq [.head.sha, (.base.ref | @uri)] | join(" ")' in args:
+    print(fixture["pr"]["head"]["sha"] + " " + fixture["pr"]["base"]["ref"])
 else:
     print(json.dumps(fixture["pr"]))
 """
@@ -314,7 +318,7 @@ class StepTests(unittest.TestCase):
         self.step = next(step for step in yaml.safe_load(METADATA.read_text(encoding="utf-8"))["jobs"]["metadata"]["steps"]
                          if step["name"] == "Права на вклад")
 
-    def run_step(self, *, commits, merged_registry=None, preview_parents=None, request=None, coherent_commits=True, queue_head=None, script=True, strict=True, **variables):
+    def run_step(self, *, commits, merged_registry=None, preview_parents=None, request=None, coherent_commits=True, queue_head=None, script=True, strict=True, base_after=BASE, **variables):
         bash = shutil.which("bash")
         if bash is None:
             self.skipTest("bash is not available")
@@ -332,7 +336,9 @@ class StepTests(unittest.TestCase):
             fixture = root / "fixture.json"
             fixture.write_text(json.dumps({
                 "pr": {**(pr("bob", 202, "") if request is None else request), "mergeable": True, "state": "open",
-                       "base": {"sha": BASE}, "head": {"sha": HEAD}, "merge_commit_sha": RESULT},
+                       "base": {"sha": QUEUE_PARENT, "ref": "main"}, "head": {"sha": HEAD}, "merge_commit_sha": RESULT},
+                "base_now": BASE,
+                "base_after": base_after,
                 "commits": [*commits, commit("bob@example.com", sha=HEAD)] if coherent_commits else commits,
                 "queue_head": QUEUE_RESULT if queue_head is None else queue_head,
                 "parents": {RESULT: [BASE, HEAD] if preview_parents is None else preview_parents,
@@ -374,6 +380,14 @@ class StepTests(unittest.TestCase):
         self.assertIn(f"contents/CONTRIBUTORS.md?ref={RESULT}", calls)
         self.assertIn(f"contents/CONTRIBUTORS.md?ref={BASE}", calls)
         self.assertNotIn(f"contents/CONTRIBUTORS.md?ref={HEAD}", calls)
+        self.assertNotIn(f"contents/CONTRIBUTORS.md?ref={QUEUE_PARENT}", calls)
+        self.assertEqual(calls.count("repos/o/r/git/ref/heads/main"), 2)
+
+    def test_a_base_moved_after_reading_the_registry_invalidates_the_preview(self) -> None:
+        completed, calls = self.run_step(commits=[], base_after=QUEUE_PARENT)
+        self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
+        self.assertIn("целевая ветка изменилась", completed.stdout)
+        self.assertIn(f"contents/CONTRIBUTORS.md?ref={RESULT}", calls)
 
     def test_preview_with_a_stale_parent_is_not_used(self) -> None:
         for parents in ([QUEUE_PARENT, HEAD], [BASE, QUEUE_PARENT]):
