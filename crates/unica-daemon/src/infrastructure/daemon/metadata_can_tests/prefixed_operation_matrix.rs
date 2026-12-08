@@ -92,6 +92,27 @@ fn element_names(source: &str) -> Vec<(Option<String>, String)> {
 
 /// Operations whose writes are not checked here, with the reason.
 const NOT_IN_MATRIX: &[(&str, &str)] = &[
+    // The source_bootstrap tests and S-1921 scenarios exercise fresh descriptors.
+    (
+        "configuration.create",
+        "creates the first configuration descriptor in an empty set",
+    ),
+    (
+        "extension.create",
+        "creates the first extension descriptor in an empty set and only reads its parent",
+    ),
+    (
+        "extension.import",
+        "publishes the complete converted tree in an empty declared extension set",
+    ),
+    (
+        "extension.update",
+        "prepares replacement of one existing extension from a verified CFE baseline",
+    ),
+    (
+        "external.create",
+        "creates the first external descriptor in an empty set",
+    ),
     (
         "object.borrow",
         "borrows into an extension, which needs its own source set",
@@ -113,6 +134,18 @@ fn medium_every_metadata_write_keeps_the_owner_prefix() {
             "object.create",
             json!({"at":"main:Configuration","ops":[
                 {"op":"object.create","args":{"values":{"kind":"Catalog","name":"Extra"}}}
+            ]}),
+        ),
+        (
+            "object.rename",
+            json!({"at":"main:Catalog.RenameSample","ops":[
+                {"op":"object.rename","args":{"values":{"newName":"RenamedSample"}}}
+            ]}),
+        ),
+        (
+            "object.copy",
+            json!({"at":"main:Document","ops":[
+                {"op":"object.copy","args":{"values":{"from":"main:Document.D","name":"DCopy"}}}
             ]}),
         ),
         (
@@ -372,6 +405,7 @@ fn medium_every_metadata_write_keeps_the_owner_prefix() {
         json!({"at":"main:Configuration","ops":[
             {"op":"object.create","args":{"values":{"kind":"Catalog","name":"A"}}},
             {"op":"object.create","args":{"values":{"kind":"Catalog","name":"B"}}},
+            {"op":"object.create","args":{"values":{"kind":"Catalog","name":"RenameSample"}}},
             {"op":"object.create","args":{"values":{"kind":"Document","name":"D"}}},
             {"op":"object.create","args":{"values":{"kind":"Enum","name":"E"}}},
             {"op":"object.create","args":{"values":{"kind":"ExchangePlan","name":"X"}}},
@@ -409,6 +443,9 @@ fn medium_every_metadata_write_keeps_the_owner_prefix() {
         })
         .collect::<BTreeSet<_>>();
     let run = |prefix: bool| {
+        // Each pass starts with its own tree, including its directories.
+        // A leftover empty object directory is a real destination conflict.
+        let fixture = Fixture::blank();
         for (path, bytes) in &original {
             let text = String::from_utf8(bytes.clone()).unwrap_or_default();
             let written = if prefix && path.extension().is_some_and(|ext| ext == "xml") {
@@ -416,7 +453,9 @@ fn medium_every_metadata_write_keeps_the_owner_prefix() {
             } else {
                 bytes.clone()
             };
-            std::fs::write(fixture.source.join(path), written).unwrap();
+            let destination = fixture.source.join(path);
+            std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
+            std::fs::write(destination, written).unwrap();
         }
         let mut failures = Vec::new();
         for (operation, edit) in &steps {
@@ -440,18 +479,6 @@ fn medium_every_metadata_write_keeps_the_owner_prefix() {
             }
         }
         let after = unica_workspace::test_support::tree_snapshot(&fixture.source);
-        // Restore the whole tree for the next run.
-        let created = after
-            .keys()
-            .filter(|path| !original.contains_key(*path))
-            .cloned()
-            .collect::<Vec<_>>();
-        for path in created {
-            let _ = std::fs::remove_file(fixture.source.join(path));
-        }
-        for (path, bytes) in &original {
-            std::fs::write(fixture.source.join(path), bytes).unwrap();
-        }
         (after, failures)
     };
     let (plain, plain_failures) = run(false);
@@ -461,6 +488,11 @@ fn medium_every_metadata_write_keeps_the_owner_prefix() {
         plain_failures.join("\n")
     );
     let (with_prefix, prefix_failures) = run(true);
+    let renamed = Path::new("Catalogs/RenamedSample.xml");
+    let former = Path::new("Catalogs/RenameSample.xml");
+    assert!(plain.contains_key(renamed));
+    assert!(!plain.contains_key(former));
+    assert!(!with_prefix.contains_key(former));
     let mut problems = prefix_failures;
     for (path, bytes) in &plain {
         let Some(prefixed_bytes) = with_prefix.get(path) else {
@@ -478,8 +510,13 @@ fn medium_every_metadata_write_keeps_the_owner_prefix() {
         if roxmltree::Document::parse(plain_text.trim_start_matches('\u{feff}')).is_err() {
             continue;
         }
+        let original_path = if path == renamed {
+            former
+        } else {
+            path.as_path()
+        };
         let was_prefixed = original
-            .get(path)
+            .get(original_path)
             .and_then(|bytes| std::str::from_utf8(bytes).ok())
             .is_some_and(|text| prefixed(text) != text);
         if was_prefixed && prefixed(&unprefixed(&prefixed_text)) != prefixed_text {

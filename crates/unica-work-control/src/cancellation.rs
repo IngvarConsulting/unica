@@ -42,6 +42,8 @@ pub struct CancellationToken {
     protected_started: Arc<AtomicBool>,
     factual_outcome: Arc<AtomicU8>,
     protect_on_spawn: bool,
+    observe_progress: bool,
+    progress: Arc<Mutex<Option<(u64, serde_json::Value)>>>,
 }
 
 impl Default for CancellationToken {
@@ -56,6 +58,8 @@ impl Default for CancellationToken {
             protected_started: Arc::new(AtomicBool::new(false)),
             factual_outcome: Arc::new(AtomicU8::new(FactualOutcomeAuthority::Cancellable as u8)),
             protect_on_spawn: false,
+            observe_progress: false,
+            progress: Arc::default(),
         }
     }
 }
@@ -63,6 +67,33 @@ impl Default for CancellationToken {
 impl CancellationToken {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_task_progress(mut self) -> Self {
+        self.observe_progress = true;
+        self
+    }
+
+    pub fn observes_task_progress(&self) -> bool {
+        self.observe_progress
+    }
+
+    pub fn publish_task_progress(&self, value: serde_json::Value) {
+        let mut progress = self
+            .progress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let revision = progress
+            .as_ref()
+            .map_or(1, |(revision, _)| revision.saturating_add(1));
+        *progress = Some((revision, value));
+    }
+
+    pub fn task_progress(&self) -> Option<(u64, serde_json::Value)> {
+        self.progress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     pub fn cancel(&self) {
@@ -163,6 +194,8 @@ impl CancellationToken {
             protected_started: Arc::new(AtomicBool::new(false)),
             factual_outcome: Arc::new(AtomicU8::new(FactualOutcomeAuthority::Cancellable as u8)),
             protect_on_spawn: false,
+            observe_progress: self.observe_progress,
+            progress: Arc::clone(&self.progress),
         }
     }
 

@@ -35,6 +35,7 @@ NATIVE_V13 = [
     "unica.diff",
     "unica.run",
     "unica.docs",
+    "unica.dependencies.install",
 ]
 TASK_COMPATIBILITY = ["unica.task.get", "unica.task.result", "unica.task.cancel"]
 BOOTSTRAP_VERIFICATION = REPO_ROOT / "crates/unica-bootstrap/src/verification.rs"
@@ -244,6 +245,7 @@ class ToolSurfaceLedgerTests(unittest.TestCase):
             "unica.diff": {"left", "right", "limit", "executionToken", "cursor"},
             "unica.run": {"op", "args", "dryRun", "infobase"},
             "unica.docs": {"query", "source", "limit", "cursor"},
+            "unica.dependencies.install": {"components", "version"},
         }
         for name, properties in expected_properties.items():
             with self.subTest(tool=name):

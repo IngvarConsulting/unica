@@ -206,6 +206,15 @@ pub fn meta_edit_replace_or_insert_property(
         return Ok(());
     }
 
+    insert_member_property(properties, &prefix, &replacement, child_indent)
+}
+
+fn insert_member_property(
+    properties: &mut String,
+    prefix: &str,
+    replacement: &str,
+    child_indent: &str,
+) -> Result<(), String> {
     let Some(close_pos) = properties.rfind(&format!("</{prefix}Properties>")) else {
         return Err(format!("No closing </{prefix}Properties> found"));
     };
@@ -272,6 +281,54 @@ fn qualify_property_element(replacement: &str, tag: &str, prefix: &str) -> Strin
     text
 }
 
+fn direct_member_field<'a, 'input>(
+    owner: roxmltree::Node<'a, 'input>,
+    name: &str,
+) -> Result<Option<roxmltree::Node<'a, 'input>>, String> {
+    let candidates = owner
+        .children()
+        .filter(|node| node.is_element() && node.tag_name().name() == name);
+    let mut fields = candidates
+        .clone()
+        .filter(|node| node.tag_name().namespace() == owner.tag_name().namespace());
+    let field = fields.next();
+    if fields.next().is_some() {
+        return Err(format!("duplicate member property `{name}`"));
+    }
+    if field.is_none() && candidates.count() != 0 {
+        return Err(format!("member property `{name}` has a foreign namespace"));
+    }
+    Ok(field)
+}
+
+fn set_member_property(
+    properties: &mut String,
+    tag: &str,
+    replacement: &str,
+    indent: &str,
+    namespaces: &str,
+) -> Result<(), String> {
+    let opening = format!("<w{namespaces}>");
+    let wrapped = format!("{opening}{properties}</w>");
+    let document = Document::parse(&wrapped).map_err(|error| error.to_string())?;
+    let owner = document
+        .root_element()
+        .first_element_child()
+        .ok_or("metadata member has no Properties")?;
+    let prefix = properties_prefix(properties).to_owned();
+    let replacement = qualify_property_element(replacement, tag, &prefix);
+    if let Some(field) = direct_member_field(owner, tag)? {
+        let range = field.range();
+        properties.replace_range(
+            range.start - opening.len()..range.end - opening.len(),
+            replacement.trim_start(),
+        );
+        Ok(())
+    } else {
+        insert_member_property(properties, &prefix, &replacement, indent)
+    }
+}
+
 /// Writes all translations using the namespace bindings of the owner.
 fn meta_edit_set_mltext_values(
     properties: &mut String,
@@ -312,11 +369,12 @@ fn meta_edit_set_mltext_values(
         Some(edit) => edit,
         None if items.is_empty() => return Ok(()),
         None => {
-            meta_edit_replace_or_insert_property(
+            set_member_property(
                 properties,
                 tag,
                 &format!("{indent}<{tag}/>"),
                 indent,
+                namespaces,
             )?;
             render(properties)?
                 .ok_or_else(|| format!("multilingual property `{tag}` is missing"))?
@@ -399,6 +457,14 @@ pub fn meta_edit_ensure_top_child_name_free(
     let doc = Document::parse(xml_text.trim_start_matches('\u{feff}'))
         .map_err(|err| format!("XML parse error: {err}"))?;
     let object = meta_edit_object_node(&doc)?;
+    if matches!(tag, "Attribute" | "TabularSection") {
+        if let Some(children) = direct_member_field(object, "ChildObjects")? {
+            if find_unique_member(children, tag, name, AMBIGUOUS_SOURCE_MEMBER)?.is_some() {
+                return Err(format!("{tag} '{name}' already exists"));
+            }
+        }
+        return Ok(());
+    }
     if let Some(child_objects) = unica_xml_format::read::child_element(object, "ChildObjects") {
         for child in unica_xml_format::read::child_elements(child_objects, tag) {
             // Forms and templates may be registered by name only (#1325).
@@ -415,14 +481,55 @@ pub fn meta_edit_find_tabular_section<'a, 'input>(
     object: roxmltree::Node<'a, 'input>,
     section_name: &str,
 ) -> Option<roxmltree::Node<'a, 'input>> {
-    let child_objects = unica_xml_format::read::child_element(object, "ChildObjects")?;
-    unica_xml_format::read::child_elements(child_objects, "TabularSection")
-        .into_iter()
-        .find(|section| {
-            meta_edit_child_object_name(*section)
-                .is_some_and(|candidate| metadata_name_eq(&candidate, section_name))
-        })
+    find_unique_tabular_section(object, section_name)
+        .ok()
+        .flatten()
 }
+
+const AMBIGUOUS_SOURCE_MEMBER: &str = "the source member name is ambiguous";
+const AMBIGUOUS_SOURCE_SECTION: &str = "the source tabular section name is ambiguous";
+
+fn find_unique_tabular_section<'a, 'input>(
+    object: roxmltree::Node<'a, 'input>,
+    section_name: &str,
+) -> Result<Option<roxmltree::Node<'a, 'input>>, String> {
+    let Some(children) = direct_member_field(object, "ChildObjects")? else {
+        return Ok(None);
+    };
+    Ok(find_unique_member(
+        children,
+        "TabularSection",
+        section_name,
+        AMBIGUOUS_SOURCE_SECTION,
+    )?
+    .map(|(node, _)| node))
+}
+
+fn find_unique_member<'a, 'input>(
+    children: roxmltree::Node<'a, 'input>,
+    tag: &str,
+    wanted: &str,
+    ambiguous: &str,
+) -> Result<Option<(roxmltree::Node<'a, 'input>, String)>, String> {
+    let mut selected = None;
+    for member in children.children().filter(|node| {
+        node.has_tag_name(tag) && node.tag_name().namespace() == children.tag_name().namespace()
+    }) {
+        let props = direct_member_field(member, "Properties")?
+            .ok_or_else(|| format!("{tag} is missing Properties"))?;
+        let field =
+            direct_member_field(props, "Name")?.ok_or_else(|| format!("{tag} is missing Name"))?;
+        let name = unica_xml_format::read::direct_text(field);
+        if field.children().any(|child| child.is_element()) || name.trim().is_empty() {
+            return Err(format!("{tag} has an invalid Name"));
+        }
+        if metadata_name_eq(&name, wanted) && selected.replace((member, name)).is_some() {
+            return Err(ambiguous.to_string());
+        }
+    }
+    Ok(selected)
+}
+
 pub fn meta_edit_ensure_tabular_child_name_free(
     xml_text: &str,
     section_name: &str,
@@ -434,7 +541,13 @@ pub fn meta_edit_ensure_tabular_child_name_free(
     let object = meta_edit_object_node(&doc)?;
     let section = meta_edit_find_tabular_section(object, section_name)
         .ok_or_else(|| format!("TabularSection '{section_name}' not found"))?;
-    if let Some(child_objects) = unica_xml_format::read::child_element(section, "ChildObjects") {
+    if let Some(child_objects) = direct_member_field(section, "ChildObjects")? {
+        if tag == "Attribute" {
+            if find_unique_member(child_objects, tag, name, AMBIGUOUS_SOURCE_MEMBER)?.is_some() {
+                return Err(format!("{tag} '{section_name}.{name}' already exists"));
+            }
+            return Ok(());
+        }
         for child in unica_xml_format::read::child_elements(child_objects, tag) {
             if meta_edit_child_object_name(child)
                 .is_some_and(|candidate| metadata_name_eq(&candidate, name))
@@ -525,7 +638,7 @@ pub fn meta_edit_insert_tabular_child_object(
         .ok_or_else(|| format!("TabularSection '{section_name}' not found"))?;
     // Как и у владельца, новый член без позиции встаёт после существующих:
     // платформа выгружает реквизиты части в порядке добавления.
-    if let Some(child_objects) = unica_xml_format::read::child_element(section, "ChildObjects") {
+    if let Some(child_objects) = direct_member_field(section, "ChildObjects")? {
         let range = child_objects.range();
         drop(doc);
         return meta_edit_insert_lines_into_child_objects(xml_text, range, "\t\t\t\t", lines);
@@ -555,7 +668,7 @@ pub fn meta_edit_insert_tabular_child_object_with_position(
     let object = meta_edit_object_node(&doc)?;
     let section = meta_edit_find_tabular_section(object, section_name)
         .ok_or_else(|| format!("TabularSection '{section_name}' not found"))?;
-    let child_objects = unica_xml_format::read::child_element(section, "ChildObjects")
+    let child_objects = direct_member_field(section, "ChildObjects")?
         .ok_or_else(|| format!("TabularSection '{section_name}' has no ChildObjects"))?;
     let (target_name, after) = position
         .target()
@@ -1016,6 +1129,16 @@ pub fn typed_operation_target(
         }
     })
 }
+fn typed_operation_profile(kind: &str, operation: &MetaEditOperation) -> Option<MetadataKind> {
+    MetadataKind::parse(kind).ok().or_else(|| {
+        if !operation.edits_attribute_or_section() {
+            return None;
+        }
+        let kind = unica_address::address::NodeKind::parse(kind).ok()?;
+        unica_metadata::site::external_member_profile(kind)
+    })
+}
+
 pub fn typed_operation_effect_value(
     xml: &str,
     operation: &MetaEditOperation,
@@ -1035,7 +1158,7 @@ pub fn typed_operation_effect_value(
             None,
         )
     })?;
-    let kind = unica_metadata::MetadataKind::parse(&kind_name).map_err(|_| {
+    let kind = typed_operation_profile(&kind_name, operation).ok_or_else(|| {
         typed_diagnostic(
             MetaDiagnosticCode::ProviderUnavailable,
             "metadata descriptor kind is unavailable for semantic effect",
@@ -1277,15 +1400,8 @@ pub fn typed_collection_effect_value<'a>(
 ) -> Result<Value, MetaDiagnostic> {
     let top = unica_xml_format::read::child_element(object, "ChildObjects");
     let parent = if let Some(scope) = scope {
-        let section = top
-            .into_iter()
-            .flat_map(|node| unica_xml_format::read::child_elements(node, "TabularSection"))
-            .find(|node| {
-                meta_edit_child_object_name(*node).is_some_and(|candidate| {
-                    metadata_name_eq(&candidate, scope.tabular_section.as_str())
-                })
-            })
-            .ok_or_else(|| {
+        let section =
+            meta_edit_find_tabular_section(object, &scope.tabular_section).ok_or_else(|| {
                 typed_diagnostic(
                     MetaDiagnosticCode::TargetNotFound,
                     "metadata effect scope was not found",
@@ -1385,7 +1501,7 @@ where
             None,
         )
     })?;
-    let owner_kind = MetadataKind::parse(&object_kind).map_err(|_| {
+    let owner_kind = typed_operation_profile(&object_kind, operation).ok_or_else(|| {
         typed_diagnostic(
             MetaDiagnosticCode::UnsupportedKind,
             format!("metadata kind `{object_kind}` has no typed operation profile"),
@@ -1428,7 +1544,7 @@ where
             for (index, element) in elements.iter().enumerate() {
                 add_typed_element(
                     xml_text,
-                    &object_kind,
+                    owner_kind.as_str(),
                     &object_name,
                     *collection,
                     scope.as_ref().map(|scope| scope.tabular_section.as_str()),
@@ -1548,7 +1664,10 @@ pub fn ensure_typed_scope_exists(
             None,
         )
     })?;
-    if meta_edit_find_tabular_section(object, scope).is_some() {
+    let section = find_unique_tabular_section(object, scope).map_err(|message| {
+        typed_diagnostic(MetaDiagnosticCode::InvalidArguments, message, Some("at"))
+    })?;
+    if section.is_some() {
         Ok(())
     } else {
         Err(typed_diagnostic(
@@ -2446,37 +2565,67 @@ pub fn find_typed_element_identity(
             None,
         )
     })?;
-    let object = meta_edit_object_node(&doc).map_err(|_| {
+    find_typed_member(&doc, tag, scope, name).map(|(node, name)| (node.range(), name))
+}
+
+fn find_typed_member<'a, 'input>(
+    doc: &'a Document<'input>,
+    tag: &str,
+    scope: Option<&str>,
+    name: &str,
+) -> Result<(roxmltree::Node<'a, 'input>, String), MetaDiagnostic> {
+    let object = meta_edit_object_node(doc).map_err(|_| {
         typed_diagnostic(
             MetaDiagnosticCode::ProviderUnavailable,
             "metadata object is unavailable",
             None,
         )
     })?;
-    let parent = if let Some(section_name) = scope {
-        let section = meta_edit_find_tabular_section(object, section_name).ok_or_else(|| {
+    let owner = if let Some(section_name) = scope {
+        find_unique_tabular_section(object, section_name)
+            .map_err(|message| {
+                typed_diagnostic(MetaDiagnosticCode::InvalidArguments, message, Some("at"))
+            })?
+            .ok_or_else(|| {
+                typed_diagnostic(
+                    MetaDiagnosticCode::TargetNotFound,
+                    "tabular section scope was not found",
+                    Some("scope.tabularSection"),
+                )
+            })?
+    } else {
+        object
+    };
+    let parent = direct_member_field(owner, "ChildObjects")
+        .map_err(|message| localized_update_error("name", message))?
+        .ok_or_else(|| {
             typed_diagnostic(
                 MetaDiagnosticCode::TargetNotFound,
-                "tabular section scope was not found",
-                Some("scope.tabularSection"),
+                "metadata collection is empty",
+                Some("name"),
             )
         })?;
-        unica_xml_format::read::child_element(section, "ChildObjects")
-    } else {
-        unica_xml_format::read::child_element(object, "ChildObjects")
+    if matches!(tag, "Attribute" | "TabularSection") {
+        return find_unique_member(parent, tag, name, AMBIGUOUS_SOURCE_MEMBER)
+            .map_err(|message| {
+                typed_diagnostic(MetaDiagnosticCode::InvalidArguments, message, Some("at"))
+            })?
+            .ok_or_else(|| {
+                typed_diagnostic(
+                    MetaDiagnosticCode::TargetNotFound,
+                    format!("element `{name}` was not found"),
+                    Some("name"),
+                )
+            });
     }
-    .ok_or_else(|| {
-        typed_diagnostic(
-            MetaDiagnosticCode::TargetNotFound,
-            "metadata collection is empty",
-            Some("name"),
-        )
-    })?;
     unica_xml_format::read::child_elements(parent, tag)
         .into_iter()
+        .filter(|node| node.tag_name().namespace() == parent.tag_name().namespace())
         .find_map(|node| {
-            let canonical_name = meta_edit_child_object_name(node)?;
-            metadata_name_eq(&canonical_name, name).then(|| (node.range(), canonical_name))
+            let properties = direct_member_field(node, "Properties").ok()??;
+            let name_field = direct_member_field(properties, "Name").ok()??;
+            let canonical_name = unica_xml_format::read::direct_text(name_field);
+            metadata_name_eq(&canonical_name, name).then_some((node, canonical_name))
         })
         .ok_or_else(|| {
             typed_diagnostic(
@@ -2561,11 +2710,6 @@ pub(crate) fn boolean_text_edits(
     (!edits.is_empty()).then_some(edits)
 }
 
-struct DimensionBooleanEdit {
-    properties_range: std::ops::Range<usize>,
-    replacements: Vec<(std::ops::Range<usize>, &'static str)>,
-}
-
 // Read the original document so inherited namespace bindings remain authoritative.
 // Replace only the boolean text; markup and unrelated bytes stay unchanged.
 fn dimension_boolean_edit(
@@ -2574,7 +2718,7 @@ fn dimension_boolean_edit(
     tag: &str,
     field: &str,
     value: bool,
-) -> Result<DimensionBooleanEdit, MetaDiagnostic> {
+) -> Result<Vec<(std::ops::Range<usize>, &'static str)>, MetaDiagnostic> {
     const MD: &str = "http://v8.1c.ru/8.3/MDClasses";
     let refused =
         || {
@@ -2616,10 +2760,7 @@ fn dimension_boolean_edit(
         let replacement = if value { "true" } else { "false" };
         boolean_text_edits(xml, *flag, replacement).ok_or_else(refused)?
     };
-    Ok(DimensionBooleanEdit {
-        properties_range: properties.range(),
-        replacements,
-    })
+    Ok(replacements)
 }
 
 pub fn update_typed_element(
@@ -2629,7 +2770,10 @@ pub fn update_typed_element(
     update: &MetaElementUpdate,
 ) -> Result<(), MetaDiagnostic> {
     let tag = collection_tag(collection);
-    let range = find_typed_element_range(xml_text, tag, scope, &update.name)?;
+    let document = Document::parse(xml_text)
+        .map_err(|error| localized_update_error("name", error.to_string()))?;
+    let (element, _) = find_typed_member(&document, tag, scope, &update.name)?;
+    let range = element.range();
     if let Some(new_name) = update
         .new_name
         .as_deref()
@@ -2638,7 +2782,6 @@ pub fn update_typed_element(
         ensure_typed_name_free(xml_text, tag, scope, new_name)?;
     }
     let node_xml = xml_text[range.clone()].to_string();
-    let mut flag_properties_range = None;
     let mut flag_edits = Vec::new();
     for (tag, field, value) in [
         ("Master", "master", update.master),
@@ -2651,24 +2794,29 @@ pub fn update_typed_element(
     ] {
         if let Some(value) = value {
             let edit = dimension_boolean_edit(xml_text, range.clone(), tag, field, value)?;
-            flag_properties_range.get_or_insert(edit.properties_range);
             flag_edits.extend(
-                edit.replacements
-                    .into_iter()
+                edit.into_iter()
                     .map(|(range, value)| (range, value.to_owned())),
             );
         }
     }
-    let properties_range = flag_properties_range
-        .map(|properties| properties.start - range.start..properties.end - range.start)
-        .or_else(|| typed_properties_text_range(&node_xml))
+    let properties = direct_member_field(element, "Properties")
+        .map_err(|message| localized_update_error("name", message))?
         .ok_or_else(|| {
-            typed_diagnostic(
-                MetaDiagnosticCode::ProviderUnavailable,
-                "metadata element has no Properties",
-                None,
-            )
+            localized_update_error("name", "metadata element has no Properties".into())
         })?;
+    let mut namespaces = String::new();
+    for namespace in properties.namespaces() {
+        let prefix = namespace
+            .name()
+            .map_or(String::new(), |name| format!(":{name}"));
+        namespaces.push_str(&format!(
+            " xmlns{prefix}=\"{}\"",
+            unica_xml_format::text::escape_xml(namespace.uri())
+        ));
+    }
+    let property_span = properties.range();
+    let properties_range = property_span.start - range.start..property_span.end - range.start;
     let mut properties_text = node_xml[properties_range.clone()].to_string();
     if let Some(value) = &update.type_reduction_mode {
         if let Some(edit) = crate::dimension_reduction::edit(xml_text, range.clone(), value)? {
@@ -2742,8 +2890,14 @@ pub fn update_typed_element(
             "{indent}<Name>{}</Name>",
             unica_xml_format::text::escape_xml(new_name)
         );
-        meta_edit_replace_or_insert_property(&mut properties_text, "Name", &replacement, &indent)
-            .map_err(|_| {
+        set_member_property(
+            &mut properties_text,
+            "Name",
+            &replacement,
+            &indent,
+            &namespaces,
+        )
+        .map_err(|_| {
             typed_diagnostic(
                 MetaDiagnosticCode::ProviderUnavailable,
                 "metadata element name could not be updated",
@@ -2752,29 +2906,6 @@ pub fn update_typed_element(
         })?;
     }
     if update.synonym.is_some() || update.tool_tip.is_some() {
-        let field = if update.synonym.is_some() {
-            "synonym"
-        } else {
-            "toolTip"
-        };
-        let document = Document::parse(xml_text)
-            .map_err(|error| localized_update_error(field, error.to_string()))?;
-        let properties = document
-            .descendants()
-            .find(|node| node.is_element() && node.range().start == properties_start)
-            .ok_or_else(|| {
-                localized_update_error(field, "metadata element has no Properties".to_string())
-            })?;
-        let mut namespaces = String::new();
-        for namespace in properties.namespaces() {
-            let prefix = namespace
-                .name()
-                .map_or(String::new(), |name| format!(":{name}"));
-            namespaces.push_str(&format!(
-                " xmlns{prefix}=\"{}\"",
-                unica_xml_format::text::escape_xml(namespace.uri())
-            ));
-        }
         for (field, tag, items) in [
             ("synonym", "Synonym", update.synonym.as_ref()),
             ("toolTip", "ToolTip", update.tool_tip.as_ref()),
@@ -2794,11 +2925,12 @@ pub fn update_typed_element(
                 unica_xml_format::text::escape_xml(comment)
             )
         };
-        meta_edit_replace_or_insert_property(
+        set_member_property(
             &mut properties_text,
             "Comment",
             &replacement,
             &indent,
+            &namespaces,
         )
         .map_err(|_| {
             typed_diagnostic(
@@ -2811,11 +2943,12 @@ pub fn update_typed_element(
     if let Some(metadata_type) = &update.r#type {
         let mut lines = Vec::new();
         emit_meta_typed_value_type(&mut lines, &indent, metadata_type);
-        meta_edit_replace_or_insert_property(
+        set_member_property(
             &mut properties_text,
             "Type",
             &lines.join("\n"),
             &indent,
+            &namespaces,
         )
         .map_err(|_| {
             typed_diagnostic(
@@ -2828,11 +2961,12 @@ pub fn update_typed_element(
     if let Some(fill_value) = &update.fill_value {
         let mut lines = Vec::new();
         emit_meta_typed_fill_value(&mut lines, &indent, Some(fill_value));
-        meta_edit_replace_or_insert_property(
+        set_member_property(
             &mut properties_text,
             "FillValue",
             &lines.join("\n"),
             &indent,
+            &namespaces,
         )
         .map_err(|_| {
             typed_diagnostic(
@@ -2847,11 +2981,12 @@ pub fn update_typed_element(
             "{indent}<FillChecking>{}</FillChecking>",
             if required { "ShowError" } else { "DontCheck" }
         );
-        meta_edit_replace_or_insert_property(
+        set_member_property(
             &mut properties_text,
             "FillChecking",
             &replacement,
             &indent,
+            &namespaces,
         )
         .map_err(|_| {
             typed_diagnostic(
@@ -2866,11 +3001,12 @@ pub fn update_typed_element(
             "{indent}<Indexing>{}</Indexing>",
             unica_xml_format::text::escape_xml(indexing)
         );
-        meta_edit_replace_or_insert_property(
+        set_member_property(
             &mut properties_text,
             "Indexing",
             &replacement,
             &indent,
+            &namespaces,
         )
         .map_err(|_| {
             typed_diagnostic(
@@ -2939,10 +3075,12 @@ pub fn rename_tabular_section_generated_types(
     let object = meta_edit_object_node(&doc).map_err(|_| unavailable())?;
     let section = meta_edit_find_tabular_section(object, section_name).ok_or_else(unavailable)?;
     let mut edits = Vec::new();
-    if let Some(internal_info) = unica_xml_format::read::child_element(section, "InternalInfo") {
+    if let Some(internal_info) =
+        direct_member_field(section, "InternalInfo").map_err(|_| unavailable())?
+    {
         for generated in internal_info
             .children()
-            .filter(|node| node.is_element() && node.tag_name().name() == "GeneratedType")
+            .filter(|node| node.has_tag_name(("http://v8.1c.ru/8.3/xcf/readable", "GeneratedType")))
         {
             if !matches!(
                 generated.attribute("category"),
@@ -3262,7 +3400,9 @@ where
     let tag = collection_tag(collection);
     let (source_range, source_name) = find_typed_element_identity(xml_text, tag, scope, name)
         .map_err(|mut diagnostic| {
-            diagnostic.field = None;
+            if diagnostic.code == MetaDiagnosticCode::TargetNotFound {
+                diagnostic.field = None;
+            }
             diagnostic
         })?;
     // A taken name is the caller's to change, not a provider failure.
@@ -3300,7 +3440,7 @@ where
     };
     let parent = source.parent().expect("a member has its collection");
     if ambiguous_name(parent, tag, &source_name) {
-        return Err(unsupported("the source member name is ambiguous"));
+        return Err(unsupported(AMBIGUOUS_SOURCE_MEMBER));
     }
     if let Some(section_name) = scope {
         let section = parent
@@ -3310,7 +3450,7 @@ where
             .parent()
             .is_some_and(|owner| ambiguous_name(owner, "TabularSection", section_name))
         {
-            return Err(unsupported("the source tabular section name is ambiguous"));
+            return Err(unsupported(AMBIGUOUS_SOURCE_SECTION));
         }
     }
     let elements = source
@@ -4977,6 +5117,43 @@ mod export_format_tests {
                     assert_eq!(before, "UsePurposes");
                 }
                 None => assert_eq!(last.tag_name().name(), "UsePurposes"),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod external_member_identity {
+    #[test]
+    fn rename_writes_only_the_named_sections_generated_types() {
+        let input = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:n="urn:note"><ExternalReport><ChildObjects>
+<n:TabularSection><Properties><Name>Rows</Name></Properties><InternalInfo><xr:GeneratedType name="Shadow.Rows" category="TabularSection"/></InternalInfo></n:TabularSection>
+<TabularSection><InternalInfo><n:GeneratedType name="Extra.Original" category="TabularSection"/><xr:GeneratedType name="ReportTabularSection.Sales.Original" category="TabularSection"/></InternalInfo><Properties><Name>Rows</Name></Properties></TabularSection>
+</ChildObjects></ExternalReport></MetaDataObject>"#;
+        let mut xml = input.to_owned();
+        super::rename_tabular_section_generated_types(&mut xml, "Rows").unwrap();
+        assert_eq!(
+            xml,
+            input.replace(
+                "ReportTabularSection.Sales.Original",
+                "ReportTabularSection.Sales.Rows"
+            )
+        );
+    }
+    #[test]
+    fn malformed_siblings_cannot_hide_a_second_member_with_the_requested_name() {
+        for tag in ["Attribute", "TabularSection"] {
+            let good = format!("<{tag}><Properties><Name>Rows</Name></Properties></{tag}>");
+            for malformed in [
+                "<Properties><Name>Other</Name><Name>Rows</Name></Properties>",
+                "<Properties><Name>Other</Name></Properties><Properties><Name>Rows</Name></Properties>",
+            ] {
+                let bad = format!("<{tag}>{malformed}</{tag}>");
+                for members in [format!("{bad}{good}"), format!("{good}{bad}")] {
+                    let xml = format!("<ChildObjects>{members}</ChildObjects>");
+                    let doc = roxmltree::Document::parse(&xml).unwrap();
+                    assert!(super::find_unique_member(doc.root_element(), tag, "Rows", "ambiguous").is_err());
+                }
             }
         }
     }

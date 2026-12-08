@@ -2269,6 +2269,58 @@ fn a_text_that_breaks_the_module_names_every_syntax_error_by_its_place() {
     fixture.cleanup();
 }
 
+/// rule: INV.SOURCE.CODE-TEXT-SYNTAX-ERRORS
+#[test]
+fn damaged_module_body_can_be_replaced_only_in_full_with_valid_text() {
+    let corrected = "Процедура Тест()\nЕсли Истина Тогда\nКонецЕсли;\nКонецПроцедуры\n";
+    let body = "main:CommonModule.Sample.Body";
+    for (label, before) in [
+        ("missing-endif", corrected.replace("КонецЕсли;\n", "")),
+        (
+            "missing-endprocedure",
+            corrected.replace("КонецПроцедуры\n", ""),
+        ),
+    ] {
+        let fixture = staged_code_fixture(label, before.as_bytes());
+        let admission = staged_code_admission(&fixture, false);
+        let (mut state, _) = plan_admitted_code(
+            &admission,
+            &fixture.binding,
+            &[staged_replace(body, corrected, None)],
+        )
+        .unwrap();
+        let file = Path::new("CommonModules/Sample/Ext/Module.bsl");
+        assert_eq!(state.read(file).unwrap().unwrap(), corrected.as_bytes());
+        for (operation, kind, path) in [
+            (
+                staged_replace(body, &before, None),
+                ApplyPlanErrorKind::BadValue,
+                "ops[0].args.text",
+            ),
+            (
+                staged_replace("main:CommonModule.Sample.Method.Тест", corrected, None),
+                ApplyPlanErrorKind::InvalidSource,
+                "ops[0].args.at",
+            ),
+            (
+                staged_replace(body, "// fixed", Some("Если Истина Тогда")),
+                ApplyPlanErrorKind::InvalidSource,
+                "ops[0].args.at",
+            ),
+        ] {
+            let error = plan_admitted_code(&admission, &fixture.binding, &[operation]).unwrap_err();
+            assert_eq!(error.kind(), kind);
+            assert_eq!(error.path(), Some(path));
+            assert!(!error.diagnostics().is_empty());
+        }
+        assert_eq!(
+            fs::read(fixture.source.join(file)).unwrap(),
+            before.as_bytes()
+        );
+        fixture.cleanup();
+    }
+}
+
 /// An inserted method the planner separates from its neighbour with
 /// blank lines is still found in the module: its errors keep their place in
 /// the sent text.
@@ -4260,14 +4312,21 @@ fn shared_apply_plan_error_and_effect_contract_is_complete() {
             &unica_work_control::cancellation::CancellationToken::new(),
         )
         .unwrap();
-    let provider = admission
-        .code_planning_authority(&binding)
-        .err()
-        .expect("unsupported admitted source unexpectedly issued Code planning authority");
+    let provider = plan_admitted_code(
+        &admission,
+        &binding,
+        &[staged_insert(
+            "main:CommonModule.Sample",
+            "Procedure Added()\nEndProcedure",
+            None,
+            None,
+        )],
+    )
+    .unwrap_err();
     assert_closed_code_error(
         &provider,
         ApplyPlanErrorKind::ProviderUnavailable,
-        None,
+        Some("ops[0].args.at"),
         &unsupported.root,
     );
     unsupported.cleanup();

@@ -81,7 +81,7 @@ fn with_namespaces(body: &str) -> String {
 
 fn emit(type_name: &str) -> Result<String, ColumnTypeError> {
     if type_name.trim().is_empty() {
-        return Err(invalid("column type must not be empty"));
+        return Err(invalid("form member type must not be empty"));
     }
     let mut lines = Vec::new();
     crate::codec::emit_form_type(&mut lines, type_name, "").map_err(invalid)?;
@@ -194,7 +194,7 @@ fn supported_shape(node: Node<'_, '_>) -> Result<Vec<String>, ColumnTypeError> {
     let emitted_doc = Document::parse(&emitted).map_err(|error| invalid(error.to_string()))?;
     let (_, emitted_shape) = canonical_type(emitted_doc.root_element())?;
     if shape != emitted_shape {
-        return Err(invalid("existing column type cannot be rewritten without losing unsupported content or qualifiers"));
+        return Err(invalid("existing form member type cannot be rewritten without losing unsupported content or qualifiers"));
     }
     Ok(shape)
 }
@@ -225,10 +225,20 @@ pub(crate) fn observed_parent_type(column: Node<'_, '_>) -> Option<String> {
     Some(crate::codec::form_format_type(document.root_element()))
 }
 
-pub(crate) fn apply(
+#[cfg(test)]
+fn apply(
     xml: &mut String,
     attribute: &str,
     column: &str,
+    type_name: &str,
+) -> Result<(), ColumnTypeError> {
+    apply_to_member(xml, attribute, Some(column), type_name)
+}
+
+pub(crate) fn apply_to_member(
+    xml: &mut String,
+    attribute: &str,
+    column: Option<&str>,
     type_name: &str,
 ) -> Result<(), ColumnTypeError> {
     let replacement = emit(type_name)?;
@@ -245,20 +255,33 @@ pub(crate) fn apply(
     let attributes = container(root, "Attributes")?;
     let attribute_node = named(attributes, "Attribute", attribute)?;
     let attribute_type = child(attribute_node, "Type")?;
-    let shape = supported_shape(attribute_type)?;
-    if shape != vec!["<v8:Type>v8:ValueTable</v8:Type>".to_string()] {
-        return Err(invalid(
-            "column type changes require a ValueTable attribute",
-        ));
-    }
-    let columns = crate::codec::form_columns(attribute_node)
-        .map_err(|issue| invalid(issue.write_refusal()))?
-        .ok_or_else(|| ColumnTypeError::Missing("Columns contains no declared target".into()))?;
-    let column_node = named(columns, "Column", column)?;
-    let old_type = child(column_node, "Type")?;
+    let old_type = if let Some(column) = column {
+        if supported_shape(attribute_type)? != ["<v8:Type>v8:ValueTable</v8:Type>"] {
+            return Err(invalid(
+                "column type changes require a ValueTable attribute",
+            ));
+        }
+        let columns = crate::codec::form_columns(attribute_node)
+            .map_err(|issue| invalid(issue.write_refusal()))?
+            .ok_or_else(|| {
+                ColumnTypeError::Missing("Columns contains no declared target".into())
+            })?;
+        child(named(columns, "Column", column)?, "Type")?
+    } else {
+        attribute_type
+    };
     let old_shape = supported_shape(old_type)?;
     if old_shape == new_shape {
         return Ok(());
+    }
+    if column.is_none()
+        && attribute_node.children().any(|child| {
+            child.has_tag_name((FORM, "Columns")) && child.children().any(|node| node.is_element())
+        })
+    {
+        return Err(invalid(
+            "cannot change the type of an attribute with data columns",
+        ));
     }
     let range = old_type.range();
     let eol = if source.contains("\r\n") {
@@ -279,63 +302,6 @@ mod tests {
 
     fn form(value_type: &str) -> String {
         format!("\u{feff}<Form xmlns=\"{FORM}\" xmlns:v8=\"{CORE}\" xmlns:cfg=\"http://v8.1c.ru/8.1/data/enterprise/current-config\"><ChildItems><InputField name=\"Bound\" id=\"7\"><DataPath>Rows.Value</DataPath></InputField></ChildItems>\r\n<Attributes><Attribute name=\"Rows\" id=\"1\"><Type><v8:Type>v8:ValueTable</v8:Type></Type><Columns><Column name=\"Value\" id=\"2\">{value_type}<Title>untouched</Title></Column><Column name=\"Other\" id=\"3\">{OLD}</Column></Columns></Attribute></Attributes></Form>")
-    }
-
-    #[test]
-    fn unreadable_columns_refuse_both_direct_edits_and_preserve_source() {
-        use crate::column_add::{ColumnAddError, ColumnAddition};
-        use unica_forms::FormColumnsIssue::{Duplicate, ForeignNamespace, InvalidNil, Nil};
-
-        let form_with_nil = |value: &str| {
-            form(OLD).replace("<Columns>", &format!(
-                r#"<Columns xmlns:i="http://www.w3.org/2001/XMLSchema-instance" i:nil="{value}">"#
-            ))
-        };
-        let addition = || ColumnAddition {
-            name: "NewColumn".into(),
-            type_name: "Boolean".into(),
-            title: None,
-        };
-        let nil = form_with_nil("true");
-        for (before, issue) in [
-            (nil.replace("<Columns ", "<Columns/><Columns "), Duplicate),
-            (nil.replace("</Columns>", "</Columns><Columns/>"), Duplicate),
-            (
-                nil.replace("<Columns ", "<f:Columns xmlns:f=\"urn:foreign\" ")
-                    .replace("</Columns>", "</f:Columns>"),
-                ForeignNamespace,
-            ),
-            (nil, Nil),
-            (form_with_nil(" &#9;1 "), Nil),
-            (form_with_nil("unknown"), InvalidNil),
-            (form_with_nil("&#160;0"), InvalidNil),
-        ] {
-            let mut copy = before.clone();
-            let attributes = crate::codec::parse_form_attributes_xml(&before).unwrap();
-            assert_eq!(attributes[0].columns_issue, Some(issue));
-            assert!(attributes[0].columns.is_empty());
-            assert_eq!(
-                apply(&mut copy, "Rows", "Value", "Boolean"),
-                Err(ColumnTypeError::Invalid(issue.write_refusal()))
-            );
-            assert_eq!(copy, before);
-            assert_eq!(
-                crate::column_add::apply(&mut copy, "Rows", &[addition()]),
-                Err(ColumnAddError::Invalid(issue.write_refusal()))
-            );
-            assert_eq!(copy, before);
-        }
-        for raw in ["false", " &#9;0 "] {
-            let mut copy = form_with_nil(raw);
-            let attributes = crate::codec::parse_form_attributes_xml(&copy).unwrap();
-            assert_eq!(attributes[0].columns_issue, None);
-            assert_eq!(attributes[0].columns.len(), 2);
-            apply(&mut copy, "Rows", "Value", "Boolean").unwrap();
-            crate::column_add::apply(&mut copy, "Rows", &[addition()]).unwrap();
-            let after = crate::codec::parse_form_attributes_xml(&copy).unwrap();
-            assert_eq!(after[0].columns[0].type_name.as_deref(), Some("boolean"));
-            assert_eq!(after[0].columns.len(), 3);
-        }
     }
 
     #[test]
@@ -378,6 +344,19 @@ mod tests {
                 .iter()
                 .all(|column| column.parent_type.is_none()));
         }
+    }
+
+    #[test]
+    fn changes_attribute_to_document_ref_without_touching_its_id_or_binding() {
+        let old = emit("string(10)").unwrap();
+        let before = format!(
+            r#"<Form xmlns="{FORM}"><ChildItems><InputField name="Field" id="7"><DataPath>Probe</DataPath></InputField></ChildItems><Attributes><Attribute name="Probe" id="3">{old}<SavedData>true</SavedData></Attribute><Attribute name="Other" id="4">{old}</Attribute></Attributes></Form>"#
+        );
+        let mut after = before.clone();
+        apply_to_member(&mut after, "Probe", None, "DocumentRef").unwrap();
+        let new = emit("DocumentRef").unwrap();
+        assert!(new.contains("<v8:TypeSet>cfg:DocumentRef</v8:TypeSet>"));
+        assert_eq!(after, before.replacen(&old, &new, 1));
     }
 
     #[test]

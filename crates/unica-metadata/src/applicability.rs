@@ -1,7 +1,7 @@
 use crate::descriptor_operations::PropertiesSite;
 use crate::site::{metadata_collection_matches, MetadataSiteExt};
 use crate::MetaCollection;
-use unica_address::address::NodeKind;
+use unica_address::address::{AddressSegment, NodeKind};
 use unica_source_contract::context::OperationSite;
 use unica_source_contract::route::RouteClass;
 use unica_source_contract::SourceSetKind;
@@ -10,14 +10,43 @@ use unica_source_contract::SourceSetKind;
 pub fn supports_object_remove(kind: NodeKind, source: SourceSetKind) -> bool {
     crate::MetadataKind::parse(kind.as_str()).is_ok()
         || kind == NodeKind::CommonTemplate
+        || (source == SourceSetKind::Configuration && tracks_removal_reference_ids(kind))
         || (source == SourceSetKind::Configuration
             && matches!(
                 kind,
                 NodeKind::Role
                     | NodeKind::CommonForm
+                    | NodeKind::DocumentNumerator
+                    | NodeKind::SessionParameter
                     | NodeKind::SettingsStorage
+                    | NodeKind::WsReference
                     | NodeKind::Language
             ))
+}
+
+/// These configuration objects may also be named by UUID in typed XML slots.
+pub fn tracks_removal_reference_ids(kind: NodeKind) -> bool {
+    matches!(
+        kind,
+        NodeKind::Bot
+            | NodeKind::WebSocketClient
+            | NodeKind::FilterCriterion
+            | NodeKind::Sequence
+            | NodeKind::IntegrationService
+            | NodeKind::Queue
+    )
+}
+
+pub fn object_copy_collection(segments: &[AddressSegment]) -> Option<NodeKind> {
+    match segments {
+        [root]
+            if root.name().is_none()
+                && matches!(root.kind(), NodeKind::Catalog | NodeKind::Document) =>
+        {
+            Some(root.kind())
+        }
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +54,11 @@ pub enum OperationApplicability {
     ExchangePlan,
     Configuration,
     ConfigurationRoot,
+    DeclaredConfigurationRoot,
+    DeclaredExtensionRoot,
+    DeclaredExternalRoot,
+    ObjectCopyCollection,
+    RenamableCatalog,
     Event,
     ExtensionRoot,
     ExternalDataSourceRoot,
@@ -112,6 +146,11 @@ impl OperationApplicability {
             Self::ExchangePlan => "`ExchangePlan.Name`",
             Self::Configuration => "`Configuration`",
             Self::ConfigurationRoot => "`Configuration` of a configuration, not of an extension",
+            Self::DeclaredConfigurationRoot => "`Configuration` of an empty declared configuration set",
+            Self::DeclaredExtensionRoot => "`Configuration` of an empty declared extension set",
+            Self::DeclaredExternalRoot => "`ExternalDataProcessor` or `ExternalReport` of the corresponding empty declared set",
+            Self::ObjectCopyCollection => "`Catalog` or `Document` collection of an ordinary configuration",
+            Self::RenamableCatalog => "a named `Catalog` of an ordinary Designer XML 2.20 configuration",
             Self::ExtensionRoot => "`Configuration` of an extension",
             Self::ExternalDataSourceRoot => "`ExternalDataSource.Name` of an ordinary configuration",
             Self::ExternalDataCube => "`ExternalDataSource.S.Cube.C` of an ordinary configuration",
@@ -185,6 +224,31 @@ impl OperationApplicability {
                 matches!(segments, [only] if only.kind() == NodeKind::ExchangePlan && only.name().is_some())
             }
             Self::Configuration => site.route() == RouteClass::Configuration,
+            Self::DeclaredConfigurationRoot
+            | Self::DeclaredExtensionRoot
+            | Self::DeclaredExternalRoot => {
+                use crate::apply_operations::MetadataOperation;
+                let operation = match self {
+                    Self::DeclaredConfigurationRoot => MetadataOperation::ConfigurationCreate,
+                    Self::DeclaredExtensionRoot => MetadataOperation::ExtensionCreate,
+                    Self::DeclaredExternalRoot => MetadataOperation::ExternalCreate,
+                    _ => unreachable!(),
+                };
+                crate::source_creation::destination_kind(operation, segments)
+                    == Some(site.source().kind())
+            }
+            Self::ObjectCopyCollection => {
+                site.source().kind() == SourceSetKind::Configuration
+                    && site.route() == RouteClass::Metadata
+                    && object_copy_collection(segments).is_some()
+            }
+            Self::RenamableCatalog => {
+                site.route() == RouteClass::Metadata
+                    && site.source().kind() == SourceSetKind::Configuration
+                    && site.source().exact_writable_profile()
+                        == Some(unica_source_contract::format_identity::INITIAL_DESIGNER_PROFILE)
+                    && matches!(segments, [catalog] if catalog.kind() == NodeKind::Catalog && catalog.name().is_some())
+            }
             Self::ConfigurationRoot => {
                 site.route() == RouteClass::Configuration
                     && site.source().kind() == SourceSetKind::Configuration
@@ -202,7 +266,11 @@ impl OperationApplicability {
                 .is_some_and(|kind| !crate::metadata_relation_specs(kind).is_empty()),
             Self::RemovableObject => {
                 matches!(segments, [owner] if owner.name().is_some()
-                    && supports_object_remove(owner.kind(), site.source().kind()))
+                    && supports_object_remove(owner.kind(), site.source().kind())
+                    && crate::kind_line_refusal(
+                        owner.kind().as_str(),
+                        site.source().exact_writable_profile().and_then(|profile| profile.semantic_line())
+                    ).is_none())
             }
             Self::MetadataOrRoleOrSubsystem => PropertiesSite::from_site(site).is_some(),
             Self::MetadataAttributeContainer => {
@@ -315,7 +383,7 @@ impl OperationApplicability {
                         // Событие объекта пишется в модуль платформы, которого
                         // у расширения нет.
                         RouteClass::Module | RouteClass::Metadata => {
-                            site.source().kind() == SourceSetKind::Configuration
+                            site.source().kind() != SourceSetKind::Extension
                         }
                         _ => false,
                     }

@@ -338,8 +338,8 @@ done
     path
 }
 
-/// A 2026-07-28 request that declares native Tasks: the canonical eight, never the task compatibility tools.
-const CANONICAL_TOOLS: [&str; 8] = [
+/// A 2026-07-28 request that declares native Tasks: the canonical tools, never the task compatibility tools.
+const CANONICAL_TOOLS: [&str; 9] = [
     "unica.view",
     "unica.apply",
     "unica.resolve",
@@ -348,10 +348,11 @@ const CANONICAL_TOOLS: [&str; 8] = [
     "unica.diff",
     "unica.run",
     "unica.docs",
+    "unica.dependencies.install",
 ];
 
-/// A legacy `initialize` session: the canonical eight plus task compatibility.
-const LEGACY_TOOLS: [&str; 11] = [
+/// A legacy `initialize` session: the canonical tools plus task compatibility.
+const LEGACY_TOOLS: [&str; 12] = [
     "unica.view",
     "unica.apply",
     "unica.resolve",
@@ -360,6 +361,7 @@ const LEGACY_TOOLS: [&str; 11] = [
     "unica.diff",
     "unica.run",
     "unica.docs",
+    "unica.dependencies.install",
     "unica.task.get",
     "unica.task.result",
     "unica.task.cancel",

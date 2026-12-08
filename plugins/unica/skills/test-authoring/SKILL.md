@@ -8,6 +8,11 @@ description: "Проектирование тестов 1С: YaXUnit и Vanessa 
 ## MCP routing
 
 - Preferred path: use MCP `unica` tools `unica.search`, `unica.view {}`, and `unica.check`.
+- For framework installation, read `data.dependencies` from `unica.view {}`.
+  Use the offered `unica.dependencies.install` action for Vanessa Automation
+  (`vanessa`) or YAxUnit (`yaxunit`). Follow the task receipt until the verified
+  file is ready in the cache. Project configuration and installation into an
+  infobase are separate operations.
 - Runtime идёт через `unica.run`: вызов без `op` отдаёт словарь операций и
 контракт каждой — `argsSchema`, `execution`, `previewRequired`,
 `dryRunRequired`. Контракт вызова бери оттуда, а не из этого текста;
