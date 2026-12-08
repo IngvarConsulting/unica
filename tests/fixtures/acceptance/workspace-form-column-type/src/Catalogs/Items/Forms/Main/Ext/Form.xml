@@ -46,7 +46,7 @@
 			<Type>
 				<v8:Type>v8:ValueTable</v8:Type>
 			</Type>
-			<Columns>
+			<Columns xsi:nil="false">
 				<Column name="Value" id="1">
 					<Type>
 						<v8:TypeSet>cfg:DefinedType.Existing</v8:TypeSet>
@@ -57,5 +57,10 @@
 		</Attribute>
 		<Attribute name="Other" id="2"><Type><v8:Type>xs:boolean</v8:Type></Type></Attribute>
 		<Attribute name="Tree" id="3"><Type><v8:Type>v8:ValueTree</v8:Type></Type><Columns><Column name="Value" id="1"><Type><v8:TypeSet>cfg:DefinedType.Existing</v8:TypeSet></Type></Column></Columns></Attribute>
+		<Attribute name="NilRows" id="4">
+			<Type><v8:Type>v8:ValueTable</v8:Type></Type>
+			<Columns xsi:nil="true"><Column name="Value" id="1"><Type><v8:Type>xs:boolean</v8:Type></Type></Column></Columns>
+		</Attribute>
+		<Attribute name="NilTree" id="5"><Type><v8:Type>v8:ValueTree</v8:Type></Type><Columns xsi:nil="true"/></Attribute>
 	</Attributes>
 </Form>

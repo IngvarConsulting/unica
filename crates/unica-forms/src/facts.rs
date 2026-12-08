@@ -186,6 +186,8 @@ pub struct FormInfoAttribute {
     pub dynamic_list: Option<FormInfoDynamicList>,
     #[serde(skip)]
     pub known_empty_branches: Vec<NodeKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub columns_issue: Option<crate::FormColumnsIssue>,
     /// Columns of a value table or tree; empty for every other type.
     pub columns: Vec<FormInfoColumn>,
 }

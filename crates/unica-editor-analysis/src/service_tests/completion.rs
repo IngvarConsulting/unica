@@ -39,6 +39,7 @@ impl LspCompletion for ScriptedCompletion {
             completion: Some(Completion {
                 items: vec![
                     CompletionItem {
+                        edit: None,
                         recommendation: None,
                         label: "Сумма".into(),
                         kind: CompletionKind::Variable,
@@ -47,6 +48,7 @@ impl LspCompletion for ScriptedCompletion {
                         method: None,
                     },
                     CompletionItem {
+                        edit: None,
                         recommendation: None,
                         label: "Пересчитать".into(),
                         kind: CompletionKind::Method,
