@@ -230,6 +230,9 @@ jobs:
             exit 1
           fi
           pr="repos/$GITHUB_REPOSITORY/pulls/$number"
+          target_sha() {
+            gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$1" --jq '.object.sha' 2>/dev/null
+          }
           if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
             gh api "$pr" > "$work/pr.json"
             result="$GITHUB_SHA"
@@ -237,23 +240,22 @@ jobs:
           else
             result=
             parent=
-            for attempt in 1 2 3 4 5; do
+            for attempt in 1 2 3 4 5 6 7 8; do
               gh api "$pr" > "$work/pr.json"
               mergeable="$(jq -r '.mergeable' "$work/pr.json")"
-              if [[ "$mergeable" == false ]]; then
-                break
-              fi
               if [[ "$mergeable" == true ]]; then
                 result="$(jq -r '.merge_commit_sha // empty' "$work/pr.json")"
-                base="$(jq -r '.base.sha' "$work/pr.json")"
+                # REST может вернуть .base.sha из старого снимка PR.
+                target="$(jq -er '.base.ref | @uri' "$work/pr.json")"
                 head="$(jq -r '.head.sha' "$work/pr.json")"
-                if [[ -n "$result" ]] && parents="$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$result" --jq '[.parents[].sha] | join(" ")' 2>/dev/null)" &&
+                if [[ -n "$result" ]] && base="$(target_sha "$target")" &&
+                   parents="$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$result" --jq '[.parents[].sha] | join(" ")' 2>/dev/null)" &&
                    [[ "$parents" == "$base $head" ]]; then
                   parent="$base"
                   break
                 fi
               fi
-              if [[ "$attempt" != 5 ]]; then sleep 2; fi
+              if [[ "$attempt" != 8 ]]; then sleep 4; fi
             done
           fi
           if [[ ! "$parent" =~ ^[0-9a-f]{40}$ || ! "$result" =~ ^[0-9a-f]{40}$ ]]; then
@@ -283,8 +285,9 @@ jobs:
               echo "::error::Запись очереди изменилась во время проверки прав на вклад"
               exit 1
             fi
-          elif [[ "$(gh api "$pr" --jq '.head.sha' 2>/dev/null)" != "$head" ]]; then
-            echo "::error::Вершина PR изменилась во время проверки прав на вклад"
+          elif [[ "$(gh api "$pr" --jq '[.head.sha, (.base.ref | @uri)] | join(" ")' 2>/dev/null)" != "$head $target" ||
+                  "$(target_sha "$target")" != "$parent" ]]; then
+            echo "::error::Ветка PR или целевая ветка изменилась во время проверки прав на вклад"
             exit 1
           fi
           status=0
