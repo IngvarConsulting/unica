@@ -157,8 +157,63 @@ impl<'a> LogicalViewReadAuthority<'a> {
         let module = self.module_projection(&module_at, capability, admitted)?;
         let events = form_event_projections(&form_at, &data, &module)?;
         let payload = crate::infrastructure::v13_read_port::form_payload_value(&data)?;
-        crate::infrastructure::v13_read_projection::project_typed_payload_with_form_events(
-            route, payload, &events,
-        )
+        let projected =
+            crate::infrastructure::v13_read_projection::project_typed_payload_with_form_events(
+                route, payload, &events,
+            )?;
+        let setting = route.at().segments().get(form_at.segments().len());
+        if setting.is_some_and(|part| {
+            part.kind() == NodeKind::Setting
+                && matches!(part.name(), Some("CommandInterface" | "CommandSet"))
+        }) {
+            if let NodeViewData::Collection(collection) = projected {
+                let mut links = BTreeMap::new();
+                return Ok(NodeViewData::Collection(collection.try_map_items(
+                    |mut row| -> Result<Value, ViewError> {
+                        let Some(reference) = row.get("command").and_then(Value::as_str) else {
+                            return Ok(row);
+                        };
+                        self.read_checkpoint()?;
+                        let command_at = links.entry(reference.to_owned()).or_insert_with(|| {
+                            self.form_setting_command_link(&form_at, &data, reference, admitted)
+                        });
+                        self.read_checkpoint()?;
+                        if let Some(command_at) = command_at {
+                            row["commandAt"] = json!(command_at.to_string());
+                        }
+                        Ok(row)
+                    },
+                )?));
+            }
+        }
+        Ok(projected)
+    }
+
+    fn form_setting_command_link(
+        &self,
+        form: &QualifiedAddress,
+        data: &FormInfoData,
+        reference: &str,
+        admitted: &ViewSourceSnapshot,
+    ) -> Option<QualifiedAddress> {
+        if let Some(name) = reference.strip_prefix("Form.Command.") {
+            if data
+                .command_composition
+                .local_commands
+                .iter()
+                .any(|command| command == name)
+            {
+                return QualifiedAddress::parse(&format!("{form}.Command.{name}")).ok();
+            }
+            return None;
+        }
+        if !crate::infrastructure::v13_read_projection::named_interface_command(reference) {
+            return None;
+        }
+        let at = QualifiedAddress::parse(&format!("{}:{reference}", form.source_set())).ok()?;
+        let route = route_logical_address(&at, self.profile).ok()?;
+        let target = route.reader_metadata_path()?;
+        self.verify_registered_owner(target, admitted).ok()?;
+        Some(at)
     }
 }

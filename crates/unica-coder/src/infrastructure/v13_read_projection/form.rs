@@ -189,6 +189,9 @@ pub(super) fn project_form(
         if settings > 0 {
             branches.push(BranchRef::new(format!("{address}.Setting"), settings));
         }
+        branches.extend(super::form_settings::command_interface_branch(
+            address, payload,
+        ));
         return Ok(NodeViewData::Node(
             NodeView::new(
                 address.to_string(),

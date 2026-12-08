@@ -2,7 +2,7 @@
   "id": "S-1574-form-command-composition",
   "issue": 1574,
   "area": "Управляемые формы",
-  "task": "Прочитать навигационные переопределения трёх форм, исключённые стандартные команды и типизированный элемент мобильной панели. Проверить повтор команды, порядок и продолжение по курсору, выданные адреса и неизменность XML.",
+  "task": "Прочитать настройки команд трёх форм, исключённые команды и типизированную запись мобильной панели. Проверить переход к определению команды, повторяющиеся строки, порядок страниц и неизменность XML.",
   "workspace": "tests/fixtures/acceptance/form-command-composition",
   "wire": [
     {
@@ -59,6 +59,10 @@
         "input9": {
           "file": "v8project.yaml",
           "kind": "sha256"
+        },
+        "input10": {
+          "file": "src/DataProcessors/МеждународныйКлассификаторВалют.xml",
+          "kind": "sha256"
         }
       }
     },
@@ -95,6 +99,13 @@
           "pointer": "/data/branches/4",
           "eq": {
             "at": "main:Catalog.Currency.Form.Card.Setting",
+            "count": 1
+          }
+        },
+        {
+          "pointer": "/data/branches/5",
+          "eq": {
+            "at": "main:Catalog.Currency.Form.Card.Setting.CommandInterface",
             "count": 1
           }
         }
@@ -162,18 +173,19 @@
       ],
       "assertions": [
         {
-          "pointer": "/data/items/0/props",
+          "pointer": "/data/items/0",
           "eq": {
             "command": "DataProcessor.МеждународныйКлассификаторВалют.Command.ПодборИзКлассификатора",
             "type": "Auto",
             "defaultVisible": false,
             "visible": {
               "common": false
-            }
+            },
+            "commandAt": "main:DataProcessor.МеждународныйКлассификаторВалют.Command.ПодборИзКлассификатора"
           }
         },
         {
-          "pointer": "/data/items/1/props",
+          "pointer": "/data/items/1",
           "eq": {
             "command": "CommonCommand.History",
             "type": "Auto",
@@ -184,7 +196,7 @@
           }
         },
         {
-          "pointer": "/data/items/2/props",
+          "pointer": "/data/items/2",
           "eq": {
             "command": "CommonCommand.Publish",
             "type": "Auto",
@@ -205,15 +217,15 @@
           }
         },
         {
-          "pointer": "/data/items/3/props",
+          "pointer": "/data/items/3",
           "eq": {
             "command": "CommonCommand.Attachments",
             "type": "Auto"
           }
         },
         {
-          "pointer": "/data/items/3/at",
-          "eq": "main:Catalog.Currency.Form.Card.Setting.CommandInterface.Item.NavigationPanel.Item.Entry4"
+          "pointer": "/data/items/3/command",
+          "eq": "CommonCommand.Attachments"
         },
         {
           "pointer": "/data/items/4",
@@ -221,15 +233,15 @@
         }
       ],
       "captures": {
-        "record0": {
-          "pointer": "/data/items/0/at"
+        "commandDefinition": {
+          "pointer": "/data/items/0/commandAt"
         }
       }
     },
     {
       "tool": "unica.view",
       "args": {
-        "at": "$capture.record0"
+        "at": "$capture.commandDefinition"
       },
       "expect": [
         "ok"
@@ -237,26 +249,11 @@
       "assertions": [
         {
           "pointer": "/data/at",
-          "eq": "main:Catalog.Currency.Form.Card.Setting.CommandInterface.Item.NavigationPanel.Item.Entry1"
+          "eq": "main:DataProcessor.МеждународныйКлассификаторВалют.Command.ПодборИзКлассификатора"
         },
         {
-          "pointer": "/data/props",
-          "eq": {
-            "command": "DataProcessor.МеждународныйКлассификаторВалют.Command.ПодборИзКлассификатора",
-            "type": "Auto",
-            "defaultVisible": false,
-            "visible": {
-              "common": false
-            }
-          }
-        },
-        {
-          "pointer": "/data/can",
-          "eq": []
-        },
-        {
-          "pointer": "/data/limits",
-          "absent": true
+          "pointer": "/data/kind",
+          "eq": "Command"
         }
       ]
     },
@@ -294,6 +291,13 @@
           "eq": {
             "at": "main:Catalog.Currency.Form.List.Setting",
             "count": 2
+          }
+        },
+        {
+          "pointer": "/data/branches/5",
+          "eq": {
+            "at": "main:Catalog.Currency.Form.List.Setting.CommandInterface",
+            "count": 1
           }
         }
       ],
@@ -367,7 +371,7 @@
       ],
       "assertions": [
         {
-          "pointer": "/data/items/0/props",
+          "pointer": "/data/items/0",
           "eq": {
             "command": "DataProcessor.ЗагрузкаКурсовВалютЕЦБ.Command.ЗагрузитьКурсыВалютЕЦБ",
             "type": "Added",
@@ -380,7 +384,7 @@
           }
         },
         {
-          "pointer": "/data/items/1/props",
+          "pointer": "/data/items/1",
           "eq": {
             "command": "CommonCommand.PreviousRates",
             "type": "Added",
@@ -389,35 +393,27 @@
           }
         },
         {
-          "pointer": "/data/items/1/at",
-          "eq": "main:Catalog.Currency.Form.List.Setting.CommandInterface.Item.NavigationPanel.Item.Entry2"
+          "pointer": "/data/items/1/command",
+          "eq": "CommonCommand.PreviousRates"
         },
         {
           "pointer": "/data/items/2",
           "absent": true
         }
-      ],
-      "captures": {
-        "record1": {
-          "pointer": "/data/items/0/at"
-        }
-      }
+      ]
     },
     {
       "tool": "unica.view",
       "args": {
-        "at": "$capture.record1"
+        "at": "$capture.NavigationPanel1",
+        "limit": 1
       },
       "expect": [
         "ok"
       ],
       "assertions": [
         {
-          "pointer": "/data/at",
-          "eq": "main:Catalog.Currency.Form.List.Setting.CommandInterface.Item.NavigationPanel.Item.Entry1"
-        },
-        {
-          "pointer": "/data/props",
+          "pointer": "/data/items/0",
           "eq": {
             "command": "DataProcessor.ЗагрузкаКурсовВалютЕЦБ.Command.ЗагрузитьКурсыВалютЕЦБ",
             "type": "Added",
@@ -430,11 +426,7 @@
           }
         },
         {
-          "pointer": "/data/can",
-          "eq": []
-        },
-        {
-          "pointer": "/data/limits",
+          "pointer": "/data/items/0/at",
           "absent": true
         }
       ]
@@ -449,7 +441,7 @@
       ],
       "assertions": [
         {
-          "pointer": "/data/items/0/props",
+          "pointer": "/data/items/0",
           "eq": {
             "presentation": "",
             "checkState": 0,
@@ -463,24 +455,20 @@
           "pointer": "/data/items/1",
           "absent": true
         }
-      ],
-      "captures": {
-        "mobileEntry": {
-          "pointer": "/data/items/0/at"
-        }
-      }
+      ]
     },
     {
       "tool": "unica.view",
       "args": {
-        "at": "$capture.mobileEntry"
+        "at": "$capture.MobileDeviceCommandBarContent1",
+        "limit": 1
       },
       "expect": [
         "ok"
       ],
       "assertions": [
         {
-          "pointer": "/data/props",
+          "pointer": "/data/items/0",
           "eq": {
             "presentation": "",
             "checkState": 0,
@@ -491,8 +479,8 @@
           }
         },
         {
-          "pointer": "/data/can",
-          "eq": []
+          "pointer": "/data/items/0/at",
+          "absent": true
         }
       ]
     },
@@ -529,6 +517,13 @@
           "pointer": "/data/branches/4",
           "eq": {
             "at": "main:Document.Order.Form.Card.Setting",
+            "count": 2
+          }
+        },
+        {
+          "pointer": "/data/branches/5",
+          "eq": {
+            "at": "main:Document.Order.Form.Card.Setting.CommandInterface",
             "count": 2
           }
         }
@@ -613,7 +608,7 @@
       ],
       "assertions": [
         {
-          "pointer": "/data/items/0/props",
+          "pointer": "/data/items/0",
           "eq": {
             "command": "CommonCommand.RelatedDocuments",
             "type": "Added",
@@ -637,7 +632,7 @@
           }
         },
         {
-          "pointer": "/data/items/1/props",
+          "pointer": "/data/items/1",
           "eq": {
             "command": "CommonCommand.RelatedDocuments",
             "type": "Added",
@@ -648,35 +643,27 @@
           }
         },
         {
-          "pointer": "/data/items/10/at",
-          "eq": "main:Document.Order.Form.Card.Setting.CommandInterface.Item.NavigationPanel.Item.Entry11"
+          "pointer": "/data/items/10/command",
+          "eq": "CommonCommand.Navigation11"
         },
         {
           "pointer": "/data/items/11",
           "absent": true
         }
-      ],
-      "captures": {
-        "record2": {
-          "pointer": "/data/items/0/at"
-        }
-      }
+      ]
     },
     {
       "tool": "unica.view",
       "args": {
-        "at": "$capture.record2"
+        "at": "$capture.NavigationPanel2",
+        "limit": 1
       },
       "expect": [
         "ok"
       ],
       "assertions": [
         {
-          "pointer": "/data/at",
-          "eq": "main:Document.Order.Form.Card.Setting.CommandInterface.Item.NavigationPanel.Item.Entry1"
-        },
-        {
-          "pointer": "/data/props",
+          "pointer": "/data/items/0",
           "eq": {
             "command": "CommonCommand.RelatedDocuments",
             "type": "Added",
@@ -700,11 +687,7 @@
           }
         },
         {
-          "pointer": "/data/can",
-          "eq": []
-        },
-        {
-          "pointer": "/data/limits",
+          "pointer": "/data/items/0/at",
           "absent": true
         }
       ]
@@ -719,31 +702,31 @@
       ],
       "assertions": [
         {
-          "pointer": "/data/items/0/props",
+          "pointer": "/data/items/0",
           "eq": {
             "command": "Post"
           }
         },
         {
-          "pointer": "/data/items/1/props",
+          "pointer": "/data/items/1",
           "eq": {
             "command": "PostAndClose"
           }
         },
         {
-          "pointer": "/data/items/2/props",
+          "pointer": "/data/items/2",
           "eq": {
             "command": "Reread"
           }
         },
         {
-          "pointer": "/data/items/3/props",
+          "pointer": "/data/items/3",
           "eq": {
             "command": "SetDeletionMark"
           }
         },
         {
-          "pointer": "/data/items/4/props",
+          "pointer": "/data/items/4",
           "eq": {
             "command": "Write"
           }
@@ -765,7 +748,7 @@
       ],
       "assertions": [
         {
-          "pointer": "/data/items/0/props",
+          "pointer": "/data/items/0",
           "eq": {
             "command": "CommonCommand.RelatedDocuments",
             "type": "Auto",
@@ -776,8 +759,8 @@
           }
         },
         {
-          "pointer": "/data/items/15/at",
-          "eq": "main:Document.Order.Form.Card.Setting.CommandInterface.Item.CommandBar.Item.Entry16"
+          "pointer": "/data/items/15/command",
+          "eq": "CommonCommand.CommandBar16"
         },
         {
           "pointer": "/data/items/16",
@@ -806,12 +789,12 @@
       ],
       "assertions": [
         {
-          "pointer": "/data/items/0/at",
-          "eq": "main:Document.Order.Form.Card.Setting.CommandInterface.Item.CommandBar.Item.Entry17"
+          "pointer": "/data/items/0/command",
+          "eq": "CommonCommand.CommandBar17"
         },
         {
-          "pointer": "/data/items/14/at",
-          "eq": "main:Document.Order.Form.Card.Setting.CommandInterface.Item.CommandBar.Item.Entry31"
+          "pointer": "/data/items/14/command",
+          "eq": "CommonCommand.CommandBar31"
         },
         {
           "pointer": "/data/items/15",
@@ -821,24 +804,21 @@
           "pointer": "/page/stoppedBy",
           "eq": "complete"
         }
-      ],
-      "captures": {
-        "barEntry": {
-          "pointer": "/data/items/14/at"
-        }
-      }
+      ]
     },
     {
       "tool": "unica.view",
       "args": {
-        "at": "$capture.barEntry"
+        "at": "$capture.CommandBar2",
+        "limit": 16,
+        "cursor": "$capture.barPage"
       },
       "expect": [
         "ok"
       ],
       "assertions": [
         {
-          "pointer": "/data/props",
+          "pointer": "/data/items/14",
           "eq": {
             "command": "CommonCommand.CommandBar31",
             "type": "Auto",
@@ -846,8 +826,8 @@
           }
         },
         {
-          "pointer": "/data/can",
-          "eq": []
+          "pointer": "/data/items/14/at",
+          "absent": true
         }
       ],
       "fileAssertions": [
@@ -900,6 +880,11 @@
           "path": "v8project.yaml",
           "kind": "sha256",
           "eq": "$capture.input9"
+        },
+        {
+          "path": "src/DataProcessors/МеждународныйКлассификаторВалют.xml",
+          "kind": "sha256",
+          "eq": "$capture.input10"
         }
       ]
     }

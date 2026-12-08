@@ -6,6 +6,8 @@ use serde::Serialize;
 pub struct FormCommandComposition {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub limits: Vec<String>,
+    #[serde(skip)]
+    pub local_commands: Vec<String>,
     pub command_interface: Option<FormCommandCollection<FormCommandPanel>>,
     pub command_set: Option<FormCommandCollection<FormCommandRow<FormExcludedCommand>>>,
     pub mobile_device_command_bar_content:

@@ -1,6 +1,7 @@
 use super::xml_trim;
 use crate::root::FORM_LOGFORM_NS as FORM;
 use roxmltree::Node;
+use std::collections::BTreeMap;
 use unica_forms::facts::command_composition::{
     FormCommandCollection, FormCommandComposition, FormCommandOverride, FormCommandOverrideKind,
     FormCommandPanel, FormCommandPanelName, FormCommandRoleVisibility, FormCommandRow,
@@ -338,6 +339,35 @@ fn setting<T>(
     Some(read(node))
 }
 
+fn local_commands(root: Node<'_, '_>) -> Vec<String> {
+    let mut candidates = children(root).filter(|node| node.has_tag_name("Commands"));
+    let Some(commands) = candidates.next() else {
+        return Vec::new();
+    };
+    let mut limits = Vec::new();
+    if candidates.next().is_some()
+        || !commands.has_tag_name((FORM, "Commands"))
+        || !read_container(commands, &mut limits)
+        || !limits.is_empty()
+    {
+        return Vec::new();
+    }
+    let mut names = BTreeMap::new();
+    for command in children(commands).filter(|node| node.has_tag_name("Command")) {
+        let Some(name) = command.attribute("name") else {
+            continue;
+        };
+        let valid = command.has_tag_name((FORM, "Command"))
+            && !nil_or_invalid(command)
+            && unica_xml_format::names::xml_ncname_is_valid(name);
+        names
+            .entry(name.to_lowercase())
+            .and_modify(|candidate| *candidate = None)
+            .or_insert(valid.then_some(name));
+    }
+    names.into_values().flatten().map(str::to_owned).collect()
+}
+
 pub(super) fn read(root: Node<'_, '_>) -> FormCommandComposition {
     if nil_or_invalid(root) {
         return FormCommandComposition {
@@ -345,12 +375,20 @@ pub(super) fn read(root: Node<'_, '_>) -> FormCommandComposition {
             ..Default::default()
         };
     }
+    let command_interface = setting(root, "CommandInterface", panels);
+    let command_set = setting(root, "CommandSet", |node| {
+        rows(node, (FORM, "ExcludedCommand"), excluded_command)
+    });
+    let local_commands = if command_interface.is_some() || command_set.is_some() {
+        local_commands(root)
+    } else {
+        Vec::new()
+    };
     FormCommandComposition {
         limits: Vec::new(),
-        command_interface: setting(root, "CommandInterface", panels),
-        command_set: setting(root, "CommandSet", |node| {
-            rows(node, (FORM, "ExcludedCommand"), excluded_command)
-        }),
+        local_commands,
+        command_interface,
+        command_set,
         mobile_device_command_bar_content: setting(root, "MobileDeviceCommandBarContent", |node| {
             rows(node, (XR, "Item"), mobile_command)
         }),

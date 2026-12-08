@@ -49,14 +49,14 @@ fn entries(fixture: &RealReaderFixture, collection: &str, count: usize) -> Vec<V
         assert!(result.ok, "{collection}: {:?}", refusal_codes(&result));
         let payload = result.data.unwrap();
         for item in payload["items"].as_array().unwrap() {
-            let at = item["at"].as_str().unwrap();
-            assert_eq!(at, format!("{collection}.Entry{}", entries.len() + 1));
-            assert_eq!(&read(fixture, at), item);
-            assert!(item
-                .get("can")
-                .is_none_or(|operations| operations == &json!([])));
-            assert!(item.get("limits").is_none(), "{item}");
-            entries.push(item["props"].clone());
+            let mut row = item.as_object().unwrap().clone();
+            assert!(row.get("at").is_none(), "{item}");
+            assert!(row.get("can").is_none(), "{item}");
+            assert!(row.get("limits").is_none(), "{item}");
+            if let Some(link) = row.remove("commandAt") {
+                assert_eq!(link, format!("main:{}", row["command"].as_str().unwrap()));
+            }
+            entries.push(Value::Object(row));
         }
         assert!(entries.len() <= count);
         cursor = result.cursor;
@@ -181,6 +181,10 @@ fn form_command_composition_preserves_all_48_rows_and_typed_settings() {
             .find(|branch| branch["at"] == setting_at)
             .unwrap();
         assert_eq!(branch["count"], settings.len());
+        assert!(form["branches"].as_array().unwrap().iter().any(|branch| {
+            branch["at"] == format!("{FORM}.Setting.CommandInterface")
+                && branch["count"] == 1 + usize::from(bar.is_some())
+        }));
         let published = read(&fixture, &setting_at);
         let published = published["items"].as_array().unwrap();
         assert_eq!(published.len(), settings.len());
@@ -279,15 +283,18 @@ fn form_command_composition_reports_damage_without_losing_neighbors_or_ordinals(
         collection["limits"],
         json!(["entry 1: unsupported element VendorItem"])
     );
-    assert_eq!(collection["items"][0]["at"], format!("{panel}.Item.Entry2"));
+    assert!(collection["items"][0].get("at").is_none());
     let first = &collection["items"][0];
     assert_eq!(
-        first["props"],
-        json!({
-            "command":"DataProcessor.ЗагрузкаКурсовВалютЕЦБ.Command.ЗагрузитьКурсыВалютЕЦБ",
-            "commandGroup":"FormNavigationPanelGoTo", "type":"Added",
-            "visible":{"common":false,"roles":[{"role":"Role.Valid","value":true}]},
-        })
+        first["command"],
+        "DataProcessor.ЗагрузкаКурсовВалютЕЦБ.Command.ЗагрузитьКурсыВалютЕЦБ"
+    );
+    assert!(first.get("commandAt").is_none());
+    assert_eq!(first["commandGroup"], "FormNavigationPanelGoTo");
+    assert_eq!(first["type"], "Added");
+    assert_eq!(
+        first["visible"],
+        json!({"common":false,"roles":[{"role":"Role.Valid","value":true}]})
     );
     let limits = first["limits"].as_array().unwrap();
     assert_eq!(limits.len(), 3);
@@ -298,22 +305,22 @@ fn form_command_composition_reports_damage_without_losing_neighbors_or_ordinals(
     ] {
         assert!(limits.contains(&json!(expected)));
     }
-    assert_eq!(collection["items"][1]["at"], format!("{panel}.Item.Entry3"));
-    assert_eq!(collection["items"][1]["props"]["index"], 0);
+    assert!(collection["items"][1].get("at").is_none());
+    assert_eq!(collection["items"][1]["index"], 0);
     no_node(&fixture, &format!("{panel}.Item.Entry1"));
     let mobile = read(
         &fixture,
         &format!("{FORM}.Setting.MobileDeviceCommandBarContent.Item"),
     );
     assert_eq!(
-        mobile["items"][0]["props"]["value"],
+        mobile["items"][0]["value"],
         json!({"type":"string","value":"КоманднаяПанель"})
     );
     assert_eq!(
-        mobile["items"][1]["props"],
+        mobile["items"][1],
         json!({"value":{"type":"string","value":""}})
     );
-    assert_eq!(mobile["items"][2]["props"], json!({"checkState":0}));
+    assert_eq!(mobile["items"][2]["checkState"], 0);
     assert_eq!(
         mobile["items"][2]["limits"],
         json!(["Value: unsupported xsi:type for a mobile command"])
@@ -325,28 +332,55 @@ fn form_command_composition_reports_damage_without_losing_neighbors_or_ordinals(
 }
 
 #[test]
-fn form_command_composition_bounds_compact_visibility_and_retains_its_full_value() {
+fn form_command_composition_preserves_full_visibility_in_a_collection_row() {
     let role = format!("Role.{}", "LongRole".repeat(300));
     let xml = CARD.replace(
         "<xr:Common>false</xr:Common>",
         &format!(r#"<xr:Common>false</xr:Common><xr:Value name="{role}">false</xr:Value>"#),
     );
     let fixture = install(&xml);
-    let address = format!("{FORM}.Setting.CommandInterface.Item.NavigationPanel.Item.Entry1");
-    let compact = read(&fixture, &address);
-    assert_eq!(compact["props"]["defaultVisible"], false);
-    assert!(compact["props"].get("visible").is_none());
-    assert!(compact["limits"][0]
-        .as_str()
-        .unwrap()
-        .ends_with(&format!("{address}.Props.visible")));
-    let full = crate::infrastructure::v13_read_projection::with_whole_prop("visible", || {
-        read(&fixture, &address)
-    });
+    let collection = format!("{FORM}.Setting.CommandInterface.Item.NavigationPanel.Item");
+    let data = read(&fixture, &collection);
+    let row = &data["items"][0];
+    assert_eq!(row["defaultVisible"], false);
     assert_eq!(
-        full["props"]["visible"],
-        json!({"common":false,"roles":[{"role":role,"value":false}]})
+        row["visible"],
+        json!({"common":false,"roles":[{"role":role,"value":false}]}),
     );
+    assert!(row.get("limits").is_none());
+    assert!(row.get("at").is_none());
+    no_node(&fixture, &format!("{collection}.Entry1"));
+}
+
+#[test]
+fn form_command_composition_links_only_to_existing_form_commands() {
+    let xml = CARD
+        .replace("CommonCommand.History", "Form.Command.Local")
+        .replace("CommonCommand.Attachments", "Form.Command.Absent");
+    let fixture = install(&xml);
+    let collection = format!("{FORM}.Setting.CommandInterface.Item.NavigationPanel.Item");
+    let data = read(&fixture, &collection);
+    let defined = &data["items"][1];
+    assert_eq!(defined["commandAt"], format!("{FORM}.Command.Local"));
+    assert_eq!(
+        read(&fixture, defined["commandAt"].as_str().unwrap())["kind"],
+        "Command"
+    );
+    let absent = &data["items"][3];
+    assert_eq!(absent["command"], "Form.Command.Absent");
+    assert!(absent.get("commandAt").is_none());
+    for damaged in [
+        xml.replace("<Commands>", r#"<Commands xsi:nil="true">"#),
+        xml.replace("</Commands>", "</Commands><Commands/>"),
+        xml.replace(
+            "</Commands>",
+            r#"<Command name="local" id="8"/></Commands>"#,
+        ),
+    ] {
+        let data = read(&install(&damaged), &collection);
+        assert_eq!(data["items"][1]["command"], "Form.Command.Local");
+        assert!(data["items"][1].get("commandAt").is_none());
+    }
 }
 
 #[test]
@@ -365,14 +399,16 @@ fn form_command_composition_withholds_empty_command_names_and_nil_container_cont
         r#"<Visible xsi:nil="1">"#,
     );
     let fixture = install(&xml);
-    let entry = read(
+    let collection = read(
         &fixture,
-        &format!("{FORM}.Setting.CommandInterface.Item.NavigationPanel.Item.Entry1"),
+        &format!("{FORM}.Setting.CommandInterface.Item.NavigationPanel.Item"),
     );
-    assert_eq!(
-        entry["props"],
-        json!({"type":"Added","index":1,"commandGroup":"FormNavigationPanelGoTo","defaultVisible":false})
-    );
+    let entry = &collection["items"][0];
+    assert_eq!(entry["type"], "Added");
+    assert_eq!(entry["index"], 1);
+    assert_eq!(entry["commandGroup"], "FormNavigationPanelGoTo");
+    assert_eq!(entry["defaultVisible"], false);
+    assert!(entry.get("commandAt").is_none());
     assert_eq!(
         entry["limits"],
         json!([
@@ -381,12 +417,12 @@ fn form_command_composition_withholds_empty_command_names_and_nil_container_cont
         ])
     );
     let excluded = read(&fixture, &format!("{FORM}.Setting.CommandSet.Item"));
-    assert!(excluded["items"][0].get("props").is_none());
+    assert!(excluded["items"][0].get("command").is_none());
     assert_eq!(
         excluded["items"][0]["limits"],
         json!(["ExcludedCommand: empty command name"])
     );
-    assert_eq!(excluded["items"][1]["props"], json!({"command":"Write"}));
+    assert_eq!(excluded["items"][1], json!({"command":"Write"}));
     let mobile = read(
         &fixture,
         &format!("{FORM}.Setting.MobileDeviceCommandBarContent.Item"),
@@ -456,16 +492,17 @@ fn form_command_composition_reads_only_xml_whitespace_around_typed_values() {
         .replace("<xr:Common>false", "<xr:Common> &#10;0&#9;");
     let fixture = install(&xml);
     let panel = format!("{FORM}.Setting.CommandInterface.Item.NavigationPanel.Item");
-    let bad = read(&fixture, &format!("{panel}.Entry1"));
+    let data = read(&fixture, &panel);
+    let bad = &data["items"][0];
     assert_eq!(
         bad["limits"],
         json!(["Index: invalid integer", "DefaultVisible: invalid boolean"])
     );
-    assert!(bad["props"].get("index").is_none());
-    assert!(bad["props"].get("defaultVisible").is_none());
-    assert_eq!(bad["props"]["visible"], json!({"common":false}));
-    let good = read(&fixture, &format!("{panel}.Entry2"));
-    assert_eq!(good["props"]["index"], -2);
+    assert!(bad.get("index").is_none());
+    assert!(bad.get("defaultVisible").is_none());
+    assert_eq!(bad["visible"], json!({"common":false}));
+    let good = &data["items"][1];
+    assert_eq!(good["index"], -2);
     assert!(good.get("limits").is_none());
 }
 
@@ -503,17 +540,14 @@ fn form_command_composition_preserves_exact_integral_mobile_check_states() {
     let items = collection["items"].as_array().unwrap();
     assert_eq!(items.len(), cases.len());
     for ((raw, expected), item) in cases.into_iter().zip(items) {
-        assert_eq!(
-            item["props"]["value"],
-            json!({"type":"string","value":"Mobile"})
-        );
+        assert_eq!(item["value"], json!({"type":"string","value":"Mobile"}));
         match expected {
             Ok(value) => {
-                assert_eq!(item["props"]["checkState"], value, "{raw}");
+                assert_eq!(item["checkState"], value, "{raw}");
                 assert!(item.get("limits").is_none(), "{raw}");
             }
             Err(reason) => {
-                assert!(item["props"].get("checkState").is_none(), "{raw}");
+                assert!(item.get("checkState").is_none(), "{raw}");
                 assert_eq!(
                     item["limits"],
                     json!([format!("CheckState: {reason}")]),

@@ -1,4 +1,4 @@
-use super::{form_appearance, place_prop};
+use super::form_appearance;
 use crate::domain::node_view::{BranchRef, CollectionView, NodeView, NodeViewData};
 use serde_json::{json, Map, Value};
 use unica_address::address::{AddressSegment, NodeKind, QualifiedAddress};
@@ -18,6 +18,7 @@ const COMMAND_OVERRIDE_PROPS: &[&str] = &[
 
 struct CommandSetting {
     name: &'static str,
+    title: &'static str,
     payload_key: &'static str,
     entry_props: &'static [&'static str],
     has_panels: bool,
@@ -26,18 +27,21 @@ struct CommandSetting {
 const COMMAND_SETTINGS: &[CommandSetting] = &[
     CommandSetting {
         name: "CommandInterface",
+        title: "Командный интерфейс",
         payload_key: "commandInterface",
         entry_props: COMMAND_OVERRIDE_PROPS,
         has_panels: true,
     },
     CommandSetting {
         name: "CommandSet",
+        title: "CommandSet",
         payload_key: "commandSet",
         entry_props: &["command"],
         has_panels: false,
     },
     CommandSetting {
         name: "MobileDeviceCommandBarContent",
+        title: "MobileDeviceCommandBarContent",
         payload_key: "mobileDeviceCommandBarContent",
         entry_props: &["presentation", "checkState", "value"],
         has_panels: false,
@@ -59,6 +63,28 @@ pub(super) fn setting_count(payload: &Value) -> usize {
             .iter()
             .filter(|setting| setting.content(payload).is_some())
             .count()
+}
+
+pub(super) fn command_interface_branch(
+    address: &QualifiedAddress,
+    payload: &Value,
+) -> Option<BranchRef> {
+    let interface = payload
+        .pointer("/commandComposition/commandInterface")?
+        .as_object()?;
+    let panels = interface.get("items")?.as_array()?;
+    let at = format!("{address}.Setting.CommandInterface");
+    Some(
+        if interface
+            .get("limits")
+            .and_then(Value::as_array)
+            .is_some_and(|limits| !limits.is_empty())
+        {
+            BranchRef::uncounted(at)
+        } else {
+            BranchRef::new(at, panels.len())
+        },
+    )
 }
 
 fn appearance(payload: &Value) -> Option<&Value> {
@@ -103,15 +129,19 @@ fn collection_node(address: &QualifiedAddress, name: &str, value: &Value) -> Nod
     NodeView::new(address.to_string(), "Item", name, Map::new()).with_limits(read_limits(value))
 }
 
-fn entry_node(address: &QualifiedAddress, name: &str, value: &Value, keys: &[&str]) -> NodeView {
-    let mut limits = read_limits(value);
-    let mut props = Map::new();
-    for &key in keys {
-        if let Some(value) = value["facts"].get(key).filter(|value| !value.is_null()) {
-            place_prop(&mut props, &mut limits, address, key, value, false, key);
-        }
+fn entry_row(value: &Value, keys: &[&str]) -> Value {
+    let mut row: Map<String, Value> = keys
+        .iter()
+        .filter_map(|&key| {
+            let fact = value["facts"].get(key).filter(|fact| !fact.is_null())?;
+            Some((key.to_owned(), fact.clone()))
+        })
+        .collect();
+    let limits = read_limits(value);
+    if !limits.is_empty() {
+        row.insert("limits".to_owned(), json!(limits));
     }
-    NodeView::new(address.to_string(), "Item", name, props).with_limits(limits)
+    Value::Object(row)
 }
 
 fn panel_node(
@@ -146,24 +176,14 @@ fn project_entries(
     title: &str,
     keys: &[&str],
 ) -> Result<NodeViewData, ViewError> {
-    let items = content["items"].as_array().ok_or_else(missing)?;
-    let entries = items
-        .iter()
-        .filter_map(|value| Some((format!("Entry{}", value["ordinal"].as_u64()?), value)));
-    if let Some(name) = segment.name() {
-        let (_, value) = entries
-            .into_iter()
-            .find(|(candidate, _)| candidate == name)
-            .ok_or_else(missing)?;
-        return Ok(NodeViewData::Node(entry_node(address, name, value, keys)));
+    if segment.name().is_some() {
+        return Err(missing());
     }
-    Ok(collection(
+    let items = content["items"].as_array().ok_or_else(missing)?;
+    Ok(NodeViewData::Collection(CollectionView::new(
         collection_node(address, title, content),
-        entries.map(|(name, value)| {
-            let child = address.member(&name).expect("ordinal entry address");
-            entry_node(&child, &name, value, keys)
-        }),
-    ))
+        items.iter().map(|value| entry_row(value, keys)).collect(),
+    )))
 }
 
 fn project_panels(
@@ -178,7 +198,7 @@ fn project_panels(
         .filter_map(|value| Some((value["name"].as_str()?, value)));
     match suffix {
         [panel] if panel.kind() == NodeKind::Item && panel.name().is_none() => Ok(collection(
-            collection_node(address, setting.name, content),
+            collection_node(address, setting.title, content),
             panels.map(|(name, panel)| {
                 let child = address.member(name).expect("platform panel address");
                 panel_node(&child, setting, panel, name)
@@ -225,7 +245,7 @@ pub(super) fn project(
             Some(container_node(
                 &child,
                 "Setting",
-                setting.name,
+                setting.title,
                 setting.name,
                 value,
             ))
@@ -246,7 +266,11 @@ pub(super) fn project(
     let value = setting.content(payload).ok_or_else(missing)?;
     match &suffix[1..] {
         [] => Ok(NodeViewData::Node(container_node(
-            address, "Setting", name, name, value,
+            address,
+            "Setting",
+            setting.title,
+            name,
+            value,
         ))),
         rest if setting.has_panels => project_panels(address, setting, value, rest),
         [entry] if entry.kind() == NodeKind::Item => {
