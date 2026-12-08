@@ -300,6 +300,163 @@ fn public_session_parameter_remove_checks_role_restrictions_and_preserves_code()
     mcp.finish();
 }
 
+/// rule: INV.WIRE.V13-CAN-DICTIONARY
+/// rule: INV.WIRE.APPLY-REQUIRES-THE-FENCE
+#[test]
+fn public_ws_reference_remove_checks_manager_references_and_removes_definition() {
+    let root = tempfile::tempdir().unwrap();
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/formats/platform_xml/2.20/all_kinds"),
+        root.path(),
+    );
+    let source = root.path().join("src");
+    let at = "main:WSReference.Probe";
+    let request = json!({"at":at,"ops":[{"op":"object.remove","args":{}}]});
+    std::fs::create_dir(source.join("WSReferences/KeepEmpty")).unwrap();
+    let form = source.join("CommonForms/MainA/Ext/Form.xml");
+    let original_form = std::fs::read_to_string(&form).unwrap();
+    let type_name = "cfg:ReportObject.АнализВерсийОбъектов";
+    assert!(original_form.contains(type_name));
+    std::fs::write(
+        &form,
+        original_form.replace(type_name, "cfg:WSReferenceManager.Probe"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(source.join("Ext")).unwrap();
+    std::fs::write(
+        source.join("Ext/SessionModule.bsl"),
+        "Процедура Проверить()\n    А = WSСсылки.Probe;\n    Б = WSReferences.Probe;\n    В = WSReferences.ProbeArchive;\nКонецПроцедуры\n",
+    ).unwrap();
+
+    let mut mcp = McpProcess::start(root.path());
+    initialize_body_mcp(&mut mcp);
+    let blocked = snapshot(&source);
+    let can = mcp.completed_tool_call(call_tool(
+        2,
+        "unica.view",
+        json!({"at":format!("{at}.Can.object.remove")}),
+    ));
+    assert_eq!(can["data"]["props"]["op"], "object.remove", "{can:#}");
+    let refused = mcp.completed_tool_call(call_tool(3, "unica.apply", request.clone()));
+    assert_eq!(
+        refused["diagnostics"][0]["code"], "invalid_state",
+        "{refused:#}"
+    );
+    assert!(
+        refused["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("main:CommonForm.MainA"),
+        "{refused:#}"
+    );
+    assert!(refused["data"].get("executionToken").is_none());
+    assert_eq!(snapshot(&source), blocked);
+
+    std::fs::write(form, original_form).unwrap();
+    let mut expected = snapshot(&source);
+    let plan = mcp.completed_tool_call(call_tool(4, "unica.apply", request));
+    assert_eq!(plan["data"]["mode"], "preview", "{plan:#}");
+    let warning = &plan["warnings"][0];
+    assert_eq!(warning["code"], "code_references", "{plan:#}");
+    assert_eq!(warning["count"], 2, "{plan:#}");
+    let lines: Vec<_> = warning["references"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|place| place["line"].as_u64().unwrap())
+        .collect();
+    assert_eq!(lines, [2, 3]);
+    assert_eq!(snapshot(&source), expected);
+    assert_metadata_event(&execute(&mut mcp, 5, &plan));
+
+    assert!(expected
+        .remove(Path::new("WSReferences/Probe.xml"))
+        .flatten()
+        .is_some());
+    assert!(expected
+        .remove(Path::new("WSReferences/Probe/Ext/WSDefinition.xml"))
+        .flatten()
+        .is_some());
+    let bytes = expected
+        .get_mut(Path::new("Configuration.xml"))
+        .unwrap()
+        .as_mut()
+        .unwrap();
+    let text = std::str::from_utf8(bytes).unwrap();
+    let registration = "<WSReference>Probe</WSReference>";
+    assert_eq!(text.matches(registration).count(), 1);
+    let line = text
+        .split_inclusive('\n')
+        .find(|line| line.trim() == registration)
+        .unwrap();
+    *bytes = text.replacen(line, "", 1).into_bytes();
+    assert_eq!(
+        expected.remove(Path::new("WSReferences/Probe/Ext")),
+        Some(None)
+    );
+    assert_eq!(expected.remove(Path::new("WSReferences/Probe")), Some(None));
+    let after = snapshot(&source);
+    assert!(
+        after.keys().eq(expected.keys()),
+        "unexpected set of source files"
+    );
+    for (path, bytes) in expected {
+        assert!(
+            after[&path] == bytes,
+            "unexpected change to {}",
+            path.display()
+        );
+    }
+    let missing = mcp.completed_tool_call(call_tool(6, "unica.view", json!({"at":at})));
+    assert_eq!(
+        missing["diagnostics"][0]["code"], "not_found",
+        "{missing:#}"
+    );
+    mcp.finish();
+}
+
+/// rule: INV.WIRE.APPLY-REQUIRES-THE-FENCE
+#[test]
+fn public_ws_reference_remove_refuses_a_descriptor_for_a_different_owner() {
+    let root = tempfile::tempdir().unwrap();
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/acceptance/workspace-wsreference-location-url"),
+        root.path(),
+    );
+    let source = root.path().join("src");
+    let descriptor = source.join("WSReferences/Probe.xml");
+    let original = std::fs::read_to_string(&descriptor).unwrap();
+    let mut mcp = McpProcess::start(root.path());
+    initialize_body_mcp(&mut mcp);
+    for malformed in [
+        original.replace("<Name>Probe</Name>", "<Name>Other</Name>"),
+        original
+            .replace("<WSReference ", "<Catalog ")
+            .replace("</WSReference>", "</Catalog>"),
+    ] {
+        assert_ne!(malformed, original);
+        std::fs::write(&descriptor, malformed).unwrap();
+        let before = snapshot(&source);
+        let refused = mcp.completed_tool_call(call_tool(
+            2,
+            "unica.apply",
+            json!({"at":"main:WSReference.Probe","ops":[{"op":"object.remove","args":{}}]}),
+        ));
+        assert_eq!(
+            refused["diagnostics"][0]["code"], "invalid_source",
+            "{refused:#}"
+        );
+        assert!(
+            refused["data"].get("executionToken").is_none(),
+            "{refused:#}"
+        );
+        assert!(snapshot(&source) == before, "refusal changed source files");
+    }
+    mcp.finish();
+}
+
 fn member_range(text: &str, leaf: &str, name: &str) -> std::ops::Range<usize> {
     let body = text.trim_start_matches('\u{feff}');
     let shift = text.len() - body.len();
