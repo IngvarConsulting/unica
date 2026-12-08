@@ -1,9 +1,9 @@
 //! Designer form parser, validator, compiler and in-memory editor.
 use crate::dialect::root_version::{self, RootVersionReport};
 use crate::event_context::context_from_root;
-use crate::root::{FORM_LOGFORM_NS, form_edit_opening_tag_end, require_form_root};
+use crate::root::{form_edit_opening_tag_end, require_form_root, FORM_LOGFORM_NS};
 use roxmltree::Document;
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -12,9 +12,9 @@ use unica_forms::facts::Utf8Bom;
 use unica_forms::facts::*;
 use unica_metadata::support_state::ObjectSupportData as DomainObjectSupportData;
 use unica_operation_contract::input::*;
-use unica_source_contract::ScriptVariant;
 use unica_source_contract::discovery::ProjectDiscoveryRead;
 use unica_source_contract::format_identity::PlatformLine;
+use unica_source_contract::ScriptVariant;
 use unica_source_designer::layout::{form_command_bar_name, form_root_namespaces};
 use unica_source_designer::read::{path_exists, read_string, read_utf8_sig_snapshot};
 use unica_source_designer::roots::root_version_literal;

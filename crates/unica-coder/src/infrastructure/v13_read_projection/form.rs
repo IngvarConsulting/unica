@@ -4,7 +4,7 @@ use unica_bsl::projection::EventProjection;
 use unica_execution_contract::view_error::ViewError;
 
 use serde_json::{Map, Value};
-use unica_address::address::{AddressSegment, NodeKind, QualifiedAddress, member_address};
+use unica_address::address::{member_address, AddressSegment, NodeKind, QualifiedAddress};
 use unica_refusal::RefusalCode;
 
 /// Скаляры корня формы в его `props`.
@@ -50,7 +50,7 @@ pub(super) const BRANCH_KINDS: &[NodeKind] = &[
 /// Свойства корня формы под теми же именами и с теми же типами, что
 /// принимает `props.set` на форме; публикуются прочитанные значения.
 fn root_properties(payload: &Value) -> Option<Value> {
-    use unica_forms::root_properties::{RootProperty, RootValue, root_property};
+    use unica_forms::root_properties::{root_property, RootProperty, RootValue};
     let mut properties = payload["properties"]
         .as_array()
         .into_iter()
