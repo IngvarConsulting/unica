@@ -29,6 +29,9 @@ pub struct FormInfoData {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub support_details: Option<FormSupportDetails>,
     pub properties: Vec<FormInfoProperty>,
+    /// Observations for canonical view; the legacy form.info payload keeps its shape.
+    #[serde(skip)]
+    pub runtime_properties: FormRuntimeProperties,
     pub events: Vec<FormInfoEvent>,
     /// Items of the form's own command bar; empty when it has none or when
     /// `CommandBarLocation` is `None`.
@@ -47,6 +50,9 @@ pub struct FormInfoData {
     /// Unambiguous local commands from the canonical XML container.
     #[serde(skip)]
     pub companion_commands: Vec<String>,
+    /// Observations withheld at the form root.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub limits: Vec<String>,
     /// Parsed semantic context retained for the hidden V13 event projector.
     /// V12 `form.info` keeps its established public JSON shape.
     #[serde(skip)]
@@ -102,6 +108,19 @@ pub enum FormSupportRuleReason {
 pub struct FormInfoProperty {
     pub name: String,
     pub value: String,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct FormRuntimeProperties {
+    pub values: BTreeMap<&'static str, FormRuntimePropertyValue>,
+    pub limits: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum FormRuntimePropertyValue {
+    Boolean(bool),
+    Choice(&'static str),
 }
 
 #[derive(Debug, Clone, Serialize)]

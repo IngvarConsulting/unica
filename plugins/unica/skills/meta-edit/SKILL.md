@@ -78,6 +78,9 @@ allowed-tools:
 В предпросмотре `data.changedFiles` перечисляет пути от корня набора в полях
 `path` и `pathEncoding`, как в `unica.diff`.
 
+У самого внешнего объекта `Can.props.set` предлагает `Comment` и `Synonym`.
+Передай комментарий строкой, а все переводы синонима — одной строкой НСтр.
+
 `props.set` изменяет только строковый `Comment` у существующих
 `CommonAttribute`, `FunctionalOptionsParameter`,
 `SessionParameter`, `FilterCriterion`, `SettingsStorage`,

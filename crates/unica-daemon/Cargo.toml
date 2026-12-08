@@ -54,6 +54,7 @@ uuid.workspace = true
 flate2.workspace = true
 
 [dev-dependencies]
+unica-network = { path = "../unica-network", features = ["test-support"] }
 unica-lsp = { path = "../unica-lsp", features = ["test-support"] }
 unica-mcp = { path = "../unica-mcp", features = ["test-support"] }
 unica-coder = { path = "../unica-coder", features = ["test-support"] }

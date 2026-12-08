@@ -313,8 +313,22 @@ pub fn parse_owner_child_artifact(
 /// Any BOM removed by the metadata parser is translated back into that basis.
 pub struct TemplateRemovalIdentity {
     pub registration: std::ops::Range<usize>,
+    pub is_main_data_composition_schema: bool,
     pub reference_edits: Vec<(std::ops::Range<usize>, String)>,
     pub template_type: Option<String>,
+}
+
+pub fn validate_external_template_format(descriptor: &[u8], format: &str) -> Result<(), String> {
+    let (source, document) = unica_xml_format::read::parse_metadata_image(descriptor)?;
+    if unica_source_designer::roots::root_version_literal(source, document.root_element())
+        .as_deref()
+        != Some(format)
+    {
+        return Err(format!(
+            "external template descriptor requires literal XML format {format}"
+        ));
+    }
+    Ok(())
 }
 
 /// Identity for whole-template removal. The content kind stays opaque: the
@@ -354,6 +368,16 @@ pub fn validate_template_removal_identity(
     let registration =
         registration.ok_or_else(|| "template owner registration is missing".to_string())?;
     let properties = template_removal_exact_properties(owner_artifact)?;
+    let (_, document) = unica_xml_format::read::parse_metadata_image(descriptor_bytes)?;
+    let artifact = exact_metadata_artifact(&document, MetadataAdmission::Writable)?;
+    if artifact.tag_name().name() != "Template" {
+        return Err("template removal descriptor is not a Template".into());
+    }
+    if !artifact.attribute("uuid").is_some_and(is_guid) {
+        return Err("template removal descriptor has a missing or invalid uuid".into());
+    }
+    let template_uuid = artifact.attribute("uuid").expect("validated template UUID");
+    let mut is_main_data_composition_schema = false;
     let mut reference_edits = Vec::new();
     for property in ["MainDataCompositionSchema", "DefaultTemplate"] {
         // Foreign namesakes are not metadata references and remain unchanged.
@@ -368,12 +392,21 @@ pub fn validate_template_removal_identity(
             if node.children().any(|child| child.is_element()) {
                 return Err(format!("owner {property} reference must be a scalar"));
             }
-            if unica_xml_format::read::direct_text(node).trim() != expected {
+            let value = unica_xml_format::read::direct_text(node);
+            let value = value.trim();
+            let main_schema = property == "MainDataCompositionSchema"
+                && owner_artifact.tag_name().name() == "ExternalReport";
+            if value != expected
+                && !(main_schema
+                    && (value.strip_prefix("Template.") == Some(name)
+                        || value.eq_ignore_ascii_case(template_uuid)))
+            {
                 continue;
             }
+            is_main_data_composition_schema |= main_schema;
             let range = node.range();
             let range = range.start + owner_offset..range.end + owner_offset;
-            let canonical = format!("<{property}>{expected}</{property}>");
+            let canonical = format!("<{property}>{value}</{property}>");
             if owner_source[range.clone()] == canonical {
                 // Preserve the existing writer's empty spelling for its exact
                 // simple representation, only inside this confirmed node.
@@ -390,14 +423,6 @@ pub fn validate_template_removal_identity(
                 }
             }
         }
-    }
-    let (_, document) = unica_xml_format::read::parse_metadata_image(descriptor_bytes)?;
-    let artifact = exact_metadata_artifact(&document, MetadataAdmission::Writable)?;
-    if artifact.tag_name().name() != "Template" {
-        return Err("template removal descriptor is not a Template".into());
-    }
-    if !artifact.attribute("uuid").is_some_and(is_guid) {
-        return Err("template removal descriptor has a missing or invalid uuid".into());
     }
     let properties = exact_mdclasses_children(artifact, "Properties", "Template descriptor")?;
     let [properties] = properties.as_slice() else {
@@ -435,6 +460,7 @@ pub fn validate_template_removal_identity(
     };
     Ok(TemplateRemovalIdentity {
         registration,
+        is_main_data_composition_schema,
         reference_edits,
         template_type,
     })

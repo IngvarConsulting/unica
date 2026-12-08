@@ -105,7 +105,7 @@ impl ProviderReadAuthority {
         let Some(owner) = self.writable_external_owner(name, format, checkpoint)? else {
             return Ok((false, false));
         };
-        let form = can_reach_form_collection(&self.root, owner.payload().as_os_str());
+        let form = can_reach_collection(&self.root, owner.payload().as_os_str(), "Forms");
         if !check_attribute {
             return Ok((form, false));
         }
@@ -117,11 +117,157 @@ impl ProviderReadAuthority {
         Ok((form, !shared))
     }
 
+    pub(crate) fn can_remove_external_form(
+        &self,
+        name: &str,
+        form: &str,
+        format: &str,
+        checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
+    ) -> Result<bool, ViewError> {
+        let Some(owner) = self.writable_external_owner(name, format, checkpoint)? else {
+            return Ok(false);
+        };
+        let inventory = self.external_inventory_with_checkpoint(checkpoint)?;
+        if crate::infrastructure::external_artifact_inventory::shared_payload_directory(
+            &self.root, &inventory, &owner,
+        )
+        .map_err(|error| ViewError::detailed(RefusalDetail::SourceUnreadable, error.to_string()))?
+        {
+            return Ok(false);
+        }
+        let Some(bytes) =
+            self.read_optional_relative_with_checkpoint(owner.descriptor(), checkpoint)?
+        else {
+            return Ok(false);
+        };
+        if !prove_already_read_source_set_owner(owner.descriptor(), &bytes, self.source_set_kind)
+            .is_ok_and(|proof| proof.registers_once("Form", form))
+        {
+            return Ok(false);
+        }
+        let path = owner.payload().join("Forms").join(format!("{form}.xml"));
+        if !self
+            .root
+            .open_relative_regular_nofollow(&path)
+            .and_then(|file| file.hard_link_count())
+            .is_ok_and(|n| n == 1)
+        {
+            return Ok(false);
+        }
+        let Some(bytes) = self.read_optional_relative_with_checkpoint(&path, checkpoint)? else {
+            return Ok(false);
+        };
+        Ok(std::str::from_utf8(&bytes).is_ok_and(|s| {
+            unica_forms_designer::planner::validate_external_form_descriptor(
+                s.trim_start_matches('\u{feff}'),
+                form,
+                format,
+            )
+            .is_ok()
+        }))
+    }
+
+    pub(crate) fn can_write_external_template(
+        &self,
+        name: &str,
+        template: Option<&str>,
+        format: &str,
+        checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
+    ) -> Result<bool, ViewError> {
+        let Some(owner) = self.writable_external_owner(name, format, checkpoint)? else {
+            return Ok(false);
+        };
+        if !can_reach_collection(&self.root, owner.payload().as_os_str(), "Templates") {
+            return Ok(false);
+        }
+        let inventory = self.external_inventory_with_checkpoint(checkpoint)?;
+        let shared = crate::infrastructure::external_artifact_inventory::shared_payload_directory(
+            &self.root, &inventory, &owner,
+        )
+        .map_err(|error| ViewError::detailed(RefusalDetail::SourceUnreadable, error.to_string()))?;
+        if shared {
+            return Ok(false);
+        }
+        let Some(template) = template else {
+            return Ok(true);
+        };
+        let relative = owner
+            .payload()
+            .join("Templates")
+            .join(format!("{template}.xml"));
+        let mut read = |path: &Path| {
+            if !self
+                .root
+                .open_relative_regular_nofollow(path)
+                .and_then(|file| file.hard_link_count())
+                .is_ok_and(|count| count == 1)
+            {
+                return Ok(None);
+            }
+            self.read_optional_relative_with_checkpoint(path, checkpoint)
+        };
+        let (Some(descriptor), Some(template_bytes)) =
+            (read(owner.descriptor())?, read(&relative)?)
+        else {
+            return Ok(false);
+        };
+        let Ok(owner_source) = std::str::from_utf8(&descriptor) else {
+            return Ok(false);
+        };
+        let root = unica_metadata::source_creation::anchor(self.source_set_kind).as_str();
+        let Ok(address) = MetadataAddress::parse_logical(&format!("{root}.{name}")) else {
+            return Ok(false);
+        };
+        Ok(crate::infrastructure::family_codecs::metadata_read_codec()
+            .external_template_matches_owner(
+                owner_source,
+                &template_bytes,
+                &address,
+                template,
+                format,
+            ))
+    }
+
     pub(crate) fn can_write_external_module(
         &self,
         target: &MetadataAddress,
         route: ModuleRouteKind,
         form_xml: Option<&Path>,
+        format: &str,
+        checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
+    ) -> Result<bool, ViewError> {
+        self.can_write_external_resource(target, route, form_xml, true, format, checkpoint)
+    }
+
+    pub(crate) fn can_write_external_form(
+        &self,
+        form: &MetadataAddress,
+        format: &str,
+        checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
+    ) -> Result<bool, ViewError> {
+        let invalid = |message| ViewError::detailed(RefusalDetail::SourceUnreadable, message);
+        let target =
+            unica_source_designer::module_layout::form_module_target(form).map_err(invalid)?;
+        let wrapper =
+            unica_source_designer::layout::metadata_descriptor_relative(form, self.source_set_kind)
+                .map_err(invalid)?;
+        let body = wrapper.with_extension("").join("Ext/Form.xml");
+        self.can_write_external_resource(
+            &target,
+            ModuleRouteKind::NestedForm,
+            Some(&body),
+            false,
+            format,
+            checkpoint,
+        )
+    }
+
+    fn can_write_external_resource(
+        &self,
+        target: &MetadataAddress,
+        route: ModuleRouteKind,
+        form_xml: Option<&Path>,
+        check_module: bool,
         format: &str,
         checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
     ) -> Result<bool, ViewError> {
@@ -188,6 +334,9 @@ impl ProviderReadAuthority {
             if !valid {
                 return Ok(false);
             }
+        }
+        if !check_module {
+            return Ok(true);
         }
         let logical =
             unica_source_designer::module_layout::module_relative(target, self.source_set_kind)
@@ -309,13 +458,13 @@ impl ProviderReadAuthority {
     }
 }
 
-fn can_reach_form_collection(root: &SourceDirectory, payload: &OsStr) -> bool {
+fn can_reach_collection(root: &SourceDirectory, payload: &OsStr, collection: &str) -> bool {
     let directory = match root.retain_immediate_child_nofollow(payload) {
         Ok(SourceEntry::Directory(directory)) => directory,
         Err(error) => return error.kind() == ErrorKind::NotFound,
         Ok(_) => return false,
     };
-    match directory.retain_immediate_child_nofollow(OsStr::new("Forms")) {
+    match directory.retain_immediate_child_nofollow(OsStr::new(collection)) {
         Ok(SourceEntry::Directory(_)) => true,
         Err(error) => error.kind() == ErrorKind::NotFound,
         Ok(_) => false,

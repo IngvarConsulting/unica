@@ -951,7 +951,13 @@
         ]
       },
       "expect": [
-        "bad_value"
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "bad_value"
+        }
       ]
     },
     {

@@ -16,15 +16,26 @@ use unica_metadata::validation_subject::MetadataChildProfile;
 use unica_refusal::{RefusalCode, RefusalDetail};
 use unica_source_contract::SourceSetKind;
 
-pub(crate) fn form_view_payload(data: &FormInfoData) -> serde_json::Result<Value> {
-    let mut payload = serde_json::to_value(data)?;
+pub(in crate::infrastructure) fn form_payload_value(
+    data: &FormInfoData,
+) -> Result<Value, ViewError> {
+    let serialization_failure = |error| {
+        ViewError::new(
+            RefusalCode::ProviderUnavailable,
+            format!("form payload serialization failed: {error}"),
+        )
+    };
+    let mut payload = serde_json::to_value(data).map_err(serialization_failure)?;
     if let Some(companions) = &data.companions {
-        payload["companions"] = serde_json::to_value(companions)?;
+        payload["companions"] = serde_json::to_value(companions).map_err(serialization_failure)?;
     }
     if !data.companion_commands.is_empty() {
-        payload["companionCommands"] = serde_json::to_value(&data.companion_commands)?;
+        payload["companionCommands"] =
+            serde_json::to_value(&data.companion_commands).map_err(serialization_failure)?;
     }
-    attach_element_companions(&mut payload["elements"], &data.elements)?;
+    attach_element_companions(&mut payload["elements"], &data.elements)
+        .map_err(serialization_failure)?;
+    payload["runtimeProperties"] = json!(&data.runtime_properties);
     Ok(payload)
 }
 
@@ -71,8 +82,7 @@ impl ProviderReadAuthority {
         platform_line: Option<unica_source_contract::format_identity::PlatformLine>,
         checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
     ) -> Result<Value, ViewError> {
-        form_view_payload(&self.form_data(target, platform_line, checkpoint)?)
-            .map_err(|error| ViewError::new(RefusalCode::ProviderUnavailable, error.to_string()))
+        form_payload_value(&self.form_data(target, platform_line, checkpoint)?)
     }
 
     pub(crate) fn form_data(
