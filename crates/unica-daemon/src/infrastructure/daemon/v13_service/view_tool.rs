@@ -392,19 +392,23 @@ impl CanonicalV13ReadService {
             let name = owner.name().expect("a named external owner");
             let format = unica_source_contract::format_identity::INITIAL_DESIGNER_FORMAT;
             let writable = if remaining.is_empty() {
-                let check_attribute = operation.as_deref().is_none_or(|op| op == "attribute.add");
+                let check_attribute = operation
+                    .as_deref()
+                    .is_none_or(|op| matches!(op, "attribute.add" | "tabularSection.add"));
                 authority
                     .external_member_add_availability(name, format, check_attribute)
                     .map(|(form, attribute)| match operation.as_deref() {
-                        Some("attribute.add") => attribute,
+                        Some("attribute.add" | "tabularSection.add") => attribute,
                         Some(_) => form,
                         None => {
                             external_root_availability = Some((form, attribute));
                             form || attribute
                         }
                     })
-            } else if matches!(remaining, [attribute] if attribute.kind() == NodeKind::Attribute && attribute.name().is_some())
-            {
+            } else if matches!(
+                remaining.first().map(|segment| segment.kind()),
+                Some(NodeKind::Attribute | NodeKind::TabularSection)
+            ) {
                 authority
                     .external_member_add_availability(name, format, true)
                     .map(|(_, attribute)| attribute)
@@ -544,7 +548,11 @@ impl CanonicalV13ReadService {
                         if let Some(entries) = data.get_mut("can").and_then(Value::as_array_mut) {
                             entries.retain(|entry| {
                                 (form || entry["op"] != "form.add")
-                                    && (attribute || entry["op"] != "attribute.add")
+                                    && (attribute
+                                        || !matches!(
+                                            entry["op"].as_str(),
+                                            Some("attribute.add" | "tabularSection.add")
+                                        ))
                             });
                         }
                     }

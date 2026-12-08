@@ -197,13 +197,13 @@ pub struct MetadataPlanOperation {
 }
 
 impl MetadataPlanOperation {
-    pub fn edits_external_header_attributes(&self) -> bool {
+    pub fn edits_external_members(&self) -> bool {
         matches!(&self.kind, MetadataPlanKind::Edit {
             target,
             operation,
             ..
         } if (target.as_str().starts_with("ExternalDataProcessor.")
-            || target.as_str().starts_with("ExternalReport.")) && operation.edits_header_attributes())
+            || target.as_str().starts_with("ExternalReport.")) && operation.edits_attribute_or_section())
     }
 
     pub fn exchange_content_owner(&self) -> Option<&MetadataAddress> {
@@ -311,6 +311,10 @@ pub fn parse_metadata_plan_operation_in(
                 op_index,
                 binding.registry,
             )?;
+        }
+        if binding.source_kind.is_external() && operation.edits_external_members() {
+            let kind = parse_external_member(operation, object, op_index, binding)?;
+            return Ok(MetadataPlanOperation { kind });
         }
         let kind = match operation {
             RegisteredMetadataOperation::ConfigurationCreate
@@ -1666,81 +1670,104 @@ fn form_descriptor_properties(
     })
 }
 
-fn parse_external_attribute(
+fn parse_external_member(
     op: RegisteredMetadataOperation,
-    target: &QualifiedAddress,
     args: &Map<String, Value>,
     op_index: usize,
     binding: &MetadataDecodeContext<'_>,
 ) -> Result<MetadataPlanKind, ApplyPlanError> {
+    use unica_operation_contract::OperationSkeleton;
     let at = format!("ops[{op_index}].args");
+    let target = unica_source_contract::proposal::input::qualified_target(
+        args,
+        op_index,
+        binding.source_set_name(),
+    )?;
     let segments = target.segments();
-    let kind =
-        unica_metadata::site::external_header_attribute_owner(op, binding.source_kind, segments)
-            .ok_or_else(|| {
-                ApplyPlanError::new(
-                    ApplyPlanErrorKind::BadValue,
-                    format!(
-                        "{} requires a named external artifact and its matching attribute target",
-                        op.name()
-                    ),
-                )
-                .at_path(format!("{at}.at"))
-            })?;
+    let site = unica_metadata::site::external_member_site(op, binding.source_kind, segments)
+        .ok_or_else(|| {
+            ApplyPlanError::new(
+                ApplyPlanErrorKind::BadValue,
+                format!(
+                    "{} requires a named external artifact and its matching member target",
+                    op.name()
+                ),
+            )
+            .at_path(format!("{at}.at"))
+        })?;
     let root = &segments[0];
     let owner = MetadataAddress::parse_logical(&format!(
         "{}.{}",
         root.kind().as_str(),
-        root.name().expect("external attribute owner is named")
+        root.name().expect("named external owner")
     ))
     .map_err(|error| {
         ApplyPlanError::new(ApplyPlanErrorKind::BadValue, error.to_string())
             .at_path(format!("{at}.at"))
     })?;
-    let (legacy, addressed) = match segments {
-        [_] => {
+    let collection = op
+        .member_collection()
+        .expect("external member operation")
+        .as_str();
+    let member_name = || {
+        segments
+            .last()
+            .and_then(|segment| segment.name())
+            .expect("named external member")
+    };
+    let (mut legacy, addressed) = match op.skeleton() {
+        OperationSkeleton::Items => {
             let items = required_array(args, "items", op_index)?;
-            if let Some(index) = items.iter().position(|item| item.get("indexing").is_some()) {
-                return Err(ApplyPlanError::new(
-                    ApplyPlanErrorKind::BadValue,
-                    "external header attributes do not support indexing",
-                )
-                .at_path(format!("{at}.items[{index}].indexing")));
+            for (i, item) in items.iter().enumerate() {
+                if item.get("indexing").is_some() {
+                    return Err(external_indexing_error(format!("{at}.items[{i}].indexing")));
+                }
+                for (j, column) in item["attributes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                {
+                    if column.get("indexing").is_some() {
+                        return Err(external_indexing_error(format!(
+                            "{at}.items[{i}].attributes[{j}].indexing"
+                        )));
+                    }
+                }
             }
             (
-                json!({"op":"add", "collection":"attributes", "elements":items}),
+                json!({"op":"add","collection":collection,"elements":items}),
                 AddressedFields::Items,
             )
         }
-        [_, attr] => {
+        OperationSkeleton::Values => {
             let mut values = required_object(args, "values", op_index)?.clone();
             if values.contains_key("indexing") {
-                return Err(ApplyPlanError::new(
-                    ApplyPlanErrorKind::BadValue,
-                    "external header attributes do not support indexing",
-                )
-                .at_path(format!("{at}.values.indexing")));
+                return Err(external_indexing_error(format!("{at}.values.indexing")));
             }
-            if values
-                .insert(
-                    "name".into(),
-                    json!(attr.name().expect("attribute is named")),
-                )
-                .is_some()
-            {
+            if values.insert("name".into(), json!(member_name())).is_some() {
                 return Err(ApplyPlanError::new(
                     ApplyPlanErrorKind::BadValue,
-                    "attribute.set values must not repeat the target name",
+                    format!("{} values must not repeat the target name", op.name()),
                 )
                 .at_path(format!("{at}.values.name")));
             }
             (
-                json!({"op":"update", "collection":"attributes", "elements":[values]}),
+                json!({"op":"update","collection":collection,"elements":[values]}),
                 AddressedFields::Values,
             )
         }
-        _ => unreachable!("the external attribute site has an owner and optional attribute"),
+        OperationSkeleton::Target => (
+            json!({"op":"remove","collection":collection,"names":[member_name()]}),
+            AddressedFields::None,
+        ),
+        _ => unreachable!("the external member operations add, update or remove"),
     };
+    if site.in_section {
+        legacy["scope"] =
+            json!({"tabularSection":segments[1].name().expect("named tabular section")});
+    }
+    let kind = site.owner;
     let failure = |diagnostic: unica_metadata::MetaDiagnostic| {
         let path = diagnostic
             .field
@@ -1760,6 +1787,14 @@ fn parse_external_attribute(
     })
 }
 
+fn external_indexing_error(path: String) -> ApplyPlanError {
+    ApplyPlanError::new(
+        ApplyPlanErrorKind::BadValue,
+        "external attributes do not support indexing",
+    )
+    .at_path(path)
+}
+
 /// `attribute.add` on the owner adds header attributes; on
 /// `Owner.Name.TabularSection.T` it adds attributes of that tabular section.
 pub fn parse_attribute_add(
@@ -1772,15 +1807,6 @@ pub fn parse_attribute_add(
         op_index,
         binding.source_set_name(),
     )?;
-    if binding.source_kind.is_external() {
-        return parse_external_attribute(
-            RegisteredMetadataOperation::AttributeAdd,
-            &target,
-            args,
-            op_index,
-            binding,
-        );
-    }
     let (owner, kind, section) = match target.segments() {
         [_] => {
             let (owner, kind) = metadata_owner(&target, op_index)?;
@@ -1829,15 +1855,6 @@ pub fn parse_attribute_set(
         op_index,
         binding.source_set_name(),
     )?;
-    if binding.source_kind.is_external() {
-        return parse_external_attribute(
-            RegisteredMetadataOperation::AttributeSet,
-            &target,
-            args,
-            op_index,
-            binding,
-        );
-    }
     let (owner, kind, name, scope) = attribute_owner_and_name(&target, op_index)?;
     let mut values = required_object(args, "values", op_index)?.clone();
     if values

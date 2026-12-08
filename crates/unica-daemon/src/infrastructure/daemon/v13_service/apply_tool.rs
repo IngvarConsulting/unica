@@ -490,6 +490,15 @@ impl CanonicalV13ReadService {
             "planHash": plan_hash,
             "effects": publication.effects().events().len(),
         }));
+        if binding.source_kind().is_external() {
+            let paths = prepared
+                .changed_source_files()
+                .into_iter()
+                .map(|(path_encoding, path)| json!({"pathEncoding":path_encoding,"path":path}))
+                .collect();
+            result.data.as_mut().expect("apply data exists")["changedFiles"] =
+                serde_json::Value::Array(paths);
+        }
         if let Some(details) = extension_update_details {
             result.data.as_mut().expect("apply data exists")["extensionUpdate"] = json!(details);
         }

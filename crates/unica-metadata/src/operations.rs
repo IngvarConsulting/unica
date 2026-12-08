@@ -1459,19 +1459,16 @@ pub enum MetaEditOperation {
 }
 
 impl MetaEditOperation {
-    pub fn edits_header_attributes(&self) -> bool {
-        matches!(
-            self,
-            Self::Add {
-                collection: MetaCollection::Attributes,
-                scope: None,
-                ..
-            } | Self::Update {
-                collection: MetaCollection::Attributes,
-                scope: None,
-                ..
-            }
-        )
+    pub fn edits_attribute_or_section(&self) -> bool {
+        match self {
+            Self::Add { collection, .. }
+            | Self::Update { collection, .. }
+            | Self::Remove { collection, .. } => matches!(
+                collection,
+                MetaCollection::Attributes | MetaCollection::TabularSections
+            ),
+            _ => false,
+        }
     }
 }
 
