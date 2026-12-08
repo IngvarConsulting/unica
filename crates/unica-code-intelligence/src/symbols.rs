@@ -384,6 +384,31 @@ struct CommonModule {
     methods: Vec<LocalMethod>,
 }
 
+/// Finds a visible common module in the dependencies of the current source set.
+pub type DependencyCommonModule<'a> =
+    dyn Fn(&str) -> Result<Option<(String, String)>, Incompleteness> + 'a;
+
+impl CommonModule {
+    fn parse(text: String) -> Self {
+        let methods = unica_bsl_parser::parse(&text).local_methods();
+        Self { text, methods }
+    }
+
+    fn exported_method(&self, at: &str, name: &str) -> Option<SymbolLocation> {
+        let method = self
+            .methods
+            .iter()
+            .find(|method| method.is_export && same_name(&method.name, name))?;
+        Some(SymbolLocation {
+            at: at.to_owned(),
+            range: Some(range(
+                &LineIndex::new(&self.text),
+                method.name_range.clone(),
+            )),
+        })
+    }
+}
+
 pub struct SymbolService<'a> {
     provider: Option<&'a dyn SymbolProvider>,
     environment: &'a dyn SymbolEnvironment,
@@ -441,6 +466,14 @@ impl<'a> SymbolService<'a> {
     }
 
     fn resolve(&self, request: &Request<'_, '_>) -> Option<Resolved> {
+        self.resolve_with_dependency(request, |_, _| None)
+    }
+
+    fn resolve_with_dependency(
+        &self,
+        request: &Request<'_, '_>,
+        dependency_method: impl FnOnce(&str, &str) -> Option<SymbolLocation>,
+    ) -> Option<Resolved> {
         let path = request.module.name_path_at(request.offset)?;
         if !path.plain {
             return Some(Resolved::Unknown(path));
@@ -454,6 +487,11 @@ impl<'a> SymbolService<'a> {
             {
                 return Some(Resolved::Local(local));
             }
+        }
+        if path.cursor > 0
+            && crate::completion::has_variable_binding(&request.module, request.offset, head)
+        {
+            return Some(Resolved::Unknown(path));
         }
         if let Some(kind) = unica_address::source_target::metadata_collection_kind(head) {
             // `Справочники.Валюты` names the catalog; a segment past the
@@ -489,6 +527,11 @@ impl<'a> SymbolService<'a> {
                 if let Some(location) = self.common_method(&at, name) {
                     return Some(Resolved::CommonMethod(location, name.clone()));
                 }
+            } else if path.cursor == 1 && path.segments.len() == 2 && path.is_call {
+                let name = &path.segments[1].0;
+                if let Some(location) = dependency_method(head, name) {
+                    return Some(Resolved::CommonMethod(location, name.clone()));
+                }
             }
         }
         Some(Resolved::Unknown(path))
@@ -497,25 +540,15 @@ impl<'a> SymbolService<'a> {
     /// An exported method of a common module, by the module's saved text.
     fn common_method(&self, module_at: &str, name: &str) -> Option<SymbolLocation> {
         let mut modules = self.common_modules.borrow_mut();
-        let module = modules
+        modules
             .entry(module_at.to_string())
             .or_insert_with(|| {
-                let text = self.environment.module_text(module_at)?;
-                let methods = unica_bsl_parser::parse(&text).local_methods();
-                Some(CommonModule { text, methods })
+                self.environment
+                    .module_text(module_at)
+                    .map(CommonModule::parse)
             })
-            .as_ref()?;
-        let method = module
-            .methods
-            .iter()
-            .find(|method| method.is_export && same_name(&method.name, name))?;
-        Some(SymbolLocation {
-            at: module_at.to_string(),
-            range: Some(range(
-                &LineIndex::new(&module.text),
-                method.name_range.clone(),
-            )),
-        })
+            .as_ref()?
+            .exported_method(module_at, name)
     }
 
     /// The provider query for the name under the position. A saved module is
@@ -555,6 +588,19 @@ impl<'a> SymbolService<'a> {
             Resolved::Unknown(path) => path.clone(),
             _ => request.module.name_path_at(request.offset)?,
         };
+        let head = &path.segments.first()?.0;
+        // A name-only query over the saved source cannot distinguish an edited
+        // local receiver from an identically named metadata namespace.
+        if path.cursor > 0
+            && crate::completion::has_variable_binding(&request.module, request.offset, head)
+            && (unica_address::source_target::metadata_collection_kind(head).is_some()
+                || self
+                    .environment
+                    .metadata_address("CommonModule", head, None)
+                    .is_some())
+        {
+            return None;
+        }
         Some(SymbolQuery::Named {
             name: path.segments[..=path.cursor]
                 .iter()
@@ -653,11 +699,33 @@ impl<'a> SymbolService<'a> {
         position: SymbolPosition,
         context: &SymbolRequestContext<'_>,
     ) -> SymbolAnswer<Vec<SymbolLocation>> {
+        self.definition_with_dependencies(document, position, context, &|_| Ok(None))
+    }
+
+    /// Also resolves qualified calls to exported methods in visible dependencies.
+    pub fn definition_with_dependencies(
+        &self,
+        document: &SymbolDocument<'_>,
+        position: SymbolPosition,
+        context: &SymbolRequestContext<'_>,
+        dependency_module: &DependencyCommonModule<'_>,
+    ) -> SymbolAnswer<Vec<SymbolLocation>> {
         if context.cancellation.is_cancelled() {
             return SymbolAnswer::partial(Vec::new(), vec![Incompleteness::ProviderNotReady]);
         }
         let request = Request::new(document, position);
-        match self.resolve(&request) {
+        let mut dependency_gap = None;
+        let resolved = self.resolve_with_dependency(&request, |module, method| {
+            match dependency_module(module) {
+                Ok(Some((at, text))) => CommonModule::parse(text).exported_method(&at, method),
+                Ok(None) => None,
+                Err(gap) => {
+                    dependency_gap = Some(gap);
+                    None
+                }
+            }
+        });
+        match resolved {
             None => SymbolAnswer::complete(Vec::new()),
             Some(Resolved::Local(local)) => {
                 SymbolAnswer::complete(vec![request.location(local.range)])
@@ -680,6 +748,7 @@ impl<'a> SymbolService<'a> {
                         self.places(&symbol.definitions, &mut reasons)
                     })
                     .unwrap_or_default();
+                reasons.extend(dependency_gap);
                 SymbolAnswer::partial(locations, reasons)
             }
         }

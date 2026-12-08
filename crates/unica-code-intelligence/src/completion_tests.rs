@@ -2,6 +2,9 @@ use super::*;
 
 struct FixtureSources {
     platform: Vec<PlatformMember>,
+    catalog: Option<PlatformCatalog>,
+    preference: Option<PlatformNamePreference>,
+    language: Option<ScriptVariant>,
     stale: bool,
     form: bool,
 }
@@ -11,15 +14,69 @@ impl CompletionSources for FixtureSources {
         &self.platform
     }
 
+    fn platform_name_preference(&self) -> Option<PlatformNamePreference> {
+        self.preference
+    }
+
+    fn display_language(&self) -> Option<ScriptVariant> {
+        self.language
+    }
+
+    fn platform_catalog(&self) -> Option<&PlatformCatalog> {
+        self.catalog.as_ref()
+    }
+
     fn metadata_names(&self, kind: &str) -> Vec<String> {
         match kind {
-            "CommonModule" => vec!["ОбщМод".to_owned()],
-            "Catalog" => vec!["Валюты".to_owned(), "Номенклатура".to_owned()],
+            "CommonModule" => ["ОбщМод", "Factory", "Checks", "Selection"]
+                .map(str::to_owned)
+                .to_vec(),
+            "Catalog" => ["Банки", "Валюты", "Номенклатура"]
+                .map(str::to_owned)
+                .to_vec(),
+            "Document" => vec!["Заказ".to_owned()],
             _ => Vec::new(),
         }
     }
 
     fn common_module_text(&self, name: &str) -> Option<String> {
+        let fixture = match name {
+            "Factory" => Some(
+                "Function Start(Value) Export
+Return Checks.Begin(Value);
+EndFunction
+Function Unknown(Flag) Export
+If Flag Then
+Return Checks;
+EndIf;
+Return Selection;
+EndFunction",
+            ),
+            "Checks" => Some(
+                "// Returns:
+// CommonModule.Checks - fluent context.
+Function Begin(Value) Export
+Return Checks;
+EndFunction
+Function Field(Name) Export
+Return Selection;
+EndFunction
+Procedure Stop() Export
+EndProcedure",
+            ),
+            "Selection" => Some(
+                "Function Equal(Expected) Export
+Return Selection;
+EndFunction
+Function Whole() Export
+Return Checks;
+EndFunction",
+            ),
+            _ => None,
+        };
+        if let Some(fixture) = fixture {
+            return Some(fixture.to_owned());
+        }
         (name == "ОбщМод").then(|| {
             "// Описание метода.\nПроцедура Метод(Первый) Экспорт\nКонецПроцедуры\nПроцедура Скрытый()\nКонецПроцедуры\n"
                 .to_owned()
@@ -27,6 +84,17 @@ impl CompletionSources for FixtureSources {
     }
 
     fn object_members(&self, kind: &str, name: &str) -> Option<ObjectMembers> {
+        let attribute = match (kind, name) {
+            ("Catalog", "Банки") => Some("КодДляПриёмки"),
+            ("Document", "Заказ") => Some("КодДокумента"),
+            _ => None,
+        };
+        if let Some(attribute) = attribute {
+            return Some(ObjectMembers {
+                attributes: vec![attribute.to_owned()],
+                tabular_sections: Vec::new(),
+            });
+        }
         (kind == "Catalog" && name == "Номенклатура").then(|| ObjectMembers {
             attributes: vec!["Артикул".to_owned()],
             tabular_sections: vec![(
@@ -70,10 +138,15 @@ const OBJECT_MODULE: &str = "Перем МодульнаяПеременная;
 fn sources() -> FixtureSources {
     FixtureSources {
         platform: vec![PlatformMember {
+            description: None,
+            english_name: None,
             name: "Сообщить".to_owned(),
             method: true,
             parameters: vec!["ТекстСообщения".to_owned(), "Статус".to_owned()],
         }],
+        catalog: None,
+        preference: None,
+        language: None,
         stale: false,
         form: false,
     }
@@ -143,7 +216,10 @@ fn completion_offers_scope_names_metadata_and_object_members() {
             .map(|item| item.label)
             .collect::<Vec<_>>()
     };
-    assert_eq!(members("Справочники.Ном"), ["Валюты", "Номенклатура"]);
+    assert_eq!(
+        members("Справочники.Ном"),
+        ["Банки", "Валюты", "Номенклатура"]
+    );
     assert_eq!(members("\tОбщМод."), ["Метод"]);
     assert_eq!(members("\tЭтотОбъект."), ["Артикул", "Штрихкоды"]);
     assert_eq!(members("\tЭлемент."), ["Артикул", "Штрихкоды"]);
@@ -186,6 +262,8 @@ fn an_item_names_its_method_and_resolves_its_description() {
     assert_eq!(
         method,
         CompletionMethod {
+            platform_owner: None,
+            applied_owner: None,
             name: "Метод".to_owned(),
             common_module: Some("ОбщМод".to_owned()),
         }
@@ -197,6 +275,8 @@ fn an_item_names_its_method_and_resolves_its_description() {
     );
     // A module's own method is found whether exported or not.
     let own = CompletionMethod {
+        platform_owner: None,
+        applied_owner: None,
         name: "Пересчитать".to_owned(),
         common_module: None,
     };
@@ -204,4 +284,742 @@ fn an_item_names_its_method_and_resolves_its_description() {
         method_description(OBJECT_MODULE, &own).as_deref(),
         Some("Пересчитывает строки.")
     );
+}
+
+#[test]
+fn fluent_completion_follows_documented_and_inferred_common_module_results() {
+    let sources = sources();
+    for (expr, required, absent) in [
+        ("Factory.Start(Nested(1, \")\" )).", "Field", "Equal"),
+        (
+            "Factory.Start(1)
+    .Field(\"Rows[0].Value\").",
+            "Equal",
+            "Field",
+        ),
+        (
+            "Factory.Start(1).Field(\"Name\").Equal(1).Whole().",
+            "Field",
+            "Equal",
+        ),
+        ("Factory.Start(1).Stop().", "", "Field"),
+        ("Factory.Unknown(True).", "", "Equal"),
+    ] {
+        let text = format!(
+            "Procedure Probe()
+    {expr}
+EndProcedure"
+        );
+        let answer = completion(&text, after(&text, expr), &sources).unwrap();
+        let labels = labels(&answer);
+        if required.is_empty() {
+            assert!(labels.is_empty(), "{expr}: {labels:?}");
+        } else {
+            assert!(labels.contains(&required), "{expr}: {labels:?}");
+        }
+        assert!(!labels.contains(&absent), "{expr}: {labels:?}");
+    }
+}
+
+#[test]
+fn hover_uses_documented_result_of_a_local_function_after_assignment() {
+    let text = r#"// Параметры:
+//   Заказ - Структура - Заказ для печати.
+//     * Номер - Строка - номер заказа.
+// Возвращаемое значение:
+//   Строка - номер для печати.
+Функция НомерДляПечати(Заказ) Экспорт
+    Возврат Заказ.Номер;
+КонецФункции
+
+Процедура Проверить()
+    Заказ = Новый Структура("Номер", "123");
+    Результат = НомерДляПечати(Заказ);
+    Проверка = Результат;
+    Результат = 1;
+    ПослеПерезаписи = Результат;
+КонецПроцедуры"#;
+    for site in ["НомерДляПечати(", "Возврат "] {
+        let at = after(text, site);
+        let (item, selected) = hover_candidate(text, at + 1, &sources()).unwrap();
+        assert_eq!(
+            item.detail.as_deref(),
+            Some("Параметр · Структура\n\nЗаказ для печати.")
+        );
+        assert_eq!(&text[selected], "Заказ");
+    }
+
+    for (language, string_type) in [
+        (ScriptVariant::Russian, "Строка"),
+        (ScriptVariant::English, "String"),
+    ] {
+        let sources = FixtureSources {
+            language: Some(language),
+            ..sources()
+        };
+        for (site, target, expected) in [
+            ("Заказ = Новый", "Заказ", Some("Структура")),
+            ("Результат = НомерДляПечати", "Результат", Some(string_type)),
+            ("Результат;", "Результат", Some(string_type)),
+        ] {
+            let offset = text.find(site).unwrap() + 1;
+            let (item, selected) = hover_candidate(text, offset, &sources).unwrap();
+            assert_eq!(item.detail.as_deref(), expected, "{site}");
+            assert_eq!(&text[selected], target);
+        }
+        for offset in [
+            text.find("Результат = 1").unwrap(),
+            after(text, "ПослеПерезаписи = "),
+        ] {
+            let (item, _) = hover_candidate(text, offset + 1, &sources).unwrap();
+            assert_ne!(item.detail.as_deref(), Some(string_type));
+        }
+    }
+}
+
+#[test]
+fn platform_constructor_and_call_chains_use_catalog_types() {
+    use unica_bsl_types::{Method, Signature, TypeRef};
+    let signature = |returns| Signature {
+        name: String::new(),
+        params: Vec::new(),
+        returns,
+    };
+    let method = |name: &str, returns| Method {
+        description: None,
+        ru: name.to_owned(),
+        en: String::new(),
+        variants: vec![signature(returns)],
+        contexts: Vec::new(),
+        server_call: false,
+    };
+    let ty = |name: &str, id: &str, methods| PlatformType {
+        id: id.into(),
+        ru: name.into(),
+        en: String::new(),
+        constructors: vec![signature(Vec::new())],
+        properties: Vec::new(),
+        methods,
+        events: Vec::new(),
+        collection_element: Vec::new(),
+        contexts: Vec::new(),
+    };
+    let mut sources = sources();
+    sources.catalog = Some(PlatformCatalog {
+        platform: "fixture".into(),
+        generator: 0,
+        types: vec![
+            ty(
+                "Набор",
+                "a",
+                vec![method(
+                    "Развернуть",
+                    vec![TypeRef {
+                        ty: TypeName::Context("b".into()),
+                        element: None,
+                    }],
+                )],
+            ),
+            ty("Снимок", "b", vec![method("Прочитать", Vec::new())]),
+        ],
+    });
+    for (expr, expected, absent) in [
+        ("Переменная = Новый Наб", "Набор", "Сообщить"),
+        (
+            "ОбщМод = Новый Набор;
+    ОбщМод.",
+            "Развернуть",
+            "Метод",
+        ),
+        (
+            "ОбщМод = Новый Набор;
+    ОбщМод.Развернуть().",
+            "Прочитать",
+            "Развернуть",
+        ),
+    ] {
+        let text = format!(
+            "Процедура Пример()
+    {expr}
+КонецПроцедуры"
+        );
+        let result = completion(&text, after(&text, expr), &sources).unwrap();
+        let labels = labels(&result);
+        assert!(labels.contains(&expected), "{expr}: {labels:?}");
+        assert!(!labels.contains(&absent), "{expr}: {labels:?}");
+    }
+}
+
+#[test]
+fn a_comment_ending_in_new_does_not_hide_names_in_scope() {
+    let text = "Процедура Пример()
+    // Новый
+    Сообщ
+КонецПроцедуры";
+    let result = completion(text, after(text, "Сообщ"), &sources()).unwrap();
+    assert!(labels(&result).contains(&"Сообщить"));
+}
+
+#[test]
+fn completion_combines_documented_keys_and_prior_structure_insertions() {
+    let text = r#"// Параметры:
+//  Заказ - Структура:
+//    * Номер - Строка - номер документа
+//    * Сумма - Число - итог
+Процедура Проверить(Заказ)
+    Заказ.Вставить("Скидка", 0);
+    Заказ.Вставить(ВычислитьИмя(), 1);
+    Если Условие Тогда
+        Заказ.Вставить("УсловноеПоле", 1);
+    КонецЕсли;
+    Заказ.
+    Заказ.Вставить("Позже", 2);
+КонецПроцедуры"#;
+    let answer = completion(text, after(text, "    Заказ.\n") - 1, &sources()).unwrap();
+    assert_eq!(labels(&answer), ["Номер", "Скидка", "Сумма"]);
+    assert!(answer
+        .items
+        .iter()
+        .any(|item| item.label == "Номер"
+            && item.detail.as_deref() == Some("Строка · номер документа")));
+}
+
+#[test]
+fn completion_reads_value_table_columns_and_rows_and_stops_at_reassignment() {
+    let text = r#"Procedure Verify()
+    Table = New ValueTable;
+    Table.Columns.Add("Stale");
+    Table = New ValueTable;
+    Table.Columns.Add("Article");
+    Table.Columns.Add("Price");
+    Table.Columns.
+    For Each Row In Table Do
+        Row.
+    EndDo;
+    Row.
+EndProcedure"#;
+    for (at, expected) in [
+        (
+            after(text, "    Table.Columns.\n") - 1,
+            vec!["Article", "Price"],
+        ),
+        (after(text, "        Row.\n") - 1, vec!["Article", "Price"]),
+        (text.rfind("Row.").unwrap() + "Row.".len(), vec![]),
+    ] {
+        let answer = completion(text, at, &sources()).unwrap();
+        assert_eq!(labels(&answer), expected, "at {at}");
+    }
+}
+
+#[test]
+fn record_completion_ignores_sibling_assignments_and_honors_local_parameters() {
+    let text = r#"// Параметры:
+//  ОбщМод - Структура:
+//    * Код - Строка
+Процедура Проверить(ОбщМод)
+    Запись = Новый Массив;
+    Если Условие Тогда
+        Запись = Новый Структура;
+    Иначе
+        Запись.Вставить("ЛожноеПоле", 1);
+        Запись.
+    КонецЕсли;
+    ОбщМод.
+КонецПроцедуры"#;
+    let first = completion(text, after(text, "        Запись.\n") - 1, &sources()).unwrap();
+    assert!(!labels(&first).contains(&"ЛожноеПоле"));
+    let second = completion(text, after(text, "    ОбщМод.\n") - 1, &sources()).unwrap();
+    assert_eq!(labels(&second), ["Код"]);
+}
+
+#[test]
+fn a_row_in_an_unfinished_loop_has_the_table_columns() {
+    let text = r#"Процедура Проверить()
+    Таблица = Новый ТаблицаЗначений;
+    Таблица.Колонки.Добавить("Цена");
+    Для Каждого Строка Из Таблица Цикл
+        Строка."#;
+    let answer = completion(text, text.len(), &sources()).unwrap();
+    assert_eq!(labels(&answer), ["Цена"]);
+}
+
+#[test]
+fn completion_keeps_added_row_columns_with_their_table() {
+    let body = r#"Процедура Проверить()
+        Первая = Новый ТаблицаЗначений;
+        Вторая = Новый ТаблицаЗначений;
+        Первая.Колонки.Добавить("Артикул");
+        Вторая.Columns.Add("Цена");
+        СтрокаПервой = Первая.Добавить();
+        СтрокаВторой = Вторая.Add();
+"#;
+    for (receiver, expected) in [
+        ("СтрокаПервой.", "Артикул"),
+        ("СтрокаВторой.", "Цена"),
+        ("Первая.Добавить().", "Артикул"),
+        ("Вторая.Add().", "Цена"),
+        ("Для Каждого Строка Из Первая Цикл\nСтрока.", "Артикул"),
+    ] {
+        let text = format!("{body}{receiver}");
+        let result = completion(&text, text.len(), &sources()).unwrap();
+        assert_eq!(labels(&result), [expected], "{receiver}");
+    }
+    let text = format!(
+        r#"{body}
+        Первая.Колонки.Добавить("Позже");
+        Первая = Новый ТаблицаЗначений;
+        Первая.Колонки.Добавить("Чужая");
+        СтрокаПервой."#
+    );
+    let result = completion(&text, text.len(), &sources()).unwrap();
+    assert_eq!(labels(&result), ["Артикул", "Позже"]);
+}
+
+#[test]
+fn exported_api_and_its_module_are_ranked_from_three_boundaries() {
+    use ApiBoundary::{Outside, SameLibrary, SameSubsystem};
+    use MethodArea::{Internal, Private, Public};
+
+    for (boundary, method_groups) in [
+        (SameSubsystem, [0, 0, 0]),
+        (SameLibrary, [0, 0, 2]),
+        (Outside, [0, 1, 2]),
+    ] {
+        for (area, group) in [Public, Internal, Private].into_iter().zip(method_groups) {
+            let advice = method_recommendation(Some(area), boundary);
+            assert_eq!(advice.map_or(0, |item| item.group), group);
+            assert_eq!(
+                module_recommendation(boundary, &[Some(area)]).map_or(0, |item| item.group),
+                group
+            );
+        }
+        assert!(module_recommendation(boundary, &[Some(Private), Some(Public)]).is_none());
+    }
+    assert!(module_recommendation(SameLibrary, &[]).is_some());
+    assert!(module_recommendation(ApiBoundary::Unknown, &[Some(Private)]).is_none());
+}
+
+#[test]
+fn signature_help_uses_the_live_argument_and_the_resolved_common_module() {
+    let text = r#"Процедура Пример()
+    Проверить(Число("1,2"),)
+КонецПроцедуры
+
+Процедура Проверить(Первый, Второй = 2)
+КонецПроцедуры"#;
+    let sources = sources();
+    let common_text = "Процедура Пример()\n    ОбщМод.Метод()\nКонецПроцедуры";
+    let common =
+        signature_help(common_text, after(common_text, "ОбщМод.Метод("), &sources).unwrap();
+    assert_eq!(common.label, "Метод(Первый)");
+    assert_eq!(common.active_parameter, 0);
+    let first = signature_help(text, after(text, "Проверить("), &sources).unwrap();
+    let second = signature_help(text, after(text, "Число(\"1,2\"),"), &sources).unwrap();
+    assert_eq!(first.active_parameter, 0);
+    assert_eq!(second.active_parameter, 1);
+    assert_eq!(second.parameters, ["Первый", "Второй = 2"]);
+    assert!(signature_help(common_text, after(common_text, "ОбщМод.Метод()"), &sources).is_none());
+}
+
+#[test]
+fn completion_ranks_builtin_collections_without_a_catalog() {
+    let mut sources = sources();
+    sources.preference = Some(PlatformNamePreference::ClientLocale(ScriptVariant::English));
+    let text = "Procedure Work(Документы)\nCa\nEndProcedure";
+    let result = completion(text, after(text, "Ca"), &sources).unwrap();
+    let item = |name| result.items.iter().find(|item| item.label == name).unwrap();
+    assert!(item("Catalogs").recommendation.is_none());
+    assert_eq!(
+        item("Справочники").recommendation.unwrap().source,
+        Some("clientLocale")
+    );
+    let user_parameter = item("Документы");
+    assert_eq!(user_parameter.kind, CompletionKind::Variable);
+    assert!(user_parameter.recommendation.is_none());
+}
+
+#[test]
+fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
+    use unica_bsl_types::{Method, Property, Signature, TypeRef};
+
+    let link = |id: &str| TypeRef {
+        ty: TypeName::Context(id.to_owned()),
+        element: None,
+    };
+    let property = |ru: &str, en: &str, id: &str| Property {
+        description: None,
+        ru: ru.to_owned(),
+        en: en.to_owned(),
+        types: vec![link(id)],
+        read_only: true,
+        contexts: vec![],
+    };
+    let method = |ru: &str, en: &str, id: &str| Method {
+        description: None,
+        ru: ru.to_owned(),
+        en: en.to_owned(),
+        variants: vec![Signature {
+            name: String::new(),
+            params: vec![],
+            returns: vec![link(id)],
+        }],
+        contexts: vec![],
+        server_call: false,
+    };
+    let ty = |id: &str, en: &str, properties, methods| PlatformType {
+        id: id.to_owned(),
+        ru: String::new(),
+        en: en.to_owned(),
+        properties,
+        methods,
+        constructors: vec![],
+        events: vec![],
+        collection_element: vec![],
+        contexts: vec![],
+    };
+    let mut sources = sources();
+    sources.preference = Some(PlatformNamePreference::ScriptVariant(
+        ScriptVariant::English,
+    ));
+    sources.catalog = Some(PlatformCatalog {
+        platform: "fixture".into(),
+        generator: 0,
+        types: vec![
+            ty(
+                "collection",
+                "CatalogsManager",
+                vec![property("<Имя>", "<Name>", "catalog/manager")],
+                vec![method("ТипВсеСсылки", "AllRefsType", "type-description")],
+            ),
+            ty(
+                "catalog/manager",
+                "CatalogManager.<Name>",
+                vec![],
+                vec![
+                    method("НайтиПоКоду", "FindByCode", "catalog/ref"),
+                    method("СоздатьЭлемент", "CreateItem", "catalog/object"),
+                ],
+            ),
+            ty(
+                "catalog/object",
+                "CatalogObject.<Name>",
+                vec![
+                    property("ПометкаУдаления", "DeletionMark", "boolean"),
+                    property("Код", "Code", "string"),
+                    property("Наименование", "Description", "string"),
+                ],
+                vec![
+                    method("Ссылка", "Ref", "catalog/ref"),
+                    method("Записать", "Write", "void"),
+                ],
+            ),
+            ty(
+                "objects/Global context",
+                "Global context",
+                vec![
+                    property("Справочники", "Catalogs", "collection"),
+                    property("Документы", "Documents", "document/collection"),
+                ],
+                vec![method("СтрРазделить", "StrSplit", "array")],
+            ),
+            ty(
+                "catalog/ref",
+                "CatalogRef.<Name>",
+                vec![],
+                vec![method("ПолучитьОбъект", "GetObject", "catalog/object")],
+            ),
+            ty(
+                "type-description",
+                "TypeDescription",
+                vec![],
+                vec![method("СодержитТип", "ContainsType", "boolean")],
+            ),
+        ],
+    });
+    let catalog = sources.catalog.as_mut().unwrap();
+    catalog.types.extend([
+        ty(
+            "document/collection",
+            "DocumentsManager",
+            vec![property("<Имя>", "<Name>", "document/manager")],
+            vec![],
+        ),
+        ty(
+            "document/manager",
+            "DocumentManager.<Name>",
+            vec![],
+            vec![method(
+                "СоздатьДокумент",
+                "CreateDocument",
+                "document/object",
+            )],
+        ),
+        ty(
+            "document/object",
+            "DocumentObject.<Name>",
+            vec![property("Дата", "Date", "date")],
+            vec![],
+        ),
+        ty(
+            "array",
+            "Array",
+            vec![],
+            vec![method("Количество", "Count", "number")],
+        ),
+        ty(
+            "value-table",
+            "ValueTable",
+            vec![],
+            vec![method("Добавить", "Add", "value-row")],
+        ),
+        ty(
+            "value-row",
+            "ValueTableRow",
+            vec![property("Владелец", "Owner", "value-table")],
+            vec![],
+        ),
+        ty("boolean", "Boolean", vec![], vec![]),
+    ]);
+    catalog
+        .types
+        .iter_mut()
+        .find(|ty| ty.id == "catalog/object")
+        .unwrap()
+        .ru = "СправочникОбъект.<Имя>".into();
+    catalog
+        .types
+        .iter_mut()
+        .find(|ty| ty.id == "value-table")
+        .unwrap()
+        .ru = "ТаблицаЗначений".into();
+    let object = catalog
+        .types
+        .iter_mut()
+        .find(|ty| ty.id == "catalog/object")
+        .unwrap();
+    object
+        .methods
+        .iter_mut()
+        .find(|method| method.en == "Write")
+        .unwrap()
+        .description = Some("Записывает объект.".into());
+    object
+        .properties
+        .iter_mut()
+        .find(|property| property.en == "DeletionMark")
+        .unwrap()
+        .description = Some("Пометка удаления объекта.".into());
+    catalog.types.sort_by(|left, right| left.id.cmp(&right.id));
+
+    let table = "Таблица = Новый ТаблицаЗначений;\nТаблица.Колонки.Добавить(\"Артикул\");\n";
+    let candidates = |body: &str| {
+        let text = format!("Процедура Пример()\n{body}");
+        let result = completion(&text, text.len(), &sources).unwrap();
+        result
+            .items
+            .into_iter()
+            .map(|item| item.label)
+            .collect::<BTreeSet<_>>()
+    };
+    for (setup, expr, required, absent) in [
+        (
+            "",
+            "Справочники.Банки.СоздатьЭлемент()",
+            &["Код", "Наименование", "Записать", "КодДляПриёмки"][..],
+            "НайтиПоКоду",
+        ),
+        (
+            "",
+            "Документы.Заказ.СоздатьДокумент()",
+            &["Дата", "КодДокумента"],
+            "КодДляПриёмки",
+        ),
+        (
+            "",
+            "Catalogs.Банки.FindByCode(\"1\").GetObject()",
+            &["Записать", "КодДляПриёмки"],
+            "FindByCode",
+        ),
+        (
+            "СсылкаБанка = Catalogs.Банки.FindByCode(\"1\");\n",
+            "СсылкаБанка.GetObject()",
+            &["Записать", "КодДляПриёмки"],
+            "GetObject",
+        ),
+        (
+            table,
+            "Таблица.Добавить()",
+            &["Артикул", "Владелец"],
+            "СоздатьЭлемент",
+        ),
+        (
+            "",
+            "СтрРазделить(\"а,б\", \",\")",
+            &["Количество"],
+            "Записать",
+        ),
+    ] {
+        let direct = candidates(&format!("{setup}{expr}."));
+        let assigned = candidates(&format!("{setup}Временная = {expr};\nВременная."));
+        assert_eq!(assigned, direct, "{expr}");
+        for member in required {
+            assert!(assigned.contains(*member), "{expr}: {assigned:?}");
+        }
+        assert!(!assigned.contains(absent), "{expr}: {assigned:?}");
+    }
+    let setup = "Временная = Справочники.Банки.СоздатьЭлемент();\n";
+    let switched = candidates(&format!(
+        "{setup}Временная = Документы.Заказ.СоздатьДокумент();\nВременная."
+    ));
+    assert!(switched.contains("КодДокумента"));
+    assert!(!switched.contains("КодДляПриёмки"));
+    assert!(candidates(&format!("{setup}Временная = 1;\nВременная.")).is_empty());
+
+    let text = format!("Процедура Пример()\n{setup}Сообщить(Временная);\nКонецПроцедуры");
+    let hover = hover_candidate(&text, after(&text, "Сообщить("), &sources)
+        .unwrap()
+        .0;
+    assert_eq!(hover.detail.as_deref(), Some("СправочникОбъект.Банки"));
+    let catalog = sources.platform_catalog().unwrap();
+    let docs = platform_documentation(
+        Some(catalog),
+        &[],
+        "catalog/object",
+        "ПометкаУдаления",
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(docs.detail.as_deref(), Some("ПометкаУдаления: Boolean"));
+    assert_eq!(
+        docs.description.as_deref(),
+        Some("Пометка удаления объекта.")
+    );
+    let docs = platform_documentation(Some(catalog), &[], "catalog/object", "Записать", None, None)
+        .unwrap();
+    assert_eq!(docs.detail.as_deref(), Some("Записать()"));
+    assert_eq!(docs.description.as_deref(), Some("Записывает объект."));
+    let types = |owner, name, object, language| {
+        platform_documentation(
+            Some(catalog),
+            &[],
+            owner,
+            name,
+            Some(object),
+            Some(language),
+        )
+        .unwrap()
+        .detail
+        .unwrap()
+    };
+    assert_eq!(
+        types(
+            "catalog/manager",
+            "СоздатьЭлемент",
+            "Банки",
+            ScriptVariant::Russian
+        ),
+        "СоздатьЭлемент() → СправочникОбъект.Банки",
+    );
+    assert_eq!(
+        types(
+            "catalog/ref",
+            "ПолучитьОбъект",
+            "Банки",
+            ScriptVariant::Russian
+        ),
+        "ПолучитьОбъект() → СправочникОбъект.Банки",
+    );
+    assert_eq!(
+        types(
+            "document/manager",
+            "CreateDocument",
+            "Заказ",
+            ScriptVariant::English
+        ),
+        "CreateDocument() → DocumentObject.Заказ",
+    );
+    assert_eq!(
+        types(
+            "catalog/object",
+            "DeletionMark",
+            "Банки",
+            ScriptVariant::Russian
+        ),
+        "DeletionMark: Булево",
+    );
+    assert_eq!(
+        types(
+            "catalog/object",
+            "ПометкаУдаления",
+            "Банки",
+            ScriptVariant::English
+        ),
+        "ПометкаУдаления: Boolean",
+    );
+
+    for (expr, expected) in [
+        ("Справочники.", "Номенклатура"),
+        ("Catalogs.AllRefsType().", "ContainsType"),
+        ("Справочники.Номенклатура.", "НайтиПоКоду"),
+        (r#"Catalogs.номенклатура.FindByCode("1")."#, "GetObject"),
+        (
+            r#"Справочники.Номенклатура.НайтиПоКоду("1").ПолучитьОбъект()."#,
+            "Артикул",
+        ),
+    ] {
+        let text = format!(
+            "Процедура Пример()
+    {expr}
+КонецПроцедуры"
+        );
+        let result = completion(&text, after(&text, expr), &sources).unwrap();
+        assert!(
+            labels(&result).contains(&expected),
+            "{expr}: {:?}",
+            labels(&result)
+        );
+    }
+    let shadow = "Процедура Пример(Справочники)
+    Перем ОбщМод;
+    Справочники.Банки.СоздатьЭлемент().
+    Неизвестно = Справочники.Банки.СоздатьЭлемент();
+    Неизвестно.
+    ОбщМод.
+    ОбщМод.Метод(
+КонецПроцедуры";
+    for site in ["СоздатьЭлемент().", "Неизвестно.", "    ОбщМод."] {
+        let result = completion(shadow, after(shadow, site), &sources).unwrap();
+        assert!(result.items.is_empty(), "{site}: {:?}", labels(&result));
+    }
+    assert!(signature_help(shadow, after(shadow, "ОбщМод.Метод("), &sources).is_none());
+
+    let text = "Процедура Пример()
+    Справочники.Номенклатура.НайтиПоКоду(\"1\").ПолучитьОбъект().
+КонецПроцедуры";
+    let result = completion(text, after(text, "ПолучитьОбъект()."), &sources).unwrap();
+    let item = |name| result.items.iter().find(|item| item.label == name).unwrap();
+    for (preferred, alternate) in [("Ref", "Ссылка"), ("DeletionMark", "ПометкаУдаления")]
+    {
+        assert!(item(preferred).recommendation.is_none(), "{preferred}");
+        let recommendation = item(alternate).recommendation.unwrap();
+        assert_eq!(recommendation.group, 1, "{alternate}");
+        assert_eq!(recommendation.source, Some("scriptVariant"), "{alternate}");
+    }
+    assert!(item("Артикул").recommendation.is_none());
+
+    for expr in [
+        "Справочники.Отсутствует.",
+        r#"Справочники.Валюты.НайтиПоКоду("1").Неизвестно()."#,
+    ] {
+        let text = format!(
+            "Процедура Пример()
+    {expr}
+КонецПроцедуры"
+        );
+        assert!(completion(&text, after(&text, expr), &sources)
+            .unwrap()
+            .items
+            .is_empty());
+    }
 }

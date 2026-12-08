@@ -10,6 +10,7 @@
 mod canonical_cancellation;
 mod catalog;
 mod daemon_router;
+mod frame_writer;
 mod human_choice;
 mod in_flight;
 mod surface;
@@ -152,9 +153,14 @@ pub fn run_stdio(connect: fn() -> Result<V5DaemonClient, String>) {
         }
     };
     runtime.block_on(async move {
-        let (stdin, stdout) = rmcp::transport::stdio();
-        let transport = rmcp::transport::async_rw::AsyncRwTransport::new_server(stdin, stdout);
-        let transport = DiscoveryProbeTransport::new(transport, &server);
+        let output = match frame_writer::StdioWriter::new() {
+            Ok(output) => output,
+            Err(error) => {
+                eprintln!("failed to configure MCP output pipe: {error}");
+                return;
+            }
+        };
+        let transport = DiscoveryProbeTransport::new(tokio::io::stdin(), output, &server);
         match ObservedServer(server).serve(transport).await {
             Ok(running) => {
                 let _ = running.waiting().await;
@@ -285,6 +291,7 @@ impl UnicaServer {
                 call,
                 get,
                 wait,
+                retained_result: None,
                 cancel,
             }),
             in_flight: Arc::new(InFlightRegistry::default()),
@@ -458,7 +465,6 @@ fn execute_surface_tool(
         arguments,
         host,
     } = call;
-    let modern_choice_host = (delivery == TaskDelivery::ModernReceipt).then_some(host);
     match router {
         SurfaceToolRouter::LegacyV12(handler) => {
             handler(name, arguments, cancellation.token(), progress)
@@ -482,7 +488,8 @@ fn execute_surface_tool(
                     request,
                     deadline,
                     cancellation,
-                    modern_choice_host,
+                    host,
+                    delivery,
                 );
                 return Ok(match cutoff {
                     Some(cutoff) => SurfaceToolOutcome::CompatibilityTask {
@@ -544,7 +551,8 @@ fn execute_compatibility_task_tool(
     request: Result<crate::application::v13::task_tools::TaskToolRequest, TaskToolError>,
     deadline: FrontendInvocationDeadline,
     cancellation: CanonicalCancellation,
-    host: Option<&unica_bootstrap::HostRequest>,
+    host: &unica_bootstrap::HostRequest,
+    delivery: TaskDelivery,
 ) -> CompatibilityTaskResult {
     let request = match request {
         Ok(request) => request,
@@ -560,6 +568,25 @@ fn execute_compatibility_task_tool(
             (router.wait)(request.task_id, wait_ms, deadline, cancellation)
         }
         TaskToolAction::Cancel => (router.cancel)(request.task_id, deadline),
+    };
+    let (exchange, archived) = match (exchange, request.action, &router.retained_result) {
+        (
+            Err(V5TaskExchangeError::TaskNotFoundAtInstance(instance)),
+            TaskToolAction::Result { wait_ms },
+            Some(read),
+        ) => (
+            read(
+                request.task_id,
+                instance,
+                host,
+                daemon_router::daemon_wait_cutoff(wait_ms, deadline)
+                    .checked_sub(unica_execution::invocation::RESPONSE_SERIALIZATION_MARGIN)
+                    .unwrap_or(deadline.received_at()),
+                deadline.transport_cutoff(),
+            ),
+            true,
+        ),
+        (other, ..) => (other, false),
     };
     let snapshot = match exchange {
         Ok(snapshot) if snapshot.task_id() == request.task_id => snapshot,
@@ -587,7 +614,8 @@ fn execute_compatibility_task_tool(
     };
     let mut result = project_compatibility_snapshot(&snapshot, projection);
     if result.human_choice.is_some()
-        && host.is_some_and(|host| !(router.choice_scope)(host, &snapshot))
+        && (archived
+            || (delivery == TaskDelivery::ModernReceipt && !(router.choice_scope)(host, &snapshot)))
     {
         result.human_choice = None;
     }
@@ -604,7 +632,7 @@ fn compatibility_result_before(
     timing: TaskObservationTimer,
     after_projection: impl FnOnce() -> Instant,
 ) -> Result<CallToolResult, crate::task_projection::TaskProjectionError> {
-    let projected = crate::task_projection::call_tool_result(result.result(), budget);
+    let projected = crate::task_projection::compatibility_task_result(result.result(), budget);
     // Preserve an already established exchange failure, including the phase
     // and generation that localized it. Only a snapshot can become late here.
     if matches!(result, CompatibilityTaskResult::Refusal(_)) {
@@ -649,9 +677,8 @@ thread_local! {
 
 fn compatibility_task_exchange_error(error: V5TaskExchangeError) -> TaskToolError {
     match error {
-        V5TaskExchangeError::Protocol(V5DaemonErrorCode::TaskNotFound) => {
-            TaskToolError::TaskNotFound
-        }
+        V5TaskExchangeError::Protocol(V5DaemonErrorCode::TaskNotFound)
+        | V5TaskExchangeError::TaskNotFoundAtInstance(_) => TaskToolError::TaskNotFound,
         V5TaskExchangeError::Protocol(V5DaemonErrorCode::TaskExpired) => TaskToolError::TaskExpired,
         V5TaskExchangeError::Protocol(code) => {
             TaskToolError::TaskBackendFailed(backend_detail(code))
@@ -682,7 +709,8 @@ fn project_compatibility_snapshot(
         snapshot.ttl_ms(),
         snapshot.poll_interval_ms(),
     )
-    .with_awaiting_interrupted_work(snapshot.awaits_interrupted_work());
+    .with_awaiting_interrupted_work(snapshot.awaits_interrupted_work())
+    .with_progress(snapshot.progress().cloned());
     crate::application::v13::task_tools::project_task_snapshot(&state, projection).unwrap_or_else(
         |_| {
             crate::application::v13::task_tools::task_tool_error_result(
@@ -796,6 +824,16 @@ fn v13_tool_definition(name: &str, description: Option<&str>, schema: Value) -> 
     if description.is_none() {
         tool.description = None;
     }
+    match name {
+        "view" | "resolve" | "search" | "check" | "diff" | "docs" | "task.get" => {
+            tool.annotations = Some(rmcp::model::ToolAnnotations::new().read_only(true));
+        }
+        // Reading a failed task can execute the action chosen by the user.
+        "dependencies.install" | "task.result" => {
+            tool.annotations = Some(rmcp::model::ToolAnnotations::new().read_only(false));
+        }
+        _ => {}
+    }
     if returns_source_text(name) {
         // `view` отдаёт исходный текст в пределах бюджета клиента, а
         // `task.result` — тот же сохранённый ответ, переданный в задание.
@@ -806,26 +844,12 @@ fn v13_tool_definition(name: &str, description: Option<&str>, schema: Value) -> 
         meta.insert(key.to_string(), Value::from(chars));
         tool.meta = Some(meta);
     }
-    if is_read_only(name) {
-        // Хост, который учитывает подсказку, выполняет несколько вызовов
-        // одного ответа модели одновременно, а не по очереди.
-        tool.annotations = Some(rmcp::model::ToolAnnotations::new().read_only(true));
-    }
     tool
 }
 
 /// Инструменты, чей ответ может нести исходный текст BSL.
 fn returns_source_text(name: &str) -> bool {
     matches!(name, "view" | "task.result")
-}
-
-/// Инструменты, которые не меняют исходники, базу и задания: `apply` и `run`
-/// меняют, `task.cancel` отменяет задание.
-fn is_read_only(name: &str) -> bool {
-    matches!(
-        name,
-        "view" | "resolve" | "search" | "check" | "diff" | "docs" | "task.get" | "task.result"
-    )
 }
 
 /// Ключ `_meta`, которым клиент без `initialize` (протокол 2026-07-28)
@@ -1059,7 +1083,7 @@ impl ServerHandler for UnicaServer {
         // strand accepted work.
         let roots = if matches!(self.router, SurfaceToolRouter::CanonicalV13(_))
             && (V5ToolIdentity::from_wire_name(&request.name).is_some()
-                || (modern_protocol_authority(&context) && request.name == "unica.task.result"))
+                || (request.name == "unica.task.result" && !native_task_capability(&context)))
         {
             client_roots(&context, &metadata).await
         } else {
@@ -1525,12 +1549,11 @@ fn backend_detail(code: V5DaemonErrorCode) -> RefusalDetail {
 
 fn project_task_exchange_error(error: V5TaskExchangeError, received_at: Instant) -> ErrorData {
     match error {
-        V5TaskExchangeError::Protocol(V5DaemonErrorCode::TaskNotFound) => {
-            ErrorData::invalid_params(
-                "task_not_found",
-                Some(serde_json::json!({"code": "task_not_found"})),
-            )
-        }
+        V5TaskExchangeError::Protocol(V5DaemonErrorCode::TaskNotFound)
+        | V5TaskExchangeError::TaskNotFoundAtInstance(_) => ErrorData::invalid_params(
+            "task_not_found",
+            Some(serde_json::json!({"code": "task_not_found"})),
+        ),
         V5TaskExchangeError::Protocol(V5DaemonErrorCode::TaskExpired) => ErrorData::invalid_params(
             "task_expired",
             Some(serde_json::json!({"code": "task_expired"})),
@@ -1711,7 +1734,12 @@ fn project_surface_outcome(
                 .map(CallToolResponse::from)
                 .map_err(crate::task_projection::projection_error)
         }
-        SurfaceToolOutcome::Canonical(result) | SurfaceToolOutcome::TaskReceipt(result) => {
+        SurfaceToolOutcome::TaskReceipt(result) => {
+            crate::task_projection::compatibility_task_result(&result, response_budget)
+                .map(CallToolResponse::from)
+                .map_err(crate::task_projection::projection_error)
+        }
+        SurfaceToolOutcome::Canonical(result) => {
             crate::task_projection::call_tool_result(&result, response_budget)
                 .map(CallToolResponse::from)
                 .map_err(crate::task_projection::projection_error)

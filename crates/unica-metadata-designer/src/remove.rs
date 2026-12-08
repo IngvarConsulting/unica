@@ -705,6 +705,133 @@ pub fn meta_remove_search_patterns(
     patterns
 }
 
+pub(crate) fn meta_remove_searches(
+    kind: &str,
+    name: &str,
+    directory: &str,
+    descriptor: &[u8],
+) -> Result<(MetaRemoveSearch, MetaRemoveSearch), String> {
+    let mut code_patterns = meta_remove_search_patterns(kind, name, directory);
+    let nested_types = nested_removal_type_names(kind, name, descriptor)?;
+    code_patterns.extend(nested_types.xml);
+
+    // The bare `X.` of a common module is a call in code; in XML it would
+    // match a synonym such as «X.Печать» rather than the module.
+    let bare = format!("{name}.");
+    let mut metadata_patterns = code_patterns
+        .iter()
+        .filter(|pattern| **pattern != bare)
+        .cloned()
+        .collect::<Vec<_>>();
+    metadata_patterns.push(format!("{kind}.{name}"));
+
+    // A query names a table by the kind in either language: `Catalog.X`,
+    // `Справочник.X`.
+    let spellings =
+        unica_address::source_target::metadata_address_kind_spellings(kind).unwrap_or_default();
+    let mut query_patterns = metadata_patterns.clone();
+    query_patterns.extend(
+        spellings
+            .iter()
+            .map(|spelling| format!("{spelling}.{name}")),
+    );
+
+    code_patterns.extend(query_patterns.iter().cloned());
+    if kind == "CommonTemplate" {
+        // Code takes a common template by its name in a string; in XML the
+        // same text is not a reference.
+        code_patterns.push(format!("ПолучитьОбщийМакет(\"{name}\")"));
+        code_patterns.push(format!("GetCommonTemplate(\"{name}\")"));
+    }
+    for derived in meta_remove_derived_type_names(kind) {
+        code_patterns.extend(
+            meta_remove_ru_derived_type_names(
+                kind,
+                &derived,
+                spellings.get(1..).unwrap_or_default(),
+            )
+            .into_iter()
+            .map(|spelling| format!("{spelling}.{name}")),
+        );
+    }
+    code_patterns.extend(nested_types.russian_bsl);
+    code_patterns.sort();
+    code_patterns.dedup();
+    let mut code_search = MetaRemoveSearch::new(name, &code_patterns, &query_patterns);
+    code_search
+        .bsl_patterns
+        .add_short_type_names(&nested_types.short_bsl);
+    Ok((
+        MetaRemoveSearch::new(name, &metadata_patterns, &query_patterns),
+        code_search,
+    ))
+}
+
+#[derive(Default)]
+struct NestedRemovalTypeNames {
+    xml: Vec<String>,
+    russian_bsl: Vec<String>,
+    short_bsl: Vec<String>,
+}
+
+/// Designer qualifies these generated types with both the owner and the child
+/// name. The Syntax Assistant also documents short BSL names. Since two
+/// owners can declare the same child name, the short name is only a warning.
+fn nested_removal_type_names(
+    kind: &str,
+    name: &str,
+    descriptor: &[u8],
+) -> Result<NestedRemovalTypeNames, String> {
+    use crate::xml_model::MD_CLASSES_NS;
+
+    let (child_kind, english, russian) = match kind {
+        "CalculationRegister" => (
+            "Recalculation",
+            "RecalculationRecordSet",
+            "ПерерасчетНаборЗаписей",
+        ),
+        "IntegrationService" => (
+            "IntegrationServiceChannel",
+            "IntegrationServiceChannelManager",
+            "КаналСервисаИнтеграцииМенеджер",
+        ),
+        _ => return Ok(NestedRemovalTypeNames::default()),
+    };
+
+    let (_, document) = unica_xml_format::read::parse_metadata_image(descriptor)?;
+    let owner = document
+        .root_element()
+        .children()
+        .find(|node| node.has_tag_name((MD_CLASSES_NS, kind)))
+        .filter(|node| declared_name(*node).as_deref() == Some(name))
+        .ok_or_else(|| format!("the descriptor does not identify {kind}.{name}"))?;
+    let children = owner
+        .children()
+        .find(|node| node.has_tag_name((MD_CLASSES_NS, "ChildObjects")));
+    let names = children
+        .into_iter()
+        .flat_map(|children| children.children())
+        .filter(|child| child.has_tag_name((MD_CLASSES_NS, child_kind)))
+        .filter_map(|child| {
+            if child_kind == "Recalculation" {
+                // Recalculations have their own files; the parent lists their names.
+                child.text().map(|text| text.trim().to_owned())
+            } else {
+                // An integration service declares the whole channel inline.
+                declared_name(child)
+            }
+        })
+        .filter(|child| unica_metadata::identifier::is_1c_identifier(child));
+    let mut types = NestedRemovalTypeNames::default();
+    for child in names {
+        types.xml.push(format!("{english}.{name}.{child}"));
+        types.russian_bsl.push(format!("{russian}.{name}.{child}"));
+        types.short_bsl.push(format!("{english}.{child}"));
+        types.short_bsl.push(format!("{russian}.{child}"));
+    }
+    Ok(types)
+}
+
 /// The types the platform derives from an object of the kind, as its own
 /// descriptor declares them in `xr:GeneratedType`: `CatalogRef`,
 /// `InformationRegisterRecordSet`, `Characteristic` and the others, and the
@@ -744,6 +871,15 @@ pub fn meta_remove_ru_derived_type_names(
         "BusinessProcessRoutePointRef" => {
             return vec!["ТочкаМаршрутаБизнесПроцессаСсылка".to_string()]
         }
+        "AccountingRegisterExtDimensions" => return vec!["РегистрБухгалтерииСубконто".into()],
+        "ChartOfAccountsExtDimensionTypes" => return vec!["ПланСчетовВидыСубконто".into()],
+        "ChartOfAccountsExtDimensionTypesRow" => return vec!["ПланСчетовВидыСубконтоСтрока".into()],
+        "DisplacingCalculationTypes" => return vec!["ВытесняющиеВидыРасчета".into()],
+        "DisplacingCalculationTypesRow" => return vec!["ВытесняющиеВидыРасчетаСтрока".into()],
+        "BaseCalculationTypes" => return vec!["БазовыеВидыРасчета".into()],
+        "BaseCalculationTypesRow" => return vec!["БазовыеВидыРасчетаСтрока".into()],
+        "LeadingCalculationTypes" => return vec!["ВедущиеВидыРасчета".into()],
+        "LeadingCalculationTypesRow" => return vec!["ВедущиеВидыРасчетаСтрока".into()],
         _ => {}
     }
     let suffix = match derived.strip_prefix(obj_type) {
@@ -787,8 +923,35 @@ pub fn meta_remove_ru_manager(obj_type: &str) -> Option<&'static str> {
         "Report" => Some("Отчеты"),
         "DataProcessor" => Some("Обработки"),
         "DocumentJournal" => Some("ЖурналыДокументов"),
+        "SessionParameter" => Some("ПараметрыСеанса"),
         _ => None,
     }
+}
+
+pub(crate) fn role_restrictions_use_session_parameter(
+    text: &str,
+    name: &str,
+) -> Result<bool, roxmltree::Error> {
+    let document = Document::parse(text)?;
+    let name = name.to_lowercase();
+    let referenced = document
+        .descendants()
+        .filter(|node| node.has_tag_name("condition"))
+        .any(|node| {
+            let condition: String = node
+                .children()
+                .filter(Node::is_text)
+                .filter_map(|child| child.text())
+                .collect();
+            condition.split('&').skip(1).any(|parameter| {
+                parameter
+                    .chars()
+                    .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
+                    .flat_map(char::to_lowercase)
+                    .eq(name.chars())
+            })
+        });
+    Ok(referenced)
 }
 
 /// One place outside the removed object that names it.
@@ -818,7 +981,12 @@ pub fn meta_remove_references(
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("bsl"));
     let mut found = Vec::new();
-    if !search.may_mention(text, !is_bsl) {
+    let may_mention = if is_bsl {
+        search.bsl_patterns.mentioned_in(text)
+    } else {
+        search.may_mention_xml(text)
+    };
+    if !may_mention {
         return found;
     }
     let (patterns, query_patterns) = (&search.patterns, &search.query_patterns);
@@ -833,7 +1001,7 @@ pub fn meta_remove_references(
             })
             .unwrap_or(owner);
         for (index, line) in text.lines().enumerate() {
-            if patterns.mentioned_in(line) {
+            if search.bsl_patterns.mentioned_in(line) {
                 found.push(MetaRemoveReference::Code {
                     at: format!("{source_set}:{module}"),
                     line: index + 1,
@@ -1153,6 +1321,7 @@ pub struct MetaRemoveSearch {
     /// it therefore names the object by none of them.
     name: Option<memmem::Finder<'static>>,
     patterns: MetaRemovePatterns,
+    bsl_patterns: MetaRemovePatterns,
     query_patterns: MetaRemovePatterns,
 }
 
@@ -1163,7 +1332,7 @@ impl MetaRemoveSearch {
         // decode to `<>&"'`, nor by normalized line ends and attribute
         // whitespace; a DTD, which could declare an entity, fails the parse,
         // and the raw text is searched then. Character references and CDATA
-        // sections, which may spell or join the name, are left to `may_mention`.
+        // sections, which may spell or join the name, are left to `may_mention_xml`.
         let identifier =
             !name.is_empty() && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_');
         let in_every = patterns
@@ -1174,6 +1343,7 @@ impl MetaRemoveSearch {
             name: (identifier && in_every)
                 .then(|| memmem::Finder::new(name.as_bytes()).into_owned()),
             patterns: MetaRemovePatterns::new(patterns),
+            bsl_patterns: MetaRemovePatterns::for_bsl(patterns),
             query_patterns: MetaRemovePatterns::new(query_patterns),
         }
     }
@@ -1183,15 +1353,18 @@ impl MetaRemoveSearch {
     /// reference, which may spell the name once decoded, or with a CDATA
     /// section, which the parser joins with the text around it, is always
     /// searched.
-    fn may_mention(&self, text: &str, xml: bool) -> bool {
+    fn may_mention_xml(&self, text: &str) -> bool {
         let Some(name) = &self.name else {
             return true;
         };
         let bytes = text.as_bytes();
         name.find(bytes).is_some()
-            || (xml
-                && (memmem::find(bytes, b"&#").is_some()
-                    || memmem::find(bytes, b"<![CDATA[").is_some()))
+            || memmem::find(bytes, b"&#").is_some()
+            || memmem::find(bytes, b"<![CDATA[").is_some()
+    }
+
+    pub(crate) fn mentions_xml_value(&self, value: &str) -> bool {
+        self.patterns.mentioned_in(value) || self.query_patterns.mentioned_in(value)
     }
 }
 
@@ -1199,24 +1372,61 @@ impl MetaRemoveSearch {
 struct MetaRemovePatterns(Vec<MetaRemovePattern>);
 
 struct MetaRemovePattern {
-    finder: memmem::Finder<'static>,
+    finder: MetaRemoveFinder,
     /// The pattern ends with a dot: `Catalogs.X.` or the bare `X.` of a
     /// common module; whatever follows it is a member.
     open_end: bool,
     /// The bare common-module pattern `X.` must not follow a dot, where it
     /// names a member of another object.
     bare: bool,
+    /// A documented short type name must not match the beginning of a
+    /// qualified name for a different owner with the same name as the child.
+    terminal: bool,
+}
+
+enum MetaRemoveFinder {
+    Exact(Box<memmem::Finder<'static>>),
+    Bsl(regex::Regex),
 }
 
 impl MetaRemovePatterns {
     fn new(patterns: &[String]) -> Self {
+        Self::with_finder(patterns, |pattern| {
+            MetaRemoveFinder::Exact(Box::new(
+                memmem::Finder::new(pattern.as_bytes()).into_owned(),
+            ))
+        })
+    }
+
+    fn for_bsl(patterns: &[String]) -> Self {
+        Self::with_finder(patterns, |pattern| {
+            let literal = regex::escape(pattern);
+            let expression = regex::RegexBuilder::new(&literal)
+                .case_insensitive(true)
+                .size_limit(usize::MAX)
+                .build()
+                .expect("an escaped metadata reference is a valid regex");
+            MetaRemoveFinder::Bsl(expression)
+        })
+    }
+
+    fn add_short_type_names(&mut self, names: &[String]) {
+        self.0
+            .extend(Self::for_bsl(names).0.into_iter().map(|mut pattern| {
+                pattern.terminal = true;
+                pattern
+            }));
+    }
+
+    fn with_finder(patterns: &[String], finder: impl Fn(&str) -> MetaRemoveFinder) -> Self {
         Self(
             patterns
                 .iter()
                 .map(|pattern| MetaRemovePattern {
-                    finder: memmem::Finder::new(pattern.as_bytes()).into_owned(),
+                    finder: finder(pattern),
                     open_end: pattern.ends_with('.'),
                     bare: pattern.ends_with('.') && !pattern[..pattern.len() - 1].contains('.'),
+                    terminal: false,
                 })
                 .collect(),
         )
@@ -1229,20 +1439,25 @@ impl MetaRemovePatterns {
 
 impl MetaRemovePattern {
     /// Whether `text` names the object by the pattern as a whole name:
-    /// `Catalog.X` does not match `Catalog.XY` or `MyCatalog.X`. The search
-    /// is case-sensitive and visits the same non-overlapping occurrences,
-    /// left to right, as `str::match_indices`.
+    /// `Catalog.X` does not match `Catalog.XY` or `MyCatalog.X`. The
+    /// original text determines the identifier boundaries for either matcher.
     fn mentioned_in(&self, text: &str) -> bool {
         let identifier = |ch: char| ch.is_alphanumeric() || ch == '_';
-        let length = self.finder.needle().len();
-        // A match of a UTF-8 pattern in UTF-8 text starts and ends on
-        // character boundaries.
-        self.finder.find_iter(text.as_bytes()).any(|start| {
+        let whole_name = |start, end| {
             let before = text[..start].chars().next_back();
-            let after = text[start + length..].chars().next();
+            let after = text[end..].chars().next();
             !before.is_some_and(|ch| identifier(ch) || (self.bare && ch == '.'))
+                && (!self.terminal || after != Some('.'))
                 && (self.open_end || !after.is_some_and(identifier))
-        })
+        };
+        match &self.finder {
+            MetaRemoveFinder::Exact(finder) => finder
+                .find_iter(text.as_bytes())
+                .any(|start| whole_name(start, start + finder.needle().len())),
+            MetaRemoveFinder::Bsl(finder) => finder
+                .find_iter(text)
+                .any(|found| whole_name(found.start(), found.end())),
+        }
     }
 }
 
@@ -1266,7 +1481,106 @@ mod tests {
     }
 
     #[test]
-    fn code_reference_is_a_whole_case_sensitive_name() {
+    fn ws_reference_manager_matches_its_whole_type_name() {
+        let (metadata, code) = meta_remove_searches("WSReference", "Payment", "WSReferences", b"")
+            .expect("WS references have no nested types");
+        let descriptor = Path::new("Documents/Invoice.xml");
+        let text = "<Document><Properties><Type>cfg:WSReferenceManager.Payment</Type></Properties></Document>";
+        assert_eq!(
+            meta_remove_references("main", descriptor, text, &metadata).len(),
+            1
+        );
+
+        let module = Path::new("CommonModules/Calls/Ext/Module.bsl");
+        let text = "Тип(\"WSReferenceManager.Payment\");\n\
+                    Тип(\"WSСсылкаМенеджер.Payment\");\n\
+                    Тип(\"WSReferenceManager.PaymentArchive\");";
+        assert_eq!(
+            lines(&meta_remove_references("main", module, text, &code)),
+            vec![1, 2]
+        );
+    }
+
+    #[test]
+    fn integration_channel_manager_matches_the_declared_channel_of_the_removed_service() {
+        let service = br#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses">
+          <IntegrationService><Properties><Name>Bus</Name></Properties><ChildObjects>
+            <IntegrationServiceChannel><Properties><Name>Inbox</Name></Properties></IntegrationServiceChannel>
+          </ChildObjects></IntegrationService>
+        </MetaDataObject>"#;
+        let (metadata, code) =
+            meta_remove_searches("IntegrationService", "Bus", "IntegrationServices", service)
+                .expect("the service declares Inbox inline");
+        let descriptor = Path::new("Documents/Invoice.xml");
+        for (type_name, expected) in [
+            ("IntegrationServiceChannelManager.Bus.Inbox", 1),
+            ("IntegrationServiceChannelManager.Bus.InboxArchive", 0),
+            ("IntegrationServiceChannelManager.BusArchive.Inbox", 0),
+            ("IntegrationServiceChannelManager.Bus.Outbox", 0),
+            ("IntegrationServiceChannelManager.Inbox", 0),
+        ] {
+            let text = format!(
+                "<Document><Properties><Type>cfg:{type_name}</Type></Properties></Document>"
+            );
+            assert_eq!(
+                meta_remove_references("main", descriptor, &text, &metadata).len(),
+                expected,
+                "{type_name}"
+            );
+        }
+        let module = Path::new("CommonModules/Calls/Ext/Module.bsl");
+        let text = "Тип(\"КаналСервисаИнтеграцииМенеджер.Bus.Inbox\");\n\
+                    Тип(\"КаналСервисаИнтеграцииМенеджер.BusArchive.Inbox\");\n\
+                    Тип(\"КаналСервисаИнтеграцииМенеджер.Inbox\");\n\
+                    Type(\"IntegrationServiceChannelManager.Inbox\");\n\
+                    Type(\"IntegrationServiceChannelManager.Inbox.Channel\");";
+        assert_eq!(
+            lines(&meta_remove_references("main", module, text, &code)),
+            vec![1, 3, 4]
+        );
+    }
+
+    #[test]
+    fn russian_irregular_derived_names_match_in_code() {
+        for (kind, directory, aliases) in [
+            (
+                "AccountingRegister",
+                "AccountingRegisters",
+                &["РегистрБухгалтерииСубконто"][..],
+            ),
+            (
+                "ChartOfAccounts",
+                "ChartsOfAccounts",
+                &["ПланСчетовВидыСубконто", "ПланСчетовВидыСубконтоСтрока"][..],
+            ),
+            (
+                "ChartOfCalculationTypes",
+                "ChartsOfCalculationTypes",
+                &[
+                    "ВытесняющиеВидыРасчета",
+                    "ВытесняющиеВидыРасчетаСтрока",
+                    "БазовыеВидыРасчета",
+                    "БазовыеВидыРасчетаСтрока",
+                    "ВедущиеВидыРасчета",
+                    "ВедущиеВидыРасчетаСтрока",
+                ][..],
+            ),
+        ] {
+            let (_, code) = meta_remove_searches(kind, "Payroll", directory, b"").unwrap();
+            let module = Path::new("CommonModules/Calls/Ext/Module.bsl");
+            for alias in aliases {
+                let text = format!("Тип(\"{alias}.PayrollArchive\");\nТип(\"{alias}.Payroll\");");
+                assert_eq!(
+                    lines(&meta_remove_references("main", module, &text, &code)),
+                    vec![2],
+                    "{alias}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn code_reference_matches_the_whole_name_without_case() {
         let module = Path::new("CommonModules/Calls/Ext/Module.bsl");
         let text = "Справочники.Единицы.СоздатьЭлемент();\n\
                     Ссылка = Catalogs.Единицы.EmptyRef();\n\
@@ -1275,18 +1589,18 @@ mod tests {
                     справочники.единицы.СоздатьЭлемент();\n\
                     Тип(\"CatalogRef.Единицы\");\n";
         let found = meta_remove_references("main", module, text, &catalog_code_search("Единицы"));
-        assert_eq!(lines(&found), vec![1, 2, 6]);
+        assert_eq!(lines(&found), vec![1, 2, 5, 6]);
     }
 
     #[test]
-    fn text_without_the_name_names_nothing_in_any_case() {
+    fn code_prefilter_admits_references_with_different_case() {
         let module = Path::new("CommonModules/Calls/Ext/Module.bsl");
-        // The search is case-sensitive, so the name in another case is no
-        // reference whether the file is searched or passed over.
         let text = "справочники.единицы.СоздатьЭлемент();\nCATALOGS.ЕДИНИЦЫ.EmptyRef();\n";
         let search = catalog_code_search("Единицы");
-        assert!(!search.may_mention(text, false));
-        assert!(meta_remove_references("main", module, text, &search).is_empty());
+        assert_eq!(
+            lines(&meta_remove_references("main", module, text, &search)),
+            vec![1, 2]
+        );
     }
 
     #[test]
@@ -1352,7 +1666,7 @@ mod tests {
         let module = Path::new("CommonModules/Calls/Ext/Module.bsl");
         let patterns = vec!["Units.".to_string(), "Other.Kind".to_string()];
         let search = MetaRemoveSearch::new("Units", &patterns, &[]);
-        assert!(search.may_mention("Other.Kind();", false));
+        assert!(search.may_mention_xml("Other.Kind();"));
         assert_eq!(
             lines(&meta_remove_references(
                 "main",

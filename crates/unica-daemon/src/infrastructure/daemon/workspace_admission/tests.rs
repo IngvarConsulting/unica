@@ -266,3 +266,68 @@ fn a_source_set_is_admitted_with_the_profile_of_its_root_version() {
         SourceProfile::platform_xml_8_3_27_format_2_20()
     );
 }
+
+/// rule: INV.APP.ACTOR-AUTHENTICATED-SOURCE-IDENTITY
+/// rule: INV.SOURCE.WRITABLE-PROFILE
+#[test]
+fn medium_workspace_alias_keeps_the_profile_but_refuses_a_linked_source_root() {
+    use unica_work_control::cancellation::CancellationToken;
+    use unica_workspace::test_support::{canonical_path, native::create_directory_alias};
+
+    let workspace = configuration_with_extension();
+    let root = canonical_path(workspace.path());
+    let configuration = root.join("src/Configuration.xml");
+    let original = br#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.22"><Configuration uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Store</Name><Comment/></Properties><ChildObjects/></Configuration></MetaDataObject>"#;
+    fs::write(&configuration, original).unwrap();
+    let aliases = tempfile::tempdir().unwrap();
+    let alias = canonical_path(aliases.path()).join("project");
+    create_directory_alias(&root, &alias).unwrap();
+    let runtime = super::super::super::V5CanonicalInvocationRuntime::new(
+        Arc::new(crate::infrastructure::daemon::v13_service::CanonicalV13ReadService::default()),
+        Arc::new(TokioClock),
+    );
+
+    for hint in [&root, &alias] {
+        let request = InvocationRequest::new(
+            ToolIdentity::Apply,
+            serde_json::json!({"at":"main:Configuration","ops":[{"op":"props.set","args":{"values":{"Comment":"preview"}}}]}),
+            hint.to_string_lossy(),
+            7_000,
+        )
+        .unwrap();
+        let plan = runtime
+            .bind(request)
+            .unwrap()
+            .prepare()
+            .unwrap()
+            .execute(CancellationToken::new())
+            .unwrap();
+        assert!(plan.ok, "{plan:?}");
+        assert_eq!(plan.data.unwrap()["mode"], "preview");
+        assert_eq!(fs::read(&configuration).unwrap(), original);
+    }
+
+    create_directory_alias(&root.join("src"), &root.join("linked-source")).unwrap();
+    let project_file = root.join("v8project.yaml");
+    let yaml = fs::read_to_string(&project_file).unwrap();
+    fs::write(
+        &project_file,
+        yaml.replace("    path: src\n", "    path: linked-source\n"),
+    )
+    .unwrap();
+    let rejected = admit_workspace_actor(
+        &alias,
+        &runtime.workspace_actors,
+        &mut |_| false,
+        |_| false,
+        |_| {},
+    );
+    assert!(matches!(
+        rejected.err(),
+        Some(WorkspaceAdmissionError::Unadmitted {
+            cause: UnadmittedCause::SourceRootUnreadable { source_set, .. },
+            ..
+        }) if source_set == "main"
+    ));
+    assert_eq!(fs::read(&configuration).unwrap(), original);
+}

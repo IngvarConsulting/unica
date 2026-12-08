@@ -1,5 +1,6 @@
 //! Keep reading explicit cancellation while the SDK awaits an inline opener.
-use super::manual_calls::ManualCalls;
+use super::frame_writer::RESPONSE_OWNER;
+use super::manual_calls::{ManualCall, ManualCalls};
 use rmcp::model::{
     ClientJsonRpcMessage, ClientNotification, ClientRequest, ErrorData, ServerJsonRpcMessage,
 };
@@ -10,7 +11,11 @@ use tokio::sync::{mpsc, oneshot};
 
 type Completion<E> = oneshot::Sender<Result<(), PumpError<E>>>;
 enum Outbound<E> {
-    Send(Box<ServerJsonRpcMessage>, Completion<E>),
+    Send(
+        Box<ServerJsonRpcMessage>,
+        Option<Arc<ManualCall>>,
+        Completion<E>,
+    ),
     Close(Completion<E>),
 }
 
@@ -108,11 +113,11 @@ impl<E: std::error::Error + Send + Sync + 'static> ReceivePump<E> {
                     }
                     command = commands.recv() => {
                         match command {
-                            Some(Outbound::Send(message, completion)) => {
+                            Some(Outbound::Send(message, owner, completion)) => {
                                 // This future may already own partial output. Its
                                 // lifetime is independent of the SDK receiver.
                                 let sending = inner.send(*message);
-                                sends.spawn(async move { (Some(completion), finish_send(sending).await) });
+                                sends.spawn(RESPONSE_OWNER.scope(owner, async move { (Some(completion), finish_send(sending).await) }));
                             }
                             Some(Outbound::Close(completion)) => break Some(completion),
                             None => break None,
@@ -131,12 +136,15 @@ impl<E: std::error::Error + Send + Sync + 'static> ReceivePump<E> {
             };
             // Stop registration before closing and publishing its proof.
             drop(incoming_tx);
-            let result = inner.close().await;
+            // The SDK has finished draining responses, or the transport has failed.
+            // A pending send can hold the writer lock needed by close().
+            sends.abort_all();
             while let Some(completed) = sends.join_next().await {
                 if let Ok(completed) = completed {
                     failed_sends.push(completed);
                 }
             }
+            let result = inner.close().await;
             drop(inner);
             calls.transport_closed();
             for (completion, outcome) in failed_sends {
@@ -154,19 +162,16 @@ impl<E: std::error::Error + Send + Sync + 'static> ReceivePump<E> {
             calls: owner,
         }
     }
-}
 
-impl<E: std::error::Error + Send + Sync + 'static> Transport<RoleServer> for ReceivePump<E> {
-    type Error = PumpError<E>;
-
-    fn send(
+    pub fn send_tracked(
         &mut self,
         message: ServerJsonRpcMessage,
-    ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send + 'static {
+        owner: Option<Arc<ManualCall>>,
+    ) -> impl std::future::Future<Output = Result<(), PumpError<E>>> + Send + 'static {
         let (completion, finished) = oneshot::channel();
         let queued = self
             .outgoing
-            .send(Outbound::Send(Box::new(message), completion))
+            .send(Outbound::Send(Box::new(message), owner, completion))
             .is_ok();
         let calls = self.calls.clone();
         async move {
@@ -180,6 +185,17 @@ impl<E: std::error::Error + Send + Sync + 'static> Transport<RoleServer> for Rec
             }
             result
         }
+    }
+}
+
+impl<E: std::error::Error + Send + Sync + 'static> Transport<RoleServer> for ReceivePump<E> {
+    type Error = PumpError<E>;
+
+    fn send(
+        &mut self,
+        message: ServerJsonRpcMessage,
+    ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send + 'static {
+        self.send_tracked(message, None)
     }
 
     async fn receive(&mut self) -> Option<ClientJsonRpcMessage> {
@@ -201,5 +217,42 @@ impl<E: std::error::Error + Send + Sync + 'static> Transport<RoleServer> for Rec
             }
             result
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rmcp::model::RequestId;
+    use rmcp::transport::async_rw::AsyncRwTransport;
+    use std::time::Duration;
+    use tokio::io::AsyncReadExt;
+
+    /// rule: INV.WIRE.COOPERATIVE-CANCELLATION
+    #[tokio::test]
+    async fn close_releases_transport_when_peer_stops_reading_a_started_frame() {
+        let (write, mut peer) = tokio::io::duplex(1);
+        let transport = AsyncRwTransport::new_server(tokio::io::empty(), write);
+        let calls = Arc::new(ManualCalls::default());
+        let mut pump = ReceivePump::new(transport, calls, true);
+        let sending = pump.send(ServerJsonRpcMessage::error(
+            ErrorData::invalid_request("test", None),
+            Some(RequestId::Number(1)),
+        ));
+
+        // One byte proves the send holds the SDK writer lock. The peer leaves
+        // the pipe open without reading the rest of the frame.
+        assert_eq!(peer.read_u8().await.unwrap(), b'{');
+        tokio::time::timeout(Duration::from_secs(2), pump.close())
+            .await
+            .expect("closing output must release the stalled writer lock")
+            .unwrap();
+        assert!(matches!(sending.await, Err(PumpError::Closed)));
+        let mut remaining = Vec::new();
+        tokio::time::timeout(Duration::from_secs(2), peer.read_to_end(&mut remaining))
+            .await
+            .expect("the stalled output stream must reach EOF")
+            .unwrap();
+        assert!(remaining.len() <= 1);
     }
 }

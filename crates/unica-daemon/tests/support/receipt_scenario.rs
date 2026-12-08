@@ -3336,6 +3336,7 @@ fn nonterminal_probe_task(
             version: 1,
             cancel_requested: false,
             awaits_interrupted_work: false,
+            progress: None,
         }
     } else {
         V5DaemonTaskSnapshot::Queued {

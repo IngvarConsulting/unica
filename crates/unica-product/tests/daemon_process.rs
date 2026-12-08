@@ -6,6 +6,8 @@ use frontend_process::*;
 mod endpoint_ownership;
 #[path = "platform/daemon_endpoint_security.rs"]
 mod endpoint_security;
+#[path = "platform/workspace_service_lifetime.rs"]
+mod workspace_service_lifetime;
 
 use serde_json::Value;
 use std::fs::OpenOptions;

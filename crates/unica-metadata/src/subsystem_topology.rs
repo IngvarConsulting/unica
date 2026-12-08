@@ -1,5 +1,6 @@
 //! Existing registered subsystem topology facts and role/membership semantics.
 use crate::subsystem::{EffectiveSubsystemRole, SubsystemAddress};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use unica_address::source_target::MetadataAddress;
 use uuid::Uuid;
@@ -214,6 +215,89 @@ impl SubsystemTopology {
     }
 }
 
+/// Functional scope for one metadata object in one source set.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SubsystemCompletionMembership {
+    direct: HashSet<SubsystemAddress>,
+    libraries: HashSet<SubsystemAddress>,
+}
+
+impl SubsystemCompletionMembership {
+    pub fn same_subsystem(&self, other: &Self) -> bool {
+        !self.direct.is_disjoint(&other.direct)
+    }
+
+    pub fn same_library(&self, other: &Self) -> bool {
+        !self.libraries.is_disjoint(&other.libraries)
+    }
+}
+
+/// Inverse lookup for completion. One source set owns all addresses in this index.
+/// An object may be listed by logical address, UUID, or both.
+#[derive(Default)]
+pub struct SubsystemMembershipIndex {
+    addresses: HashMap<MetadataAddress, SubsystemCompletionMembership>,
+    uuids: HashMap<Uuid, SubsystemCompletionMembership>,
+}
+
+impl SubsystemMembershipIndex {
+    pub fn from_topology(topology: &SubsystemTopology) -> Self {
+        let libraries: HashSet<_> = topology
+            .library_roots()
+            .into_iter()
+            .map(|root| root.address)
+            .collect();
+        let mut index = Self::default();
+        for root in &topology.roots {
+            index.visit(root, libraries.get(&root.address));
+        }
+        index
+    }
+
+    fn visit(&mut self, node: &SubsystemTopologyNode, library: Option<&SubsystemAddress>) {
+        let functional = node.role == EffectiveSubsystemRole::Functional;
+        if functional || library.is_some() {
+            for reference in &node.content {
+                let membership = match reference {
+                    ContentReference::MetadataAddress(address) => {
+                        self.addresses.entry(address.clone()).or_default()
+                    }
+                    ContentReference::Uuid(uuid) => self.uuids.entry(*uuid).or_default(),
+                    ContentReference::Subsystem(_) => continue,
+                };
+                if functional {
+                    membership.direct.insert(node.address.clone());
+                }
+                if let Some(library) = library {
+                    membership.libraries.insert(library.clone());
+                }
+            }
+        }
+        for child in &node.children {
+            self.visit(child, library);
+        }
+    }
+
+    pub fn has_uuid_memberships(&self) -> bool {
+        !self.uuids.is_empty()
+    }
+
+    pub fn membership(
+        &self,
+        address: &MetadataAddress,
+        uuid: Option<Uuid>,
+    ) -> SubsystemCompletionMembership {
+        let mut membership = self.addresses.get(address).cloned().unwrap_or_default();
+        if let Some(by_uuid) = uuid.and_then(|uuid| self.uuids.get(&uuid)) {
+            membership.direct.extend(by_uuid.direct.iter().cloned());
+            membership
+                .libraries
+                .extend(by_uuid.libraries.iter().cloned());
+        }
+        membership
+    }
+}
+
 pub fn functional_addresses_in(nodes: &[SubsystemTopologyNode]) -> Vec<SubsystemAddress> {
     collect_addresses(nodes, EffectiveSubsystemRole::Functional, None)
 }
@@ -263,5 +347,82 @@ impl MembershipSelector<'_> {
                 matches!(reference, ContentReference::MetadataAddress(actual) if actual == expected)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod completion_tests {
+    use super::*;
+
+    fn module(name: &str) -> MetadataAddress {
+        MetadataAddress::parse_logical(&format!("CommonModule.{name}")).unwrap()
+    }
+
+    fn node(
+        address: &str,
+        role: EffectiveSubsystemRole,
+        modules: &[&str],
+        children: Vec<SubsystemTopologyNode>,
+    ) -> SubsystemTopologyNode {
+        SubsystemTopologyNode {
+            address: SubsystemAddress::parse(address).unwrap(),
+            name: address.rsplit('.').next().unwrap().to_owned(),
+            role,
+            content: modules
+                .iter()
+                .map(|name| ContentReference::MetadataAddress(module(name)))
+                .collect(),
+            children,
+        }
+    }
+
+    #[test]
+    fn completion_uses_direct_functional_memberships_and_all_library_roots() {
+        use EffectiveSubsystemRole::{Functional, Interface};
+
+        let uuid = Uuid::from_u128(17);
+        let mut purchasing = node(
+            "Store.Purchasing",
+            Functional,
+            &["Orders", "Shared"],
+            vec![],
+        );
+        purchasing.content.push(ContentReference::Uuid(uuid));
+        let sales = node("Store.Sales", Functional, &["Sales"], vec![]);
+        let store = node(
+            "Store",
+            Functional,
+            &["ОбновлениеИнформационнойБазыStore"],
+            vec![purchasing, sales],
+        );
+        let billing = node(
+            "Billing",
+            Functional,
+            &["ОбновлениеИнформационнойБазыBilling", "Shared", "Billing"],
+            vec![],
+        );
+        let command_interface = node("Menu", Interface, &["Orders", "External"], vec![]);
+        let index = SubsystemMembershipIndex::from_topology(&SubsystemTopology {
+            roots: vec![store, billing, command_interface],
+            dependency_paths: vec![],
+            dependency_documents: vec![],
+        });
+        let get = |name| index.membership(&module(name), None);
+        let orders = get("Orders");
+        let sales = get("Sales");
+        let shared = get("Shared");
+        let billing = get("Billing");
+        let external = get("External");
+        let by_uuid = index.membership(&module("RegisteredByUuid"), Some(uuid));
+
+        assert!(orders.same_subsystem(&shared));
+        assert!(orders.same_subsystem(&by_uuid));
+        assert!(sales.same_library(&by_uuid));
+        assert!(!sales.same_subsystem(&orders));
+        assert!(!orders.same_library(&billing));
+        assert!(shared.same_library(&sales));
+        assert!(shared.same_library(&billing));
+        assert!(!orders.same_subsystem(&external));
+        assert!(!orders.same_library(&external));
     }
 }

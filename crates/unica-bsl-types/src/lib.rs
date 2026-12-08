@@ -35,7 +35,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the rules a catalog is built by. A change of what the
 /// catalog holds or how pages are read raises it, so no old catalog is
 /// served by new rules.
-pub const GENERATOR: u32 = 2;
+pub const GENERATOR: u32 = 3;
 
 /// The catalog of one installation from its help pages: Russian pages and
 /// English pages as `(path, html)`.
@@ -82,6 +82,7 @@ pub fn build_catalog(
                 let member = Method {
                     ru: page.name.clone(),
                     en: english_name(page, english_page),
+                    description: page.description.clone(),
                     variants: signatures(&page.variants, english_page),
                     contexts: page.contexts.clone(),
                     server_call: page.server_call,
@@ -95,6 +96,7 @@ pub fn build_catalog(
             PageKind::Property => ty.properties.push(Property {
                 ru: page.name.clone(),
                 en: english_name(page, english_page),
+                description: page.description.clone(),
                 types: page.types.clone(),
                 read_only: page.read_only,
                 contexts: page.contexts.clone(),

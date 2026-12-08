@@ -86,6 +86,14 @@ def filters(lane: str) -> list[str]:
     return list(selected[selected.index("-E"):]) if "-E" in selected else []
 
 
+def archive_build_target(root: Path) -> Path:
+    """Both lanes compile together. Ordinary tests embed this absolute binary path."""
+    target = cargo_target_dir(root)
+    # Nextest always adds "target" to --extract-to. Keep the ordinary archive
+    # at the path Cargo compiled into its tests, also for a custom session cache.
+    return target if target.name == "target" else target / "target"  # cargo-target: extracted archive
+
+
 def archive_command(lane: str, archive: Path, root: Path = ROOT, target: str | None = None) -> list[str]:
     selected = list(selection(lane))
     if "-E" in selected:
@@ -97,7 +105,7 @@ def archive_command(lane: str, archive: Path, root: Path = ROOT, target: str | N
     # list/run, never silently discarded from the execution plan.
     return ["cargo", "nextest", "archive", *selected, *([] if "--locked" in selected else ["--locked"]),
             *(["--target", target] if target is not None else []),
-            "--target-dir", str(cargo_target_dir(root)), "--archive-file", str(archive)]
+            "--target-dir", str(archive_build_target(root)), "--archive-file", str(archive)]
 
 
 def doctest_command(root: Path = ROOT, target: str | None = None) -> list[str]:
@@ -106,7 +114,7 @@ def doctest_command(root: Path = ROOT, target: str | None = None) -> list[str]:
     # the ordinary build, against the target directory the archive just filled.
     return ["cargo", "test", "--doc", "--workspace", "--locked",
             *(["--target", target] if target is not None else []),
-            "--target-dir", str(cargo_target_dir(root))]
+            "--target-dir", str(archive_build_target(root))]
 
 
 DOCTEST_OUTPUT_LIMIT = 16_000
@@ -155,13 +163,9 @@ def doctest_record(manifest: dict, profile: str, host: str) -> dict:
     )
 
 
-def extracted_target(root: Path) -> Path:
-    """Where reuse puts the archive's binaries and nextest its store: `<extract-to>/target`.
-
-    An archive carries its own build directory; `--archive-file` takes no
-    `--target-dir-remap`, so `CARGO_TARGET_DIR` does not move it.
-    """
-    return root.resolve() / "target"  # cargo-target: extracted archive
+def workspace_junit(root: Path, profile: str) -> Path:
+    """The repository's nextest store is relative to --workspace-remap."""
+    return root.resolve() / "target/nextest" / profile / "junit.xml"  # cargo-target: nextest workspace store
 
 
 def reuse_command(action: str, root: Path, archive: Path, lane: str, profile: str, partition: str | None = None, *, candidate: str | None = None, host: str | None = None) -> list[str]:
@@ -174,8 +178,11 @@ def reuse_command(action: str, root: Path, archive: Path, lane: str, profile: st
             # remain inside the lane, so pass one intersected expression.
             candidate = f"({selected_filters[1]}) & ({candidate})"
         selected_filters = ["-E", candidate]
+    # The receipt archive contains a different unica.exe. A process from an
+    # ordinary test can still hold its executable open on Windows.
+    extract_to = archive_build_target(root).resolve().parent if lane == "ordinary" else archive.resolve().parent
     command = ["cargo", "nextest", action, "--archive-file", str(archive),
-               "--extract-to", str(root), "--extract-overwrite", "--workspace-remap", str(root),
+               "--extract-to", str(extract_to), "--extract-overwrite", "--workspace-remap", str(root),
                "--profile", nextest_profile(profile, lane, host), *selected_filters]
     if partition:
         command += ["--partition", partition]
@@ -274,7 +281,8 @@ def fixture_binary_descriptor(root: Path, listed: dict, identity: dict) -> dict:
     metadata = listed.get("rust-build-meta", {})
     platforms = metadata.get("platforms", {})
     target = identity["target"]
-    if (metadata.get("target-directory") != str(cargo_target_dir(root))
+    target_dir = archive_build_target(root).resolve()
+    if (metadata.get("target-directory") != str(target_dir)
         or platforms.get("host", {}).get("platform", {}).get("triple") != target
         or [item.get("platform", {}).get("triple") for item in platforms.get("targets", [])] != [target]):
         raise ValueError("fixture binary metadata does not describe the native archive target")
@@ -293,8 +301,7 @@ def fixture_binary_descriptor(root: Path, listed: dict, identity: dict) -> dict:
         ("kind", "bin-exe"), ("build-platform", "target"),
     )) or described_path != relative:
         raise ValueError("archive must contain exactly one target unica non-test fixture binary")
-    # Reuse extracts the archive into `<root>/target`, whatever built it.
-    binary = root.resolve() / "target" / relative  # cargo-target: extracted archive
+    binary = target_dir / relative
     if not binary.is_file() or binary.resolve() != binary or binary.stat().st_size <= 0:
         raise ValueError("archive fixture binary is missing, empty or linked")
     return {"path": relative, "sha256": prepared_binary.digest(binary), "bytes": binary.stat().st_size}
@@ -310,7 +317,7 @@ def fixture_binary_environment(root: Path, document: dict) -> dict[str, str]:
     # Nextest extracts the checked archive before starting tests. The parent and
     # isolated child verify these exact extracted bytes before using the fixture.
     return {**os.environ,
-            "UNICA_CANONICAL_DELIVERY_SUCCESS_BINARY": str(extracted_target(root) / descriptor["path"]),
+            "UNICA_CANONICAL_DELIVERY_SUCCESS_BINARY": str(archive_build_target(root).resolve() / descriptor["path"]),
             "UNICA_CANONICAL_DELIVERY_SUCCESS_SHA256": descriptor["sha256"]}
 
 
@@ -609,7 +616,7 @@ def run_archive(root: Path, prepared: Path, destination: Path, lane: str, profil
         # not take the doctest outcome out of the report.
         allure_results.write(destination, doctest_record(document, profile, host))
     nextest_profile = document["nextestProfile"]
-    candidates = {extracted_target(root) / "nextest" / nextest_profile / "junit.xml"}
+    candidates = {workspace_junit(root, nextest_profile)}
     for path in candidates:
         path.unlink(missing_ok=True)
     command = reuse_command("run", root, archive, lane, profile, f"hash:{index}/{len(document['shards'])}", host=host)
@@ -733,7 +740,7 @@ def run_medium(root: Path, prepared: Path, destination: Path, host: str, shadow:
         "runId": os.environ.get("GITHUB_RUN_ID"), "attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
     }
     if any(not case["ignored"] for case in plan):
-        junit = extracted_target(root) / "nextest" / MEDIUM_PROFILE / "junit.xml"
+        junit = workspace_junit(root, MEDIUM_PROFILE)
         junit.unlink(missing_ok=True)
         command = reuse_command("run", root, archive, "ordinary", MEDIUM_PROFILE, candidate=expression)
         completed, seconds = timed(command, root, env=capability_environment(destination, fixture_binary_environment(root, document)))

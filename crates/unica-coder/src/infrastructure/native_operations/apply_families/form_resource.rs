@@ -4,8 +4,10 @@ use serde_json::Value;
 #[cfg(any(test, feature = "test-support"))]
 use unica_address::address::QualifiedAddress;
 
+use unica_forms_designer::planner::FormPlan;
 use unica_metadata_designer::resource_planner::{self, MetadataResourcePlan};
 use unica_operations::{OperationDescriptor, OperationFamily};
+use unica_source_contract::portable_path::PortablePathExt;
 use unica_source_contract::proposal::{
     empty_apply_family_batch, hidden_apply_family_unimplemented, ApplyPlanError,
     ApplyPlanErrorKind, ApplyProposal, ApplySourceAuthority, IndexedPlanOperation,
@@ -157,8 +159,74 @@ pub(crate) fn plan_form_resource_batch(
         .at_path("ops"));
     }
     let mut provisional = Vec::new();
+    let external_inventory = if authority.source_kind().is_external() {
+        let at = format!("ops[{}].args.at", operations[0].index());
+        let inventory = crate::infrastructure::external_artifact_inventory::staged_inventory(
+            staged,
+            authority.source_kind(),
+            &at,
+        )?;
+        let format = unica_source_contract::format_identity::INITIAL_DESIGNER_FORMAT;
+        if let Some(binding) = inventory
+            .iter()
+            .find(|binding| binding.version() != Some(format))
+        {
+            return Err(ApplyPlanError::new(
+                ApplyPlanErrorKind::InvalidSource,
+                format!("form.add requires external Designer sources in format {format}; {} has version {}",
+                    binding.descriptor().portable(), binding.version().unwrap_or("1.0")),
+            ).at_path(at));
+        }
+        let comparator = authority
+            .source_reader()
+            .child_name_comparator()
+            .map_err(|error| {
+                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, error.to_string())
+                    .at_path(&at)
+            })?;
+        Some((inventory, comparator))
+    } else {
+        None
+    };
     for operation in operations {
         let op_index = operation.index();
+        if let Some((inventory, comparator)) = &external_inventory {
+            let FormResourcePlanKind::Form(FormPlan::FormAdd { owner, forms }) =
+                &operation.operation().kind
+            else {
+                return Err(hidden_apply_family_unimplemented(op_index));
+            };
+            let at = format!("ops[{op_index}].args.at");
+            let (_, name, _) =
+                unica_source_designer::layout::external_owner_parts(owner, authority.source_kind())
+                    .map_err(|message| {
+                        ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message).at_path(&at)
+                    })?;
+            let binding = inventory
+                .owner_with_exclusive_payload(name, |left, right| {
+                    comparator.names_equivalent(left, right)
+                })
+                .map_err(|message| {
+                    ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(&at)
+                })?
+                .ok_or_else(|| {
+                    ApplyPlanError::new(
+                        ApplyPlanErrorKind::NotFound,
+                        format!("external form owner `{owner}` was not found"),
+                    )
+                    .at_path(&at)
+                })?;
+            unica_forms_designer::planner::stage_form_add(
+                staged,
+                authority,
+                owner,
+                forms,
+                op_index,
+                &mut provisional,
+                Some(binding),
+            )?;
+            continue;
+        }
         match &operation.operation().kind {
             FormResourcePlanKind::Form(plan) => {
                 let reader = unica_workspace::discovery::ProjectDiscoveryReader::new(

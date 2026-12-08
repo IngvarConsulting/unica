@@ -57,6 +57,7 @@ GROUP_TITLES = {
     "cfe": "cfe — расширения конфигурации",
     "code": "code — код BSL",
     "dcs": "dcs — схемы компоновки данных",
+    "dependencies": "dependencies — установка компонентов",
     "documentation": "documentation — справка платформы и стандарты разработки",
     "epf": "epf — внешние обработки",
     "erf": "erf — внешние отчёты",

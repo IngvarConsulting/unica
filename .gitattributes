@@ -6,6 +6,9 @@
 # линии закрепляется появлением файла, а не правкой этой строки.
 crates/unica-metadata/src/platform-event-catalog-*.json text eol=lf
 
+# Preserve the exact bytes of the MCP observation from the v0.12.3 release.
+/tests/fixtures/migration/v0.12.3-baseline.json -text
+
 # Preserve upstream license bytes for published asset checksums.
 plugins/unica/third-party/licenses/bsl-analyzer/** -text
 
@@ -51,6 +54,9 @@ plugins/unica/skills/form-patterns/SKILL.md whitespace=cr-at-eol
 # CRLF conversion (#1970, #1988); tests/ci/test_checkout_eol_contract.py guards it.
 # Narrower rules below that also drop whitespace checks override it.
 tests/fixtures/acceptance/** -text whitespace=cr-at-eol
+
+# The independent StyleItem XML is compared byte for byte with acceptance fixtures.
+/tests/fixtures/styleitem_values/*.xml -text
 
 # Incomplete borrowed descriptors and MCP checks preserve platform-export bytes.
 tests/fixtures/formats/platform_xml/2.20/incomplete_borrowed/** -text whitespace=cr-at-eol

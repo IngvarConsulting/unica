@@ -284,6 +284,7 @@ fn hover_shows_the_signature_and_says_in_its_text_when_it_is_incomplete() {
     assert_eq!(
         ask(&host, &session, hover.clone()),
         V5LspOutcome::Hover {
+            range: None,
             contents: Some(
                 "```bsl\nDisk()\n```\n\n→ Число\n\n_unica: the answer is incomplete (stale)_"
                     .into()
@@ -300,7 +301,10 @@ fn hover_shows_the_signature_and_says_in_its_text_when_it_is_incomplete() {
         }));
     assert_eq!(
         ask(&host, &session, hover),
-        V5LspOutcome::Hover { contents: None }
+        V5LspOutcome::Hover {
+            contents: None,
+            range: None
+        }
     );
 }
 

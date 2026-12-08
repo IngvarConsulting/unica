@@ -99,7 +99,7 @@ const AUTHORITY_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(2);
 // origin: коммит 33e880a19 (feat(d0): enforce independent receipt and task capacities)
 // problem: неизвестно
 // on-reach: старт рантайма завершается ошибкой срока
-const STARTUP_RECONCILIATION_TIMEOUT: Duration = Duration::from_secs(30);
+pub const STARTUP_RECONCILIATION_TIMEOUT: Duration = Duration::from_secs(30);
 
 // resource-limit: receipt.task-terminal-publication-timeout
 // class: deadline
@@ -317,7 +317,7 @@ impl V5ActiveTaskCancellations {
                 "Task already owns an active cancellation token",
             ));
         }
-        let token = CancellationToken::new();
+        let token = CancellationToken::new().with_task_progress();
         tokens.insert(task_id, token.clone());
         Ok((
             token,
@@ -2508,7 +2508,7 @@ fn task_bound_matches_record(
     Ok(exact_projection || one_step_successor)
 }
 
-fn task_terminal_bound_matches_record(
+pub(crate) fn task_terminal_bound_matches_record(
     expected: &TaskTerminalBoundReceipt,
     record: &V5StoredInvocationRecord,
 ) -> Result<bool, V5TaskProjectionFailure> {
@@ -2528,7 +2528,7 @@ fn task_terminal_bound_matches_record(
         ))
 }
 
-fn task_retirement_pending_matches_record(
+pub(crate) fn task_retirement_pending_matches_record(
     expected: &TaskRetirementPendingReceipt,
     record: &V5StoredInvocationRecord,
 ) -> Result<bool, V5TaskProjectionFailure> {
@@ -6474,6 +6474,22 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                 .active_task_cancellations
                 .awaits_interrupted_work(*task_id);
         }
+        if let response::V5DaemonTaskSnapshot::Working {
+            task_id, progress, ..
+        } = &mut snapshot
+        {
+            if let Some((revision, mut value)) = self
+                .active_task_cancellations
+                .tokens
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(task_id)
+                .and_then(CancellationToken::task_progress)
+            {
+                value["revision"] = serde_json::json!(revision);
+                *progress = Some(value);
+            }
+        }
         snapshot
     }
 
@@ -7253,7 +7269,7 @@ fn queued_receipt_task_snapshot(
     }
 }
 
-fn receipt_state_task_snapshot(
+pub(crate) fn receipt_state_task_snapshot(
     state: ReceiptState,
 ) -> Result<response::V5DaemonTaskSnapshot, ReceiptLedgerError> {
     let receipt = match state {
@@ -7351,7 +7367,9 @@ fn receipt_state_task_snapshot(
     })
 }
 
-fn task_store_snapshot(record: &V5StoredInvocationRecord) -> response::V5DaemonTaskSnapshot {
+pub(crate) fn task_store_snapshot(
+    record: &V5StoredInvocationRecord,
+) -> response::V5DaemonTaskSnapshot {
     let common = (
         record.task_id,
         record.invocation_id,
@@ -7386,6 +7404,7 @@ fn task_store_snapshot(record: &V5StoredInvocationRecord) -> response::V5DaemonT
             version: common.7,
             cancel_requested: common.8,
             awaits_interrupted_work: false,
+            progress: None,
         },
         V5StoredTask::Completed {
             terminal_epoch_ms,

@@ -7,7 +7,8 @@ use unica_address::address::{NodeKind, QualifiedAddress};
 use unica_operation_contract::OperationSkeleton;
 use unica_operation_contract::{object, OperationContract};
 use unica_source_contract::format_identity::{
-    configuration_root_additions_after, member_property_exists, member_property_since, PlatformLine,
+    configuration_root_additions_after, member_property_exists, member_property_since,
+    PlatformLine, EXPORT_FORMAT_PLATFORM_LINES,
 };
 use unica_source_contract::SourceSetKind;
 
@@ -156,8 +157,10 @@ pub fn later_line_reason(
 
 /// The Designer export format platform `line` writes.
 pub fn line_format(line: PlatformLine) -> &'static str {
-    unica_source_contract::SourceProfile::platform_xml_of_line(line)
-        .and_then(unica_source_contract::SourceProfile::serialization_format)
+    let line = line.to_string();
+    EXPORT_FORMAT_PLATFORM_LINES
+        .iter()
+        .find_map(|&(format, measured)| (line == measured).then_some(format))
         .unwrap_or("unknown")
 }
 
@@ -174,6 +177,7 @@ pub enum DescriptorPropertyKind {
     /// A set of distinct values of the property's closed enumeration.
     List,
     MobileList,
+    PermissionMessages,
     /// Ordered references to registered objects of the property's target kinds.
     ReferenceList,
     /// A single reference to a registered configuration object.
@@ -243,7 +247,7 @@ macro_rules! descriptor_properties {
 // Columns: subsystem, role, configuration root, extension root. The root
 // profile names scalar properties, and the parts of one composite property,
 // with a published value set.
-// An extension root changes only its own identity (#1644). The platform
+// Each extension root uses its own property profile. The platform
 // re-export of 8.3.27 resets a configuration's own
 // `ConfigurationExtensionCompatibilityMode`, so only an extension sets it.
 descriptor_properties!(
@@ -271,6 +275,7 @@ descriptor_properties!(
     ConfigurationExtensionCompatibilityMode => ("ConfigurationExtensionCompatibilityMode", "configurationExtensionCompatibilityMode", Enum, false, false, false, true),
     InterfaceCompatibilityMode => ("InterfaceCompatibilityMode", "interfaceCompatibilityMode", Enum, false, false, true, false),
     DefaultRunMode => ("DefaultRunMode", "defaultRunMode", Enum, false, false, true, false),
+    ScriptVariant => ("ScriptVariant", "scriptVariant", Enum, false, false, true, true),
     DataLockControlMode => ("DataLockControlMode", "dataLockControlMode", Enum, false, false, true, false),
     ObjectAutonumerationMode => ("ObjectAutonumerationMode", "objectAutonumerationMode", Enum, false, false, true, false),
     ModalityUseMode => ("ModalityUseMode", "modalityUseMode", Enum, false, false, true, false),
@@ -286,15 +291,25 @@ descriptor_properties!(
     DefaultExtensionPropertyCheckAction => ("DefaultExtensionPropertyCheckAction", "defaultExtensionPropertyCheckAction", Enum, false, false, false, true),
     TypeReductionByConfigurationExtensionMode => ("TypeReductionByConfigurationExtensionMode", "typeReductionByConfigurationExtensionMode", Enum, false, false, false, true),
     ActionOnExtendedConfigurationObjectsMissing => ("ActionOnExtendedConfigurationObjectsMissing", "actionOnExtendedConfigurationObjectsMissing", Parts, false, false, false, true),
+    UsedMobileApplicationFunctionalities => ("UsedMobileApplicationFunctionalities", "usedMobileApplicationFunctionalities", List, false, false, true, false),
+    MobileApplicationPermissionMessages => ("MobileApplicationPermissionMessages", "mobileApplicationPermissionMessages", PermissionMessages, false, false, true, false),
     DefaultStyle => ("DefaultStyle", "defaultStyle", Reference, false, false, true, false),
     DefaultInterface => ("DefaultInterface", "defaultInterface", Reference, false, false, true, false),
     DefaultReportAppearanceTemplate => ("DefaultReportAppearanceTemplate", "defaultReportAppearanceTemplate", Reference, false, false, true, false),
+    DefaultLanguage => ("DefaultLanguage", "defaultLanguage", Reference, false, false, true, false),
+    CommonSettingsStorage => ("CommonSettingsStorage", "commonSettingsStorage", Reference, false, false, true, false),
+    ReportsUserSettingsStorage => ("ReportsUserSettingsStorage", "reportsUserSettingsStorage", Reference, false, false, true, false),
+    ReportsVariantsStorage => ("ReportsVariantsStorage", "reportsVariantsStorage", Reference, false, false, true, false),
+    FormDataSettingsStorage => ("FormDataSettingsStorage", "formDataSettingsStorage", Reference, false, false, true, false),
+    DynamicListsUserSettingsStorage => ("DynamicListsUserSettingsStorage", "dynamicListsUserSettingsStorage", Reference, false, false, true, false),
+    UrlExternalDataStorage => ("URLExternalDataStorage", "urlExternalDataStorage", Reference, false, false, true, false),
+    DefaultRoles => ("DefaultRoles", "defaultRoles", ReferenceList, false, false, true, false),
     MobileApplicationUrls => ("MobileApplicationURLs", "mobileApplicationURLs", MobileList, false, false, true, false),
     AllowedIncomingShareRequestTypes => ("AllowedIncomingShareRequestTypes", "allowedIncomingShareRequestTypes", MobileList, false, false, true, false),
     AdditionalFullTextSearchDictionaries => ("AdditionalFullTextSearchDictionaries", "additionalFullTextSearchDictionaries", ReferenceList, false, false, true, false),
     StandaloneConfigurationRestrictionRoles => ("StandaloneConfigurationRestrictionRoles", "standaloneConfigurationRestrictionRoles", ReferenceList, false, false, true, false),
+    UsePurposes => ("UsePurposes", "usePurposes", List, false, false, true, false),
     // Form descriptor properties (`PropertiesSite::FormDescriptor`).
-    UsePurposes => ("UsePurposes", "usePurposes", List, false, false, false, false),
     UseInInterfaceCompatibilityMode => ("UseInInterfaceCompatibilityMode", "useInInterfaceCompatibilityMode", Enum, false, false, false, false),
 );
 
@@ -302,6 +317,12 @@ pub const CONFIGURATION_REFERENCES: &[DescriptorProperty] = &[
     DescriptorProperty::DefaultStyle,
     DescriptorProperty::DefaultInterface,
     DescriptorProperty::DefaultReportAppearanceTemplate,
+    DescriptorProperty::CommonSettingsStorage,
+    DescriptorProperty::ReportsUserSettingsStorage,
+    DescriptorProperty::ReportsVariantsStorage,
+    DescriptorProperty::FormDataSettingsStorage,
+    DescriptorProperty::DynamicListsUserSettingsStorage,
+    DescriptorProperty::UrlExternalDataStorage,
 ];
 
 pub const CONFIGURATION_REFERENCE_LISTS: &[DescriptorProperty] = &[
@@ -339,10 +360,17 @@ impl DescriptorProperty {
             Self::AdditionalFullTextSearchDictionaries => {
                 &[NodeKind::CommonTemplate, NodeKind::Constant]
             }
-            Self::StandaloneConfigurationRestrictionRoles => &[NodeKind::Role],
+            Self::DefaultRoles | Self::StandaloneConfigurationRestrictionRoles => &[NodeKind::Role],
             Self::DefaultStyle => &[NodeKind::Style],
             Self::DefaultInterface => &[NodeKind::OrdinaryInterface],
             Self::DefaultReportAppearanceTemplate => &[NodeKind::CommonTemplate],
+            Self::DefaultLanguage => &[NodeKind::Language],
+            Self::CommonSettingsStorage
+            | Self::ReportsUserSettingsStorage
+            | Self::ReportsVariantsStorage
+            | Self::FormDataSettingsStorage
+            | Self::DynamicListsUserSettingsStorage
+            | Self::UrlExternalDataStorage => &[NodeKind::SettingsStorage],
             _ => &[],
         }
     }
@@ -386,6 +414,9 @@ impl DescriptorProperty {
             Self::TypeReductionByConfigurationExtensionMode => {
                 &["TransformValues", "DeleteData", "Deny"]
             }
+            Self::UsedMobileApplicationFunctionalities => {
+                crate::configuration::MOBILE_FUNCTIONALITIES
+            }
             // `ApplicationUsePurpose` and `UseInInterfaceCompatibilityMode`
             // of the platform XDTO.
             Self::UsePurposes => &["PlatformApplication", "MobilePlatformApplication"],
@@ -418,6 +449,9 @@ impl DescriptorProperty {
 
     /// The values of an enumerated property in a set of platform `line`.
     pub fn allowed_values_in(self, line: Option<PlatformLine>) -> Vec<&'static str> {
+        if self == Self::UsedMobileApplicationFunctionalities {
+            return crate::configuration::mobile_functionalities_in(line);
+        }
         let mut values = self.allowed_values().to_vec();
         let property = self.names()[0];
         values.extend(
@@ -729,12 +763,32 @@ impl PropertiesSite {
                         }
                         DescriptorPropertyKind::List => json!({"type":"array", "uniqueItems":true,
                             "items":{"type":"string", "enum":self.enum_values(field)}}),
+                        DescriptorPropertyKind::Reference
+                            if field == DescriptorProperty::DefaultLanguage =>
+                        {
+                            json!({
+                                "type":"string",
+                                "minLength":1,
+                                "description":"Address of a registered Language in this source set.",
+                            })
+                        }
                         DescriptorPropertyKind::Reference => json!({
                             "type":"string",
                             "description": format!(
                                 "Address of a named {} in this source set. An empty string clears the reference.",
                                 field.reference_kinds()[0].as_str()
                             ),
+                        }),
+                        DescriptorPropertyKind::PermissionMessages => json!({
+                            "type":"array", "uniqueItems":true,
+                            "description":"Supply each permission once to replace its translations. Omitted permissions keep their messages.",
+                            "items":{
+                                "type":"object", "required":["permission","description"], "additionalProperties":false,
+                                "properties":{
+                                    "permission":{"type":"string","enum":crate::configuration::MOBILE_PERMISSION_CODES},
+                                    "description":crate::localized_value_schema()
+                                }
+                            }
                         }),
                         DescriptorPropertyKind::MobileList => {
                             let item = match field {
@@ -770,7 +824,13 @@ impl PropertiesSite {
                             })
                         }
                     };
-                    let schema = if field == DescriptorProperty::Location {
+                    let schema = if field
+                        == DescriptorProperty::UsedMobileApplicationFunctionalities
+                    {
+                        let mut schema = schema;
+                        schema["description"] = json!("Complete set of enabled mobile capabilities. Omitted codes are disabled. An empty array disables all capabilities. Existing permission messages are preserved.");
+                        schema
+                    } else if field == DescriptorProperty::Location {
                         let mut schema = schema;
                         schema["description"] = json!("Existing Constant.Name, Kind.Name.Attribute.Name, Kind.Name.Resource.Name or Kind.Name.TabularSection.Name.Attribute.Name in this source set, where the owner supports that collection. Empty storage is invalid.");
                         schema
@@ -895,7 +955,13 @@ impl PropertiesSite {
             let canonical = field.names()[0];
             let missing = later.iter().find(|item| {
                 item.property == canonical
-                    && item.value.is_none_or(|later| value.as_str() == Some(later))
+                    && item.value.is_none_or(|later| {
+                        value.as_str() == Some(later)
+                            || (field.kind() == DescriptorPropertyKind::List
+                                && value.as_array().is_some_and(|values| {
+                                    values.iter().any(|value| value.as_str() == Some(later))
+                                }))
+                    })
             });
             if let Some(item) = missing {
                 return Some((name.clone(), item.reason(source_set, line)));
@@ -917,7 +983,7 @@ impl PropertiesOperation {
                     PropertiesSite::Queue => "The existing named Queue of a configuration, platform 8.5.4 and later: `<set>:Queue.<name>`.",
                     PropertiesSite::StyleItem => "The existing named StyleItem with observed Type=Color and a supported explicit Value: `<set>:StyleItem.<name>`.",
                     PropertiesSite::Configuration { extension: false, .. } => "The configuration root `<set>:Configuration`. The address selects the root property profile.",
-                    PropertiesSite::Configuration { extension: true, .. } => "The extension root `<set>:Configuration`. An extension changes only its own identity properties.",
+                    PropertiesSite::Configuration { extension: true, .. } => "The extension root `<set>:Configuration`. The address selects the extension's own property profile.",
                     PropertiesSite::FormDescriptor { extension: true, .. } => "The existing descriptor of a form in an extension: `<set>:CommonForm.Name.Metadata` or `<set>:Kind.Name.Form.Name.Metadata`. An extension changes only Comment of its forms.",
                     PropertiesSite::FormDescriptor { common: true, .. } => "The existing common form descriptor at `<set>:CommonForm.Name.Metadata`.",
                     PropertiesSite::FormDescriptor { .. } => "The existing descriptor of a form of a metadata object at `<set>:Kind.Name.Form.Name.Metadata`.",
@@ -1039,6 +1105,41 @@ impl unica_operations::FamilyOperation for PropertiesOperation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// rule: INV.WIRE.V13-CAN-DICTIONARY
+    #[test]
+    fn configuration_purposes_and_default_roles_share_the_closed_root_contract() {
+        let schema_for = |extension| {
+            PropertiesOperation::Set
+                .contract(PropertiesSite::Configuration {
+                    extension,
+                    line: Some(PlatformLine::new(8, 3, 27)),
+                })
+                .schema
+        };
+        let schema = schema_for(false);
+        let oracle = jsonschema::validator_for(&schema).unwrap();
+        for values in [
+            json!({"usePurposes": [], "defaultRoles": []}),
+            json!({"UsePurposes": ["MobilePlatformApplication", "PlatformApplication"],
+                "DefaultRoles": ["main:Role.Reader"]}),
+        ] {
+            assert!(oracle.is_valid(&json!({"values":values})), "{values}");
+        }
+        for values in [
+            json!({"usePurposes": null}),
+            json!({"usePurposes": ["Unknown"]}),
+            json!({"usePurposes": ["PlatformApplication", "PlatformApplication"]}),
+            json!({"defaultRoles": "main:Role.Reader"}),
+            json!({"defaultRoles": ["main:Role.Reader", "main:Role.Reader"]}),
+        ] {
+            assert!(!oracle.is_valid(&json!({"values":values})), "{values}");
+        }
+        let extension = schema_for(true);
+        let extension = jsonschema::validator_for(&extension).unwrap();
+        assert!(!extension.is_valid(&json!({"values":{"usePurposes":["PlatformApplication"]}})));
+        assert!(!extension.is_valid(&json!({"values":{"defaultRoles":[]}})));
+    }
 
     /// rule: INV.SOURCE.PROFILE-CAPABILITIES
     #[test]
@@ -1173,6 +1274,61 @@ mod tests {
         );
     }
 
+    /// rule: INV.SOURCE.PROFILE-CAPABILITIES
+    #[test]
+    fn mobile_functionality_contract_and_refusal_use_the_same_line() {
+        let older = PropertiesSite::root_of(
+            SourceSetKind::Configuration,
+            Some(PlatformLine::new(8, 3, 24)),
+        )
+        .unwrap();
+        let newer = PropertiesSite::root_of(
+            SourceSetKind::Configuration,
+            Some(PlatformLine::new(8, 3, 25)),
+        )
+        .unwrap();
+        let values = json!({"UsedMobileApplicationFunctionalities":["TextToSpeech"]});
+        let args = json!({"values":values});
+        let older_contract = PropertiesOperation::Set.contract(older);
+        let newer_contract = PropertiesOperation::Set.contract(newer);
+        let older_validator = jsonschema::validator_for(&older_contract.schema).unwrap();
+        let newer_validator = jsonschema::validator_for(&newer_contract.schema).unwrap();
+        assert!(!older_validator.is_valid(&args));
+        assert!(newer_validator.is_valid(&args));
+        for name in DescriptorProperty::UsedMobileApplicationFunctionalities.names() {
+            assert!(older_validator.is_valid(&json!({"values":{(*name):[]}})));
+            assert!(newer_validator.is_valid(&json!({"values":{(*name):["Camera","Biometrics"]}})));
+            for invalid in [
+                json!(["Camera", "Camera"]),
+                json!(["UnknownCapability"]),
+                json!([{"functionality":"Camera","use":true}]),
+            ] {
+                assert!(!newer_validator.is_valid(&json!({"values":{(*name):invalid}})));
+            }
+        }
+        let extension =
+            PropertiesSite::root_of(SourceSetKind::Extension, Some(PlatformLine::new(8, 3, 25)))
+                .unwrap();
+        let extension_contract = PropertiesOperation::Set.contract(extension);
+        assert!(!jsonschema::validator_for(&extension_contract.schema)
+            .unwrap()
+            .is_valid(&args));
+        let refusal = older
+            .later_line_refusal("main", values.as_object().unwrap())
+            .unwrap();
+        assert_eq!(refusal.1, "Value `TextToSpeech` of `UsedMobileApplicationFunctionalities` exists from platform 8.3.25 (format 2.18); source set `main` is in format 2.17 (platform 8.3.24).");
+        let later = &older_contract.schema["properties"]["values"]["x-unica-later-lines"];
+        assert_eq!(later["format"], "2.17");
+        assert!(later["items"].as_array().unwrap().contains(&json!({
+            "property":"UsedMobileApplicationFunctionalities","value":"TextToSpeech",
+            "since":"8.3.25","format":"2.18"
+        })));
+        assert_eq!(
+            newer.later_line_refusal("main", values.as_object().unwrap()),
+            None
+        );
+    }
+
     /// `can` of an extension root of 8.5.4 offers its actions; the composite
     /// one takes the named parts, each a value of the property.
     /// rule: INV.SOURCE.PROFILE-CAPABILITIES
@@ -1186,6 +1342,7 @@ mod tests {
         let oracle = jsonschema::validator_for(&contract.schema).unwrap();
         assert!(oracle.is_valid(&json!({"values":{
             "TypeReductionByConfigurationExtensionMode":"DeleteData",
+            "ScriptVariant":"English",
             "actionOnExtendedConfigurationObjectsMissing":{"AdoptedObject":"Ignore","checkedObject":"Auto"}
         }})));
         for values in [
@@ -1193,6 +1350,7 @@ mod tests {
             json!({"ActionOnExtendedConfigurationObjectsMissing":{"AdoptedObject":"Deny"}}),
             json!({"ActionOnExtendedConfigurationObjectsMissing":{}}),
             json!({"ActionOnConfigurationObjectMissing":"DeleteData"}),
+            json!({"DefaultLanguage":"ext:Language.English"}),
         ] {
             assert!(!oracle.is_valid(&json!({"values":values})), "{values}");
         }

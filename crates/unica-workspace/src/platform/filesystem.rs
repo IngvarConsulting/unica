@@ -6,6 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub(crate) mod execution_store;
+pub(crate) mod history;
+pub(crate) mod namespace_exchange;
+pub(crate) mod retained_tree_removal;
+#[cfg(windows)]
+pub(crate) mod windows_history;
 
 #[cfg(target_os = "macos")]
 mod macos_acl;
@@ -31,6 +36,18 @@ pub fn is_file_sharing_violation(error: &io::Error) -> bool {
 
 #[cfg(not(windows))]
 pub fn is_file_sharing_violation(_error: &io::Error) -> bool {
+    false
+}
+
+/// A Windows access-denied error does not distinguish permissions from a
+/// directory rename blocked by an open descendant.
+#[cfg(windows)]
+pub(crate) fn is_windows_access_denied(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED as i32)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn is_windows_access_denied(_error: &io::Error) -> bool {
     false
 }
 
@@ -564,6 +581,7 @@ pub(crate) struct RetainedRegularFileCapability {
 pub(crate) struct RetainedPublicationError {
     error: io::Error,
     published: Option<RetainedRegularFileCapability>,
+    unexpected_artifact: bool,
 }
 
 /// Directory publication mirrors regular-file publication: a reported error
@@ -628,6 +646,7 @@ impl RetainedPublicationError {
         Self {
             error,
             published: None,
+            unexpected_artifact: false,
         }
     }
 
@@ -635,7 +654,22 @@ impl RetainedPublicationError {
         Self {
             error,
             published: Some(published),
+            unexpected_artifact: false,
         }
+    }
+
+    fn with_unexpected_artifact(error: io::Error, artifact: RetainedRegularFileCapability) -> Self {
+        Self {
+            error,
+            published: Some(artifact),
+            unexpected_artifact: true,
+        }
+    }
+
+    pub(crate) fn into_observation(
+        self,
+    ) -> (io::Error, Option<RetainedRegularFileCapability>, bool) {
+        (self.error, self.published, self.unexpected_artifact)
     }
 
     pub(crate) fn into_parts(self) -> (io::Error, Option<RetainedRegularFileCapability>) {
@@ -932,7 +966,7 @@ impl RetainedDirectoryCapability {
         expected: &Self,
         recovery_name: &std::ffi::OsStr,
     ) -> Result<Self, RetainedDirectoryPublicationError> {
-        self.move_directory_child_no_replace_observed(source_name, expected, recovery_name)
+        self.move_directory_child_no_replace_observed(source_name, expected, self, recovery_name)
     }
 
     /// Restores an exact displaced child through the retained parent without
@@ -949,7 +983,12 @@ impl RetainedDirectoryCapability {
                 "source-root directory is not a displaced child",
             ))
         })?;
-        self.move_directory_child_no_replace_observed(&parent.name, displaced, destination_name)
+        self.move_directory_child_no_replace_observed(
+            &parent.name,
+            displaced,
+            self,
+            destination_name,
+        )
     }
 
     fn rebound_directory_child(&self, retained: &Self, name: &std::ffi::OsStr) -> Self {
@@ -967,6 +1006,7 @@ impl RetainedDirectoryCapability {
         &self,
         source_name: &std::ffi::OsStr,
         expected: &Self,
+        destination: &Self,
         destination_name: &std::ffi::OsStr,
     ) -> Result<Self, RetainedDirectoryPublicationError> {
         let before = RetainedDirectoryPublicationError::without_artifact;
@@ -982,10 +1022,12 @@ impl RetainedDirectoryCapability {
                 "retained directory belongs to another parent or child name",
             )));
         }
-        if self
-            .child_name_comparator()
-            .and_then(|comparator| comparator.names_equivalent(source_name, destination_name))
-            .map_err(before)?
+        let same_parent = self.identity() == destination.identity();
+        if same_parent
+            && self
+                .child_name_comparator()
+                .and_then(|comparator| comparator.names_equivalent(source_name, destination_name))
+                .map_err(before)?
         {
             return Err(before(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -997,14 +1039,14 @@ impl RetainedDirectoryCapability {
             source_name,
             expected.identity(),
             &expected.retained.directory,
-            &self.retained.directory,
+            &destination.retained.directory,
             destination_name,
         )
         .map_err(before)?;
 
         // Keep the original descriptor even when observation or a later sync
         // fails. Reopening the destination is evidence, not new authority.
-        let rebound = self.rebound_directory_child(expected, destination_name);
+        let rebound = destination.rebound_directory_child(expected, destination_name);
         let after = |error, artifact: Self, name: &std::ffi::OsStr| {
             RetainedDirectoryPublicationError::with_artifact(
                 error,
@@ -1017,13 +1059,14 @@ impl RetainedDirectoryCapability {
         if let Err(error) = run_after_retained_directory_move_hook() {
             return Err(after(error, rebound, destination_name));
         }
-        let observed = self
+        let observed = destination
             .retain_directory_child(destination_name)
             .map_err(|error| after(error, rebound.clone(), destination_name))?;
         if observed.identity() != expected.identity() {
-            return Err(match self.restore_unexpected_directory_move(
+            return Err(match destination.restore_unexpected_directory_move(
                 destination_name,
                 &observed,
+                self,
                 source_name,
             ) {
                 Ok(()) => before(io::Error::other(
@@ -1045,6 +1088,13 @@ impl RetainedDirectoryCapability {
         }
         drop(observed);
         sync_directory(&self.retained.directory)
+            .and_then(|()| {
+                if same_parent {
+                    Ok(())
+                } else {
+                    sync_directory(&destination.retained.directory)
+                }
+            })
             .and_then(|()| rebound.validate_named_identity())
             .map_err(|error| after(error, rebound.clone(), destination_name))?;
         Ok(rebound)
@@ -1057,6 +1107,7 @@ impl RetainedDirectoryCapability {
         &self,
         moved_name: &std::ffi::OsStr,
         moved: &Self,
+        original_parent: &Self,
         source_name: &std::ffi::OsStr,
     ) -> Result<(), (io::Error, Self, std::ffi::OsString)> {
         rename_identity_bound_directory_child_no_replace(
@@ -1064,12 +1115,12 @@ impl RetainedDirectoryCapability {
             moved_name,
             moved.identity(),
             &moved.retained.directory,
-            &self.retained.directory,
+            &original_parent.retained.directory,
             source_name,
         )
         .map_err(|error| (error, moved.clone(), moved_name.to_os_string()))?;
-        let restored = self.rebound_directory_child(moved, source_name);
-        let observed = self
+        let restored = original_parent.rebound_directory_child(moved, source_name);
+        let observed = original_parent
             .retain_directory_child(source_name)
             .map_err(|error| (error, restored.clone(), source_name.to_os_string()))?;
         if observed.identity() != moved.identity() {
@@ -1082,6 +1133,13 @@ impl RetainedDirectoryCapability {
             ));
         }
         sync_directory(&self.retained.directory)
+            .and_then(|()| {
+                if self.identity() == original_parent.identity() {
+                    Ok(())
+                } else {
+                    sync_directory(&original_parent.retained.directory)
+                }
+            })
             .map_err(|error| (error, restored, source_name.to_os_string()))
     }
 
@@ -1253,7 +1311,7 @@ impl RetainedDirectoryCapability {
                     Ok(()) => RetainedPublicationError::before_rename(io::Error::other(
                         "staged source identity changed at replacement boundary; moved child restored to its source name",
                     )),
-                    Err(restore) => RetainedPublicationError::after_rename(
+                    Err(restore) => RetainedPublicationError::with_unexpected_artifact(
                         io::Error::other(format!(
                             "staged source identity changed at replacement boundary; moved child could not be restored: {restore}"
                         )),
@@ -1327,7 +1385,7 @@ impl RetainedDirectoryCapability {
                     Ok(()) => RetainedPublicationError::before_rename(io::Error::other(
                         "staged source identity changed at create boundary; moved child restored to its source name",
                     )),
-                    Err(restore) => RetainedPublicationError::after_rename(
+                    Err(restore) => RetainedPublicationError::with_unexpected_artifact(
                         io::Error::other(format!(
                             "staged source identity changed at create boundary; moved child could not be restored: {restore}"
                         )),
@@ -2263,6 +2321,13 @@ pub(crate) fn hard_link_count(file: &fs::File) -> io::Result<u64> {
 
 #[cfg(windows)]
 pub(crate) fn file_identity(file: &fs::File) -> io::Result<FileIdentity> {
+    windows_file_identity(file)
+}
+
+#[cfg(windows)]
+fn windows_file_identity(
+    file: &impl std::os::windows::io::AsRawHandle,
+) -> io::Result<FileIdentity> {
     let information = windows_file_information(file)?;
     Ok(FileIdentity::from_observation(
         u64::from(information.dwVolumeSerialNumber),
@@ -2272,10 +2337,9 @@ pub(crate) fn file_identity(file: &fs::File) -> io::Result<FileIdentity> {
 
 #[cfg(windows)]
 fn windows_file_information(
-    file: &fs::File,
+    file: &impl std::os::windows::io::AsRawHandle,
 ) -> io::Result<windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION> {
     use std::mem::MaybeUninit;
-    use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
     };
@@ -2746,7 +2810,7 @@ fn directory_regular_file_stamps(
 }
 
 #[cfg(unix)]
-fn visit_directory_names<E: From<io::Error>>(
+pub(crate) fn visit_directory_names<E: From<io::Error>>(
     directory: &fs::File,
     mut visitor: impl FnMut(std::ffi::OsString) -> Result<(), E>,
 ) -> Result<(), E> {
@@ -2958,6 +3022,10 @@ struct OwnerOnlySecurityAttributes {
 #[cfg(windows)]
 impl OwnerOnlySecurityAttributes {
     fn current_user() -> io::Result<Self> {
+        Self::for_current_user(|sid| format!("D:P(A;;FA;;;{sid})"))
+    }
+
+    fn for_current_user(dacl: impl FnOnce(&str) -> String) -> io::Result<Self> {
         use std::mem::size_of;
         use std::ptr;
         use windows_sys::Win32::Foundation::LocalFree;
@@ -2974,7 +3042,6 @@ impl OwnerOnlySecurityAttributes {
             return Err(io::Error::last_os_error());
         }
 
-        let mut sddl = "D:P(A;;FA;;;".encode_utf16().collect::<Vec<_>>();
         // SAFETY: ConvertSidToStringSidW returned a NUL-terminated UTF-16 string allocated by
         // LocalAlloc, which remains live until OwnerOnlySecurityAttributes is dropped.
         let sid_length = unsafe {
@@ -2984,10 +3051,11 @@ impl OwnerOnlySecurityAttributes {
             }
             length
         };
-        // SAFETY: sid_length stops at the allocation's terminating NUL.
-        sddl.extend_from_slice(unsafe { std::slice::from_raw_parts(sid_string, sid_length) });
-        sddl.extend(")".encode_utf16());
-        sddl.push(0);
+        // SAFETY: sid_length stops at the allocation's terminating NUL. A SID
+        // string produced by Windows contains ASCII digits, letters and hyphens.
+        let sid =
+            String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(sid_string, sid_length) });
+        let sddl: Vec<u16> = dacl(&sid).encode_utf16().chain([0]).collect();
 
         let mut security_descriptor = ptr::null_mut();
         // SAFETY: sddl is NUL-terminated for the duration of the call and the descriptor output
@@ -3318,6 +3386,11 @@ unsafe extern "system" {
         length: u32,
         file_information_class: u32,
     ) -> i32;
+    fn NtSetSecurityObject(
+        handle: windows_sys::Win32::Foundation::HANDLE,
+        security_information: u32,
+        security_descriptor: windows_sys::Win32::Security::PSECURITY_DESCRIPTOR,
+    ) -> i32;
     fn RtlNtStatusToDosError(status: i32) -> u32;
 }
 
@@ -3357,7 +3430,7 @@ fn relative_child_name(name: &std::ffi::OsStr) -> io::Result<Vec<u16>> {
 }
 
 #[cfg(windows)]
-fn validate_directory_handle(file: &fs::File) -> io::Result<()> {
+fn validate_directory_handle(file: &impl std::os::windows::io::AsRawHandle) -> io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
     };
@@ -3528,11 +3601,38 @@ fn open_relative_child_with_share_access(
     share_access: u32,
     security_descriptor: Option<windows_sys::Win32::Security::PSECURITY_DESCRIPTOR>,
 ) -> io::Result<fs::File> {
+    let create_options = nt_create_options_for_std_file(desired_access, create_options)?;
+    open_relative_child_handle(
+        parent,
+        name,
+        desired_access,
+        file_attributes,
+        create_disposition,
+        create_options,
+        share_access,
+        security_descriptor,
+    )
+    .map(fs::File::from)
+}
+
+/// Open a descriptor-relative child with exactly the native access and options.
+/// The caller selects synchronous I/O before converting an owned handle to a File.
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn open_relative_child_handle(
+    parent: &fs::File,
+    name: &std::ffi::OsStr,
+    desired_access: u32,
+    file_attributes: u32,
+    create_disposition: u32,
+    create_options: u32,
+    share_access: u32,
+    security_descriptor: Option<windows_sys::Win32::Security::PSECURITY_DESCRIPTOR>,
+) -> io::Result<std::os::windows::io::OwnedHandle> {
     use std::mem::size_of;
-    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::ptr;
 
-    let create_options = nt_create_options_for_std_file(desired_access, create_options)?;
     let object_attributes = relative_child_object_attributes(parent)?;
     let mut name = relative_child_name(name)?;
     let byte_length = name
@@ -3580,7 +3680,7 @@ fn open_relative_child_with_share_access(
         return Err(nt_status_error(result));
     }
     // SAFETY: a non-error NtCreateFile result returns an owned file handle.
-    Ok(unsafe { fs::File::from_raw_handle(handle) })
+    Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
 }
 
 #[cfg(windows)]
@@ -4040,7 +4140,7 @@ pub(crate) fn read_directory_names_with_limit(
 }
 
 #[cfg(windows)]
-fn visit_directory_names<E: From<io::Error>>(
+pub(crate) fn visit_directory_names<E: From<io::Error>>(
     directory: &fs::File,
     mut visitor: impl FnMut(std::ffi::OsString) -> Result<(), E>,
 ) -> Result<(), E> {
@@ -4107,6 +4207,62 @@ pub(crate) fn open_directory_child_for_rename(
     parent: &fs::File,
     name: &std::ffi::OsStr,
 ) -> io::Result<fs::File> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    open_directory_for_rename(
+        parent,
+        name,
+        0,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    )
+}
+
+#[cfg(windows)]
+pub(crate) fn rename_released_directory_if(
+    parent: &fs::File,
+    name: &std::ffi::OsStr,
+    expected: FileIdentity,
+    target_name: &std::ffi::OsStr,
+    is_vacant: impl FnOnce(&fs::File) -> io::Result<bool>,
+) -> io::Result<bool> {
+    use windows_sys::Win32::Storage::FileSystem::FILE_LIST_DIRECTORY;
+
+    // Every daemon open requests FILE_LIST_DIRECTORY. Deny sharing until the rename completes.
+    let claimed = open_directory_for_rename(parent, name, FILE_LIST_DIRECTORY, 0)?;
+    if file_identity(&claimed)? != expected {
+        return Ok(false);
+    }
+    verify_owner_only_acl(&claimed)?;
+    if !is_vacant(&claimed)? {
+        return Ok(false);
+    }
+    rename_directory_handle_child_no_replace(&claimed, parent, target_name)?;
+    Ok(true)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn rename_released_directory_if(
+    _parent: &fs::File,
+    _name: &std::ffi::OsStr,
+    _expected: FileIdentity,
+    _target_name: &std::ffi::OsStr,
+    _is_vacant: impl FnOnce(&fs::File) -> io::Result<bool>,
+) -> io::Result<bool> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "directory retirement on this host requires holding the ownership locks",
+    ))
+}
+
+#[cfg(windows)]
+fn open_directory_for_rename(
+    parent: &fs::File,
+    name: &std::ffi::OsStr,
+    additional_access: u32,
+    share_access: u32,
+) -> io::Result<fs::File> {
     const FILE_OPEN: u32 = 0x0000_0001;
     const FILE_DIRECTORY_FILE: u32 = 0x0000_0001;
     const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
@@ -4114,13 +4270,14 @@ pub(crate) fn open_directory_child_for_rename(
         DELETE, FILE_READ_ATTRIBUTES, READ_CONTROL, SYNCHRONIZE,
     };
 
-    let file = open_relative_child(
+    let file = open_relative_child_with_share_access(
         parent,
         name,
-        DELETE | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
+        DELETE | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE | additional_access,
         0,
         FILE_OPEN,
         FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT,
+        share_access,
         None,
     )?;
     validate_directory_handle(&file)?;
@@ -6195,16 +6352,50 @@ pub(crate) fn remove_identity_bound_regular_child(
 ) -> io::Result<()> {
     let quarantine_name =
         std::ffi::OsString::from(format!(".unica-cleanup-{}", uuid::Uuid::new_v4()));
+    remove_regular_child_via_quarantine(parent, name, expected_identity, retained, &quarantine_name)
+}
+
+#[cfg(unix)]
+fn remove_regular_child_via_quarantine(
+    parent: &fs::File,
+    name: &std::ffi::OsStr,
+    expected_identity: FileIdentity,
+    retained: &fs::File,
+    quarantine_name: &std::ffi::OsStr,
+) -> io::Result<()> {
+    let _quarantined = move_regular_child_to_quarantine(
+        parent,
+        name,
+        expected_identity,
+        retained,
+        quarantine_name,
+    )?;
+    unlink_child_at(parent, quarantine_name, 0).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("verified cleanup quarantine could not be deleted and was preserved: {error}"),
+        )
+    })
+}
+
+#[cfg(unix)]
+fn move_regular_child_to_quarantine(
+    parent: &fs::File,
+    name: &std::ffi::OsStr,
+    expected_identity: FileIdentity,
+    retained: &fs::File,
+    quarantine_name: &std::ffi::OsStr,
+) -> io::Result<fs::File> {
     rename_identity_bound_regular_child_no_replace_after_cleanup_hook(
         parent,
         name,
         expected_identity,
         retained,
         parent,
-        &quarantine_name,
+        quarantine_name,
     )?;
 
-    let quarantined = open_regular_child_nofollow(parent, &quarantine_name).map_err(|error| {
+    let quarantined = open_regular_child_nofollow(parent, quarantine_name).map_err(|error| {
         io::Error::new(
             error.kind(),
             format!("cleanup quarantine could not be observed and was preserved: {error}"),
@@ -6219,7 +6410,7 @@ pub(crate) fn remove_identity_bound_regular_child(
     if quarantined_identity != expected_identity {
         let restoration = restore_regular_child_from_cleanup_quarantine(
             parent,
-            &quarantine_name,
+            quarantine_name,
             quarantined_identity,
             &quarantined,
             name,
@@ -6234,12 +6425,7 @@ pub(crate) fn remove_identity_bound_regular_child(
         });
     }
 
-    unlink_child_at(parent, &quarantine_name, 0).map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("verified cleanup quarantine could not be deleted and was preserved: {error}"),
-        )
-    })
+    Ok(quarantined)
 }
 
 #[cfg(unix)]
@@ -7446,6 +7632,62 @@ mod medium_tests {
             drop(opened);
             drop(parent);
             fs::remove_dir_all(root).unwrap();
+        }
+
+        /// rule: INV.RUNTIME.DAEMON-STATE-COLLECTION
+        #[test]
+        fn retirement_excludes_daemon_opens_during_the_final_inspection() -> io::Result<()> {
+            use crate::state_fs::{
+                create_state_directory_child, create_state_file_child, open_state_directory_child,
+                open_state_directory_nofollow, rename_released_state_directory_if,
+                state_file_identity, StateHandle,
+            };
+            use std::ffi::OsStr;
+            use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+
+            let temp = tempfile::tempdir()?;
+            let parent = open_state_directory_nofollow(&temp.path().canonicalize()?)?;
+            let source = OsStr::new("state");
+            let trash = OsStr::new("trash");
+            let daemon = create_state_directory_child(&parent, source)?;
+            let expected = state_file_identity(&daemon)?;
+            let blocked =
+                rename_released_state_directory_if(&parent, source, expected, trash, |_| {
+                    panic!("an active directory owner must prevent inspection")
+                });
+            assert_eq!(
+                blocked.unwrap_err().raw_os_error(),
+                Some(ERROR_SHARING_VIOLATION as i32)
+            );
+
+            // A new owner can finish this publication before the collector regains admission.
+            drop(create_state_file_child(&daemon, OsStr::new("receipt"))?);
+            drop(daemon);
+            let inspect = |claimed: &StateHandle| -> io::Result<bool> {
+                let denied = open_state_directory_child(&parent, source).unwrap_err();
+                assert_eq!(denied.raw_os_error(), Some(ERROR_SHARING_VIOLATION as i32));
+                let mut vacant = true;
+                claimed.visit_immediate_names(|_| -> io::Result<()> {
+                    vacant = false;
+                    Ok(())
+                })?;
+                Ok(vacant)
+            };
+            assert!(!rename_released_state_directory_if(
+                &parent, source, expected, trash, inspect
+            )?);
+            assert!(!temp.path().join(trash).exists());
+
+            std::fs::remove_file(temp.path().join(source).join("receipt"))?;
+            assert!(rename_released_state_directory_if(
+                &parent, source, expected, trash, inspect
+            )?);
+            assert_eq!(
+                state_file_identity(&open_state_directory_child(&parent, trash)?)?,
+                expected
+            );
+            assert!(!temp.path().join(source).exists());
+            Ok(())
         }
 
         #[test]

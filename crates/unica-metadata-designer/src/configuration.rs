@@ -1,5 +1,13 @@
 //! Existing configuration Designer algorithms; publication stays with trusted composition.
-use crate::dialect::root_version::{self, RootVersionReport};
+mod mobile_functionalities;
+pub(crate) use mobile_functionalities::{
+    set_enabled as set_mobile_functionalities, set_messages as set_mobile_permission_messages,
+};
+
+use crate::dialect::{
+    root_version::{self, RootVersionReport},
+    MetadataDialect,
+};
 use roxmltree::Document;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -308,124 +316,70 @@ pub fn read_cf_purpose_properties_xml(xml: &str) -> Result<CfPurposeProperties, 
     read_cf_purpose_properties(doc.root_element())
 }
 
+fn raw_scalar(node: roxmltree::Node<'_, '_>) -> Result<String, String> {
+    if node.children().any(|child| child.is_element()) {
+        return Err(format!(
+            "{} must contain scalar text",
+            node.tag_name().name()
+        ));
+    }
+    Ok(node
+        .children()
+        .filter(|child| child.is_text())
+        .filter_map(|child| child.text())
+        .collect())
+}
+
+fn scalar(node: roxmltree::Node<'_, '_>) -> Result<String, String> {
+    Ok(raw_scalar(node)?.trim().to_string())
+}
+
+fn boolean(node: roxmltree::Node<'_, '_>) -> Result<bool, String> {
+    match scalar(node)?.as_str() {
+        "true" | "1" => Ok(true),
+        "false" | "0" => Ok(false),
+        _ => Err(format!(
+            "{} must contain an XML boolean",
+            node.tag_name().name()
+        )),
+    }
+}
+
+fn children<'a, 'input>(
+    node: roxmltree::Node<'a, 'input>,
+    names: &[&str],
+    namespace: &str,
+) -> Result<Vec<roxmltree::Node<'a, 'input>>, String> {
+    if node
+        .children()
+        .any(|child| child.is_text() && !child.text().unwrap_or_default().trim().is_empty())
+    {
+        return Err(format!(
+            "{} has unexpected scalar text",
+            node.tag_name().name()
+        ));
+    }
+    node.children()
+        .filter(|child| child.is_element())
+        .map(|child| {
+            if names.contains(&child.tag_name().name())
+                && child.tag_name().namespace() == Some(namespace)
+            {
+                Ok(child)
+            } else {
+                Err(format!(
+                    "{} has an unexpected list member {}",
+                    node.tag_name().name(),
+                    child.tag_name().name()
+                ))
+            }
+        })
+        .collect()
+}
+
 fn read_cf_purpose_properties(
     props: roxmltree::Node<'_, '_>,
 ) -> Result<CfPurposeProperties, String> {
-    fn raw_scalar(node: roxmltree::Node<'_, '_>) -> Result<String, String> {
-        if node.children().any(|child| child.is_element()) {
-            return Err(format!(
-                "{} must contain scalar text",
-                node.tag_name().name()
-            ));
-        }
-        Ok(node
-            .children()
-            .filter(|child| child.is_text())
-            .filter_map(|child| child.text())
-            .collect())
-    }
-    fn scalar(node: roxmltree::Node<'_, '_>) -> Result<String, String> {
-        Ok(raw_scalar(node)?.trim().to_string())
-    }
-    fn boolean(node: roxmltree::Node<'_, '_>) -> Result<bool, String> {
-        match scalar(node)?.as_str() {
-            "true" | "1" => Ok(true),
-            "false" | "0" => Ok(false),
-            _ => Err(format!(
-                "{} must contain an XML boolean",
-                node.tag_name().name()
-            )),
-        }
-    }
-    fn children<'a, 'input>(
-        node: roxmltree::Node<'a, 'input>,
-        names: &[&str],
-        namespace: &str,
-    ) -> Result<Vec<roxmltree::Node<'a, 'input>>, String> {
-        if node
-            .children()
-            .any(|child| child.is_text() && !child.text().unwrap_or_default().trim().is_empty())
-        {
-            return Err(format!(
-                "{} has unexpected scalar text",
-                node.tag_name().name()
-            ));
-        }
-        node.children()
-            .filter(|child| child.is_element())
-            .map(|child| {
-                if names.contains(&child.tag_name().name())
-                    && child.tag_name().namespace() == Some(namespace)
-                {
-                    Ok(child)
-                } else {
-                    Err(format!(
-                        "{} has an unexpected list member {}",
-                        node.tag_name().name(),
-                        child.tag_name().name()
-                    ))
-                }
-            })
-            .collect()
-    }
-    fn pair<'a, 'input>(
-        node: roxmltree::Node<'a, 'input>,
-        names: [&str; 2],
-        namespace: &str,
-    ) -> Result<[roxmltree::Node<'a, 'input>; 2], String> {
-        let elements = children(node, &names, namespace)?;
-        match elements.as_slice() {
-            [first, second] if [first.tag_name().name(), second.tag_name().name()] == names => {
-                Ok([*first, *second])
-            }
-            _ => Err(format!(
-                "{} must contain {} and {}",
-                node.tag_name().name(),
-                names[0],
-                names[1]
-            )),
-        }
-    }
-    fn validate_permission_message(item: roxmltree::Node<'_, '_>) -> Result<(), String> {
-        let [permission, description] = pair(item, ["permission", "description"], CF_CAI_NS)?;
-        // RequiredMobileApplicationPermissionMessages in the supported XDTO profiles.
-        if !matches!(
-            raw_scalar(permission)?.as_str(),
-            "Biometrics"
-                | "Location"
-                | "BackgroundLocation"
-                | "BluetoothPrinters"
-                | "Contacts"
-                | "Calendars"
-                | "NumberDialing"
-                | "CallProcessing"
-                | "CallLog"
-                | "AutoSendSMS"
-                | "ReceiveSMS"
-                | "SMSLog"
-                | "Camera"
-                | "Microphone"
-                | "MusicLibrary"
-                | "PictureAndVideoLibraries"
-                | "AudioPlaybackAndVibration"
-                | "PermissionGroupPhone"
-                | "PermissionGroupCallLog"
-                | "PermissionGroupSMS"
-                | "PostNotifications"
-        ) {
-            return Err("mobile permission message has an invalid permission".into());
-        }
-        for translation in children(description, &["item"], CF_V8_NS)? {
-            let [lang, content] = pair(translation, ["lang", "content"], CF_V8_NS)?;
-            if !unica_xml_format::names::xml_nmtoken_is_valid(
-                raw_scalar(lang)?.trim_matches([' ', '\t', '\r', '\n']),
-            ) {
-                return Err("mobile permission message has an invalid language".into());
-            }
-            raw_scalar(content)?;
-        }
-        Ok(())
-    }
     let section = |name: &str| -> Result<Option<roxmltree::Node<'_, '_>>, String> {
         let mut matches = props.children().filter(|node| {
             node.is_element()
@@ -467,53 +421,6 @@ fn read_cf_purpose_properties(
                     }
                 })
                 .collect::<Result<Vec<_>, String>>()
-        })
-        .transpose()?;
-    let used_mobile_application_functionalities = section("UsedMobileApplicationFunctionalities")?
-        .map(|node| {
-            let mut flags = Vec::new();
-            let mut reading_messages = false;
-            for item in children(node, &["functionality", "permissionMessage"], CF_CAI_NS)? {
-                if item.tag_name().name() == "permissionMessage" {
-                    validate_permission_message(item)?;
-                    reading_messages = true;
-                    continue;
-                }
-                if reading_messages {
-                    return Err("mobile functionality follows a permission message".into());
-                }
-                if item.children().any(|child| {
-                    child.is_text() && !child.text().unwrap_or_default().trim().is_empty()
-                }) {
-                    return Err("mobile functionality has unexpected scalar text".to_string());
-                }
-                let mut functionality = None;
-                let mut use_flag = None;
-                for child in item.children().filter(|child| child.is_element()) {
-                    if child.tag_name().namespace() != Some(CF_CAI_NS) {
-                        return Err("mobile functionality has a foreign member".to_string());
-                    }
-                    match child.tag_name().name() {
-                        "functionality" if functionality.is_none() => {
-                            functionality = Some(scalar(child)?)
-                        }
-                        "use" if use_flag.is_none() => use_flag = Some(boolean(child)?),
-                        _ => {
-                            return Err(
-                                "mobile functionality has an unexpected or duplicate member"
-                                    .to_string(),
-                            );
-                        }
-                    }
-                }
-                flags.push(CfMobileFunctionality {
-                    functionality: functionality
-                        .filter(|value| !value.is_empty())
-                        .ok_or("mobile functionality has no name")?,
-                    r#use: use_flag.ok_or("mobile functionality has no use flag")?,
-                });
-            }
-            Ok::<_, String>(flags)
         })
         .transpose()?;
     use unica_metadata::configuration::ConfigurationMobileList;
@@ -567,7 +474,7 @@ fn read_cf_purpose_properties(
             }
         }
     }
-    Ok(CfPurposeProperties {
+    let mut purpose = CfPurposeProperties {
         reference_targets,
         reference_limits,
         use_purposes,
@@ -578,9 +485,13 @@ fn read_cf_purpose_properties(
         mobile_application_urls,
         allowed_incoming_share_request_types,
         mobile_list_limits,
-        used_mobile_application_functionalities,
         include_help_in_contents: section("IncludeHelpInContents")?.map(boolean).transpose()?,
-    })
+        ..Default::default()
+    };
+    if let Some(node) = section("UsedMobileApplicationFunctionalities")? {
+        mobile_functionalities::read(node, &mut purpose)?;
+    }
+    Ok(purpose)
 }
 
 /// Whether the line of a dialect has a configuration root `value` of
@@ -596,6 +507,19 @@ fn line_adds_root_value(platform_line: &str, property: &str, value: &str) -> boo
         && !configuration_root_additions_after(PlatformLine::parse(platform_line))
             .iter()
             .any(added)
+}
+
+pub(crate) fn configuration_root_enum_is_allowed(
+    dialect: &MetadataDialect,
+    property: &str,
+    value: &str,
+) -> bool {
+    cf_validate_enum_allowed(property).contains(&value)
+        || (matches!(
+            property,
+            "CompatibilityMode" | "ConfigurationExtensionCompatibilityMode"
+        ) && dialect.knows_line_compatibility_mode(value))
+        || line_adds_root_value(dialect.platform_line, property, value)
 }
 
 /// The parts of the first composite root property `local_name` by their
@@ -2445,19 +2369,11 @@ pub fn validate_cf_source(
 
         let mut enum_checked = 0usize;
         let mut check4_ok = true;
+        let dialect = crate::dialect::for_version(version_literal.as_deref());
         for property in cf_validate_enum_properties() {
             let value = cf_validate_child_text(props_node, property, Some(MD_NS));
             if !value.is_empty() {
-                let allowed = cf_validate_enum_allowed(property);
-                let dialect = crate::dialect::for_version(version_literal.as_deref());
-                let line_mode = matches!(
-                    *property,
-                    "CompatibilityMode" | "ConfigurationExtensionCompatibilityMode"
-                ) && dialect.knows_line_compatibility_mode(&value);
-                if !allowed.contains(&value.as_str())
-                    && !line_mode
-                    && !line_adds_root_value(dialect.platform_line, property, &value)
-                {
+                if !configuration_root_enum_is_allowed(dialect, property, &value) {
                     report.error(format!(
                         "4. Property '{property}' has invalid value '{value}'"
                     ));
