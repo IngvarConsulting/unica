@@ -24,7 +24,7 @@ use unica_code_intelligence::completion::PlatformMember;
 use unica_code_intelligence::completion::{
     CompletionMethod, PlatformCompletion, PlatformNamePreference,
 };
-use unica_code_intelligence::symbols::SymbolRequestContext;
+use unica_code_intelligence::symbols::{DefinitionModule, SymbolRequestContext};
 use unica_diagnostics::model::DiagnosticProviderRegistry;
 use unica_editor_analysis::{
     AdmittedWorkspace, LspAnalysis, LspAnalysisProgress, LspDiagnosticGap, LspDiagnostics,
@@ -349,11 +349,11 @@ impl ProductSpace {
         Ok(levels)
     }
 
-    fn common_module_in(
+    fn registered_module_in(
         &self,
         session: &str,
         source_set: &str,
-        name: &str,
+        module: DefinitionModule<'_>,
         context: &SymbolRequestContext<'_>,
     ) -> Result<Option<(QualifiedAddress, String)>, ViewError> {
         use unica_code_intelligence::name_index::name_key;
@@ -363,7 +363,7 @@ impl ProductSpace {
             if context.deadline.is_elapsed() {
                 return Err(ViewError::new(
                     RefusalCode::DeadlineExceeded,
-                    "common module lookup deadline elapsed",
+                    "module lookup deadline elapsed",
                 ));
             }
             Ok(())
@@ -377,12 +377,16 @@ impl ProductSpace {
         }
         let source = self.saved_read(binding);
         let registrations = artifacts.registrations(source.retained_root(), &checkpoint)?;
-        let declared = if registrations.contains("CommonModule", name, &checkpoint)? {
+        let (kind, name) = match module {
+            DefinitionModule::Common { name, .. } => ("CommonModule", name),
+            DefinitionModule::Manager { kind, object } => (kind, object),
+        };
+        let declared = if registrations.contains(kind, name, &checkpoint)? {
             name.to_owned()
         } else {
             let key = name_key(name);
             let Some(declared) = registrations
-                .names_for_kind("CommonModule", &checkpoint)?
+                .names_for_kind(kind, &checkpoint)?
                 .into_iter()
                 .find(|declared| name_key(declared) == key)
             else {
@@ -403,8 +407,17 @@ impl ProductSpace {
             context.deadline,
             artifacts,
         );
-        let module = QualifiedAddress::parse(&format!("{source_set}:CommonModule.{declared}"))
-            .map_err(|_| completion_dependency_unavailable())?;
+        let address = match module {
+            DefinitionModule::Common { .. } => format!("{source_set}:CommonModule.{declared}"),
+            DefinitionModule::Manager { .. } => {
+                format!("{source_set}:{kind}.{declared}.Module.Manager")
+            }
+        };
+        let module =
+            QualifiedAddress::parse(&address).map_err(|_| completion_dependency_unavailable())?;
+        if profile.module_capability(&module).is_none() {
+            return Ok(None);
+        }
         let text = view.editor_module_text(&module)?;
         Ok(Some((module, text)))
     }
@@ -419,7 +432,15 @@ impl ProductSpace {
         for level in levels {
             let mut found = None;
             for dependency in level {
-                if let Some(module) = self.common_module_in(session, dependency, name, context)? {
+                if let Some(module) = self.registered_module_in(
+                    session,
+                    dependency,
+                    DefinitionModule::Common {
+                        name,
+                        local_address: None,
+                    },
+                    context,
+                )? {
                     if found.replace(module).is_some() {
                         return Err(ViewError::new(
                             RefusalCode::InvalidState,
@@ -1321,16 +1342,23 @@ impl LspSymbols for ProductSymbols {
             LspSymbolOperation::Hover => SymbolOperation::Hover,
             LspSymbolOperation::References => SymbolOperation::References,
         };
-        let dependency_module = |name: &str| {
+        let definition_module = |module: DefinitionModule<'_>| {
             use unica_code_intelligence::symbols::Incompleteness;
 
             let find = || {
-                let local = self.space.common_module_in(
+                let local = self.space.registered_module_in(
                     request.session,
                     request.source_set,
-                    name,
+                    module,
                     context,
                 )?;
+                let DefinitionModule::Common {
+                    name,
+                    local_address: None,
+                } = module
+                else {
+                    return Ok(local);
+                };
                 if local.is_some() {
                     return Ok(local);
                 }
@@ -1352,7 +1380,7 @@ impl LspSymbols for ProductSymbols {
                     buffer: request.buffer,
                     position: request.position,
                     operation,
-                    dependency_module: Some(&dependency_module),
+                    definition_module: Some(&definition_module),
                 },
                 context,
                 true,

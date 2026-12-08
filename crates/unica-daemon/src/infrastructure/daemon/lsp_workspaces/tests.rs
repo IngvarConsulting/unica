@@ -10,8 +10,8 @@ use unica_address::source_target::MetadataAddress;
 use unica_editor_analysis::UnicaLspHost;
 use unica_lsp_contract::host::{LspCallContext, LspClientChannel, LspHost};
 use unica_lsp_contract::protocol::{
-    V5LspCall, V5LspContentChange, V5LspNotification, V5LspOutcome, V5LspSessionId,
-    V5LspWorkspaceFolder, V5LspWorkspaceSpace,
+    V5LspCall, V5LspContentChange, V5LspLocation, V5LspNotification, V5LspOutcome, V5LspPosition,
+    V5LspRange, V5LspSessionId, V5LspWorkspaceFolder, V5LspWorkspaceSpace,
 };
 
 const MODULE: &str = "src/CommonModules/Main/Ext/Module.bsl";
@@ -78,6 +78,95 @@ fn content(host: &UnicaLspHost, session: &V5LspSessionId, uri: &str) -> V5LspOut
 
 fn ask(host: &UnicaLspHost, session: &V5LspSessionId, call: V5LspCall) -> V5LspOutcome {
     host.call(session, call, &LspCallContext::for_test(soon()))
+}
+
+fn open_buffer(host: &UnicaLspHost, session: &V5LspSessionId, uri: &str, text: &str) {
+    host.notify(
+        session,
+        V5LspNotification::DidOpen {
+            uri: uri.into(),
+            language_id: "bsl".into(),
+            version: 1,
+            text: text.into(),
+        },
+        soon(),
+    )
+    .unwrap();
+}
+
+fn replace_buffer(
+    host: &UnicaLspHost,
+    session: &V5LspSessionId,
+    uri: &str,
+    version: i32,
+    text: &str,
+) {
+    host.notify(
+        session,
+        V5LspNotification::DidChange {
+            uri: uri.into(),
+            version,
+            changes: vec![V5LspContentChange {
+                range: None,
+                text: text.into(),
+            }],
+        },
+        soon(),
+    )
+    .unwrap();
+}
+
+fn close_buffer(host: &UnicaLspHost, session: &V5LspSessionId, uri: &str) {
+    host.notify(
+        session,
+        V5LspNotification::DidClose { uri: uri.into() },
+        soon(),
+    )
+    .unwrap();
+}
+
+fn definition(
+    host: &UnicaLspHost,
+    session: &V5LspSessionId,
+    line: u32,
+    character: u32,
+) -> V5LspOutcome {
+    ask(
+        host,
+        session,
+        V5LspCall::Definition {
+            uri: BODY_URI.into(),
+            position: V5LspPosition { line, character },
+        },
+    )
+}
+
+fn location(uri: &str, line: u32, start: u32, end: u32) -> V5LspOutcome {
+    V5LspOutcome::Locations {
+        locations: vec![V5LspLocation {
+            uri: uri.into(),
+            range: V5LspRange {
+                start: V5LspPosition {
+                    line,
+                    character: start,
+                },
+                end: V5LspPosition {
+                    line,
+                    character: end,
+                },
+            },
+        }],
+    }
+}
+
+fn assert_no_definition(answer: V5LspOutcome) {
+    match answer {
+        V5LspOutcome::Locations { locations } => assert!(locations.is_empty(), "{locations:?}"),
+        V5LspOutcome::Failed {
+            failure: V5LspFailure::Incomplete,
+        } => {}
+        other => panic!("unexpected definition response: {other:?}"),
+    }
 }
 
 fn text(text: &str) -> V5LspOutcome {
@@ -392,7 +481,7 @@ fn symbols_answer_from_the_buffer_at_the_documents_address() {
     )
     .unwrap();
     let buffer =
-        "Procedure Callee() EndProcedure\nProcedure Caller() Callee(); Unknown(); Other.Shared(); EndProcedure\n";
+        "Procedure Callee() EndProcedure\nProcedure Caller() Callee(); Unknown(); Other.Shared();\nOther.Renamed(); EndProcedure\n";
     host.notify(
         &editor,
         V5LspNotification::DidOpen {
@@ -449,26 +538,26 @@ fn symbols_answer_from_the_buffer_at_the_documents_address() {
             failure: V5LspFailure::Incomplete
         }
     );
-    // A method of another common module: the document of that module's body.
-    assert_eq!(
-        ask(
-            &host,
-            &editor,
-            V5LspCall::Definition {
-                uri: BODY_URI.into(),
-                position: at(1, 47),
-            },
-        ),
-        V5LspOutcome::Locations {
-            locations: vec![unica_lsp_contract::protocol::V5LspLocation {
-                uri: "unica://work/main/CommonModule.Other.Body".into(),
-                range: unica_lsp_contract::protocol::V5LspRange {
-                    start: at(0, 10),
-                    end: at(0, 16),
-                },
-            }],
-        }
+    let other = "unica://work/main/CommonModule.Other.Body";
+    let saved = location(other, 0, 10, 16);
+    assert_eq!(definition(&host, &editor, 1, 47), saved);
+    open_buffer(
+        &host,
+        &editor,
+        other,
+        "Procedure Shared() Export EndProcedure\n",
     );
+    replace_buffer(
+        &host,
+        &editor,
+        other,
+        2,
+        "\nProcedure Renamed() Export EndProcedure\n",
+    );
+    assert_eq!(definition(&host, &editor, 2, 8), location(other, 1, 10, 17));
+    assert_no_definition(definition(&host, &editor, 1, 47));
+    close_buffer(&host, &editor, other);
+    assert_eq!(definition(&host, &editor, 1, 47), saved);
 }
 
 /// A workspace whose saved module declares a variable after its method, as
@@ -1470,4 +1559,84 @@ fn definition_opens_exported_methods_in_source_set_dependencies() {
         assert_eq!(definition(at(4, 10)), location(uri, at(0, 10), at(0, 15)));
         host.close(&editor);
     }
+}
+
+/// rule: INV.LSP.NO-WRITES
+#[test]
+fn medium_definition_tracks_the_manager_export_in_each_editors_document() {
+    const SAVED: &str = "Функция СтараяЦена() Экспорт\n    Возврат 1;\nКонецФункции\n";
+    const EDITED: &str =
+        "// Цена товара\n\nФункция ЦенаПоУмолчанию() Экспорт\n    Возврат 2;\nКонецФункции\n";
+    const CALLER: &str = "Процедура Проверить()\n    Цена = \"🍏\" + Справочники.Товары.ЦенаПоУмолчанию();\n    Цена = Справочники.тОВАРЫ.СтараяЦена();\nКонецПроцедуры\n";
+    let workspace = diagnosed_workspace();
+    let source = workspace.path().join("src");
+    let config_file = source.join("Configuration.xml");
+    let config = fs::read_to_string(&config_file).unwrap();
+    fs::write(
+        &config_file,
+        config.replace(
+            "</ChildObjects>",
+            "<Catalog>Товары</Catalog></ChildObjects>",
+        ),
+    )
+    .unwrap();
+    let manager_file = source.join("Catalogs/Товары/Ext/ManagerModule.bsl");
+    fs::create_dir_all(manager_file.parent().unwrap()).unwrap();
+    fs::write(
+        source.join("Catalogs/Товары.xml"),
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Catalog uuid="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"><Properties><Name>Товары</Name><Synonym/><Comment/></Properties><ChildObjects/></Catalog></MetaDataObject>"#,
+    )
+    .unwrap();
+    fs::write(&manager_file, SAVED).unwrap();
+    fs::write(workspace.path().join(MODULE), DISK).unwrap();
+    let manager = url::Url::parse("unica://work/main/Catalog.Товары.Module.Manager.Body").unwrap();
+    let (host, _workspaces) = service();
+    let editor = V5LspSessionId::new();
+    let other = V5LspSessionId::new();
+    let folders = [folder(workspace.path(), "Work")];
+    host.open(&editor, &folders, client(), soon()).unwrap();
+    host.open(&other, &folders, client(), soon()).unwrap();
+    open_buffer(&host, &editor, BODY_URI, DISK);
+    open_buffer(&host, &editor, manager.as_str(), SAVED);
+    open_buffer(&host, &other, BODY_URI, CALLER);
+    replace_buffer(&host, &editor, BODY_URI, 2, CALLER);
+    replace_buffer(&host, &editor, manager.as_str(), 2, EDITED);
+
+    assert_eq!(
+        definition(&host, &editor, 1, 37),
+        location(manager.as_str(), 2, 8, 23)
+    );
+    assert_no_definition(definition(&host, &editor, 2, 30));
+    assert_eq!(
+        definition(&host, &other, 2, 30),
+        location(manager.as_str(), 0, 8, 18)
+    );
+    assert_no_definition(definition(&host, &other, 1, 37));
+    assert_eq!(fs::read_to_string(&manager_file).unwrap(), SAVED);
+
+    replace_buffer(&host, &editor, manager.as_str(), 3, "");
+    assert_no_definition(definition(&host, &editor, 1, 37));
+    assert_no_definition(definition(&host, &editor, 2, 30));
+    close_buffer(&host, &editor, manager.as_str());
+    assert_eq!(
+        definition(&host, &editor, 2, 30),
+        location(manager.as_str(), 0, 8, 18)
+    );
+    assert_no_definition(definition(&host, &editor, 1, 37));
+
+    open_buffer(&host, &editor, manager.as_str(), SAVED);
+    replace_buffer(&host, &editor, manager.as_str(), 2, EDITED);
+    fs::write(&manager_file, EDITED).unwrap();
+    close_buffer(&host, &editor, manager.as_str());
+    assert_eq!(
+        definition(&host, &editor, 1, 37),
+        location(manager.as_str(), 2, 8, 23)
+    );
+    assert_eq!(
+        definition(&host, &other, 1, 37),
+        location(manager.as_str(), 2, 8, 23)
+    );
+    assert_no_definition(definition(&host, &editor, 2, 30));
+    host.close(&editor);
+    host.close(&other);
 }
