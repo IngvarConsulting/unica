@@ -110,7 +110,11 @@ fn node_site(
     };
     let format = prop("format").map(TemplateFormat::parse);
     let item = if unica_forms::applicability::is_form_attribute(at.segments()) {
-        prop("type").and_then(FormObservation::from_attribute_type)
+        let issue = data
+            .get("props")
+            .and_then(|props| props.get("columnsIssue"))
+            .and_then(|value| serde_json::from_value(value.clone()).ok());
+        prop("type").and_then(|type_name| FormObservation::from_attribute(type_name, issue))
     } else if unica_forms::applicability::is_form_column(at.segments()) {
         prop("parentType").and_then(FormObservation::from_column_parent_type)
     } else {
@@ -244,6 +248,12 @@ pub(super) fn operation_node_with(
             color,
         ),
     ) {
+        if let Some(message) = item.and_then(|fact| fact.column_edit_refusal(operation, &owner)) {
+            return Err(ReadModeError {
+                code: RefusalCode::InvalidSource,
+                message,
+            });
+        }
         let kind = owner
             .segments()
             .last()

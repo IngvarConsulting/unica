@@ -313,7 +313,11 @@ pub(crate) fn apply_to_member(
                 "column type changes require a ValueTable attribute",
             ));
         }
-        let columns = container(attribute_node, "Columns")?;
+        let columns = crate::codec::form_columns(attribute_node)
+            .map_err(|issue| invalid(issue.write_refusal()))?
+            .ok_or_else(|| {
+                ColumnTypeError::Missing("Columns contains no declared target".into())
+            })?;
         child(named(columns, "Column", column)?, "Type")?
     } else {
         attribute_type

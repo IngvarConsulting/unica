@@ -184,6 +184,83 @@ fn labels(completion: &Completion) -> Vec<&str> {
 }
 
 #[test]
+fn completion_offers_function_end_at_the_unfinished_statement() {
+    for (text, keyword) in [
+        ("Функция Пример() Экспорт\nКонец", "КонецФункции"),
+        ("Function Example() Export\n  enD", "EndFunction"),
+    ] {
+        let result = completion(text, text.len(), &sources()).unwrap();
+        assert!(labels(&result).contains(&keyword));
+        assert_eq!(result.replaces.end, text.len());
+    }
+    let text = "Функция Пример()\n  коНЕцОкончание";
+    let result = completion(text, after(text, "коНЕц"), &sources()).unwrap();
+    assert!(result.items.iter().any(|item| {
+        item.label == "КонецФункции" && item.kind == CompletionKind::Keyword
+    }));
+    assert_eq!(&text[result.replaces], "коНЕцОкончание");
+    for text in [
+        "Процедура Пример()\nКонец",
+        "Функция Пример()\nЗначение = Конец",
+        "Функция Пример()\nОбъект.Конец",
+        "Функция Пример()\nКонецФункции\nКонец",
+    ] {
+        let result = completion(text, text.len(), &sources()).unwrap();
+        assert!(!labels(&result).contains(&"КонецФункции"));
+    }
+}
+
+#[test]
+fn function_end_edit_uses_the_declaration_indent() {
+    for (header, typed, keyword, expected_line) in [
+        (
+            "Функция Пример()",
+            "\tКонец",
+            "КонецФункции",
+            "КонецФункции",
+        ),
+        (
+            "  Function Example()",
+            "End",
+            "EndFunction",
+            "  EndFunction",
+        ),
+        (
+            "&НаКлиенте\r\n \tФункция Пример()",
+            "    Конец",
+            "КонецФункции",
+            " \tКонецФункции",
+        ),
+        (
+            "\tFunction Example()",
+            "\tEnd",
+            "EndFunction",
+            "\tEndFunction",
+        ),
+    ] {
+        let mut text = format!("{header}\r\n{typed}Suffix");
+        let result = completion(&text, text.len() - "Suffix".len(), &sources()).unwrap();
+        let item = result
+            .items
+            .iter()
+            .find(|item| item.label == keyword)
+            .unwrap();
+        assert!(result
+            .items
+            .iter()
+            .filter(|other| other.kind != CompletionKind::Keyword)
+            .all(|other| other.edit.is_none()));
+        if let Some(edit) = &item.edit {
+            assert!(edit.filter_text.starts_with(typed));
+            text.replace_range(edit.replaces.clone(), &edit.new_text);
+        } else {
+            text.replace_range(result.replaces, &item.label);
+        }
+        assert_eq!(text, format!("{header}\r\n{expected_line}"));
+    }
+}
+
+#[test]
 fn completion_offers_scope_names_metadata_and_object_members() {
     let sources = sources();
     let at = OBJECT_MODULE.rfind("\tСу\n").unwrap() + "\tСу".len();

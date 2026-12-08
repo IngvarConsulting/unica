@@ -52,7 +52,7 @@ pub(super) const BRANCH_KINDS: &[NodeKind] = &[
 /// Свойства корня формы под теми же именами и с теми же типами, что
 /// принимает `props.set` на форме; публикуются прочитанные значения.
 fn root_properties(payload: &Value) -> Option<Value> {
-    use unica_forms::root_properties::{root_property, RootProperty, RootValue};
+    use unica_forms::root_properties::{RootProperty, RootValue, root_property};
     let mut properties = payload["properties"]
         .as_array()
         .into_iter()
@@ -83,11 +83,23 @@ fn root_properties(payload: &Value) -> Option<Value> {
     (!properties.is_empty()).then_some(Value::Object(properties))
 }
 
+fn columns_issue(owner: &Value) -> Option<unica_forms::FormColumnsIssue> {
+    serde_json::from_value(owner.get("columnsIssue")?.clone()).ok()
+}
+
 fn missing_form_child(address: &QualifiedAddress, parent: &Value, message: String) -> ViewError {
     let mut error = ViewError::new(RefusalCode::NotFound, message);
     let Some((child, prefix)) = address.segments().split_last() else {
         return error;
     };
+    if child.kind() == NodeKind::Column {
+        if let Some(issue) = columns_issue(parent) {
+            return ViewError::new(
+                RefusalCode::InvalidSource,
+                format!("{address}: {}", issue.reason()),
+            );
+        }
+    }
     if child.kind() == NodeKind::Column
         && child.name().is_some()
         && unica_forms::applicability::is_form_attribute(prefix)
@@ -363,6 +375,12 @@ fn form_collection(
             serde_json::to_value(form_node(&child, kind, item, semantic_events)).ok()
         })
         .collect();
+    let mut limits = data_properties::collection_limits(kind, owner);
+    if kind == NodeKind::Column {
+        if let Some(issue) = owner.and_then(columns_issue) {
+            limits.push(issue.reason().to_owned());
+        }
+    }
     Ok(NodeViewData::Collection(CollectionView::new(
         NodeView::new(
             address.to_string(),
@@ -370,7 +388,7 @@ fn form_collection(
             kind.as_str(),
             Map::new(),
         )
-        .with_additional_limits(data_properties::collection_limits(kind, owner)),
+        .with_additional_limits(limits),
         items,
     )))
 }
@@ -383,6 +401,9 @@ fn form_node(
 ) -> NodeView {
     let mut props = node_props(kind, item);
     let mut limits = dropped_by_size(item, &props, address, |probe| node_props(kind, probe));
+    if let Some(issue) = columns_issue(item) {
+        limits.push(issue.reason().to_owned());
+    }
     if kind == NodeKind::Attribute
         && item.get("type").and_then(Value::as_str) == Some("DynamicList")
     {
@@ -498,7 +519,11 @@ fn form_node(
                 }
                 let values = form_nested_values(item, *child_kind)?;
                 let count = values.as_array().map_or(0, Vec::len);
-                (count > 0 || kind == NodeKind::AdditionalColumns)
+                let known_empty = || {
+                    kind == NodeKind::AdditionalColumns
+                        && data_properties::collection_limits(*child_kind, Some(item)).is_empty()
+                };
+                (count > 0 || known_empty())
                     .then(|| BranchRef::new(format!("{}.{}", address, child_kind.as_str()), count))
             })
             .collect(),
@@ -542,7 +567,7 @@ pub(super) fn node_props(kind: NodeKind, value: &Value) -> Map<String, Value> {
     let keys: &[&str] = match kind {
         NodeKind::Item => &["tag", "visible", "enabled", "readOnly", "verticalStretch"],
         NodeKind::Event => &["handler", "callType"],
-        NodeKind::Attribute => &["type", "isMain", "mainTable"],
+        NodeKind::Attribute => &["type", "isMain", "mainTable", "columnsIssue"],
         NodeKind::Column => &["type", "parentType"],
         NodeKind::Parameter => &["type", "isKey"],
         NodeKind::Command => &[

@@ -26,7 +26,8 @@ use unica_bsl_types::{PlatformType, TypeName};
 use unica_source_contract::ScriptVariant;
 
 pub use unica_code_model::completion::{
-    Completion, CompletionItem, CompletionKind, CompletionMethod, CompletionRecommendation,
+    Completion, CompletionEdit, CompletionItem, CompletionKind, CompletionMethod,
+    CompletionRecommendation,
 };
 
 /// A method or property of the platform's global context.
@@ -246,6 +247,7 @@ impl Items {
     ) {
         self.add(CompletionItem {
             label: label.to_owned(),
+            edit: None,
             kind,
             rank,
             detail,
@@ -280,6 +282,7 @@ impl Items {
             }
             self.add(CompletionItem {
                 label: label.to_owned(),
+                edit: None,
                 kind,
                 rank,
                 detail: detail(label),
@@ -354,7 +357,27 @@ fn completion_in(
         }
     } else {
         match &site.receiver {
-            None => names_in_scope(parsed, offset, sources, &mut items),
+            None => {
+                if let Some(end) = parsed.function_end(site.prefix_range.start..offset) {
+                    let edit =
+                        (end.typed_indent != end.declaration_indent).then(|| CompletionEdit {
+                            replaces: site.prefix_range.start - end.typed_indent.len()
+                                ..site.prefix_range.end,
+                            new_text: format!("{}{}", end.declaration_indent, end.keyword),
+                            filter_text: format!("{}{}", end.typed_indent, end.keyword),
+                        });
+                    items.add(CompletionItem {
+                        label: end.keyword.to_owned(),
+                        edit,
+                        kind: CompletionKind::Keyword,
+                        rank: 0,
+                        recommendation: None,
+                        detail: None,
+                        method: None,
+                    });
+                }
+                names_in_scope(parsed, offset, sources, &mut items);
+            }
             Some(path) => members_of(parsed, offset, path, sources, &mut items),
         }
     }
@@ -941,6 +964,7 @@ fn names_in_scope(
         }
         items.add(CompletionItem {
             label: module,
+            edit: None,
             kind: CompletionKind::Module,
             rank: 3,
             detail: Some("Общий модуль".to_owned()),
@@ -1310,6 +1334,7 @@ fn common_module_items(sources: &dyn CompletionSources, module: &str, items: &mu
         for method in api.methods {
             let recommendation = method_recommendation(method.area, api.boundary);
             items.add(CompletionItem {
+                edit: None,
                 method: Some(CompletionMethod {
                     platform_owner: None,
                     applied_owner: None,

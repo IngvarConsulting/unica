@@ -1,7 +1,7 @@
 //! Read form data declarations without supplying inferred runtime defaults.
 use super::{
-    form_child, form_format_type, form_info_optional, form_localized_properties,
-    FORM_LOGFORM_NS as FORM, FORM_V8_NS as CORE,
+    FORM_LOGFORM_NS as FORM, FORM_V8_NS as CORE, form_child, form_format_type, form_info_optional,
+    form_localized_properties,
 };
 use roxmltree::Node;
 use std::collections::HashSet;
@@ -415,10 +415,19 @@ pub(super) fn read_additional_columns(
     is_unique_main: bool,
     limits: &mut Vec<String>,
 ) -> Vec<FormInfoAdditionalColumns> {
-    let Some(columns) = property(attribute, "Columns", limits) else {
-        return Vec::new();
+    let columns = match super::form_columns(attribute) {
+        Ok(Some(columns)) => columns,
+        Ok(None) => return Vec::new(),
+        Err(_) => {
+            damage(limits, "Columns");
+            return Vec::new();
+        }
     };
-    if columns.attributes().len() != 0 || !direct_text(columns).trim().is_empty() {
+    if columns
+        .attributes()
+        .any(|attr| attr.namespace() != Some(XSI) || attr.name() != "nil")
+        || !direct_text(columns).trim().is_empty()
+    {
         damage(limits, "Columns");
         return Vec::new();
     }

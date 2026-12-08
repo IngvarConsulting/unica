@@ -1,9 +1,9 @@
 //! Designer form parser, validator, compiler and in-memory editor.
 use crate::dialect::root_version::{self, RootVersionReport};
 use crate::event_context::context_from_root;
-use crate::root::{form_edit_opening_tag_end, require_form_root, FORM_LOGFORM_NS};
+use crate::root::{FORM_LOGFORM_NS, form_edit_opening_tag_end, require_form_root};
 use roxmltree::Document;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -12,9 +12,9 @@ use unica_forms::facts::Utf8Bom;
 use unica_forms::facts::*;
 use unica_metadata::support_state::ObjectSupportData as DomainObjectSupportData;
 use unica_operation_contract::input::*;
+use unica_source_contract::ScriptVariant;
 use unica_source_contract::discovery::ProjectDiscoveryRead;
 use unica_source_contract::format_identity::PlatformLine;
-use unica_source_contract::ScriptVariant;
 use unica_source_designer::layout::{form_command_bar_name, form_root_namespaces};
 use unica_source_designer::read::{path_exists, read_string, read_utf8_sig_snapshot};
 use unica_source_designer::roots::root_version_literal;
@@ -710,8 +710,14 @@ fn form_validate_events_inner(
                 .then(|| form_validation_child_text(owner_node, "DataPath"))
                 .flatten();
             let owner_events = check.owner_events(&self.context, owner, data_path.as_deref());
-            let message = match foreign_handler_signature(owner_events, binding.name, &parameters.iter().map(|parameter| (parameter.0.as_str(),parameter.1)).collect::<Vec<_>>())
-            {
+            let message = match foreign_handler_signature(
+                owner_events,
+                binding.name,
+                &parameters
+                    .iter()
+                    .map(|parameter| (parameter.0.as_str(), parameter.1))
+                    .collect::<Vec<_>>(),
+            ) {
                 None => return,
                 Some(HandlerSignatureFinding::ForeignEvent {
                     bound_ru,
@@ -1414,6 +1420,32 @@ fn form_info_element(child: roxmltree::Node<'_, '_>) -> FormInfoElement {
     }
 }
 
+pub(crate) fn form_columns<'a, 'input>(
+    attribute: roxmltree::Node<'a, 'input>,
+) -> Result<Option<roxmltree::Node<'a, 'input>>, unica_forms::FormColumnsIssue> {
+    use unica_forms::FormColumnsIssue;
+    let mut declarations = attribute
+        .children()
+        .filter(|node| node.has_tag_name("Columns"));
+    let Some(columns) = declarations.next() else {
+        return Ok(None);
+    };
+    if declarations.next().is_some() {
+        return Err(FormColumnsIssue::Duplicate);
+    }
+    if !columns.has_tag_name((FORM_LOGFORM_NS, "Columns")) {
+        return Err(FormColumnsIssue::ForeignNamespace);
+    }
+    match columns
+        .attribute(("http://www.w3.org/2001/XMLSchema-instance", "nil"))
+        .map(|value| value.trim_matches([' ', '\t', '\r', '\n']))
+    {
+        None | Some("0" | "false") => Ok(Some(columns)),
+        Some("1" | "true") => Err(FormColumnsIssue::Nil),
+        Some(_) => Err(FormColumnsIssue::InvalidNil),
+    }
+}
+
 fn form_info_attributes(
     root: roxmltree::Node<'_, '_>,
     attribute_limits: &mut Vec<String>,
@@ -1456,9 +1488,13 @@ fn form_info_attributes(
             let main_table = (type_name.as_deref() == Some("DynamicList"))
                 .then(|| form_child(attr, "Settings").and_then(|s| form_child_text(s, "MainTable")))
                 .flatten();
+            let column_block = form_columns(attr);
+            let columns_issue = column_block.as_ref().err().copied();
             let columns = if matches!(type_name.as_deref(), Some("ValueTable") | Some("ValueTree"))
             {
-                form_child(attr, "Columns")
+                column_block
+                    .ok()
+                    .flatten()
                     .map(|columns| {
                         form_children(columns, "Column")
                             .into_iter()
@@ -1489,6 +1525,7 @@ fn form_info_attributes(
                 is_main,
                 main_table,
                 dynamic_list,
+                columns_issue,
                 columns,
                 additional_columns,
                 data_properties,
@@ -10755,15 +10792,21 @@ mod export_format_descriptor_tests {
         for (version, corpus) in [
             (
                 "2.20",
-                include_str!("../../../tests/fixtures/formats/platform_xml/2.20/all_kinds/src/DataProcessors/Обработка/Forms/Форма.xml"),
+                include_str!(
+                    "../../../tests/fixtures/formats/platform_xml/2.20/all_kinds/src/DataProcessors/Обработка/Forms/Форма.xml"
+                ),
             ),
             (
                 "2.21",
-                include_str!("../../../tests/fixtures/formats/platform_xml/2.21/all_kinds/src/DataProcessors/Обработка/Forms/Форма.xml"),
+                include_str!(
+                    "../../../tests/fixtures/formats/platform_xml/2.21/all_kinds/src/DataProcessors/Обработка/Forms/Форма.xml"
+                ),
             ),
             (
                 "2.22",
-                include_str!("../../../tests/fixtures/formats/platform_xml/2.22/all_kinds/src/DataProcessors/Обработка/Forms/Форма.xml"),
+                include_str!(
+                    "../../../tests/fixtures/formats/platform_xml/2.22/all_kinds/src/DataProcessors/Обработка/Forms/Форма.xml"
+                ),
             ),
         ] {
             let written = super::form_add_metadata_xml(
@@ -10793,15 +10836,21 @@ mod export_format_content_tests {
         for (version, corpus) in [
             (
                 "2.20",
-                include_str!("../../../tests/fixtures/formats/platform_xml/2.20/all_kinds/src/Catalogs/Валюты/Forms/ФормаЭлемента/Ext/Form.xml"),
+                include_str!(
+                    "../../../tests/fixtures/formats/platform_xml/2.20/all_kinds/src/Catalogs/Валюты/Forms/ФормаЭлемента/Ext/Form.xml"
+                ),
             ),
             (
                 "2.21",
-                include_str!("../../../tests/fixtures/formats/platform_xml/2.21/all_kinds/src/Catalogs/Валюты/Forms/ФормаЭлемента/Ext/Form.xml"),
+                include_str!(
+                    "../../../tests/fixtures/formats/platform_xml/2.21/all_kinds/src/Catalogs/Валюты/Forms/ФормаЭлемента/Ext/Form.xml"
+                ),
             ),
             (
                 "2.22",
-                include_str!("../../../tests/fixtures/formats/platform_xml/2.22/all_kinds/src/Catalogs/Валюты/Forms/ФормаЭлемента/Ext/Form.xml"),
+                include_str!(
+                    "../../../tests/fixtures/formats/platform_xml/2.22/all_kinds/src/Catalogs/Валюты/Forms/ФормаЭлемента/Ext/Form.xml"
+                ),
             ),
         ] {
             let added = super::form_add_content_xml("Catalog", "Валюты", "Item", version).unwrap();
