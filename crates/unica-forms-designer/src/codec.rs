@@ -27,6 +27,7 @@ mod command_properties;
 mod conditional_appearance;
 mod description_keys;
 mod dynamic_list;
+mod runtime_properties;
 
 fn xml_trim(value: &str) -> &str {
     value.trim_matches([' ', '\t', '\r', '\n'])
@@ -1589,6 +1590,7 @@ pub fn parse_form_info_xml(
         support,
         support_details: None,
         properties,
+        runtime_properties: runtime_properties::read(root),
         events: event_evidence.events,
         auto_command_bar,
         command_bar_location,

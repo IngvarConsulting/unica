@@ -58,8 +58,6 @@ IGNORE_DEBT = frozenset({
      "every_vendor_event_markup_page_belongs_to_one_closed_partition_category"),
     ("crates/unica-documentation-sources/tests/platform/platform_help_oracle.rs",
      "regenerate_checked_platform_event_catalog"),
-    ("crates/unica-product/tests/v13_workspace_bootstrap.rs",
-     "canonical_stdio_bootstraps_an_empty_workspace_before_address_discovery"),
     ("crates/unica-workspace/src/selection_evidence.rs", "repeated_exact_observations_do_not_exhaust_a_pass_work_ceiling"),
 })
 ISSUE_NAME_DEBT = frozenset({
