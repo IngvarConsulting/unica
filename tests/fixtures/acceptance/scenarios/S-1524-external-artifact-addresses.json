@@ -244,7 +244,20 @@
       "assertions": [
         {
           "pointer": "/data/can",
-          "eq": []
+          "eq": [
+            {
+              "op": "attribute.add",
+              "args": "items"
+            },
+            {
+              "op": "tabularSection.add",
+              "args": "items"
+            },
+            {
+              "op": "form.add",
+              "args": "items"
+            }
+          ]
         }
       ]
     },
@@ -780,7 +793,20 @@
       "assertions": [
         {
           "pointer": "/data/can",
-          "eq": []
+          "eq": [
+            {
+              "op": "attribute.add",
+              "args": "items"
+            },
+            {
+              "op": "tabularSection.add",
+              "args": "items"
+            },
+            {
+              "op": "form.add",
+              "args": "items"
+            }
+          ]
         }
       ]
     },

@@ -1384,6 +1384,11 @@ fn form_info_element(child: roxmltree::Node<'_, '_>) -> FormInfoElement {
     let mut binding_limits = Vec::new();
     let data_path = form_info_binding_property(child, "DataPath", &mut binding_limits);
     let command_name = form_info_binding_property(child, "CommandName", &mut binding_limits);
+    let vertical_stretch = if child.has_tag_name((FORM_LOGFORM_NS, "InputField")) {
+        form_validation_child_text(child, "VerticalStretch").and_then(|value| value.parse().ok())
+    } else {
+        None
+    };
     FormInfoElement {
         tag: form_element_tag(child),
         event_kind: FormElementKind::from_xml_tag(child.tag_name().name()),
@@ -1404,6 +1409,7 @@ fn form_info_element(child: roxmltree::Node<'_, '_>) -> FormInfoElement {
         visible: form_child_text(child, "Visible").as_deref() != Some("false"),
         enabled: form_child_text(child, "Enabled").as_deref() != Some("false"),
         read_only: form_child_text(child, "ReadOnly").as_deref() == Some("true"),
+        vertical_stretch,
         events: form_child(child, "Events")
             .map(form_info_events_section)
             .unwrap_or_default(),
@@ -6703,7 +6709,7 @@ fn form_validate_requested_text_document_bindings(
             .filter(|path| !path.is_empty())
             .ok_or_else(|| {
                 format!(
-                    "TextDocumentField '{name}' requires non-empty path bound to a TextDocument attribute"
+                    "TextDocumentField '{name}' requires non-empty path bound to a String or TextDocument attribute"
                 )
             })?;
         let path = strip_form_binding_prefixes(path);
@@ -6749,24 +6755,32 @@ fn form_validate_requested_text_document_bindings(
         let valid = attribute
             .and_then(|node| form_child(node, "Type"))
             .is_some_and(|type_node| {
-                let types = type_node
-                    .descendants()
-                    .filter(|node| node.has_tag_name((FORM_V8_NS, "Type")))
-                    .collect::<Vec<_>>();
-                !types.is_empty()
-                    && types.iter().all(|node| {
-                        node.text()
-                            .and_then(|value| value.trim().split_once(':'))
-                            .is_some_and(|(prefix, local)| {
-                                local == "TextDocument"
-                                    && node.lookup_namespace_uri(Some(prefix))
-                                        == Some("http://v8.1c.ru/8.1/data/txtedt")
-                            })
+                let mut atoms = type_node
+                    .children()
+                    .filter(|node| {
+                        node.tag_name().namespace() == Some(FORM_V8_NS)
+                            && matches!(node.tag_name().name(), "Type" | "TypeSet" | "TypeId")
                     })
+                    .map(|node| {
+                        if node.tag_name().name() != "Type" {
+                            return None;
+                        }
+                        let (prefix, local) = node.text()?.trim().split_once(':')?;
+                        let namespace = node.lookup_namespace_uri(Some(prefix))?;
+                        Some((namespace, local))
+                    });
+                let binding_type = atoms.next().flatten();
+                matches!(
+                    binding_type,
+                    Some(
+                        ("http://www.w3.org/2001/XMLSchema", "string")
+                            | ("http://v8.1c.ru/8.1/data/txtedt", "TextDocument")
+                    )
+                ) && atoms.all(|other| other == binding_type)
             });
         if !valid {
             return Err(format!(
-                "TextDocumentField '{name}' path '{path}' requires a TextDocument attribute"
+                "TextDocumentField '{name}' path '{path}' requires a String or TextDocument attribute"
             ));
         }
     }
@@ -8482,13 +8496,13 @@ pub fn emit_form_input(
     ] {
         emit_form_binding_path_property(lines, element, json_key, xml_tag, &inner);
     }
-    for (key, tag) in [
-        ("horizontalStretch", "HorizontalStretch"),
-        ("verticalStretch", "VerticalStretch"),
-    ] {
-        if element.get(key).and_then(Value::as_bool) == Some(true) {
-            lines.push(format!("{inner}<{tag}>true</{tag}>"));
-        }
+    if element.get("horizontalStretch").and_then(Value::as_bool) == Some(true) {
+        lines.push(format!(
+            "{inner}<HorizontalStretch>true</HorizontalStretch>"
+        ));
+    }
+    if let Some(value) = element.get("verticalStretch").and_then(Value::as_bool) {
+        lines.push(format!("{inner}<VerticalStretch>{value}</VerticalStretch>"));
     }
     if let Some(value) = element.get("horizontalAlign").and_then(Value::as_str) {
         lines.push(format!(

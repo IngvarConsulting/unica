@@ -46,6 +46,7 @@ pub enum ServiceRequestKind {
     Invalidate {
         events: Vec<DomainEvent>,
     },
+    RefreshDiagnosticModel,
     Shutdown,
 }
 
@@ -135,6 +136,7 @@ impl ServiceRequestKind {
             self,
             Self::Ping
                 | Self::Invalidate { .. }
+                | Self::RefreshDiagnosticModel
                 | Self::Shutdown
                 | Self::Cancel { .. }
                 | Self::Expire { .. }

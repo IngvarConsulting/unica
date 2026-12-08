@@ -103,9 +103,35 @@ struct CallState {
     handler_started: bool,
     handler_done: bool,
     delivery_done: bool,
-    response_seen: bool,
+    response_prepared: bool,
+    frame_written: bool,
     dispatch_done: bool,
     admission: Option<InFlightGuard>,
+}
+
+impl ManualCall {
+    pub(crate) fn frame_written(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .frame_written = true;
+    }
+
+    pub(crate) fn observe_frame_write(
+        &self,
+        remaining: usize,
+        write: impl FnOnce() -> std::task::Poll<std::io::Result<usize>>,
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let result = write();
+        if matches!(result, std::task::Poll::Ready(Ok(n)) if n == remaining) {
+            state.frame_written = true;
+        }
+        result
+    }
 }
 
 pub struct DispatchOwner {
@@ -178,7 +204,7 @@ impl ManualCalls {
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .response_seen
+                .frame_written
             {
                 return false;
             }
@@ -303,7 +329,7 @@ impl ManualCalls {
         self.retire(id, call);
     }
 
-    pub fn response_seen(&self, call: &Arc<ManualCall>) {
+    pub fn response_prepared(&self, call: &Arc<ManualCall>) {
         let _calls = self
             .calls
             .lock()
@@ -311,7 +337,7 @@ impl ManualCalls {
         call.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .response_seen = true;
+            .response_prepared = true;
         self.changed.notify_all();
     }
 
@@ -331,7 +357,7 @@ impl ManualCalls {
                     .state
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                (!state.handler_started && !state.response_seen && !state.dispatch_done)
+                (!state.handler_started && !state.response_prepared && !state.dispatch_done)
                     || (state.handler_started && !state.handler_done)
                     || call.cancellation.pending_control()
             });
@@ -369,7 +395,7 @@ impl ManualCalls {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !state.delivery_done
-                || (!state.handler_started && !state.response_seen && !state.dispatch_done)
+                || (!state.handler_started && !state.response_prepared && !state.dispatch_done)
                 || (state.handler_started && !state.handler_done)
                 || call.cancellation.pending_control()
             {

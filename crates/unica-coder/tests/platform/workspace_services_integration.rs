@@ -5878,6 +5878,7 @@ fn main() {
             | ServiceRequestKind::Cancel { .. }
             | ServiceRequestKind::Expire { .. }
             | ServiceRequestKind::Invalidate { .. }
+            | ServiceRequestKind::RefreshDiagnosticModel
             | ServiceRequestKind::Shutdown => ServiceDeadlineClass::Control,
             ServiceRequestKind::BslMcpStart { .. } | ServiceRequestKind::BslMcpStop { .. } => {
                 ServiceDeadlineClass::AdmissionPhase
@@ -5926,6 +5927,7 @@ fn main() {
                 operation_id: "cancel".into(),
             },
             ServiceRequestKind::Invalidate { events: vec![] },
+            ServiceRequestKind::RefreshDiagnosticModel,
             ServiceRequestKind::Shutdown,
         ];
         let tags = work
@@ -5950,6 +5952,7 @@ fn main() {
                 "cancel",
                 "invalidate",
                 "ping",
+                "refresh-diagnostic-model",
                 "shutdown"
             ]
             .into_iter()
@@ -6645,6 +6648,22 @@ fn main() {
         cleanup(&context);
     }
 
+    fn spawn_fixture_child(
+        mut command: Command,
+        identity: &WorkspaceServiceIdentity,
+    ) -> WorkspaceChild {
+        let dir = &identity.service_dir;
+        fs::create_dir_all(dir).unwrap();
+        command.current_dir(dir);
+        spawn_workspace_child(
+            command,
+            unica_process::ProcessLog::create(&dir.join("service.stdout.log")).unwrap(),
+            unica_process::ProcessLog::create(&dir.join("service.stderr.log")).unwrap(),
+            Instant::now() + SERVICE_CONNECT_TIMEOUT,
+        )
+        .unwrap()
+    }
+
     #[test]
     fn failed_spawn_cleanup_reaps_child_and_preserves_replacement_record() {
         let context = test_context("failed-spawn-child-cleanup");
@@ -6659,12 +6678,10 @@ fn main() {
                 "--ignored",
                 "--nocapture",
             ])
-            .env("UNICA_SPAWN_CLEANUP_CHILD_FIXTURE", "1")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let mut owned_child = ManagedStartupChild::spawn_configured(owned_command).unwrap();
+            .env("UNICA_SPAWN_CLEANUP_CHILD_FIXTURE", "1");
+        let mut owned_child = spawn_fixture_child(owned_command, &identity);
         thread::sleep(Duration::from_millis(75));
-        assert!(owned_child.is_running().unwrap());
+        assert!(owned_child.try_wait_status().unwrap().is_none());
         let mut owned_record = test_record(&identity, 34567, CoreIdentity::production().as_str());
         owned_record.pid = owned_child.id();
         owned_record.token = "owned-spawn-token".to_string();
@@ -6688,12 +6705,10 @@ fn main() {
                 "--ignored",
                 "--nocapture",
             ])
-            .env("UNICA_SPAWN_CLEANUP_CHILD_FIXTURE", "1")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let mut replaced_child = ManagedStartupChild::spawn_configured(replaced_command).unwrap();
+            .env("UNICA_SPAWN_CLEANUP_CHILD_FIXTURE", "1");
+        let mut replaced_child = spawn_fixture_child(replaced_command, &identity);
         thread::sleep(Duration::from_millis(75));
-        assert!(replaced_child.is_running().unwrap());
+        assert!(replaced_child.try_wait_status().unwrap().is_none());
         let replacement = test_record(&identity, 45678, CoreIdentity::production().as_str());
         write_record(&identity, replacement.clone());
 
@@ -6717,7 +6732,6 @@ fn main() {
             WorkspaceServiceIdentity::new(&context, &context.workspace_root.join("src")).unwrap();
         let stderr_path = identity.service_dir.join("service.stderr.log");
         fs::create_dir_all(&identity.service_dir).unwrap();
-        let stderr = fs::File::create(&stderr_path).unwrap();
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
             .args([
@@ -6726,12 +6740,10 @@ fn main() {
                 "--ignored",
                 "--nocapture",
             ])
-            .env("UNICA_STARTUP_FAILURE_CHILD_FIXTURE", "1")
-            .stdout(Stdio::null())
-            .stderr(Stdio::from(stderr));
-        let mut child = ManagedStartupChild::spawn_configured(command).unwrap();
+            .env("UNICA_STARTUP_FAILURE_CHILD_FIXTURE", "1");
+        let mut child = spawn_fixture_child(command, &identity);
         let deadline = Instant::now() + Duration::from_secs(2);
-        while child.is_running().unwrap() {
+        while child.try_wait_status().unwrap().is_none() {
             assert!(Instant::now() < deadline, "fixture did not exit");
             thread::yield_now();
         }
@@ -6781,7 +6793,6 @@ fn main() {
             WorkspaceServiceIdentity::new(&context, &context.workspace_root.join("src")).unwrap();
         let stderr_path = identity.service_dir.join("service.stderr.log");
         fs::create_dir_all(&identity.service_dir).unwrap();
-        let stderr = fs::File::create(&stderr_path).unwrap();
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
             .args([
@@ -6790,12 +6801,10 @@ fn main() {
                 "--ignored",
                 "--nocapture",
             ])
-            .env("UNICA_SPAWN_CLEANUP_CHILD_FIXTURE", "1")
-            .stdout(Stdio::null())
-            .stderr(Stdio::from(stderr));
-        let mut child = ManagedStartupChild::spawn_configured(command).unwrap();
+            .env("UNICA_SPAWN_CLEANUP_CHILD_FIXTURE", "1");
+        let mut child = spawn_fixture_child(command, &identity);
         thread::sleep(Duration::from_millis(75));
-        assert!(child.is_running().unwrap());
+        assert!(child.try_wait_status().unwrap().is_none());
 
         let error = workspace_service_startup_failure(
             "cancelled: workspace service readiness was cancelled",

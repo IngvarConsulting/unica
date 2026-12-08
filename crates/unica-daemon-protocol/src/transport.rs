@@ -1095,14 +1095,17 @@ fn serve_lsp_request(
         V5ClientRequest::LspOpen {
             workspace_folders,
             diagnostics_refresh,
+            locale,
         } => {
             if guard.owned.is_some() {
                 return refused(V5LspFailure::DuplicateRequest);
             }
-            match guard
-                .lane
-                .open(&workspace_folders, diagnostics_refresh, deadlines.operation)
-            {
+            match guard.lane.open(
+                &workspace_folders,
+                diagnostics_refresh,
+                locale,
+                deadlines.operation,
+            ) {
                 Ok((session, opening)) => {
                     guard.owned = Some(session.clone());
                     V5ServerResponse::LspOpened {

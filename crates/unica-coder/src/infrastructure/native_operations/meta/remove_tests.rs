@@ -74,6 +74,7 @@ fn plan_subsystem_replacements_for_test(root: &Path) -> Result<(), String> {
         super::remove::observation_hooks(),
         root,
         "Catalog.Victim",
+        &Default::default(),
         &mut replacements,
         &mut descriptor_reads,
     )
@@ -92,6 +93,7 @@ fn plan_subsystem_replacements_with_limits_for_test(
         super::remove::observation_hooks(),
         root,
         "Catalog.Victim",
+        &Default::default(),
         &mut replacements,
         &mut descriptor_reads,
         0,

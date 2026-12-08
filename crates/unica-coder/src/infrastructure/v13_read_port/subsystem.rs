@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use unica_address::address::QualifiedAddress;
 use unica_address::source_target::MetadataAddress;
+use unica_metadata::subsystem_topology::{SubsystemCompletionMembership, SubsystemMembershipIndex};
 use unica_refusal::{RefusalCode, RefusalDetail};
 use unica_source_contract::portable_path::PortablePathExt;
 use unica_source_contract::read::SOURCE_TREE_TRAVERSAL_MAX_DEPTH;
@@ -263,6 +264,43 @@ impl ProviderReadAuthority {
             Some(resource) => nested_subsystem_resource(&relative, resource),
             None => relative,
         })
+    }
+
+    /// One inverse topology lookup for all completion candidates of this source set.
+    pub fn completion_memberships(
+        &self,
+        checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
+    ) -> Result<Arc<SubsystemMembershipIndex>, ViewError> {
+        self.artifacts
+            .completion_memberships(&self.root, checkpoint)
+    }
+
+    pub fn completion_membership(
+        &self,
+        index: &SubsystemMembershipIndex,
+        address: &MetadataAddress,
+    ) -> Result<SubsystemCompletionMembership, ViewError> {
+        let uuid = if index.has_uuid_memberships() {
+            let evidence = self.metadata_owner_evidence(address, &mut || Ok(()))?;
+            let mut parts = address.as_str().rsplit('.');
+            if evidence.artifact_name() != parts.next()
+                || Some(evidence.artifact_kind()) != parts.next()
+            {
+                return Err(ViewError::detailed(
+                    RefusalDetail::SourceUnreadable,
+                    format!(
+                        "metadata descriptor identity does not match {}",
+                        address.as_str()
+                    ),
+                ));
+            }
+            evidence
+                .artifact_uuid()
+                .and_then(|value| uuid::Uuid::parse_str(value).ok())
+        } else {
+            None
+        };
+        Ok(index.membership(address, uuid))
     }
 
     /// The registered subsystem topology of this source set, retained by the

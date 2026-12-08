@@ -99,6 +99,7 @@ fn range(line: usize, start: usize, end: usize) -> SymbolRange {
 #[derive(Default)]
 struct StubProvider {
     queries: Mutex<Vec<SymbolQuery>>,
+    manager_definition: Option<ProviderPlace>,
 }
 
 impl SymbolProvider for StubProvider {
@@ -122,7 +123,10 @@ impl SymbolProvider for StubProvider {
                     path: "Outside/Unknown.bsl".to_string(),
                     range: range(0, 0, 1),
                 },
-            ],
+            ]
+            .into_iter()
+            .chain(self.manager_definition.clone())
+            .collect(),
             complete: true,
         }))
     }
@@ -442,6 +446,38 @@ fn references_stay_in_the_module_and_calls_join_the_provider() {
                 range: Some(range(0, 10, 15)),
             }
         );
+    });
+}
+
+#[test]
+fn a_saved_provider_range_cannot_restore_a_removed_manager_export() {
+    let provider = StubProvider {
+        manager_definition: Some(ProviderPlace::Code {
+            path: MODULE_PATH.into(),
+            range: range(4, 8, 19),
+        }),
+        ..StubProvider::default()
+    };
+    let caller = document(TEXT, TEXT);
+    let service = SymbolService::new(Some(&provider), &Environment);
+    with_context(|context| {
+        let answer = service.definition_with_modules(
+            &caller,
+            position_of(TEXT, "ПустаяСсылка", 1),
+            context,
+            &|module| {
+                assert!(matches!(
+                    module,
+                    DefinitionModule::Manager {
+                        kind: "Catalog",
+                        object: "Валюты"
+                    }
+                ));
+                Ok(Some((MODULE_AT.into(), String::new())))
+            },
+        );
+        assert_eq!(addresses(&answer), ["main:CommonModule.Внешний"]);
+        assert_eq!(answer.reasons, [Incompleteness::Unaddressable(1)]);
     });
 }
 

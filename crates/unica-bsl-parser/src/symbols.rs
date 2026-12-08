@@ -324,6 +324,17 @@ impl ParsedModule<'_> {
         }
     }
 
+    /// The end of the assignment whose simple target is under the cursor.
+    pub fn assignment_target_end(&self, offset: usize) -> Option<usize> {
+        let token = self.ident_at(offset)?;
+        let target = token.parent()?;
+        let assignment = target.parent()?;
+        (target.kind() == SyntaxKind::IDENT
+            && assignment.kind() == SyntaxKind::ASSIGN_STMT
+            && assignment.first_child().as_ref() == Some(&target))
+        .then(|| usize::from(assignment.text_range().end()))
+    }
+
     /// The dotted name under `offset`, if the position is on a name.
     pub fn name_path_at(&self, offset: usize) -> Option<NamePath> {
         let token = self.ident_at(offset)?;
@@ -551,19 +562,29 @@ impl ParsedModule<'_> {
             .syntax_node()
             .descendants()
             .filter(|node| node.kind() == SyntaxKind::CALL_EXPR)
-            .filter_map(|node| {
-                let segments = flatten(&node.first_child()?)?;
-                let last = segments.last()?;
-                let first_string_argument = first_string_argument(&node);
-                Some(LocalCall {
-                    first_string_argument,
-                    path: segments
-                        .iter()
-                        .map(|segment| segment.text().to_string())
-                        .collect(),
-                    range: byte_range(last.text_range()),
-                })
+            .filter_map(local_call)
+            .collect()
+    }
+
+    /// Calls completed before the cursor in the same method and in a
+    /// statement list enclosing it. A sibling branch cannot add definite fields.
+    pub fn preceding_calls(&self, offset: usize, after: usize) -> Vec<LocalCall> {
+        let Some(method) = self.parsed.syntax_node().descendants().find(|node| {
+            is_method(node) && {
+                let range = byte_range(node.text_range());
+                range.start <= offset && offset <= range.end
+            }
+        }) else {
+            return Vec::new();
+        };
+        method
+            .descendants()
+            .filter(|node| node.kind() == SyntaxKind::CALL_EXPR)
+            .filter(|node| {
+                let range = byte_range(node.text_range());
+                range.start >= after && range.end <= offset && statement_list_visible(node, offset)
             })
+            .filter_map(local_call)
             .collect()
     }
 
@@ -574,6 +595,26 @@ impl ParsedModule<'_> {
             .filter(|call| method.range.contains(&call.range.start))
             .collect()
     }
+}
+
+pub(crate) fn statement_list_visible(node: &SyntaxNode, offset: usize) -> bool {
+    node.ancestors()
+        .filter(|node| node.kind() == SyntaxKind::STMT_LIST)
+        .all(|list| offset <= usize::from(list.text_range().end()))
+}
+
+fn local_call(node: SyntaxNode) -> Option<LocalCall> {
+    let segments = flatten(&node.first_child()?)?;
+    let last = segments.last()?;
+    let first_string_argument = first_string_argument(&node);
+    Some(LocalCall {
+        first_string_argument,
+        path: segments
+            .iter()
+            .map(|segment| segment.text().to_string())
+            .collect(),
+        range: byte_range(last.text_range()),
+    })
 }
 
 #[cfg(test)]

@@ -2,6 +2,36 @@
   "family": "Metadata",
   "operations": [
     {
+      "variant": "ConfigurationCreate",
+      "operation": "configuration.create",
+      "applicability": "DeclaredConfigurationRoot",
+      "skeleton": "Values"
+    },
+    {
+      "variant": "ExtensionCreate",
+      "operation": "extension.create",
+      "applicability": "DeclaredExtensionRoot",
+      "skeleton": "Values"
+    },
+    {
+      "variant": "ExtensionImport",
+      "operation": "extension.import",
+      "applicability": "DeclaredExtensionRoot",
+      "skeleton": "Values"
+    },
+    {
+      "variant": "ExtensionUpdate",
+      "operation": "extension.update",
+      "applicability": "ExtensionRoot",
+      "skeleton": "Values"
+    },
+    {
+      "variant": "ExternalCreate",
+      "operation": "external.create",
+      "applicability": "DeclaredExternalRoot",
+      "skeleton": "Values"
+    },
+    {
       "variant": "ObjectBorrow",
       "operation": "object.borrow",
       "applicability": "ExtensionRoot",
@@ -11,6 +41,18 @@
       "variant": "ObjectCreate",
       "operation": "object.create",
       "applicability": "Configuration",
+      "skeleton": "Values"
+    },
+    {
+      "variant": "ObjectCopy",
+      "operation": "object.copy",
+      "applicability": "ObjectCopyCollection",
+      "skeleton": "Values"
+    },
+    {
+      "variant": "ObjectRename",
+      "operation": "object.rename",
+      "applicability": "RenamableCatalog",
       "skeleton": "Values"
     },
     {

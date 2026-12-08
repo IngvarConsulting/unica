@@ -102,7 +102,7 @@ fn reject_unavailable_run_for(
     }
     let requires_verified_runner = matches!(
         op.as_str(),
-        "debug-server.start" | "debug-server.stop" | "fetch" | "fetch.accept"
+        "debug-server.start" | "debug-server.stop" | "fetch" | "fetch.accept" | "test.yaxunit"
     );
     let runner = (requires_verified_runner && compatible_runner()).then_some(&PINNED_RUNNER);
     match run_dictionary(runner)
@@ -180,6 +180,7 @@ fn dictionary_for(cwd: &Path, runner: &RunnerContract) -> DomainResult {
                 operation.intent,
                 RunIntent::WebPublish
                     | RunIntent::InfobaseCheck
+                    | RunIntent::Yaxunit
                     | RunIntent::InfobaseCreate
                     | RunIntent::SourceImport
                     | RunIntent::SourceExport
@@ -209,6 +210,9 @@ fn dictionary_for(cwd: &Path, runner: &RunnerContract) -> DomainResult {
                 "previewRequired": false,
                 "dryRunRequired": dry_run_required,
             });
+            if operation.intent == RunIntent::Yaxunit {
+                entry["support"]["supportedInfobases"] = json!(["namedFile"]);
+            }
             if operation.intent == RunIntent::DebugServerStart {
                 entry["contractVersion"] = json!(DEBUG_SERVER_START_CONTRACT_VERSION);
             }
@@ -481,6 +485,8 @@ mod runner_one_tests {
             ("source.export", json!({})),
             ("cf.import", json!({"input":"x.cf"})),
             ("extension.create", json!({"name":"X"})),
+            ("extension.import", json!({"input":"imports/X.cfe"})),
+            ("extension.update", json!({"input":"x.cfe"})),
             ("extension.info", json!({"name":"X"})),
         ] {
             let request = InvocationRequest::new(
