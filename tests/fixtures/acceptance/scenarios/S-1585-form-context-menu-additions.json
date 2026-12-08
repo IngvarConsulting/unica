@@ -953,6 +953,7 @@
       "expect": [
         "refused"
       ],
+      "refusal": "bad_value: apply operation `item.remove` does not apply to Item `main:Document.Order.Form.Main.Item.MainSection.Item.RowsPage.Item.Products.Setting.Companions.Item.Product",
       "assertions": [
         {
           "pointer": "/diagnostics/0/code",
