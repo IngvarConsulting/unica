@@ -28,9 +28,16 @@ impl CompletionSources for FixtureSources {
 
     fn metadata_names(&self, kind: &str) -> Vec<String> {
         match kind {
-            "CommonModule" => ["ОбщМод", "Factory", "Checks", "Selection"]
-                .map(str::to_owned)
-                .to_vec(),
+            "CommonModule" => [
+                "ОбщМод",
+                "Factory",
+                "Checks",
+                "Selection",
+                "ЮТест",
+                "ЮТУтверждения",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
             "Catalog" => ["Банки", "Валюты", "Номенклатура"]
                 .map(str::to_owned)
                 .to_vec(),
@@ -41,6 +48,18 @@ impl CompletionSources for FixtureSources {
 
     fn common_module_text(&self, name: &str) -> Option<String> {
         let fixture = match name {
+            "ЮТест" => Some(
+                "// Возвращаемое значение:
+//  CommonModule.ЮТУтверждения - методы проверок.
+Функция ОжидаетЧто(Значение) Экспорт
+КонецФункции",
+            ),
+            "ЮТУтверждения" => Some(
+                "Функция Больше(Значение) Экспорт
+КонецФункции
+Функция БольшеИлиРавно(Значение) Экспорт
+КонецФункции",
+            ),
             "Factory" => Some(
                 "Function Start(Value) Export
 Return Checks.Begin(Value);
@@ -420,7 +439,17 @@ fn platform_constructor_and_call_chains_use_catalog_types() {
                     }],
                 )],
             ),
-            ty("Снимок", "b", vec![method("Прочитать", Vec::new())]),
+            ty(
+                "Снимок",
+                "b",
+                vec![
+                    method("Прочитать", Vec::new()),
+                    Method {
+                        en: "<Name of a procedure or a function>".into(),
+                        ..method("<Имя процедуры или функции>", Vec::new())
+                    },
+                ],
+            ),
         ],
     });
     for (expr, expected, absent) in [
@@ -447,6 +476,19 @@ fn platform_constructor_and_call_chains_use_catalog_types() {
         let labels = labels(&result);
         assert!(labels.contains(&expected), "{expr}: {labels:?}");
         assert!(!labels.contains(&absent), "{expr}: {labels:?}");
+        assert!(
+            !labels.iter().any(|name| name.starts_with('<')),
+            "{expr}: {labels:?}"
+        );
+    }
+
+    for (call, expected) in [
+        ("ЮТест.ОжидаетЧто(1)", vec!["Больше", "БольшеИлиРавно"]),
+        ("ЮТест.НеизвестныйМетод(1)", vec![]),
+    ] {
+        let text = format!("Процедура Тест()\n    {call}\n        .\nКонецПроцедуры");
+        let result = completion(&text, after(&text, "        ."), &sources).unwrap();
+        assert_eq!(labels(&result), expected, "{call}");
     }
 }
 
