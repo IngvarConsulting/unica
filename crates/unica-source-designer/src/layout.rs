@@ -24,6 +24,29 @@ pub fn metadata_kind_by_directory(directory: &str) -> Option<&'static MetadataLa
         .find(|kind| kind.directory.eq_ignore_ascii_case(directory))
 }
 
+/// The named PNG/SVG body in a Designer common picture export.
+pub fn common_picture_resource_owner(path: &Path) -> Option<&str> {
+    use std::path::Component::Normal;
+
+    let mut parts = path.components();
+    if parts.next()? != Normal("CommonPictures".as_ref()) {
+        return None;
+    }
+    let Normal(owner) = parts.next()? else {
+        return None;
+    };
+    if parts.next()? != Normal("Ext".as_ref()) || parts.next()? != Normal("Picture".as_ref()) {
+        return None;
+    }
+    let Normal(file) = parts.next()? else {
+        return None;
+    };
+    if parts.next().is_some() || !matches!(file.to_str()?, "Picture.png" | "Picture.svg") {
+        return None;
+    }
+    owner.to_str()
+}
+
 pub fn metadata_kind_index(tag: &str) -> Option<usize> {
     METADATA_KINDS.iter().position(|kind| kind.tag == tag)
 }

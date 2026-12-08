@@ -22,6 +22,7 @@ pub struct LspCompletionRequest<'a> {
     pub text: &'a str,
     /// Байт текста, на котором стоит курсор.
     pub offset: usize,
+    pub locale: Option<unica_lsp_contract::protocol::V5LspLocale>,
 }
 
 /// Кандидаты и полнота списка.
@@ -35,6 +36,25 @@ pub struct LspCompletionAnswer {
     pub complete: bool,
 }
 
+/// Hover content and the selected identifier in UTF-8 bytes.
+pub struct HoverDocumentation {
+    pub markdown: String,
+    pub range: std::ops::Range<usize>,
+}
+
+/// A platform description rendered from the installed help.
+pub struct ResolvedDocumentation {
+    pub detail: Option<String>,
+    pub documentation: Option<String>,
+}
+
+/// A parser-owned, byte-indexed token before LSP position conversion.
+pub struct SemanticToken {
+    pub range: std::ops::Range<usize>,
+    pub kind: unica_lsp_contract::protocol::SemanticTokenType,
+    pub declaration: bool,
+}
+
 /// Служба дополнения допущенной рабочей области. Реализует продукт.
 pub trait LspCompletion: Send + Sync {
     /// Чтения источников прерываются, как только `cancellation` отменён.
@@ -44,6 +64,40 @@ pub trait LspCompletion: Send + Sync {
         cancellation: &CancellationToken,
     ) -> Result<LspCompletionAnswer, V5LspFailure>;
 
+    fn hover(
+        &self,
+        _request: LspCompletionRequest<'_>,
+        _cancellation: &CancellationToken,
+    ) -> Result<Option<HoverDocumentation>, V5LspFailure> {
+        Ok(None)
+    }
+
+    fn resolve_platform(
+        &self,
+        _owner: &str,
+        _label: &str,
+        _applied_owner: Option<&str>,
+        _locale: Option<unica_lsp_contract::protocol::V5LspLocale>,
+    ) -> Option<ResolvedDocumentation> {
+        None
+    }
+
+    fn semantic_tokens(
+        &self,
+        _request: LspCompletionRequest<'_>,
+        _cancellation: &CancellationToken,
+    ) -> Result<Vec<SemanticToken>, V5LspFailure> {
+        Ok(Vec::new())
+    }
+
+    fn signature_help(
+        &self,
+        _request: LspCompletionRequest<'_>,
+        _cancellation: &CancellationToken,
+    ) -> Result<Option<unica_lsp_contract::protocol::V5LspSignature>, V5LspFailure> {
+        Ok(None)
+    }
+
     /// Описание метода, который называет элемент: из этого модуля или из
     /// общего модуля, который его экспортирует.
     fn describe(
@@ -52,6 +106,7 @@ pub trait LspCompletion: Send + Sync {
         source_set: &str,
         module: &crate::ModuleDocument,
         method: &CompletionMethod,
+        locale: Option<unica_lsp_contract::protocol::V5LspLocale>,
         cancellation: &CancellationToken,
-    ) -> Option<String>;
+    ) -> Option<ResolvedDocumentation>;
 }

@@ -354,6 +354,13 @@ fn inspect_metadata_image_identity_for_kinds(
 ) -> Result<MetaValidationImageIdentity, MetaValidationImageIdentityError> {
     let (_, document) = unica_xml_format::read::parse_metadata_image(bytes)
         .map_err(MetaValidationImageIdentityError::Structural)?;
+    inspect_metadata_document_identity(&document, accepted_kinds)
+}
+
+pub(crate) fn inspect_metadata_document_identity(
+    document: &roxmltree::Document<'_>,
+    accepted_kinds: &[&str],
+) -> Result<MetaValidationImageIdentity, MetaValidationImageIdentityError> {
     let root = document.root_element();
     if root.tag_name().namespace() != Some(MD_CLASSES_NS)
         || root.tag_name().name() != "MetaDataObject"

@@ -1,0 +1,84 @@
+{
+  "id": "S-3455-form-attribute-set",
+  "issue": 3455,
+  "area": "Формы",
+  "task": "Изменить тип существующего реквизита формы, сохранив его ID и привязки формы",
+  "workspace": "tests/fixtures/acceptance/workspace-form-column-add",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Items.Form.Main.Attribute.Scalar.Can.attribute.set"
+      },
+      "expect": [
+        "ok"
+      ],
+      "captures": {
+        "initial": {
+          "file": "src/Catalogs/Items/Forms/Main/Ext/Form.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Catalog.Items.Form.Main.Attribute.Scalar",
+        "ops": [
+          {
+            "op": "attribute.set",
+            "args": {
+              "values": {
+                "type": "DocumentRef"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Catalogs/Items/Forms/Main/Ext/Form.xml",
+          "kind": "sha256",
+          "eq": "$capture.initial"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Catalogs/Items/Forms/Main/Ext/Form.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/xcf/logform}Attributes/{http://v8.1c.ru/8.3/xcf/logform}Attribute[@name=\"Scalar\"][@id=\"20\"]/{http://v8.1c.ru/8.3/xcf/logform}Type/{http://v8.1c.ru/8.1/data/core}TypeSet",
+          "eq": [
+            "cfg:DocumentRef"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Items.Form.Main.Attribute.Scalar"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/type",
+          "eq": "DocumentRef"
+        }
+      ]
+    }
+  ]
+}

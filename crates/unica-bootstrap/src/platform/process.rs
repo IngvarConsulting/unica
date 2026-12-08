@@ -160,6 +160,16 @@ pub(super) fn daemon_arguments(
 pub(super) fn daemon_environment(
     command: &Command,
 ) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    let mut environment = inherited_environment(command);
+    let stripped = crate::host_workspace_environment_keys();
+    environment.retain(|(key, _)| !stripped.iter().any(|name| key.eq_ignore_ascii_case(name)));
+    environment
+}
+
+#[cfg(windows)]
+pub(super) fn inherited_environment(
+    command: &Command,
+) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
     let mut environment: Vec<_> = std::env::vars_os().collect();
     for (key, value) in command.get_envs() {
         environment.retain(|(current, _)| !current.eq_ignore_ascii_case(key));
@@ -167,8 +177,6 @@ pub(super) fn daemon_environment(
             environment.push((key.to_owned(), value.to_owned()));
         }
     }
-    let stripped = crate::host_workspace_environment_keys();
-    environment.retain(|(key, _)| !stripped.iter().any(|name| key.eq_ignore_ascii_case(name)));
     environment
 }
 

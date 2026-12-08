@@ -65,7 +65,7 @@ pub fn check_changed_descriptors(
     source_kind: SourceSetKind,
 ) -> Result<(), ApplyPlanError> {
     let changes = staged.planned_changes();
-    if changes.is_empty() {
+    if source_kind.is_external() || changes.is_empty() {
         return Ok(());
     }
     let configuration = staged

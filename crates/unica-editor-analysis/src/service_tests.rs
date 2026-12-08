@@ -7,8 +7,8 @@
 //! и акторами сама.
 
 use crate::{
-    AdmittedWorkspace, LspActor, LspModuleReads, LspWorkspaces, ModuleSourceRead, SourceSetLayout,
-    UnicaLspHost,
+    AdmittedWorkspace, LspActor, LspModuleReads, LspWorkspaces, ModuleDocument, ModuleSourceRead,
+    SourceSetLayout, UnicaLspHost,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,6 +25,8 @@ use unica_lsp_contract::protocol::{
 use unica_source_contract::workspace::WorkspaceContext;
 use unica_source_contract::{SourceFormat, SourceProfile, SourceSetKind};
 use unica_source_designer::module_layout::module_relative;
+use unica_work_control::cancellation::CancellationToken;
+use unica_work_control::provider_deadline::ProviderDeadline;
 use unica_workspace::actor::{
     ProviderRootBinding, WorkspaceActor, WorkspaceActorRegistry, WorkspaceSourceSetInput,
 };
@@ -88,7 +90,20 @@ impl DiskWorkspaces {
 }
 
 impl LspWorkspaces for DiskWorkspaces {
-    fn admit(&self, folder: &Path, _deadline: Instant) -> Option<AdmittedWorkspace> {
+    fn declaration_revision(
+        &self,
+        folder: &Path,
+        _: Instant,
+    ) -> Result<Option<[u8; 32]>, V5LspFailure> {
+        use sha2::{Digest, Sha256};
+        match fs::read(folder.join("v8project.yaml")) {
+            Ok(bytes) => Ok(Some(Sha256::digest(bytes).into())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(V5LspFailure::WorkspaceUnavailable),
+        }
+    }
+
+    fn admit(&self, folder: &Path, deadline: Instant) -> Option<AdmittedWorkspace> {
         let (actor, binding) = self.admitted(folder)?;
         Some(AdmittedWorkspace {
             source_sets: vec![SourceSetLayout {
@@ -105,6 +120,8 @@ impl LspWorkspaces for DiskWorkspaces {
             diagnostics: self.diagnostics.clone(),
             completion: self.completion.clone(),
             actor: actor as Arc<dyn LspActor>,
+            declaration_revision: self.declaration_revision(folder, deadline).ok()?,
+            source_roots_revision: [0; 32],
         })
     }
 }
@@ -117,6 +134,16 @@ struct DiskReads {
 impl LspModuleReads for DiskReads {
     fn saved(&self, source_set: &str) -> Result<Box<dyn ModuleSourceRead>, V5LspFailure> {
         self.read(SAVED_ONLY, source_set)
+    }
+
+    fn read_missing_document(
+        &self,
+        _source_set: &str,
+        _module: &ModuleDocument,
+        _deadline: ProviderDeadline,
+        _cancellation: &CancellationToken,
+    ) -> Result<String, V5LspFailure> {
+        Err(V5LspFailure::DocumentUnknown)
     }
 
     fn read(

@@ -1,5 +1,5 @@
 //! Authenticated workspace provider leases, operation lanes and session lifecycle.
-use crate::backend::{BackgroundTaskTracker, BslBackend, ServiceEnvironment};
+use crate::backend::{BackgroundTaskTracker, BslBackend, BslDiagnosticModel, ServiceEnvironment};
 use crate::protocol::{
     BslOperationDeadline, BslStopCause, PreparedBslCall, PreparedBslReply, ServiceRequest,
     ServiceRequestKind, ServiceResponse,
@@ -57,7 +57,7 @@ use std::sync::{
 };
 use std::thread;
 use std::time::{Duration, Instant};
-use unica_process::ManagedStartupChild;
+use unica_bootstrap::{spawn_workspace_child, WorkspaceChild};
 use unica_process::ProcessLog;
 use unica_source_contract::workspace::WorkspaceContext;
 use unica_work_control::cancellation::{cancelled_error, CancellationToken};
@@ -647,6 +647,15 @@ impl<'a> WorkspaceServiceManager<'a> {
         self.notify_changes(context, events, &CancellationToken::new(), None);
     }
 
+    pub fn refresh_diagnostic_sessions(&self, context: &WorkspaceContext) {
+        self.notify_existing_services(
+            context,
+            ServiceRequestKind::RefreshDiagnosticModel,
+            &CancellationToken::new(),
+            None,
+        );
+    }
+
     pub fn notify_committed_changes(
         &self,
         context: &WorkspaceContext,
@@ -664,14 +673,32 @@ impl<'a> WorkspaceServiceManager<'a> {
         cancellation: &CancellationToken,
         caller_deadline: Option<OperationDeadline>,
     ) {
-        if events.is_empty() || invalidation_wait_stopped(cancellation, caller_deadline) {
+        if !events.is_empty() {
+            self.notify_existing_services(
+                context,
+                ServiceRequestKind::Invalidate {
+                    events: events.to_vec(),
+                },
+                cancellation,
+                caller_deadline,
+            );
+        }
+    }
+
+    fn notify_existing_services(
+        &self,
+        context: &WorkspaceContext,
+        kind: ServiceRequestKind,
+        cancellation: &CancellationToken,
+        caller_deadline: Option<OperationDeadline>,
+    ) {
+        if invalidation_wait_stopped(cancellation, caller_deadline) {
             return;
         }
         let services_dir = context.cache_root.join("services");
         let Ok(entries) = fs::read_dir(services_dir) else {
             return;
         };
-        let typed_events = events.to_vec();
         let Ok(workspace_root) = normalize_path_identity(&context.workspace_root) else {
             return;
         };
@@ -702,9 +729,7 @@ impl<'a> WorkspaceServiceManager<'a> {
             }
             let request = ServiceRequest {
                 token: record.token.clone(),
-                kind: ServiceRequestKind::Invalidate {
-                    events: typed_events.clone(),
-                },
+                kind: kind.clone(),
             };
             match caller_deadline {
                 Some(deadline) => {
@@ -1781,7 +1806,7 @@ impl SystemServiceSpawner {
         // a test service binary is not the test process's build.
         let build = self.environment.core_identity();
         self.environment.verify_executable_build(&exe)?;
-        let mut command = workspace_service_command(
+        let command = workspace_service_command(
             &exe,
             identity,
             config,
@@ -1789,10 +1814,12 @@ impl SystemServiceSpawner {
             build,
             self.environment.as_ref(),
         )?;
-        stdout.attach_stdout(&mut command);
-        stderr.attach_stderr(&mut command);
-        let mut child = ManagedStartupChild::spawn_configured(command)
-            .map_err(|err| format!("failed to spawn workspace service: {err}"))?;
+        let startup_budget = deadline
+            .remaining_optional(cancellation)?
+            .unwrap_or(SERVICE_CONNECT_TIMEOUT)
+            .min(SERVICE_CONNECT_TIMEOUT);
+        let startup_deadline = Instant::now() + startup_budget;
+        let mut child = spawn_workspace_child(command, stdout, stderr, startup_deadline)?;
         let child_pid = child.id();
         let readiness: Result<WorkspaceServiceRecord, String> = (|| {
             let wait_budget = deadline
@@ -1818,7 +1845,7 @@ impl SystemServiceSpawner {
             Ok(record)
         })();
         match readiness {
-            Ok(record) => match child.detach() {
+            Ok(record) => match child.detach_before(Instant::now() + SERVICE_SPAWN_CLEANUP_WAIT) {
                 Ok(()) => Ok(record),
                 Err(error) => {
                     let cleanup = terminate_failed_workspace_service_spawn(
@@ -1828,7 +1855,7 @@ impl SystemServiceSpawner {
                         SERVICE_SPAWN_CLEANUP_WAIT,
                     );
                     match cleanup {
-                        Ok(()) => Err(error),
+                        Ok(()) => Err(error.to_string()),
                         Err(cleanup_error) => Err(format!("{error}; {cleanup_error}")),
                     }
                 }
@@ -1853,7 +1880,7 @@ impl SystemServiceSpawner {
 
 pub fn workspace_service_startup_failure(
     readiness_error: &str,
-    child: &mut ManagedStartupChild,
+    child: &mut WorkspaceChild,
     stderr_path: &Path,
 ) -> String {
     let pid = child.id();
@@ -1912,7 +1939,7 @@ pub fn read_workspace_service_stderr_tail(path: &Path) -> Result<String, String>
 }
 
 pub fn terminate_failed_workspace_service_spawn(
-    child: &mut ManagedStartupChild,
+    child: &mut WorkspaceChild,
     identity: &WorkspaceServiceIdentity,
     token: &str,
     wait_limit: Duration,
@@ -2108,6 +2135,9 @@ pub struct WorkspaceServicesState<B: BslBackend> {
     record_owner: WorkspaceServiceRecord,
     analyzer_lane: AnalyzerLane,
     analyzer: Mutex<Option<PersistentMcpSession>>,
+    composed_diagnostics: Mutex<Option<PersistentMcpSession>>,
+    diagnostic_model: Mutex<Option<BslDiagnosticModel>>,
+    diagnostics_invalidated: AtomicBool,
     analyzer_starter: Arc<BslSessionStarter>,
     bsl_backend: Arc<B>,
     /// Index maintenance outlives the read that noticed the index was stale, so
@@ -2224,6 +2254,9 @@ impl<B: BslBackend> WorkspaceServices<B> {
             record_owner: record_owner.clone(),
             analyzer_lane: AnalyzerLane::default(),
             analyzer: Mutex::new(None),
+            composed_diagnostics: Mutex::new(None),
+            diagnostic_model: Mutex::new(None),
+            diagnostics_invalidated: AtomicBool::new(false),
             analyzer_starter: Arc::new({
                 let backend = Arc::clone(&bsl_backend);
                 move |context, root, cancel| backend.start(context, root, cancel)
@@ -2569,13 +2602,17 @@ impl<B: BslBackend> WorkspaceServices<B> {
     }
 
     fn shutdown_provider_sessions(&self) -> bool {
-        let analyzer = self
-            .analyzer()
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .take();
-        if let Some(session) = analyzer {
-            self.retire_session(session);
+        for slot in [
+            self.analyzer(),
+            &self.actor.runtime_projection().0.composed_diagnostics,
+        ] {
+            if let Some(session) = slot
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .take()
+            {
+                self.retire_session(session);
+            }
         }
         let sessions_drained = self.session_teardowns().drain(SESSION_TEARDOWN_GRACE);
         #[cfg(any(test, feature = "test-support"))]
@@ -2593,12 +2630,86 @@ impl<B: BslBackend> WorkspaceServices<B> {
     fn invalidate(&self, events: &[DomainEvent]) -> ServiceResponse {
         if events.iter().any(|event| invalidates_analyzer(event.kind)) {
             self.analyzer_invalidated().store(true, Ordering::Release);
+            self.actor
+                .runtime_projection()
+                .0
+                .diagnostics_invalidated
+                .store(true, Ordering::Release);
         }
         ServiceResponse {
             ok: true,
             status: Some("invalidated".to_string()),
             ..ServiceResponse::default()
         }
+    }
+
+    /// Comes from an admitted editor on a declaration change, even for a
+    /// selected source set that will receive no more diagnostics requests.
+    fn refresh_diagnostic_model(&self) -> ServiceResponse {
+        let cancellation = CancellationToken::new();
+        let deadline = ElapsedBudgetDeadline::new(SERVICE_REQUEST_TIMEOUT);
+        let Ok(_lane) =
+            self.analyzer_lane()
+                .acquire_queued(&cancellation, Some(&deadline), false, || {})
+        else {
+            return ServiceResponse::error(
+                "diagnostic source-model refresh could not acquire the analyzer",
+            );
+        };
+        let state = self.actor.runtime_projection().0;
+        if state
+            .diagnostic_model
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_some()
+        {
+            let current = state.bsl_backend.diagnostic_model(
+                self.context(),
+                Path::new(&self.identity().source_root),
+                &mut || ServiceMcpDeadline(Some(&deadline)).check(&cancellation),
+            );
+            if let Err(error) = self.replace_diagnostic_model(
+                current.as_ref().ok().and_then(Option::as_ref),
+                &ServiceMcpDeadline(Some(&deadline)),
+                &cancellation,
+            ) {
+                return ServiceResponse::error(error);
+            }
+        }
+        ServiceResponse {
+            ok: true,
+            ..ServiceResponse::default()
+        }
+    }
+
+    /// The analyzer lane serializes model changes and the calls that use them.
+    fn replace_diagnostic_model(
+        &self,
+        current: Option<&BslDiagnosticModel>,
+        deadline: &ServiceMcpDeadline<'_>,
+        cancellation: &CancellationToken,
+    ) -> Result<(), String> {
+        let state = self.actor.runtime_projection().0;
+        let mut model = state
+            .diagnostic_model
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if model.as_ref() != current {
+            let mut session = state
+                .composed_diagnostics
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(mut old) = session.take() {
+                if let Err(error) =
+                    old.retire_for_replacement(|| deadline.replacement_poll(cancellation))
+                {
+                    *session = Some(old);
+                    return Err(error);
+                }
+            }
+            *model = current.cloned();
+        }
+        Ok(())
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -2662,12 +2773,42 @@ impl<B: BslBackend> WorkspaceServices<B> {
             Ok(binding) => binding,
             Err(error) => return ServiceResponse::error(error),
         };
-        let mut analyzer = self
-            .analyzer()
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let state = self.actor.runtime_projection().0;
+        let diagnostics = tool_name == "diagnostics"
+            && matches!(
+                tool_args.get("action").and_then(Value::as_str),
+                Some("status" | "file")
+            );
+        let model = if diagnostics {
+            match state.bsl_backend.diagnostic_model(
+                self.context(),
+                binding.source_root(),
+                &mut || call_deadline.check(cancellation),
+            ) {
+                Ok(model) => {
+                    if let Err(error) =
+                        self.replace_diagnostic_model(model.as_ref(), &call_deadline, cancellation)
+                    {
+                        return ServiceResponse::error(error);
+                    }
+                    model
+                }
+                Err(error) => {
+                    let _ = self.replace_diagnostic_model(None, &call_deadline, cancellation);
+                    return ServiceResponse::error(error);
+                }
+            }
+        } else {
+            None
+        };
+        let (slot, invalidation) = if model.is_some() {
+            (&state.composed_diagnostics, &state.diagnostics_invalidated)
+        } else {
+            (self.analyzer(), self.analyzer_invalidated())
+        };
+        let mut analyzer = slot.lock().unwrap_or_else(|error| error.into_inner());
         let mut stale_session = None;
-        let invalidated = self.analyzer_invalidated().swap(false, Ordering::AcqRel);
+        let invalidated = invalidation.swap(false, Ordering::AcqRel);
         if invalidated {
             stale_session = analyzer.take();
         }
@@ -2683,31 +2824,29 @@ impl<B: BslBackend> WorkspaceServices<B> {
             if invalidated {
                 let retirement = stale_session
                     .retire_for_replacement(|| call_deadline.replacement_poll(cancellation));
-                analyzer = self
-                    .analyzer()
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner());
+                analyzer = slot.lock().unwrap_or_else(|error| error.into_inner());
                 if let Err(error) = retirement {
                     *analyzer = Some(stale_session);
-                    self.analyzer_invalidated().store(true, Ordering::Release);
+                    invalidation.store(true, Ordering::Release);
                     return ServiceResponse::error(error);
                 }
             } else {
                 self.retire_session(stale_session);
-                analyzer = self
-                    .analyzer()
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner());
+                analyzer = slot.lock().unwrap_or_else(|error| error.into_inner());
             }
         }
         let result = self.actor.read(&binding, |source_root| {
             call_deadline.check(cancellation)?;
             if analyzer.is_none() {
-                *analyzer = Some((self.analyzer_starter())(
-                    self.context(),
-                    source_root,
-                    cancellation,
-                )?);
+                *analyzer = Some(match &model {
+                    Some(model) => state.bsl_backend.start_diagnostics(
+                        self.context(),
+                        source_root,
+                        model,
+                        cancellation,
+                    )?,
+                    None => (self.analyzer_starter())(self.context(), source_root, cancellation)?,
+                });
             }
             call_deadline.check(cancellation)?;
             #[cfg(any(test, feature = "test-support"))]
@@ -2734,6 +2873,18 @@ impl<B: BslBackend> WorkspaceServices<B> {
                     cancellation,
                 )
         });
+        if diagnostics && result.is_ok() {
+            let current = state.bsl_backend.diagnostic_model(
+                self.context(),
+                binding.source_root(),
+                &mut || call_deadline.check(cancellation),
+            );
+            if current.as_ref() != Ok(&model) {
+                drop(analyzer);
+                let _ = self.replace_diagnostic_model(None, &call_deadline, cancellation);
+                return ServiceResponse::error("diagnostic source graph changed during analysis");
+            }
+        }
         match result {
             Ok(output) => ServiceResponse {
                 ok: true,
@@ -3745,6 +3896,9 @@ pub fn handle_workspace_service_request<B: BslBackend>(
                 }
             }
             write_service_response(stream, &response, false)?;
+        }
+        ServiceRequestKind::RefreshDiagnosticModel => {
+            write_service_response(stream, &runtime.refresh_diagnostic_model(), false)?;
         }
         ServiceRequestKind::Shutdown => {
             write_service_response(stream, &runtime.begin_shutdown(), false)?;

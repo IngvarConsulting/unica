@@ -293,7 +293,7 @@ impl PreparedWorkspaceInspection {
         if let Some(state) = continuation.as_deref_mut() {
             state.reset_progress();
         }
-        let result = bootstrap_result(
+        let mut result = bootstrap_result(
             context,
             source_map,
             infobase,
@@ -301,6 +301,13 @@ impl PreparedWorkspaceInspection {
             &cancellation,
             continuation.as_deref_mut(),
         );
+        if self.question == RootQuestion::Facts && config_present && result.ok {
+            super::v13_dependencies::add_workspace_dependencies(
+                context,
+                &mut result,
+                &cancellation,
+            );
+        }
         check_cancellation(&cancellation)?;
         Ok(result)
     }
@@ -1610,6 +1617,8 @@ mod medium_tests {
             effective_source_root: None,
             source_selection_error: None,
             configured_format_raw: None,
+            declaration_revision: None,
+            declared_dependencies: Vec::new(),
         };
 
         let recipe = project_config_recipe(&source_map).unwrap();
@@ -1637,6 +1646,8 @@ mod medium_tests {
             effective_source_root: Some("src".to_string()),
             source_selection_error: None,
             configured_format_raw: None,
+            declaration_revision: None,
+            declared_dependencies: Vec::new(),
         };
 
         let parsed: serde_yaml::Value =

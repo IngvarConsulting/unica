@@ -432,22 +432,88 @@ impl<'a> BslAnalyzerMcpAdapter<'a> {
             .resolve_source_root(context, args.get("sourceDir").and_then(Value::as_str))?
             .path;
         let mut normalized_args = diagnostics_analyze_args(args);
-        // Keep the full configuration root for metadata and cross-module facts.
-        // A JSON file preserves commas and spaces in physical module paths.
-        let _scope_file = if let Some(module) = module {
-            if !module.is_absolute() {
+        let explicit_config = normalized_args
+            .get("config")
+            .and_then(Value::as_str)
+            .map(|path| {
+                let path = PathBuf::from(path);
+                if path.is_absolute() {
+                    path
+                } else {
+                    context.cwd.join(path)
+                }
+            });
+        let mut check_cancelled = || {
+            if cancellation.is_cancelled() {
+                Err(unica_work_control::cancellation::cancelled_error(
+                    "diagnostic source graph stopped",
+                ))
+            } else {
+                Ok(())
+            }
+        };
+        let resolved_model = if dry_run {
+            None
+        } else {
+            self.environment
+                .diagnostic_model(context, &source_dir, &mut check_cancelled)?
+        };
+        let filter_limits = || {
+            crate::filters::cli_filter_errors_with_scope(
+                &source_dir,
+                explicit_config.as_deref(),
+                module.is_some(),
+                resolved_model.is_some(),
+            )
+        };
+        let mut filter_errors = filter_limits();
+        // A caller's existing whole-root diff or an unknown configuration must
+        // not be replaced by a wider scope. Keep its existing incomplete result.
+        let model = resolved_model.as_ref().filter(|_| {
+            module.is_some()
+                || !filter_errors.iter().any(|error| {
+                    matches!(
+                        error.code.as_str(),
+                        "analysis_scope_unproven" | "analysis_config_unproven"
+                    )
+                })
+        });
+        // The engine may read dependencies for facts. A JSON scope keeps output
+        // in the selected files and preserves commas and spaces in paths.
+        let paths = match module {
+            Some(module) if module.is_absolute() => Some(vec![module.to_path_buf()]),
+            Some(_) => {
                 return Err("diagnostics module path must be absolute"
                     .to_string()
-                    .into());
+                    .into())
             }
-            let module = module
-                .to_str()
-                .ok_or_else(|| "diagnostics module path must be UTF-8".to_string())?;
+            None if model.is_some() => Some(diagnostic_module_paths(&source_dir, cancellation)?),
+            None => None,
+        };
+        let _scope_file = if let Some(paths) = &paths {
+            use unica_workspace::paths::path_starts_with_host_root;
             let scratch_root = normalize_path_identity(&std::env::temp_dir())?;
-            if scratch_root.starts_with(normalize_path_identity(&source_dir)?) {
+            let indexed_root_contains =
+                |root: &Path| path_starts_with_host_root(&scratch_root, root);
+            if indexed_root_contains(&normalize_path_identity(&source_dir)?)
+                || model.is_some_and(|model| {
+                    indexed_root_contains(&model.configuration)
+                        || model
+                            .extensions
+                            .iter()
+                            .any(|set| indexed_root_contains(&set.root))
+                })
+            {
                 return Err("diagnostics scope file would be inside source root"
                     .to_string()
                     .into());
+            }
+            let mut files = Map::new();
+            for path in paths {
+                let path = path
+                    .to_str()
+                    .ok_or_else(|| "diagnostics module path must be UTF-8".to_string())?;
+                files.insert(path.to_owned(), json!({"hunks": null}));
             }
             let mut scope = tempfile::NamedTempFile::new_in(scratch_root)
                 .map_err(|_| "cannot create diagnostics scope file".to_string())?;
@@ -456,7 +522,7 @@ impl<'a> BslAnalyzerMcpAdapter<'a> {
                 &json!({
                     "base_ref": "unica-check",
                     "head_ref": "current",
-                    "files": {module: {"hunks": null}},
+                    "files": files,
                 }),
             )
             .map_err(|_| "cannot write diagnostics scope file".to_string())?;
@@ -504,30 +570,18 @@ impl<'a> BslAnalyzerMcpAdapter<'a> {
 
         let mut process_args = vec!["analyze".to_string()];
         process_args.extend(execution_args);
-        let mut parser = match module {
-            Some(module) => DiagnosticsJsonlParser::for_module(&source_dir, module)?,
-            None => DiagnosticsJsonlParser::new(&source_dir)?,
+        if let Some(model) = model {
+            process_args.extend(crate::session::diagnostic_arguments(model)?);
+        }
+        let mut parser = match (module, &paths) {
+            (Some(module), _) => DiagnosticsJsonlParser::for_module(&source_dir, module)?,
+            (None, Some(files)) => DiagnosticsJsonlParser::for_files(&source_dir, files)?,
+            (None, None) => DiagnosticsJsonlParser::new(&source_dir)?,
         };
         let mut consume = |line_number, bytes: &[u8]| {
             parser.push_line(line_number, bytes);
             StreamControl::Continue
         };
-        let explicit_config = normalized_args
-            .get("config")
-            .and_then(Value::as_str)
-            .map(|path| {
-                let path = PathBuf::from(path);
-                if path.is_absolute() {
-                    path
-                } else {
-                    context.cwd.join(path)
-                }
-            });
-        let mut filter_errors = crate::filters::cli_filter_errors(
-            &source_dir,
-            explicit_config.as_deref(),
-            module.is_some(),
-        );
         let started = std::time::Instant::now();
         let output = self
             .process_runner
@@ -562,6 +616,17 @@ impl<'a> BslAnalyzerMcpAdapter<'a> {
                     error,
                 ),
             })?;
+        if !output.cancelled
+            && !output.timed_out
+            && self
+                .environment
+                .diagnostic_model(context, &source_dir, &mut check_cancelled)?
+                != resolved_model
+        {
+            return Err("diagnostic source graph changed during analysis"
+                .to_string()
+                .into());
+        }
         if let Some((line_number, reason)) = &output.line_error {
             use unica_diagnostics::stream_error::StreamErrorKind;
             let kind = if reason == STREAM_LINE_TOO_LONG_ERROR {
@@ -643,11 +708,7 @@ impl<'a> BslAnalyzerMcpAdapter<'a> {
         let mut batch = parser.finish();
         // A removed filter must not hide that it may have applied while the
         // process ran; conversely a newly observed filter is also unproven.
-        for error in crate::filters::cli_filter_errors(
-            &source_dir,
-            explicit_config.as_deref(),
-            module.is_some(),
-        ) {
+        for error in filter_limits() {
             if !filter_errors.iter().any(|before| before.code == error.code) {
                 filter_errors.push(error);
             }
@@ -737,6 +798,62 @@ fn provider_unavailable_outcome(tool_name: &str, error: String) -> BslAnalyzerOu
 /// the deadline starts before the provider worker does, so truncating would
 /// push the documented minimum of 30 seconds out of the accepted band and drop
 /// the caller budget entirely.
+fn diagnostic_module_paths(
+    root: &Path,
+    cancellation: &CancellationToken,
+) -> Result<Vec<PathBuf>, String> {
+    use unica_source_contract::read::SecureTreeCaptureLimits;
+    use unica_workspace::read::visit_root_relative_regular_files;
+
+    let root = normalize_path_identity(root)?;
+    let mut modules = Vec::new();
+    visit_root_relative_regular_files(
+        &root,
+        Path::new(""),
+        SecureTreeCaptureLimits {
+            maximum_depth: usize::MAX,
+        },
+        |directory| {
+            // Each independently dumped configuration has its own root marker.
+            // Such a nested source set is not a module of the selected set.
+            !directory
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| matches!(name, ".git" | ".build"))
+                && !root.join(directory).join("Configuration.xml").is_file()
+        },
+        |file| {
+            file.extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| {
+                    extension.eq_ignore_ascii_case("bsl") || extension.eq_ignore_ascii_case("os")
+                })
+        },
+        |file| {
+            modules.push(root.join(file.logical_path));
+            Ok(())
+        },
+        || {
+            if cancellation.is_cancelled() {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "diagnostics scope stopped",
+                ))
+            } else {
+                Ok(())
+            }
+        },
+    )
+    .map_err(|_| {
+        if cancellation.is_cancelled() {
+            unica_work_control::cancellation::cancelled_error("diagnostics scope stopped")
+        } else {
+            "cannot establish the diagnostic source scope".into()
+        }
+    })?;
+    Ok(modules)
+}
+
 fn analyzer_analyze_timeout_seconds(timeout: Duration) -> u64 {
     let seconds = timeout.as_secs() + u64::from(timeout.subsec_nanos() > 0);
     seconds.clamp(

@@ -7,6 +7,9 @@ use crate::infrastructure::event_views::{
     project_property_event_implementation,
     resolve_property_event_source as refine_property_event_source,
 };
+use crate::infrastructure::external_artifact_inventory::{
+    has_literal_managed_form_format, is_managed_form_descriptor, staged_write_owner,
+};
 use unica_bindings::events::{
     project_platform_event_implementation, property_call_type, require_plannable_state,
     require_postcondition, EventProjectionError, EventProjectionErrorKind,
@@ -18,13 +21,17 @@ use unica_forms_designer::codec::parse_form_event_evidence_xml;
 use unica_forms_designer::event_patch::patch_form_event;
 use unica_metadata::event_input::EventImplementArgs;
 
+use std::path::{Path, PathBuf};
+use unica_address::source_target::MetadataAddress;
 use unica_source_contract::events::{DomainEvent, DomainEventKind};
 use unica_source_contract::proposal::{
-    ApplyPlanError, ApplyPlanErrorKind, ApplyProposal, ApplyStagingError, PlannedApplyEffects,
+    ApplyPlanError, ApplyPlanErrorKind, ApplyProposal, ApplySourceAuthority, ApplyStagingError,
+    PlannedApplyEffects,
 };
 use unica_source_contract::SourceSetKind;
-use unica_source_designer::event_owner::prove_owner_plan;
-use unica_source_designer::owner::owner_evidence_plan;
+use unica_source_designer::event_owner::{prove_observed_owner_plan, prove_owner_plan};
+use unica_source_designer::external_artifact::ExternalArtifactBinding;
+use unica_source_designer::owner::{owner_evidence_plan, EventOwnerEvidencePlan};
 
 fn invalid_source(message: impl Into<String>) -> ApplyPlanError {
     ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
@@ -36,11 +43,44 @@ fn effect(kind: DomainEventKind, artifact: impl Into<String>) -> DomainEvent {
 
 pub(crate) fn plan_event_implement_batch(
     staged: &mut ApplyProposal<'_>,
+    authority: &unica_workspace::actor::EventApplyAuthority<'_>,
+    operations: &[EventImplementArgs],
+    first_index: usize,
+) -> Result<PlannedApplyEffects, ApplyPlanError> {
+    let source_authority: &dyn ApplySourceAuthority = authority;
+    if !source_authority.owns_staged_state(staged) {
+        return Err(ApplyPlanError::new(
+            ApplyPlanErrorKind::InvalidState,
+            "event planning authority does not own the staged source",
+        ));
+    }
+    let profile =
+        crate::domain::source_capabilities::bsl_profile_for_source(authority.source_profile())
+            .ok_or_else(|| {
+                provider_unavailable("event planning requires an exact Platform XML profile")
+            })?;
+    plan_events_in_source(
+        staged,
+        authority.source_set_name(),
+        authority.source_kind(),
+        profile,
+        operations,
+        first_index,
+        authority
+            .source_kind()
+            .is_external()
+            .then_some(source_authority),
+    )
+}
+
+fn plan_events_in_source(
+    staged: &mut ApplyProposal<'_>,
     source_set: &str,
     source_set_kind: SourceSetKind,
     profile: PlatformProfile,
     operations: &[EventImplementArgs],
     first_index: usize,
+    external_authority: Option<&dyn ApplySourceAuthority>,
 ) -> Result<PlannedApplyEffects, ApplyPlanError> {
     let mut effects = PlannedApplyEffects::default();
     for (offset, operation) in operations.iter().enumerate() {
@@ -51,6 +91,7 @@ pub(crate) fn plan_event_implement_batch(
             source_set_kind,
             profile,
             operation,
+            external_authority,
         )
         .map_err(|error| {
             if error.path().is_some() {
@@ -70,6 +111,7 @@ fn plan_one_event(
     source_set_kind: SourceSetKind,
     profile: PlatformProfile,
     args: &EventImplementArgs,
+    external_authority: Option<&dyn ApplySourceAuthority>,
 ) -> Result<(), ApplyPlanError> {
     if profile.module_prefix_capability(&args.at).is_some() {
         let source = resolve_event_source(source_set, source_set_kind, profile, &args.at)
@@ -91,8 +133,16 @@ fn plan_one_event(
             &source.descriptor_requirements,
         )
         .map_err(|error| provider_unavailable(error.to_string()))?;
-        prove_owner_plan(staged, &owner_plan)?;
-        let module_before = staged.read(&source.module_relative).map_err(staging)?;
+        let external_owner = prove_event_owner(
+            staged,
+            external_authority,
+            &source.module_target,
+            owner_plan,
+            &args.at.to_string(),
+        )?;
+        let module_relative =
+            event_payload_path(staged, external_owner.as_ref(), &source.module_relative)?;
+        let module_before = staged.read(&module_relative).map_err(staging)?;
         let module_text = optional_utf8_module(module_before.as_deref())?;
         let capability = profile
             .module_capability(&source.module_at)
@@ -134,13 +184,13 @@ fn plan_one_event(
         require_postcondition(&shape, &post, None)?;
         stage_postimage(
             staged,
-            &source.module_relative,
+            &module_relative,
             module_before.as_deref(),
             module_after,
         )?;
         effects.append_at(
             effect(DomainEventKind::ModuleChanged, source.module_at.to_string()),
-            vec![source.module_relative.clone()],
+            vec![module_relative],
         );
         return Ok(());
     }
@@ -148,16 +198,51 @@ fn plan_one_event(
     let unresolved =
         resolve_event_source_for_form_evidence(source_set, source_set_kind, profile, &args.at)
             .map_err(|error| provider_unavailable(error.to_string()))?;
-    prove_owner_plan(staged, &unresolved.owner_evidence)?;
+    let external_owner = prove_event_owner(
+        staged,
+        external_authority,
+        &unresolved.form_target,
+        unresolved.owner_evidence,
+        &args.at.to_string(),
+    )?;
+    let form_relative = event_payload_path(
+        staged,
+        external_owner.as_ref(),
+        &unresolved.form_xml_relative,
+    )?;
+    let module_relative =
+        event_payload_path(staged, external_owner.as_ref(), &unresolved.module_relative)?;
     let form_before = staged
-        .read(&unresolved.form_xml_relative)
+        .read(&form_relative)
         .map_err(staging)?
         .ok_or_else(|| ApplyPlanError::new(ApplyPlanErrorKind::NotFound, "Form.xml is absent"))?;
+    if let Some(authority) = external_authority {
+        let wrapper = unresolved
+            .descriptor_requirements
+            .last()
+            .ok_or_else(|| invalid_source("external form has no descriptor"))?;
+        let wrapper = event_payload_path(staged, external_owner.as_ref(), wrapper)?;
+        if !staged
+            .read(&wrapper)
+            .map_err(staging)?
+            .is_some_and(|bytes| is_managed_form_descriptor(&bytes))
+        {
+            return Err(invalid_source(
+                "external event requires a managed form descriptor",
+            ));
+        }
+        let format = authority.expected_format();
+        if !has_literal_managed_form_format(&form_relative, &form_before, format) {
+            return Err(invalid_source(format!(
+                "external managed form must use literal XML format {format}"
+            )));
+        }
+    }
     let form_text = utf8_source(&form_before, "Form.xml")?;
     let source =
         refine_property_event_source(source_set, source_set_kind, profile, &args.at, form_text)
             .map_err(projection_error)?;
-    let module_before = staged.read(&source.module_relative).map_err(staging)?;
+    let module_before = staged.read(&module_relative).map_err(staging)?;
     let module_text = optional_utf8_module(module_before.as_deref())?;
     let shape = project_property_event_implementation(&source, form_text, module_text.as_deref())
         .map_err(projection_error)?;
@@ -206,26 +291,60 @@ fn plan_one_event(
 
     if form_after != form_before {
         staged
-            .replace(&source.form_xml_relative, &form_before, form_after)
+            .replace(&form_relative, &form_before, form_after)
             .map_err(staging)?;
     }
     stage_postimage(
         staged,
-        &source.module_relative,
+        &module_relative,
         module_before.as_deref(),
         module_after,
     )?;
     if shape.projection.state == EventState::Available {
         effects.append_at(
             effect(DomainEventKind::FormChanged, source.form_at.to_string()),
-            vec![source.form_xml_relative.clone()],
+            vec![form_relative],
         );
     }
     effects.append_at(
         effect(DomainEventKind::ModuleChanged, source.module_at.to_string()),
-        vec![source.module_relative.clone()],
+        vec![module_relative],
     );
     Ok(())
+}
+
+fn prove_event_owner(
+    staged: &mut ApplyProposal<'_>,
+    authority: Option<&dyn ApplySourceAuthority>,
+    target: &MetadataAddress,
+    plan: EventOwnerEvidencePlan,
+    at: &str,
+) -> Result<Option<ExternalArtifactBinding>, ApplyPlanError> {
+    let Some(authority) = authority else {
+        prove_owner_plan(staged, &plan)?;
+        return Ok(None);
+    };
+    let owner = staged_write_owner(staged, authority, target, at)?;
+    let plan = owner.physical_owner_plan(plan).map_err(invalid_source)?;
+    prove_observed_owner_plan(
+        &plan,
+        Some(authority.expected_format()),
+        |relative| staged.read(relative).map_err(staging),
+        |error| error,
+    )?;
+    Ok(Some(owner))
+}
+
+fn event_payload_path(
+    staged: &mut ApplyProposal<'_>,
+    owner: Option<&ExternalArtifactBinding>,
+    relative: &Path,
+) -> Result<PathBuf, ApplyPlanError> {
+    let Some(owner) = owner else {
+        return Ok(relative.to_path_buf());
+    };
+    let physical = owner.physical_path(relative).map_err(invalid_source)?;
+    staged.retained_relative_path(&physical).map_err(staging)
 }
 
 fn stage_postimage(
@@ -289,13 +408,14 @@ pub(crate) fn plan_event_implement_batch_owned_for_test(
     ),
     ApplyPlanError,
 > {
-    let effects = plan_event_implement_batch(
+    let effects = plan_events_in_source(
         &mut staged.proposal(),
         source_set,
         source_set_kind,
         profile,
         operations,
         0,
+        None,
     )?;
     Ok((staged, effects))
 }

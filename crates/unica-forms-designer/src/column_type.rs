@@ -81,7 +81,7 @@ fn with_namespaces(body: &str) -> String {
 
 fn emit(type_name: &str) -> Result<String, ColumnTypeError> {
     if type_name.trim().is_empty() {
-        return Err(invalid("column type must not be empty"));
+        return Err(invalid("form member type must not be empty"));
     }
     let mut lines = Vec::new();
     crate::codec::emit_form_type(&mut lines, type_name, "").map_err(invalid)?;
@@ -199,7 +199,7 @@ fn supported_shape(node: Node<'_, '_>) -> Result<Vec<String>, ColumnTypeError> {
     let emitted_doc = Document::parse(&emitted).map_err(|error| invalid(error.to_string()))?;
     let (_, emitted_shape) = canonical_type(emitted_doc.root_element())?;
     if shape != emitted_shape {
-        return Err(invalid("existing column type cannot be rewritten without losing unsupported content or qualifiers"));
+        return Err(invalid("existing form member type cannot be rewritten without losing unsupported content or qualifiers"));
     }
     Ok(shape)
 }
@@ -262,10 +262,20 @@ pub(crate) fn observed_parent_type(column: Node<'_, '_>) -> Option<String> {
     Some(crate::codec::form_format_type(document.root_element()))
 }
 
-pub(crate) fn apply(
+#[cfg(test)]
+fn apply(
     xml: &mut String,
     attribute: &str,
     column: &str,
+    type_name: &str,
+) -> Result<(), ColumnTypeError> {
+    apply_to_member(xml, attribute, Some(column), type_name)
+}
+
+pub(crate) fn apply_to_member(
+    xml: &mut String,
+    attribute: &str,
+    column: Option<&str>,
     type_name: &str,
 ) -> Result<(), ColumnTypeError> {
     let replacement = emit(type_name)?;
@@ -282,18 +292,29 @@ pub(crate) fn apply(
     let attributes = container(root, "Attributes")?;
     let attribute_node = named(attributes, "Attribute", attribute)?;
     let attribute_type = child(attribute_node, "Type")?;
-    let shape = supported_shape(attribute_type)?;
-    if shape != vec!["<v8:Type>v8:ValueTable</v8:Type>".to_string()] {
-        return Err(invalid(
-            "column type changes require a ValueTable attribute",
-        ));
-    }
-    let columns = container(attribute_node, "Columns")?;
-    let column_node = named(columns, "Column", column)?;
-    let old_type = child(column_node, "Type")?;
+    let old_type = if let Some(column) = column {
+        if supported_shape(attribute_type)? != ["<v8:Type>v8:ValueTable</v8:Type>"] {
+            return Err(invalid(
+                "column type changes require a ValueTable attribute",
+            ));
+        }
+        let columns = container(attribute_node, "Columns")?;
+        child(named(columns, "Column", column)?, "Type")?
+    } else {
+        attribute_type
+    };
     let old_shape = supported_shape(old_type)?;
     if old_shape == new_shape {
         return Ok(());
+    }
+    if column.is_none()
+        && attribute_node.children().any(|child| {
+            child.has_tag_name((FORM, "Columns")) && child.children().any(|node| node.is_element())
+        })
+    {
+        return Err(invalid(
+            "cannot change the type of an attribute with data columns",
+        ));
     }
     let range = old_type.range();
     let eol = if source.contains("\r\n") {
@@ -356,6 +377,19 @@ mod tests {
                 .iter()
                 .all(|column| column.parent_type.is_none()));
         }
+    }
+
+    #[test]
+    fn changes_attribute_to_document_ref_without_touching_its_id_or_binding() {
+        let old = emit("string(10)").unwrap();
+        let before = format!(
+            r#"<Form xmlns="{FORM}"><ChildItems><InputField name="Field" id="7"><DataPath>Probe</DataPath></InputField></ChildItems><Attributes><Attribute name="Probe" id="3">{old}<SavedData>true</SavedData></Attribute><Attribute name="Other" id="4">{old}</Attribute></Attributes></Form>"#
+        );
+        let mut after = before.clone();
+        apply_to_member(&mut after, "Probe", None, "DocumentRef").unwrap();
+        let new = emit("DocumentRef").unwrap();
+        assert!(new.contains("<v8:TypeSet>cfg:DocumentRef</v8:TypeSet>"));
+        assert_eq!(after, before.replacen(&old, &new, 1));
     }
 
     #[test]
