@@ -581,6 +581,30 @@ pub fn seeded_uuid(seed: &str) -> String {
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     uuid::Uuid::from_bytes(bytes).to_string()
 }
+/// A repeated top-level creation keeps its public refusal and identifies the
+/// occupied object for callers that distinguish it from other invalid states.
+pub fn require_new_metadata_descriptor(
+    staged: &mut ApplyProposal<'_>,
+    descriptor: &std::path::Path,
+    kind: &str,
+    name: &str,
+    name_path: &str,
+) -> Result<(), ApplyPlanError> {
+    if staged
+        .read(descriptor)
+        .map_err(|error| ApplyPlanError::staging(error, name_path.to_string()))?
+        .is_some()
+    {
+        let message = format!("metadata object `{kind}.{name}` already exists");
+        return Err(ApplyPlanError::new(ApplyPlanErrorKind::InvalidState, message.clone())
+            .at_path(name_path)
+            .with_diagnostics(vec![serde_json::json!({
+                "code": "already_exists", "severity": "error", "message": message, "at": name_path
+            })]));
+    }
+    Ok(())
+}
+
 pub fn stage_new_file(
     staged: &mut ApplyProposal<'_>,
     relative: &std::path::Path,

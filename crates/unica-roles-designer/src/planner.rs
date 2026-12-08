@@ -594,6 +594,13 @@ pub fn stage_role_plan(
             );
             let mut touched = Vec::new();
             let descriptor_relative = PathBuf::from("Roles").join(format!("{name}.xml"));
+            unica_source_designer::registration::require_new_metadata_descriptor(
+                staged,
+                &descriptor_relative,
+                "Role",
+                name,
+                &name_path,
+            )?;
             unica_source_designer::registration::stage_new_file(
                 staged,
                 &descriptor_relative,

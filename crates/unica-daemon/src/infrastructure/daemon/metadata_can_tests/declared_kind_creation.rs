@@ -687,6 +687,8 @@ fn filter_criterion_create_matches_native_descriptors_in_each_writable_format() 
         );
         assert!(!duplicate.ok, "{duplicate:?}");
         assert_eq!(duplicate.diagnostics[0]["code"], "invalid_state");
+        assert_eq!(duplicate.diagnostics[1]["code"], "already_exists");
+        assert_eq!(duplicate.diagnostics[1]["at"], "ops[0].args.values.name");
         assert_eq!(
             unica_workspace::test_support::tree_snapshot(&fixture.source),
             after
@@ -826,4 +828,71 @@ fn filter_criterion_create_refuses_missing_wrong_and_stale_reference_descriptors
             "{fault}"
         );
     }
+}
+
+#[test]
+fn repeated_root_creation_names_the_occupied_object_for_every_native_kind_in_scope() {
+    const MD: &str = "http://v8.1c.ru/8.3/MDClasses";
+    let fixture = Fixture::blank();
+    copy_image(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/formats/platform_xml/2.22/all_kinds/src"),
+        &fixture.source,
+    );
+    let runtime = runtime();
+    let xml = std::fs::read_to_string(fixture.source.join("Configuration.xml")).unwrap();
+    let configuration = roxmltree::Document::parse(xml.trim_start_matches('\u{feff}')).unwrap();
+    let registrations = configuration
+        .root_element()
+        .first_element_child()
+        .unwrap()
+        .children()
+        .find(|node| node.has_tag_name((MD, "ChildObjects")))
+        .unwrap();
+    let mut kinds = BTreeMap::new();
+    for child in registrations.children().filter(|node| node.is_element()) {
+        let kind = child.tag_name().name();
+        if kind != "ExternalDataSource" {
+            kinds.entry(kind).or_insert_with(|| child.text().unwrap());
+        }
+    }
+    assert_eq!(kinds.len(), 48);
+    let before = unica_workspace::test_support::tree_snapshot(&fixture.source);
+    for (kind, name) in kinds {
+        let mut values = json!({"name":name});
+        let operation = match kind {
+            "Role" => "role.create",
+            "Subsystem" => "subsystem.create",
+            _ => {
+                values["kind"] = json!(kind);
+                if kind == "FilterCriterion" {
+                    values["type"] = json!({"variants":[{"kind":"boolean"}]});
+                }
+                if kind == "XDTOPackage" {
+                    values["namespace"] = json!("urn:unica:duplicate");
+                }
+                "object.create"
+            }
+        };
+        let refused = call(
+            &runtime,
+            &fixture,
+            ToolIdentity::Apply,
+            json!({"at":"main:Configuration","ops":[{"op":operation,"args":{"values":values}}]}),
+        );
+        assert!(!refused.ok, "{kind}: {refused:?}");
+        assert_eq!(
+            refused.diagnostics[0]["code"], "invalid_state",
+            "{kind}: {refused:?}"
+        );
+        assert_eq!(refused.diagnostics[1]["code"], "already_exists", "{kind}");
+        assert_eq!(
+            refused.diagnostics[1]["at"], "ops[0].args.values.name",
+            "{kind}"
+        );
+    }
+    assert_eq!(
+        unica_workspace::test_support::tree_snapshot(&fixture.source),
+        before
+    );
 }

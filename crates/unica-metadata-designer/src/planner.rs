@@ -943,6 +943,15 @@ pub fn stage_object_create<R: MetadataPlanningRead>(
         .at_path(format!("ops[{op_index}].args.values.kind")));
     }
     reader.with_creation_source(op_index, &mut |source| {
+        let descriptor_relative =
+            PathBuf::from(creatable_layout(kind).directory).join(format!("{name}.xml"));
+        unica_source_designer::registration::require_new_metadata_descriptor(
+            staged,
+            &descriptor_relative,
+            kind.as_str(),
+            name,
+            &format!("ops[{op_index}].args.values.name"),
+        )?;
         if let Some(metadata_type) = metadata_type {
             prove_creation_type_references(
                 staged,
@@ -999,18 +1008,6 @@ pub fn stage_object_create<R: MetadataPlanningRead>(
         )
         .map_err(|failure| meta_failure_to_plan_error(failure, op_index))?;
         let owner_relative = staged_relative(root, source.owner_path, op_index)?;
-        let descriptor_relative =
-            PathBuf::from(creatable_layout(kind).directory).join(format!("{name}.xml"));
-        let existing = staged.read(&descriptor_relative).map_err(|error| {
-            ApplyPlanError::staging(error, format!("ops[{op_index}].args.values.name"))
-        })?;
-        if existing.is_some() {
-            return Err(ApplyPlanError::new(
-                ApplyPlanErrorKind::InvalidState,
-                format!("metadata object `{}.{name}` already exists", kind.as_str()),
-            )
-            .at_path(format!("ops[{op_index}].args.values.name")));
-        }
         let mut touched = Vec::new();
         for file in &post_image.files {
             let relative = file.relative_path.clone();
