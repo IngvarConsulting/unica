@@ -56,6 +56,115 @@ fn region_links_only_to_direct_children_and_unambiguous_methods() {
     );
 }
 
+/// rule: INV.SOURCE.MODULE-COMPILATION-AND-BODY
+/// rule: INV.WIRE.SOURCE-TEXT-RESPONSE-BUDGET
+#[test]
+fn region_body_uses_the_absolute_window_for_budget_refusals() {
+    let fixture = RealReaderFixture::new();
+    let module = fixture
+        .source
+        .join("CommonModules/РеактивныйСервер/Ext/Module.bsl");
+    let line = format!("// {}\r\n", "Пример".repeat(60));
+    let region = format!(
+        "#Область Вложенная\r\n{}#КонецОбласти\r\n",
+        line.repeat(128)
+    );
+    let source = format!(
+        "// Перед областью\r\n#Область Внешняя\r\n{region}#КонецОбласти\r\n// После области\r\n"
+    );
+    fs::write(&module, &source).unwrap();
+    let service = fixture.view_service();
+    let base = "main:CommonModule.РеактивныйСервер";
+    let area = format!("{base}.Region.Внешняя.Region.Вложенная");
+    let at = format!("{area}.Body");
+    let read = |at: &str| service.view(ViewRequest::new(at).unwrap());
+
+    let result = read(&at);
+    assert_eq!(result.diagnostics[0]["code"], "result_too_large");
+    assert!(result.source_text.is_none());
+    let budget = unica_bootstrap::DEFAULT_RESPONSE_BUDGET;
+    let limited = unica_execution_contract::source_text_budget::apply_response_budget(
+        &result,
+        budget,
+        unica_bootstrap::MAX_RESPONSE_BUDGET,
+    );
+    assert_eq!(limited.diagnostics[0]["code"], "result_too_large");
+    assert!(limited.source_text.is_none());
+    assert_eq!(limited.next[1]["args"]["at"], area);
+    assert_eq!(limited.next[2]["args"]["at"], format!("{base}.Region"));
+    assert_eq!(limited.next[3]["args"]["at"], format!("{base}.Method"));
+
+    let first = limited.next[0]["args"]["at"].as_str().unwrap();
+    let range = QualifiedAddress::parse(first)
+        .unwrap()
+        .line_range()
+        .unwrap();
+    assert_eq!(range.from, 3);
+    assert!((3..132).contains(&range.to));
+    assert!(first.starts_with(&format!("{at}#L3-L")));
+    let page = read(first);
+    assert!(page.ok, "{:?}", page.diagnostics);
+    let expected = source
+        .split_inclusive('\n')
+        .skip(range.from - 1)
+        .take(range.to - range.from + 1)
+        .collect::<String>();
+    assert_eq!(page.source_text.as_deref(), Some(expected.as_str()));
+    assert!(
+        unica_execution_contract::source_text_budget::apply_response_budget(
+            &page,
+            budget,
+            unica_bootstrap::MAX_RESPONSE_BUDGET,
+        )
+        .ok
+    );
+    let next_larger = read(&format!("{at}#L3-L{}", range.to + 1));
+    assert!(
+        !unica_execution_contract::source_text_budget::apply_response_budget(
+            &next_larger,
+            budget,
+            unica_bootstrap::MAX_RESPONSE_BUDGET,
+        )
+        .ok
+    );
+}
+
+/// rule: INV.SOURCE.MODULE-COMPILATION-AND-BODY
+#[test]
+fn region_body_tracks_current_source_and_does_not_invent_an_unclosed_end() {
+    let fixture = RealReaderFixture::new();
+    let module = fixture
+        .source
+        .join("CommonModules/РеактивныйСервер/Ext/Module.bsl");
+    let base = "main:CommonModule.РеактивныйСервер";
+    let at = format!("{base}.Region.Area.Body");
+    // Each public call opens a fresh source observation.
+    let read = |at: &str| fixture.view_service().view(ViewRequest::new(at).unwrap());
+
+    for comment in ["before", "update"] {
+        let region = format!("#Region Area\r\n\t// {comment}\r\n#EndRegion");
+        fs::write(&module, format!("\u{feff}// Outside\r\n{region}")).unwrap();
+        let result = read(&at);
+        assert!(result.ok, "{:?}", result.diagnostics);
+        assert_eq!(result.source_text.as_deref(), Some(region.as_str()));
+    }
+
+    let unclosed = "#Region Area\r\n\t// Closing marker is missing.\r\n";
+    fs::write(&module, unclosed).unwrap();
+    let refused = read(&at);
+    assert_eq!(refused.diagnostics[0]["code"], "provider_unavailable");
+    assert_eq!(refused.diagnostics[0]["detailCode"], "source_unreadable");
+    assert!(refused.source_text.is_none());
+    assert_eq!(refused.next[0]["args"]["at"], format!("{base}.Body"));
+    let module_body = read(&format!("{base}.Body"));
+    assert_eq!(module_body.source_text.as_deref(), Some(unclosed));
+
+    fs::remove_file(&module).unwrap();
+    let missing = read(&at);
+    assert_eq!(missing.diagnostics[0]["code"], "not_found");
+    assert!(missing.source_text.is_none());
+}
+
 /// `Body` отдаёт исходные строки с их номерами: среза по контексту у `view`
 /// нет, и клиентский код формы остаётся в ответе.
 /// rule: INV.SOURCE.MODULE-COMPILATION-AND-BODY

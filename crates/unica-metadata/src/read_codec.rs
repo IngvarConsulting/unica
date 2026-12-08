@@ -25,6 +25,7 @@ use crate::{
 };
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
+use unica_address::address::QualifiedAddress;
 use unica_address::source_target::MetadataAddress;
 use unica_source_contract::SourceSetKind;
 
@@ -61,6 +62,14 @@ pub trait MetadataReadCodec: Send + Sync {
         descriptor: &str,
         name: &str,
     ) -> Result<FunctionalOptionFacts, String>;
+
+    /// Исходящие Content/Use из дескриптора функциональной опции или параметра.
+    fn functional_links(
+        &self,
+        descriptor: &[u8],
+        owner: &MetadataAddress,
+        source_set: &str,
+    ) -> Result<FunctionalLinkFacts, String>;
 
     /// Свойства нумератора документов. Нечитаемое свойство не прерывает
     /// чтение остальных и попадает в `unreadable`.
@@ -357,6 +366,52 @@ pub struct FunctionalOptionFacts {
     pub location: String,
     /// `PrivilegedGetMode`.
     pub privileged_get_mode: bool,
+}
+
+/// Вид исходящей декларации владельца.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FunctionalLinkKind {
+    Content,
+    Use,
+}
+
+impl FunctionalLinkKind {
+    pub fn from_owner(kind: &str) -> Option<Self> {
+        match kind {
+            "FunctionalOption" => Some(Self::Content),
+            "FunctionalOptionsParameter" => Some(Self::Use),
+            _ => None,
+        }
+    }
+
+    pub const fn xml_property(self) -> &'static str {
+        match self {
+            Self::Content => "Content",
+            Self::Use => "Use",
+        }
+    }
+
+    pub const fn payload_key(self) -> &'static str {
+        match self {
+            Self::Content => "functionalOptionContent",
+            Self::Use => "functionalParameterUse",
+        }
+    }
+
+    pub const fn relation(self) -> &'static str {
+        match self {
+            Self::Content => "content",
+            Self::Use => "use",
+        }
+    }
+}
+
+/// Прочитанные декларации и пределы полноты. `None` означает неизвестный
+/// список без прочитанных целей, `Some([])` — доказанную пустоту.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FunctionalLinkFacts {
+    pub targets: Option<Vec<QualifiedAddress>>,
+    pub unreadable: Vec<ReadFinding>,
 }
 
 /// Свойства нумератора документов и поля, которые не удалось прочитать.

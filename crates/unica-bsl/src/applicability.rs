@@ -16,22 +16,15 @@ impl OperationApplicability {
         }
     }
     pub fn matches(self, site: &OperationSite<'_>) -> bool {
+        if site.route() != RouteClass::Module {
+            return false;
+        }
         let segments = site.segments();
         let terminal = site.terminal();
-        match self {
-            Self::CodeInsert => {
-                site.route() == RouteClass::Module
-                    && (module_terminal(segments)
-                        || (terminal.kind() == NodeKind::Body && !method_body(segments))
-                        || (terminal.kind() == NodeKind::Method && terminal.name().is_some()))
-            }
-            Self::Code => {
-                site.route() == RouteClass::Module
-                    && (module_terminal(segments)
-                        || terminal.kind() == NodeKind::Body
-                        || (terminal.kind() == NodeKind::Method && terminal.name().is_some()))
-            }
-        }
+        module_terminal(segments)
+            || (terminal.kind() == NodeKind::Method && terminal.name().is_some())
+            || module_body(segments)
+            || (self == Self::Code && method_body(segments))
     }
 }
 /// Адрес самого модуля: `CommonModule.X`, `Owner.X.Module.Object`,
@@ -46,7 +39,13 @@ fn module_terminal(segments: &[AddressSegment]) -> bool {
     }
 }
 
+fn module_body(segments: &[AddressSegment]) -> bool {
+    matches!(segments, [module @ .., body]
+        if body.kind() == NodeKind::Body && body.name().is_none() && module_terminal(module))
+}
+
 fn method_body(segments: &[AddressSegment]) -> bool {
     matches!(segments, [.., method, body]
-        if method.kind() == NodeKind::Method && body.kind() == NodeKind::Body)
+        if method.kind() == NodeKind::Method && method.name().is_some()
+            && body.kind() == NodeKind::Body && body.name().is_none())
 }

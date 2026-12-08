@@ -162,6 +162,7 @@ impl unica_metadata_designer::planner::MetadataPlanningRead for MetadataPlanning
             finding,
             self.authority.source_set_name(),
             format,
+            None,
             at,
         )
     }

@@ -1,6 +1,7 @@
 use super::{metadata_details, unreadable_entries};
 use serde_json::{json, Value};
 use unica_address::address::{AddressSegment, NodeKind, QualifiedAddress};
+use unica_metadata::read_codec::FunctionalLinkKind;
 
 const METADATA_DETAIL_RELATIONS: &[(&str, &str, &str)] = &[
     (
@@ -76,6 +77,11 @@ pub(super) fn metadata_missing_relation_limits(payload: &Value) -> Vec<String> {
             (!damaged).then(|| format!("{field} is absent; the relation list may be incomplete"))
         })
         .collect()
+}
+
+pub(super) fn functional_links(payload: &Value) -> Option<(FunctionalLinkKind, &Value)> {
+    let kind = FunctionalLinkKind::from_owner(payload.get("kind")?.as_str()?)?;
+    Some((kind, payload.get("relations")?.get(kind.payload_key())?))
 }
 
 /// Все ссылки объекта наружу — одной ветвью.
@@ -168,6 +174,16 @@ pub(super) fn metadata_relations(address: &QualifiedAddress, payload: &Value) ->
             continue;
         };
         items.push(json!({ "relation": "content", "at": at.to_string(), "kind": kind.as_str(), "autoRecord": item.get("autoRecord") }));
+    }
+    if let Some((kind, targets)) = functional_links(payload) {
+        for target in targets
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            items.extend(addressed(kind.relation(), target));
+        }
     }
     // Источник подписки расширения из основной конфигурации платформа пишет
     // идентификатором типа (`v8:TypeId`, #1361): адреса у него нет, но

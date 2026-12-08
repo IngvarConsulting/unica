@@ -27,6 +27,7 @@ const ENVELOPE_RESERVE_BYTES: usize = 2 * 1024;
 pub enum OversizedText<'a> {
     Module,
     Method { at: &'a str },
+    Region { at: &'a str },
 }
 
 /// Отказ для текста сверх предела. Частичного текста нет: `next` ведёт
@@ -41,6 +42,7 @@ pub fn text_too_large(
     let subject_name = match subject {
         OversizedText::Module => "module",
         OversizedText::Method { .. } => "method",
+        OversizedText::Region { .. } => "region",
     };
     let mut error = ViewError::new(
         RefusalCode::ResultTooLarge,
@@ -48,8 +50,14 @@ pub fn text_too_large(
             "{subject_name} text is {bytes} bytes, over the {limit}-byte Body limit; read the module by regions and methods"
         ),
     );
-    if let OversizedText::Method { at } = subject {
-        error.set_next(view_next(at, "подпись, контексты и строки метода"));
+    match subject {
+        OversizedText::Method { at } => {
+            error.set_next(view_next(at, "подпись, контексты и строки метода"));
+        }
+        OversizedText::Region { at } => {
+            error.set_next(view_next(at, "строки области и её непосредственные члены"));
+        }
+        OversizedText::Module => {}
     }
     error.set_next(view_next(
         &format!("{module_at}.Region"),
@@ -67,13 +75,13 @@ fn view_next(at: &str, reason: &str) -> Value {
 }
 
 /// Отказ для текста узла `<владелец>.Body` сверх предела или бюджета:
-/// у метода `next` сначала ведёт к самому методу.
+/// у метода и области `next` ведёт также к их собственному узлу.
 pub fn oversized_body(
     body_at: &str,
     bytes: u64,
     max_supported_body_response_bytes: usize,
 ) -> ViewError {
-    let route = QualifiedAddress::parse(body_at).ok().and_then(|at| {
+    let error = QualifiedAddress::parse(body_at).ok().and_then(|at| {
         let segments = at.segments();
         let [.., owner, body] = segments else {
             return None;
@@ -82,35 +90,34 @@ pub fn oversized_body(
             return None;
         }
         let owner_len = segments.len() - 1;
-        Some(
-            if owner.kind() == NodeKind::Method && owner.name().is_some() {
-                (at.prefix(owner_len - 1), Some(at.prefix(owner_len)))
-            } else {
-                (at.prefix(owner_len), None)
-            },
-        )
+        let owner_at = at.prefix(owner_len).to_string();
+        let (module_len, subject) = match owner.kind() {
+            NodeKind::Method if owner.name().is_some() => {
+                (owner_len - 1, OversizedText::Method { at: &owner_at })
+            }
+            NodeKind::Region if owner.name().is_some() => {
+                unica_address::module_routes::module_prefix_route(&at)?;
+                let module_len = segments[..owner_len].iter().rposition(|segment| {
+                    segment.kind() != NodeKind::Region || segment.name().is_none()
+                })? + 1;
+                (module_len, OversizedText::Region { at: &owner_at })
+            }
+            _ => (owner_len, OversizedText::Module),
+        };
+        Some(text_too_large(
+            &at.prefix(module_len).to_string(),
+            subject,
+            bytes,
+            max_supported_body_response_bytes,
+        ))
     });
-    match route {
-        Some((module, Some(method))) => text_too_large(
-            &module.to_string(),
-            OversizedText::Method {
-                at: &method.to_string(),
-            },
-            bytes,
-            max_supported_body_response_bytes,
-        ),
-        Some((module, None)) => text_too_large(
-            &module.to_string(),
-            OversizedText::Module,
-            bytes,
-            max_supported_body_response_bytes,
-        ),
+    error.unwrap_or_else(|| {
         // Без доказанного адреса маршрута нет: пустой адрес в `next` хуже.
-        None => ViewError::new(
+        ViewError::new(
             RefusalCode::ResultTooLarge,
             format!("source text is {bytes} bytes, over the response limit"),
-        ),
-    }
+        )
+    })
 }
 
 /// The exact constructor shared by a real Body read and its budget preview.

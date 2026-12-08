@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">
+  <Configuration uuid="16000000-0000-4000-8000-000000000037">
+    <Properties><Name>FunctionalLinks</Name></Properties>
+    <ChildObjects>
+      <Catalog>ЛицензииПоставщиковАлкогольнойПродукции</Catalog>
+      <Catalog>Организации</Catalog>
+      <Catalog>Склады</Catalog>
+      <CommonCommand>ОткрытьКаталогРасширений</CommonCommand>
+      <CommonCommand>ОтчетЖурналУчетаРозничнойПродажиАлкогольнойПродукции</CommonCommand>
+      <FunctionalOption>Dangling</FunctionalOption>
+      <FunctionalOption>Empty</FunctionalOption>
+      <FunctionalOption>Missing</FunctionalOption>
+      <FunctionalOption>Partial</FunctionalOption>
+      <FunctionalOption>Repeat</FunctionalOption>
+      <FunctionalOption>ВестиСведенияДляДекларацийАлкоВРознице</FunctionalOption>
+      <FunctionalOption>ИспользованиеКаталогаРасширенийВМоделиСервиса</FunctionalOption>
+      <FunctionalOption>ИспользоватьДанныеКонтрагентаФизическогоЛицаКонтекст</FunctionalOption>
+      <FunctionalOptionsParameter>Dangling</FunctionalOptionsParameter>
+      <FunctionalOptionsParameter>Empty</FunctionalOptionsParameter>
+      <FunctionalOptionsParameter>Missing</FunctionalOptionsParameter>
+      <FunctionalOptionsParameter>Partial</FunctionalOptionsParameter>
+      <FunctionalOptionsParameter>Repeat</FunctionalOptionsParameter>
+      <FunctionalOptionsParameter>Организация</FunctionalOptionsParameter>
+      <FunctionalOptionsParameter>Склад</FunctionalOptionsParameter>
+      <InformationRegister>ДокументыФизическихЛиц</InformationRegister>
+      <InformationRegister>НастройкиАдресныхСкладов</InformationRegister>
+      <InformationRegister>НастройкиСистемыНалогообложения</InformationRegister>
+      <InformationRegister>НастройкиУчетаНДС</InformationRegister>
+      <InformationRegister>НастройкиУчетаУСН</InformationRegister>
+      <InformationRegister>УчетнаяПолитикаФинансовогоУчета</InformationRegister>
+      <Report>ЖурналУчетаРозничнойПродажиАлкогольнойПродукции</Report>
+    </ChildObjects>
+  </Configuration>
+</MetaDataObject>
