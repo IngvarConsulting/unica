@@ -979,7 +979,8 @@ impl LspCompletion for ProductCompletion {
         cancellation: &CancellationToken,
     ) -> Result<Option<unica_editor_analysis::HoverDocumentation>, V5LspFailure> {
         use unica_code_intelligence::completion::{
-            hover_candidate, method_documentation, platform_documentation, CompletionSources,
+            hover_subject, method_documentation, platform_documentation, CompletionSources,
+            HoverSubject,
         };
         let platform = self.platform().unwrap_or_default();
         let (hover, _) = self.with_completion_sources(
@@ -987,43 +988,49 @@ impl LspCompletion for ProductCompletion {
             Arc::clone(&platform),
             cancellation,
             |sources| {
-                let (item, range) = hover_candidate(request.text, request.offset, sources)?;
-                let mut detail = item.detail;
-                let mut description = None;
-                if let Some(method) = &item.method {
-                    if let Some(owner) = &method.platform_owner {
-                        let resolved = platform_documentation(
-                            platform.catalog.as_ref(),
-                            &platform.globals,
-                            owner,
-                            &method.name,
-                            method.applied_owner.as_deref(),
-                            sources.display_language(),
-                        )?;
-                        detail = resolved.detail.or(detail);
-                        description = resolved.description;
-                    } else {
-                        let common = method
-                            .common_module
-                            .as_deref()
-                            .and_then(|name| sources.common_module_text(name));
-                        let text = if method.common_module.is_some() {
-                            common.as_deref()?
-                        } else {
-                            request.text
-                        };
-                        if let Some(resolved) =
-                            method_documentation(text, method, sources.display_language())
-                        {
-                            detail = resolved.detail.or(detail);
-                            description = resolved.description;
+                let (subject, range) = hover_subject(request.text, request.offset, sources)?;
+                let (heading, note, description) = match subject {
+                    HoverSubject::ManagerMethod(doc) => (doc.detail?, None, doc.description),
+                    HoverSubject::Candidate(item) => {
+                        let mut detail = item.detail;
+                        let mut description = None;
+                        if let Some(method) = &item.method {
+                            if let Some(owner) = &method.platform_owner {
+                                let resolved = platform_documentation(
+                                    platform.catalog.as_ref(),
+                                    &platform.globals,
+                                    owner,
+                                    &method.name,
+                                    method.applied_owner.as_deref(),
+                                    sources.display_language(),
+                                )?;
+                                detail = resolved.detail.or(detail);
+                                description = resolved.description;
+                            } else {
+                                let common = method
+                                    .common_module
+                                    .as_deref()
+                                    .and_then(|name| sources.common_module_text(name));
+                                let text = if method.common_module.is_some() {
+                                    common.as_deref()?
+                                } else {
+                                    request.text
+                                };
+                                if let Some(resolved) =
+                                    method_documentation(text, method, sources.display_language())
+                                {
+                                    detail = resolved.detail.or(detail);
+                                    description = resolved.description;
+                                }
+                            }
                         }
+                        let (heading, note) = if item.method.is_some() {
+                            (detail.unwrap_or(item.label), None)
+                        } else {
+                            (item.label, detail)
+                        };
+                        (heading, note, description)
                     }
-                }
-                let (heading, note) = if item.method.is_some() {
-                    (detail.unwrap_or(item.label), None)
-                } else {
-                    (item.label, detail)
                 };
                 let mut markdown = format!("```bsl\n{heading}\n```");
                 if let Some(note) = note {

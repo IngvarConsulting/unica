@@ -1606,9 +1606,10 @@ fn definition_opens_exported_methods_in_source_set_dependencies() {
 /// rule: INV.LSP.NO-WRITES
 #[test]
 fn medium_definition_tracks_the_manager_export_in_each_editors_document() {
-    const SAVED: &str = "Функция СтараяЦена() Экспорт\n    Возврат 1;\nКонецФункции\n";
+    const SAVED: &str =
+        "// Сохранённая цена\n//\nФункция СтараяЦена() Экспорт\n    Возврат 1;\nКонецФункции\n";
     const EDITED: &str =
-        "// Цена товара\n\nФункция ЦенаПоУмолчанию() Экспорт\n    Возврат 2;\nКонецФункции\n";
+        "// Цена товара\n//\nФункция ЦенаПоУмолчанию() Экспорт\n    Возврат 2;\nКонецФункции\n";
     const CALLER: &str = "Процедура Проверить()\n    Цена = \"🍏\" + Справочники.Товары.ЦенаПоУмолчанию();\n    Цена = Справочники.тОВАРЫ.СтараяЦена();\nКонецПроцедуры\n";
     let workspace = diagnosed_workspace();
     let source = workspace.path().join("src");
@@ -1644,6 +1645,32 @@ fn medium_definition_tracks_the_manager_export_in_each_editors_document() {
     replace_buffer(&host, &editor, BODY_URI, 2, CALLER);
     replace_buffer(&host, &editor, manager.as_str(), 2, EDITED);
 
+    let check_hover = |uri: &str, line, column, signature: &str, description: &str| {
+        let hover = ask(
+            &host,
+            &editor,
+            V5LspCall::Hover {
+                uri: uri.into(),
+                position: V5LspPosition {
+                    line,
+                    character: column,
+                },
+            },
+        );
+        assert!(
+            matches!(&hover, V5LspOutcome::Hover { contents: Some(text), range: Some(_) }
+            if text.contains(signature) && text.contains(description)),
+            "{hover:?}"
+        );
+    };
+    check_hover(
+        manager.as_str(),
+        2,
+        10,
+        "ЦенаПоУмолчанию() Экспорт",
+        "Цена товара",
+    );
+    check_hover(BODY_URI, 1, 37, "ЦенаПоУмолчанию() Экспорт", "Цена товара");
     assert_eq!(
         definition(&host, &editor, 1, 37),
         location(manager.as_str(), 2, 8, 23)
@@ -1672,7 +1699,7 @@ fn medium_definition_tracks_the_manager_export_in_each_editors_document() {
     assert_no_definition(definition(&host, &editor, 2, 30));
     assert_eq!(
         definition(&host, &other, 2, 30),
-        location(manager.as_str(), 0, 8, 18)
+        location(manager.as_str(), 2, 8, 18)
     );
     assert_no_definition(definition(&host, &other, 1, 37));
     assert_eq!(fs::read_to_string(&manager_file).unwrap(), SAVED);
@@ -1681,9 +1708,10 @@ fn medium_definition_tracks_the_manager_export_in_each_editors_document() {
     assert_no_definition(definition(&host, &editor, 1, 37));
     assert_no_definition(definition(&host, &editor, 2, 30));
     close_buffer(&host, &editor, manager.as_str());
+    check_hover(BODY_URI, 2, 30, "СтараяЦена() Экспорт", "Сохранённая цена");
     assert_eq!(
         definition(&host, &editor, 2, 30),
-        location(manager.as_str(), 0, 8, 18)
+        location(manager.as_str(), 2, 8, 18)
     );
     assert_no_definition(definition(&host, &editor, 1, 37));
 
