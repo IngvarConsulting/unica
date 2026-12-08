@@ -1,7 +1,7 @@
 use serde::Serialize;
 use std::fmt;
 
-pub const PLATFORM_XML_8_3_27_FORMAT_2_20: &str = "platform-xml-8.3.27-format-2.20";
+use crate::address::NodeKind;
 
 #[cfg(test)]
 use unica_xml_format::names::xml_ncname_is_valid;
@@ -19,16 +19,12 @@ pub struct SourceTarget {
 pub struct MetadataAddress(String);
 
 impl MetadataAddress {
-    pub fn parse(profile: &str, raw: &str) -> Result<Self, SourceTargetError> {
-        AddressProfile::new(profile)?.parse(raw)
-    }
-
     /// A logical metadata address, `Kind.Name[.Kind.Name…]`. Its syntax and its
     /// vocabulary of kinds do not depend on the format version or the format
     /// family (INV.SOURCE.FORMAT-IDENTITY); whether a kind exists in a source
     /// set is a question for the set's profile, not for the address.
     pub fn parse_logical(raw: &str) -> Result<Self, SourceTargetError> {
-        LOGICAL.parse(raw)
+        parse_address(raw)
     }
 
     pub fn as_str(&self) -> &str {
@@ -56,13 +52,9 @@ impl MetadataAddress {
 pub struct MetadataAddressPrefix(String);
 
 impl MetadataAddressPrefix {
-    pub fn parse(profile: &str, raw: &str) -> Result<Self, SourceTargetError> {
-        AddressProfile::new(profile)?.parse_prefix(raw)
-    }
-
     /// A logical address prefix; see [`MetadataAddress::parse_logical`].
     pub fn parse_logical(raw: &str) -> Result<Self, SourceTargetError> {
-        LOGICAL.parse_prefix(raw)
+        parse_prefix(raw)
     }
 }
 
@@ -98,7 +90,6 @@ pub enum SourceTargetErrorCode {
     MetadataAddressInvalid,
     MetadataAddressNotFound,
     TargetKindMismatch,
-    AddressProfileUnsupported,
     ContainmentDenied,
 }
 
@@ -151,177 +142,133 @@ impl fmt::Display for SourceTargetError {
 
 impl std::error::Error for SourceTargetError {}
 
-#[derive(Debug, Clone, Copy)]
-pub struct AddressProfile {
-    id: &'static str,
-}
+fn parse_address(raw: &str) -> Result<MetadataAddress, SourceTargetError> {
+    let parts = raw.split('.').collect::<Vec<_>>();
+    if parts.is_empty() || parts.iter().any(|part| part.is_empty()) {
+        return Err(SourceTargetError::invalid(
+            "metadata address contains an empty segment",
+        ));
+    }
 
-/// The grammar of logical addresses; one for every format.
-const LOGICAL: AddressProfile = AddressProfile {
-    id: PLATFORM_XML_8_3_27_FORMAT_2_20,
-};
-
-impl AddressProfile {
-    pub fn new(id: &str) -> Result<Self, SourceTargetError> {
-        if id == PLATFORM_XML_8_3_27_FORMAT_2_20 {
-            Ok(Self {
-                id: PLATFORM_XML_8_3_27_FORMAT_2_20,
-            })
+    if parts.len() == 1 {
+        return if is_root_module_terminal(parts[0]) {
+            Ok(MetadataAddress(parts[0].to_string()))
         } else {
-            Err(SourceTargetError::new(
-                SourceTargetErrorCode::AddressProfileUnsupported,
-                format!("unsupported metadata address profile `{id}`"),
+            Err(SourceTargetError::invalid(
+                "metadata address must contain a kind and application name",
             ))
-        }
+        };
     }
 
-    pub fn id(self) -> &'static str {
-        self.id
+    // `Вид.Имя` pairs alternate at any depth; the depth is bounded by the
+    // nested kinds each owner admits, not by a segment count.
+    let terminal = (parts.len() % 2 == 1).then(|| parts[parts.len() - 1]);
+    let pairs = &parts[..parts.len() - usize::from(terminal.is_some())];
+    let mut canonical = Vec::with_capacity(parts.len());
+    let mut owner = canonical_kind(pairs[0])?;
+    canonical.push(owner);
+    canonical.push(pairs[1]);
+    for (depth, pair) in pairs[2..].chunks(2).enumerate() {
+        owner = nested_kind(owner, depth + 1, pair[0])?;
+        canonical.push(owner);
+        canonical.push(pair[1]);
     }
-
-    pub fn parse(self, raw: &str) -> Result<MetadataAddress, SourceTargetError> {
-        let parts = raw.split('.').collect::<Vec<_>>();
-        if parts.is_empty() || parts.iter().any(|part| part.is_empty()) {
-            return Err(SourceTargetError::invalid(
-                "metadata address contains an empty segment",
-            ));
-        }
-
-        if parts.len() == 1 {
-            return if is_root_module_terminal(parts[0]) {
-                Ok(MetadataAddress(parts[0].to_string()))
-            } else {
-                Err(SourceTargetError::invalid(
-                    "metadata address must contain a kind and application name",
-                ))
-            };
-        }
-
-        if matches!(parts.len(), 3 | 5)
-            && !is_module_terminal(parts.last().copied().unwrap_or_default())
-        {
+    if let Some(terminal) = terminal {
+        if !is_module_terminal(terminal) {
             return Err(SourceTargetError::invalid(format!(
-                "unsupported metadata address terminal `{}`",
-                parts.last().copied().unwrap_or_default()
+                "unsupported metadata address terminal `{terminal}`"
             )));
         }
-        if !matches!(parts.len(), 2..=5) {
-            return Err(SourceTargetError::invalid(
-                "metadata address has an unsupported segment count",
-            ));
-        }
+        canonical.push(terminal);
+    }
+    Ok(MetadataAddress(canonical.join(".")))
+}
 
-        let mut canonical = Vec::with_capacity(parts.len());
-        let owner_kind = canonical_kind(parts[0])?;
-        canonical.push(owner_kind);
-        canonical.push(parts[1]);
-        if parts.len() >= 4 {
-            let child_kind = canonical_nested_kind_for_owner(owner_kind, parts[2])?;
-            if child_kind == "Recalculation" && parts.len() != 4 {
-                return Err(SourceTargetError::invalid(
-                    "nested Recalculation metadata has no module terminal",
-                ));
-            }
-            canonical.push(child_kind);
-            canonical.push(parts[3]);
-        }
-        if parts.len() % 2 == 1 {
-            canonical.push(parts.last().copied().unwrap_or_default());
-        }
-        Ok(MetadataAddress(canonical.join(".")))
+fn parse_prefix(raw: &str) -> Result<MetadataAddressPrefix, SourceTargetError> {
+    let parts = raw.split('.').collect::<Vec<_>>();
+    if parts.is_empty() || parts.iter().any(|part| part.is_empty()) {
+        return Err(SourceTargetError::invalid(
+            "metadata address prefix contains an empty segment",
+        ));
     }
 
-    fn parse_prefix(self, raw: &str) -> Result<MetadataAddressPrefix, SourceTargetError> {
-        let parts = raw.split('.').collect::<Vec<_>>();
-        if parts.is_empty() || parts.iter().any(|part| part.is_empty()) {
-            return Err(SourceTargetError::invalid(
-                "metadata address prefix contains an empty segment",
-            ));
+    if parts.len() == 1 {
+        if let Ok(kind) = canonical_kind_or_collection(parts[0]) {
+            return Ok(MetadataAddressPrefix(kind.to_string()));
         }
-        if parts.len() > 5 {
-            return Err(SourceTargetError::invalid(
-                "metadata address prefix has an unsupported segment count",
-            ));
+        if is_root_module_terminal(parts[0]) {
+            return Ok(MetadataAddressPrefix(parts[0].to_string()));
         }
-
-        if parts.len() == 1 {
-            if let Ok(kind) = canonical_kind_or_collection(parts[0]) {
-                return Ok(MetadataAddressPrefix(kind.to_string()));
-            }
-            if is_root_module_terminal(parts[0]) {
-                return Ok(MetadataAddressPrefix(parts[0].to_string()));
-            }
-            if is_canonical_token_prefix(parts[0]) {
-                return Ok(MetadataAddressPrefix(parts[0].to_string()));
-            }
-            if is_alias_prefix(parts[0]) {
-                return Err(SourceTargetError::invalid(format!(
+        if is_canonical_token_prefix(parts[0]) {
+            return Ok(MetadataAddressPrefix(parts[0].to_string()));
+        }
+        if is_alias_prefix(parts[0]) {
+            return Err(SourceTargetError::invalid(format!(
                     "metadata address prefix `{}` matches only a partial alias; use the complete kind token or its canonical English prefix",
                     parts[0]
                 )));
-            }
-            return Err(SourceTargetError::invalid(format!(
-                "unknown metadata address prefix root `{}`",
-                parts[0]
-            )));
         }
-
-        let mut canonical = Vec::with_capacity(parts.len());
-        let owner_kind = canonical_kind_or_collection(parts[0])?;
-        canonical.push(owner_kind);
-        canonical.push(parts[1]);
-        match parts.len() {
-            2 => {}
-            3 => {
-                if let Ok(child_kind) = canonical_nested_kind_for_owner(owner_kind, parts[2]) {
-                    canonical.push(child_kind);
-                } else if MODULE_TERMINALS
-                    .iter()
-                    .any(|terminal| terminal.starts_with(parts[2]))
-                {
-                    canonical.push(parts[2]);
-                } else {
-                    return Err(SourceTargetError::invalid(format!(
-                        "unknown metadata address prefix transition `{}`",
-                        parts[2]
-                    )));
-                }
-            }
-            4 => {
-                canonical.push(canonical_nested_kind_for_owner(owner_kind, parts[2])?);
-                canonical.push(parts[3]);
-            }
-            5 => {
-                let child_kind = canonical_nested_kind_for_owner(owner_kind, parts[2])?;
-                if child_kind == "Recalculation" {
-                    return Err(SourceTargetError::invalid(
-                        "nested Recalculation metadata has no module terminal",
-                    ));
-                }
-                canonical.push(child_kind);
-                canonical.push(parts[3]);
-                let terminal = match child_kind {
-                    "Form" => "FormModule",
-                    "Command" => "CommandModule",
-                    "Template" => {
-                        return Err(SourceTargetError::invalid(
-                            "nested Template metadata has no module terminal",
-                        ))
-                    }
-                    _ => unreachable!("nested kind parser is closed"),
-                };
-                if !terminal.starts_with(parts[4]) {
-                    return Err(SourceTargetError::invalid(format!(
-                        "metadata address prefix terminal `{}` is invalid after `{child_kind}`",
-                        parts[4]
-                    )));
-                }
-                canonical.push(parts[4]);
-            }
-            _ => unreachable!("prefix segment count was bounded"),
-        }
-        Ok(MetadataAddressPrefix(canonical.join(".")))
+        return Err(SourceTargetError::invalid(format!(
+            "unknown metadata address prefix root `{}`",
+            parts[0]
+        )));
     }
+
+    let mut canonical = Vec::with_capacity(parts.len());
+    let mut owner = canonical_kind_or_collection(parts[0])?;
+    canonical.push(owner);
+    canonical.push(parts[1]);
+    let mut index = 2;
+    while index < parts.len() {
+        let depth = index / 2;
+        let last = index + 1 == parts.len();
+        match nested_kind(owner, depth, parts[index]) {
+            Ok(child) => {
+                owner = child;
+                canonical.push(child);
+                if !last {
+                    canonical.push(parts[index + 1]);
+                }
+            }
+            Err(error) if !last => return Err(error),
+            Err(_) => {
+                let terminal = parts[index];
+                let mut terminals = if depth == 1 {
+                    Box::new(MODULE_TERMINALS.iter().copied())
+                        as Box<dyn Iterator<Item = &'static str>>
+                } else {
+                    Box::new(module_terminal_after(owner))
+                };
+                if !terminals.any(|role| role.starts_with(terminal)) {
+                    return Err(SourceTargetError::invalid(if depth == 1 {
+                        format!("unknown metadata address prefix transition `{terminal}`")
+                    } else {
+                        format!(
+                            "metadata address prefix terminal `{terminal}` is invalid after `{owner}`"
+                        )
+                    }));
+                }
+                canonical.push(terminal);
+            }
+        }
+        index += 2;
+    }
+    Ok(MetadataAddressPrefix(canonical.join(".")))
+}
+
+/// The module roles a nested object owns: a form its form module, a command
+/// its command module, a declared nested kind the roles it declares.
+/// A template owns none.
+fn module_terminal_after(kind: &'static str) -> impl Iterator<Item = &'static str> {
+    let roles: &'static [&'static str] = match kind {
+        "Form" => &["FormModule"],
+        "Command" => &["CommandModule"],
+        _ => NodeKind::parse(kind)
+            .ok()
+            .and_then(|kind| kind.declaration().nested.as_ref())
+            .map_or(&[], |place| place.modules),
+    };
+    roles.iter().copied()
 }
 
 #[derive(Clone, Copy)]
@@ -335,276 +282,27 @@ struct AddressKind {
     object: bool,
 }
 
-impl AddressKind {
-    const fn manager(self) -> Self {
-        Self {
-            manager: true,
-            ..self
-        }
-    }
-
-    const fn object(self) -> Self {
-        Self {
-            object: true,
-            ..self
-        }
-    }
-}
-
-const ADDRESS_KINDS: &[AddressKind] = &[
-    kind("Language", &["Язык"], &["Languages", "Языки"]),
-    kind("Subsystem", &["Подсистема"], &["Subsystems", "Подсистемы"]),
-    kind(
-        "StyleItem",
-        &["ЭлементСтиля"],
-        &["StyleItems", "ЭлементыСтиля"],
-    ),
-    kind("Style", &["Стиль"], &["Styles", "Стили"]),
-    kind(
-        "CommonPicture",
-        &["ОбщаяКартинка"],
-        &["CommonPictures", "ОбщиеКартинки"],
-    ),
-    kind(
-        "SessionParameter",
-        &["ПараметрСеанса"],
-        &["SessionParameters", "ПараметрыСеанса"],
-    )
-    .manager(),
-    kind("Role", &["Роль"], &["Roles", "Роли"]),
-    kind(
-        "CommonTemplate",
-        &["ОбщийМакет"],
-        &["CommonTemplates", "ОбщиеМакеты"],
-    ),
-    kind(
-        "FilterCriterion",
-        &["КритерийОтбора"],
-        &["FilterCriteria", "КритерииОтбора"],
-    )
-    .manager(),
-    kind(
-        "CommonModule",
-        &["ОбщийМодуль"],
-        &["CommonModules", "ОбщиеМодули"],
-    ),
-    kind("Bot", &["Бот"], &["Bots", "Боты"]),
-    kind(
-        "CommonAttribute",
-        &["ОбщийРеквизит"],
-        &["CommonAttributes", "ОбщиеРеквизиты"],
-    ),
-    kind(
-        "ExchangePlan",
-        &["ПланОбмена"],
-        &["ExchangePlans", "ПланыОбмена"],
-    )
-    .manager()
-    .object(),
-    kind(
-        "XDTOPackage",
-        &["ПакетXDTO"],
-        &["XDTOPackages", "ПакетыXDTO"],
-    ),
-    kind("WebService", &["ВебСервис"], &["WebServices", "ВебСервисы"]),
-    kind(
-        "HTTPService",
-        &["HTTPСервис"],
-        &["HTTPServices", "HTTPСервисы"],
-    ),
-    kind("WSReference", &["WSСсылка"], &["WSReferences", "WSСсылки"]).manager(),
-    kind(
-        "EventSubscription",
-        &["ПодпискаНаСобытие"],
-        &["EventSubscriptions", "ПодпискиНаСобытия"],
-    ),
-    kind(
-        "ScheduledJob",
-        &["РегламентноеЗадание"],
-        &["ScheduledJobs", "РегламентныеЗадания"],
-    ),
-    kind(
-        "SettingsStorage",
-        &["ХранилищеНастроек"],
-        &["SettingsStorages", "ХранилищаНастроек"],
-    )
-    .manager(),
-    kind(
-        "FunctionalOption",
-        &["ФункциональнаяОпция"],
-        &["FunctionalOptions", "ФункциональныеОпции"],
-    ),
-    kind(
-        "FunctionalOptionsParameter",
-        &["ПараметрФункциональнойОпции"],
-        &[
-            "FunctionalOptionsParameters",
-            "ПараметрыФункциональныхОпций",
-        ],
-    ),
-    kind(
-        "DefinedType",
-        &["ОпределяемыйТип"],
-        &["DefinedTypes", "ОпределяемыеТипы"],
-    ),
-    kind(
-        "CommonCommand",
-        &["ОбщаяКоманда"],
-        &["CommonCommands", "ОбщиеКоманды"],
-    ),
-    kind(
-        "CommandGroup",
-        &["ГруппаКоманд"],
-        &["CommandGroups", "ГруппыКоманд"],
-    ),
-    kind("Constant", &["Константа"], &["Constants", "Константы"]).manager(),
-    kind(
-        "CommonForm",
-        &["ОбщаяФорма"],
-        &["CommonForms", "ОбщиеФормы"],
-    ),
-    kind("Catalog", &["Справочник"], &["Catalogs", "Справочники"])
-        .manager()
-        .object(),
-    kind("Document", &["Документ"], &["Documents", "Документы"])
-        .manager()
-        .object(),
-    kind(
-        "DocumentNumerator",
-        &["НумераторДокументов"],
-        &["DocumentNumerators", "НумераторыДокументов"],
-    ),
-    kind(
-        "Sequence",
-        &["Последовательность"],
-        &["Sequences", "Последовательности"],
-    )
-    .manager(),
-    kind(
-        "DocumentJournal",
-        &["ЖурналДокументов"],
-        &["DocumentJournals", "ЖурналыДокументов"],
-    )
-    .manager(),
-    kind("Enum", &["Перечисление"], &["Enums", "Перечисления"]).manager(),
-    kind(
-        "Report",
-        &["Отчет", "Отчёт"],
-        &["Reports", "Отчеты", "Отчёты"],
-    )
-    .manager()
-    .object(),
-    kind(
-        "DataProcessor",
-        &["Обработка"],
-        &["DataProcessors", "Обработки"],
-    )
-    .manager()
-    .object(),
-    kind(
-        "InformationRegister",
-        &["РегистрСведений"],
-        &["InformationRegisters", "РегистрыСведений"],
-    )
-    .manager(),
-    kind(
-        "AccumulationRegister",
-        &["РегистрНакопления"],
-        &["AccumulationRegisters", "РегистрыНакопления"],
-    )
-    .manager(),
-    kind(
-        "ChartOfCharacteristicTypes",
-        &["ПланВидовХарактеристик"],
-        &["ChartsOfCharacteristicTypes", "ПланыВидовХарактеристик"],
-    )
-    .manager()
-    .object(),
-    kind(
-        "ChartOfAccounts",
-        &["ПланСчетов"],
-        &["ChartsOfAccounts", "ПланыСчетов"],
-    )
-    .manager()
-    .object(),
-    kind(
-        "AccountingRegister",
-        &["РегистрБухгалтерии"],
-        &["AccountingRegisters", "РегистрыБухгалтерии"],
-    )
-    .manager(),
-    kind(
-        "ChartOfCalculationTypes",
-        &["ПланВидовРасчета", "ПланВидовРасчёта"],
-        &[
-            "ChartsOfCalculationTypes",
-            "ПланыВидовРасчета",
-            "ПланыВидовРасчёта",
-        ],
-    )
-    .manager()
-    .object(),
-    kind(
-        "CalculationRegister",
-        &["РегистрРасчета", "РегистрРасчёта"],
-        &["CalculationRegisters", "РегистрыРасчета", "РегистрыРасчёта"],
-    )
-    .manager(),
-    kind(
-        "BusinessProcess",
-        &["БизнесПроцесс"],
-        &["BusinessProcesses", "БизнесПроцессы"],
-    )
-    .manager()
-    .object(),
-    kind("Task", &["Задача"], &["Tasks", "Задачи"])
-        .manager()
-        .object(),
-    kind(
-        "IntegrationService",
-        &["СервисИнтеграции"],
-        &["IntegrationServices", "СервисыИнтеграции"],
-    ),
-    kind("Form", &["Форма"], &["Forms", "Формы"]),
-    kind("Template", &["Макет"], &["Templates", "Макеты"]),
-    kind("Command", &["Команда"], &["Commands", "Команды"]),
-    kind(
-        "ExternalDataProcessor",
-        &["ВнешняяОбработка"],
-        &["ExternalDataProcessors", "ВнешниеОбработки"],
-    ),
-    kind(
-        "ExternalReport",
-        &["ВнешнийОтчет", "ВнешнийОтчёт"],
-        &["ExternalReports", "ВнешниеОтчеты", "ВнешниеОтчёты"],
-    ),
-];
-
-const fn kind(
-    canonical: &'static str,
-    russian_aliases: &'static [&'static str],
-    collection_aliases: &'static [&'static str],
-) -> AddressKind {
-    AddressKind {
-        canonical,
-        russian_aliases,
-        collection_aliases,
-        manager: false,
-        object: false,
-    }
+/// The metadata kinds of `crate::kinds` with their address spellings.
+fn address_kinds() -> impl Iterator<Item = AddressKind> {
+    NodeKind::metadata_kinds().iter().filter_map(|kind| {
+        let declaration = kind.declaration();
+        declaration.metadata.map(|metadata| AddressKind {
+            canonical: declaration.tag,
+            russian_aliases: declaration.russian,
+            collection_aliases: metadata.collections,
+            manager: metadata.manager,
+            object: metadata.object,
+        })
+    })
 }
 
 fn canonical_kind(raw: &str) -> Result<&'static str, SourceTargetError> {
-    if let Some(kind) = ADDRESS_KINDS
-        .iter()
-        .find(|kind| kind.canonical == raw || kind.russian_aliases.contains(&raw))
+    if let Some(kind) =
+        address_kinds().find(|kind| kind.canonical == raw || kind.russian_aliases.contains(&raw))
     {
         return Ok(kind.canonical);
     }
-    if ADDRESS_KINDS
-        .iter()
-        .any(|kind| kind.collection_aliases.contains(&raw))
-    {
+    if address_kinds().any(|kind| kind.collection_aliases.contains(&raw)) {
         return Err(SourceTargetError::invalid(format!(
             "metadata collection `{raw}` is not an addressable kind"
         )));
@@ -618,16 +316,14 @@ fn canonical_kind(raw: &str) -> Result<&'static str, SourceTargetError> {
 /// address-parsing path: it answers whether `raw` is the canonical spelling
 /// or a Russian alias of `canonical`.
 pub fn metadata_address_kind_matches(canonical: &str, raw: &str) -> bool {
-    ADDRESS_KINDS
-        .iter()
+    address_kinds()
         .find(|kind| kind.canonical == canonical)
         .is_some_and(|kind| kind.canonical == raw || kind.russian_aliases.contains(&raw))
 }
 
 /// The collection names of a canonical kind: English first, then Russian.
 pub fn metadata_collection_names(canonical: &str) -> Option<&'static [&'static str]> {
-    ADDRESS_KINDS
-        .iter()
+    address_kinds()
         .find(|kind| kind.canonical == canonical)
         .map(|kind| kind.collection_aliases)
 }
@@ -635,22 +331,18 @@ pub fn metadata_collection_names(canonical: &str) -> Option<&'static [&'static s
 /// Kinds whose managers are properties of the global context, as code names
 /// them: `Справочники`, `Документы`.
 pub fn metadata_manager_kinds() -> impl Iterator<Item = &'static str> {
-    ADDRESS_KINDS
-        .iter()
+    address_kinds()
         .filter(|kind| kind.manager)
         .map(|kind| kind.canonical)
 }
 
 /// Whether objects of a canonical kind carry attributes and tabular sections.
 pub fn metadata_kind_has_objects(canonical: &str) -> bool {
-    ADDRESS_KINDS
-        .iter()
-        .any(|kind| kind.canonical == canonical && kind.object)
+    address_kinds().any(|kind| kind.canonical == canonical && kind.object)
 }
 
 pub fn metadata_address_kind_spellings(canonical: &str) -> Option<Vec<&'static str>> {
-    ADDRESS_KINDS
-        .iter()
+    address_kinds()
         .find(|kind| kind.canonical == canonical)
         .map(|kind| {
             std::iter::once(kind.canonical)
@@ -664,8 +356,7 @@ pub fn metadata_address_kind_spellings(canonical: &str) -> Option<Vec<&'static s
 /// `справочники` matches too.
 pub fn metadata_collection_kind(raw: &str) -> Option<&'static str> {
     let raw = raw.to_lowercase();
-    ADDRESS_KINDS
-        .iter()
+    address_kinds()
         .find(|kind| {
             kind.collection_aliases
                 .iter()
@@ -675,8 +366,7 @@ pub fn metadata_collection_kind(raw: &str) -> Option<&'static str> {
 }
 
 fn canonical_kind_or_collection(raw: &str) -> Result<&'static str, SourceTargetError> {
-    ADDRESS_KINDS
-        .iter()
+    address_kinds()
         .find(|kind| {
             kind.canonical == raw
                 || kind.russian_aliases.contains(&raw)
@@ -690,16 +380,14 @@ fn canonical_kind_or_collection(raw: &str) -> Result<&'static str, SourceTargetE
 /// A partial alias has no single canonical form to expand into, so it is
 /// reported instead of being silently passed through unnormalized.
 fn is_canonical_token_prefix(raw: &str) -> bool {
-    ADDRESS_KINDS
-        .iter()
-        .any(|kind| kind.canonical.starts_with(raw))
+    address_kinds().any(|kind| kind.canonical.starts_with(raw))
         || ROOT_MODULE_TERMINALS
             .iter()
             .any(|terminal| terminal.starts_with(raw))
 }
 
 fn is_alias_prefix(raw: &str) -> bool {
-    ADDRESS_KINDS.iter().any(|kind| {
+    address_kinds().any(|kind| {
         kind.russian_aliases
             .iter()
             .chain(kind.collection_aliases.iter())
@@ -707,25 +395,22 @@ fn is_alias_prefix(raw: &str) -> bool {
     })
 }
 
-fn canonical_nested_kind(raw: &str) -> Result<&'static str, SourceTargetError> {
-    let canonical = canonical_kind_or_collection(raw)?;
-    if matches!(canonical, "Form" | "Template" | "Command") {
-        Ok(canonical)
-    } else {
-        Err(SourceTargetError::invalid(format!(
-            "unsupported nested metadata kind `{raw}`"
-        )))
-    }
-}
-
-fn canonical_nested_kind_for_owner(
-    owner_kind: &str,
-    raw: &str,
-) -> Result<&'static str, SourceTargetError> {
-    if owner_kind == "CalculationRegister" && RECALCULATION_KIND_SPELLINGS.contains(&raw) {
+/// The kind of a nested pair under `owner`. A form, template or command
+/// belongs to a top-level object, a recalculation to a calculation register;
+/// any other nested kind declares its owners in its own declaration.
+fn nested_kind(owner: &str, depth: usize, raw: &str) -> Result<&'static str, SourceTargetError> {
+    if depth == 1 && owner == "CalculationRegister" && RECALCULATION_KIND_SPELLINGS.contains(&raw) {
         return Ok("Recalculation");
     }
-    canonical_nested_kind(raw)
+    let unsupported =
+        || SourceTargetError::invalid(format!("unsupported nested metadata kind `{raw}`"));
+    let canonical = canonical_kind_or_collection(raw).map_err(|_| unsupported())?;
+    let typical = depth == 1 && matches!(canonical, "Form" | "Template" | "Command");
+    if typical || crate::kinds::nested_place(owner, canonical).is_some() {
+        Ok(canonical)
+    } else {
+        Err(unsupported())
+    }
 }
 
 pub const RECALCULATION_KIND_SPELLINGS: &[&str] = &[
@@ -789,6 +474,7 @@ mod tests {
                 "DocumentJournal",
                 "Enum",
                 "ExchangePlan",
+                "ExternalDataSource",
                 "FilterCriterion",
                 "InformationRegister",
                 "Report",
@@ -801,8 +487,7 @@ mod tests {
             .into_iter()
             .collect()
         );
-        let objects = ADDRESS_KINDS
-            .iter()
+        let objects = address_kinds()
             .map(|kind| kind.canonical)
             .filter(|kind| metadata_kind_has_objects(kind))
             .collect::<std::collections::BTreeSet<_>>();
@@ -841,19 +526,15 @@ mod tests {
     }
 
     use super::{
-        metadata_kind_has_objects, metadata_manager_kinds, xml_ncname_is_valid, AddressProfile,
-        MetadataAddress, MetadataAddressPrefix, SourceTargetErrorCode, TargetKind, ADDRESS_KINDS,
-        PLATFORM_XML_8_3_27_FORMAT_2_20,
+        address_kinds, metadata_kind_has_objects, metadata_manager_kinds, xml_ncname_is_valid,
+        MetadataAddress, MetadataAddressPrefix, SourceTargetErrorCode, TargetKind,
     };
 
     /// rule: INV.SOURCE.LOGICAL-IDENTITY
     #[test]
     fn source_target_profile_emits_canonical_english_kind_tokens() {
-        let address = MetadataAddress::parse(
-            PLATFORM_XML_8_3_27_FORMAT_2_20,
-            "Catalog.Counterparties.ObjectModule",
-        )
-        .unwrap();
+        let address =
+            MetadataAddress::parse_logical("Catalog.Counterparties.ObjectModule").unwrap();
 
         assert_eq!(address.as_str(), "Catalog.Counterparties.ObjectModule");
         assert_eq!(address.target_kind(), TargetKind::Module);
@@ -862,43 +543,30 @@ mod tests {
     /// rule: INV.SOURCE.LOGICAL-IDENTITY
     #[test]
     fn source_target_profile_normalizes_only_registered_exact_russian_kind_aliases() {
-        let address = MetadataAddress::parse(
-            PLATFORM_XML_8_3_27_FORMAT_2_20,
-            "Справочник.Контрагенты.Форма.Списка.FormModule",
-        )
-        .unwrap();
+        let address =
+            MetadataAddress::parse_logical("Справочник.Контрагенты.Форма.Списка.FormModule")
+                .unwrap();
 
         assert_eq!(
             address.as_str(),
             "Catalog.Контрагенты.Form.Списка.FormModule"
         );
-        let error = MetadataAddress::parse(
-            PLATFORM_XML_8_3_27_FORMAT_2_20,
-            "справочник.Контрагенты.ObjectModule",
-        )
-        .unwrap_err();
+        let error =
+            MetadataAddress::parse_logical("справочник.Контрагенты.ObjectModule").unwrap_err();
         assert_eq!(error.code, SourceTargetErrorCode::MetadataAddressInvalid);
     }
 
     /// rule: INV.SOURCE.LOGICAL-IDENTITY
     #[test]
     fn source_target_profile_preserves_application_name_case() {
-        let address = MetadataAddress::parse(
-            PLATFORM_XML_8_3_27_FORMAT_2_20,
-            "CommonModule.eBayHTTP.Module",
-        )
-        .unwrap();
+        let address = MetadataAddress::parse_logical("CommonModule.eBayHTTP.Module").unwrap();
 
         assert_eq!(address.as_str(), "CommonModule.eBayHTTP.Module");
     }
 
     #[test]
     fn source_target_profile_rejects_unsupported_terminal() {
-        let error = MetadataAddress::parse(
-            PLATFORM_XML_8_3_27_FORMAT_2_20,
-            "Catalog.Items.UnknownModule",
-        )
-        .unwrap_err();
+        let error = MetadataAddress::parse_logical("Catalog.Items.UnknownModule").unwrap_err();
 
         assert_eq!(error.code, SourceTargetErrorCode::MetadataAddressInvalid);
         assert!(error.message.contains("terminal"));
@@ -907,7 +575,7 @@ mod tests {
     #[test]
     fn source_target_profile_rejects_empty_segments_and_collections() {
         for raw in ["Catalog..ObjectModule", "Catalogs.Items"] {
-            let error = MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, raw).unwrap_err();
+            let error = MetadataAddress::parse_logical(raw).unwrap_err();
             assert_eq!(
                 error.code,
                 SourceTargetErrorCode::MetadataAddressInvalid,
@@ -918,11 +586,7 @@ mod tests {
 
     #[test]
     fn source_target_profile_rejects_unknown_kind() {
-        let error = MetadataAddress::parse(
-            PLATFORM_XML_8_3_27_FORMAT_2_20,
-            "UnknownKind.Items.ObjectModule",
-        )
-        .unwrap_err();
+        let error = MetadataAddress::parse_logical("UnknownKind.Items.ObjectModule").unwrap_err();
 
         assert_eq!(error.code, SourceTargetErrorCode::MetadataAddressInvalid);
         assert!(error.message.contains("kind"));
@@ -941,8 +605,7 @@ mod tests {
             "Catalog.Items.Command.Print.FormM",
             "Catalog.Items.Template.Print.FormModule",
         ] {
-            let error =
-                MetadataAddressPrefix::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, raw).unwrap_err();
+            let error = MetadataAddressPrefix::parse_logical(raw).unwrap_err();
             assert_eq!(
                 error.code,
                 SourceTargetErrorCode::MetadataAddressInvalid,
@@ -959,7 +622,7 @@ mod tests {
             "Document.ObjectModule",
             "Catalog.Items.Form.FormModule",
         ] {
-            let address = MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, raw).unwrap();
+            let address = MetadataAddress::parse_logical(raw).unwrap();
             assert_eq!(
                 address.target_kind(),
                 TargetKind::MetadataObject,
@@ -971,20 +634,18 @@ mod tests {
             "CommonModule.Shared.Module",
             "Catalog.Items.Form.Order.FormModule",
         ] {
-            let address = MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, raw).unwrap();
+            let address = MetadataAddress::parse_logical(raw).unwrap();
             assert_eq!(address.target_kind(), TargetKind::Module, "{raw}");
         }
     }
 
     #[test]
     fn source_target_prefix_profile_names_partial_aliases_apart_from_unknown_roots() {
-        let alias =
-            MetadataAddressPrefix::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, "Док").unwrap_err();
+        let alias = MetadataAddressPrefix::parse_logical("Док").unwrap_err();
         assert_eq!(alias.code, SourceTargetErrorCode::MetadataAddressInvalid);
         assert!(alias.message.contains("partial alias"), "{}", alias.message);
 
-        let unknown =
-            MetadataAddressPrefix::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, "Zz").unwrap_err();
+        let unknown = MetadataAddressPrefix::parse_logical("Zz").unwrap_err();
         assert!(
             unknown
                 .message
@@ -997,32 +658,29 @@ mod tests {
     /// rule: INV.SOURCE.FORMAT-IDENTITY
     #[test]
     fn a_logical_address_parses_without_a_format_version() {
-        for raw in [
-            "Catalog.Items",
-            "Справочник.Items.Реквизит.Code",
-            "Catalog.Items.Form.Main.Module",
-            "ManagedApplicationModule",
+        for (raw, canonical) in [
+            ("Catalog.Items", "Catalog.Items"),
+            ("Справочник.Items", "Catalog.Items"),
+            ("Справочник.Items.Форма.Main", "Catalog.Items.Form.Main"),
+            (
+                "Catalog.Items.Form.Main.Module",
+                "Catalog.Items.Form.Main.Module",
+            ),
+            ("ManagedApplicationModule", "ManagedApplicationModule"),
         ] {
             assert_eq!(
-                MetadataAddress::parse_logical(raw),
-                MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, raw),
+                MetadataAddress::parse_logical(raw).unwrap().as_str(),
+                canonical,
                 "{raw}"
             );
         }
         assert_eq!(
-            MetadataAddressPrefix::parse_logical("Catalog").map(|prefix| prefix.0),
-            MetadataAddressPrefix::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, "Catalog")
-                .map(|prefix| prefix.0)
+            MetadataAddressPrefix::parse_logical("Справочник")
+                .unwrap()
+                .0,
+            "Catalog"
         );
         assert!(MetadataAddress::parse_logical("Catalog..Items").is_err());
-    }
-
-    #[test]
-    fn source_target_profile_rejects_unsupported_profile() {
-        let error =
-            MetadataAddress::parse("platform-xml-8.3.26-format-2.19", "Catalog.Items").unwrap_err();
-
-        assert_eq!(error.code, SourceTargetErrorCode::AddressProfileUnsupported);
     }
 
     #[test]
@@ -1037,8 +695,7 @@ mod tests {
 
     #[test]
     fn address_profile_accepts_proven_root_module_terminals() {
-        let profile = AddressProfile::new(PLATFORM_XML_8_3_27_FORMAT_2_20).unwrap();
-        let address = profile.parse("ManagedApplicationModule").unwrap();
+        let address = MetadataAddress::parse_logical("ManagedApplicationModule").unwrap();
 
         assert_eq!(address.as_str(), "ManagedApplicationModule");
         assert_eq!(address.target_kind(), TargetKind::Module);
@@ -1047,8 +704,7 @@ mod tests {
     /// rule: INV.SOURCE.LOGICAL-IDENTITY
     #[test]
     fn source_target_and_resolved_target_serialize_only_logical_identity() {
-        let address =
-            MetadataAddress::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, "Справочник.Items").unwrap();
+        let address = MetadataAddress::parse_logical("Справочник.Items").unwrap();
         let target = super::SourceTarget {
             source_set: "addOn".to_string(),
             metadata_path: Some(address.clone()),
@@ -1076,16 +732,76 @@ mod tests {
         );
     }
 
+    /// Пары `Вид.Имя` чередуются на любой глубине: таблица измерения куба
+    /// внешнего источника адресуется семью сегментами.
+    #[test]
+    fn nested_kinds_declared_by_their_owner_extend_the_address_at_any_depth() {
+        for (raw, canonical, kind) in [
+            (
+                "ВнешнийИсточникДанных.S.Таблица.T",
+                "ExternalDataSource.S.Table.T",
+                TargetKind::MetadataObject,
+            ),
+            (
+                "ExternalDataSource.S.Table.T.RecordSetModule",
+                "ExternalDataSource.S.Table.T.RecordSetModule",
+                TargetKind::Module,
+            ),
+            (
+                "ExternalDataSource.S.Function.F",
+                "ExternalDataSource.S.Function.F",
+                TargetKind::MetadataObject,
+            ),
+            (
+                "ExternalDataSource.S.Куб.C.ТаблицаИзмерения.D.ObjectModule",
+                "ExternalDataSource.S.Cube.C.DimensionTable.D.ObjectModule",
+                TargetKind::Module,
+            ),
+        ] {
+            let address = MetadataAddress::parse_logical(raw).unwrap();
+            assert_eq!(address.as_str(), canonical, "{raw}");
+            assert_eq!(address.target_kind(), kind, "{raw}");
+        }
+        for raw in [
+            "Catalog.X.Table.T",
+            "ExternalDataSource.S.DimensionTable.D",
+            "ExternalDataSource.S.Cube.C.Table.T",
+            "ExternalDataSource.S.Table.T.Form.F",
+            "ExternalDataSource.S.Cube.C.DimensionTable.D.Unknown",
+        ] {
+            assert!(MetadataAddress::parse_logical(raw).is_err(), "{raw}");
+        }
+        assert_eq!(
+            MetadataAddressPrefix::parse_logical(
+                "ExternalDataSource.S.Cube.C.DimensionTable.D.Obj"
+            )
+            .unwrap()
+            .0,
+            "ExternalDataSource.S.Cube.C.DimensionTable.D.Obj"
+        );
+        for raw in [
+            "ExternalDataSource.S.Cube.C.Obj",
+            "ExternalDataSource.S.Function.F.Man",
+        ] {
+            assert!(MetadataAddressPrefix::parse_logical(raw).is_err(), "{raw}");
+        }
+    }
+
+    /// rule: CTR.SOURCE.QUALIFIED-LOGICAL-ADDRESS
     #[test]
     fn nested_subsystem_paths_do_not_extend_the_metadata_address_grammar() {
-        let profile = AddressProfile::new(PLATFORM_XML_8_3_27_FORMAT_2_20).unwrap();
+        use crate::address::QualifiedAddress;
 
-        assert!(profile.parse("Subsystem.A.B").is_err());
-        assert!(
-            MetadataAddressPrefix::parse(PLATFORM_XML_8_3_27_FORMAT_2_20, "Subsystem.A.B").is_err()
-        );
+        assert!(MetadataAddress::parse_logical("Subsystem.A.B").is_err());
+        assert!(MetadataAddressPrefix::parse_logical("Subsystem.A.B").is_err());
 
-        let top_level = profile.parse("Subsystem.A").unwrap();
+        let top_level = MetadataAddress::parse_logical("Subsystem.A").unwrap();
         assert_eq!(top_level.target_kind(), TargetKind::MetadataObject);
+
+        // Публичный адрес вложенной подсистемы содержит вид каждого узла.
+        assert!(QualifiedAddress::parse("main:Subsystem.A.B").is_err());
+        let at = "main:Subsystem.A.Subsystem.B";
+        let canonical = QualifiedAddress::parse(at).unwrap();
+        assert_eq!(canonical.to_string(), at);
     }
 }

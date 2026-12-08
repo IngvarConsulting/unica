@@ -5,7 +5,10 @@
 //! paths: a page path is the key that matches the two languages.
 
 mod applied;
+pub mod article;
 mod cache;
+pub mod doc_comment;
+mod doc_field;
 mod model;
 mod page;
 
@@ -13,6 +16,12 @@ pub use applied::{
     AppliedFacet, AppliedMembers, AppliedMethod, AppliedProperty, AppliedType, AppliedTypes,
     NoAppliedTypes,
 };
+pub use article::{
+    Article, ArticleHeader, ArticleKind, ArticleLink, ArticleName, MemberList, Parameter,
+    ReturnValue, SyntaxVariant,
+};
+pub use doc_comment::{DocComment, DocParameter, DocReturn};
+pub use doc_field::{Field, UnparsedReason};
 
 pub use cache::{catalog_path, load_or_build, CatalogError, Containers, HelpPages};
 pub use model::{
@@ -26,7 +35,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the rules a catalog is built by. A change of what the
 /// catalog holds or how pages are read raises it, so no old catalog is
 /// served by new rules.
-pub const GENERATOR: u32 = 1;
+pub const GENERATOR: u32 = 3;
 
 /// The catalog of one installation from its help pages: Russian pages and
 /// English pages as `(path, html)`.
@@ -73,6 +82,7 @@ pub fn build_catalog(
                 let member = Method {
                     ru: page.name.clone(),
                     en: english_name(page, english_page),
+                    description: page.description.clone(),
                     variants: signatures(&page.variants, english_page),
                     contexts: page.contexts.clone(),
                     server_call: page.server_call,
@@ -86,6 +96,7 @@ pub fn build_catalog(
             PageKind::Property => ty.properties.push(Property {
                 ru: page.name.clone(),
                 en: english_name(page, english_page),
+                description: page.description.clone(),
                 types: page.types.clone(),
                 read_only: page.read_only,
                 contexts: page.contexts.clone(),

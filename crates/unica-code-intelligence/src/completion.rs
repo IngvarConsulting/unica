@@ -11,19 +11,39 @@ use unica_address::source_target::{
     metadata_collection_kind, metadata_collection_names, metadata_kind_has_objects,
     metadata_manager_kinds,
 };
-use unica_bsl_parser::{parse, EditorSymbol, EditorSymbolKind, ParsedModule};
+use unica_bsl::projection::MethodArea;
+pub use unica_bsl_parser::TokenClass;
+use unica_bsl_parser::{parse, EditorSymbol, EditorSymbolKind, ParsedModule, ReceiverSegment};
+pub use unica_bsl_types::PlatformCatalog;
+
+pub fn semantic_tokens(
+    text: &str,
+    namespaces: &BTreeSet<String>,
+) -> Vec<unica_bsl_parser::ClassifiedToken> {
+    parse(text).classified_tokens_with_namespaces(namespaces)
+}
+use unica_bsl_types::{PlatformType, TypeName};
+use unica_source_contract::ScriptVariant;
 
 pub use unica_code_model::completion::{
-    Completion, CompletionItem, CompletionKind, CompletionMethod,
+    Completion, CompletionItem, CompletionKind, CompletionMethod, CompletionRecommendation,
 };
 
 /// A method or property of the platform's global context.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlatformMember {
     pub name: String,
+    pub english_name: Option<String>,
+    pub description: Option<String>,
     pub method: bool,
     /// Parameter names of a method's first syntax variant.
     pub parameters: Vec<String>,
+}
+
+#[derive(Default)]
+pub struct PlatformCompletion {
+    pub globals: Vec<PlatformMember>,
+    pub catalog: Option<PlatformCatalog>,
 }
 
 /// Members of a metadata object a module can reach through it.
@@ -44,15 +64,140 @@ pub struct ModuleOwner {
     pub form: bool,
 }
 
+/// Proved relationship to the common module that resolves at this site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiBoundary {
+    SameSubsystem,
+    SameLibrary,
+    Outside,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportedMethod {
+    pub name: String,
+    pub signature: String,
+    pub area: Option<MethodArea>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommonModuleApi {
+    pub boundary: ApiBoundary,
+    pub methods: Vec<ExportedMethod>,
+}
+
+pub fn module_recommendation(
+    boundary: ApiBoundary,
+    areas: &[Option<MethodArea>],
+) -> Option<CompletionRecommendation> {
+    if boundary == ApiBoundary::Unknown {
+        return None;
+    }
+    if areas.is_empty() {
+        return Some(CompletionRecommendation {
+            group: 2,
+            source: None,
+            reason: "У модуля нет экспортных методов",
+        });
+    }
+    areas
+        .iter()
+        .map(|area| method_recommendation(*area, boundary))
+        .min_by_key(|advice| advice.map_or(0, |advice| advice.group))
+        .flatten()
+        .map(|advice| CompletionRecommendation {
+            group: advice.group,
+            source: None,
+            reason: "У модуля нет рекомендуемых экспортных методов в этом контексте",
+        })
+}
+
+fn method_recommendation(
+    area: Option<MethodArea>,
+    boundary: ApiBoundary,
+) -> Option<CompletionRecommendation> {
+    use ApiBoundary::{SameLibrary, SameSubsystem, Unknown};
+    let (group, reason) = match (area, boundary) {
+        (_, Unknown) | (Some(MethodArea::Public), _) => return None,
+        (Some(MethodArea::Internal), SameSubsystem | SameLibrary) => return None,
+        (Some(MethodArea::Private) | None, SameSubsystem) => return None,
+        (Some(MethodArea::Internal), _) => (1, "Служебный API другой библиотеки"),
+        (Some(MethodArea::Private), _) => (2, "Внутренний метод другой подсистемы"),
+        (Some(MethodArea::CrossSubsystem), _) => (1, "Специальный интеграционный вызов"),
+        (Some(MethodArea::Override), _) => (1, "Точка переопределения"),
+        (Some(MethodArea::Deprecated), _) => (2, "Устаревший метод"),
+        (None, _) => (2, "Экспорт вне программного интерфейса"),
+    };
+    Some(CompletionRecommendation {
+        group,
+        reason,
+        source: None,
+    })
+}
+
+/// Language preference and where it came from.
+#[derive(Clone, Copy, Debug)]
+pub enum PlatformNamePreference {
+    ScriptVariant(ScriptVariant),
+    ClientLocale(ScriptVariant),
+}
+
+impl PlatformNamePreference {
+    fn variant(self) -> ScriptVariant {
+        match self {
+            Self::ScriptVariant(variant) | Self::ClientLocale(variant) => variant,
+        }
+    }
+
+    fn recommendation(self) -> CompletionRecommendation {
+        let (source, reason) = match self {
+            Self::ScriptVariant(ScriptVariant::Russian) => {
+                ("scriptVariant", "Встроенный язык Русский")
+            }
+            Self::ScriptVariant(ScriptVariant::English) => {
+                ("scriptVariant", "Встроенный язык Английский")
+            }
+            Self::ClientLocale(ScriptVariant::Russian) => ("clientLocale", "Язык клиента Русский"),
+            Self::ClientLocale(ScriptVariant::English) => {
+                ("clientLocale", "Язык клиента Английский")
+            }
+        };
+        CompletionRecommendation {
+            group: 1,
+            reason,
+            source: Some(source),
+        }
+    }
+}
+
 /// What completion knows beyond the module text.
 pub trait CompletionSources {
     /// Members of the platform's global context; empty while they are not
     /// known yet.
     fn platform_members(&self) -> &[PlatformMember];
+    /// The preferred spelling of bilingual platform members for this module.
+    fn platform_name_preference(&self) -> Option<PlatformNamePreference> {
+        None
+    }
+    fn display_language(&self) -> Option<ScriptVariant> {
+        None
+    }
+    fn platform_catalog(&self) -> Option<&PlatformCatalog> {
+        None
+    }
     /// Names of the registered objects of `kind` (`CommonModule`, `Catalog`).
     fn metadata_names(&self, kind: &str) -> Vec<String>;
     /// The text of a common module, by its registered name.
     fn common_module_text(&self, name: &str) -> Option<String>;
+    fn common_module_recommendations(
+        &self,
+        names: &[String],
+    ) -> Vec<Option<CompletionRecommendation>> {
+        vec![None; names.len()]
+    }
+    fn common_module_api(&self, _name: &str) -> Option<CommonModuleApi> {
+        None
+    }
     fn object_members(&self, kind: &str, name: &str) -> Option<ObjectMembers>;
     /// The object whose object module or form module is being edited.
     fn module_owner(&self) -> Option<ModuleOwner>;
@@ -78,9 +223,19 @@ const MAX_INFERENCE_DEPTH: usize = 4;
 struct Items {
     items: Vec<CompletionItem>,
     seen: BTreeSet<String>,
+    exact_name: Option<String>,
 }
 
 impl Items {
+    fn accepts(&self, label: &str) -> bool {
+        self.exact_name
+            .as_deref()
+            .is_none_or(|wanted| unica_bsl_parser::symbols::same_name(wanted, label))
+    }
+
+    fn exact_match_found(&self) -> bool {
+        self.exact_name.is_some() && !self.items.is_empty()
+    }
     fn push(
         &mut self,
         label: &str,
@@ -89,16 +244,67 @@ impl Items {
         detail: Option<String>,
         method: Option<CompletionMethod>,
     ) {
-        if label.is_empty() || !self.seen.insert(label.to_lowercase()) {
-            return;
-        }
-        self.items.push(CompletionItem {
+        self.add(CompletionItem {
             label: label.to_owned(),
             kind,
             rank,
             detail,
             method,
+            recommendation: None,
         });
+    }
+
+    fn platform_pair(
+        &mut self,
+        (russian, english): (&str, &str),
+        kind: CompletionKind,
+        rank: u8,
+        detail: impl Fn(&str) -> Option<String>,
+        preference: Option<PlatformNamePreference>,
+        owner: Option<(&str, Option<&str>)>,
+    ) {
+        let mut names = [russian, english];
+        let offered = |name: &str| !name.is_empty() && !completion_metadata::placeholder(name);
+        let alternate = preference.filter(|_| {
+            offered(russian)
+                && offered(english)
+                && !unica_bsl_parser::symbols::same_name(russian, english)
+        });
+        if alternate.is_some_and(|preference| preference.variant() == ScriptVariant::English) {
+            names.swap(0, 1);
+        }
+        for (index, label) in names.into_iter().enumerate() {
+            if !offered(label) || !self.accepts(label) || self.seen.contains(&label.to_lowercase())
+            {
+                continue;
+            }
+            self.add(CompletionItem {
+                label: label.to_owned(),
+                kind,
+                rank,
+                detail: detail(label),
+                method: owner.map(|(owner, applied)| CompletionMethod {
+                    name: label.to_owned(),
+                    common_module: None,
+                    platform_owner: Some(owner.to_owned()),
+                    applied_owner: applied.map(str::to_owned),
+                }),
+                recommendation: if index == 1 {
+                    alternate.map(PlatformNamePreference::recommendation)
+                } else {
+                    None
+                },
+            });
+        }
+    }
+
+    fn add(&mut self, item: CompletionItem) {
+        if !item.label.is_empty()
+            && self.accepts(&item.label)
+            && self.seen.insert(item.label.to_lowercase())
+        {
+            self.items.push(item);
+        }
     }
 }
 
@@ -109,12 +315,48 @@ pub fn completion(
     offset: usize,
     sources: &dyn CompletionSources,
 ) -> Option<Completion> {
-    let parsed = parse(text);
+    completion_in(&parse(text), offset, sources, Items::default())
+}
+
+fn completion_in(
+    parsed: &ParsedModule<'_>,
+    offset: usize,
+    sources: &dyn CompletionSources,
+    mut items: Items,
+) -> Option<Completion> {
     let site = parsed.completion_site(offset)?;
-    let mut items = Items::default();
-    match &site.receiver {
-        None => names_in_scope(&parsed, offset, sources, &mut items),
-        Some(path) => members_of(&parsed, offset, path, sources, &mut items),
+    if site.receiver.is_none() && parsed.follows_new_keyword(site.prefix_range.start) {
+        if let Some(catalog) = sources.platform_catalog() {
+            for ty in catalog
+                .types
+                .iter()
+                .filter(|ty| !ty.constructors.is_empty())
+            {
+                items.push(&ty.ru, CompletionKind::Class, 0, None, None);
+                items.push(&ty.en, CompletionKind::Class, 0, None, None);
+            }
+        }
+    } else if let Some(chain) = &site.call_receiver {
+        completion_records::called_row_items(parsed, offset, chain, &mut items);
+        if let Some(receiver) = typed_chain(parsed, offset, chain, sources, MAX_INFERENCE_DEPTH) {
+            receiver.items(sources, &mut items);
+        } else if !chain
+            .first()
+            .is_some_and(|root| !root.call && manager_kind(&root.name).is_some())
+        {
+            let resolver = ModuleReturnResolver {
+                sources,
+                module_names: sources.metadata_names("CommonModule"),
+            };
+            if let Some(module) = resolver.resolve(chain, parsed, offset, MAX_INFERENCE_DEPTH) {
+                common_module_items(sources, &module, &mut items);
+            }
+        }
+    } else {
+        match &site.receiver {
+            None => names_in_scope(parsed, offset, sources, &mut items),
+            Some(path) => members_of(parsed, offset, path, sources, &mut items),
+        }
     }
     if sources.cancelled() {
         return None;
@@ -122,6 +364,491 @@ pub fn completion(
     Some(Completion {
         items: items.items,
         replaces: site.prefix_range,
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct CallSignature {
+    pub label: String,
+    pub parameters: Vec<String>,
+    pub active_parameter: usize,
+}
+
+/// The signature of the innermost call in the current editor buffer.
+pub fn signature_help(
+    text: &str,
+    offset: usize,
+    sources: &dyn CompletionSources,
+) -> Option<CallSignature> {
+    let parsed = parse(text);
+    let call = parsed.call_at(offset)?;
+    let language = sources.display_language();
+    let catalog = sources.platform_catalog();
+    let typed = match &call.qualifier {
+        Some(qualifier) => typed_chain(
+            &parsed,
+            offset,
+            &[ReceiverSegment {
+                name: qualifier.clone(),
+                call: false,
+            }],
+            sources,
+            MAX_INFERENCE_DEPTH,
+        ),
+        None if find_method(&parsed.editor_symbols(), &call.name, false).is_none() => catalog
+            .and_then(|catalog| catalog.type_by_id("objects/Global context"))
+            .map(|ty| completion_metadata::TypedReceiver { ty, owner: None }),
+        None => None,
+    };
+    let (name, parameters, returns) = if let Some((catalog, typed, method)) = catalog
+        .zip(typed.as_ref())
+        .and_then(|(catalog, typed)| Some((catalog, typed, typed.ty.method(&call.name)?)))
+    {
+        let signature = method
+            .variants
+            .iter()
+            .find(|variant| variant.params.len() > call.active_parameter)
+            .or_else(|| method.variants.first())?;
+        let english = unica_bsl_parser::symbols::same_name(&call.name, &method.en);
+        let types = |refs: &[unica_bsl_types::TypeRef]| {
+            platform_types(
+                catalog,
+                typed.ty,
+                refs,
+                typed.owner.as_ref().map(|(_, name)| name.as_str()),
+                english,
+                language,
+            )
+        };
+        let parameters = signature
+            .params
+            .iter()
+            .map(|param| {
+                let name = if english && !param.en.is_empty() {
+                    &param.en
+                } else {
+                    &param.ru
+                };
+                let ty = language.map_or_else(String::new, |_| types(&param.types));
+                typed_parameter_label(name, &ty, param.default.as_deref())
+            })
+            .collect();
+        let returns = language.map_or_else(String::new, |_| types(&signature.returns));
+        (
+            if english {
+                method.en.clone()
+            } else {
+                method.ru.clone()
+            },
+            parameters,
+            returns,
+        )
+    } else if let Some(qualifier) = call.qualifier {
+        if typed.is_some() || has_variable_binding(&parsed, offset, &qualifier) {
+            return None;
+        }
+        let module = sources
+            .metadata_names("CommonModule")
+            .into_iter()
+            .find(|module| unica_bsl_parser::symbols::same_name(module, &qualifier))?;
+        let text = sources.common_module_text(&module)?;
+        let method = find_method(&parse(&text).editor_symbols(), &call.name, true)?;
+        let (params, returns) = documented_signature_parts(&method, language);
+        (method.name, params, returns)
+    } else if let Some(method) = find_method(&parsed.editor_symbols(), &call.name, false) {
+        let (params, returns) = documented_signature_parts(&method, language);
+        (method.name, params, returns)
+    } else {
+        let member = sources.platform_members().iter().find(|member| {
+            let same = |name: &str| unica_bsl_parser::symbols::same_name(name, &call.name);
+            member.method
+                && (same(&member.name) || member.english_name.as_deref().is_some_and(same))
+        })?;
+        let name = member
+            .english_name
+            .as_ref()
+            .filter(|name| unica_bsl_parser::symbols::same_name(name, &call.name))
+            .unwrap_or(&member.name);
+        (name.clone(), member.parameters.clone(), String::new())
+    };
+    if sources.cancelled() {
+        return None;
+    }
+    let active_parameter = call
+        .active_parameter
+        .min(parameters.len().saturating_sub(1));
+    let mut label = format!("{name}({})", parameters.join(", "));
+    if !returns.is_empty() {
+        label.push_str(&format!(" → {returns}"));
+    }
+    Some(CallSignature {
+        label,
+        parameters,
+        active_parameter,
+    })
+}
+
+fn documented_signature_parts(
+    method: &EditorSymbol,
+    language: Option<ScriptVariant>,
+) -> (Vec<String>, String) {
+    let doc = language
+        .and(method.description.as_deref())
+        .map(unica_bsl_types::doc_comment::parse);
+    let parameters = method
+        .parameters
+        .iter()
+        .map(|parameter| {
+            let ty = doc
+                .as_ref()
+                .and_then(|doc| doc.parameters.parsed())
+                .and_then(|params| {
+                    params.iter().find(|param| {
+                        unica_bsl_parser::symbols::same_name(&param.name, &parameter.name)
+                    })
+                })
+                .map_or_else(String::new, |param| {
+                    display_type_text(&param.type_text, language)
+                });
+            editor_parameter_label(parameter, &ty)
+        })
+        .collect();
+    let returns = doc
+        .as_ref()
+        .and_then(|doc| doc.returns.parsed())
+        .map_or_else(String::new, |result| {
+            display_type_text(&result.type_text, language)
+        });
+    (parameters, returns)
+}
+
+fn parameter_label(name: &str, default: Option<&str>) -> String {
+    default.map_or_else(|| name.to_owned(), |default| format!("{name} = {default}"))
+}
+
+fn editor_parameter_label(parameter: &unica_bsl_parser::EditorParameter, ty: &str) -> String {
+    let name = if parameter.by_value {
+        format!("Знач {}", parameter.name)
+    } else {
+        parameter.name.clone()
+    };
+    typed_parameter_label(&name, ty, parameter.default_value.as_deref())
+}
+
+fn typed_parameter_label(name: &str, ty: &str, default: Option<&str>) -> String {
+    if ty.is_empty() {
+        parameter_label(name, default)
+    } else {
+        parameter_label(&format!("{name}: {ty}"), default)
+    }
+}
+
+/// Display language affects type names only, never BSL identifiers in a signature.
+fn display_type_text(text: &str, language: Option<ScriptVariant>) -> String {
+    let primitive = |name: &str| match name.to_lowercase().as_str() {
+        "string" | "строка" => Some(("Строка", "String")),
+        "number" | "число" => Some(("Число", "Number")),
+        "boolean" | "булево" => Some(("Булево", "Boolean")),
+        "date" | "дата" => Some(("Дата", "Date")),
+        _ => None,
+    };
+    let Some(language) = language else {
+        return text.to_owned();
+    };
+    let mut rendered = String::new();
+    let mut start = 0;
+    let mut render = |part: &str, separator: Option<char>| {
+        let name = part.trim();
+        if let Some((russian, english)) = primitive(name) {
+            let left = part.len() - part.trim_start().len();
+            rendered.push_str(&part[..left]);
+            rendered.push_str(if language == ScriptVariant::Russian {
+                russian
+            } else {
+                english
+            });
+            rendered.push_str(&part[part.trim_end().len()..]);
+        } else {
+            rendered.push_str(part);
+        }
+        if let Some(separator) = separator {
+            rendered.push(separator);
+        }
+    };
+    for (index, separator) in text
+        .char_indices()
+        .filter(|(_, ch)| matches!(ch, ',' | ';' | '|'))
+    {
+        render(&text[start..index], Some(separator));
+        start = index + 1;
+    }
+    render(&text[start..], None);
+    rendered
+}
+
+fn platform_types(
+    catalog: &PlatformCatalog,
+    receiver: &PlatformType,
+    references: &[unica_bsl_types::TypeRef],
+    applied_owner: Option<&str>,
+    english: bool,
+    language: Option<ScriptVariant>,
+) -> String {
+    references
+        .iter()
+        .filter_map(|reference| match &reference.ty {
+            TypeName::Context(id) => {
+                let ty = catalog.type_by_id(id)?;
+                let name = if (english && !ty.en.is_empty()) || ty.ru.is_empty() {
+                    &ty.en
+                } else {
+                    &ty.ru
+                };
+                if let Some(owner) = applied_owner.filter(|_| {
+                    completion_metadata::template_family(receiver)
+                        == completion_metadata::template_family(ty)
+                }) {
+                    if let Some((prefix, _)) = name.split_once(".<") {
+                        return Some(format!("{prefix}.{owner}"));
+                    }
+                }
+                Some(display_type_text(name, language))
+            }
+            TypeName::Primitive(name) | TypeName::Unresolved(name) => {
+                Some(display_type_text(name, language))
+            }
+            TypeName::Applied(_) => None,
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+struct PlatformPresentation<'a> {
+    catalog: &'a PlatformCatalog,
+    receiver: &'a PlatformType,
+    applied_owner: Option<&'a str>,
+    language: Option<ScriptVariant>,
+}
+
+impl PlatformPresentation<'_> {
+    fn types(&self, types: &[unica_bsl_types::TypeRef], english: bool) -> String {
+        platform_types(
+            self.catalog,
+            self.receiver,
+            types,
+            self.applied_owner,
+            english,
+            self.language,
+        )
+    }
+
+    fn method_detail(&self, method: &unica_bsl_types::Method, label: &str) -> Option<String> {
+        let english = unica_bsl_parser::symbols::same_name(label, &method.en);
+        let variant = method.variants.first()?;
+        let parameters = variant
+            .params
+            .iter()
+            .map(|param| {
+                let name = if english && !param.en.is_empty() {
+                    &param.en
+                } else {
+                    &param.ru
+                };
+                typed_parameter_label(
+                    name,
+                    &self.types(&param.types, english),
+                    param.default.as_deref(),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut detail = format!("{label}({parameters})");
+        let returns = self.types(&variant.returns, english);
+        if !returns.is_empty() {
+            detail.push_str(&format!(" → {returns}"));
+        }
+        Some(detail)
+    }
+
+    fn property_detail(&self, property: &unica_bsl_types::Property, label: &str) -> Option<String> {
+        let value_types = self.types(
+            &property.types,
+            unica_bsl_parser::symbols::same_name(label, &property.en),
+        );
+        (!value_types.is_empty()).then(|| format!("{label}: {value_types}"))
+    }
+}
+
+/// Shared type and documentation text for hover and completion resolve.
+#[derive(Debug, Default)]
+pub struct MemberDocumentation {
+    pub detail: Option<String>,
+    pub description: Option<String>,
+}
+
+pub fn platform_documentation(
+    catalog: Option<&PlatformCatalog>,
+    globals: &[PlatformMember],
+    owner: &str,
+    label: &str,
+    applied_owner: Option<&str>,
+    display_language: Option<ScriptVariant>,
+) -> Option<MemberDocumentation> {
+    let same = |name: &str| unica_bsl_parser::symbols::same_name(name, label);
+    if let Some((catalog, ty)) =
+        catalog.and_then(|catalog| Some((catalog, catalog.type_by_id(owner)?)))
+    {
+        let presentation = PlatformPresentation {
+            catalog,
+            receiver: ty,
+            applied_owner,
+            language: display_language,
+        };
+        if let Some(property) = ty.property(label) {
+            return Some(MemberDocumentation {
+                detail: presentation.property_detail(property, label),
+                description: property.description.clone(),
+            });
+        }
+        if let Some(method) = ty.method(label) {
+            return Some(MemberDocumentation {
+                detail: presentation.method_detail(method, label),
+                description: method.description.clone(),
+            });
+        }
+    }
+    if owner != "objects/Global context" {
+        return None;
+    }
+    let member = globals
+        .iter()
+        .find(|member| same(&member.name) || member.english_name.as_deref().is_some_and(same))?;
+    Some(MemberDocumentation {
+        detail: member
+            .method
+            .then(|| format!("{label}({})", member.parameters.join(", "))),
+        description: member.description.clone(),
+    })
+}
+
+/// The same scoped candidate that completion offers, with the selected token range.
+pub fn hover_candidate(
+    text: &str,
+    offset: usize,
+    sources: &dyn CompletionSources,
+) -> Option<(CompletionItem, std::ops::Range<usize>)> {
+    let parsed = parse(text);
+    let path = parsed.name_path_at(offset)?;
+    let (name, range) = path.segments.get(path.cursor)?;
+    let items = Items {
+        exact_name: Some(name.clone()),
+        ..Items::default()
+    };
+    let answer = completion_in(&parsed, range.end, sources, items)?;
+    if answer.replaces != *range {
+        return None;
+    }
+    let mut item = answer
+        .items
+        .into_iter()
+        .find(|item| unica_bsl_parser::symbols::same_name(&item.label, name))?;
+    if item.kind == CompletionKind::Variable && path.cursor == 0 {
+        use unica_bsl_parser::symbols::LocalSymbolKind;
+        let is_parameter = parsed
+            .local_definition(name, range.start, false)
+            .is_some_and(|symbol| symbol.kind == LocalSymbolKind::Parameter);
+        if is_parameter {
+            if let Some(parameter) = completion_records::parameter(&parsed, range.start, name) {
+                let mut detail = "Параметр".to_owned();
+                if !parameter.type_text.is_empty() {
+                    detail.push_str(" · ");
+                    detail.push_str(&display_type_text(
+                        &parameter.type_text,
+                        sources.display_language(),
+                    ));
+                }
+                if !parameter.description.is_empty() {
+                    detail.push_str("\n\n");
+                    detail.push_str(&parameter.description);
+                }
+                item.detail = Some(detail);
+            }
+            return Some((item, range.clone()));
+        }
+        let root = ReceiverSegment {
+            name: name.clone(),
+            call: false,
+        };
+        let type_offset = parsed
+            .assignment_target_end(range.start)
+            .unwrap_or(range.start);
+        let inferred = typed_chain(&parsed, type_offset, &[root], sources, MAX_INFERENCE_DEPTH)
+            .map(|receiver| receiver.type_name())
+            .filter(|name| !name.is_empty())
+            .or_else(|| {
+                let (_, constructor) = parsed.visible_assignment(type_offset, name)?;
+                constructor.or_else(|| {
+                    let (assignment, call) = parsed.visible_assigned_receiver(type_offset, name)?;
+                    documented_call_type(&parsed, assignment, &call, sources)
+                })
+            });
+        if inferred.is_some() {
+            item.detail = inferred.map(|name| display_type_text(&name, sources.display_language()));
+        }
+    }
+    if item.kind == CompletionKind::Field {
+        if let Some(detail) = item.detail.as_deref() {
+            let localized = match detail.split_once(" · ") {
+                Some((ty, description)) => format!(
+                    "{} · {description}",
+                    display_type_text(ty, sources.display_language())
+                ),
+                None => display_type_text(detail, sources.display_language()),
+            };
+            item.detail = Some(localized);
+        }
+    }
+    Some((item, range.clone()))
+}
+
+/// Signature and BSLDoc of a method in the module that declares it.
+pub fn method_documentation(
+    text: &str,
+    method: &CompletionMethod,
+    language: Option<ScriptVariant>,
+) -> Option<MemberDocumentation> {
+    let candidate = find_method(
+        &parse(text).editor_symbols(),
+        &method.name,
+        method.common_module.is_some(),
+    )?;
+    let mut detail = if language.is_some() {
+        let (parameters, _) = documented_signature_parts(&candidate, language);
+        let suffix = if candidate.is_export {
+            " Экспорт"
+        } else {
+            ""
+        };
+        format!("{}({}){suffix}", candidate.name, parameters.join(", "))
+    } else {
+        candidate.signature_label()
+    };
+    if let Some(doc) = &candidate.description {
+        let parsed = unica_bsl_types::doc_comment::parse(doc);
+        if let Some(returns) = parsed
+            .returns
+            .parsed()
+            .filter(|value| !value.type_text.is_empty())
+        {
+            detail.push_str(&format!(
+                " → {}",
+                display_type_text(&returns.type_text, language)
+            ));
+        }
+    }
+    Some(MemberDocumentation {
+        detail: Some(detail),
+        description: candidate.description,
     })
 }
 
@@ -180,8 +907,10 @@ fn names_in_scope(
             &method.name,
             kind,
             1,
-            Some(signature_label(&method)),
+            Some(method.signature_label()),
             Some(CompletionMethod {
+                platform_owner: None,
+                applied_owner: None,
                 name: method.name.clone(),
                 common_module: None,
             }),
@@ -193,34 +922,79 @@ fn names_in_scope(
             object_items(&members, 2, items);
         }
     }
-    if sources.cancelled() {
+    if sources.cancelled() || items.exact_match_found() {
         return;
     }
-    for module in sources.metadata_names("CommonModule") {
-        items.push(
-            &module,
-            CompletionKind::Module,
-            3,
-            Some("Общий модуль".to_owned()),
-            None,
-        );
+    let modules = sources
+        .metadata_names("CommonModule")
+        .into_iter()
+        .filter(|name| items.accepts(name))
+        .collect::<Vec<_>>();
+    let recommendations = if items.exact_name.is_some() {
+        vec![None; modules.len()]
+    } else {
+        sources.common_module_recommendations(&modules)
+    };
+    for (module, recommendation) in modules.into_iter().zip(recommendations) {
+        if sources.cancelled() {
+            return;
+        }
+        items.add(CompletionItem {
+            label: module,
+            kind: CompletionKind::Module,
+            rank: 3,
+            detail: Some("Общий модуль".to_owned()),
+            method: None,
+            recommendation,
+        });
     }
+    if items.exact_match_found() {
+        return;
+    }
+    let preference = if items.exact_name.is_none() {
+        sources.platform_name_preference()
+    } else {
+        None
+    };
     for kind in metadata_manager_kinds() {
-        // English first, then the Russian name code uses.
-        if let Some(name) = metadata_collection_names(kind).and_then(|names| names.get(1)) {
-            items.push(name, CompletionKind::Property, 4, None, None);
+        if let Some([english, russian, ..]) = metadata_collection_names(kind) {
+            items.platform_pair(
+                (russian, english),
+                CompletionKind::Property,
+                4,
+                |_| None,
+                preference,
+                None,
+            );
         }
     }
+    if let Some(global) = sources
+        .platform_catalog()
+        .and_then(|catalog| catalog.type_by_id("objects/Global context"))
+    {
+        platform_items(global, None, sources, items);
+    }
     for member in sources.platform_members() {
-        let (kind, detail) = if member.method {
-            (
-                CompletionKind::Function,
-                Some(format!("{}({})", member.name, member.parameters.join(", "))),
-            )
+        let kind = if member.method {
+            CompletionKind::Function
         } else {
-            (CompletionKind::Property, None)
+            CompletionKind::Property
         };
-        items.push(&member.name, kind, 5, detail, None);
+        items.platform_pair(
+            (
+                &member.name,
+                member.english_name.as_deref().unwrap_or_default(),
+            ),
+            kind,
+            5,
+            |label| {
+                member
+                    .method
+                    .then(|| format!("{label}({})", member.parameters.join(", ")))
+            },
+            preference,
+            Some(("objects/Global context", None)),
+        );
     }
 }
 
@@ -231,14 +1005,55 @@ fn members_of(
     sources: &dyn CompletionSources,
     items: &mut Items,
 ) {
+    let local_record = completion_records::record_items(parsed, offset, path, items);
     // `Объект.Товары.` gives no columns: a tabular section is a collection.
     // A loop variable over it does (see `object_of`).
+    let chain = || {
+        path.iter()
+            .map(|name| ReceiverSegment {
+                name: name.clone(),
+                call: false,
+            })
+            .collect::<Vec<_>>()
+    };
     let [single] = path else {
+        if let Some(receiver) = typed_chain(parsed, offset, &chain(), sources, MAX_INFERENCE_DEPTH)
+        {
+            receiver.items(sources, items);
+        }
         return;
     };
-    if let Some(kind) = manager_kind(single) {
+    let assigned = parsed.visible_assignment(offset, single).is_some();
+    let variable = assigned || has_variable_binding(parsed, offset, single);
+    if let Some(kind) = manager_kind(single).filter(|_| !variable && !local_record) {
         for name in sources.metadata_names(kind) {
             items.push(&name, CompletionKind::Class, 0, None, None);
+        }
+        completion_metadata::collection_items(single, sources, items);
+        return;
+    }
+    if let Some(receiver) = typed_chain(parsed, offset, &chain(), sources, MAX_INFERENCE_DEPTH) {
+        receiver.items(sources, items);
+        return;
+    }
+    if local_record {
+        return;
+    }
+    if assigned {
+        let resolver = ModuleReturnResolver {
+            sources,
+            module_names: sources.metadata_names("CommonModule"),
+        };
+        if let Some((at, rhs)) = parsed.visible_assigned_receiver(offset, single) {
+            if let Some(module) = resolver.resolve(&rhs, parsed, at, MAX_INFERENCE_DEPTH) {
+                common_module_items(sources, &module, items);
+                return;
+            }
+        }
+    }
+    if variable {
+        if let Some(members) = object_of(parsed, offset, path, sources, MAX_INFERENCE_DEPTH) {
+            object_items(&members, 0, items);
         }
         return;
     }
@@ -248,27 +1063,368 @@ fn members_of(
         .into_iter()
         .find(|module| module.to_lowercase() == lower);
     if let Some(module) = module {
-        if let Some(text) = sources.common_module_text(&module) {
-            for method in methods(&parse(&text).editor_symbols()) {
-                if method.is_export {
-                    items.push(
-                        &method.name,
-                        CompletionKind::Method,
-                        0,
-                        Some(signature_label(&method)),
-                        Some(CompletionMethod {
-                            name: method.name.clone(),
-                            common_module: Some(module.clone()),
-                        }),
-                    );
-                }
-            }
-        }
+        common_module_items(sources, &module, items);
         return;
     }
     if let Some(members) = object_of(parsed, offset, path, sources, MAX_INFERENCE_DEPTH) {
         object_items(&members, 0, items);
     }
+}
+
+#[path = "completion_records.rs"]
+mod completion_records;
+
+#[path = "completion_metadata.rs"]
+mod completion_metadata;
+
+pub(crate) fn has_variable_binding(parsed: &ParsedModule<'_>, offset: usize, name: &str) -> bool {
+    use unica_bsl_parser::symbols::{same_name, LocalSymbolKind};
+    parsed
+        .local_definition(name, offset, false)
+        .is_some_and(|symbol| symbol.kind != LocalSymbolKind::Method)
+        || parsed
+            .visible_names(offset)
+            .locals
+            .iter()
+            .any(|local| same_name(local, name))
+}
+
+fn documented_function_type(method: &EditorSymbol) -> Option<String> {
+    if method.kind != EditorSymbolKind::Function {
+        return None;
+    }
+    let doc = unica_bsl_types::doc_comment::parse(method.description.as_deref()?);
+    let [name] = doc.returns.parsed()?.types.as_slice() else {
+        return None;
+    };
+    Some(name.clone())
+}
+
+fn documented_call_type(
+    parsed: &ParsedModule<'_>,
+    offset: usize,
+    chain: &[ReceiverSegment],
+    sources: &dyn CompletionSources,
+) -> Option<String> {
+    let method = match chain {
+        [call] if call.call => find_method(&parsed.editor_symbols(), &call.name, false)?,
+        [module, call]
+            if !module.call && call.call && !has_variable_binding(parsed, offset, &module.name) =>
+        {
+            let name = sources
+                .metadata_names("CommonModule")
+                .into_iter()
+                .find(|name| unica_bsl_parser::symbols::same_name(name, &module.name))?;
+            let text = sources.common_module_text(&name)?;
+            find_method(&parse(&text).editor_symbols(), &call.name, true)?
+        }
+        _ => return None,
+    };
+    documented_function_type(&method)
+}
+
+fn typed_chain<'a>(
+    parsed: &ParsedModule<'_>,
+    offset: usize,
+    chain: &[ReceiverSegment],
+    sources: &'a dyn CompletionSources,
+    depth: usize,
+) -> Option<completion_metadata::TypedReceiver<'a>> {
+    use completion_metadata::TypedReceiver;
+    let depth = depth.checked_sub(1)?;
+    if sources.cancelled() {
+        return None;
+    }
+    let catalog = sources.platform_catalog()?;
+    let (root, steps) = chain.split_first()?;
+    let mut receiver = if root.call {
+        if let Some(method) = find_method(&parsed.editor_symbols(), &root.name, false) {
+            let documented_type = documented_function_type(&method)?;
+            TypedReceiver {
+                ty: catalog.type_by_name(&documented_type)?,
+                owner: None,
+            }
+        } else {
+            let global = catalog.type_by_id("objects/Global context")?;
+            TypedReceiver {
+                ty: global,
+                owner: None,
+            }
+            .follow(catalog, &root.name, true)?
+        }
+    } else {
+        let assigned = parsed.visible_assignment(offset, &root.name);
+        if let Some((start, collection)) = parsed
+            .active_loop_collection(offset, &root.name)
+            .filter(|(start, _)| assigned.as_ref().is_none_or(|(at, _)| at < start))
+        {
+            let [table] = collection.as_slice() else {
+                return None;
+            };
+            let table = ReceiverSegment {
+                name: table.clone(),
+                call: false,
+            };
+            let receiver = typed_chain(parsed, start, &[table], sources, depth)?;
+            let [element] = receiver.ty.collection_element.as_slice() else {
+                return None;
+            };
+            let TypeName::Context(id) = &element.ty else {
+                return None;
+            };
+            TypedReceiver {
+                ty: catalog.type_by_id(id)?,
+                owner: None,
+            }
+        } else if let Some((at, constructor)) = assigned {
+            if let Some(name) = constructor {
+                TypedReceiver {
+                    ty: catalog.type_by_name(&name)?,
+                    owner: None,
+                }
+            } else {
+                let (_, rhs) = parsed.visible_assigned_receiver(offset, &root.name)?;
+                typed_chain(parsed, at, &rhs, sources, depth)?
+            }
+        } else {
+            if has_variable_binding(parsed, offset, &root.name) {
+                return None;
+            }
+            return TypedReceiver::resolve(
+                chain.iter().map(|step| (step.name.as_str(), step.call)),
+                sources,
+            )
+            .or_else(|| {
+                let documented_type = documented_call_type(parsed, offset, chain, sources)?;
+                Some(TypedReceiver {
+                    ty: catalog.type_by_name(&documented_type)?,
+                    owner: None,
+                })
+            });
+        }
+    };
+    for step in steps {
+        receiver = receiver.follow(catalog, &step.name, step.call)?;
+    }
+    Some(receiver)
+}
+
+fn platform_member_type<'a>(
+    catalog: &'a PlatformCatalog,
+    ty: &'a PlatformType,
+    name: &str,
+    call: bool,
+) -> Option<&'a PlatformType> {
+    let TypeName::Context(id) = (if call {
+        let mut variants = ty.method(name)?.variants.iter();
+        let [result] = variants.next()?.returns.as_slice() else {
+            return None;
+        };
+        if !variants
+            .all(|variant| matches!(variant.returns.as_slice(), [other] if other.ty == result.ty))
+        {
+            return None;
+        }
+        &result.ty
+    } else {
+        let [result] = ty.property(name)?.types.as_slice() else {
+            return None;
+        };
+        &result.ty
+    }) else {
+        return None;
+    };
+    catalog.type_by_id(id)
+}
+
+fn platform_items(
+    ty: &PlatformType,
+    applied_owner: Option<&str>,
+    sources: &dyn CompletionSources,
+    items: &mut Items,
+) {
+    let exact = items.exact_name.is_some();
+    let preference = if exact {
+        None
+    } else {
+        sources.platform_name_preference()
+    };
+    let presentation = sources
+        .platform_catalog()
+        .map(|catalog| PlatformPresentation {
+            catalog,
+            receiver: ty,
+            applied_owner,
+            language: sources.display_language(),
+        });
+    let global = ty.id == "objects/Global context";
+    for method in &ty.methods {
+        if sources.cancelled() {
+            return;
+        }
+        items.platform_pair(
+            (&method.ru, &method.en),
+            if global {
+                CompletionKind::Function
+            } else {
+                CompletionKind::Method
+            },
+            if global { 5 } else { 0 },
+            |label| {
+                presentation
+                    .as_ref()
+                    .filter(|_| !exact)
+                    .and_then(|value| value.method_detail(method, label))
+            },
+            preference,
+            Some((&ty.id, applied_owner)),
+        );
+    }
+    for property in &ty.properties {
+        if sources.cancelled() {
+            return;
+        }
+        if completion_metadata::placeholder(&property.ru)
+            || completion_metadata::placeholder(&property.en)
+        {
+            continue;
+        }
+        items.platform_pair(
+            (&property.ru, &property.en),
+            CompletionKind::Property,
+            if global { 5 } else { 1 },
+            |label| {
+                presentation
+                    .as_ref()
+                    .filter(|_| !exact)
+                    .and_then(|value| value.property_detail(property, label))
+            },
+            preference,
+            Some((&ty.id, applied_owner)),
+        );
+    }
+}
+
+fn common_module_items(sources: &dyn CompletionSources, module: &str, items: &mut Items) {
+    if let Some(api) = sources.common_module_api(module) {
+        for method in api.methods {
+            let recommendation = method_recommendation(method.area, api.boundary);
+            items.add(CompletionItem {
+                method: Some(CompletionMethod {
+                    platform_owner: None,
+                    applied_owner: None,
+                    name: method.name.clone(),
+                    common_module: Some(module.to_owned()),
+                }),
+                label: method.name,
+                kind: CompletionKind::Method,
+                rank: 0,
+                detail: Some(method.signature),
+                recommendation,
+            });
+        }
+        return;
+    }
+    let Some(text) = sources.common_module_text(module) else {
+        return;
+    };
+    for method in methods(&parse(&text).editor_symbols())
+        .into_iter()
+        .filter(|method| method.is_export)
+    {
+        items.push(
+            &method.name,
+            CompletionKind::Method,
+            0,
+            Some(method.signature_label()),
+            Some(CompletionMethod {
+                platform_owner: None,
+                applied_owner: None,
+                name: method.name.clone(),
+                common_module: Some(module.to_owned()),
+            }),
+        );
+    }
+}
+
+struct ModuleReturnResolver<'a> {
+    sources: &'a dyn CompletionSources,
+    module_names: Vec<String>,
+}
+
+impl ModuleReturnResolver<'_> {
+    fn registered(&self, name: &str) -> Option<String> {
+        let lower = name.to_lowercase();
+        self.module_names
+            .iter()
+            .find(|name| name.to_lowercase() == lower)
+            .cloned()
+    }
+
+    fn resolve(
+        &self,
+        chain: &[ReceiverSegment],
+        current: &ParsedModule<'_>,
+        offset: usize,
+        depth: usize,
+    ) -> Option<String> {
+        let depth = depth.checked_sub(1)?;
+        let (first, rest) = chain.split_first()?;
+        let mut module = if first.call {
+            self.result(current, &first.name, false, depth)?
+        } else {
+            if has_variable_binding(current, offset, &first.name) {
+                return None;
+            }
+            self.registered(&first.name)?
+        };
+        for step in rest {
+            if !step.call || self.sources.cancelled() {
+                return None;
+            }
+            let text = self.sources.common_module_text(&module)?;
+            module = self.result(&parse(&text), &step.name, true, depth)?;
+        }
+        Some(module)
+    }
+
+    fn result(
+        &self,
+        parsed: &ParsedModule<'_>,
+        name: &str,
+        exported: bool,
+        depth: usize,
+    ) -> Option<String> {
+        let method = find_method(&parsed.editor_symbols(), name, exported)?;
+        if method.kind != EditorSymbolKind::Function {
+            return None;
+        }
+        if let Some(module) = documented_return_module(method.description.as_deref().unwrap_or(""))
+        {
+            return self.registered(module);
+        }
+        let paths = parsed.return_receivers(&method)?;
+        let mut results = paths
+            .iter()
+            .map(|chain| self.resolve(chain, parsed, method.range.end.saturating_sub(1), depth));
+        let first = results.next()??;
+        results
+            .all(|result| result.as_deref() == Some(first.as_str()))
+            .then_some(first)
+    }
+}
+
+fn documented_return_module(description: &str) -> Option<&str> {
+    let mut lines = description.lines().map(str::trim);
+    lines.find(|line| {
+        matches!(
+            line.to_lowercase().as_str(),
+            "возвращаемое значение:" | "returns:"
+        )
+    })?;
+    let line = lines.find(|line| !line.is_empty())?;
+    let (kind, name) = line.split_whitespace().next()?.split_once('.')?;
+    (kind.eq_ignore_ascii_case("CommonModule") && !name.is_empty()).then_some(name)
 }
 
 /// The members `path` reaches, when it names an object or a row of a
@@ -288,13 +1444,16 @@ fn object_of(
     let [variable] = path else {
         return None;
     };
-    let assigned = parsed.assigned_call(offset, variable);
+    let assigned = parsed.visible_assigned_call(offset, variable);
     let looped = parsed.loop_collection(offset, variable);
     let assigned_last = match (&assigned, &looped) {
         (Some((assigned, _)), Some((looped, _))) => assigned > looped,
         (Some(_), None) => true,
         (None, Some(_)) => false,
         (None, None) => {
+            if has_variable_binding(parsed, offset, variable) {
+                return None;
+            }
             let owner = sources.module_owner()?;
             let lower = variable.to_lowercase();
             let names_owner = if owner.form {
@@ -308,11 +1467,11 @@ fn object_of(
         }
     };
     if assigned_last {
-        let (_, call) = assigned?;
+        let (at, call) = assigned?;
         let [manager, name, create] = call.as_slice() else {
             return None;
         };
-        let kind = manager_kind(manager)?;
+        let kind = manager_kind(manager).filter(|_| !has_variable_binding(parsed, at, manager))?;
         let create = create.to_lowercase();
         let creates = create.starts_with("создать") || create.starts_with("create");
         return (creates && metadata_kind_has_objects(kind))
@@ -397,32 +1556,6 @@ fn find_method(symbols: &[EditorSymbol], name: &str, exported: bool) -> Option<E
                 .then(|| symbol.clone())
         }
     })
-}
-
-/// `Имя(Знач А, Б = 1) Экспорт`.
-fn signature_label(method: &EditorSymbol) -> String {
-    let parameters = method
-        .parameters
-        .iter()
-        .map(|parameter| {
-            let mut text = String::new();
-            if parameter.by_value {
-                text.push_str("Знач ");
-            }
-            text.push_str(&parameter.name);
-            if let Some(default) = &parameter.default_value {
-                text.push_str(" = ");
-                text.push_str(default);
-            }
-            text
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut label = format!("{}({parameters})", method.name);
-    if method.is_export {
-        label.push_str(" Экспорт");
-    }
-    label
 }
 
 #[cfg(test)]

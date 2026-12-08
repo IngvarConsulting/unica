@@ -6,8 +6,9 @@ use unica_address::source_target::MetadataAddress;
 use unica_metadata::borrowing::MetaBorrowing;
 use unica_metadata::configuration::{CfHomePageData, CfInfoData, CfInterfaceData};
 use unica_metadata::read_codec::{
-    ExchangeContentFacts, FunctionalOptionFacts, MetaPropertySource, MetadataReadCodec,
-    NumeratorFacts, ObjectMemberNames, ReadFinding, ReadStopped, SupportStateStream,
+    ExchangeContentFacts, ExternalInlineMembers, ExternalInlineReadError, FunctionalOptionFacts,
+    MetaPropertySource, MetadataReadCodec, NumeratorFacts, ObjectMemberNames, ReadFinding,
+    ReadStopped, SupportStateStream,
 };
 use unica_metadata::request::MetaFailure;
 use unica_metadata::style_color::StyleItemPropertiesObservation;
@@ -37,6 +38,46 @@ impl MetadataReadCodec for DesignerMetadataReadCodec {
 
     fn descriptor_comment(&self, descriptor: &[u8], kind: &str) -> Result<Option<String>, String> {
         crate::descriptor_comment::read_comment(descriptor, kind)
+    }
+
+    fn descriptor_localized_property(
+        &self,
+        descriptor: &str,
+        kind: &str,
+        name: &str,
+    ) -> Result<Option<String>, String> {
+        let document = roxmltree::Document::parse(descriptor.trim_start_matches('\u{feff}'))
+            .map_err(|error| error.to_string())?;
+        let properties = crate::descriptor_comment::descriptor_properties(&document, kind)?;
+        crate::info_projection::localized_property_as_nstr(properties, kind, name)
+    }
+
+    fn ordinary_interface_synonym(
+        &self,
+        descriptor: &[u8],
+        expected_name: &str,
+    ) -> Result<Option<String>, String> {
+        use unica_source_designer::layout::ORDINARY_INTERFACE_XML_TAG;
+        let text = std::str::from_utf8(descriptor).map_err(|error| error.to_string())?;
+        let document = roxmltree::Document::parse(text.trim_start_matches('\u{feff}'))
+            .map_err(|error| error.to_string())?;
+        let properties = crate::descriptor_comment::descriptor_properties(
+            &document,
+            ORDINARY_INTERFACE_XML_TAG,
+        )?;
+        let name = crate::descriptor_comment::direct(properties, "Name")?;
+        if name.children().any(|node| node.is_element())
+            || unica_xml_format::read::direct_text(name) != expected_name
+        {
+            return Err(format!(
+                "interface descriptor does not name `{expected_name}`"
+            ));
+        }
+        crate::info_projection::localized_property_as_nstr(
+            properties,
+            ORDINARY_INTERFACE_XML_TAG,
+            "Synonym",
+        )
     }
 
     fn language_code(&self, descriptor: &[u8]) -> Result<String, String> {
@@ -70,8 +111,50 @@ impl MetadataReadCodec for DesignerMetadataReadCodec {
         })
     }
 
+    fn common_attribute(&self, descriptor: &[u8], payload: &mut Value) -> Result<(), String> {
+        crate::common_attribute_read::enrich_common_attribute(descriptor, payload)
+    }
+
     fn style_item(&self, descriptor: &[u8], payload: &mut Value) -> Result<(), String> {
         crate::style_item_read::enrich_style_item(descriptor, payload)
+    }
+
+    fn palette_color(&self, descriptor: &[u8], payload: &mut Value) -> Result<(), String> {
+        crate::palette_color_read::enrich_palette_color(descriptor, payload)
+    }
+
+    fn queue(&self, descriptor: &[u8], payload: &mut Value) -> Result<(), String> {
+        crate::queue_read::enrich_queue(descriptor, payload)
+    }
+
+    fn external_inline_members(
+        &self,
+        descriptor: &[u8],
+        target: &MetadataAddress,
+        checkpoint: &mut dyn FnMut() -> Result<(), ReadStopped>,
+    ) -> Result<ExternalInlineMembers, ExternalInlineReadError> {
+        crate::external_inline_members::read(descriptor, target, checkpoint)
+    }
+
+    fn external_data_source_members(
+        &self,
+        descriptor: &[u8],
+        kind: &str,
+        target: &unica_address::source_target::MetadataAddress,
+        payload: &mut Value,
+    ) -> Result<(), String> {
+        crate::external_data_source_read::enrich_external_data_source_members(
+            descriptor, kind, target, payload,
+        )
+    }
+
+    fn identity_root_facts(
+        &self,
+        descriptor: &[u8],
+        kind: &str,
+        payload: &mut Value,
+    ) -> Result<(), String> {
+        crate::identity_root_facts::enrich_identity_root_facts(descriptor, kind, payload)
     }
 
     fn style_properties(
@@ -82,6 +165,15 @@ impl MetadataReadCodec for DesignerMetadataReadCodec {
     ) -> Result<StyleItemPropertiesObservation, String> {
         crate::style_color::observe_properties(descriptor, name, relative)
             .map_err(|issue| issue.to_string())
+    }
+
+    fn settings_storage_forms(
+        &self,
+        descriptor: &[u8],
+        source_set: &str,
+        payload: &mut Value,
+    ) -> Result<(), String> {
+        crate::settings_storage_read::enrich_settings_storage_forms(descriptor, source_set, payload)
     }
 
     fn form_metadata(
@@ -188,6 +280,10 @@ impl MetadataReadCodec for DesignerMetadataReadCodec {
         crate::support::support_root_uuid_from_bytes(descriptor)
     }
 
+    fn configuration_support_uuid(&self, descriptor: &[u8]) -> Option<String> {
+        crate::support::configuration_support_uuid(descriptor)
+    }
+
     fn support_stream(&self) -> Box<dyn SupportStateStream> {
         Box::<crate::support::SupportStateStreamParser>::default()
     }
@@ -289,6 +385,37 @@ impl MetadataReadCodec for DesignerMetadataReadCodec {
     fn object_member_names(&self, descriptor: &[u8]) -> Result<ObjectMemberNames, String> {
         crate::object_member_names::read(descriptor)
     }
+
+    fn child_resource_diagnostics(
+        &self,
+        reader: &dyn unica_metadata::child_resources::TypedChildResourceRead,
+        descriptor: &Path,
+        owner: &MetadataAddress,
+        kind: &str,
+        name: &str,
+        owner_xml: &str,
+    ) -> Vec<unica_metadata::MetaDiagnostic> {
+        match crate::child_resources::observe_typed_child_resources_with(
+            reader,
+            crate::child_resources::TypedChildObservationScope::Diagnostics,
+            descriptor,
+            owner,
+            kind,
+            name,
+            owner_xml,
+        ) {
+            Ok(observation) => observation.diagnostics,
+            Err(failure) => failure.diagnostics,
+        }
+    }
+
+    fn observed_child_directories(&self) -> Vec<&'static str> {
+        crate::child_resources::observed_child_directories().collect()
+    }
+
+    fn child_tree_max_depth(&self) -> usize {
+        crate::child_resources::TYPED_CHILD_TREE_MAX_DEPTH
+    }
 }
 
 impl SupportStateStream for crate::support::SupportStateStreamParser {
@@ -306,6 +433,27 @@ mod tests {
     use super::*;
 
     const MD: &str = "http://v8.1c.ru/8.3/MDClasses";
+
+    #[test]
+    fn ordinary_interface_proves_name_and_reads_localized_synonym() {
+        let descriptor = format!(
+            r#"<MetaDataObject xmlns="{MD}" xmlns:v8="http://v8.1c.ru/8.1/data/core" version="2.20"><Interface><Properties><Name>Probe</Name><Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>Проверка</v8:content></v8:item><v8:item><v8:lang>en</v8:lang><v8:content>Probe</v8:content></v8:item></Synonym></Properties></Interface></MetaDataObject>"#
+        );
+        let read = |source: &str, name| {
+            DesignerMetadataReadCodec.ordinary_interface_synonym(source.as_bytes(), name)
+        };
+        assert_eq!(
+            read(&descriptor, "Probe"),
+            Ok(Some("ru = 'Проверка'; en = 'Probe'".to_string()))
+        );
+        assert!(read(&descriptor, "Another").is_err());
+        assert!(read(&descriptor.replace("Interface>", "Subsystem>"), "Probe").is_err());
+        assert!(read(
+            &descriptor.replace("</Name>", "</Name><Name>Another</Name>"),
+            "Probe"
+        )
+        .is_err());
+    }
 
     #[test]
     fn functional_option_facts_keep_location_and_privileged_mode() {

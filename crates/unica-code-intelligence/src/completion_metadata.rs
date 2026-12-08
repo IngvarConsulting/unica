@@ -1,0 +1,151 @@
+//! A registered object names a concrete instance of a help template. Follow
+//! the help's own links for its methods and keep the metadata owner only
+//! while the chain stays in that template family.
+use super::{
+    manager_kind, platform_items, platform_member_type, CompletionSources, Items, PlatformCatalog,
+    PlatformType,
+};
+
+pub(super) fn collection_items(name: &str, sources: &dyn CompletionSources, items: &mut Items) {
+    if let Some(ty) = sources
+        .platform_catalog()
+        .and_then(|catalog| collection_type(catalog, name))
+    {
+        platform_items(ty, None, sources, items);
+    }
+}
+
+fn collection_type<'a>(catalog: &'a PlatformCatalog, name: &str) -> Option<&'a PlatformType> {
+    platform_member_type(
+        catalog,
+        catalog.type_by_id("objects/Global context")?,
+        name,
+        false,
+    )
+}
+
+pub(super) struct TypedReceiver<'a> {
+    pub(super) ty: &'a PlatformType,
+    pub(super) owner: Option<(&'static str, String)>,
+}
+
+impl<'a> TypedReceiver<'a> {
+    pub(super) fn resolve<'b>(
+        mut chain: impl Iterator<Item = (&'b str, bool)>,
+        sources: &'a dyn CompletionSources,
+    ) -> Option<Self> {
+        let (root, false) = chain.next()? else {
+            return None;
+        };
+        let (second, is_call) = chain.next()?;
+        let kind = manager_kind(root)?;
+        let catalog = sources.platform_catalog()?;
+        let collection = collection_type(catalog, root)?;
+        let object = (!is_call)
+            .then(|| {
+                let wanted = second.to_lowercase();
+                sources
+                    .metadata_names(kind)
+                    .into_iter()
+                    .find(|name| name.to_lowercase() == wanted)
+            })
+            .flatten();
+        let mut receiver = match object {
+            Some(object) => Self {
+                ty: manager_template(catalog, collection)?,
+                owner: Some((kind, object)),
+            },
+            None if !placeholder(second) => Self {
+                ty: platform_member_type(catalog, collection, second, is_call)?,
+                owner: None,
+            },
+            None => return None,
+        };
+        for (name, call) in chain {
+            receiver = receiver.follow(catalog, name, call)?;
+        }
+        Some(receiver)
+    }
+
+    pub(super) fn follow(
+        mut self,
+        catalog: &'a PlatformCatalog,
+        name: &str,
+        call: bool,
+    ) -> Option<Self> {
+        let family = template_family(self.ty);
+        self.ty = platform_member_type(catalog, self.ty, name, call)?;
+        if template_family(self.ty) != family || !is_applied_template(self.ty) {
+            self.owner = None;
+        }
+        Some(self)
+    }
+
+    pub(super) fn type_name(&self) -> String {
+        let name = if self.ty.ru.is_empty() {
+            &self.ty.en
+        } else {
+            &self.ty.ru
+        };
+        match (&self.owner, name.split_once(".<")) {
+            (Some((_, owner)), Some((prefix, _))) => format!("{prefix}.{owner}"),
+            _ => name.to_owned(),
+        }
+    }
+
+    pub(super) fn items(self, sources: &dyn CompletionSources, items: &mut Items) {
+        let applied_name = self.owner.as_ref().map(|(_, name)| name.as_str());
+        if let Some((kind, object)) = self.owner.as_ref().filter(|_| shows_object_fields(self.ty)) {
+            if let Some(members) = sources.object_members(kind, object) {
+                super::object_items(&members, 2, items);
+            }
+        }
+        platform_items(self.ty, applied_name, sources, items);
+    }
+}
+
+fn manager_template<'a>(
+    catalog: &'a PlatformCatalog,
+    collection: &'a PlatformType,
+) -> Option<&'a PlatformType> {
+    // The help property `<Имя справочника>` links to the manager. The same
+    // convention is used by the other metadata collection pages.
+    let mut templates = collection
+        .properties
+        .iter()
+        .filter(|property| placeholder(&property.ru) || placeholder(&property.en))
+        .filter_map(|property| {
+            let [reference] = property.types.as_slice() else {
+                return None;
+            };
+            let unica_bsl_types::TypeName::Context(id) = &reference.ty else {
+                return None;
+            };
+            catalog.type_by_id(id)
+        })
+        .filter(|ty| is_applied_template(ty));
+    let template = templates.next()?;
+    templates.next().is_none().then_some(template)
+}
+
+pub(super) fn placeholder(name: &str) -> bool {
+    name.starts_with('<') && name.ends_with('>')
+}
+
+fn is_applied_template(ty: &PlatformType) -> bool {
+    ty.en.contains(".<") || ty.ru.contains(".<")
+}
+
+pub(super) fn template_family(ty: &PlatformType) -> Option<&str> {
+    ty.id.rsplit_once('/').map(|(parent, _)| parent)
+}
+
+fn shows_object_fields(ty: &PlatformType) -> bool {
+    ty.en
+        .split_once(".<")
+        .is_some_and(|(prefix, _)| prefix.ends_with("Object") || prefix.ends_with("Ref"))
+        || ty
+            .ru
+            .split_once(".<")
+            .is_some_and(|(prefix, _)| prefix.ends_with("Объект") || prefix.ends_with("Ссылка"))
+}

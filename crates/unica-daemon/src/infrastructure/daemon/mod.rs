@@ -13,15 +13,23 @@ pub(crate) mod protocol;
 mod receipt_join_freshness_tests;
 pub(crate) mod server;
 
+mod runner_progress;
 mod v13_artifact_build;
 mod v13_call_graph;
 #[cfg(test)]
 mod v13_can_honesty_tests;
 mod v13_client_run;
+mod v13_debug_server;
+mod v13_dependencies;
 mod v13_documentation;
+mod v13_extension_import;
+mod v13_extension_update;
 mod v13_extensions;
+mod v13_infobase_another_copy;
+mod v13_infobase_check;
 mod v13_infobase_create;
 mod v13_infobase_exports;
+mod v13_infobase_sessions;
 mod v13_read_modes;
 mod v13_run_dictionary;
 mod v13_search_admission;
@@ -30,7 +38,9 @@ mod v13_service;
 mod v13_source_export;
 mod v13_source_import;
 mod v13_source_set_name;
+mod v13_web_run;
 mod v13_workspace_bootstrap;
+mod v13_yaxunit;
 
 #[cfg(test)]
 mod tests {
@@ -939,5 +949,6 @@ mod tests {
     }
 }
 
-mod runner_015;
+mod live_agent;
+mod runner;
 mod runner_secrets;

@@ -6,6 +6,9 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::Path;
 
+pub use crate::platform::filesystem::history::HistoryNamespaceFence;
+pub use crate::platform::filesystem::namespace_exchange::check_directory_file_exchange_support;
+pub use crate::platform::filesystem::retained_tree_removal::StateTreeRemovalError;
 pub use crate::platform::filesystem::FileIdentity;
 pub use physical::{PublicationCertainty, PublicationFailure, PublishMode};
 
@@ -56,6 +59,49 @@ impl StateDirectory {
             .map(|retained| Self { retained })
     }
 
+    /// Removes a retained child through owner-only quarantine. A failure
+    /// reports a surviving path only when that directory's identity is verified.
+    pub fn remove_retained_directory_tree_child(
+        &self,
+        name: &OsStr,
+        expected: &Self,
+    ) -> Result<(), StateTreeRemovalError> {
+        filesystem::retained_tree_removal::remove(&self.retained, name, &expected.retained)
+    }
+
+    pub fn retain_cleanup_area(&self, create: bool) -> io::Result<Self> {
+        let retained = if create {
+            filesystem::retained_tree_removal::open_quarantine(&self.retained)?
+        } else {
+            filesystem::retained_tree_removal::retain_quarantine(&self.retained)?
+        };
+        Ok(Self { retained })
+    }
+
+    pub fn remove_quarantined_directory_child(
+        &self,
+        name: &OsStr,
+        expected: &Self,
+    ) -> Result<(), StateTreeRemovalError> {
+        filesystem::retained_tree_removal::resume(&self.retained, name, &expected.retained)
+    }
+
+    /// Remove an already quarantined child, restricted to the entries the
+    /// state owner inspected and approved. Later entries remain in place.
+    pub fn remove_inspected_child(
+        &self,
+        name: &OsStr,
+        expected: &Self,
+        inventory: StateRemovalInventory,
+    ) -> io::Result<()> {
+        filesystem::retained_tree_removal::remove_inspected(
+            &self.retained,
+            name,
+            &expected.retained,
+            inventory.0,
+        )
+    }
+
     pub fn retain_regular_child(&self, name: &OsStr) -> io::Result<StateFile> {
         self.retained
             .retain_regular_child(name)
@@ -101,6 +147,27 @@ impl StateDirectory {
     }
 }
 
+/// The exact children observed by an owner's vacancy check, retained until removal.
+#[derive(Debug, Default)]
+pub struct StateRemovalInventory(filesystem::retained_tree_removal::InspectedChildren);
+
+impl StateRemovalInventory {
+    /// Semantic name claimed by a canonical cleanup stage. Observation still
+    /// has to match the stage's encoded identity to its actual child handle.
+    pub fn original_name(name: &OsStr) -> Option<&str> {
+        filesystem::retained_tree_removal::original_name(name)
+    }
+
+    pub fn observe(
+        &mut self,
+        parent: &StateHandle,
+        name: &OsStr,
+        child: &StateHandle,
+    ) -> io::Result<()> {
+        self.0.observe(&parent.file, name, &child.file)
+    }
+}
+
 /// Opaque retained stream for the existing execution state stores. No raw
 /// descriptor or conversion to a source proposal is exposed.
 #[derive(Debug)]
@@ -111,6 +178,13 @@ pub struct StateHandle {
 impl StateHandle {
     pub fn metadata(&self) -> io::Result<std::fs::Metadata> {
         self.file.metadata()
+    }
+    /// Enumerates this open directory without looking up its name again.
+    pub fn visit_immediate_names<E: From<io::Error>>(
+        &self,
+        visitor: impl FnMut(OsString) -> Result<(), E>,
+    ) -> Result<(), E> {
+        filesystem::visit_directory_names(&self.file, visitor)
     }
     pub fn sync_all(&self) -> io::Result<()> {
         self.file.sync_all()
@@ -249,6 +323,25 @@ pub fn remove_state_directory_tree_child(parent: &StateHandle, name: &OsStr) -> 
 }
 pub fn rename_state_no_replace(source: &Path, target: &Path) -> io::Result<()> {
     filesystem::rename_no_replace(source, target)
+}
+
+/// On Windows the ownership lock files have to close before their directory
+/// can move. Recheck the same owner-only directory with new daemon opens
+/// excluded, then move it through the inspecting handle without replacement.
+/// A changed identity or a negative decision leaves the original in place.
+pub fn rename_released_state_directory_if(
+    parent: &StateHandle,
+    name: &OsStr,
+    expected: FileIdentity,
+    target_name: &OsStr,
+    is_vacant: impl FnOnce(&StateHandle) -> io::Result<bool>,
+) -> io::Result<bool> {
+    filesystem::rename_released_directory_if(&parent.file, name, expected, target_name, |file| {
+        // The inspection borrows the same open directory object as the rename.
+        is_vacant(&StateHandle {
+            file: file.try_clone()?,
+        })
+    })
 }
 
 /// Physical identity of a state stream already owned by the caller. This
@@ -419,6 +512,12 @@ pub struct RetainedPublicationFailure {
     error: filesystem::RetainedPublicationError,
 }
 
+pub enum RetainedPublicationObservation {
+    NoArtifact,
+    Expected(StateFile),
+    Unexpected,
+}
+
 impl RetainedPublicationFailure {
     pub fn into_parts(self) -> (io::Error, Option<StateFile>) {
         let (error, published) = self.error.into_parts();
@@ -427,6 +526,18 @@ impl RetainedPublicationFailure {
 
     pub fn io_error(&self) -> &io::Error {
         self.error.io_error()
+    }
+
+    pub fn into_observation(self) -> (io::Error, RetainedPublicationObservation) {
+        let (error, artifact, unexpected) = self.error.into_observation();
+        let observation = match (artifact, unexpected) {
+            (_, true) => RetainedPublicationObservation::Unexpected,
+            (Some(retained), false) => {
+                RetainedPublicationObservation::Expected(StateFile { retained })
+            }
+            (None, false) => RetainedPublicationObservation::NoArtifact,
+        };
+        (error, observation)
     }
 }
 
@@ -462,12 +573,160 @@ pub fn flush_directory(directory: &StateDirectory) -> io::Result<()> {
     physical::flush_directory(&directory.retained)
 }
 
+/// These operations are restricted to durable publication of retained history.
+/// The execution-store prototype keeps its own platform admission.
+pub fn history_namespace_fence() -> io::Result<HistoryNamespaceFence> {
+    filesystem::history::namespace_fence()
+}
+
+pub fn verify_in_place_history_parent(directory: &StateDirectory) -> io::Result<()> {
+    directory.validate_named_identity()?;
+    filesystem::history::verify_namespace_parent(&directory.retained.try_clone_directory()?)?;
+    directory.validate_named_identity()
+}
+
+pub fn verify_in_place_history_privileges() -> io::Result<()> {
+    filesystem::history::verify_fence_privileges()
+}
+
+pub fn verify_in_place_history_delete_fence(provider: &StateDirectory) -> io::Result<()> {
+    provider.validate_named_identity()?;
+    filesystem::history::verify_parent_delete_fence(&provider.retained.try_clone_directory()?)?;
+    provider.validate_named_identity()
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn disable_restore_privilege_in_history_test_process() -> io::Result<()> {
+    filesystem::history::disable_restore_privilege_in_test_process()
+}
+
+pub fn create_history_directory(
+    parent: &StateDirectory,
+    name: &OsStr,
+) -> io::Result<StateDirectory> {
+    physical::create_history_directory(&parent.retained, name)
+        .map(|retained| StateDirectory { retained })
+}
+
+pub fn flush_history_directory(directory: &StateDirectory) -> io::Result<()> {
+    physical::flush_history_directory(&directory.retained)
+}
+
+pub fn flush_history_file(file: &StateFile) -> io::Result<()> {
+    file.validate_named_identity()?;
+    filesystem::history::flush_regular(&file.retained.try_clone_file()?)?;
+    file.validate_named_identity()
+}
+
+pub fn open_existing_history_lock(parent: &StateHandle, name: &OsStr) -> io::Result<StateHandle> {
+    filesystem::history::open_existing_lock(&parent.file, name).map(|file| StateHandle { file })
+}
+
+pub fn observe_in_place_history_origin(
+    parent: &StateDirectory,
+    name: &OsStr,
+) -> io::Result<(FileIdentity, bool)> {
+    parent.validate_named_identity()?;
+    let origin = filesystem::history::observe(&parent.retained.try_clone_directory()?, name)?;
+    parent.validate_named_identity()?;
+    Ok(origin)
+}
+
+pub fn seal_in_place_history_origin(
+    parent: &StateDirectory,
+    name: &OsStr,
+    expected: FileIdentity,
+) -> io::Result<()> {
+    parent.validate_named_identity()?;
+    filesystem::history::seal(
+        &parent.retained.try_clone_directory()?,
+        parent.path(),
+        name,
+        expected,
+    )?;
+    parent.validate_named_identity()
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn restore_in_place_history_fixture(
+    parent: &StateDirectory,
+    name: &OsStr,
+    expected: FileIdentity,
+) -> io::Result<()> {
+    parent.validate_named_identity()?;
+    filesystem::history::restore_fixture(&parent.retained.try_clone_directory()?, name, expected)
+}
+
+pub fn resume_in_place_history_seal(
+    parent: &StateDirectory,
+    name: &OsStr,
+    expected: FileIdentity,
+) -> io::Result<()> {
+    parent.validate_named_identity()?;
+    filesystem::history::resume(
+        &parent.retained.try_clone_directory()?,
+        parent.path(),
+        name,
+        expected,
+    )?;
+    parent.validate_named_identity()
+}
+
+pub fn verify_directory_file_exchange_parent(parent: &StateDirectory) -> io::Result<()> {
+    parent.validate_named_identity()?;
+    filesystem::namespace_exchange::verify_parent(&parent.retained.try_clone_directory()?)
+}
+
+pub fn flush_directory_file_exchange(parent: &StateDirectory) -> io::Result<()> {
+    filesystem::namespace_exchange::flush(&parent.retained)
+}
+
+/// Exchanges an existing directory and regular file in the same private
+/// parent. The caller must flush the parent to make the exchange durable.
+/// A failure after the syscall may leave the new names in place. Recovery
+/// must inspect both identities before taking any further action.
+pub fn exchange_state_directory_and_file(
+    parent: &StateDirectory,
+    directory_name: &OsStr,
+    directory_id: FileIdentity,
+    file_name: &OsStr,
+    file_id: FileIdentity,
+) -> io::Result<()> {
+    check_directory_file_exchange_support()?;
+    verify_directory_file_exchange_parent(parent)?;
+    let verify = |dir_name: &OsStr, regular_name: &OsStr| {
+        let directory = parent.retain_directory_child(dir_name)?;
+        let file = parent.retain_regular_child(regular_name)?;
+        if directory.identity() != directory_id
+            || file.identity() != file_id
+            || file.hard_link_count()? != 1
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "directory/file exchange identities changed",
+            ));
+        }
+        Ok(())
+    };
+    verify(directory_name, file_name)?;
+    filesystem::namespace_exchange::exchange(
+        &parent.retained.try_clone_directory()?,
+        directory_name,
+        file_name,
+    )?;
+    verify(file_name, directory_name)
+}
+
 #[derive(Debug)]
 pub struct Stage(physical::Stage);
 
 impl Stage {
     pub fn create(parent: &StateDirectory, name: &OsStr) -> io::Result<Self> {
         physical::Stage::create(&parent.retained, name).map(Self)
+    }
+
+    pub fn create_history(parent: &StateDirectory, name: &OsStr) -> io::Result<Self> {
+        physical::Stage::create_history(&parent.retained, name).map(Self)
     }
 
     pub fn seal(self) -> io::Result<SealedStage> {
@@ -531,13 +790,14 @@ impl DirectoryCursor {
 }
 
 pub use filesystem::{
-    is_file_lock_contended, replace_file_atomically, short_private_runtime_dir,
-    sync_parent_directory,
+    is_file_lock_contended, is_file_sharing_violation, replace_file_atomically,
+    short_private_runtime_dir, sync_parent_directory,
 };
 
 /// Existing physical-publication fault fixtures for execution integration tests.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support {
+    pub use crate::platform::filesystem::namespace_exchange::fail_next_directory_exchange_sync;
     pub fn state_handle_from_fixture_file(file: std::fs::File) -> super::StateHandle {
         super::StateHandle { file }
     }

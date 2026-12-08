@@ -17,6 +17,48 @@ fn color_fixture(value: &str) -> Fixture {
     fixture
 }
 
+/// rule: CTR.SOURCE.METADATA-COLLECTION-ROW
+#[test]
+fn style_collection_synonym_reads_all_translations_at_the_published_property_address() {
+    let fixture = color_fixture("#F0F0F0");
+    let descriptor = fixture.source.join("StyleItems/Accent.xml");
+    let english = format!("{}accent", "Editor's accent. ".repeat(150));
+    let xml = std::fs::read_to_string(&descriptor).unwrap().replacen(
+        "<Synonym/>",
+        &format!(
+            r#"<Synonym xmlns:v8="http://v8.1c.ru/8.1/data/core"><v8:item><v8:lang>en</v8:lang><v8:content>{english}</v8:content></v8:item><v8:item><v8:lang>ru</v8:lang><v8:content>Цвет</v8:content></v8:item></Synonym>"#
+        ),
+        1,
+    );
+    std::fs::write(&descriptor, &xml).unwrap();
+    let runtime = runtime();
+
+    let collection = view(&runtime, &fixture, "main:StyleItem");
+    let row = &collection["items"][0];
+    assert_eq!(row["at"], "main:StyleItem.Accent");
+    assert!(row["props"].get("synonym").is_none(), "{row}");
+    let address = row["limits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .find_map(|limit| {
+            limit
+                .rsplit_once("read it whole at ")
+                .map(|(_, address)| address)
+        })
+        .expect("the collection row publishes a full property address");
+    assert_eq!(address, "main:StyleItem.Accent.Props.Synonym");
+
+    let property = view(&runtime, &fixture, address);
+    assert_eq!(property["at"], address);
+    assert_eq!(
+        property["props"]["Synonym"],
+        format!("en = '{}'; ru = 'Цвет'", english.replace('\'', "''"))
+    );
+    assert_eq!(std::fs::read_to_string(descriptor).unwrap(), xml);
+}
+
 #[test]
 fn canonical_style_color_is_discovered_and_published_without_other_byte_changes() {
     let fixture = color_fixture("#F0F0F0");
@@ -341,7 +383,7 @@ fn canonical_style_color_bad_arguments_are_closed_and_saved_input_changes_are_fe
 #[test]
 fn canonical_style_color_contract_does_not_outlive_parent_format_admission() {
     for file in ["Configuration.xml", "StyleItems/Accent.xml"] {
-        for version in ["2.19", "2.21", "2.&#50;0"] {
+        for version in ["2.19", "2.23", "2.&#50;0"] {
             let fixture = color_fixture("#123456");
             let runtime = runtime();
             let path = fixture.source.join(file);
@@ -413,7 +455,15 @@ fn canonical_style_color_read_failure_after_node_projection_is_not_an_absent_cap
         fn drop(&mut self) {
             review_clear_revision_identity_hooks();
             if self.saved.exists() {
-                std::fs::rename(&self.saved, &self.source).unwrap();
+                let restored = std::fs::rename(&self.saved, &self.source);
+                // A second panic while a test already panics aborts the binary (#3065).
+                if std::thread::panicking() {
+                    if let Err(error) = restored {
+                        eprintln!("fixture source was not restored: {error}");
+                    }
+                } else {
+                    restored.unwrap();
+                }
             }
         }
     }
@@ -686,5 +736,96 @@ fn canonical_comment_retains_a_locally_declared_default_namespace() {
     verify_local_comment_namespace(
         "Comment",
         "<Comment xmlns=\"http://v8.1c.ru/8.3/MDClasses\">keep</Comment>",
+    );
+}
+
+/// The writable export formats: the fixture's own first, then the newer ones.
+const WRITABLE: [&str; 3] = unica_source_designer::format_profile::WRITABLE_EXPORT_FORMATS;
+
+fn version_attribute(version: &str) -> String {
+    format!("version=\"{version}\"")
+}
+
+/// Rewrites the version of every root in the fixture's source set.
+fn set_source_version(fixture: &Fixture, version: &str) {
+    fn visit(dir: &std::path::Path, version: &str) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                visit(&path, version);
+            } else if path.extension().is_some_and(|ext| ext == "xml") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                std::fs::write(
+                    &path,
+                    text.replace(&version_attribute(WRITABLE[0]), &version_attribute(version)),
+                )
+                .unwrap();
+            }
+        }
+    }
+    visit(&fixture.source, version);
+}
+
+/// rule: INV.SOURCE.WRITABLE-PROFILE
+/// A set in 2.21 or 2.22 is edited and keeps its export format; a set whose
+/// roots record different writable formats is refused without byte changes.
+#[test]
+fn canonical_style_color_edits_keep_the_export_format_of_the_set() {
+    for version in &WRITABLE[1..] {
+        let fixture = color_fixture("#123456");
+        set_source_version(&fixture, version);
+        let runtime = runtime();
+        let applied = call(
+            &runtime,
+            &fixture,
+            ToolIdentity::Apply,
+            json!({"at":"main:StyleItem.Accent","ops":[{"op":"props.set","args":{"values":{"Comment":"changed"}}}]}),
+        );
+        assert!(applied.ok, "{version}: {applied:?}");
+        let token = applied.data.unwrap()["executionToken"].clone();
+        let executed = call(
+            &runtime,
+            &fixture,
+            ToolIdentity::Apply,
+            json!({"executionToken": token}),
+        );
+        assert!(executed.ok, "{version}: {executed:?}");
+        let written =
+            std::fs::read_to_string(fixture.source.join("StyleItems/Accent.xml")).unwrap();
+        assert!(written.contains("changed"), "{version}: {written}");
+        assert!(
+            written.contains(&version_attribute(version))
+                && !written.contains(&version_attribute(WRITABLE[0])),
+            "{version}: {written}"
+        );
+    }
+
+    let fixture = color_fixture("#123456");
+    let configuration = fixture.source.join("Configuration.xml");
+    let newer = std::fs::read_to_string(&configuration).unwrap().replace(
+        &version_attribute(WRITABLE[0]),
+        &version_attribute(WRITABLE[1]),
+    );
+    std::fs::write(&configuration, newer).unwrap();
+    let runtime = runtime();
+    let before = unica_workspace::test_support::tree_snapshot(&fixture.workspace);
+    let refused = call(
+        &runtime,
+        &fixture,
+        ToolIdentity::Apply,
+        json!({"at":"main:StyleItem.Accent","ops":[{"op":"props.set","args":{"values":{"Comment":"changed"}}}]}),
+    );
+    assert!(!refused.ok, "{refused:?}");
+    assert_eq!(refused.diagnostics[0]["code"], "invalid_source");
+    let message = refused.diagnostics[0]["message"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        message.contains(WRITABLE[0]) && message.contains(WRITABLE[1]),
+        "{message}"
+    );
+    assert_eq!(
+        unica_workspace::test_support::tree_snapshot(&fixture.workspace),
+        before
     );
 }

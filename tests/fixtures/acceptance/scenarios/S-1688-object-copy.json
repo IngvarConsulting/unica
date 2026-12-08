@@ -1,0 +1,395 @@
+{
+  "id": "S-1688-object-copy",
+  "issue": 1688,
+  "area": "Создание и удаление объектов",
+  "task": "Скопировать справочник Inspectable с формой, макетами, модулем и предопределёнными элементами в коллекцию Catalog под коротким именем A.",
+  "workspace": "tests/fixtures/acceptance/workspace-object-copy",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "cf:Catalog.Inspectable"
+      },
+      "expect": [
+        "ok"
+      ],
+      "captures": {
+        "sourceAt": {
+          "pointer": "/data/at"
+        },
+        "configuration": {
+          "file": "src/Configuration.xml",
+          "kind": "sha256"
+        },
+        "descriptor": {
+          "file": "src/Catalogs/Inspectable.xml",
+          "kind": "sha256"
+        },
+        "external": {
+          "file": "src/Catalogs/External.xml",
+          "kind": "sha256"
+        },
+        "objectBsl": {
+          "file": "src/Catalogs/Inspectable/Ext/ObjectModule.bsl",
+          "kind": "sha256"
+        },
+        "predefined": {
+          "file": "src/Catalogs/Inspectable/Ext/Predefined.xml",
+          "kind": "sha256"
+        },
+        "form": {
+          "file": "src/Catalogs/Inspectable/Forms/Main/Ext/Form.xml",
+          "kind": "sha256"
+        },
+        "binary": {
+          "file": "src/Catalogs/Inspectable/Templates/Blob/Ext/Template.bin",
+          "kind": "sha256"
+        },
+        "spreadsheet": {
+          "file": "src/Catalogs/Inspectable/Templates/Layout/Ext/Template.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "cf:Catalog"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/can",
+          "contains": {
+            "op": "object.copy",
+            "args": "values"
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "cf:Catalog.Can.object.copy"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/contract/exampleArgs/values/from",
+          "eq": "cf:Catalog.Source"
+        },
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/required",
+          "sameItems": [
+            "from",
+            "name"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "cf:Catalog",
+        "ops": [
+          {
+            "op": "object.copy",
+            "args": {
+              "values": {
+                "from": "$capture.sourceAt",
+                "name": "A"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "awaitTask": true,
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.configuration"
+        },
+        {
+          "path": "src/Catalogs/Inspectable.xml",
+          "kind": "sha256",
+          "eq": "$capture.descriptor"
+        },
+        {
+          "path": "src/Catalogs/External.xml",
+          "kind": "sha256",
+          "eq": "$capture.external"
+        },
+        {
+          "path": "src/Catalogs/Inspectable/Ext/ObjectModule.bsl",
+          "kind": "sha256",
+          "eq": "$capture.objectBsl"
+        },
+        {
+          "path": "src/Catalogs/Inspectable/Ext/Predefined.xml",
+          "kind": "sha256",
+          "eq": "$capture.predefined"
+        },
+        {
+          "path": "src/Catalogs/Inspectable/Forms/Main/Ext/Form.xml",
+          "kind": "sha256",
+          "eq": "$capture.form"
+        },
+        {
+          "path": "src/Catalogs/Inspectable/Templates/Blob/Ext/Template.bin",
+          "kind": "sha256",
+          "eq": "$capture.binary"
+        },
+        {
+          "path": "src/Catalogs/Inspectable/Templates/Layout/Ext/Template.xml",
+          "kind": "sha256",
+          "eq": "$capture.spreadsheet"
+        },
+        {
+          "path": "src/Catalogs/A",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "src/Catalogs/A.xml",
+          "kind": "exists",
+          "eq": false
+        }
+      ],
+      "captures": {
+        "copyPlan": {
+          "pointer": "/data/executionToken"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.copyPlan"
+      },
+      "expect": [
+        "ok"
+      ],
+      "awaitTask": true,
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Catalogs/Inspectable.xml",
+          "kind": "sha256",
+          "eq": "$capture.descriptor"
+        },
+        {
+          "path": "src/Catalogs/External.xml",
+          "kind": "sha256",
+          "eq": "$capture.external"
+        },
+        {
+          "path": "src/Catalogs/Inspectable/Ext/ObjectModule.bsl",
+          "kind": "sha256",
+          "eq": "$capture.objectBsl"
+        },
+        {
+          "path": "src/Catalogs/Inspectable/Ext/Predefined.xml",
+          "kind": "sha256",
+          "eq": "$capture.predefined"
+        },
+        {
+          "path": "src/Catalogs/Inspectable/Forms/Main/Ext/Form.xml",
+          "kind": "sha256",
+          "eq": "$capture.form"
+        },
+        {
+          "path": "src/Catalogs/Inspectable/Templates/Blob/Ext/Template.bin",
+          "kind": "sha256",
+          "eq": "$capture.binary"
+        },
+        {
+          "path": "src/Catalogs/Inspectable/Templates/Layout/Ext/Template.xml",
+          "kind": "sha256",
+          "eq": "$capture.spreadsheet"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "xml",
+          "select": "./{*}Configuration/{*}ChildObjects/{*}Catalog",
+          "eq": [
+            "Inspectable",
+            "External",
+            "A"
+          ]
+        },
+        {
+          "path": "src/Catalogs/A.xml",
+          "kind": "xml",
+          "select": "./{*}Catalog/{*}Properties/{*}Name",
+          "eq": [
+            "A"
+          ]
+        },
+        {
+          "path": "src/Catalogs/A.xml",
+          "kind": "xml",
+          "select": "./{*}Catalog/{*}Properties/{*}DefaultFolderForm",
+          "eq": [
+            "Catalog.A.Form.Main"
+          ]
+        },
+        {
+          "path": "src/Catalogs/A.xml",
+          "kind": "xml",
+          "select": "./{*}Catalog/{*}Properties/{*}InputByString/{*}Field",
+          "eq": [
+            "Catalog.A.StandardAttribute.Description",
+            "Catalog.A.StandardAttribute.Code"
+          ]
+        },
+        {
+          "path": "src/Catalogs/A/Ext/ObjectModule.bsl",
+          "kind": "sha256",
+          "eq": "$capture.objectBsl"
+        },
+        {
+          "path": "src/Catalogs/A/Ext/Predefined.xml",
+          "kind": "sha256",
+          "eq": "$capture.predefined"
+        },
+        {
+          "path": "src/Catalogs/A/Forms/Main/Ext/Form.xml",
+          "kind": "sha256",
+          "eq": "$capture.form"
+        },
+        {
+          "path": "src/Catalogs/A/Templates/Blob/Ext/Template.bin",
+          "kind": "sha256",
+          "eq": "$capture.binary"
+        },
+        {
+          "path": "src/Catalogs/A/Templates/Layout/Ext/Template.xml",
+          "kind": "sha256",
+          "eq": "$capture.spreadsheet"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "cf:Catalog.A"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "cf:Catalog.A"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "cf:Catalog.A.Form.Main"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "cf:Catalog.A.Form.Main"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "cf:Catalog.A.Template.Layout"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "cf:Catalog.A.Template.Layout"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "cf:Catalog",
+        "ops": [
+          {
+            "op": "object.copy",
+            "args": {
+              "values": {
+                "from": "$capture.sourceAt",
+                "name": "A"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "invalid_state: the name or path for Catalog.A is already occupied",
+      "fileAssertions": [
+        {
+          "path": "src/Catalogs/Inspectable.xml",
+          "kind": "sha256",
+          "eq": "$capture.descriptor"
+        },
+        {
+          "path": "src/Catalogs/External.xml",
+          "kind": "sha256",
+          "eq": "$capture.external"
+        },
+        {
+          "path": "src/Catalogs/Inspectable/Ext/ObjectModule.bsl",
+          "kind": "sha256",
+          "eq": "$capture.objectBsl"
+        },
+        {
+          "path": "src/Catalogs/Inspectable/Ext/Predefined.xml",
+          "kind": "sha256",
+          "eq": "$capture.predefined"
+        },
+        {
+          "path": "src/Catalogs/Inspectable/Forms/Main/Ext/Form.xml",
+          "kind": "sha256",
+          "eq": "$capture.form"
+        },
+        {
+          "path": "src/Catalogs/Inspectable/Templates/Blob/Ext/Template.bin",
+          "kind": "sha256",
+          "eq": "$capture.binary"
+        },
+        {
+          "path": "src/Catalogs/Inspectable/Templates/Layout/Ext/Template.xml",
+          "kind": "sha256",
+          "eq": "$capture.spreadsheet"
+        }
+      ]
+    }
+  ]
+}

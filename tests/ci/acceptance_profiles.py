@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import importlib.util
+import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import time
@@ -17,14 +19,13 @@ SYMBOL_WORKSPACE = "tests/fixtures/acceptance/workspace-symbol"
 DIAGNOSTICS_WORKSPACE = "tests/fixtures/acceptance/workspace-diagnostics"
 FAULT_CASES = {"empty", "invalid-event", "unknown-severity", "exit-failure", "missing-engine", "checksum-mismatch"}
 DIAGNOSTIC_CASES = {"plain", "authors-toml", "authors-json", "diff-base", "precedence"}
-# A call graph branch orders the missing analyzer in the same call; the
-# delivery-failure driver stages a package that names it without a binary.
+# The fixture names an analyzer without a binary or release manifest.
 DELIVERY_FAILURE_METHOD = "main:CommonModule.Пример.Method.ОбработатьПример"
-DELIVERY_FAILURE_ADDRESSES = {
+DELIVERY_FAILURE_ADDRESSES = (
     DELIVERY_FAILURE_METHOD,
     f"{DELIVERY_FAILURE_METHOD}.Caller",
     f"{DELIVERY_FAILURE_METHOD}.Callee",
-}
+)
 DCS_WORKSPACE = "tests/fixtures/acceptance/workspace-dcs"
 MXL_WORKSPACE = "tests/fixtures/acceptance/workspace-mxl"
 EXTERNAL_WORKSPACE = "tests/fixtures/acceptance/workspace-external"
@@ -40,6 +41,7 @@ AGENT_EVALUATIONS = {"event-data-visibility": "tests/fixtures/acceptance/workspa
                      "xdto-contract": "tests/fixtures/acceptance/workspace-xdto-contract"}
 ACCEPTANCE_ROOT = REPO / "tests/fixtures/acceptance"
 SOURCE_PROFILE_DIR = "source-profiles"
+SOURCE_RUNNER_PROBES = {"cfe-import"}
 HOST_CONTEXT_MISSING_WORKSPACE = "tests/fixtures/acceptance/workspace-host-context-missing"
 
 
@@ -62,14 +64,55 @@ def load_source_workspace_profiles(root: Path = ACCEPTANCE_ROOT) -> dict[str, di
             raise ValueError(f"{declaration}: expected a regular <workspace>.json declaration")
         profile = load_corpus(declaration)
         if (not isinstance(profile, dict) or profile.get("profile") != "source"
-                or set(profile) - {"profile", "git"}
+                or set(profile) - {"profile", "git", "formats", "emptyDirectories", "runnerProbe"}
                 or ("git" in profile and type(profile["git"]) is not bool)):
             raise ValueError(f"{declaration}: expected a source profile with optional boolean git")
         workspace = root / declaration.stem
         if workspace.is_symlink() or not workspace.is_dir():
             raise ValueError(f"{declaration}: source fixture must be a regular sibling directory")
+        if "formats" in profile:
+            validate_format_axis(declaration, profile["formats"], root, workspace)
+        if "runnerProbe" in profile and (
+            not isinstance(profile["runnerProbe"], str)
+            or profile["runnerProbe"] not in SOURCE_RUNNER_PROBES
+        ):
+            raise ValueError(f"{declaration}: unknown source runner probe")
+        directories = profile.get("emptyDirectories", [])
+        if (not isinstance(directories, list)
+                or not all(isinstance(path, str) and re.fullmatch(r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*", path)
+                           for path in directories)
+                or len(set(directories)) != len(directories)):
+            raise ValueError(f"{declaration}: emptyDirectories must be distinct relative fixture directories")
         workspaces[f"tests/fixtures/acceptance/{workspace.name}"] = profile
     return workspaces
+
+
+def platform_corpus(root: Path = ACCEPTANCE_ROOT) -> Path:
+    """The platform reference exports beside the acceptance corpus."""
+    return Path(root).parent / "formats/platform_xml"
+
+
+def reference_tree(root: Path, export_format: str) -> Path:
+    """The pristine `all_kinds` export a platform wrote in `export_format`."""
+    return platform_corpus(root) / export_format / "all_kinds"
+
+
+def validate_format_axis(declaration: Path, formats, root: Path, workspace: Path) -> None:
+    """A format axis names export formats with an `all_kinds` reference each.
+
+    The fixture holds the project file only: each run takes `src` from the
+    reference export of its format, so one wire meets every format as the
+    platform itself wrote it."""
+    if (not isinstance(formats, list) or not formats
+            or not all(isinstance(item, str) and re.fullmatch(r"2\.[0-9]+", item) for item in formats)
+            or len(set(formats)) != len(formats)):
+        raise ValueError(f"{declaration}: formats must be distinct export formats such as \"2.20\"")
+    for export_format in formats:
+        source = reference_tree(root, export_format) / "src"
+        if source.is_symlink() or not source.is_dir():
+            raise ValueError(f"{declaration}: format {export_format} has no all_kinds reference at {source}")
+    if (workspace / "src").exists():
+        raise ValueError(f"{declaration}: a format-axis fixture takes src from the reference export")
 
 
 def load_source_workspaces(root: Path = ACCEPTANCE_ROOT) -> set[str]:
@@ -80,8 +123,58 @@ SOURCE_WORKSPACE_PROFILES = load_source_workspace_profiles()
 SOURCE_WORKSPACES = set(SOURCE_WORKSPACE_PROFILES)
 
 
+def materialize_format(workspace: Path, export_format: str | None, root: Path = ACCEPTANCE_ROOT) -> None:
+    """Give a format-axis copy the reference `src` of the format it runs in."""
+    if export_format is None:
+        return
+    shutil.copytree(reference_tree(root, export_format) / "src", workspace / "src")
+
+
+def expand_format_axis(scenarios, default_workspace, profiles=None):
+    """One run per declared format of every scenario on a format-axis fixture.
+
+    A run is the scenario with `@<format>` added to its id and `format` set;
+    `formats` of the scenario narrows the fixture's list. The runs of one
+    fixture stay together, format by format, where its first scenario stood,
+    so one server serves neighbouring scenarios of one format."""
+    profiles = SOURCE_WORKSPACE_PROFILES if profiles is None else profiles
+    expanded, groups = [], {}
+    for scenario in scenarios:
+        workspace = scenario.get("workspace", default_workspace)
+        axis = (profiles.get(workspace) or {}).get("formats")
+        if axis is None:
+            if "formats" in scenario:
+                raise ValueError(f"{scenario['id']}: formats need a format-axis fixture")
+            expanded.append(scenario)
+            continue
+        narrowed = scenario.get("formats", axis)
+        if (not isinstance(narrowed, list) or not narrowed or len(set(narrowed)) != len(narrowed)
+                or any(item not in axis for item in narrowed)):
+            raise ValueError(f"{scenario['id']}: formats must be distinct formats of {workspace}")
+        if workspace not in groups:
+            groups[workspace] = []
+            expanded.append(groups[workspace])
+        groups[workspace].append((scenario, narrowed))
+    result = []
+    for entry in expanded:
+        if isinstance(entry, dict):
+            result.append(entry)
+            continue
+        workspace = entry[0][0].get("workspace", default_workspace)
+        for export_format in profiles[workspace]["formats"]:
+            for scenario, narrowed in entry:
+                if export_format in narrowed:
+                    run = {key: value for key, value in scenario.items() if key != "formats"}
+                    result.append({**run, "id": f"{scenario['id']}@{export_format}", "format": export_format})
+    return result
+
+
 def prepare_source_workspace(workspace: Path, profile: dict) -> None:
-    """Index only the disposable copy when its declaration requests Git."""
+    """Materialize the fixture's prepared directories and optional test provider."""
+    for relative in profile.get("emptyDirectories", ()):
+        workspace.joinpath(relative).mkdir(parents=True)
+    if "runnerProbe" in profile:
+        stage_source_runner_probe(workspace, profile["runnerProbe"])
     if not profile.get("git", False):
         return
     try:
@@ -98,6 +191,30 @@ def prepare_source_workspace(workspace: Path, profile: dict) -> None:
     for arguments in (["init", "--quiet"], ["add", "--all", "--", "."]):
         subprocess.run([*git, *arguments], cwd=workspace, env=environment,
                        check=True, capture_output=True)
+
+
+def stage_source_runner_probe(workspace: Path, probe: str) -> None:
+    """Build the closed synthetic runner fixture in the disposable workspace."""
+    if probe not in SOURCE_RUNNER_PROBES:
+        raise ValueError(f"unsupported source runner probe {probe!r}")
+    lock = tools_builder().load_lock(REPO / "plugins/unica/third-party/tools.lock.json")
+    target = host_target(lock, platform.system(), platform.machine())
+    version = next(tool["version"] for tool in lock["tools"] if tool["name"] == "v8-runner")
+    plugin = workspace / "plugins/unica"
+    relative = Path("bin") / target / ("v8-runner" + lock["targets"][target]["exe"])
+    binary = plugin / relative
+    binary.parent.mkdir(parents=True)
+    (plugin / "skills").mkdir()
+    (plugin / "third-party").mkdir()
+    source = ACCEPTANCE_ROOT / "runner-probes" / f"{probe}.rs"
+    subprocess.run([os.environ.get("RUSTC", "rustc"), "--edition=2021", str(source), "-o", str(binary)],
+                   check=True, capture_output=True, timeout=60)
+    sha256 = hashlib.sha256(binary.read_bytes()).hexdigest()
+    manifest = {"sourceManifest": True, "tools": [{
+        "name": "v8-runner", "version": version,
+        "binaries": {target: {"binaryPath": relative.as_posix(), "sha256": sha256}},
+    }]}
+    (plugin / "third-party/manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
 
 
 
@@ -125,8 +242,12 @@ def helper_invalidation_step(step):
             and isinstance(operation["args"]["text"], str))
 
 
+DBGS_PROFILE = "research-dbgs"
+WEB_DEBUG_PROFILE = "research-web-debug"
+
+
 def select_profile(corpus, profile):
-    if profile not in {"source", "delivery", "agent-evaluation", "fault-injection", "runtime-fault"}:
+    if profile not in {"source", "delivery", "agent-evaluation", "fault-injection", DBGS_PROFILE, WEB_DEBUG_PROFILE}:
         raise ValueError(f"profile {profile!r} has no executable driver")
     selected = []
     for scenario in corpus["scenarios"]:
@@ -138,18 +259,9 @@ def select_profile(corpus, profile):
         if current == "source":
             if "driver" in scenario or workspace not in SOURCE_WORKSPACES:
                 raise ValueError(f"{scenario['id']}: invalid source driver or fixture")
-            if any(step["tool"] in {"unica.run", "unica.task.get", "unica.task.result", "unica.task.cancel"}
+            if any(step["tool"] in {"unica.dependencies.install", "unica.run", "unica.task.get", "unica.task.result", "unica.task.cancel"}
                    for step in scenario["wire"]):
                 raise ValueError(f"{scenario['id']}: runtime operations need an executable runtime driver")
-        elif current == "runtime-fault":
-            from tests.ci.acceptance_pull_validation import WORKSPACE, CASES
-            if (driver != "pull-validation-fault" or workspace != WORKSPACE
-                    or scenario.get("evaluation") not in CASES
-                    or [step["args"] for step in scenario["wire"]] != [
-                        {"op": "pull", "args": {"sourceSet": "main", "force": True}, "dryRun": True},
-                        {"op": "pull", "args": {"sourceSet": "main", "force": True}, "dryRun": False}]
-                    or any(step["tool"] != "unica.run" for step in scenario["wire"])):
-                raise ValueError(f"{scenario['id']}: invalid runtime-fault fixture or pull wire")
         elif current == "delivery":
             if driver == "bsl-analyzer-external" and workspace == EXTERNAL_WORKSPACE:
                 if "evaluation" in scenario or any(
@@ -181,12 +293,10 @@ def select_profile(corpus, profile):
                 raise ValueError(f"{scenario['id']}: invalid delivery driver or fixture")
         elif current == "fault-injection":
             if driver == "analyzer-delivery-failure":
-                if workspace != DIAGNOSTICS_WORKSPACE or "evaluation" in scenario or any(
-                    step["tool"] != "unica.view"
-                    or step["args"] != {"at": step["args"].get("at")}
-                    or step["args"]["at"] not in DELIVERY_FAILURE_ADDRESSES
-                    for step in scenario["wire"]
-                ):
+                expected = [("unica.view", {"at": at}) for at in DELIVERY_FAILURE_ADDRESSES]
+                expected.append(("unica.dependencies.install", {"components": ["bsl-analyzer"]}))
+                calls = [(step["tool"], step["args"]) for step in scenario["wire"]]
+                if workspace != DIAGNOSTICS_WORKSPACE or "evaluation" in scenario or calls != expected:
                     raise ValueError(f"{scenario['id']}: invalid analyzer delivery failure wire")
             elif driver != "analyzer-jsonl-fault" or workspace != DIAGNOSTICS_WORKSPACE or scenario.get("evaluation") not in FAULT_CASES or any(
                 step["tool"] != "unica.check" or step["args"] != {"at": "main:CommonModule.Пример"}
@@ -198,10 +308,36 @@ def select_profile(corpus, profile):
                 raise ValueError(f"{scenario['id']}: invalid agent driver, evaluation or fixture")
             if any(step["tool"] not in {"unica.view", "unica.check"} for step in scenario["wire"]):
                 raise ValueError(f"{scenario['id']}: agent post-image wire must be read-only")
+        elif current == WEB_DEBUG_PROFILE:
+            if (scenario["id"] != "S-3252-web-debug" or driver != "external-web-debug-route"
+                    or workspace != "tests/fixtures/acceptance/workspace-xdto-rename"
+                    or any(step["tool"] != "unica.run" for step in scenario["wire"])):
+                raise ValueError(f"{scenario['id']}: invalid web debug publication case")
+        elif current == DBGS_PROFILE:
+            expected = [
+                {},
+                {"op": "debug-server.start", "args": {"ownerPid": "$dbgsOwnerPid"}, "dryRun": True},
+                {"op": "debug-server.start", "args": {"ownerPid": "$dbgsOwnerPid"}, "dryRun": False},
+            ]
+            if (
+                scenario["id"] != "S-3250-debug-server" or driver != "native-windows-dbgs"
+                or workspace != "tests/fixtures/acceptance/workspace-xdto-rename"
+                or "evaluation" in scenario or "formats" in scenario
+                or any(step["tool"] != "unica.run" for step in scenario["wire"])
+                or [step["args"] for step in scenario["wire"]] != expected
+                or [step["expect"] for step in scenario["wire"]] != [["ok"], ["ok"], ["ok"]]
+            ):
+                raise ValueError(f"{scenario['id']}: invalid native Windows DBGS case")
         else:
             raise ValueError(f"{scenario['id']}: profile {current!r} has no executable driver")
         if current == profile:
             selected.append(scenario)
+    if profile == "source":
+        # The runs of a format axis exist only in a run of the corpus; the
+        # selection keeps the scenarios themselves, as the registry names them.
+        expand_format_axis(selected, corpus["workspace"])
+    elif any("formats" in scenario for scenario in selected):
+        raise ValueError(f"profile {profile!r} has no format axis")
     return {**corpus, "scenarios": selected}
 
 
@@ -224,29 +360,53 @@ def host_target(lock, system, machine):
 
 def stage_analyzer(plugin, *, builder=None, system=None, machine=None):
     """Provision the exact published analyzer, without changing an installed plugin."""
+    return stage_tools(plugin, ("bsl-analyzer",), builder=builder, system=system, machine=machine)
+
+
+def stage_tools(plugin, names, *, builder=None, system=None, machine=None):
+    """Provision the exact published engines named, without changing an installed plugin.
+
+    A bare asset lands under its binary name; a publisher's archive is unpacked
+    whole, the way the packaged plugin carries it.
+    """
     builder = builder or tools_builder()
     lock_path = REPO / "plugins/unica/third-party/tools.lock.json"
     lock = builder.load_lock(lock_path)
     target = host_target(lock, system or platform.system(), machine or platform.machine())
     config = lock["targets"][target]
-    tool = next(tool for tool in lock["tools"] if tool["name"] == "bsl-analyzer")
-    asset = tool["assets"][target]
-    binary = plugin / "bin" / target / (tool["binaryName"] + config["exe"])
-    # Три попытки по 25 с укладываются в 90 с, которые приёмка даёт подготовке.
-    builder.fetch_verified_asset(builder.release_asset_url(tool, asset), binary, asset,
-                                 tool_name=tool["name"], target=target, timeout=25)
-    builder.set_file_mode(binary, executable=True)
-    entry = builder.tool_entry(
-        target=target, target_triple=config["targetTriple"], name=tool["name"],
-        version=tool["version"], repository=tool["repository"], tag=tool["sourceTag"],
-        commit=tool["sourceCommit"], license_id=tool["license"], binary=binary,
-        relative_binary=binary.relative_to(plugin).as_posix(),
-        delivered_binary=binary.relative_to(plugin).as_posix(), artifact="bsl-analyzer",
-    )
+    entries = []
+    for name in names:
+        tool = next(tool for tool in lock["tools"] if tool["name"] == name)
+        asset = tool["assets"][target]
+        # Три попытки по 25 с укладываются в 90 с, которые приёмка даёт подготовке.
+        if tool["assetStrategy"] == "upstream-archive-release-asset":
+            archive = plugin.parent / f"{plugin.name}-downloads" / asset["assetName"]
+            builder.fetch_verified_asset(builder.release_asset_url(tool, asset), archive, asset,
+                                         tool_name=name, target=target, timeout=25)
+            members = builder.read_upstream_archive(archive, asset_name=asset["assetName"],
+                                                    binary=asset["archiveBinary"])
+            for member, payload, executable in members:
+                destination = plugin.joinpath("bin", target, *member.split("/"))
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(payload)
+                builder.set_file_mode(destination, executable=executable)
+            binary = plugin.joinpath("bin", target, *asset["archiveBinary"].split("/"))
+        else:
+            binary = plugin / "bin" / target / (tool["binaryName"] + config["exe"])
+            builder.fetch_verified_asset(builder.release_asset_url(tool, asset), binary, asset,
+                                         tool_name=name, target=target, timeout=25)
+            builder.set_file_mode(binary, executable=True)
+        entries.append(builder.tool_entry(
+            target=target, target_triple=config["targetTriple"], name=name,
+            version=tool["version"], repository=tool["repository"], tag=tool["sourceTag"],
+            commit=tool["sourceCommit"], license_id=tool["license"], binary=binary,
+            relative_binary=binary.relative_to(plugin).as_posix(),
+            delivered_binary=binary.relative_to(plugin).as_posix(), artifact=name,
+        ))
     (plugin / "third-party").mkdir(parents=True)
     shutil.copyfile(lock_path, plugin / "third-party/tools.lock.json")
     (plugin / "third-party/manifest.json").write_text(json.dumps({
-        "tools": [entry], "targetTriple": config["targetTriple"],
+        "tools": entries, "targetTriple": config["targetTriple"],
     }), encoding="utf-8")
     return plugin
 
