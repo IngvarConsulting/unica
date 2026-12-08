@@ -19,7 +19,10 @@ mod symbols;
 #[allow(dead_code)]
 mod uri;
 
-pub use completion::{LspCompletion, LspCompletionAnswer, LspCompletionRequest};
+pub use completion::{
+    HoverDocumentation, LspCompletion, LspCompletionAnswer, LspCompletionRequest,
+    ResolvedDocumentation, SemanticToken,
+};
 pub use diagnostics::{
     LspAnalysis, LspAnalysisProgress, LspDiagnosticGap, LspDiagnostics, LspFinding, LspSeverity,
 };

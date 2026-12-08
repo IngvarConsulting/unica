@@ -29,6 +29,7 @@ pub(crate) struct Page {
     pub(crate) name: String,
     /// The name in the parentheses, when the heading has one.
     pub(crate) alias: Option<String>,
+    pub(crate) description: Option<String>,
     pub(crate) variants: Vec<RawSignature>,
     /// A property's type, from its description.
     pub(crate) types: Vec<TypeRef>,
@@ -81,6 +82,7 @@ pub(crate) fn parse(path: &str, html: &str) -> Option<Page> {
 fn from_article(article: Article, kind: PageKind) -> Page {
     Page {
         kind,
+        description: article.description.parsed().cloned(),
         variants: article
             .variants
             .iter()

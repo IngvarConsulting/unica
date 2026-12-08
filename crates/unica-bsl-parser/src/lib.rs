@@ -15,7 +15,7 @@ use std::ops::Range;
 
 pub use editor::{
     CallSite, ClassifiedToken, CompletionSite, EditorParameter, EditorSymbol, EditorSymbolKind,
-    FoldBlock, FoldKind, TokenClass, VisibleNames,
+    FoldBlock, FoldKind, ReceiverSegment, TokenClass, VisibleNames,
 };
 pub use notify::NotifyDescriptionSite;
 pub use outline::{

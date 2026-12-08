@@ -39,6 +39,18 @@ pub fn is_file_sharing_violation(_error: &io::Error) -> bool {
     false
 }
 
+/// A Windows access-denied error does not distinguish permissions from a
+/// directory rename blocked by an open descendant.
+#[cfg(windows)]
+pub(crate) fn is_windows_access_denied(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED as i32)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn is_windows_access_denied(_error: &io::Error) -> bool {
+    false
+}
+
 /// Тестовый наблюдатель файловой работы через удерживаемые каталоги.
 ///
 /// Записывает каждое открытие файла (относительный путь, удержание дочернего
@@ -3373,6 +3385,11 @@ unsafe extern "system" {
         file_information: *mut std::ffi::c_void,
         length: u32,
         file_information_class: u32,
+    ) -> i32;
+    fn NtSetSecurityObject(
+        handle: windows_sys::Win32::Foundation::HANDLE,
+        security_information: u32,
+        security_descriptor: windows_sys::Win32::Security::PSECURITY_DESCRIPTOR,
     ) -> i32;
     fn RtlNtStatusToDosError(status: i32) -> u32;
 }

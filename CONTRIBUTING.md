@@ -189,6 +189,11 @@ skills, assets, три bootstrap-бинарника и `runtime-manifest.json`, 
 в хостах — в разделах [«Проверка локального плагина в Claude Code»](#проверка-локального-плагина-в-claude-code)
 и [«Проверка локального плагина в ZCode»](#проверка-локального-плагина-в-zcode).
 
+## LSP Unica
+
+[Контракт дополнения имён платформы](docs/lsp-completion.md) описывает порядок,
+поиск и вставку подсказок для клиентов редактора.
+
 ## `rust-analyzer` для кодового агента
 
 Установите [`rust-analyzer`](https://rust-analyzer.github.io/book/rust_analyzer_binary.html)

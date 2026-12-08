@@ -37,7 +37,7 @@ const ARTIFACT_CACHE_ENV: &str = "UNICA_ARTIFACT_CACHE";
 /// рядом с корнем по-прежнему.
 const RUNTIME_MANIFEST_ENV: &str = "UNICA_RUNTIME_MANIFEST";
 
-pub(crate) fn order_for(plugin_root: &Path, tool_name: &str) -> Option<EngineOrder> {
+pub fn order_for(plugin_root: &Path, tool_name: &str) -> Option<EngineOrder> {
     order_for_in(plugin_root, tool_name, &|name| std::env::var_os(name))
 }
 

@@ -54,8 +54,15 @@ macro_rules! metadata_operations {
 }
 
 metadata_operations!(
+    ConfigurationCreate => ("configuration.create", DeclaredConfigurationRoot, Values),
+    ExtensionCreate => ("extension.create", DeclaredExtensionRoot, Values),
+    ExtensionImport => ("extension.import", DeclaredExtensionRoot, Values),
+    ExtensionUpdate => ("extension.update", ExtensionRoot, Values),
+    ExternalCreate => ("external.create", DeclaredExternalRoot, Values),
     ObjectBorrow => ("object.borrow", ExtensionRoot, From),
     ObjectCreate => ("object.create", Configuration, Values),
+    ObjectCopy => ("object.copy", ObjectCopyCollection, Values),
+    ObjectRename => ("object.rename", RenamableCatalog, Values),
     ObjectRemove => ("object.remove", RemovableObject, Target),
     ExternalTableAdd => ("table.add", ExternalDataSourceRoot, Items),
     ExternalCubeAdd => ("cube.add", ExternalDataSourceRoot, Items),
@@ -98,6 +105,16 @@ metadata_operations!(
 );
 
 impl MetadataOperation {
+    pub const fn creates_source_root(self) -> bool {
+        matches!(
+            self,
+            Self::ConfigurationCreate
+                | Self::ExtensionCreate
+                | Self::ExtensionImport
+                | Self::ExternalCreate
+        )
+    }
+
     /// The registered external-source operations match the whole logical owner.
     pub fn external_child(
         self,
@@ -154,8 +171,15 @@ impl MetadataOperation {
             | Self::ExternalFunctionAdd
             | Self::ExternalDimensionTableAdd
             | Self::ExternalFieldAdd
+            | Self::ConfigurationCreate
+            | Self::ExtensionCreate
+            | Self::ExtensionImport
+            | Self::ExtensionUpdate
+            | Self::ExternalCreate
             | Self::ObjectBorrow
             | Self::ObjectCreate
+            | Self::ObjectCopy
+            | Self::ObjectRename
             | Self::ObjectRemove
             | Self::RelationAdd
             | Self::RelationRemove
@@ -172,6 +196,39 @@ impl MetadataOperation {
         }
     }
 
+    pub fn edits_external_members(self) -> bool {
+        matches!(
+            self.member_collection(),
+            Some(MetaCollection::Attributes | MetaCollection::TabularSections)
+        )
+    }
+
+    fn external_member_contract(self, site: MetadataSite) -> OperationContract {
+        let mut contract = self.contract_at(Some(site));
+        // Neither the external object's attributes nor its columns have Indexing.
+        let fields = match self {
+            Self::AttributeAdd => {
+                if !site.in_section {
+                    contract.target = "A named ExternalDataProcessor or ExternalReport root in a Designer XML 2.20 source set.";
+                }
+                Some(&mut contract.schema["properties"]["items"]["items"]["properties"])
+            }
+            Self::AttributeSet => Some(&mut contract.schema["properties"]["values"]["properties"]),
+            Self::TabularSectionAdd => Some(
+                &mut contract.schema["properties"]["items"]["items"]["properties"]["attributes"]
+                    ["items"]["properties"],
+            ),
+            _ => None,
+        };
+        if let Some(fields) = fields {
+            fields
+                .as_object_mut()
+                .expect("external attribute field schema")
+                .remove("indexing");
+        }
+        contract
+    }
+
     pub const fn relation_mode(self) -> Option<RelationEditMode> {
         match self {
             Self::RelationAdd => Some(RelationEditMode::Add),
@@ -184,6 +241,10 @@ impl MetadataOperation {
     pub fn contract_at(self, site: Option<MetadataSite>) -> OperationContract {
         let owner = site.map(|site| site.owner);
         match self {
+            Self::ConfigurationCreate
+            | Self::ExtensionCreate
+            | Self::ExtensionImport
+            | Self::ExternalCreate => crate::source_creation::contract(self),
             Self::AttributeAdd
             | Self::TabularSectionAdd
             | Self::DimensionAdd
@@ -212,8 +273,11 @@ impl MetadataOperation {
             | Self::ColumnRemove
             | Self::CommandRemove => crate::contracts::metadata_member_remove(),
             Self::AttributeCopy => crate::contracts::metadata_attribute_copy(),
+            Self::ExtensionUpdate => crate::contracts::metadata_extension_update(),
             Self::ObjectBorrow => crate::contracts::metadata_object_borrow(),
             Self::ObjectCreate => crate::contracts::metadata_object_create(),
+            Self::ObjectCopy => crate::contracts::metadata_object_copy(None),
+            Self::ObjectRename => crate::contracts::metadata_object_rename(),
             Self::ExternalTableAdd
             | Self::ExternalCubeAdd
             | Self::ExternalFunctionAdd
@@ -256,7 +320,21 @@ impl unica_operations::FamilyOperation for MetadataOperation {
         self.applicability().shape()
     }
     fn matches(self, site: &unica_source_contract::context::OperationSite<'_>) -> bool {
+        if self.edits_external_members() && site.source().kind().is_external() {
+            return crate::site::external_member_site(self, site.source().kind(), site.segments())
+                .is_some();
+        }
         self.applicability().matches(site)
+    }
+    fn accepts_source(self, source: unica_source_contract::context::SourceSetTraits) -> bool {
+        if self.creates_source_root() {
+            source.is_declared_platform_xml()
+        } else if self.edits_external_members() && source.kind().is_external() {
+            source.exact_writable_profile()
+                == Some(unica_source_contract::format_identity::INITIAL_DESIGNER_PROFILE)
+        } else {
+            source.is_writable()
+        }
     }
     fn contract(self) -> Option<unica_operation_contract::OperationContract> {
         Some(self.contract_at(None))
@@ -269,10 +347,35 @@ impl unica_operations::FamilyOperation for MetadataOperation {
         self,
         site: &unica_source_contract::context::OperationSite<'_>,
     ) -> Option<unica_operation_contract::OperationContract> {
+        if self == Self::ExternalCreate
+            && site.source().kind() == unica_source_contract::SourceSetKind::ExternalReport
+        {
+            let mut contract = self.contract_at(None);
+            contract.help = "skills/erf-init/SKILL.md";
+            contract.target = "The ExternalReport branch of an empty declared Designer report set.";
+            return Some(contract);
+        }
         if let Some(kind) = crate::external_data_source::kind(site.segments())
             .and_then(|owner| self.external_child(Some(owner)))
         {
             return Some(crate::external_data_source::add_contract(kind));
+        }
+        if self == Self::ObjectCopy {
+            let kind = crate::applicability::object_copy_collection(site.segments());
+            let mut contract = crate::contracts::metadata_object_copy(kind);
+            if let Some(kind) = kind {
+                contract.example_args["values"]["from"] = serde_json::json!(format!(
+                    "{}:{kind}.Source",
+                    site.at().source_set(),
+                    kind = kind.as_str()
+                ));
+            }
+            return Some(contract);
+        }
+        if let Some(member) =
+            crate::site::external_member_site(self, site.source().kind(), site.segments())
+        {
+            return Some(self.external_member_contract(member));
         }
         let owner = site
             .segments()
@@ -389,6 +492,84 @@ mod tests {
     use super::*;
     use crate::MetadataKind;
     use serde_json::json;
+
+    /// rule: INV.WIRE.V13-CAN-DICTIONARY
+    #[test]
+    fn document_copy_is_offered_only_on_the_configuration_document_collection() {
+        use unica_address::address::QualifiedAddress;
+        use unica_operations::FamilyOperation;
+        use unica_source_contract::context::{OperationSite, SourceSetTraits};
+        use unica_source_contract::route::RouteClass;
+        use unica_source_contract::{SourceProfile, SourceSetKind};
+        let op = MetadataOperation::ObjectCopy;
+        let profile = SourceProfile::platform_xml_8_3_27_format_2_20();
+        for (at, kind, expected) in [
+            ("data:Document", SourceSetKind::Configuration, true),
+            ("data:Document.Source", SourceSetKind::Configuration, false),
+            ("data:Enum", SourceSetKind::Configuration, false),
+            (
+                "data:Document.Source.Attribute",
+                SourceSetKind::Configuration,
+                false,
+            ),
+            ("data:Document", SourceSetKind::Extension, false),
+            ("data:Document", SourceSetKind::ExternalProcessor, false),
+        ] {
+            let at = QualifiedAddress::parse(at).unwrap();
+            let source = SourceSetTraits::from_profiles(kind, Some(profile), profile);
+            let site = OperationSite::from_route(&at, source, RouteClass::Metadata);
+            assert_eq!(op.applicability().matches(&site), expected, "{at} {kind:?}");
+            if expected {
+                let contract = FamilyOperation::contract_at(op, &site).unwrap();
+                assert_eq!(
+                    contract.example_args["values"]["from"],
+                    "data:Document.Source"
+                );
+                let validator = jsonschema::validator_for(&contract.schema).unwrap();
+                assert!(validator.is_valid(&contract.example_args));
+                for args in [
+                    serde_json::json!({"from":"data:Document.Source","name":"Copy"}),
+                    serde_json::json!({"values":{"from":"data:Document.Source"}}),
+                    serde_json::json!({"values":{"from":"data:Catalog.Source","name":"Copy"}}),
+                    serde_json::json!({"values":{"from":"data:Document.Source","name":"Bad.Name"}}),
+                    serde_json::json!({"values":{"from":"data:Document.Source","name":"Copy","force":true}}),
+                ] {
+                    assert!(!validator.is_valid(&args), "{args}");
+                }
+            }
+        }
+    }
+
+    /// rule: INV.WIRE.V13-CAN-DICTIONARY
+    #[test]
+    fn catalog_copy_contract_names_the_catalog_collection_and_uses_its_source_set() {
+        use unica_address::address::QualifiedAddress;
+        use unica_operations::FamilyOperation;
+        use unica_source_contract::context::{OperationSite, SourceSetTraits};
+        use unica_source_contract::route::RouteClass;
+        use unica_source_contract::{SourceProfile, SourceSetKind};
+
+        let profile = SourceProfile::platform_xml_8_3_27_format_2_20();
+        let op = MetadataOperation::ObjectCopy;
+        for (at, kind, expected) in [
+            ("cf:Catalog", SourceSetKind::Configuration, true),
+            ("cf:Catalog.Source", SourceSetKind::Configuration, false),
+            ("cf:Catalog", SourceSetKind::Extension, false),
+        ] {
+            let at = QualifiedAddress::parse(at).unwrap();
+            let source = SourceSetTraits::from_profiles(kind, Some(profile), profile);
+            let site = OperationSite::from_route(&at, source, RouteClass::Metadata);
+            assert_eq!(op.applicability().matches(&site), expected, "{at} {kind:?}");
+            if expected {
+                let contract = FamilyOperation::contract_at(op, &site).unwrap();
+                assert_eq!(contract.example_args["values"]["from"], "cf:Catalog.Source");
+                let validator = jsonschema::validator_for(&contract.schema).unwrap();
+                assert!(validator.is_valid(&contract.example_args));
+                assert!(!validator
+                    .is_valid(&json!({"values":{"from":"cf:Document.Source","name":"A"}})));
+            }
+        }
+    }
 
     /// #2243: a relation operation has at least one owner-specific value.
     /// rule: INV.WIRE.V13-CAN-DICTIONARY

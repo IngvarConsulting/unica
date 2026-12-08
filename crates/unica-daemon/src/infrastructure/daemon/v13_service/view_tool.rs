@@ -174,6 +174,29 @@ impl CanonicalV13ReadService {
                 source.revision_identity()
             });
         }
+        if invocation.source_is_declared(address.source_set())
+            && unica_metadata::source_creation::is_anchor(address.segments(), source.source_kind())
+        {
+            if ["cursor", "offset", "from"]
+                .iter()
+                .any(|key| arguments.contains_key(*key))
+            {
+                return error_result(
+                    Some(at.to_string()),
+                    RefusalCode::BadValue,
+                    "a declared source root has no pages",
+                );
+            }
+            return declared_source_root_view(
+                invocation,
+                &address,
+                source.source_kind(),
+                operation.as_deref(),
+                property.as_deref(),
+                at,
+                cancellation,
+            );
+        }
         let authority = match source.logical_view_read_authority(cancellation) {
             Ok(authority) => authority,
             Err(error) => {
@@ -245,13 +268,8 @@ impl CanonicalV13ReadService {
                     .with(|slot| slot.borrow().is_none());
             let cwd = &invocation.workspace_context().cwd;
             if analyzer_engine {
-                if let Err(refusal) = acquire_engine(
-                    invocation,
-                    cwd,
-                    BSL_ANALYZER_ENGINE,
-                    Some(at.to_string()),
-                    cancellation,
-                ) {
+                if let Err(refusal) = require_engine(cwd, BSL_ANALYZER_ENGINE, Some(at.to_string()))
+                {
                     return *refusal;
                 }
             }
@@ -355,12 +373,98 @@ impl CanonicalV13ReadService {
                 Err(refusal) => *refusal,
             };
         }
-        let can_context = crate::domain::apply::source_set_traits_for_read(
+        let mut can_context = crate::domain::apply::source_set_traits_for_read(
             source.source_kind(),
             authority.platform_profile(),
         );
+        let mut external_root_availability = None;
+        if let Some([owner, remaining @ ..]) = source
+            .source_kind()
+            .is_external()
+            .then_some(address.segments())
+            .filter(|segments| {
+                segments.first().is_some_and(|owner| {
+                    owner.kind() == unica_metadata::source_creation::anchor(source.source_kind())
+                        && owner.name().is_some()
+                })
+            })
+        {
+            let name = owner.name().expect("a named external owner");
+            let format = unica_source_contract::format_identity::INITIAL_DESIGNER_FORMAT;
+            let writable = if remaining.is_empty() {
+                let check_attribute = operation
+                    .as_deref()
+                    .is_none_or(|op| matches!(op, "attribute.add" | "tabularSection.add"));
+                authority
+                    .external_member_add_availability(name, format, check_attribute)
+                    .map(|(form, attribute)| match operation.as_deref() {
+                        Some("attribute.add" | "tabularSection.add") => attribute,
+                        Some(_) => form,
+                        None => {
+                            external_root_availability = Some((form, attribute));
+                            form || attribute
+                        }
+                    })
+            } else if matches!(
+                remaining.first().map(|segment| segment.kind()),
+                Some(NodeKind::Attribute | NodeKind::TabularSection)
+            ) {
+                authority
+                    .external_member_add_availability(name, format, true)
+                    .map(|(_, attribute)| attribute)
+            } else if remaining.last().is_some_and(|segment| {
+                matches!(
+                    segment.kind(),
+                    NodeKind::Module | NodeKind::Method | NodeKind::Body
+                )
+            }) {
+                authority.can_edit_external_code(&address, format)
+            } else if remaining
+                .last()
+                .is_some_and(|segment| segment.kind() == NodeKind::Event)
+            {
+                authority.can_implement_external_event(&address, format)
+            } else {
+                Ok(true)
+            };
+            match writable {
+                Ok(true) => {}
+                Ok(false) => {
+                    can_context = unica_source_contract::context::SourceSetTraits::from_profiles(
+                        source.source_kind(),
+                        None,
+                        can_context.classification_profile(),
+                    );
+                }
+                Err(error) => return view_error_result(Some(at.to_string()), error),
+            }
+        }
         let service = ViewService::with_shared_cursors(authority, Arc::clone(&self.cursors));
         let enrich_and_project = |mut data: Value| -> Result<Value, ViewError> {
+            let external_events =
+                source.source_kind().is_external() && data["kind"].as_str() == Some("Event");
+            if external_events && can_context.exact_writable_profile().is_none() {
+                if let Some(items) = data.get_mut("items").and_then(Value::as_array_mut) {
+                    for item in items {
+                        if let Some(can) = item.get_mut("can").and_then(Value::as_array_mut) {
+                            can.retain(|operation| operation["op"] != "event.implement");
+                        }
+                    }
+                }
+            }
+            let can_context = if external_events
+                && !matches!(
+                    data["props"]["state"].as_str(),
+                    Some("available" | "missing")
+                ) {
+                unica_source_contract::context::SourceSetTraits::from_profiles(
+                    source.source_kind(),
+                    None,
+                    can_context.classification_profile(),
+                )
+            } else {
+                can_context
+            };
             if source.source_kind() == unica_source_contract::SourceSetKind::Extension
                 && data
                     .get("props")
@@ -404,8 +508,23 @@ impl CanonicalV13ReadService {
                     None
                 }
             };
+            let update_op =
+                unica_metadata::apply_operations::MetadataOperation::ExtensionUpdate.name();
+            let extension_update_unavailable = source.source_kind() == SourceSetKind::Extension
+                && unica_metadata::source_creation::is_anchor(
+                    address.segments(),
+                    SourceSetKind::Extension,
+                )
+                && operation.as_deref().is_none_or(|op| op == update_op)
+                && !invocation.can_update_extension_source(address.source_set());
             match operation.as_deref() {
                 Some(op) => {
+                    if extension_update_unavailable && op == update_op {
+                        return Err(ViewError::new(
+                            RefusalCode::InvalidState,
+                            "extension update requires a separate declared extension directory",
+                        ));
+                    }
                     let owner_at = data
                         .get("at")
                         .and_then(Value::as_str)
@@ -425,6 +544,23 @@ impl CanonicalV13ReadService {
                 }
                 None => {
                     attach_can_with_color(&mut data, can_context, &color);
+                    if let Some((form, attribute)) = external_root_availability {
+                        if let Some(entries) = data.get_mut("can").and_then(Value::as_array_mut) {
+                            entries.retain(|entry| {
+                                (form || entry["op"] != "form.add")
+                                    && (attribute
+                                        || !matches!(
+                                            entry["op"].as_str(),
+                                            Some("attribute.add" | "tabularSection.add")
+                                        ))
+                            });
+                        }
+                    }
+                    if extension_update_unavailable {
+                        if let Some(entries) = data.get_mut("can").and_then(Value::as_array_mut) {
+                            entries.retain(|entry| entry["op"] != update_op);
+                        }
+                    }
                     // Возможность правки узла — ответ того же гейта поддержки,
                     // что спросит `apply`, при политике проекта (#2877).
                     let policy = || {
@@ -671,4 +807,75 @@ impl CanonicalV13ReadService {
             .build(&layout, source.deadline(), cancellation)
             .map_err(|error| Box::new(find_build_error_result(at, error)))
     }
+}
+
+fn declared_source_root_view(
+    invocation: &ActorBoundExecution,
+    address: &QualifiedAddress,
+    kind: SourceSetKind,
+    operation: Option<&str>,
+    property: Option<&str>,
+    requested_at: &str,
+    cancellation: &CancellationToken,
+) -> DomainResult {
+    use unica_source_contract::context::SourceSetTraits;
+
+    let can_create = match invocation.can_create_source(address.source_set(), cancellation) {
+        Ok(answer) => answer,
+        Err(error) => {
+            use unica_workspace::selection_evidence::SourceSelectionEvidenceErrorKind;
+            let code = match error.kind() {
+                SourceSelectionEvidenceErrorKind::Cancelled => RefusalCode::Cancelled,
+                SourceSelectionEvidenceErrorKind::Changed => RefusalCode::SourceSelectionChanged,
+                SourceSelectionEvidenceErrorKind::Deadline => RefusalCode::DeadlineExceeded,
+                SourceSelectionEvidenceErrorKind::Provider => {
+                    return error_result_detailed(
+                        Some(requested_at.to_string()),
+                        RefusalDetail::SourceUnreadable,
+                        error.to_string(),
+                    );
+                }
+            };
+            return error_result(Some(requested_at.to_string()), code, error.to_string());
+        }
+    };
+    let declared = SourceSetTraits::for_declared_platform_xml(kind);
+    let traits = if can_create {
+        declared
+    } else {
+        SourceSetTraits::from_profiles(kind, None, declared.classification_profile())
+    };
+    let canonical = address.to_string();
+    let mut data = json!({
+        "at": canonical,
+        "kind": unica_metadata::source_creation::anchor(kind).as_str(),
+        "title": address.source_set(),
+        "props": {"state": "declared"},
+    });
+    let mut result = DomainResult::success("Declared Designer source root");
+    result.at = Some(canonical.clone());
+    if let Some(op) = operation {
+        let can_at = format!("{canonical}.Can.{op}");
+        data = match operation_node_with(&data, op, &can_at, traits, &|_| None) {
+            Ok(node) => node,
+            Err(error) => {
+                let mut result = error_result(
+                    Some(requested_at.to_string()),
+                    error.code(),
+                    error.to_string(),
+                );
+                result.next.push(json!({"tool":"unica.view", "args":{"at":canonical}, "reason":"операции, применимые к этому узлу"}));
+                return result;
+            }
+        };
+        result.at = Some(can_at);
+    } else {
+        attach_can_with_color(&mut data, traits, &|_| None);
+    }
+    result.data = Some(data);
+    let result = match property {
+        Some(name) => property_view(result, requested_at, name),
+        None => result,
+    };
+    enforce_view_result_limit(result, requested_at)
 }

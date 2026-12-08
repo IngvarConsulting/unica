@@ -10,6 +10,7 @@
 mod canonical_cancellation;
 mod catalog;
 mod daemon_router;
+mod frame_writer;
 mod human_choice;
 mod in_flight;
 mod surface;
@@ -152,9 +153,14 @@ pub fn run_stdio(connect: fn() -> Result<V5DaemonClient, String>) {
         }
     };
     runtime.block_on(async move {
-        let (stdin, stdout) = rmcp::transport::stdio();
-        let transport = rmcp::transport::async_rw::AsyncRwTransport::new_server(stdin, stdout);
-        let transport = DiscoveryProbeTransport::new(transport, &server);
+        let output = match frame_writer::StdioWriter::new() {
+            Ok(output) => output,
+            Err(error) => {
+                eprintln!("failed to configure MCP output pipe: {error}");
+                return;
+            }
+        };
+        let transport = DiscoveryProbeTransport::new(tokio::io::stdin(), output, &server);
         match ObservedServer(server).serve(transport).await {
             Ok(running) => {
                 let _ = running.waiting().await;
@@ -626,7 +632,7 @@ fn compatibility_result_before(
     timing: TaskObservationTimer,
     after_projection: impl FnOnce() -> Instant,
 ) -> Result<CallToolResult, crate::task_projection::TaskProjectionError> {
-    let projected = crate::task_projection::call_tool_result(result.result(), budget);
+    let projected = crate::task_projection::compatibility_task_result(result.result(), budget);
     // Preserve an already established exchange failure, including the phase
     // and generation that localized it. Only a snapshot can become late here.
     if matches!(result, CompatibilityTaskResult::Refusal(_)) {
@@ -703,7 +709,8 @@ fn project_compatibility_snapshot(
         snapshot.ttl_ms(),
         snapshot.poll_interval_ms(),
     )
-    .with_awaiting_interrupted_work(snapshot.awaits_interrupted_work());
+    .with_awaiting_interrupted_work(snapshot.awaits_interrupted_work())
+    .with_progress(snapshot.progress().cloned());
     crate::application::v13::task_tools::project_task_snapshot(&state, projection).unwrap_or_else(
         |_| {
             crate::application::v13::task_tools::task_tool_error_result(
@@ -816,6 +823,16 @@ fn v13_tool_definition(name: &str, description: Option<&str>, schema: Value) -> 
     );
     if description.is_none() {
         tool.description = None;
+    }
+    match name {
+        "view" | "resolve" | "search" | "check" | "diff" | "docs" | "task.get" => {
+            tool.annotations = Some(rmcp::model::ToolAnnotations::new().read_only(true));
+        }
+        // Reading a failed task can execute the action chosen by the user.
+        "dependencies.install" | "task.result" => {
+            tool.annotations = Some(rmcp::model::ToolAnnotations::new().read_only(false));
+        }
+        _ => {}
     }
     if returns_source_text(name) {
         // `view` отдаёт исходный текст в пределах бюджета клиента, а
@@ -1717,7 +1734,12 @@ fn project_surface_outcome(
                 .map(CallToolResponse::from)
                 .map_err(crate::task_projection::projection_error)
         }
-        SurfaceToolOutcome::Canonical(result) | SurfaceToolOutcome::TaskReceipt(result) => {
+        SurfaceToolOutcome::TaskReceipt(result) => {
+            crate::task_projection::compatibility_task_result(&result, response_budget)
+                .map(CallToolResponse::from)
+                .map_err(crate::task_projection::projection_error)
+        }
+        SurfaceToolOutcome::Canonical(result) => {
             crate::task_projection::call_tool_result(&result, response_budget)
                 .map(CallToolResponse::from)
                 .map_err(crate::task_projection::projection_error)

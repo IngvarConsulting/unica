@@ -117,10 +117,11 @@ impl LspLane {
         &self,
         folders: &[V5LspWorkspaceFolder],
         diagnostics_refresh: bool,
+        locale: Option<unica_lsp_contract::protocol::V5LspLocale>,
         deadline: Instant,
     ) -> Result<(V5LspSessionId, V5LspOpening), V5LspFailure> {
         let session = V5LspSessionId::new();
-        let (client, inbox) = LspClientChannel::pair(diagnostics_refresh);
+        let (client, inbox) = LspClientChannel::pair_with_locale(diagnostics_refresh, locale);
         let opening = guarded(|| {
             self.shared
                 .host

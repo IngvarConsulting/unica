@@ -149,7 +149,7 @@ fn event() -> io::Result<OwnedHandle> {
     acquire(unsafe { CreateEventW(null(), 1, 0, null()) })
 }
 
-fn inheritable(handle: &OwnedHandle, access: u32) -> io::Result<OwnedHandle> {
+pub(super) fn inheritable(handle: &OwnedHandle, access: u32) -> io::Result<OwnedHandle> {
     let mut child = std::ptr::null_mut();
     // SAFETY: the original handle outlives this call and the new one is returned here.
     let duplicated = unsafe {

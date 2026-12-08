@@ -2,7 +2,7 @@ use crate::environment::BslEnvironment;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use unica_analysis_services::persistent_provider_working_directory;
+use unica_analysis_services::{backend::BslDiagnosticModel, persistent_provider_working_directory};
 use unica_process::mcp_session::PersistentMcpSession;
 use unica_source_contract::workspace::WorkspaceContext;
 use unica_work_control::cancellation::{cancelled_error, CancellationToken};
@@ -23,8 +23,17 @@ pub fn bsl_analyzer_command(
     context: &WorkspaceContext,
     source_root: &Path,
 ) -> Result<Command, String> {
+    bsl_analyzer_command_for_model(program, context, source_root, None)
+}
+
+fn bsl_analyzer_command_for_model(
+    program: &Path,
+    context: &WorkspaceContext,
+    source_root: &Path,
+    model: Option<&BslDiagnosticModel>,
+) -> Result<Command, String> {
     let source_root = normalize_path_identity(source_root)?;
-    let cache_dir = bsl_analyzer_cache_dir(context, &source_root)?;
+    let cache_dir = bsl_analyzer_cache_dir_for_model(context, &source_root, model)?;
     let mut command = Command::new(program);
     command
         .arg("mcp")
@@ -48,8 +57,44 @@ pub fn bsl_analyzer_command(
             &context.workspace_root,
             &source_root,
         )?);
+    if let Some(model) = model {
+        command.args(diagnostic_arguments(model)?);
+    }
     configure_bsl_analyzer_runtime_dir(&mut command)?;
     Ok(command)
+}
+
+pub(crate) fn diagnostic_arguments(model: &BslDiagnosticModel) -> Result<Vec<String>, String> {
+    let path_arg = |path: &Path, identity| {
+        let directory = unica_workspace::read::open_source_directory(path)
+            .map_err(|_| "a diagnostic source root can no longer be retained".to_string())?;
+        if directory.identity() != identity || directory.validate_named_identity().is_err() {
+            return Err("a diagnostic source root changed before analyzer launch".to_string());
+        }
+        path.to_str()
+            .map(str::to_owned)
+            .ok_or_else(|| "a diagnostic source root is not UTF-8".to_string())
+    };
+    let mut args = vec![
+        "--configuration-root".to_owned(),
+        path_arg(&model.configuration, model.configuration_identity)?,
+        "--no-externals".to_owned(),
+    ];
+    for extension in &model.extensions {
+        args.push("--extension".to_owned());
+        args.push(format!(
+            "{}={}",
+            extension.name,
+            path_arg(&extension.root, extension.identity)?
+        ));
+    }
+    for extension in &model.extensions {
+        for dependency in &extension.depends_on {
+            args.push("--extension-depends-on".to_owned());
+            args.push(format!("{}={dependency}", extension.name));
+        }
+    }
+    Ok(args)
 }
 
 pub fn provider_state_key(workspace_root: &Path, source_root: &Path) -> Result<String, String> {
@@ -69,17 +114,53 @@ pub fn bsl_analyzer_cache_dir(
     context: &WorkspaceContext,
     source_root: &Path,
 ) -> Result<PathBuf, String> {
+    bsl_analyzer_cache_dir_for_model(context, source_root, None)
+}
+
+fn bsl_analyzer_cache_dir_for_model(
+    context: &WorkspaceContext,
+    source_root: &Path,
+    model: Option<&BslDiagnosticModel>,
+) -> Result<PathBuf, String> {
     let workspace_root = normalize_path_identity(&context.workspace_root)?;
     let source_root = normalize_path_identity(source_root)?;
     let cache_root = normalize_path_identity(&context.cache_root)?;
-    let key = provider_state_key(&workspace_root, &source_root)?;
+    let legacy_key = provider_state_key(&workspace_root, &source_root)?;
+    let key = match model {
+        Some(model) => {
+            let mut digest = Sha256::new();
+            digest.update(b"unica-diagnostic-source-model-v1\0");
+            digest.update(legacy_key.as_bytes());
+            digest.update(model.configuration_identity.stable_bytes());
+            for extension in &model.extensions {
+                digest.update(extension.identity.stable_bytes());
+            }
+            for argument in diagnostic_arguments(model)? {
+                digest.update((argument.len() as u64).to_le_bytes());
+                digest.update(argument.as_bytes());
+            }
+            format!("diagnostics-{:x}", digest.finalize())
+        }
+        None => legacy_key,
+    };
+    let inside_indexed_source = |path: &Path| {
+        use unica_workspace::paths::path_starts_with_host_root;
+        path_starts_with_host_root(path, &source_root)
+            || model.is_some_and(|model| {
+                path_starts_with_host_root(path, &model.configuration)
+                    || model
+                        .extensions
+                        .iter()
+                        .any(|set| path_starts_with_host_root(path, &set.root))
+            })
+    };
     let preferred = cache_root
         .join("providers")
         .join("bsl-analyzer")
         .join("owned-stdio")
         .join(&key);
     let preferred = normalize_path_identity(&preferred)?;
-    if !unica_workspace::paths::path_starts_with_host_root(&preferred, &source_root) {
+    if !inside_indexed_source(&preferred) {
         return Ok(preferred);
     }
 
@@ -100,7 +181,7 @@ pub fn bsl_analyzer_cache_dir(
         .join("owned-stdio")
         .join(key);
     let external = normalize_path_identity(&external)?;
-    if unica_workspace::paths::path_starts_with_host_root(&external, &source_root) {
+    if inside_indexed_source(&external) {
         return Err(
             "failed to place bsl-analyzer cache outside the indexed source tree".to_string(),
         );
@@ -113,6 +194,7 @@ fn start_bsl_transport(
     source_root: &Path,
     cancellation: &CancellationToken,
     environment: &dyn BslEnvironment,
+    model: Option<&BslDiagnosticModel>,
 ) -> Result<PersistentMcpSession, String> {
     if cancellation.is_cancelled() {
         return Err(cancelled_error("persistent MCP start stopped"));
@@ -123,7 +205,7 @@ fn start_bsl_transport(
     let program = environment
         .resolve_bundled_tool(&plugin_root, "bsl-analyzer", true)?
         .program;
-    let command = bsl_analyzer_command(&program, context, source_root)?;
+    let command = bsl_analyzer_command_for_model(&program, context, source_root, model)?;
     PersistentMcpSession::start_with_command(command, cancellation)
 }
 
@@ -142,8 +224,41 @@ impl unica_analysis_services::backend::BslBackend for BslWorkspaceBackend {
         source_root: &Path,
         cancel: &CancellationToken,
     ) -> Result<PersistentMcpSession, String> {
-        start_bsl_transport(context, source_root, cancel, self.environment.as_ref())
+        start_bsl_transport(
+            context,
+            source_root,
+            cancel,
+            self.environment.as_ref(),
+            None,
+        )
     }
+
+    fn diagnostic_model(
+        &self,
+        context: &WorkspaceContext,
+        source_root: &Path,
+        checkpoint: &mut dyn FnMut() -> Result<(), String>,
+    ) -> Result<Option<BslDiagnosticModel>, String> {
+        self.environment
+            .diagnostic_model(context, source_root, checkpoint)
+    }
+
+    fn start_diagnostics(
+        &self,
+        context: &WorkspaceContext,
+        source_root: &Path,
+        model: &BslDiagnosticModel,
+        cancellation: &CancellationToken,
+    ) -> Result<PersistentMcpSession, String> {
+        start_bsl_transport(
+            context,
+            source_root,
+            cancellation,
+            self.environment.as_ref(),
+            Some(model),
+        )
+    }
+
     fn report_failure(&self, snapshot: unica_process::transport_failure::PrivateFailureSnapshot) {
         let stderr = std::io::stderr();
         let _ = crate::private_failure::write_record_to(&mut stderr.lock(), snapshot);

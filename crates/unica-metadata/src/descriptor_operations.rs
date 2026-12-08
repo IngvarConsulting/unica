@@ -247,7 +247,7 @@ macro_rules! descriptor_properties {
 // Columns: subsystem, role, configuration root, extension root. The root
 // profile names scalar properties, and the parts of one composite property,
 // with a published value set.
-// An extension root changes only its own identity (#1644). The platform
+// Each extension root uses its own property profile. The platform
 // re-export of 8.3.27 resets a configuration's own
 // `ConfigurationExtensionCompatibilityMode`, so only an extension sets it.
 descriptor_properties!(
@@ -275,6 +275,7 @@ descriptor_properties!(
     ConfigurationExtensionCompatibilityMode => ("ConfigurationExtensionCompatibilityMode", "configurationExtensionCompatibilityMode", Enum, false, false, false, true),
     InterfaceCompatibilityMode => ("InterfaceCompatibilityMode", "interfaceCompatibilityMode", Enum, false, false, true, false),
     DefaultRunMode => ("DefaultRunMode", "defaultRunMode", Enum, false, false, true, false),
+    ScriptVariant => ("ScriptVariant", "scriptVariant", Enum, false, false, true, true),
     DataLockControlMode => ("DataLockControlMode", "dataLockControlMode", Enum, false, false, true, false),
     ObjectAutonumerationMode => ("ObjectAutonumerationMode", "objectAutonumerationMode", Enum, false, false, true, false),
     ModalityUseMode => ("ModalityUseMode", "modalityUseMode", Enum, false, false, true, false),
@@ -295,12 +296,20 @@ descriptor_properties!(
     DefaultStyle => ("DefaultStyle", "defaultStyle", Reference, false, false, true, false),
     DefaultInterface => ("DefaultInterface", "defaultInterface", Reference, false, false, true, false),
     DefaultReportAppearanceTemplate => ("DefaultReportAppearanceTemplate", "defaultReportAppearanceTemplate", Reference, false, false, true, false),
+    DefaultLanguage => ("DefaultLanguage", "defaultLanguage", Reference, false, false, true, false),
+    CommonSettingsStorage => ("CommonSettingsStorage", "commonSettingsStorage", Reference, false, false, true, false),
+    ReportsUserSettingsStorage => ("ReportsUserSettingsStorage", "reportsUserSettingsStorage", Reference, false, false, true, false),
+    ReportsVariantsStorage => ("ReportsVariantsStorage", "reportsVariantsStorage", Reference, false, false, true, false),
+    FormDataSettingsStorage => ("FormDataSettingsStorage", "formDataSettingsStorage", Reference, false, false, true, false),
+    DynamicListsUserSettingsStorage => ("DynamicListsUserSettingsStorage", "dynamicListsUserSettingsStorage", Reference, false, false, true, false),
+    UrlExternalDataStorage => ("URLExternalDataStorage", "urlExternalDataStorage", Reference, false, false, true, false),
+    DefaultRoles => ("DefaultRoles", "defaultRoles", ReferenceList, false, false, true, false),
     MobileApplicationUrls => ("MobileApplicationURLs", "mobileApplicationURLs", MobileList, false, false, true, false),
     AllowedIncomingShareRequestTypes => ("AllowedIncomingShareRequestTypes", "allowedIncomingShareRequestTypes", MobileList, false, false, true, false),
     AdditionalFullTextSearchDictionaries => ("AdditionalFullTextSearchDictionaries", "additionalFullTextSearchDictionaries", ReferenceList, false, false, true, false),
     StandaloneConfigurationRestrictionRoles => ("StandaloneConfigurationRestrictionRoles", "standaloneConfigurationRestrictionRoles", ReferenceList, false, false, true, false),
+    UsePurposes => ("UsePurposes", "usePurposes", List, false, false, true, false),
     // Form descriptor properties (`PropertiesSite::FormDescriptor`).
-    UsePurposes => ("UsePurposes", "usePurposes", List, false, false, false, false),
     UseInInterfaceCompatibilityMode => ("UseInInterfaceCompatibilityMode", "useInInterfaceCompatibilityMode", Enum, false, false, false, false),
 );
 
@@ -308,6 +317,12 @@ pub const CONFIGURATION_REFERENCES: &[DescriptorProperty] = &[
     DescriptorProperty::DefaultStyle,
     DescriptorProperty::DefaultInterface,
     DescriptorProperty::DefaultReportAppearanceTemplate,
+    DescriptorProperty::CommonSettingsStorage,
+    DescriptorProperty::ReportsUserSettingsStorage,
+    DescriptorProperty::ReportsVariantsStorage,
+    DescriptorProperty::FormDataSettingsStorage,
+    DescriptorProperty::DynamicListsUserSettingsStorage,
+    DescriptorProperty::UrlExternalDataStorage,
 ];
 
 pub const CONFIGURATION_REFERENCE_LISTS: &[DescriptorProperty] = &[
@@ -345,10 +360,17 @@ impl DescriptorProperty {
             Self::AdditionalFullTextSearchDictionaries => {
                 &[NodeKind::CommonTemplate, NodeKind::Constant]
             }
-            Self::StandaloneConfigurationRestrictionRoles => &[NodeKind::Role],
+            Self::DefaultRoles | Self::StandaloneConfigurationRestrictionRoles => &[NodeKind::Role],
             Self::DefaultStyle => &[NodeKind::Style],
             Self::DefaultInterface => &[NodeKind::OrdinaryInterface],
             Self::DefaultReportAppearanceTemplate => &[NodeKind::CommonTemplate],
+            Self::DefaultLanguage => &[NodeKind::Language],
+            Self::CommonSettingsStorage
+            | Self::ReportsUserSettingsStorage
+            | Self::ReportsVariantsStorage
+            | Self::FormDataSettingsStorage
+            | Self::DynamicListsUserSettingsStorage
+            | Self::UrlExternalDataStorage => &[NodeKind::SettingsStorage],
             _ => &[],
         }
     }
@@ -741,6 +763,15 @@ impl PropertiesSite {
                         }
                         DescriptorPropertyKind::List => json!({"type":"array", "uniqueItems":true,
                             "items":{"type":"string", "enum":self.enum_values(field)}}),
+                        DescriptorPropertyKind::Reference
+                            if field == DescriptorProperty::DefaultLanguage =>
+                        {
+                            json!({
+                                "type":"string",
+                                "minLength":1,
+                                "description":"Address of a registered Language in this source set.",
+                            })
+                        }
                         DescriptorPropertyKind::Reference => json!({
                             "type":"string",
                             "description": format!(
@@ -952,7 +983,7 @@ impl PropertiesOperation {
                     PropertiesSite::Queue => "The existing named Queue of a configuration, platform 8.5.4 and later: `<set>:Queue.<name>`.",
                     PropertiesSite::StyleItem => "The existing named StyleItem with observed Type=Color and a supported explicit Value: `<set>:StyleItem.<name>`.",
                     PropertiesSite::Configuration { extension: false, .. } => "The configuration root `<set>:Configuration`. The address selects the root property profile.",
-                    PropertiesSite::Configuration { extension: true, .. } => "The extension root `<set>:Configuration`. An extension changes only its own identity properties.",
+                    PropertiesSite::Configuration { extension: true, .. } => "The extension root `<set>:Configuration`. The address selects the extension's own property profile.",
                     PropertiesSite::FormDescriptor { extension: true, .. } => "The existing descriptor of a form in an extension: `<set>:CommonForm.Name.Metadata` or `<set>:Kind.Name.Form.Name.Metadata`. An extension changes only Comment of its forms.",
                     PropertiesSite::FormDescriptor { common: true, .. } => "The existing common form descriptor at `<set>:CommonForm.Name.Metadata`.",
                     PropertiesSite::FormDescriptor { .. } => "The existing descriptor of a form of a metadata object at `<set>:Kind.Name.Form.Name.Metadata`.",
@@ -1074,6 +1105,41 @@ impl unica_operations::FamilyOperation for PropertiesOperation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// rule: INV.WIRE.V13-CAN-DICTIONARY
+    #[test]
+    fn configuration_purposes_and_default_roles_share_the_closed_root_contract() {
+        let schema_for = |extension| {
+            PropertiesOperation::Set
+                .contract(PropertiesSite::Configuration {
+                    extension,
+                    line: Some(PlatformLine::new(8, 3, 27)),
+                })
+                .schema
+        };
+        let schema = schema_for(false);
+        let oracle = jsonschema::validator_for(&schema).unwrap();
+        for values in [
+            json!({"usePurposes": [], "defaultRoles": []}),
+            json!({"UsePurposes": ["MobilePlatformApplication", "PlatformApplication"],
+                "DefaultRoles": ["main:Role.Reader"]}),
+        ] {
+            assert!(oracle.is_valid(&json!({"values":values})), "{values}");
+        }
+        for values in [
+            json!({"usePurposes": null}),
+            json!({"usePurposes": ["Unknown"]}),
+            json!({"usePurposes": ["PlatformApplication", "PlatformApplication"]}),
+            json!({"defaultRoles": "main:Role.Reader"}),
+            json!({"defaultRoles": ["main:Role.Reader", "main:Role.Reader"]}),
+        ] {
+            assert!(!oracle.is_valid(&json!({"values":values})), "{values}");
+        }
+        let extension = schema_for(true);
+        let extension = jsonschema::validator_for(&extension).unwrap();
+        assert!(!extension.is_valid(&json!({"values":{"usePurposes":["PlatformApplication"]}})));
+        assert!(!extension.is_valid(&json!({"values":{"defaultRoles":[]}})));
+    }
 
     /// rule: INV.SOURCE.PROFILE-CAPABILITIES
     #[test]
@@ -1276,6 +1342,7 @@ mod tests {
         let oracle = jsonschema::validator_for(&contract.schema).unwrap();
         assert!(oracle.is_valid(&json!({"values":{
             "TypeReductionByConfigurationExtensionMode":"DeleteData",
+            "ScriptVariant":"English",
             "actionOnExtendedConfigurationObjectsMissing":{"AdoptedObject":"Ignore","checkedObject":"Auto"}
         }})));
         for values in [
@@ -1283,6 +1350,7 @@ mod tests {
             json!({"ActionOnExtendedConfigurationObjectsMissing":{"AdoptedObject":"Deny"}}),
             json!({"ActionOnExtendedConfigurationObjectsMissing":{}}),
             json!({"ActionOnConfigurationObjectMissing":"DeleteData"}),
+            json!({"DefaultLanguage":"ext:Language.English"}),
         ] {
             assert!(!oracle.is_valid(&json!({"values":values})), "{values}");
         }

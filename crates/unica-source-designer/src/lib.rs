@@ -28,3 +28,5 @@ pub mod module_layout;
 pub mod configuration_layout;
 
 pub mod external_artifact;
+
+pub mod v8_container;
