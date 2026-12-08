@@ -162,8 +162,11 @@ impl unica_operations::FamilyOperation for FormOperation {
             {
                 return false;
             }
-            if self == Self::Add {
+            if matches!(self, Self::Add | Self::Set) {
                 return site.segments().len() == 1;
+            }
+            if self == Self::Remove {
+                return matches!(site.segments(), [_, form] if form.kind() == unica_address::address::NodeKind::Form && form.name().is_some());
             }
             if self.content_resource().is_none() {
                 return false;
@@ -184,7 +187,8 @@ impl unica_operations::FamilyOperation for FormOperation {
     }
     fn accepts_source(self, source: unica_source_contract::context::SourceSetTraits) -> bool {
         source.is_writable()
-            || ((self == Self::Add || self.content_resource().is_some())
+            || ((matches!(self, Self::Add | Self::Set | Self::Remove)
+                || self.content_resource().is_some())
                 && source.kind().is_external()
                 && source.exact_writable_profile()
                     == Some(unica_source_contract::format_identity::INITIAL_DESIGNER_PROFILE))

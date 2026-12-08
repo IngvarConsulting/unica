@@ -431,7 +431,7 @@ fn public_external_form_add_uses_its_own_plan_after_blank_creation() {
         let node = view(&mut mcp, 5, &at);
         assert_eq!(
             node["data"]["can"],
-            json!([{"op":"attribute.add","args":"items"},{"op":"tabularSection.add","args":"items"},{"op":"form.add","args":"items"},{"op":"template.add","args":"items"}]),
+            json!([{"op":"props.set","args":"values"},{"op":"attribute.add","args":"items"},{"op":"tabularSection.add","args":"items"},{"op":"form.add","args":"items"},{"op":"form.set","args":"values"},{"op":"template.add","args":"items"}]),
             "{node:#}"
         );
         let can = view(&mut mcp, 6, &format!("{at}.Can.form.add"));
@@ -1619,9 +1619,11 @@ fn public_external_form_content_edits_use_the_registered_managed_form() {
             assert!(original.contains(&marker));
             std::fs::write(&path, original.replacen(&marker, &marker.repeat(2), 1)).unwrap();
             let before = files(&target);
-            let can = view(&mut mcp, id, &format!("{at}.Can.item.add"));
-            id += 1;
-            assert_eq!(can["ok"], false, "{can:#}");
+            for op in ["item.add", "form.remove"] {
+                let can = view(&mut mcp, id, &format!("{at}.Can.{op}"));
+                id += 1;
+                assert_eq!(can["ok"], false, "{can:#}");
+            }
             let refused = apply(&mut mcp, id, request.clone());
             id += 1;
             assert_eq!(refused["ok"], false, "{refused:#}");
@@ -1774,9 +1776,9 @@ fn public_external_form_add_requires_a_usable_collection_path() {
         assert_eq!(
             readable["data"]["can"],
             if name == "alias" {
-                json!([{"op":"attribute.add","args":"items"},{"op":"tabularSection.add","args":"items"}])
+                json!([{"op":"props.set","args":"values"},{"op":"attribute.add","args":"items"},{"op":"tabularSection.add","args":"items"},{"op":"form.set","args":"values"}])
             } else {
-                json!([{"op":"attribute.add","args":"items"},{"op":"tabularSection.add","args":"items"},{"op":"template.add","args":"items"}])
+                json!([{"op":"props.set","args":"values"},{"op":"attribute.add","args":"items"},{"op":"tabularSection.add","args":"items"},{"op":"form.set","args":"values"},{"op":"template.add","args":"items"}])
             },
             "{readable:#}"
         );
@@ -1898,3 +1900,183 @@ fn public_source_creation_refuses_a_competing_token_and_a_changed_parent() {
 }
 #[path = "external_template_tests.rs"]
 mod external_template_tests;
+
+/// rule: INV.SOURCE.EXTERNAL-ARTIFACT-WRITE
+#[test]
+fn public_external_root_properties_apply_only_to_the_named_descriptor() {
+    for (kind, tag, ext, name) in EXTERNAL_ATTRIBUTE_CASES {
+        let (directory, descriptor) = external_attribute_fixture(kind, ext, name);
+        let root = directory.path().join("source");
+        let annotated = descriptor.replacen(
+            "<Properties>",
+            "<!-- <Properties><Comment>Keep</Comment></Properties> --><Properties>",
+            1,
+        );
+        std::fs::write(root.join("alias.xml"), &annotated).unwrap();
+        let original = files(&root);
+        let owner = format!("seed:{tag}.{name}");
+        let mut mcp = McpProcess::start(directory.path());
+        initialize_body_mcp(&mut mcp);
+        let can = view(&mut mcp, 2, &format!("{owner}.Can.props.set"));
+        assert_eq!(can["data"]["props"]["op"], "props.set", "{can:#}");
+        let fields =
+            &can["data"]["props"]["contract"]["argsSchema"]["properties"]["values"]["properties"];
+        assert!(
+            fields["Comment"].is_object()
+                && fields["Synonym"].is_object()
+                && fields.as_object().unwrap().len() == 2,
+            "{fields:#}"
+        );
+        let invalid = apply(
+            &mut mcp,
+            3,
+            request(&owner, "props.set", json!({"Name":"Other"})),
+        );
+        assert_eq!(invalid["ok"], false, "{invalid:#}");
+        let preview = apply(
+            &mut mcp,
+            4,
+            request(
+                &owner,
+                "props.set",
+                json!({"Comment":"Verified","Synonym":"ru = 'New title'"}),
+            ),
+        );
+        assert_eq!(files(&root), original);
+        let result = apply(&mut mcp, 5, preview_token(&preview));
+        assert_eq!(result["data"]["mode"], "published", "{result:#}");
+        let path = Path::new("alias.xml");
+        let mut after = files(&root);
+        let bytes = after
+            .insert(path.to_owned(), original[path].clone())
+            .unwrap();
+        let xml = std::str::from_utf8(&bytes).unwrap();
+        assert!(xml.contains("<!-- <Properties><Comment>Keep</Comment></Properties> -->"));
+        assert!(
+            xml.contains("<Comment>Verified</Comment>")
+                && xml.contains("<v8:content>New title</v8:content>")
+        );
+        assert_eq!(
+            xml.split_once("</Properties>\r\n\t\t<ChildObjects>")
+                .unwrap()
+                .1,
+            annotated
+                .split_once("</Properties>\r\n\t\t<ChildObjects>")
+                .unwrap()
+                .1
+        );
+        assert_eq!(after, original);
+        mcp.finish();
+    }
+}
+
+/// rule: INV.SOURCE.EXTERNAL-ARTIFACT-WRITE
+#[test]
+fn public_external_form_registration_refuses_ambiguous_source_without_writes() {
+    for (kind, tag, ext, name) in EXTERNAL_ATTRIBUTE_CASES {
+        let (directory, _) = external_attribute_fixture(kind, ext, name);
+        let source = directory.path().join("source");
+        let wrapper = source.join("alias/Forms/Auxiliary.xml");
+        let valid = std::fs::read_to_string(&wrapper).unwrap();
+        let ambiguous = valid.replacen(
+            "<Name>Auxiliary</Name>",
+            "<Name>Auxiliary</Name><Name>Other</Name>",
+            1,
+        );
+        assert_ne!(ambiguous, valid);
+        std::fs::write(wrapper, ambiguous).unwrap();
+        let owner = format!("seed:{tag}.{name}");
+        let target = format!("{owner}.Form.Auxiliary");
+        let mut mcp = McpProcess::start(directory.path());
+        initialize_body_mcp(&mut mcp);
+        let original = files(&source);
+        for (id, req) in [
+            (
+                2,
+                request(&owner, "form.set", json!({"defaultForm":"Auxiliary"})),
+            ),
+            (
+                3,
+                json!({"at":target,"ops":[{"op":"form.remove","args":{}}]}),
+            ),
+        ] {
+            let refused = apply(&mut mcp, id, req);
+            assert_eq!(refused["ok"], false, "{refused:#}");
+            assert!(refused["data"].get("executionToken").is_none());
+        }
+        let can = view(&mut mcp, 4, &format!("{target}.Can.form.remove"));
+        assert_eq!(can["ok"], false, "{can:#}");
+        assert_eq!(files(&source), original);
+        mcp.finish();
+    }
+}
+
+/// rule: INV.SOURCE.EXTERNAL-ARTIFACT-WRITE
+#[test]
+fn public_external_form_slots_and_removal_follow_the_registered_alias() {
+    for (kind, tag, ext, name) in EXTERNAL_ATTRIBUTE_CASES {
+        let (directory, _) = external_attribute_fixture(kind, ext, name);
+        let source = directory.path().join("source");
+        let owner = format!("seed:{tag}.{name}");
+        let form = format!("{owner}.Form.Auxiliary");
+        let mut mcp = McpProcess::start(directory.path());
+        initialize_body_mcp(&mut mcp);
+        let original = files(&source);
+        for (id, address, op) in [(2, &owner, "form.set"), (3, &form, "form.remove")] {
+            let can = view(&mut mcp, id, &format!("{address}.Can.{op}"));
+            assert_eq!(can["data"]["props"]["op"], op, "{can:#}");
+        }
+        let mut values = json!({"defaultForm":"Auxiliary","auxiliaryForm":"Main"});
+        if ext == "erf" {
+            values["auxiliarySettingsForm"] = json!("Settings");
+        }
+        let plan = apply(
+            &mut mcp,
+            4,
+            json!({"at":owner,"ops":[{"op":"form.set","args":{"values":values}}]}),
+        );
+        assert_eq!(original, files(&source));
+        let result = apply(&mut mcp, 5, preview_token(&plan));
+        assert_eq!(result["data"]["mode"], "published", "{result:#}");
+        let mut assigned = files(&source);
+        let root = Path::new("alias.xml");
+        let xml = std::str::from_utf8(&assigned[root]).unwrap().to_owned();
+        assert!(xml.contains(&format!(
+            "<DefaultForm>{tag}.{name}.Form.Auxiliary</DefaultForm>"
+        )));
+        assert!(xml.contains(&format!(
+            "<AuxiliaryForm>{tag}.{name}.Form.Main</AuxiliaryForm>"
+        )));
+        if ext == "erf" {
+            assert!(xml.contains(&format!(
+                "<AuxiliarySettingsForm>{tag}.{name}.Form.Settings</AuxiliarySettingsForm>"
+            )));
+        }
+        let mut exactly = original.clone();
+        exactly.insert(root.to_owned(), xml.as_bytes().to_owned());
+        assert_eq!(assigned, exactly);
+        let preview = apply(
+            &mut mcp,
+            6,
+            json!({"at":form,"ops":[{"op":"form.remove","args":{}}]}),
+        );
+        assert_eq!(assigned, files(&source));
+        let result = apply(&mut mcp, 7, preview_token(&preview));
+        assert_eq!(result["data"]["mode"], "published", "{result:#}");
+        assigned.retain(|path, _| {
+            path != Path::new("alias/Forms/Auxiliary.xml")
+                && !path.starts_with("alias/Forms/Auxiliary")
+        });
+        let expected = xml
+            .replace(
+                &format!("<DefaultForm>{tag}.{name}.Form.Auxiliary</DefaultForm>"),
+                "<DefaultForm/>",
+            )
+            .replace("\t\t\t<Form>Auxiliary</Form>\r\n", "");
+        assigned.insert(root.to_owned(), expected.into_bytes());
+        assert_eq!(files(&source), assigned);
+        let unavailable = view(&mut mcp, 8, &format!("{form}.Can.form.remove"));
+        assert_eq!(unavailable["ok"], false, "{unavailable:#}");
+        mcp.finish();
+    }
+}

@@ -86,7 +86,11 @@ pub fn cf_edit_root_child_objects(
     }
     Ok(((child_start, child_end, body_range), entries))
 }
-fn cf_edit_child_line_range(text: &str, range: &std::ops::Range<usize>) -> std::ops::Range<usize> {
+/// The registration and the indentation of its own line in the source image.
+pub fn cf_edit_child_line_range(
+    text: &str,
+    range: &std::ops::Range<usize>,
+) -> std::ops::Range<usize> {
     let line_start = cf_edit_line_start(text, range.start);
     let start = if text[line_start..range.start]
         .chars()

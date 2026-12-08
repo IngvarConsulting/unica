@@ -1459,6 +1459,10 @@ pub enum MetaEditOperation {
 }
 
 impl MetaEditOperation {
+    pub fn edits_external_root_properties(&self) -> bool {
+        matches!(self, Self::SetProperties { values } if values.entries().iter().all(|(key,_)| matches!(key, crate::MetaPropertyKey::Synonym | crate::MetaPropertyKey::Comment)))
+    }
+
     pub fn edits_attribute_or_section(&self) -> bool {
         match self {
             Self::Add { collection, .. }

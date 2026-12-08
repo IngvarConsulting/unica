@@ -74,7 +74,7 @@ impl PlatformXmlSourceSetOwnerEvidence {
             .contains(&(kind.to_string(), name.to_string()))
     }
 
-    pub(crate) fn registers_once(&self, kind: &str, name: &str) -> bool {
+    pub fn registers_once(&self, kind: &str, name: &str) -> bool {
         let entry = (kind.to_owned(), name.to_owned());
         self.registrations.known.contains(&entry) && !self.registrations.repeated.contains(&entry)
     }

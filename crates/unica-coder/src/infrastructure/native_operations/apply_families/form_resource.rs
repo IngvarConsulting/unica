@@ -221,25 +221,38 @@ pub(crate) fn plan_form_resource_batch(
     for operation in operations {
         let op_index = operation.index();
         if authority.source_kind().is_external() {
-            let at = format!("ops[{op_index}].args.at");
             let FormResourcePlanKind::Form(plan) = &operation.operation().kind else {
                 return Err(hidden_apply_family_unimplemented(op_index));
             };
+            let owner = match plan {
+                FormPlan::FormAdd { owner, .. }
+                | FormPlan::FormSet { owner, .. }
+                | FormPlan::FormEdit { owner, .. }
+                | FormPlan::FormRemove { owner, .. } => owner,
+                _ => return Err(hidden_apply_family_unimplemented(op_index)),
+            };
+            let at = format!("ops[{op_index}].args.at");
+            let binding = crate::infrastructure::external_artifact_inventory::staged_write_owner(
+                staged, authority, owner, &at,
+            )?;
             match plan {
-                FormPlan::FormAdd { owner, forms } => {
-                    let binding =
-                        crate::infrastructure::external_artifact_inventory::staged_write_owner(
-                            staged, authority, owner, &at,
-                        )?;
-                    unica_forms_designer::planner::stage_form_add(
+                FormPlan::FormAdd { forms, .. } => unica_forms_designer::planner::stage_form_add(
+                    staged,
+                    authority,
+                    owner,
+                    forms,
+                    op_index,
+                    &mut provisional,
+                    Some(&binding),
+                )?,
+                FormPlan::FormSet { .. } | FormPlan::FormRemove { .. } => {
+                    unica_forms_designer::planner::stage_external_form_registration(
                         staged,
-                        authority,
-                        owner,
-                        forms,
+                        &binding,
+                        plan,
                         op_index,
                         &mut provisional,
-                        Some(&binding),
-                    )?;
+                    )?
                 }
                 FormPlan::FormEdit {
                     owner,
@@ -247,10 +260,6 @@ pub(crate) fn plan_form_resource_batch(
                     subject,
                     definitions,
                 } => {
-                    let binding =
-                        crate::infrastructure::external_artifact_inventory::staged_write_owner(
-                            staged, authority, owner, &at,
-                        )?;
                     prove_external_form(staged, authority, owner, form, &binding, &at)?;
                     let reader = unica_workspace::discovery::ProjectDiscoveryReader::new(
                         &authority.workspace_context().cwd,
@@ -268,7 +277,7 @@ pub(crate) fn plan_form_resource_batch(
                         Some(&binding),
                     )?;
                 }
-                _ => return Err(hidden_apply_family_unimplemented(op_index)),
+                _ => unreachable!("external form owner was proved above"),
             }
             continue;
         }

@@ -291,6 +291,16 @@ impl<'a> LogicalViewReadAuthority<'a> {
         )
     }
 
+    pub fn can_remove_external_form(
+        &self,
+        name: &str,
+        form: &str,
+        format: &str,
+    ) -> Result<bool, ViewError> {
+        self.read
+            .can_remove_external_form(name, form, format, &mut || self.read_checkpoint())
+    }
+
     pub fn can_write_external_template(
         &self,
         name: &str,

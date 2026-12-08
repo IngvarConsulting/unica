@@ -203,7 +203,7 @@ impl MetadataPlanOperation {
             operation,
             ..
         } if (target.as_str().starts_with("ExternalDataProcessor.")
-            || target.as_str().starts_with("ExternalReport.")) && operation.edits_attribute_or_section())
+            || target.as_str().starts_with("ExternalReport.")) && (operation.edits_attribute_or_section() || operation.edits_external_root_properties()))
     }
 
     pub fn edits_external_template(&self) -> bool {
@@ -1589,7 +1589,11 @@ pub fn parse_properties(
             DescriptorPropertyChanges::CommonCommand { group, comment },
         ),
         unica_metadata::property_input::PropertiesIntent::Metadata(values) => {
-            let (target, _) = metadata_owner(&target, op_index)?;
+            let target =
+                MetadataAddress::parse_logical(&target.logical_path()).map_err(|error| {
+                    ApplyPlanError::new(ApplyPlanErrorKind::BadValue, error.to_string())
+                        .at_path(format!("ops[{op_index}].args.at"))
+                })?;
             return Ok(MetadataPlanKind::Edit {
                 target,
                 operation: MetaEditOperation::SetProperties { values },

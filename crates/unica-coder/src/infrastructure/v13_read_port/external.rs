@@ -117,6 +117,56 @@ impl ProviderReadAuthority {
         Ok((form, !shared))
     }
 
+    pub(crate) fn can_remove_external_form(
+        &self,
+        name: &str,
+        form: &str,
+        format: &str,
+        checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
+    ) -> Result<bool, ViewError> {
+        let Some(owner) = self.writable_external_owner(name, format, checkpoint)? else {
+            return Ok(false);
+        };
+        let inventory = self.external_inventory_with_checkpoint(checkpoint)?;
+        if crate::infrastructure::external_artifact_inventory::shared_payload_directory(
+            &self.root, &inventory, &owner,
+        )
+        .map_err(|error| ViewError::detailed(RefusalDetail::SourceUnreadable, error.to_string()))?
+        {
+            return Ok(false);
+        }
+        let Some(bytes) =
+            self.read_optional_relative_with_checkpoint(owner.descriptor(), checkpoint)?
+        else {
+            return Ok(false);
+        };
+        if !prove_already_read_source_set_owner(owner.descriptor(), &bytes, self.source_set_kind)
+            .is_ok_and(|proof| proof.registers_once("Form", form))
+        {
+            return Ok(false);
+        }
+        let path = owner.payload().join("Forms").join(format!("{form}.xml"));
+        if !self
+            .root
+            .open_relative_regular_nofollow(&path)
+            .and_then(|file| file.hard_link_count())
+            .is_ok_and(|n| n == 1)
+        {
+            return Ok(false);
+        }
+        let Some(bytes) = self.read_optional_relative_with_checkpoint(&path, checkpoint)? else {
+            return Ok(false);
+        };
+        Ok(std::str::from_utf8(&bytes).is_ok_and(|s| {
+            unica_forms_designer::planner::validate_external_form_descriptor(
+                s.trim_start_matches('\u{feff}'),
+                form,
+                format,
+            )
+            .is_ok()
+        }))
+    }
+
     pub(crate) fn can_write_external_template(
         &self,
         name: &str,

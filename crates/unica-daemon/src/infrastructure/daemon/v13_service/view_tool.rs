@@ -379,6 +379,7 @@ impl CanonicalV13ReadService {
         );
         let mut external_root_availability = None;
         let mut template_add_available = None;
+        let mut external_form_availability = None;
         if let Some([owner, remaining @ ..]) = source
             .source_kind()
             .is_external()
@@ -407,13 +408,18 @@ impl CanonicalV13ReadService {
             {
                 authority.can_write_external_template(name, remaining[0].name(), format)
             } else if remaining.is_empty() {
-                let check_attribute = operation
-                    .as_deref()
-                    .is_none_or(|op| matches!(op, "attribute.add" | "tabularSection.add"));
+                let check_attribute = operation.as_deref().is_none_or(|op| {
+                    matches!(
+                        op,
+                        "attribute.add" | "tabularSection.add" | "props.set" | "form.set"
+                    )
+                });
                 authority
                     .external_member_add_availability(name, format, check_attribute)
                     .map(|(form, attribute)| match operation.as_deref() {
-                        Some("attribute.add" | "tabularSection.add") => attribute,
+                        Some("attribute.add" | "tabularSection.add" | "props.set" | "form.set") => {
+                            attribute
+                        }
                         Some(_) => form,
                         None => {
                             external_root_availability = Some((form, attribute));
@@ -442,6 +448,24 @@ impl CanonicalV13ReadService {
                     authority.can_edit_external_form(&address, format)
                 } else {
                     authority.can_implement_external_event(&address, format)
+                }
+            } else if let Some(form) = match remaining {
+                [form] if form.kind() == NodeKind::Form => form.name(),
+                _ => None,
+            } {
+                match operation.as_deref() {
+                    Some("form.remove") => authority.can_remove_external_form(name, form, format),
+                    Some(_) => authority.can_edit_external_form(&address, format),
+                    None => authority
+                        .can_remove_external_form(name, form, format)
+                        .and_then(|remove| {
+                            authority
+                                .can_edit_external_form(&address, format)
+                                .map(|edit| {
+                                    external_form_availability = Some((remove, edit));
+                                    remove || edit
+                                })
+                        }),
                 }
             } else if remaining
                 .first()
@@ -568,6 +592,17 @@ impl CanonicalV13ReadService {
                 }
                 None => {
                     attach_can_with_color(&mut data, can_context, &color);
+                    if let Some((remove, edit)) = external_form_availability {
+                        if let Some(entries) = data.get_mut("can").and_then(Value::as_array_mut) {
+                            entries.retain(|entry| {
+                                if entry["op"] == "form.remove" {
+                                    remove
+                                } else {
+                                    edit
+                                }
+                            });
+                        }
+                    }
                     if template_add_available == Some(false) {
                         if let Some(entries) = data.get_mut("can").and_then(Value::as_array_mut) {
                             entries.retain(|entry| entry["op"] != "template.add");
@@ -580,7 +615,12 @@ impl CanonicalV13ReadService {
                                     && (attribute
                                         || !matches!(
                                             entry["op"].as_str(),
-                                            Some("attribute.add" | "tabularSection.add")
+                                            Some(
+                                                "attribute.add"
+                                                    | "tabularSection.add"
+                                                    | "props.set"
+                                                    | "form.set"
+                                            )
                                         ))
                             });
                         }

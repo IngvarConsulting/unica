@@ -553,6 +553,15 @@ impl PropertiesSite {
     /// the owner's write profile; a nested subsystem owns a descriptor of its
     /// own and the subsystem profile with it.
     pub fn from_address(at: &QualifiedAddress, source_kind: SourceSetKind) -> Option<Self> {
+        if let [owner] = at.segments() {
+            if source_kind.is_external()
+                && owner.name().is_some()
+                && owner.kind() == crate::source_creation::anchor(source_kind)
+            {
+                let kind = crate::site::external_header_attribute_profile(owner.kind())?;
+                return Some(Self::Metadata { kind, source_kind });
+            }
+        }
         if let Some(kind) = crate::external_data_source::kind(at.segments()) {
             return (source_kind == SourceSetKind::Configuration)
                 .then_some(Self::ExternalDataSource(kind));
@@ -705,6 +714,9 @@ impl PropertiesSite {
             }
             Self::Metadata { kind, source_kind } => {
                 properties = metadata_property_schemas(Some(kind));
+                if source_kind.is_external() {
+                    properties.retain(|key, _| matches!(key.as_str(), "Comment" | "Synonym"));
+                }
                 if kind == MetadataKind::EventSubscription {
                     properties["Handler"]["pattern"] = json!(
                         r"^(?:[^:]+:CommonModule\.[^.]+\.Method\.[^.]+|CommonModule\.[^.]+\.[^.]+)$"
@@ -1055,7 +1067,16 @@ impl unica_operations::FamilyOperation for PropertiesOperation {
         self.applicability().shape()
     }
     fn matches(self, site: &unica_source_contract::context::OperationSite<'_>) -> bool {
+        if site.source().kind().is_external() {
+            return matches!(site.segments(), [owner] if owner.kind()==crate::source_creation::anchor(site.source().kind()) && owner.name().is_some());
+        }
         self.applicability().matches(site)
+    }
+    fn accepts_source(self, source: unica_source_contract::context::SourceSetTraits) -> bool {
+        source.is_writable()
+            || (source.kind().is_external()
+                && source.exact_writable_profile()
+                    == Some(unica_source_contract::format_identity::INITIAL_DESIGNER_PROFILE))
     }
     fn contract(self) -> Option<unica_operation_contract::OperationContract> {
         None
