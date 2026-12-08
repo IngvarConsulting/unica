@@ -281,19 +281,28 @@ elif "contents/CONTRIBUTORS.md?ref=" in args:
     if ref not in fixture["registry"]:
         sys.exit(1)
     print(fixture["registry"][ref], end="")
+elif "/git/commits/" in args:
+    ref = args.split("/git/commits/", 1)[1].split()[0]
+    parents = fixture["parents"].get(ref)
+    if parents is None:
+        sys.exit(1)
+    if 'join(" ")' in args:
+        print(" ".join(parents))
+    elif len(parents) == 1:
+        print(parents[0])
 elif "/commits" in args:
     for item in fixture["commits"]:
         print(json.dumps(item))
-elif "/compare/" in args:
-    print(fixture["merge_base"])
-elif "--jq" in args:
-    print(fixture["base"] + " " + fixture["head"])
+elif "--jq .head.sha" in args:
+    print(fixture["pr"]["head"]["sha"])
 else:
     print(json.dumps(fixture["pr"]))
 """
 BASE = "b" * 40
 HEAD = "c" * 40
-MERGE_BASE = "d" * 40
+RESULT = "d" * 40
+QUEUE_PARENT = "e" * 40
+QUEUE_RESULT = "f" * 40
 
 
 class StepTests(unittest.TestCase):
@@ -303,10 +312,12 @@ class StepTests(unittest.TestCase):
         self.step = next(step for step in yaml.safe_load(METADATA.read_text(encoding="utf-8"))["jobs"]["metadata"]["steps"]
                          if step["name"] == "Права на вклад")
 
-    def run_step(self, *, commits, head=None, script=True, strict=True, **variables):
+    def run_step(self, *, commits, merged_registry=None, preview_parents=None, request=None, coherent_commits=True, script=True, strict=True, **variables):
         bash = shutil.which("bash")
         if bash is None:
             self.skipTest("bash is not available")
+        if shutil.which("jq") is None:
+            self.skipTest("jq is not available")
         python = Path(sys.executable).as_posix()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -318,17 +329,29 @@ class StepTests(unittest.TestCase):
             shim.chmod(0o755)
             fixture = root / "fixture.json"
             fixture.write_text(json.dumps({
-                "pr": pr("bob", 202, ""), "base": BASE, "head": HEAD, "merge_base": MERGE_BASE, "commits": commits,
-                # head="" — файла нет в версии PR.
-                "registry": {MERGE_BASE: registry(BOB),
-                             **({} if head == "" else {HEAD: registry(BOB) if head is None else head})},
+                "pr": {**(pr("bob", 202, "") if request is None else request), "mergeable": True, "state": "open",
+                       "base": {"sha": BASE}, "head": {"sha": HEAD}, "merge_commit_sha": RESULT},
+                "commits": [*commits, commit("bob@example.com", sha=HEAD)] if coherent_commits else commits,
+                "parents": {RESULT: [BASE, HEAD] if preview_parents is None else preview_parents,
+                            QUEUE_RESULT: [QUEUE_PARENT]},
+                "registry": {
+                    HEAD: registry(),
+                    BASE: registry(BOB),
+                    **({} if merged_registry == "" else {
+                        RESULT: registry(BOB) if merged_registry is None else merged_registry,
+                    }),
+                    QUEUE_PARENT: registry(BOB, ALICE),
+                    QUEUE_RESULT: registry(BOB, ALICE),
+                },
                 "script": (ROOT / "scripts/ci/contribution_rights.py").read_text(encoding="utf-8") if script else None,
             }), encoding="utf-8")
             environment = {**os.environ, "PATH": f"{root}{os.pathsep}{os.environ['PATH']}", "GITHUB_REPOSITORY": "o/r",
-                           "PR_NUMBER": "7", "RIGHTS_HOLDER": self.step["env"]["RIGHTS_HOLDER"],
+                           "PR_NUMBER": "7", "GITHUB_EVENT_NAME": "pull_request_target",
+                           "RIGHTS_HOLDER": self.step["env"]["RIGHTS_HOLDER"],
                            "STRICT": "true" if strict else "false", "FAKE_FIXTURE": str(fixture),
                            "FAKE_ARGS": str(root / "calls"), "TMPDIR": str(root), **variables}
-            completed = subprocess.run([bash, "-c", self.step["run"].replace("\r\n", "\n")], cwd=root, env=environment,
+            script_text = "sleep() { :; }\n" + self.step["run"].replace("\r\n", "\n")
+            completed = subprocess.run([bash, "-c", script_text], cwd=root, env=environment,
                                        capture_output=True, text=True, encoding="utf-8")
             calls = (root / "calls").read_text(encoding="utf-8") if (root / "calls").exists() else ""
         return completed, calls
@@ -345,10 +368,39 @@ class StepTests(unittest.TestCase):
         completed, calls = self.run_step(commits=[commit("bob@example.com")])
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
         self.assertIn("права на вклад в порядке", completed.stdout)
-        # Реестр версии PR и общей базы, а не ветки main.
-        self.assertIn(f"contents/CONTRIBUTORS.md?ref={HEAD}", calls)
-        self.assertIn(f"contents/CONTRIBUTORS.md?ref={MERGE_BASE}", calls)
-        self.assertIn(f"compare/{BASE}...{HEAD}", calls)
+        self.assertIn(f"contents/CONTRIBUTORS.md?ref={RESULT}", calls)
+        self.assertIn(f"contents/CONTRIBUTORS.md?ref={BASE}", calls)
+        self.assertNotIn(f"contents/CONTRIBUTORS.md?ref={HEAD}", calls)
+
+    def test_preview_with_a_stale_parent_is_not_used(self) -> None:
+        for parents in ([QUEUE_PARENT, HEAD], [BASE, QUEUE_PARENT]):
+            with self.subTest(parents=parents):
+                completed, calls = self.run_step(commits=[commit("bob@example.com")], preview_parents=parents)
+                self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
+                self.assertIn("Не удалось определить дерево слияния PR", completed.stdout)
+                self.assertNotIn("contents/CONTRIBUTORS.md", calls)
+
+    def test_commits_for_another_head_are_not_checked_with_the_preview(self) -> None:
+        completed, _ = self.run_step(commits=[commit("bob@example.com")], coherent_commits=False)
+        self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
+        self.assertIn("Вершина PR изменилась во время проверки", completed.stdout)
+
+    def test_registration_in_the_merge_result_still_requires_and_accepts_consent(self) -> None:
+        for body, code in [(OFFER, 0), ("", 1)]:
+            with self.subTest(consented=bool(body)):
+                completed, _ = self.run_step(
+                    commits=[commit("alice@example.com")],
+                    merged_registry=registry(BOB, ALICE),
+                    request=pr(body=body),
+                )
+                self.assertEqual(completed.returncode, code, completed.stdout + completed.stderr)
+                if code:
+                    self.assertIn("Отметьте в описании PR принятие оферты", completed.stdout)
+
+    def test_other_participants_rows_still_cannot_be_edited(self) -> None:
+        completed, _ = self.run_step(commits=[commit("bob@example.com")], merged_registry=registry(BOB, ALICE))
+        self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
+        self.assertIn("Строку @alice", completed.stdout)
 
     def test_an_unknown_email_fails_the_check_and_says_what_to_do(self) -> None:
         for message in ("Права на вклад\n\nCo-authored-by: Dave <dave@example.com>\n", "Права на вклад"):
@@ -363,24 +415,30 @@ class StepTests(unittest.TestCase):
                     self.assertIn(step, completed.stdout)
                 self.assertNotIn("::notice::", completed.stdout)
 
-    def test_a_missing_registry_in_the_pr_is_a_problem(self) -> None:
-        completed, _ = self.run_step(commits=[], head="")
+    def test_a_missing_registry_in_the_merge_result_is_a_problem(self) -> None:
+        completed, _ = self.run_step(commits=[], merged_registry="")
         self.assertEqual(completed.returncode, 1)
-        self.assertIn("::error::В PR нет файла CONTRIBUTORS.md", completed.stdout)
-        completed, _ = self.run_step(commits=[], head=registry(BOB, "| @carol |"))
+        self.assertIn("::error::Не удалось прочитать CONTRIBUTORS.md до и после слияния PR", completed.stdout)
+        completed, _ = self.run_step(commits=[], merged_registry=registry(BOB, "| @carol |"))
         self.assertIn(f"::error::CONTRIBUTORS.md, строка {FIRST_ROW + 1}:", completed.stdout)
 
-    def test_without_the_script_in_main_nothing_is_checked_so_the_pr_bringing_it_can_merge(self) -> None:
+    def test_without_the_trusted_checker_the_step_fails(self) -> None:
         completed, calls = self.run_step(commits=[commit("stranger@example.com")], script=False)
-        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
-        self.assertIn("::notice::Скрипта scripts/ci/contribution_rights.py нет в main", completed.stdout)
+        self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
+        self.assertIn("::error::Не удалось прочитать проверку прав на вклад из main", completed.stdout)
         self.assertNotIn("/commits", calls)
 
     def test_the_queue_checks_the_pr_named_by_its_ref(self) -> None:
         ref = "refs/heads/gh-readonly-queue/main/pr-2494-b8d576dca6e9ffa40b9b10fe006472736fcc5a23"
-        completed, calls = self.run_step(commits=[commit("bob@example.com")], GITHUB_REF=ref, PR_NUMBER="")
+        completed, calls = self.run_step(
+            commits=[commit("bob@example.com")], GITHUB_EVENT_NAME="merge_group",
+            GITHUB_SHA=QUEUE_RESULT, GITHUB_REF=ref, PR_NUMBER="",
+        )
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
         self.assertIn("repos/o/r/pulls/2494/commits", calls)
+        self.assertIn(f"contents/CONTRIBUTORS.md?ref={QUEUE_PARENT}", calls)
+        self.assertIn(f"contents/CONTRIBUTORS.md?ref={QUEUE_RESULT}", calls)
+        self.assertNotIn(f"contents/CONTRIBUTORS.md?ref={BASE}", calls)
         completed, _ = self.run_step(commits=[], GITHUB_REF="refs/heads/main", PR_NUMBER="")
         self.assertEqual(completed.returncode, 1)
         self.assertIn("Номер PR не определён", completed.stdout)
