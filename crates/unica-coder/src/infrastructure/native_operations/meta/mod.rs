@@ -73,6 +73,7 @@ fn run_before_meta_remove_subsystem_child_inspection_hook(path: &Path) {
 }
 
 mod edit;
+pub(super) use edit::template_seed_emitters;
 
 mod info;
 

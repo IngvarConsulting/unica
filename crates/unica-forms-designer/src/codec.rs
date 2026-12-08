@@ -27,6 +27,7 @@ mod conditional_appearance;
 mod description_keys;
 mod dynamic_list;
 mod empty_branches;
+mod runtime_properties;
 
 pub const FORM_V8_NS: &str = "http://v8.1c.ru/8.1/data/core";
 
@@ -1589,6 +1590,7 @@ pub fn parse_form_info_xml(
     };
     let owners = empty_branches::Owners::from_form(root);
     let event_evidence = form_event_evidence_from_root(root, platform_line, Some(&owners));
+    let mut limits = Vec::new();
     Ok(FormInfoData {
         name: form_name,
         title: form_title,
@@ -1601,6 +1603,7 @@ pub fn parse_form_info_xml(
         support_details: None,
         properties,
         known_empty_branches: empty_branches::form(root),
+        runtime_properties: runtime_properties::read(root),
         events: event_evidence.events,
         auto_command_bar,
         command_bar_location,
@@ -1612,7 +1615,8 @@ pub fn parse_form_info_xml(
             .map(form_info_parameters)
             .unwrap_or_default(),
         commands: event_evidence.commands,
-        conditional_appearance: conditional_appearance::read(root),
+        conditional_appearance: conditional_appearance::read(root, &mut limits),
+        limits,
         event_context: event_evidence.context,
     })
 }
@@ -4128,7 +4132,21 @@ fn form_edit_plan_removals(
             }
         };
 
-        let range = xml_element_line_range(xml_text, target.range());
+        let child_items = target
+            .parent_element()
+            .expect("public item is in ChildItems");
+        let remove_container = child_items.parent_element() != Some(root)
+            && child_items.attributes().len() == 0
+            && child_items.children().all(|node| {
+                node == target
+                    || (node.is_text() && node.text().is_some_and(|text| text.trim().is_empty()))
+            });
+        let element = if remove_container {
+            child_items
+        } else {
+            target
+        };
+        let range = xml_element_line_range(xml_text, element.range());
         if let Some(existing) = planned
             .iter()
             .find(|existing: &&FormEditPlannedRemoval| ranges_overlap(&existing.range, &range))

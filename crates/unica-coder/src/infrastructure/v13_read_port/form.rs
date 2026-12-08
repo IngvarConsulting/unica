@@ -16,22 +16,29 @@ use unica_metadata::validation_subject::MetadataChildProfile;
 use unica_refusal::{RefusalCode, RefusalDetail};
 use unica_source_contract::SourceSetKind;
 
-pub(crate) fn form_view_payload(data: &FormInfoData) -> serde_json::Result<Value> {
-    let mut payload = serde_json::to_value(data)?;
-    let Some(kinds) = &data.known_empty_branches else {
-        return Ok(payload);
-    };
-    attach_empty_branches(&mut payload, kinds);
-    if let Some(items) = payload["elements"].as_array_mut() {
-        for (value, item) in items.iter_mut().zip(&data.elements) {
-            attach_item_branches(value, item);
+pub(in crate::infrastructure) fn form_payload_value(
+    data: &FormInfoData,
+) -> Result<Value, ViewError> {
+    let mut payload = serde_json::to_value(data).map_err(|error| {
+        ViewError::new(
+            RefusalCode::ProviderUnavailable,
+            format!("form payload serialization failed: {error}"),
+        )
+    })?;
+    if let Some(kinds) = &data.known_empty_branches {
+        attach_empty_branches(&mut payload, kinds);
+        if let Some(items) = payload["elements"].as_array_mut() {
+            for (value, item) in items.iter_mut().zip(&data.elements) {
+                attach_item_branches(value, item);
+            }
+        }
+        if let Some(attributes) = payload["attributes"].as_array_mut() {
+            for (value, attribute) in attributes.iter_mut().zip(&data.attributes) {
+                attach_empty_branches(value, &attribute.known_empty_branches);
+            }
         }
     }
-    if let Some(attributes) = payload["attributes"].as_array_mut() {
-        for (value, attribute) in attributes.iter_mut().zip(&data.attributes) {
-            attach_empty_branches(value, &attribute.known_empty_branches);
-        }
-    }
+    payload["runtimeProperties"] = json!(&data.runtime_properties);
     Ok(payload)
 }
 
@@ -81,8 +88,7 @@ impl ProviderReadAuthority {
         platform_line: Option<unica_source_contract::format_identity::PlatformLine>,
         checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
     ) -> Result<Value, ViewError> {
-        form_view_payload(&self.form_data(target, platform_line, checkpoint)?)
-            .map_err(|error| ViewError::new(RefusalCode::ProviderUnavailable, error.to_string()))
+        form_payload_value(&self.form_data(target, platform_line, checkpoint)?)
     }
 
     pub(crate) fn form_data(

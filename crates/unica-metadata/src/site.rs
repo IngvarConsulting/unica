@@ -50,6 +50,27 @@ pub fn external_member_site(
     })
 }
 
+pub fn external_template_owner(
+    op: crate::apply_operations::MetadataOperation,
+    source: unica_source_contract::SourceSetKind,
+    segments: &[AddressSegment],
+) -> Option<&AddressSegment> {
+    use crate::apply_operations::MetadataOperation::{TemplateAdd, TemplateRemove, TemplateSet};
+    let owner = match (op, segments) {
+        (TemplateAdd, [owner]) => owner,
+        (TemplateSet | TemplateRemove, [owner, leaf])
+            if leaf.kind() == NodeKind::Template && leaf.name().is_some() =>
+        {
+            owner
+        }
+        _ => return None,
+    };
+    (source.is_external()
+        && owner.kind() == crate::source_creation::anchor(source)
+        && owner.name().is_some())
+    .then_some(owner)
+}
+
 pub fn metadata_collection_matches(kind: NodeKind, collection: MetaCollection) -> bool {
     MetadataKind::parse(kind.as_str())
         .ok()

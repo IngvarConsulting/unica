@@ -28,6 +28,21 @@ use unica_source_contract::SourceSetKind;
 pub struct DesignerMetadataReadCodec;
 
 impl MetadataReadCodec for DesignerMetadataReadCodec {
+    fn external_template_matches_owner(
+        &self,
+        owner: &str,
+        descriptor: &[u8],
+        address: &unica_address::source_target::MetadataAddress,
+        name: &str,
+        format: &str,
+    ) -> bool {
+        crate::validation::validate_external_template_format(descriptor, format).is_ok()
+            && crate::validation::validate_template_removal_identity(
+                owner, descriptor, address, name, false,
+            )
+            .is_ok()
+    }
+
     fn job_schedule(&self, text: &str) -> Result<Value, String> {
         crate::job_schedule::parse_job_schedule(text)
     }
