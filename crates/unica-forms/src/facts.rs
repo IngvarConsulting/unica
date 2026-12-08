@@ -44,6 +44,9 @@ pub struct FormInfoData {
     /// Explicit root command settings used by the canonical form view.
     #[serde(skip)]
     pub command_composition: command_composition::FormCommandComposition,
+    /// Observations withheld at the form root.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub limits: Vec<String>,
     /// Parsed semantic context retained for the hidden V13 event projector.
     /// V12 `form.info` keeps its established public JSON shape.
     #[serde(skip)]

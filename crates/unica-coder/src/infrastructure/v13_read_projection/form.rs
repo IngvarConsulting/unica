@@ -29,6 +29,7 @@ pub(super) const PAYLOAD_KEYS: &[&str] = &[
     "commandBarLocation",
     "conditionalAppearance",
     "commandComposition",
+    "limits",
     "localizedProperties",
     "localizedLimits",
     "elements",
@@ -119,6 +120,7 @@ pub(super) fn project_form(
         limits.extend(super::form_settings::read_limits(
             &payload["commandComposition"],
         ));
+        limits.extend(super::form_settings::read_limits(payload));
         localized_properties(address, payload, &mut props, &mut limits);
         if let Some(properties) = root_properties(payload) {
             props.insert("properties".to_string(), properties);

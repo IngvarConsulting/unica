@@ -17,7 +17,7 @@ fn parse_metadata_plan_operation_in(
     op_index: usize,
     binding: &ProviderRootBinding,
 ) -> Result<MetadataPlanOperation, ApplyPlanError> {
-    validate_platform_xml_binding(binding, operation, op_index)?;
+    validate_platform_xml_binding(binding, descriptor, op_index)?;
     unica_metadata_designer::decode::parse_metadata_plan_operation_in(
         descriptor,
         operation,
@@ -61,7 +61,7 @@ pub(crate) fn plan_metadata_batch_owned_for_test(
 > {
     let code_type_plan =
         unica_metadata_designer::planner::PredefinedCodeTypePlan::from_operations(operations);
-    let effects = unica_metadata_designer::planner::plan_metadata_batch(&crate::infrastructure::native_operations::meta::template_source::MetadataPlanningReadAdapter::new(&authority),unica_metadata_designer::planner::TemplateSeedEmitter(unica_templates_designer::mxl_root::empty_spreadsheet_document_xml), &mut staged.proposal(), &authority, operations, &code_type_plan)?;
+    let effects = unica_metadata_designer::planner::plan_metadata_batch(&crate::infrastructure::native_operations::meta::template_source::MetadataPlanningReadAdapter::new(&authority),crate::infrastructure::native_operations::meta::template_seed_emitters(), &mut staged.proposal(), &authority, operations, &code_type_plan)?;
     code_type_plan.validate_final(&mut staged.proposal(), authority.source_kind())?;
     Ok((staged, effects))
 }

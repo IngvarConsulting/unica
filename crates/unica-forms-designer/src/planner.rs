@@ -17,6 +17,9 @@ use unica_source_designer::registration::{
 };
 const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
 mod external;
+pub use external::validate_descriptor as validate_external_form_descriptor;
+mod external_registration;
+pub use external_registration::stage_external_form_registration;
 #[derive(Debug, Clone)]
 pub enum FormEditStep {
     Definition(Value),
@@ -1795,6 +1798,37 @@ pub fn stage_root_form_set(
     Ok(())
 }
 
+fn remove_form_files(
+    staged: &mut ApplyProposal<'_>,
+    forms_dir: &std::path::Path,
+    form: &str,
+    at_path: &str,
+) -> Result<Vec<std::path::PathBuf>, ApplyPlanError> {
+    let descriptor_relative = forms_dir.join(format!("{form}.xml"));
+    let descriptor_preimage =
+        read_required(staged, &descriptor_relative, "the form descriptor", at_path)?;
+    let mut touched = Vec::new();
+    let payload_relative = forms_dir.join(form);
+    let files = staged
+        .enumerate_tree(&payload_relative)
+        .map_err(|error| ApplyPlanError::staging(error, at_path.to_owned()))?;
+    for relative in files {
+        let preimage = read_required(staged, &relative, "a form payload file", at_path)?;
+        staged
+            .remove(&relative, &preimage)
+            .map_err(|error| ApplyPlanError::staging(error, at_path.to_owned()))?;
+        touched.push(relative);
+    }
+    staged
+        .remove(&descriptor_relative, &descriptor_preimage)
+        .map_err(|error| ApplyPlanError::staging(error, at_path.to_owned()))?;
+    staged
+        .remove_owned_directories(&payload_relative, &descriptor_relative, forms_dir)
+        .map_err(|error| ApplyPlanError::staging(error, at_path.to_owned()))?;
+    touched.push(descriptor_relative);
+    Ok(touched)
+}
+
 pub fn stage_form_remove(
     staged: &mut ApplyProposal<'_>,
     authority: &dyn ApplySourceAuthority,
@@ -1818,32 +1852,7 @@ pub fn stage_form_remove(
     )?;
     let owner_source = utf8_body(&owner_preimage, "the form owner descriptor", &at_path)?;
     let forms_dir = owner_relative.with_extension("").join("Forms");
-    let descriptor_relative = forms_dir.join(format!("{form}.xml"));
-    let descriptor_preimage = read_required(
-        staged,
-        &descriptor_relative,
-        "the form descriptor",
-        &at_path,
-    )?;
-    let mut touched = Vec::new();
-    let payload_relative = forms_dir.join(form);
-    let files = staged
-        .enumerate_tree(&payload_relative)
-        .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?;
-    for relative in files {
-        let preimage = read_required(staged, &relative, "a form payload file", &at_path)?;
-        staged
-            .remove(&relative, &preimage)
-            .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?;
-        touched.push(relative);
-    }
-    staged
-        .remove(&descriptor_relative, &descriptor_preimage)
-        .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?;
-    staged
-        .remove_owned_directories(&payload_relative, &descriptor_relative, &forms_dir)
-        .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?;
-    touched.push(descriptor_relative);
+    let mut touched = remove_form_files(staged, &forms_dir, form, &at_path)?;
     let (deregistered, removed) =
         unica_source_designer::registration::remove_metadata_child_text_with_flag(
             &owner_source,
@@ -1905,14 +1914,32 @@ pub fn stage_form_edit(
     op_index: usize,
     provisional: &mut Vec<ProvisionalApplyEffect>,
     reader: &dyn unica_source_contract::discovery::ProjectDiscoveryRead,
+    external_owner: Option<&ExternalArtifactBinding>,
 ) -> Result<(), ApplyPlanError> {
     let at_path = format!("ops[{op_index}].args.at");
-    let owner_relative = owner_descriptor_relative(owner, authority, op_index)?;
-    let relative = owner_relative
+    let canonical = owner_descriptor_relative(owner, authority, op_index)?
         .with_extension("")
         .join("Forms")
         .join(form)
         .join("Ext/Form.xml");
+    let relative = match external_owner {
+        Some(binding) => {
+            let physical = binding.physical_path(&canonical).map_err(|message| {
+                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(&at_path)
+            })?;
+            staged
+                .retained_relative_path(&physical)
+                .map_err(|error| ApplyPlanError::staging(error, &at_path))?
+        }
+        None if !authority.source_kind().is_external() => canonical,
+        None => {
+            return Err(ApplyPlanError::new(
+                ApplyPlanErrorKind::InvalidSource,
+                "external form edit requires a proven owner",
+            )
+            .at_path(&at_path))
+        }
+    };
     let preimage = read_required(staged, &relative, "the form (Ext/Form.xml)", &at_path)?;
     let mut xml_text = utf8_body(&preimage, "the form", &at_path)?;
     let root_start = {
@@ -2159,6 +2186,7 @@ pub fn stage_form_plan(
                 op_index,
                 provisional,
                 reader,
+                None,
             )?;
         }
     }

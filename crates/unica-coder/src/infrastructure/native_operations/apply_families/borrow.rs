@@ -32,7 +32,11 @@ pub(super) fn parse(
     if binding.source_kind() != SourceSetKind::Extension {
         return Err(fail("object.borrow requires an extension destination"));
     }
-    super::validate_platform_xml_binding(binding, "object.borrow", index)?;
+    super::validate_platform_xml_binding(
+        binding,
+        Some(unica_metadata::apply_operations::MetadataOperation::ObjectBorrow.descriptor()),
+        index,
+    )?;
     let args = args
         .as_object()
         .ok_or_else(|| fail("borrow args must be an object"))?;
