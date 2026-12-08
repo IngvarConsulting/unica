@@ -1414,19 +1414,18 @@ fn form_info_element(
             .is_ok()
             .then(|| form_title_differs(child, &name))
             .flatten(),
-        localized: context
-            .is_ok()
-            .then(|| {
-                form_localized_properties(
-                    child,
-                    &[
-                        ("Title", "title"),
-                        ("ToolTip", "tooltip"),
-                        ("InputHint", "inputHint"),
-                    ],
-                )
-            })
-            .unwrap_or_default(),
+        localized: if context.is_ok() {
+            form_localized_properties(
+                child,
+                &[
+                    ("Title", "title"),
+                    ("ToolTip", "tooltip"),
+                    ("InputHint", "inputHint"),
+                ],
+            )
+        } else {
+            Default::default()
+        },
         name,
         binding: form_info_binding(data_path.as_deref(), command_name.as_deref()),
         data_path,
