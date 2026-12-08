@@ -787,7 +787,7 @@ fn manager_hover(
 /// Documentation found in the declaring module or a candidate with its normal resolver.
 pub enum HoverSubject {
     ManagerMethod(MemberDocumentation),
-    Candidate(CompletionItem),
+    Candidate(Box<CompletionItem>),
 }
 
 pub fn hover_subject(
@@ -800,7 +800,7 @@ pub fn hover_subject(
         return Some((HoverSubject::ManagerMethod(method), range));
     }
     let (item, range) = parsed_hover_candidate(&parsed, offset, sources)?;
-    Some((HoverSubject::Candidate(item), range))
+    Some((HoverSubject::Candidate(Box::new(item)), range))
 }
 
 /// The same scoped candidate that completion offers, with the selected token range.
