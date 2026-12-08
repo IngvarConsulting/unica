@@ -497,6 +497,7 @@ fn validate_canonical_value(
 }
 
 pub(super) struct V5CanonicalInvocationRuntime {
+    daemon_state_root: Option<std::path::PathBuf>,
     service: Arc<dyn CanonicalInvocationService>,
     clock: Arc<dyn Clock>,
     documentation_cursors: Arc<unica_navigation::result_store::SearchCursorStore>,
@@ -1016,6 +1017,7 @@ impl V5CanonicalInvocationRuntime {
             .check_snapshots()
             .unwrap_or_else(detached_check_snapshots);
         Self {
+            daemon_state_root: None,
             service,
             clock,
             documentation_cursors: Arc::new(
@@ -1198,7 +1200,9 @@ impl V5CanonicalInvocationRuntime {
                 },
             ));
         }
-        if let Some(check) = super::v13_infobase_check::prepare(&request) {
+        if let Some(check) =
+            super::v13_infobase_check::prepare(&request, self.daemon_state_root.as_deref())
+        {
             let check = check.map_err(V5CanonicalPrepareError::Rejected)?;
             if check.dry_run {
                 return Err(V5CanonicalPrepareError::Direct(Box::new(check.preview())));
@@ -1958,14 +1962,17 @@ impl DaemonServerConfig {
                 let preset: Option<Arc<V5CanonicalInvocationRuntime>> = None;
                 let runtime = match preset {
                     Some(runtime) => runtime,
-                    None => Arc::new(
-                        V5CanonicalInvocationRuntime::with_shared_workspace_actors(
-                            source.invocation_service_for_v5(),
-                            source.invocation_clock_for_v5(),
-                            Arc::clone(&source.workspace_actors),
-                        )
-                        .with_root_check_continuations(Arc::clone(&root_check_continuations)),
-                    ),
+                    None => {
+                        let mut runtime =
+                            V5CanonicalInvocationRuntime::with_shared_workspace_actors(
+                                source.invocation_service_for_v5(),
+                                source.invocation_clock_for_v5(),
+                                Arc::clone(&source.workspace_actors),
+                            )
+                            .with_root_check_continuations(Arc::clone(&root_check_continuations));
+                        runtime.daemon_state_root = Some(source.state_root.clone());
+                        Arc::new(runtime)
+                    }
                 };
                 Arc::new(CanonicalInvocationHost::over(runtime))
             });

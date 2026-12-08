@@ -263,6 +263,16 @@ class InfobaseCreateThenPush(unittest.TestCase):
             self.assertEqual(checked["data"]["platformVersion"], os.environ[BUILD_ENV])
             self.assertEqual(workspace_files(), bound)
 
+        local = self.workspace / "v8project.local.yaml"
+        with local.open("a", encoding="utf-8") as config:
+            config.write("    user: SyntheticMissingUser\n")
+        bound = workspace_files()
+        for _ in range(2):
+            rejected = self.client.run("infobase.check", {})["structuredContent"]
+            self.assertIs(rejected["ok"], False)
+            self.assertEqual(rejected["data"]["runnerCode"], "credentials_rejected")
+            self.assertEqual(workspace_files(), bound)
+
     def edit_configuration_comment(self) -> None:
         configuration = self.workspace / "src" / "Configuration.xml"
         text = configuration.read_text(encoding="utf-8-sig")

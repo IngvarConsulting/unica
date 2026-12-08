@@ -17,13 +17,18 @@ use unica_source_contract::SourceSetKind;
 pub(in crate::infrastructure) fn form_payload_value(
     data: &FormInfoData,
 ) -> Result<Value, ViewError> {
-    let mut payload = serde_json::to_value(data).map_err(|error| {
+    let serialization_failure = |error| {
         ViewError::new(
             RefusalCode::ProviderUnavailable,
             format!("form payload serialization failed: {error}"),
         )
-    })?;
+    };
+    let mut payload = serde_json::to_value(data).map_err(serialization_failure)?;
     payload["runtimeProperties"] = json!(&data.runtime_properties);
+    if !data.command_composition.is_empty() {
+        payload["commandComposition"] =
+            serde_json::to_value(&data.command_composition).map_err(serialization_failure)?;
+    }
     Ok(payload)
 }
 
