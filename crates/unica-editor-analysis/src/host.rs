@@ -1181,6 +1181,7 @@ fn completion_answer(
                 CompletionKind::Class => V5LspCompletionKind::Class,
                 CompletionKind::Module => V5LspCompletionKind::Module,
                 CompletionKind::Property => V5LspCompletionKind::Property,
+                CompletionKind::Keyword => V5LspCompletionKind::Keyword,
                 CompletionKind::Struct => V5LspCompletionKind::Struct,
             },
             text_edit: Some(V5LspTextEdit {

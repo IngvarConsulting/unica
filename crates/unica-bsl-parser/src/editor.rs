@@ -497,6 +497,25 @@ impl ParsedModule<'_> {
         })
     }
 
+    /// The function terminator matching a prefix at the start of a statement line.
+    pub fn function_end_keyword(&self, prefix: Range<usize>) -> Option<&'static str> {
+        let typed = self.source.get(prefix.clone())?;
+        if typed.is_empty() {
+            return None;
+        }
+        let typed = typed.to_lowercase();
+        let keyword = ["КонецФункции", "EndFunction"]
+            .into_iter()
+            .find(|keyword| keyword.to_lowercase().starts_with(&typed))?;
+        let before = &self.source[..prefix.start];
+        let line = before.rsplit(['\r', '\n']).next()?;
+        if !line.trim().is_empty() {
+            return None;
+        }
+        let method = self.enclosing_method(prefix.start)?;
+        (method.kind() == SyntaxKind::FUNCTION_DEF).then_some(keyword)
+    }
+
     /// All explicit returns of a function, if each expression is a name
     /// or a call chain. Complex values and bare returns are unknown.
     pub fn return_receivers(&self, function: &EditorSymbol) -> Option<Vec<Vec<ReceiverSegment>>> {

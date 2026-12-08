@@ -184,6 +184,33 @@ fn labels(completion: &Completion) -> Vec<&str> {
 }
 
 #[test]
+fn completion_offers_function_end_at_the_unfinished_statement() {
+    for (text, keyword) in [
+        ("Функция Пример() Экспорт\nКонец", "КонецФункции"),
+        ("Function Example() Export\n  enD", "EndFunction"),
+    ] {
+        let result = completion(text, text.len(), &sources()).unwrap();
+        assert!(labels(&result).contains(&keyword));
+        assert_eq!(result.replaces.end, text.len());
+    }
+    let text = "Функция Пример()\n  коНЕцОкончание";
+    let result = completion(text, after(text, "коНЕц"), &sources()).unwrap();
+    assert!(result.items.iter().any(|item| {
+        item.label == "КонецФункции" && item.kind == CompletionKind::Keyword
+    }));
+    assert_eq!(&text[result.replaces], "коНЕцОкончание");
+    for text in [
+        "Процедура Пример()\nКонец",
+        "Функция Пример()\nЗначение = Конец",
+        "Функция Пример()\nОбъект.Конец",
+        "Функция Пример()\nКонецФункции\nКонец",
+    ] {
+        let result = completion(text, text.len(), &sources()).unwrap();
+        assert!(!labels(&result).contains(&"КонецФункции"));
+    }
+}
+
+#[test]
 fn completion_offers_scope_names_metadata_and_object_members() {
     let sources = sources();
     let at = OBJECT_MODULE.rfind("\tСу\n").unwrap() + "\tСу".len();

@@ -354,7 +354,13 @@ fn completion_in(
         }
     } else {
         match &site.receiver {
-            None => names_in_scope(parsed, offset, sources, &mut items),
+            None => {
+                if let Some(keyword) = parsed.function_end_keyword(site.prefix_range.start..offset)
+                {
+                    items.push(keyword, CompletionKind::Keyword, 0, None, None);
+                }
+                names_in_scope(parsed, offset, sources, &mut items);
+            }
             Some(path) => members_of(parsed, offset, path, sources, &mut items),
         }
     }

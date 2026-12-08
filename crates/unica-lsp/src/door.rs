@@ -949,7 +949,7 @@ pub fn capabilities_json(opening: V5LspOpening) -> Value {
 }
 
 /// LSP `CompletionItemKind` of each kind.
-pub const COMPLETION_KINDS: [(V5LspCompletionKind, u64); 8] = [
+pub const COMPLETION_KINDS: [(V5LspCompletionKind, u64); 9] = [
     (V5LspCompletionKind::Method, 2),
     (V5LspCompletionKind::Function, 3),
     (V5LspCompletionKind::Field, 5),
@@ -957,6 +957,7 @@ pub const COMPLETION_KINDS: [(V5LspCompletionKind, u64); 8] = [
     (V5LspCompletionKind::Class, 7),
     (V5LspCompletionKind::Module, 9),
     (V5LspCompletionKind::Property, 10),
+    (V5LspCompletionKind::Keyword, 14),
     (V5LspCompletionKind::Struct, 22),
 ];
 

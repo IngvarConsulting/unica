@@ -13,6 +13,7 @@ pub enum CompletionKind {
     Class,
     Module,
     Property,
+    Keyword,
     Struct,
 }
 
