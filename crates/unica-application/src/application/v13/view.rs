@@ -1,3 +1,6 @@
+mod directory_page;
+pub use directory_page::page_source_directory;
+
 use crate::domain::node_view::SourceText;
 use crate::domain::node_view::{NodeView, NodeViewData, TextView};
 use unica_execution_contract::result_size::MAX_CANONICAL_RESULT_BYTES;

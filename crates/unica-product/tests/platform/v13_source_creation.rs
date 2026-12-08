@@ -96,6 +96,162 @@ fn view(mcp: &mut McpProcess, id: u64, at: &str) -> Value {
     mcp.completed_tool_call(call_tool(id, "unica.view", json!({"at": at})))
 }
 
+#[test]
+fn public_view_pages_all_declared_external_owners() {
+    for (declaration, kind) in [
+        ("EXTERNAL_DATA_PROCESSORS", "ExternalDataProcessor"),
+        ("EXTERNAL_REPORTS", "ExternalReport"),
+    ] {
+        let directory = source_fixture(declaration, true);
+        for (index, name) in ["Alpha", "Beta", "Gamma"].iter().enumerate() {
+            let descriptor = format!(
+                r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><{kind} uuid="10000000-0000-4000-8000-{index:012}"><Properties><Name>{name}</Name></Properties><ChildObjects/></{kind}></MetaDataObject>"#
+            );
+            std::fs::write(
+                directory.path().join(format!("source/Export{index}.xml")),
+                descriptor,
+            )
+            .unwrap();
+        }
+        let mut mcp = McpProcess::start(directory.path());
+        initialize_body_mcp(&mut mcp);
+        let at = format!("seed:{kind}");
+        let mut arguments = json!({"at": at, "limit": 1});
+        for (index, expected) in ["Alpha", "Beta", "Gamma"].iter().enumerate() {
+            let result = mcp.completed_tool_call(call_tool(
+                2 + index as u64,
+                "unica.view",
+                arguments.clone(),
+            ));
+            assert_eq!(result["ok"], true);
+            let items = result["data"]["items"].as_array().unwrap();
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0]["kind"], kind);
+            assert_eq!(items[0]["title"], *expected);
+            assert_eq!(items[0]["at"], format!("{at}.{expected}"));
+            if index < 2 {
+                assert_eq!(result["page"]["stoppedBy"], "limit");
+                arguments["cursor"] = json!(result["cursor"].as_str().unwrap());
+            } else {
+                assert_eq!(result["page"]["stoppedBy"], "complete");
+                assert!(result["cursor"].is_null());
+            }
+        }
+        mcp.finish();
+    }
+}
+
+#[test]
+fn public_view_inspects_undeclared_directories_and_pages_every_owner() {
+    let directory = source_fixture("CONFIGURATION", true);
+    let workspace = directory.path();
+    let incoming = workspace.join("incoming");
+    let descriptor = |kind: &str, name: &str, purpose: &str| {
+        format!(
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><{kind} uuid="10000000-0000-4000-8000-000000000001"><Properties><Name>{name}</Name>{purpose}</Properties><ChildObjects/></{kind}></MetaDataObject>"#
+        )
+    };
+    std::fs::write(
+        workspace.join("source/Configuration.xml"),
+        descriptor("Configuration", "Declared", ""),
+    )
+    .unwrap();
+    let mut cases = Vec::new();
+    for (path, label, kind, names) in [
+        ("one", "configuration", "Configuration", vec!["Base"]),
+        ("two", "extension", "Configuration", vec!["Addon"]),
+        (
+            "three",
+            "external_processor",
+            "ExternalDataProcessor",
+            vec!["Alpha"],
+        ),
+        (
+            "four",
+            "external_processor",
+            "ExternalDataProcessor",
+            vec!["Alpha", "Beta"],
+        ),
+        ("five", "external_report", "ExternalReport", vec!["First"]),
+        (
+            "six",
+            "external_report",
+            "ExternalReport",
+            vec!["First", "Second"],
+        ),
+        ("seven", "mixed", "ExternalDataProcessor", vec!["Alpha"]),
+        ("eight", "empty", "", vec![]),
+        ("nine", "unsupported", "", vec![]),
+    ] {
+        let folder = incoming.join(path);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut objects = Vec::new();
+        for (index, name) in names.into_iter().enumerate() {
+            let file = if kind == "Configuration" {
+                "Configuration.xml".to_owned()
+            } else {
+                format!("Export{index}.xml")
+            };
+            let purpose = if label == "extension" {
+                "<ConfigurationExtensionPurpose>Customization</ConfigurationExtensionPurpose>"
+            } else {
+                ""
+            };
+            std::fs::write(folder.join(file), descriptor(kind, name, purpose)).unwrap();
+            objects.push(json!({"kind":kind,"name":name}));
+        }
+        if label == "mixed" {
+            std::fs::write(
+                folder.join("Report.xml"),
+                descriptor("ExternalReport", "First", ""),
+            )
+            .unwrap();
+            objects.push(json!({"kind":"ExternalReport","name":"First"}));
+        }
+        if label == "unsupported" {
+            std::fs::write(folder.join("sample.txt"), "sample").unwrap();
+        }
+        cases.push((format!("incoming/{path}"), label, objects));
+    }
+    let before = files(&incoming);
+    let declared = files(&workspace.join("source"));
+    let config = std::fs::read(workspace.join("v8project.yaml")).unwrap();
+    let mut mcp = McpProcess::start(workspace);
+    initialize_body_mcp(&mut mcp);
+    let mut id = 2;
+    for (path, label, objects) in cases {
+        let mut args = json!({"path":path,"limit":1});
+        let mut observed = Vec::new();
+        for _ in 0..objects.len().max(1) {
+            let result = mcp.completed_tool_call(call_tool(id, "unica.view", args.clone()));
+            id += 1;
+            assert_eq!(result["ok"], true, "{label}");
+            assert_eq!(result["data"]["kind"], label);
+            assert_eq!(result["data"]["total"], objects.len());
+            let rows = result["data"]["objects"].as_array().unwrap();
+            assert_eq!(rows.len(), usize::from(!objects.is_empty()));
+            observed.extend(rows.iter().cloned());
+            if observed.len() == objects.len() {
+                assert_eq!(result["page"]["stoppedBy"], "complete");
+                assert!(result["cursor"].is_null());
+                break;
+            }
+            assert_eq!(result["page"]["stoppedBy"], "limit");
+            args = result["next"][0]["args"].clone();
+            assert_eq!(args["path"], path);
+            assert_eq!(args["cursor"], result["cursor"]);
+        }
+        assert_eq!(observed, objects);
+    }
+    let outside =
+        mcp.completed_tool_call(call_tool(id, "unica.view", json!({"path":"../outside"})));
+    assert_eq!(outside["ok"], false);
+    assert!(files(&incoming) == before);
+    assert!(files(&workspace.join("source")) == declared);
+    assert!(std::fs::read(workspace.join("v8project.yaml")).unwrap() == config);
+    mcp.finish();
+}
+
 fn workspace_state(mcp: &mut McpProcess, id: u64) -> Value {
     let result = mcp.completed_tool_call(call_tool(id, "unica.view", json!({})));
     assert_eq!(result["ok"], true, "{result:#}");

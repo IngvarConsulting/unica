@@ -71,6 +71,7 @@ enum RootQuestion {
 pub(super) struct PreparedWorkspaceInspection {
     context: WorkspaceContext,
     requested_directory: String,
+    source_directory: Option<String>,
     origin: Option<unica_bootstrap::WorkspaceOrigin>,
     question: RootQuestion,
     response_deadline: InvocationResponseDeadline,
@@ -93,6 +94,29 @@ pub(super) fn prepare(
     continuations: &RootCheckContinuationStore,
     pages: &Arc<ViewCursorStore>,
 ) -> Preparation {
+    let source_directory =
+        if request.tool() == ToolIdentity::View && request.arguments().contains_key("path") {
+            match request.arguments()["path"].as_str() {
+                Some(path)
+                    if !path.is_empty()
+                        && request
+                            .arguments()
+                            .keys()
+                            .all(|key| matches!(key.as_str(), "path" | "limit" | "cursor")) =>
+                {
+                    Some(path.to_owned())
+                }
+                _ => {
+                    return Preparation::Rejected(Box::new(DomainResult::canonical_rejection(
+                        None,
+                        RefusalCode::BadValue,
+                        "view path must be a nonempty string and accepts only limit and cursor",
+                    )))
+                }
+            }
+        } else {
+            None
+        };
     if request.arguments().contains_key("at") {
         return Preparation::NotApplicable;
     }
@@ -101,7 +125,10 @@ pub(super) fn prepare(
         ToolIdentity::Check => RootQuestion::Verdict,
         _ => return Preparation::NotApplicable,
     };
-    if question == RootQuestion::Facts && !request.arguments().is_empty() {
+    if question == RootQuestion::Facts
+        && source_directory.is_none()
+        && !request.arguments().is_empty()
+    {
         let mut result = DomainResult::canonical_rejection(
             None,
             RefusalCode::BadValue,
@@ -114,17 +141,20 @@ pub(super) fn prepare(
         ));
         return Preparation::Rejected(Box::new(result));
     }
-    let (limit, cursor) = match root_check_page(request.arguments()) {
-        Ok(page) => page,
-        Err(summary) => {
-            return Preparation::Rejected(Box::new(DomainResult::canonical_rejection(
-                None,
-                RefusalCode::BadValue,
-                summary,
-            )))
+    let (limit, cursor) = if question == RootQuestion::Verdict || source_directory.is_some() {
+        match root_collection_page(request.arguments(), source_directory.is_some()) {
+            Ok(page) => page,
+            Err(summary) => {
+                return Preparation::Rejected(Box::new(DomainResult::canonical_rejection(
+                    None,
+                    RefusalCode::BadValue,
+                    summary,
+                )))
+            }
         }
+    } else {
+        (DEFAULT_CHECK_LIMIT, None)
     };
-
     let discovered =
         discover_workspace(Some(PathBuf::from(request.workspace_hint()))).and_then(|context| {
             let canonical_root = normalize_path_identity(&context.workspace_root)?;
@@ -150,6 +180,7 @@ pub(super) fn prepare(
     Preparation::Ready(Arc::new(PreparedWorkspaceInspection {
         context,
         requested_directory: request.workspace_hint().to_owned(),
+        source_directory,
         origin: request.workspace_origin().cloned(),
         question,
         response_deadline,
@@ -161,17 +192,110 @@ pub(super) fn prepare(
     }))
 }
 
+fn inspect_source_directory(
+    root: &std::path::Path,
+    path: &str,
+    cancellation: &CancellationToken,
+) -> std::io::Result<unica_source_designer::directory_inspection::DirectoryInspection> {
+    use std::io::{Error, ErrorKind, Read};
+    use std::path::Path;
+    use unica_source_designer::directory_inspection::DirectoryInventory;
+    use unica_workspace::discovery::lexical_contained_source_root;
+    use unica_workspace::read::{open_directory_reader, DirectoryCandidateError};
+
+    let checkpoint = || {
+        if cancellation.is_cancelled() {
+            Err(Error::other("inspection cancelled"))
+        } else {
+            Ok(())
+        }
+    };
+    let candidate = lexical_contained_source_root(root, path).map_err(Error::other)?;
+    let directory = open_directory_reader(&candidate)?;
+    for marker in unica_source_designer::inventory::EDT_SOURCE_MARKERS {
+        let mut components = Path::new(marker).iter();
+        let file = components.next_back().expect("EDT marker is a file path");
+        let exists = (|| {
+            let mut parent = directory.try_clone()?;
+            for component in components {
+                parent = parent.open_directory_child(component)?;
+            }
+            parent.open_regular_child(file)
+        })();
+        match exists {
+            Ok(_) => {
+                return Ok(
+                    unica_source_designer::directory_inspection::DirectoryInspection {
+                        kind: "unsupported",
+                        objects: Vec::new(),
+                    },
+                )
+            }
+            Err(error)
+                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let entries = directory.read_names_with_limit(None, checkpoint)?;
+    let mut inventory = DirectoryInventory::default();
+    let empty = entries.is_empty();
+    let mut buffer = [0_u8; 64 * 1024];
+    for name in entries {
+        checkpoint()?;
+        let descriptor = Path::new(&name);
+        if !descriptor
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("xml"))
+        {
+            continue;
+        }
+        if directory
+            .open_directory_candidate(&name)
+            .map_err(|error| match error {
+                DirectoryCandidateError::Inspect(error) | DirectoryCandidateError::Open(error) => {
+                    error
+                }
+            })?
+            .is_some()
+        {
+            continue;
+        }
+        let mut file = directory.open_regular_child(&name)?;
+        if file.hard_link_count()? != 1 {
+            return Err(Error::other("descriptor has multiple links"));
+        }
+        let mut bytes = Vec::new();
+        loop {
+            checkpoint()?;
+            let count = match file.read(&mut buffer) {
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                result => result?,
+            };
+            if count == 0 {
+                break;
+            }
+            bytes.try_reserve(count).map_err(Error::other)?;
+            bytes.extend_from_slice(&buffer[..count]);
+        }
+        inventory.observe(descriptor, &bytes);
+    }
+    Ok(inventory.finish(empty))
+}
+
 /// The page a root check asks for: `limit` and `cursor`, nothing else. An
 /// empty or null cursor is omitted before this point and opens page one.
-fn root_check_page(arguments: &Map<String, Value>) -> Result<(usize, Option<String>), String> {
-    if let Some(unknown) = arguments
-        .keys()
-        .find(|name| !matches!(name.as_str(), "limit" | "cursor"))
-    {
+fn root_collection_page(
+    arguments: &Map<String, Value>,
+    directory: bool,
+) -> Result<(usize, Option<String>), String> {
+    if let Some(unknown) = arguments.keys().find(|name| {
+        !matches!(name.as_str(), "limit" | "cursor") && !(directory && name.as_str() == "path")
+    }) {
         return Err(format!(
             "root check does not accept `{unknown}`; call unica.check with an empty object for the workspace verdict"
         ));
     }
+    let tool = if directory { "view" } else { "check" };
     let limit = match arguments.get("limit") {
         None => DEFAULT_CHECK_LIMIT,
         Some(value) => value
@@ -179,13 +303,13 @@ fn root_check_page(arguments: &Map<String, Value>) -> Result<(usize, Option<Stri
             .and_then(|limit| usize::try_from(limit).ok())
             .filter(|limit| (1..=MAX_CHECK_LIMIT).contains(limit))
             .ok_or_else(|| {
-                format!("check limit must be an integer from 1 through {MAX_CHECK_LIMIT}")
+                format!("{tool} limit must be an integer from 1 through {MAX_CHECK_LIMIT}")
             })?,
     };
     let cursor = match arguments.get("cursor") {
         None => None,
         Some(Value::String(cursor)) => Some(cursor.clone()),
-        Some(_) => return Err("check cursor must be a string".to_string()),
+        Some(_) => return Err(format!("{tool} cursor must be a string")),
     };
     Ok((limit, cursor))
 }
@@ -203,6 +327,41 @@ impl PreparedWorkspaceInspection {
         &self,
         cancellation: CancellationToken,
     ) -> Result<DomainResult, InvocationFailure> {
+        if let Some(path) = &self.source_directory {
+            check_cancellation(&cancellation)?;
+            let inspection = if self.cursor.is_none() {
+                let result =
+                    inspect_source_directory(&self.context.workspace_root, path, &cancellation);
+                check_cancellation(&cancellation)?;
+                match result {
+                    Ok(inspection) => Some(inspection),
+                    Err(_) => return Ok(DomainResult::canonical_rejection(
+                        None,
+                        RefusalCode::BadValue,
+                        "source directory or its descriptors cannot be read within the workspace",
+                    )),
+                }
+            } else {
+                None
+            };
+            let fresh = inspection.map(|data| {
+                (
+                    data.kind,
+                    data.objects
+                        .into_iter()
+                        .map(|object| serde_json::json!(object))
+                        .collect(),
+                )
+            });
+            return Ok(crate::application::v13::view::page_source_directory(
+                &self.pages,
+                self.workspace_identity_hash.as_str(),
+                path,
+                self.limit,
+                self.cursor.as_deref(),
+                fresh,
+            ));
+        }
         let question = RootCheckQuestion::new(self.workspace_identity_hash.as_str(), self.limit);
         if let Some(cursor) = &self.cursor {
             check_cancellation(&cancellation)?;
@@ -1459,6 +1618,226 @@ mod medium_tests {
             .next
             .iter()
             .any(|action| action["tool"] == "unica.check"));
+    }
+
+    #[test]
+    fn view_path_classifies_undeclared_source_directories_without_writes() {
+        use super::{prepare, Preparation};
+        use crate::infrastructure::daemon::protocol::InvocationRequest;
+        use serde_json::json;
+        use std::fs;
+        use std::sync::Arc;
+        use unica_execution::clock::TokioClock;
+        use unica_execution::invocation::InvocationResponseDeadline;
+        use unica_execution::invocation_store::ToolIdentity;
+        use unica_work_control::cancellation::CancellationToken;
+
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().canonicalize().unwrap();
+        let config = "format: DESIGNER\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: declared\n";
+        fs::write(root.join("v8project.yaml"), config).unwrap();
+        let document = |property: &str| {
+            format!(
+                r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"><Configuration><Properties>{property}</Properties></Configuration></MetaDataObject>"#
+            )
+        };
+        let declared = document("<Name>Primary</Name>");
+        let main = document("<Name>Sample</Name>");
+        let extension = document(
+            "<Name>Addon</Name><ConfigurationExtensionPurpose>Customization</ConfigurationExtensionPurpose>",
+        );
+        for (name, xml) in [("declared", &declared), ("one", &main), ("two", &extension)] {
+            fs::create_dir(root.join(name)).unwrap();
+            fs::write(root.join(name).join("Configuration.xml"), xml).unwrap();
+        }
+        for name in ["empty", "other", "invalid"] {
+            fs::create_dir(root.join(name)).unwrap();
+        }
+        fs::write(root.join("other/note.txt"), "synthetic").unwrap();
+        fs::write(root.join("invalid/Configuration.xml"), "<Configuration/>").unwrap();
+        let descriptor = |kind: &str, name: &str| {
+            format!(
+                r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"><{kind}><Properties><Name>{name}</Name></Properties></{kind}></MetaDataObject>"#
+            )
+        };
+        let processor = "ExternalDataProcessor";
+        let report = "ExternalReport";
+        for (directory, owners) in [
+            ("single_processor", vec![(processor, "Import")]),
+            (
+                "processors",
+                vec![(processor, "Second"), (processor, "First")],
+            ),
+            ("single_report", vec![(report, "Summary")]),
+            ("reports", vec![(report, "Totals"), (report, "Balance")]),
+            ("mixed", vec![(report, "Overview"), (processor, "Export")]),
+        ] {
+            let folder = root.join(directory);
+            fs::create_dir(&folder).unwrap();
+            for (index, (kind, name)) in owners.into_iter().enumerate() {
+                fs::write(
+                    folder.join(format!("file{index}.xml")),
+                    descriptor(kind, name),
+                )
+                .unwrap();
+            }
+        }
+        fs::rename(
+            root.join("single_processor/file0.xml"),
+            root.join("single_processor/ConfigDumpInfo.xml"),
+        )
+        .unwrap();
+        fs::write(
+            root.join("single_report/ConfigDumpInfo.xml"),
+            "<ConfigDumpInfo/>",
+        )
+        .unwrap();
+        let outside = tempfile::tempdir_in(root.parent().unwrap()).unwrap();
+        let outside_owner = outside.path().join("Configuration.xml");
+        fs::write(&outside_owner, &extension).unwrap();
+        fs::create_dir(root.join("linked")).unwrap();
+        fs::hard_link(&outside_owner, root.join("linked/Configuration.xml")).unwrap();
+        let pages = Arc::new(Default::default());
+        let inspect = |arguments| {
+            let request = InvocationRequest::new(
+                ToolIdentity::View,
+                arguments,
+                root.to_string_lossy(),
+                7_000,
+            )
+            .unwrap();
+            match prepare(
+                &request,
+                InvocationResponseDeadline::capture(Arc::new(TokioClock)),
+                &Default::default(),
+                &pages,
+            ) {
+                Preparation::Ready(inspection) => {
+                    inspection.execute(CancellationToken::new()).unwrap()
+                }
+                Preparation::Rejected(result) => *result,
+                Preparation::NotApplicable => {
+                    panic!("directory inspection must precede source admission")
+                }
+            }
+        };
+        let object = |kind, name| json!({"kind":kind,"name":name});
+        for (path, kind, objects) in [
+            (
+                "one",
+                "configuration",
+                vec![object("Configuration", "Sample")],
+            ),
+            ("two", "extension", vec![object("Configuration", "Addon")]),
+            (
+                "single_processor",
+                "external_processor",
+                vec![object(processor, "Import")],
+            ),
+            (
+                "processors",
+                "external_processor",
+                vec![object(processor, "First"), object(processor, "Second")],
+            ),
+            (
+                "single_report",
+                "external_report",
+                vec![object(report, "Summary")],
+            ),
+            (
+                "reports",
+                "external_report",
+                vec![object(report, "Balance"), object(report, "Totals")],
+            ),
+            (
+                "mixed",
+                "mixed",
+                vec![object(processor, "Export"), object(report, "Overview")],
+            ),
+            ("empty", "empty", vec![]),
+            ("other", "unsupported", vec![]),
+            ("invalid", "unsupported", vec![]),
+        ] {
+            let result = inspect(json!({"path":path}));
+            assert!(result.ok, "{path}");
+            assert_eq!(
+                result.data.unwrap(),
+                json!({"kind":kind,"total":objects.len(),"objects":objects}),
+                "{path}"
+            );
+        }
+        let first = inspect(json!({"path":"processors","limit":1}));
+        let cursor = first.cursor.unwrap();
+        assert_eq!(
+            first.data.unwrap(),
+            json!({"kind":"external_processor","total":2,"objects":[object(processor,"First")]})
+        );
+        assert!(!inspect(json!({"path":"reports","limit":1,"cursor":cursor})).ok);
+        assert!(!inspect(json!({"path":"processors","limit":2,"cursor":cursor})).ok);
+        fs::remove_file(root.join("processors/file0.xml")).unwrap();
+        let last = inspect(json!({"path":"processors","limit":1,"cursor":cursor}));
+        assert_eq!(
+            last.data.unwrap(),
+            json!({"kind":"external_processor","total":2,"objects":[object(processor,"Second")]})
+        );
+        assert!(last.cursor.is_none());
+        for (name, xml) in [("nameless", document("")), ("both_formats", main.clone())] {
+            let directory = root.join(name);
+            fs::create_dir(&directory).unwrap();
+            fs::write(directory.join("Configuration.xml"), xml).unwrap();
+            if name == "both_formats" {
+                fs::create_dir(directory.join("Configuration")).unwrap();
+                fs::write(directory.join("Configuration/Configuration.mdo"), "").unwrap();
+            }
+            assert_eq!(
+                inspect(json!({"path":name})).data.unwrap()["kind"],
+                "unsupported"
+            );
+        }
+        use unica_workspace::test_support::{
+            create_directory_link_fixture_for_test, create_file_link_fixture_for_test,
+            FileLinkFixtureOutcome,
+        };
+        let outside_directory = outside.path().join("sources");
+        fs::create_dir(&outside_directory).unwrap();
+        fs::write(outside_directory.join("Configuration.xml"), &main).unwrap();
+        if create_directory_link_fixture_for_test(&outside_directory, root.join("alias")).unwrap()
+            == FileLinkFixtureOutcome::Created
+        {
+            assert!(!inspect(json!({"path":"alias"})).ok);
+        }
+        fs::create_dir(root.join("file_alias")).unwrap();
+        if create_file_link_fixture_for_test(
+            outside_directory.join("Configuration.xml"),
+            root.join("file_alias/Configuration.xml"),
+        )
+        .unwrap()
+            == FileLinkFixtureOutcome::Created
+        {
+            assert!(!inspect(json!({"path":"file_alias"})).ok);
+        }
+        for args in [
+            json!({"path":".."}),
+            json!({"path":"missing"}),
+            json!({"path":"linked"}),
+            json!({"path":outside.path()}),
+            json!({"path":"one","at":"main:Configuration"}),
+            json!({"path":"two","limit":51}),
+        ] {
+            assert!(!inspect(args).ok);
+        }
+        assert_eq!(
+            fs::read_to_string(root.join("v8project.yaml")).unwrap(),
+            config
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("one/Configuration.xml")).unwrap(),
+            main
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("two/Configuration.xml")).unwrap(),
+            extension
+        );
     }
 
     /// rule: INV.WIRE.ROOT-FACTS-AND-VERDICT
