@@ -825,10 +825,11 @@ fn v13_tool_definition(name: &str, description: Option<&str>, schema: Value) -> 
         tool.description = None;
     }
     match name {
-        "resolve" | "diff" | "task.get" | "task.result" => {
+        "view" | "resolve" | "search" | "check" | "diff" | "docs" | "task.get" => {
             tool.annotations = Some(rmcp::model::ToolAnnotations::new().read_only(true));
         }
-        "dependencies.install" => {
+        // Reading a failed task can execute the action chosen by the user.
+        "dependencies.install" | "task.result" => {
             tool.annotations = Some(rmcp::model::ToolAnnotations::new().read_only(false));
         }
         _ => {}

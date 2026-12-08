@@ -80,18 +80,6 @@ fn production_mcp_surface_exposes_only_canonical_v13_tools_and_task_compatibilit
         ],
         "the compatibility profile must add only the three task projection tools"
     );
-    for tool in v13_tool_definitions(V13TaskProfile::Compatibility) {
-        let expected = match tool.name.as_ref() {
-            "unica.resolve" | "unica.diff" | "unica.task.get" | "unica.task.result" => Some(true),
-            "unica.dependencies.install" => Some(false),
-            _ => None,
-        };
-        let actual = tool
-            .annotations
-            .as_ref()
-            .and_then(|annotations| annotations.read_only_hint);
-        assert_eq!(actual, expected, "{}", tool.name);
-    }
 }
 
 /// rule: INV.WIRE.SOURCE-TEXT-RESPONSE-BUDGET
@@ -121,6 +109,25 @@ fn every_tool_that_can_return_source_text_declares_its_result_size() {
     // Бюджет любого хоста в байтах не длиннее объявленного предела
     // в символах: символ занимает хотя бы байт.
     assert!(unica_bootstrap::MAX_RESPONSE_BUDGET as u64 <= chars);
+}
+
+#[test]
+fn only_non_mutating_tools_declare_read_only_hint() {
+    for profile in [V13TaskProfile::Native, V13TaskProfile::Compatibility] {
+        for tool in v13_tool_definitions(profile) {
+            let expected = match tool.name.as_ref() {
+                "unica.view" | "unica.resolve" | "unica.search" | "unica.check" | "unica.diff"
+                | "unica.docs" | "unica.task.get" => Some(true),
+                "unica.dependencies.install" | "unica.task.result" => Some(false),
+                _ => None,
+            };
+            let actual = tool
+                .annotations
+                .as_ref()
+                .and_then(|hints| hints.read_only_hint);
+            assert_eq!(actual, expected, "{profile:?}: {}", tool.name);
+        }
+    }
 }
 
 /// rule: INV.WIRE.SOURCE-TEXT-RESPONSE-BUDGET
