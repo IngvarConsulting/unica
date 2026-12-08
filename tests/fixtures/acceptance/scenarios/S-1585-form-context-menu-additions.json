@@ -941,6 +941,20 @@
       }
     },
     {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.button",
+        "ops": [
+          {
+            "op": "item.remove"
+          }
+        ]
+      },
+      "expect": [
+        "bad_value"
+      ]
+    },
+    {
       "tool": "unica.view",
       "args": {
         "at": "$capture.localCommand"
