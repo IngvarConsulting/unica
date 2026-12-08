@@ -3,6 +3,7 @@ mod owned_references;
 use memchr::memmem;
 pub use owned_references::OwnedRemovalReferences;
 use roxmltree::{Document, Node};
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io::ErrorKind;
@@ -168,6 +169,9 @@ pub fn remove_composition_entries(
 ) -> Result<(String, usize), String> {
     let document =
         Document::parse(xml_text).map_err(|error| format!("XML parse error: {error}"))?;
+    if !owned.is_empty() && document.descendants().any(|node| owned.duplicate_owner(node)) {
+        return Err(format!("a metadata UUID of {qualified_object_name} is also declared by another object"));
+    }
     let child_prefix = format!("{qualified_object_name}.");
     let names_object = |value: &str| {
         let value = value.trim();
@@ -184,19 +188,32 @@ pub fn remove_composition_entries(
                             .is_some_and(|element| element.tag_name().name() == parent)
                     })
                     && match rule.key {
-                        CompositionKey::Text => node.text(),
-                        CompositionKey::Attribute(name) => node.attribute(name),
+                        CompositionKey::Text => scalar_text(*node),
+                        CompositionKey::Attribute(name) => node.attribute(name).map(Cow::Borrowed),
                         CompositionKey::Child(name) => node
                             .children()
                             .find(|child| child.is_element() && child.tag_name().name() == name)
-                            .and_then(|child| child.text()),
+                            .and_then(scalar_text),
                     }
-                    .is_some_and(|key| owned.lists(*node, key, names_object(key)))
+                    .is_some_and(|key| owned.lists(*node, &key, names_object(&key)))
             })
         })
         .map(|node| node.range())
         .collect::<Vec<_>>();
     Ok(remove_entry_ranges(xml_text, ranges))
+}
+
+/// The XML simple value can span text, CDATA, comments and instructions.
+fn scalar_text<'a>(node: Node<'a, '_>) -> Option<Cow<'a, str>> {
+    if node.children().any(|n| n.is_element()) {
+        return None;
+    }
+    let mut parts = node.children().filter(Node::is_text).filter_map(|n| n.text());
+    let mut value = Cow::Borrowed(parts.next()?);
+    for part in parts {
+        value.to_mut().push_str(part);
+    }
+    Some(value)
 }
 
 fn remove_entry_ranges(xml_text: &str, mut ranges: Vec<std::ops::Range<usize>>) -> (String, usize) {
@@ -1080,6 +1097,13 @@ pub fn meta_remove_references(
             }
             continue;
         }
+        if descriptor && search.owned_references.duplicate_owner(node) {
+            found.push(MetaRemoveReference::Metadata {
+                at: nested_referrer(source_set, &owner, node),
+                property: "metadata UUID is also declared by this object".to_string(),
+            });
+            continue;
+        }
         let named = if node.is_text() {
             node.text()
                 .is_some_and(|value| patterns.mentioned_in(value))
@@ -1383,6 +1407,9 @@ impl MetaRemoveSearch {
         let bytes = text.as_bytes();
         name.find(bytes).is_some()
             || self.owned_references.may_mention_uuid(text)
+            || (!self.owned_references.is_empty()
+                && (memmem::find(bytes, b"<!--").is_some()
+                    || memmem::find(bytes.strip_prefix(b"<?xml ").unwrap_or(bytes), b"<?").is_some()))
             || memmem::find(bytes, b"&#").is_some()
             || memmem::find(bytes, b"<![CDATA[").is_some()
     }

@@ -122,6 +122,37 @@ impl OwnedRemovalReferences {
             == Some(&OwnedKind::Command)
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// A second descriptor or inline ChildObjects declaration owns the same ID.
+    pub(crate) fn duplicate_owner(&self, mut node: Node<'_, '_>) -> bool {
+        if self.is_empty()
+            || !node.is_element()
+            || node.attribute("uuid").and_then(|id| self.lookup(id)).is_none()
+        {
+            return false;
+        }
+        loop {
+            if node.tag_name().namespace() != Some(CF_MD_NS)
+                || !node.children().any(|n| n.has_tag_name((CF_MD_NS, "Properties"))
+                    && n.children().any(|name| name.has_tag_name((CF_MD_NS, "Name"))))
+            {
+                return false;
+            }
+            let Some(parent) = node.parent_element() else { return false; };
+            if parent == node.document().root_element() {
+                return parent.has_tag_name((CF_MD_NS, "MetaDataObject"));
+            }
+            if !parent.has_tag_name((CF_MD_NS, "ChildObjects")) {
+                return false;
+            }
+            let Some(owner) = parent.parent_element() else { return false; };
+            node = owner;
+        }
+    }
+
     /// Look for arbitrary-case UUID literals, including those following `0:`.
     /// Character references and CDATA take the ordinary parsed path in the caller.
     pub(super) fn may_mention_uuid(&self, text: &str) -> bool {
@@ -137,19 +168,16 @@ impl OwnedRemovalReferences {
 
     /// Classify only platform slots that accept an object, command or form UUID.
     pub(super) fn blocks(&self, node: Node<'_, '_>) -> bool {
-        if self.0.is_empty() || !node.is_text() {
+        if self.0.is_empty() || !node.is_element() {
             return false;
         }
-        let Some(parent) = node.parent_element() else {
-            return false;
-        };
-        let raw = node.text().unwrap_or_default();
+        let parent = node;
         if matches!(
             parent.tag_name().namespace(),
             Some(LF_NS | CF_XR_NS | CF_MD_NS | CF_HP_NS)
         ) && typed_object_ref(parent)
         {
-            return self.lookup(raw).is_some();
+            return super::scalar_text(parent).is_some_and(|v| self.lookup(&v).is_some());
         }
         if parent.tag_name().namespace() == Some(LF_NS)
             && (parent.tag_name().name() == "CommandName"
@@ -158,16 +186,16 @@ impl OwnedRemovalReferences {
                         .parent_element()
                         .is_some_and(|n| n.has_tag_name((LF_NS, "Item")))))
         {
-            return self.command(raw);
+            return super::scalar_text(parent).is_some_and(|v| self.command(&v));
         }
         parent.tag_name().namespace() == Some(CF_MD_NS)
             && parent
                 .parent_element()
                 .is_some_and(|p| p.has_tag_name((CF_MD_NS, "Properties")))
-            && matches!(self.lookup(raw), Some(OwnedKind::Form(_)))
             && unica_metadata::configuration::FORM_SLOTS
                 .iter()
                 .any(|(_, slot)| *slot == parent.tag_name().name())
+            && super::scalar_text(parent).is_some_and(|v| matches!(self.lookup(&v), Some(OwnedKind::Form(_))))
     }
 
     /// The caller already identified the file and the surrounding composition rule.
@@ -200,7 +228,7 @@ impl OwnedRemovalReferences {
                 && entry.has_tag_name((RIGHTS_NS, "object"))
                 && entry
                     .children()
-                    .any(|n| n.has_tag_name((RIGHTS_NS, "name")) && n.text() == Some(key));
+                    .any(|n| n.has_tag_name((RIGHTS_NS, "name")) && super::scalar_text(n).as_deref() == Some(key));
         }
         if root.has_tag_name((CF_HP_NS, "ExchangePlanContent"))
             && entry.has_tag_name((CF_HP_NS, "Item"))
@@ -209,8 +237,8 @@ impl OwnedRemovalReferences {
             return entry
                 .children()
                 .filter(|n| n.has_tag_name((CF_HP_NS, "Metadata")))
-                .filter_map(|n| n.text())
-                .any(|v| v == key && (named || self.lookup(v).is_some()));
+                .filter_map(super::scalar_text)
+                .any(|v| v == key && (named || self.lookup(&v).is_some()));
         }
         if root.has_tag_name((CF_HP_NS, "HomePageWorkArea"))
             && entry.has_tag_name((CF_HP_NS, "Item"))
@@ -221,9 +249,9 @@ impl OwnedRemovalReferences {
                 && entry
                     .children()
                     .filter(|n| n.has_tag_name((CF_HP_NS, "Form")))
-                    .filter_map(|n| n.text())
+                    .filter_map(super::scalar_text)
                     .any(|v| {
-                        v == key && (named || matches!(self.lookup(v), Some(OwnedKind::Form(_))))
+                        v == key && (named || matches!(self.lookup(&v), Some(OwnedKind::Form(_))))
                     });
         }
         root.has_tag_name((CF_HP_NS, "CommandInterface"))
@@ -303,7 +331,7 @@ mod tests {
         let blocked: Vec<_> = doc
             .descendants()
             .filter(|n| ids.blocks(*n))
-            .map(|n| n.parent_element().unwrap().tag_name().name())
+            .map(|n| n.tag_name().name())
             .collect();
         assert_eq!(blocked, ["CommandName", "Command", "Parameter"]);
     }

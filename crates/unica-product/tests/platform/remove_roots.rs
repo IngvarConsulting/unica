@@ -256,6 +256,96 @@ fn public_filter_remove_tracks_form_uuid_changes_with_the_same_parent_descriptor
 
 /// rule: INV.WIRE.APPLY-REQUIRES-THE-FENCE
 #[test]
+fn public_remove_refuses_a_uuid_declared_by_another_object_or_its_child() {
+    let root = all_kinds("2.22");
+    let source = root.path().join("src");
+    let at = "main:Queue.Probe";
+    let queue = std::fs::read_to_string(source.join("Queues/Probe.xml")).unwrap();
+    let doc = roxmltree::Document::parse(queue.trim_start_matches('\u{feff}')).unwrap();
+    let target_id = doc
+        .root_element()
+        .first_element_child()
+        .unwrap()
+        .attribute("uuid")
+        .unwrap();
+    let entry = format!("<xr:Item xsi:type=\"xr:MDObjectRef\">{target_id}</xr:Item>");
+    replace_one(
+        &source,
+        SUBSYSTEM,
+        "</Content>",
+        &format!("{entry}</Content>"),
+    );
+    let neighbor = "Catalogs/Валюты.xml";
+    let original = std::fs::read_to_string(source.join(neighbor)).unwrap();
+    let doc = roxmltree::Document::parse(original.trim_start_matches('\u{feff}')).unwrap();
+    let catalog = doc.root_element().first_element_child().unwrap();
+    let attribute = catalog
+        .descendants()
+        .find(|n| n.has_tag_name("Attribute") && n.has_attribute("uuid"))
+        .unwrap();
+    let mut mcp = McpProcess::start(root.path());
+    initialize_body_mcp(&mut mcp);
+    for (i, node) in [catalog, attribute].into_iter().enumerate() {
+        let original_id = node.attribute("uuid").unwrap();
+        let other = original.replacen(
+            &format!("uuid=\"{original_id}\""),
+            &format!("uuid=\"{target_id}\""),
+            1,
+        );
+        std::fs::write(source.join(neighbor), other).unwrap();
+        let before = snapshot(&source);
+        let refused = mcp.completed_tool_call(call_tool(2 + i as u64, "unica.apply", request(at)));
+        assert_refused(&refused, "invalid_state", "metadata UUID");
+        assert_eq!(snapshot(&source), before);
+    }
+    let comment = format!("<!-- metadata UUID: {target_id} --><Properties>");
+    std::fs::write(
+        source.join(neighbor),
+        original.replacen("<Properties>", &comment, 1),
+    )
+    .unwrap();
+    let before = snapshot(&source);
+    let plan = mcp.completed_tool_call(call_tool(4, "unica.apply", request(at)));
+    assert_eq!(plan["data"]["mode"], "preview", "{plan:#}");
+    assert_eq!(snapshot(&source), before);
+    mcp.finish();
+}
+
+/// rule: INV.WIRE.APPLY-REQUIRES-THE-FENCE
+#[test]
+fn public_queue_remove_follows_uuid_text_split_by_markup() {
+    let root = all_kinds("2.22");
+    let source = root.path().join("src");
+    let at = "main:Queue.Probe";
+    let descriptor = std::fs::read_to_string(source.join("Queues/Probe.xml")).unwrap();
+    let doc = roxmltree::Document::parse(descriptor.trim_start_matches('\u{feff}')).unwrap();
+    let id = doc
+        .root_element()
+        .first_element_child()
+        .unwrap()
+        .attribute("uuid")
+        .unwrap();
+    let form = format!(
+        r#"<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><ChildItems><Button name="Select" id="1"><Parameter xsi:type="xr:MDObjectRef">{id}</Parameter></Button></ChildItems></Form>"#
+    );
+    let mut mcp = McpProcess::start(root.path());
+    initialize_body_mcp(&mut mcp);
+    for (i, separator) in ["", "<!--note-->", "<?note held?>", "<![CDATA[]]>"]
+        .iter()
+        .enumerate()
+    {
+        let split = format!("{}{separator}{}", &id[..13], &id[13..]);
+        std::fs::write(source.join(FORM), form.replace(id, &split)).unwrap();
+        let before = snapshot(&source);
+        let refused = mcp.completed_tool_call(call_tool(2 + i as u64, "unica.apply", request(at)));
+        assert_refused(&refused, "invalid_state", "main:CommonForm.MainA");
+        assert_eq!(snapshot(&source), before);
+    }
+    mcp.finish();
+}
+
+/// rule: INV.WIRE.APPLY-REQUIRES-THE-FENCE
+#[test]
 fn public_queue_remove_cleans_member_ids_and_preserves_strings_and_unrelated_entries() {
     let root = all_kinds("2.22");
     let source = root.path().join("src");
@@ -272,11 +362,23 @@ fn public_queue_remove_cleans_member_ids_and_preserves_strings_and_unrelated_ent
     let old_option = std::fs::read(source.join(OPTION)).unwrap();
     let sub = ids
         .iter()
-        .map(|id| format!("<xr:Item xsi:type=\"xr:MDObjectRef\">{id}</xr:Item>"))
+        .map(|id| {
+            format!(
+                "<xr:Item xsi:type=\"xr:MDObjectRef\">{}<!--note-->{}</xr:Item>",
+                &id[..8],
+                &id[8..]
+            )
+        })
         .collect::<String>();
     let member_options = ids
         .iter()
-        .map(|id| format!("<xr:Object>{id}</xr:Object>"))
+        .map(|id| {
+            format!(
+                "<xr:Object>{}<?note held?>{}</xr:Object>",
+                &id[..16],
+                &id[16..]
+            )
+        })
         .collect::<String>();
     replace_one(
         &source,
