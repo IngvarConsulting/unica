@@ -10,6 +10,8 @@ mod filesystem;
 mod job_object;
 #[cfg(windows)]
 mod pending_daemon;
+mod workspace_service;
+pub use workspace_service::{spawn_workspace_child, WorkspaceChild};
 mod process;
 
 pub use entrypoint::run_platform_main;

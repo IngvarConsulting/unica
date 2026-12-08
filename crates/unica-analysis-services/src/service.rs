@@ -57,7 +57,7 @@ use std::sync::{
 };
 use std::thread;
 use std::time::{Duration, Instant};
-use unica_process::ManagedStartupChild;
+use unica_bootstrap::{spawn_workspace_child, WorkspaceChild};
 use unica_process::ProcessLog;
 use unica_source_contract::workspace::WorkspaceContext;
 use unica_work_control::cancellation::{cancelled_error, CancellationToken};
@@ -1806,7 +1806,7 @@ impl SystemServiceSpawner {
         // a test service binary is not the test process's build.
         let build = self.environment.core_identity();
         self.environment.verify_executable_build(&exe)?;
-        let mut command = workspace_service_command(
+        let command = workspace_service_command(
             &exe,
             identity,
             config,
@@ -1814,10 +1814,12 @@ impl SystemServiceSpawner {
             build,
             self.environment.as_ref(),
         )?;
-        stdout.attach_stdout(&mut command);
-        stderr.attach_stderr(&mut command);
-        let mut child = ManagedStartupChild::spawn_configured(command)
-            .map_err(|err| format!("failed to spawn workspace service: {err}"))?;
+        let startup_budget = deadline
+            .remaining_optional(cancellation)?
+            .unwrap_or(SERVICE_CONNECT_TIMEOUT)
+            .min(SERVICE_CONNECT_TIMEOUT);
+        let startup_deadline = Instant::now() + startup_budget;
+        let mut child = spawn_workspace_child(command, stdout, stderr, startup_deadline)?;
         let child_pid = child.id();
         let readiness: Result<WorkspaceServiceRecord, String> = (|| {
             let wait_budget = deadline
@@ -1843,7 +1845,7 @@ impl SystemServiceSpawner {
             Ok(record)
         })();
         match readiness {
-            Ok(record) => match child.detach() {
+            Ok(record) => match child.detach_before(Instant::now() + SERVICE_SPAWN_CLEANUP_WAIT) {
                 Ok(()) => Ok(record),
                 Err(error) => {
                     let cleanup = terminate_failed_workspace_service_spawn(
@@ -1853,7 +1855,7 @@ impl SystemServiceSpawner {
                         SERVICE_SPAWN_CLEANUP_WAIT,
                     );
                     match cleanup {
-                        Ok(()) => Err(error),
+                        Ok(()) => Err(error.to_string()),
                         Err(cleanup_error) => Err(format!("{error}; {cleanup_error}")),
                     }
                 }
@@ -1878,7 +1880,7 @@ impl SystemServiceSpawner {
 
 pub fn workspace_service_startup_failure(
     readiness_error: &str,
-    child: &mut ManagedStartupChild,
+    child: &mut WorkspaceChild,
     stderr_path: &Path,
 ) -> String {
     let pid = child.id();
@@ -1937,7 +1939,7 @@ pub fn read_workspace_service_stderr_tail(path: &Path) -> Result<String, String>
 }
 
 pub fn terminate_failed_workspace_service_spawn(
-    child: &mut ManagedStartupChild,
+    child: &mut WorkspaceChild,
     identity: &WorkspaceServiceIdentity,
     token: &str,
     wait_limit: Duration,
