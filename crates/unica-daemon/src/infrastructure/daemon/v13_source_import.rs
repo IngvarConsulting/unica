@@ -9,7 +9,7 @@
 //! грузится целиком без сверки памяти и поколения базы, сделанное в базе
 //! теряется. Без `force` раннер 0.14 перед загрузкой набора сверяет поколение
 //! базы с записью о прошлом обмене и отказывает `non_fast_forward`, если база
-//! ушла вперёд, или `no_memory`, если памяти о базе нет. Превью зовёт
+//! ушла вперёд, или `untracked_base`, если памяти о базе нет. Превью зовёт
 //! `push --dry-run`: раннер выбирает для каждого набора режим, не запуская
 //! конфигуратор. Применение повторяет превью и требует тот же состав наборов
 //! и те же режимы: иной режим значит, что исходники изменились между превью и
@@ -24,13 +24,15 @@
 //! своим предупреждением `infobase_of_another_copy`.
 
 use super::protocol::InvocationRequest;
-use super::runner_015::Runner015ProcessRunner;
 use super::v13_infobase_exports::{
     digest_optional_workspace_file, digest_required_workspace_file, missing_runner_rejection,
-    note_another_copy, resolve_bundled_runner, runner_rejection, runner_start_rejection,
-    RunnerAbsence, CONFIG_NAME, LOCAL_CONFIG_NAME, RUNNER_OUTPUT_LIMIT,
+    note_runner_warnings, resolve_bundled_runner, runner_envelope_refusal, runner_rejection,
+    runner_start_rejection, BaseDivergence, RunnerAbsence, CONFIG_NAME, LOCAL_CONFIG_NAME,
+    RUNNER_OUTPUT_LIMIT,
 };
-use super::v13_source_set_name::{source_set_name_guidance, valid_source_set_name};
+use super::v13_source_set_name::{
+    exchange_source_set_name_guidance, valid_source_set_name_spelling,
+};
 use crate::infrastructure::workspace::discover_workspace;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -38,7 +40,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use unica_artifact_delivery::engine::BundledTool;
 use unica_execution::invocation_store::ToolIdentity;
-use unica_execution_contract::invocation::{DomainResult, SafeIdentityHash};
+use unica_execution_contract::invocation::{
+    DomainResult, HumanChoice, HumanChoiceOption, SafeIdentityHash,
+};
 use unica_process::runner::{ProcessCommand, ProcessOutput, ProcessRunner};
 use unica_redaction::redactor;
 use unica_refusal::RefusalCode;
@@ -46,6 +50,8 @@ use unica_source_contract::workspace::WorkspaceContext;
 use unica_work_control::cancellation::CancellationToken;
 
 pub(super) const OPERATION: &str = "push";
+/// Имя базы в вопросе человеку: адаптер раннера 0.15 обслуживает только её.
+pub(super) const INFOBASE_NAME: &str = "origin";
 /// Имя команды раннера и в командной строке, и в конверте: с 0.12 раннер
 /// называет её словом словаря.
 const RUNNER_COMMAND: &str = "push";
@@ -75,6 +81,10 @@ pub(super) struct PreparedSourceImport {
     arguments: ImportArguments,
     dry_run: bool,
     context: WorkspaceContext,
+    /// The call as made: a question about the busy infobase repeats it, and
+    /// the person's consent to end sessions or restart the server is read
+    /// from it.
+    call: Map<String, Value>,
 }
 
 pub(super) enum Preparation {
@@ -143,13 +153,39 @@ impl PreparedSourceImport {
         }
         let mut arguments = parse_import_arguments(&public)?;
         arguments.force = force;
+        // Перезапись базы исполняется только с согласия человека. Вопрос
+        // задаётся до допуска: вызов, ушедший в фоновую задачу, спросить уже
+        // не может. Превью ничего не меняет и не спрашивает.
+        if force && !dry_run {
+            let sets = match &arguments.source_set {
+                Some(source_set) => vec![source_set.clone()],
+                None => declared_source_sets(&context.workspace_root.join(CONFIG_NAME))?.0,
+            };
+            if !HumanChoice::is_confirmed(
+                &push_force_question(&sets),
+                "unica.run",
+                request.arguments(),
+            ) {
+                return Err(push_force_unconfirmed(&sets, request.arguments()));
+            }
+        }
         Ok(Self {
             arguments,
             dry_run,
             context,
+            call: request.arguments().clone(),
         })
     }
 
+    /// The workspace root whose lane of source writes the execution holds.
+    pub(super) fn workspace_root(&self) -> &std::path::Path {
+        &self.context.workspace_root
+    }
+
+    /// A preview neither writes nor loads sources, so it takes no lane.
+    pub(super) fn is_preview(&self) -> bool {
+        self.dry_run
+    }
     pub(super) fn workspace_identity_hash(&self) -> SafeIdentityHash {
         let mut hasher = Sha256::new();
         hasher.update(b"unica-v13-source-import-workspace-v1\0");
@@ -158,8 +194,58 @@ impl PreparedSourceImport {
     }
 
     pub(super) fn execute(&self, cancellation: CancellationToken) -> DomainResult {
-        execute_with_runner(self, &Runner015ProcessRunner, cancellation)
+        let result = super::runner::with_bundled_runner(
+            &self.context.workspace_root,
+            &self.context.cwd,
+            OPERATION,
+            cancellation,
+            |runner, cancellation| execute_with_runner(self, runner, cancellation),
+        );
+        super::v13_infobase_sessions::bind_to_call(result, &self.call)
     }
+}
+
+/// Код вопроса о перезаписи базы: по нему клиент рисует свой экран.
+const PUSH_FORCE_CODE: &str = "infobase.push_force";
+
+/// Согласованный текст вопроса о перезаписи базы. Набор один — «набора», их
+/// несколько — «наборов» через запятую.
+fn push_force_question(sets: &[String]) -> String {
+    let named: Vec<String> = sets.iter().map(|set| format!("«{set}»")).collect();
+    let noun = if sets.len() == 1 {
+        "набора"
+    } else {
+        "наборов"
+    };
+    format!(
+        "Перезаписать базу «{INFOBASE_NAME}» исходниками {noun} {}?",
+        named.join(", ")
+    )
+}
+
+/// Подтверждение перезаписи базы этим же вызовом: надпись варианта и то, что
+/// пропадёт, согласованы и закреплены тестом.
+fn push_force_confirmation(sets: &[String], call: &Map<String, Value>) -> HumanChoice {
+    HumanChoice::confirmation(
+        PUSH_FORCE_CODE,
+        push_force_question(sets),
+        "Перезаписать базу",
+        "изменения, сделанные в базе после последнего обмена, пропадут",
+        "unica.run",
+        call,
+    )
+    .with_data(json!({"infobase": INFOBASE_NAME, "sourceSets": sets}))
+}
+
+/// Отказ `cancelled` без согласия человека: база не тронута. Клиенту, который
+/// умеет спрашивать, дверь задаёт вопрос; остальным исполняет вызов как прежде.
+fn push_force_unconfirmed(sets: &[String], call: &Map<String, Value>) -> DomainResult {
+    let mut rejection = reject(
+        RefusalCode::Cancelled,
+        "push with force:true overwrites the infobase and runs only with the person's confirmation; it was not given, and the infobase is unchanged",
+    );
+    rejection.human_choice = Some(Box::new(push_force_confirmation(sets, call)));
+    rejection
 }
 
 fn parse_import_arguments(args: &Map<String, Value>) -> Result<ImportArguments, DomainResult> {
@@ -174,11 +260,11 @@ fn parse_import_arguments(args: &Map<String, Value>) -> Result<ImportArguments, 
     }
     let source_set = match args.get("sourceSet") {
         None => None,
-        Some(Value::String(value)) if valid_source_set_name(value) => Some(value.clone()),
+        Some(Value::String(value)) if valid_source_set_name_spelling(value) => Some(value.clone()),
         Some(_) => {
             return Err(reject(
                 RefusalCode::BadValue,
-                source_set_name_guidance(OPERATION),
+                exchange_source_set_name_guidance(OPERATION),
             ))
         }
     };
@@ -208,6 +294,9 @@ struct StableInputs {
     config_sha256: String,
     local_config_sha256: Option<String>,
     declared: Vec<String>,
+    /// Наборы внешних обработок и отчётов: раннер готовит их к упаковке и в
+    /// базу не грузит, их шаг всегда пропущен.
+    external: Vec<String>,
 }
 
 fn capture_inputs(prepared: &PreparedSourceImport) -> Result<StableInputs, DomainResult> {
@@ -225,7 +314,7 @@ fn capture_inputs(prepared: &PreparedSourceImport) -> Result<StableInputs, Domai
     let local_config_sha256 = digest_optional_workspace_file(root, Path::new(LOCAL_CONFIG_NAME))
         .map_err(|error| reject(RefusalCode::InvalidState, error))?
         .map(|(digest, _)| digest);
-    let declared = declared_source_sets(&root.join(CONFIG_NAME))?;
+    let (declared, external) = declared_source_sets(&root.join(CONFIG_NAME))?;
     if let Some(source_set) = &prepared.arguments.source_set {
         if !declared.contains(source_set) {
             return Err(reject(
@@ -241,12 +330,14 @@ fn capture_inputs(prepared: &PreparedSourceImport) -> Result<StableInputs, Domai
         config_sha256,
         local_config_sha256,
         declared,
+        external,
     })
 }
 
-/// Имена наборов из `v8project.yaml` в объявленном порядке. Файл уже проверен
+/// Имена наборов из `v8project.yaml` в объявленном порядке и, отдельно, имена
+/// наборов внешних обработок и отчётов. Файл уже проверен
 /// как обычный файл рабочего пространства при взятии дайджеста.
-fn declared_source_sets(config: &Path) -> Result<Vec<String>, DomainResult> {
+fn declared_source_sets(config: &Path) -> Result<(Vec<String>, Vec<String>), DomainResult> {
     let text = std::fs::read_to_string(config)
         .map_err(|error| reject(RefusalCode::InvalidState, format!("{CONFIG_NAME}: {error}")))?;
     let document: serde_yaml::Value = serde_yaml::from_str(&text).map_err(|error| {
@@ -258,7 +349,20 @@ fn declared_source_sets(config: &Path) -> Result<Vec<String>, DomainResult> {
             ),
         )
     })?;
+    // Исполнение не повторяет preview раннера, поэтому проект EDT отклоняется
+    // до любого запуска раннера, а не по его плану.
+    if document
+        .get("format")
+        .and_then(serde_yaml::Value::as_str)
+        .is_some_and(|format| format.eq_ignore_ascii_case("EDT"))
+    {
+        return Err(reject(
+            RefusalCode::InvalidState,
+            format!("{CONFIG_NAME} declares EDT sources; push serves Designer sources only"),
+        ));
+    }
     let mut names = Vec::new();
+    let mut external = Vec::new();
     for entry in document
         .get("source-set")
         .and_then(serde_yaml::Value::as_sequence)
@@ -271,6 +375,12 @@ fn declared_source_sets(config: &Path) -> Result<Vec<String>, DomainResult> {
                 format!("{CONFIG_NAME} declares a source-set without a name"),
             ));
         };
+        if matches!(
+            entry.get("type").and_then(serde_yaml::Value::as_str),
+            Some("EXTERNAL_DATA_PROCESSORS" | "EXTERNAL_REPORTS")
+        ) {
+            external.push(name.to_string());
+        }
         names.push(name.to_string());
     }
     if names.is_empty() {
@@ -279,7 +389,7 @@ fn declared_source_sets(config: &Path) -> Result<Vec<String>, DomainResult> {
             format!("{CONFIG_NAME} declares no source-set; there is nothing to import"),
         ));
     }
-    Ok(names)
+    Ok((names, external))
 }
 
 fn execute_with_runner(
@@ -343,15 +453,12 @@ struct PlannedStep {
     /// `push` без `--no-apply` — `true`; у пропущенного `true` значит, что раннер
     /// применил загрузку, которую прежний `push` оставил непринятой.
     applied: bool,
+    /// Набор внешних обработок или отчётов: его шаг пропущен всегда, раннер
+    /// только готовит артефакты к упаковке.
+    external: bool,
 }
 
 impl PlannedStep {
-    /// Тот же набор в том же режиме: план исполнения сверяется с планом превью
-    /// без признака применения, которого у превью не бывает.
-    fn same_plan_as(&self, other: &Self) -> bool {
-        self.source_set == other.source_set && self.mode == other.mode
-    }
-
     /// Пропущенный набор, у которого раннер применил прежнюю загрузку: грузить
     /// было нечего, но конфигурация базы данных изменилась.
     fn applied_earlier_load(&self) -> bool {
@@ -364,7 +471,7 @@ impl PlannedStep {
     }
 }
 
-fn planned_steps(envelope: &Value) -> Result<Vec<PlannedStep>, DomainResult> {
+fn planned_steps(envelope: &Value, external: &[String]) -> Result<Vec<PlannedStep>, DomainResult> {
     let steps = envelope["data"]["steps"]
         .as_array()
         .filter(|steps| !steps.is_empty() && steps.len() <= STEPS_MAX)
@@ -378,7 +485,7 @@ fn planned_steps(envelope: &Value) -> Result<Vec<PlannedStep>, DomainResult> {
     for step in steps {
         let source_set = step["source_set"]
             .as_str()
-            .filter(|name| valid_source_set_name(name))
+            .filter(|name| valid_source_set_name_spelling(name))
             .ok_or_else(|| {
                 reject(
                     RefusalCode::InvalidResult,
@@ -418,10 +525,12 @@ fn planned_steps(envelope: &Value) -> Result<Vec<PlannedStep>, DomainResult> {
                 format!("v8-runner push reported a step without a boolean applied flag for `{source_set}`"),
             )
         })?;
+        let external = external.contains(&source_set);
         planned.push(PlannedStep {
             source_set,
             mode,
             applied,
+            external,
         });
     }
     Ok(planned)
@@ -441,7 +550,29 @@ fn execute_with_resolved_runner(
         Ok(inputs) => inputs,
         Err(result) => return result,
     };
-    let preview = match invoke_runner(prepared, tool, runner, &cancellation, true) {
+    if !prepared.dry_run {
+        // Исполнение не повторяет preview раннера: входы прочитаны один раз,
+        // а исполненный план сверяется с аргументами вызова. Только запись в
+        // файловую базу без согласия писать в базу другой копии сначала
+        // сверяется с превью: раннер предупреждает о такой базе уже в нём.
+        if super::v13_infobase_another_copy::needs_preview(
+            &prepared.context.workspace_root,
+            &prepared.call,
+        ) {
+            if let Ok(preview) = invoke_runner(prepared, &before, tool, runner, &cancellation, true)
+            {
+                if let Some(refusal) = super::v13_infobase_another_copy::refusal_for(
+                    OPERATION,
+                    &preview,
+                    &prepared.call,
+                ) {
+                    return refusal;
+                }
+            }
+        }
+        return apply(prepared, &before, tool, runner, &cancellation);
+    }
+    let preview = match invoke_runner(prepared, &before, tool, runner, &cancellation, true) {
         Ok(envelope) => envelope,
         Err(result) => return result,
     };
@@ -460,80 +591,88 @@ fn execute_with_resolved_runner(
         );
     }
 
-    if prepared.dry_run {
-        let nothing_planned = plan.iter().all(|step| step.mode == StepMode::Skipped);
-        let summary = if nothing_planned {
-            format!(
-                "push planned no load for {}: the runner found no changes against its memory of earlier exchanges; executing loads nothing and does not verify the infobase state; it compares the infobase generation only to apply a load that an earlier push of this working copy left unapplied, and only then changes the infobase",
-                subject_summary(&plan)
-            )
-        } else if prepared.arguments.force {
-            format!(
-                "push planned overwriting the infobase with {} without touching it yet; executing loads every set in full without checking the infobase generation, and changes made in the infobase since this working copy's last exchange are lost",
-                subject_summary(&plan)
-            )
-        } else {
-            let mut summary = format!(
-                "push planned importing {} without touching the infobase",
-                subject_summary(&plan)
-            );
-            let skipped_count = plan
-                .iter()
-                .filter(|step| step.mode == StepMode::Skipped)
-                .count();
-            if skipped_count > 0 {
-                summary.push_str(&format!(
-                    "; {skipped_count} of them skipped by the runner's memory and will not be loaded"
-                ));
-            }
-            summary
-        };
-        let mut result = DomainResult::success(summary);
-        result.warnings.extend(skipped_warning(&plan));
-        result.warnings.extend(overwrite_warning(prepared, &plan));
-        result.data = Some(json!({
-            "op": OPERATION,
-            "dryRun": true,
-            "plan": public_plan(prepared, &plan),
-            "providerDispatched": false,
-            "requiresPlatform": true,
-        }));
-
-        result.next.push(json!({
-            "tool": "unica.run",
-            "args": {
-                "op": OPERATION,
-                "args": public_arguments(prepared),
-                "dryRun": false,
-            },
-            "reason": if nothing_planned {
-                "execute with the current arguments; it loads nothing and does not verify the infobase state, but applies a load that an earlier push of this working copy left unapplied"
-            } else {
-                "execute with the current arguments"
-            }
-        }));
-        // Исполнение пустого плана ничего не загрузит. Полная загрузка нужна,
-        // только если базу могли изменить вне этой рабочей копии, поэтому она
-        // идёт второй и с условием.
-        if nothing_planned {
-            result.next.push(full_preview_hint(prepared));
+    let nothing_planned = plan.iter().all(|step| step.mode == StepMode::Skipped);
+    let summary = if nothing_planned {
+        format!(
+            "push planned no load for {}: the runner found no changes against its memory of earlier exchanges; executing loads nothing and does not verify the infobase state; it compares the infobase generation only to apply a load that an earlier push of this working copy left unapplied, and only then changes the infobase",
+            subject_summary(&plan)
+        )
+    } else if prepared.arguments.force {
+        format!(
+            "push planned overwriting the infobase with {} without touching it yet; executing loads every set in full without checking the infobase generation, and changes made in the infobase since this working copy's last exchange are lost",
+            subject_summary(&plan)
+        )
+    } else {
+        let mut summary = format!(
+            "push planned importing {} without touching the infobase",
+            subject_summary(&plan)
+        );
+        let skipped_count = plan
+            .iter()
+            .filter(|step| step.mode == StepMode::Skipped)
+            .count();
+        if skipped_count > 0 {
+            summary.push_str(&format!(
+                "; {skipped_count} of them skipped by the runner's memory and will not be loaded"
+            ));
         }
-        // Выход к своей базе идёт после исполнения: первый `next` превью —
-        // всегда исполнение этого же плана.
-        note_another_copy(&mut result, &preview);
-        return result;
+        summary
+    };
+    let mut result = DomainResult::success(summary);
+    result.warnings.extend(skipped_warning(&plan));
+    result.warnings.extend(overwrite_warning(prepared, &plan));
+    result.data = Some(json!({
+        "op": OPERATION,
+        "dryRun": true,
+        "plan": public_plan(prepared, &plan),
+        "providerDispatched": false,
+        "requiresPlatform": true,
+    }));
+
+    result.next.push(json!({
+        "tool": "unica.run",
+        "args": {
+            "op": OPERATION,
+            "args": public_arguments(prepared),
+            "dryRun": false,
+        },
+        "reason": if nothing_planned {
+            "execute with the current arguments; it loads nothing and does not verify the infobase state, but applies a load that an earlier push of this working copy left unapplied"
+        } else {
+            "execute with the current arguments"
+        }
+    }));
+    // Исполнение пустого плана ничего не загрузит. Полная загрузка нужна,
+    // только если базу могли изменить вне этой рабочей копии, поэтому она
+    // идёт второй и с условием.
+    if nothing_planned {
+        result.next.push(full_preview_hint(prepared));
     }
+    // Выход к своей базе идёт после исполнения: первый `next` превью —
+    // всегда исполнение этого же плана.
+    note_runner_warnings(&mut result, &preview);
+    result
+}
+
+/// Исполнение `push`: один вызов раннера по аргументам текущего вызова.
+fn apply(
+    prepared: &PreparedSourceImport,
+    inputs: &StableInputs,
+    tool: &BundledTool,
+    runner: &dyn ProcessRunner,
+    cancellation: &CancellationToken,
+) -> DomainResult {
     if cancellation.is_cancelled() {
         return reject(
             RefusalCode::Cancelled,
             "push cancelled before provider launch",
         );
     }
-    let applied = match invoke_runner(prepared, tool, runner, &cancellation, false) {
+    let applied = match invoke_runner(prepared, inputs, tool, runner, cancellation, false) {
         Ok(envelope) => envelope,
         Err(result) => return result,
     };
-    let performed = match planned_steps(&applied) {
+    let performed = match planned_steps(&applied, &inputs.external) {
         Ok(steps) => steps,
         Err(result) => return result,
     };
@@ -559,7 +698,7 @@ fn execute_with_resolved_runner(
         result
             .changed
             .extend(loaded_unapplied.into_iter().map(changed_entry));
-        note_another_copy(&mut result, &applied);
+        note_runner_warnings(&mut result, &applied);
         return result;
     }
     // Раннер запускает платформу, если какому-то набору есть что грузить или,
@@ -580,14 +719,9 @@ fn execute_with_resolved_runner(
             "v8-runner reported success without dispatching the platform",
         );
     }
-    let same_plan = performed.len() == plan.len()
-        && performed
-            .iter()
-            .zip(&plan)
-            .all(|(performed, planned)| performed.same_plan_as(planned));
-    if !same_plan {
-        // Иной состав или режим значит, что раннер импортировал не тот план,
-        // который одобрен: исходники или проектный файл сменились после превью.
+    if check_plan(prepared, inputs, &performed).is_err() {
+        // Иной состав или режим значит, что раннер импортировал не то, что
+        // просил вызов: проектный файл сменился после чтения входов.
         // Если при этом что-то загружено или применено, база уже изменена —
         // отказ говорит это прямо и называет наборы, чтобы следующий шаг не
         // исходил из прежнего состояния базы (#1265).
@@ -598,7 +732,7 @@ fn execute_with_resolved_runner(
         if changed.is_empty() {
             return reject(
                 RefusalCode::ConcurrentChange,
-                "push performed a different plan than previewed and loaded nothing: the sources changed between preview and apply; run dryRun: true again",
+                "push performed a different plan than the call requested and loaded nothing: v8project.yaml changed during the call; run dryRun: true again",
             );
         }
         let names: Vec<&str> = changed
@@ -608,19 +742,20 @@ fn execute_with_resolved_runner(
         let mut result = reject(
             RefusalCode::ConcurrentChange,
             format!(
-                "push performed a different plan than previewed and already loaded {} into the infobase: the infobase configuration was changed and applied; the sources changed between preview and apply; run dryRun: true again before relying on the infobase state",
+                "push performed a different plan than the call requested and already loaded {} into the infobase: the infobase configuration was changed and applied; v8project.yaml changed during the call; run dryRun: true again before relying on the infobase state",
                 names.join(", ")
             ),
         );
         result
             .changed
             .extend(changed.into_iter().map(changed_entry));
-        note_another_copy(&mut result, &applied);
+        note_runner_warnings(&mut result, &applied);
         return result;
     }
     if !anything_changed {
-        let mut result = nothing_loaded(prepared, &plan, &applied, dispatched);
-        note_another_copy(&mut result, &applied);
+        let mut result = nothing_loaded(prepared, &performed, &applied, dispatched);
+        note_runner_warnings(&mut result, &applied);
+        super::v13_infobase_sessions::note_terminated(&mut result, &applied);
         return result;
     }
     // **Улику о состоянии базы Unica не подделывает.** База живёт за
@@ -690,8 +825,11 @@ fn execute_with_resolved_runner(
     if let Some(warning) = skipped_warning(&performed) {
         result.warnings.push(warning);
     }
-    result.warnings.extend(overwrite_warning(prepared, &plan));
-    note_another_copy(&mut result, &applied);
+    result
+        .warnings
+        .extend(overwrite_warning(prepared, &performed));
+    note_runner_warnings(&mut result, &applied);
+    super::v13_infobase_sessions::note_terminated(&mut result, &applied);
 
     result
 }
@@ -721,7 +859,7 @@ const SKIPPED_WARNING_CODE: &str = "infobase_state_unverified";
 fn skipped_warning(plan: &[PlannedStep]) -> Option<Value> {
     let skipped: Vec<&str> = plan
         .iter()
-        .filter(|step| !step.changed_infobase())
+        .filter(|step| !step.changed_infobase() && !step.external)
         .map(|step| step.source_set.as_str())
         .collect();
     (!skipped.is_empty()).then(|| {
@@ -872,7 +1010,18 @@ fn validate_preview(
             "v8-runner preview did not prove that Designer was not dispatched",
         ));
     }
-    let plan = planned_steps(envelope)?;
+    let plan = planned_steps(envelope, &inputs.external)?;
+    check_plan(prepared, inputs, &plan)?;
+    Ok(plan)
+}
+
+/// План превью или исполнения называет ровно запрошенные наборы, а `full`
+/// и `force:true` — полный режим каждого из них.
+fn check_plan(
+    prepared: &PreparedSourceImport,
+    inputs: &StableInputs,
+    plan: &[PlannedStep],
+) -> Result<(), DomainResult> {
     let expected: Vec<&str> = match &prepared.arguments.source_set {
         Some(source_set) => vec![source_set.as_str()],
         None => inputs.declared.iter().map(String::as_str).collect(),
@@ -885,18 +1034,21 @@ fn validate_preview(
         ));
     }
     if (prepared.arguments.full_rebuild || prepared.arguments.force)
-        && plan.iter().any(|step| step.mode != StepMode::Full)
+        && plan
+            .iter()
+            .any(|step| step.mode != StepMode::Full && !step.external)
     {
         return Err(reject(
             RefusalCode::InvalidResult,
             "v8-runner preview planned a partial import despite fullRebuild or force",
         ));
     }
-    Ok(plan)
+    Ok(())
 }
 
 fn invoke_runner(
     prepared: &PreparedSourceImport,
+    inputs: &StableInputs,
     tool: &BundledTool,
     runner: &dyn ProcessRunner,
     cancellation: &CancellationToken,
@@ -933,9 +1085,22 @@ fn invoke_runner(
     }
     if dry_run {
         args.push("--dry-run".to_string());
+    } else if super::v13_infobase_sessions::terminates_sessions(&prepared.call) {
+        // Только по согласию человека (INV.RUNTIME.INFOBASE-SESSIONS-QUESTION).
+        args.extend(["--sessions".to_string(), "force".to_string()]);
     }
-    let output = runner
-        .run_staged(&ProcessCommand {
+    if !dry_run && super::v13_infobase_sessions::restarts_server(&prepared.call) {
+        super::v13_infobase_sessions::restart_server(
+            &prepared.context.workspace_root.join(CONFIG_NAME),
+            &prepared.context.workspace_root,
+            tool,
+            runner,
+            cancellation,
+        )?;
+    }
+    let output = super::runner_progress::run(
+        runner,
+        ProcessCommand {
             program: tool.program.clone(),
             args,
             cwd: prepared.context.workspace_root.clone(),
@@ -950,16 +1115,24 @@ fn invoke_runner(
             } else {
                 cancellation.protect_process_on_spawn()
             },
-        })
-        .map_err(|error| {
-            runner_start_rejection(Some(OPERATION.to_string()), &error, &tool.program)
-        })?;
+        },
+        !dry_run,
+    )
+    .map_err(|error| runner_start_rejection(Some(OPERATION.to_string()), &error, &tool.program))?;
     parse_runner_output(output).map_err(|(rejection, envelope)| {
-        let mut result = exchange_refusal(prepared, rejection, &envelope["error"]);
-        note_unapplied_load(prepared, &mut result, &envelope);
-        note_another_copy(&mut result, &envelope);
+        let mut result = exchange_refusal(prepared, inputs, rejection, &envelope["error"]);
+        note_unapplied_load(prepared, inputs, &mut result, &envelope);
+        note_runner_warnings(&mut result, &envelope);
         result
     })
+}
+
+fn selected_source_set(prepared: &PreparedSourceImport, inputs: &StableInputs, name: &str) -> bool {
+    valid_source_set_name_spelling(name)
+        && match prepared.arguments.source_set.as_deref() {
+            Some(selected) => selected == name,
+            None => inputs.declared.iter().any(|declared| declared == name),
+        }
 }
 
 /// Отказ `push`, у которого не удалось применение к конфигурации базы данных
@@ -973,6 +1146,7 @@ fn invoke_runner(
 /// из выбора вызова.
 fn note_unapplied_load(
     prepared: &PreparedSourceImport,
+    inputs: &StableInputs,
     result: &mut DomainResult,
     envelope: &Value,
 ) {
@@ -982,14 +1156,7 @@ fn note_unapplied_load(
     }
     let Some(source_set) = error["next"]["source_set"]
         .as_str()
-        .filter(|name| valid_source_set_name(name))
-        .filter(|name| {
-            prepared
-                .arguments
-                .source_set
-                .as_deref()
-                .is_none_or(|selected| selected == *name)
-        })
+        .filter(|name| selected_source_set(prepared, inputs, name))
     else {
         return;
     };
@@ -1050,25 +1217,35 @@ fn note_unapplied_load(
     }));
 }
 
-/// Отказ обмена с базой: `non_fast_forward` — база ушла вперёд записанного
-/// поколения, `no_memory` — памяти рабочей копии о базе нет.
+/// Отказ обмена с базой: база ушла вперёд записанного поколения или памяти
+/// рабочей копии о базе нет ([`BaseDivergence`]).
 ///
 /// Выбор за тем, кто знает, чья правка верна, поэтому отказ ничего не
 /// перезаписывает сам и называет оба выхода превью: выгрузить базу в набор
 /// (`pull`) или перезаписать базу набором (`push` с `force:true`). Поколения
 /// базы и записи идут в `data` так, как их назвал раннер.
+///
+/// Исполняемый `push` с известным набором несёт ещё и вопрос человеку
+/// ([`HumanChoice`]): дверь, которая умеет спросить в ходе вызова, задаёт его
+/// и исполняет выбранный вызов; наружу вопрос не идёт. Превью не спрашивает:
+/// ответ превью ничего не меняет, а выбор исполнял бы изменение.
 fn exchange_refusal(
     prepared: &PreparedSourceImport,
+    inputs: &StableInputs,
     rejection: DomainResult,
     error: &Value,
 ) -> DomainResult {
-    let Some(code @ ("non_fast_forward" | "no_memory")) = error["code"].as_str() else {
+    let Some(divergence) = error["code"]
+        .as_str()
+        .and_then(BaseDivergence::from_runner_code)
+    else {
         return rejection;
     };
+    let code = divergence.runner_code();
     debug_assert_eq!(rejection.diagnostics[0]["code"], "invalid_state");
     let source_set = error["next"]["source_set"]
         .as_str()
-        .filter(|name| valid_source_set_name(name))
+        .filter(|name| selected_source_set(prepared, inputs, name))
         .map(str::to_owned)
         .or_else(|| prepared.arguments.source_set.clone());
     let mut data = json!({"op": OPERATION, "runnerCode": code});
@@ -1090,13 +1267,13 @@ fn exchange_refusal(
         || "the selected source sets".to_string(),
         |set| format!("source set `{set}`"),
     );
-    let message = if code == "non_fast_forward" {
+    let message = if divergence == BaseDivergence::MovedAhead {
         format!(
             "push loaded nothing: the infobase moved ahead of this working copy's record of the last exchange for {subject} (its configuration generation differs from the recorded one; both are in data), so loading would overwrite changes made in the infobase. Choose: pull the infobase into the source set, or overwrite the infobase with push force:true"
         )
     } else {
         format!(
-            "push loaded nothing: this working copy has no memory of the infobase for {subject}, so nothing proves that the sources derive from its state. Choose: pull the infobase into the source set, or overwrite the infobase with push force:true"
+            "push loaded nothing: this working copy has no memory of the infobase for {subject} — the runner does not carry over what it remembered before an upgrade, or this copy has never exchanged with this infobase — so nothing proves that the sources derive from its state. Next: pull the infobase into the source set in full once (preview it first; uncommitted work in the set is asked about), then push as usual. Only if the sources, not the infobase, hold the right state: overwrite the infobase with push force:true"
         )
     };
     let mut rejection =
@@ -1122,7 +1299,59 @@ fn exchange_refusal(
         "args": {"op": OPERATION, "args": push_args, "dryRun": true},
         "reason": "if the sources hold the right state: preview push with force:true, which loads every set in full and overwrites the infobase; changes made in the infobase since this working copy's last exchange are lost"
     }));
+    if let (false, Some(source_set)) = (prepared.dry_run, &source_set) {
+        let choice = base_divergence_choice(source_set, push_args, pull_args);
+        rejection.human_choice = Some(Box::new(choice));
+    }
     rejection
+}
+
+/// Вопрос человеку на расхождение базы и набора. Надписи вопроса и вариантов
+/// согласованы и закреплены тестом: путей проекта и команд раннера в них нет.
+/// Выбор исполняется отдельным вызовом: `push` с `force:true` или полный
+/// `pull` того же набора. Адаптер раннера 0.15 обслуживает только базу
+/// `infobases.origin`, поэтому вопрос называет её.
+fn base_divergence_choice(source_set: &str, push_args: Value, pull_args: Value) -> HumanChoice {
+    let call = |op: &str, args: Value| {
+        let mut call = Map::new();
+        call.insert("op".to_string(), json!(op));
+        call.insert("args".to_string(), args);
+        call.insert("dryRun".to_string(), Value::Bool(false));
+        call
+    };
+    HumanChoice {
+        code: "source.base_divergence".to_string(),
+        question: format!("База «{INFOBASE_NAME}» и исходники набора «{source_set}» разошлись."),
+        data: Some(json!({"infobase": INFOBASE_NAME, "sourceSet": source_set})),
+        options: vec![
+            HumanChoiceOption {
+                id: "overwrite".to_string(),
+                title: "Перезаписать базу".to_string(),
+                description: "изменения, сделанные в базе, пропадут".to_string(),
+                tool: "unica.run".to_string(),
+                // Выбор «Перезаписать базу» и есть согласие на перезапись:
+                // второй вопрос тот же вызов не задаёт.
+                arguments: push_force_confirmation(
+                    &[source_set.to_string()],
+                    &call(OPERATION, push_args),
+                )
+                .options
+                .remove(0)
+                .arguments,
+                then: Vec::new(),
+            },
+            HumanChoiceOption {
+                id: "pull".to_string(),
+                title: "Перезаписать исходники".to_string(),
+                description: "несохранённые правки файлов пропадут".to_string(),
+                tool: "unica.run".to_string(),
+                arguments: call("pull", pull_args),
+                then: Vec::new(),
+            },
+        ],
+        cancel_description: None,
+        proceeds_unasked: false,
+    }
 }
 
 fn parse_runner_output(output: ProcessOutput) -> Result<Value, (DomainResult, Value)> {
@@ -1177,7 +1406,15 @@ fn parse_runner_output(output: ProcessOutput) -> Result<Value, (DomainResult, Va
             .map(redactor)
             .unwrap_or_else(|| "v8-runner failed without a typed message".to_string());
         return Err((
-            runner_rejection(Some(OPERATION.to_string()), code, message),
+            runner_envelope_refusal(
+                runner_rejection(
+                    Some(OPERATION.to_string()),
+                    code,
+                    envelope["error"]["layer"].as_str(),
+                    message,
+                ),
+                &envelope,
+            ),
             envelope,
         ));
     }
@@ -1233,6 +1470,7 @@ pub(super) mod tests {
     use super::*;
     use std::fs;
     use std::sync::Mutex;
+    use unica_execution_contract::invocation::without_confirmation;
     use unica_refusal::Outcome;
 
     struct SequenceRunner {
@@ -1301,6 +1539,7 @@ pub(super) mod tests {
         dry_run: bool,
     ) -> PreparedSourceImport {
         PreparedSourceImport {
+            call: super::super::v13_infobase_another_copy::with_consent(&Map::new()),
             arguments: ImportArguments {
                 source_set: source_set.map(str::to_string),
                 full_rebuild,
@@ -1358,6 +1597,53 @@ pub(super) mod tests {
         json!("full")
     }
 
+    /// Набор внешних обработок раннер 0.17 только готовит к упаковке: его шаг
+    /// пропущен и при полной загрузке, и это не частичный импорт и не пропуск
+    /// по памяти раннера.
+    #[test]
+    fn an_external_set_is_skipped_even_by_a_full_push() {
+        let root = workspace();
+        let config = root.path().join(CONFIG_NAME);
+        let text = fs::read_to_string(&config).unwrap();
+        fs::write(
+            &config,
+            format!(
+                "{text}  - name: tools
+    type: EXTERNAL_DATA_PROCESSORS
+    path: tools
+"
+            ),
+        )
+        .unwrap();
+        let request = prepared(root.path(), None, true, true);
+        let inputs = capture_inputs(&request).unwrap();
+        let preview = envelope(
+            &[
+                ("main", full()),
+                ("ext-sales", full()),
+                ("tools", json!("skipped")),
+            ],
+            false,
+        );
+        let plan = validate_preview(&request, &inputs, &preview).unwrap();
+        assert!(plan
+            .iter()
+            .any(|step| step.source_set == "tools" && step.external));
+        assert_eq!(skipped_warning(&plan), None);
+
+        // Набор конфигурации, пропущенный при полной загрузке, — по-прежнему
+        // негодный план.
+        let partial_plan = envelope(
+            &[
+                ("main", json!("skipped")),
+                ("ext-sales", full()),
+                ("tools", json!("skipped")),
+            ],
+            false,
+        );
+        assert!(validate_preview(&request, &inputs, &partial_plan).is_err());
+    }
+
     fn partial(files: u64) -> Value {
         json!({"partial": {"file_count": files}})
     }
@@ -1370,6 +1656,51 @@ pub(super) mod tests {
             &tool(root),
             "0.9.0",
         )
+    }
+
+    /// Перед вызовом раннера рабочая копия подготовлена: приватной копии
+    /// конфигурации прежних версий Unica нет, а раннер читает конфигурацию
+    /// проекта на месте по `--config`.
+    /// rule: INV.RUNTIME.PLATFORM-LINE
+    #[test]
+    fn the_runner_reads_the_project_config_once_the_former_copy_is_gone() {
+        let root = workspace();
+        let former = root.path().join(".build/unica/runner-project");
+        fs::create_dir_all(&former).unwrap();
+        fs::write(former.join(LOCAL_CONFIG_NAME), "password: secret\n").unwrap();
+        let runner = SequenceRunner::new(vec![process(json!({}), false)]);
+        let prepared = prepared(root.path(), None, false, true);
+        let result = super::super::runner::with_prepared_working_copy(
+            root.path(),
+            OPERATION,
+            CancellationToken::new(),
+            |cancellation| {
+                execute_with_resolved_runner(
+                    &prepared,
+                    &runner,
+                    cancellation,
+                    &tool(root.path()),
+                    "0.9.0",
+                )
+            },
+        );
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|warning| warning["code"] == "platform_line_written"),
+            "{result:?}"
+        );
+        assert!(!former.exists());
+        let args = runner.calls.lock().unwrap()[0].args.clone();
+        let config = args.iter().position(|arg| arg == "--config").unwrap() + 1;
+        assert_eq!(
+            unica_workspace::paths::normalize_path_identity(Path::new(&args[config])).unwrap(),
+            unica_workspace::paths::normalize_path_identity(&root.path().join(CONFIG_NAME))
+                .unwrap()
+        );
+        let local = fs::read_to_string(root.path().join(LOCAL_CONFIG_NAME)).unwrap();
+        assert!(local.contains("version: sources"), "{local}");
     }
 
     /// Без `force` push идёт под защитой раннера: память и поколение базы
@@ -1409,9 +1740,6 @@ pub(super) mod tests {
         preview.arguments.force = true;
         let result = run(root.path(), &preview, &runner);
         assert!(result.ok, "{result:?}");
-        assert!(runner
-            .joined_args(0)
-            .ends_with("--json-message push --force --dry-run"));
         let plan = &result.data.as_ref().unwrap()["plan"];
         assert_eq!(plan["force"], true);
         assert_eq!(plan["generationProtection"], false);
@@ -1434,22 +1762,16 @@ pub(super) mod tests {
             "{result:?}"
         );
 
-        let runner = SequenceRunner::new(vec![
-            process(
-                envelope(&[("main", full()), ("ext-sales", full())], false),
-                true,
-            ),
-            process(
-                envelope(&[("main", full()), ("ext-sales", full())], true),
-                true,
-            ),
-        ]);
+        let runner = SequenceRunner::new(vec![process(
+            envelope(&[("main", full()), ("ext-sales", full())], true),
+            true,
+        )]);
         let mut apply = prepared(root.path(), None, false, false);
         apply.arguments.force = true;
         let result = run(root.path(), &apply, &runner);
         assert!(result.ok, "{result:?}");
         assert!(runner
-            .joined_args(1)
+            .joined_args(0)
             .ends_with("--json-message push --force"));
         let data = result.data.as_ref().unwrap();
         assert_eq!(data["force"], true);
@@ -1591,7 +1913,8 @@ pub(super) mod tests {
 
     #[test]
     fn preview_accepts_cyrillic_and_legacy_ascii_source_set_from_public_run_request() {
-        for name in ["Доработки", "1foo"] {
+        for name in ["Доработки", "1foo", "ДемонстрационноеРасширениеПримера1"]
+        {
             let root = workspace();
             let config = root.path().join(CONFIG_NAME);
             let yaml = fs::read_to_string(&config)
@@ -1619,6 +1942,38 @@ pub(super) mod tests {
                 .ends_with(&format!("push {name} --dry-run")));
             assert!(result.changed.is_empty());
         }
+    }
+
+    #[test]
+    fn push_keeps_the_long_declared_name_in_the_applied_receipt() {
+        let name = "ДемонстрационноеРасширениеПримера1";
+        let root = workspace();
+        let config = root.path().join(CONFIG_NAME);
+        let yaml = fs::read_to_string(&config)
+            .unwrap()
+            .replace("ext-sales", name);
+        fs::write(config, yaml).unwrap();
+        let runner = SequenceRunner::new(vec![process(envelope(&[(name, full())], true), true)]);
+        let result = run(
+            root.path(),
+            &prepared(root.path(), Some(name), false, false),
+            &runner,
+        );
+        assert!(result.ok, "{result:?}");
+        assert_eq!(result.data.unwrap()["steps"][0]["sourceSet"], name);
+        assert_eq!(result.changed[0]["sourceSet"], name);
+        assert!(runner.joined_args(0).ends_with(&format!("push {name}")));
+
+        let unknown = format!("{name}0");
+        let runner = SequenceRunner::new(Vec::new());
+        let result = run(
+            root.path(),
+            &prepared(root.path(), Some(&unknown), false, true),
+            &runner,
+        );
+        assert_eq!(result.diagnostics[0]["code"], "bad_value");
+        assert!(result.summary.contains("not declared in v8project.yaml"));
+        assert_eq!(runner.call_count(), 0);
     }
 
     #[test]
@@ -1707,10 +2062,7 @@ pub(super) mod tests {
     fn direct_apply_checks_its_plan_and_attributes_the_infobase_state_to_the_provider() {
         let root = workspace();
         let plan = [("main", full()), ("ext-sales", partial(3))];
-        let runner = SequenceRunner::new(vec![
-            process(envelope(&plan, false), true),
-            process(envelope(&plan, true), true),
-        ]);
+        let runner = SequenceRunner::new(vec![process(envelope(&plan, true), true)]);
 
         let result = run(
             root.path(),
@@ -1719,9 +2071,8 @@ pub(super) mod tests {
         );
 
         assert!(result.ok, "{result:?}");
-        assert_eq!(runner.call_count(), 2);
-        assert!(runner.joined_args(0).ends_with("--dry-run"));
-        assert!(runner.joined_args(1).ends_with("--json-message push"));
+        assert_eq!(runner.call_count(), 1);
+        assert!(runner.joined_args(0).ends_with("--json-message push"));
         let data = result.data.as_ref().unwrap();
         assert_eq!(data["providerDispatched"], true);
         assert_eq!(data["steps"][1]["mode"], "partial");
@@ -1771,10 +2122,7 @@ pub(super) mod tests {
     fn apply_where_the_runner_skipped_every_set_names_the_infobase_state_unverified() {
         let root = workspace();
         let sets = ["main", "ext-sales"];
-        let runner = SequenceRunner::new(vec![
-            process(skipped_envelope(&sets), true),
-            process(skipped_envelope(&sets), true),
-        ]);
+        let runner = SequenceRunner::new(vec![process(skipped_envelope(&sets), true)]);
 
         let result = run(
             root.path(),
@@ -1783,7 +2131,7 @@ pub(super) mod tests {
         );
 
         assert!(result.ok, "{result:?}");
-        assert_eq!(runner.call_count(), 2);
+        assert_eq!(runner.call_count(), 1);
         assert_eq!(
             result.summary,
             "push loaded nothing into the infobase for 2 source sets: the runner found no changes against its memory of earlier exchanges and, loading nothing, did not compare the infobase generation; the infobase state was not verified"
@@ -1858,23 +2206,40 @@ pub(super) mod tests {
             .starts_with("only if"));
     }
 
+    /// Исполнение не запускает preview раннера: проект EDT отклоняется до
+    /// любого вызова раннера, и база не трогается.
     /// rule: INV.WIRE.SOURCE-IMPORT-APPLIES-THE-PREVIEWED-MODES
     #[test]
-    fn apply_that_skips_a_previewed_load_is_a_concurrent_change() {
+    fn an_edt_project_is_refused_before_any_runner_call() {
+        let root = workspace();
+        let config = root.path().join(CONFIG_NAME);
+        let text = fs::read_to_string(&config).unwrap();
+        assert!(text.contains("format: DESIGNER"), "{text}");
+        fs::write(&config, text.replace("format: DESIGNER", "format: EDT")).unwrap();
+        for dry_run in [true, false] {
+            let runner = SequenceRunner::new(vec![]);
+            let result = run(
+                root.path(),
+                &prepared(root.path(), None, false, dry_run),
+                &runner,
+            );
+            assert_eq!(runner.call_count(), 0, "{dry_run}");
+            assert_eq!(result.diagnostics[0]["code"], "invalid_state", "{result:?}");
+            assert!(result.summary.contains("EDT"), "{result:?}");
+        }
+    }
+
+    /// `force:true` требует полной загрузки каждого набора: пропуск под ним —
+    /// не тот план, но база не тронута.
+    /// rule: INV.WIRE.SOURCE-IMPORT-APPLIES-THE-PREVIEWED-MODES
+    #[test]
+    fn apply_that_skips_a_set_under_force_is_a_concurrent_change() {
         let root = workspace();
         let sets = ["main", "ext-sales"];
-        let runner = SequenceRunner::new(vec![
-            process(
-                envelope(&[("main", full()), ("ext-sales", partial(3))], false),
-                true,
-            ),
-            process(skipped_envelope(&sets), true),
-        ]);
-        let result = run(
-            root.path(),
-            &prepared(root.path(), None, false, false),
-            &runner,
-        );
+        let runner = SequenceRunner::new(vec![process(skipped_envelope(&sets), true)]);
+        let mut apply = prepared(root.path(), None, false, false);
+        apply.arguments.force = true;
+        let result = run(root.path(), &apply, &runner);
         assert_eq!(
             result.diagnostics[0]["code"], "concurrent_change",
             "{result:?}"
@@ -1886,26 +2251,20 @@ pub(super) mod tests {
         assert!(result.changed.is_empty(), "{result:?}");
     }
 
-    /// Обратная гонка: превью пропустило все наборы, а исполнение
-    /// загрузило. База уже изменена — отказ говорит это и называет наборы,
-    /// чтобы следующий шаг не исходил из прежнего состояния базы.
+    /// Частичная загрузка под `force:true` — не тот план, а база уже
+    /// изменена: отказ говорит это и называет наборы, чтобы следующий шаг
+    /// не исходил из прежнего состояния базы.
     /// rule: INV.WIRE.SOURCE-IMPORT-APPLIES-THE-PREVIEWED-MODES
     #[test]
-    fn apply_that_loads_a_previewed_skip_names_the_changed_infobase() {
+    fn apply_that_loads_partially_under_force_names_the_changed_infobase() {
         let root = workspace();
-        let sets = ["main", "ext-sales"];
-        let runner = SequenceRunner::new(vec![
-            process(skipped_envelope(&sets), true),
-            process(
-                envelope(&[("main", partial(2)), ("ext-sales", skipped())], true),
-                true,
-            ),
-        ]);
-        let result = run(
-            root.path(),
-            &prepared(root.path(), None, false, false),
-            &runner,
-        );
+        let runner = SequenceRunner::new(vec![process(
+            envelope(&[("main", partial(2)), ("ext-sales", skipped())], true),
+            true,
+        )]);
+        let mut apply = prepared(root.path(), None, false, false);
+        apply.arguments.force = true;
+        let result = run(root.path(), &apply, &runner);
         assert!(!result.ok);
         assert_eq!(
             result.diagnostics[0]["code"], "concurrent_change",
@@ -1928,10 +2287,7 @@ pub(super) mod tests {
     fn apply_names_only_loaded_sets_as_changed_and_the_skipped_ones_as_unverified() {
         let root = workspace();
         let plan = [("main", full()), ("ext-sales", skipped())];
-        let runner = SequenceRunner::new(vec![
-            process(envelope(&plan, false), true),
-            process(envelope(&plan, true), true),
-        ]);
+        let runner = SequenceRunner::new(vec![process(envelope(&plan, true), true)]);
 
         let result = run(
             root.path(),
@@ -1964,6 +2320,25 @@ pub(super) mod tests {
         serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
     }
 
+    /// Конверт раннера 0.17 (`tests/fixtures/v8_runner_017`).
+    fn captured_017(name: &str) -> Value {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/v8_runner_017")
+            .join(name);
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    }
+
+    /// Отказ без памяти о базе в чужой рабочей копии, снятый на 0.15.1, под
+    /// кодом раннера 0.17: конверт 5 переименовал `no_memory` в
+    /// `untracked_base`, не меняя ни условий, ни остального конверта.
+    fn untracked_015(name: &str) -> Value {
+        let mut envelope = captured(name);
+        assert_eq!(envelope["error"]["code"], "no_memory", "{name}");
+        envelope["error"]["code"] = json!("untracked_base");
+        envelope["error"]["kind"] = json!("untracked_base");
+        envelope
+    }
+
     /// Конверт раннера 0.14.0 (`tests/fixtures/v8_runner_014`): только отказы
     /// до шагов, форма которых в 0.15 не менялась; на 0.15.1 вживую не сняты.
     fn captured_014(name: &str) -> Value {
@@ -1980,10 +2355,7 @@ pub(super) mod tests {
     #[test]
     fn captured_runner_skip_is_answered_as_an_unverified_infobase_state() {
         let root = workspace();
-        let runner = SequenceRunner::new(vec![
-            process(captured("push-skipped-preview.json"), true),
-            process(captured("push-skipped-apply.json"), true),
-        ]);
+        let runner = SequenceRunner::new(vec![process(captured("push-skipped-apply.json"), true)]);
         let result = run(
             root.path(),
             &prepared(root.path(), Some("main"), false, false),
@@ -2007,10 +2379,7 @@ pub(super) mod tests {
             .as_object_mut()
             .unwrap()
             .remove("provider_dispatched");
-        let runner = SequenceRunner::new(vec![
-            process(captured("push-skipped-preview.json"), true),
-            process(apply, true),
-        ]);
+        let runner = SequenceRunner::new(vec![process(apply, true)]);
         let result = run(
             root.path(),
             &prepared(root.path(), Some("main"), false, false),
@@ -2030,16 +2399,16 @@ pub(super) mod tests {
     /// (`tests/fixtures/v8_runner_014/README.md`). Создание собрало базу
     /// с основной конфигурацией и записало память о наборе: первый `push` без
     /// правок ничего не грузит и честно называет состояние базы непроверенным,
-    /// а `push` после правки грузит набор без отказа `no_memory`. Записи
+    /// а `push` после правки грузит набор без отказа `untracked_base`. Записи
     /// поколения до этой загрузки нет, и ответ не выдаёт её за сверенную.
-    /// rule: INV.WIRE.INFOBASE-CREATE-ONLY-CREATES-AN-ABSENT-ONE
+    /// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
     #[test]
     fn captured_first_pushes_after_create_skip_the_assembled_set_and_load_an_edit() {
         let root = workspace();
-        let runner = SequenceRunner::new(vec![
-            process(captured("push-after-create-preview.json"), true),
-            process(captured("push-after-create-apply.json"), true),
-        ]);
+        let runner = SequenceRunner::new(vec![process(
+            captured("push-after-create-apply.json"),
+            true,
+        )]);
         let result = run(
             root.path(),
             &prepared(root.path(), Some("main"), false, false),
@@ -2053,17 +2422,15 @@ pub(super) mod tests {
         assert!(result.changed.is_empty(), "{result:?}");
         assert_eq!(result.warnings[0]["code"], "infobase_state_unverified");
 
-        let runner = SequenceRunner::new(vec![
-            process(captured("push-after-edit-preview.json"), true),
-            process(captured("push-after-edit-apply.json"), true),
-        ]);
+        let runner =
+            SequenceRunner::new(vec![process(captured("push-after-edit-apply.json"), true)]);
         let result = run(
             root.path(),
             &prepared(root.path(), Some("main"), false, false),
             &runner,
         );
         assert!(result.ok, "{result:?}");
-        assert!(!runner.joined_args(1).contains("--force"));
+        assert!(!runner.joined_args(0).contains("--force"));
         let data = result.data.as_ref().unwrap();
         assert_eq!(data["force"], false);
         assert_eq!(data["providerDispatched"], true);
@@ -2089,10 +2456,7 @@ pub(super) mod tests {
         let plan = [("main", full()), ("ext-sales", skipped())];
         let mut undispatched = envelope(&plan, false);
         undispatched["data"]["steps"][0]["applied"] = json!(true);
-        let runner = SequenceRunner::new(vec![
-            process(envelope(&plan, false), true),
-            process(undispatched, true),
-        ]);
+        let runner = SequenceRunner::new(vec![process(undispatched, true)]);
         let result = run(
             root.path(),
             &prepared(root.path(), None, false, false),
@@ -2108,33 +2472,35 @@ pub(super) mod tests {
             .contains("without dispatching the platform"));
     }
 
+    /// Исполнение не повторяет preview: план, который раннер исполнил,
+    /// сверяется с аргументами вызова. Лишний набор — не тот план, и база
+    /// уже изменена: отказ называет загруженные наборы.
     /// rule: INV.WIRE.SOURCE-IMPORT-APPLIES-THE-PREVIEWED-MODES
     #[test]
-    fn apply_refuses_a_plan_that_changed_during_execution() {
+    fn apply_refuses_a_plan_for_other_source_sets_than_requested() {
         let root = workspace();
-        let plan = [("main", full()), ("ext-sales", partial(3))];
-        // После внутреннего preview этого вызова раннер выбрал
-        // полный режим там, где план был частичным.
-        let runner = SequenceRunner::new(vec![
-            process(envelope(&plan, false), true),
-            process(
-                envelope(&[("main", full()), ("ext-sales", full())], true),
-                true,
-            ),
-        ]);
+        let runner = SequenceRunner::new(vec![process(
+            envelope(&[("main", full()), ("ext-sales", full())], true),
+            true,
+        )]);
         let result = run(
             root.path(),
-            &prepared(root.path(), None, false, false),
+            &prepared(root.path(), Some("main"), false, false),
             &runner,
         );
+        assert_eq!(runner.call_count(), 1);
+        assert!(!runner.joined_args(0).contains("--dry-run"));
         assert_eq!(
             result.diagnostics[0]["code"], "concurrent_change",
             "{result:?}"
         );
-        assert!(result.diagnostics[0]["message"]
-            .as_str()
-            .unwrap()
-            .contains("sources changed between preview and apply"));
+        let message = result.diagnostics[0]["message"].as_str().unwrap();
+        assert!(
+            message.contains("different plan than the call requested")
+                && message.contains("already loaded main, ext-sales"),
+            "{message}"
+        );
+        assert_eq!(result.changed.len(), 2, "{result:?}");
     }
 
     /// rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
@@ -2163,7 +2529,7 @@ pub(super) mod tests {
             ("workspace_busy", "concurrent_change", Outcome::RetryAsIs),
             ("infobase_busy", "concurrent_change", Outcome::RetryAsIs),
             ("non_fast_forward", "invalid_state", Outcome::NeedsHuman),
-            ("no_memory", "invalid_state", Outcome::NeedsHuman),
+            ("untracked_base", "invalid_state", Outcome::NeedsHuman),
             ("invalid_argument", "bad_value", Outcome::FixCall),
         ] {
             let runner = SequenceRunner::new(vec![process(failure(code), false)]);
@@ -2187,16 +2553,16 @@ pub(super) mod tests {
     #[test]
     fn captured_exchange_refusals_name_both_ways_out_and_the_generations() {
         let root = workspace();
-        let runner = SequenceRunner::new(vec![
-            process(captured("push-full-preview.json"), true),
-            process(captured("push-non-fast-forward-apply.json"), false),
-        ]);
+        let runner = SequenceRunner::new(vec![process(
+            captured("push-non-fast-forward-apply.json"),
+            false,
+        )]);
         let result = run(
             root.path(),
             &prepared(root.path(), Some("main"), true, false),
             &runner,
         );
-        assert!(runner.joined_args(1).ends_with("push main --full"));
+        assert!(runner.joined_args(0).ends_with("push main --full"));
         assert_eq!(result.diagnostics[0]["code"], "invalid_state", "{result:?}");
         assert_eq!(result.diagnostics[0]["outcome"], "needsHuman");
         let message = result.diagnostics[0]["message"].as_str().unwrap();
@@ -2236,7 +2602,7 @@ pub(super) mod tests {
 
         // Превью без памяти о базе отказывает тем же родом и до запуска платформы.
         let runner = SequenceRunner::new(vec![process(
-            captured("push-no-memory-preview.json"),
+            captured_017("push-untracked-base-preview.json"),
             false,
         )]);
         let result = run(
@@ -2247,7 +2613,7 @@ pub(super) mod tests {
         assert_eq!(runner.call_count(), 1);
         assert_eq!(result.diagnostics[0]["code"], "invalid_state", "{result:?}");
         let data = result.data.as_ref().unwrap();
-        assert_eq!(data["runnerCode"], "no_memory");
+        assert_eq!(data["runnerCode"], "untracked_base");
         assert_eq!(data["sourceSet"], "main");
         assert!(data.get("baseGeneration").is_none(), "{data}");
         assert_eq!(result.next[0]["args"]["op"], "pull");
@@ -2258,6 +2624,169 @@ pub(super) mod tests {
         );
     }
 
+    /// Исполняемый `push` с `force:true` идёт только с согласия человека.
+    /// Без него — отказ `cancelled` с вопросом-подтверждением по
+    /// согласованному тексту: база названа, набор один — «набора», несколько —
+    /// «наборов». Подтверждение годится только для того же вызова. Превью не
+    /// спрашивает.
+    /// rule: INV.RUNTIME.DESTRUCTIVE-CONFIRMATION
+    /// rule: INV.MCP.HUMAN-CHOICE
+    #[test]
+    fn an_executing_push_with_force_runs_only_with_the_persons_confirmation() {
+        let root = workspace();
+        let request = |arguments: Value| {
+            InvocationRequest::new(
+                ToolIdentity::Run,
+                arguments,
+                root.path().display().to_string(),
+                7000,
+            )
+            .unwrap()
+        };
+        let call = json!({"op":"push","args":{"force":true,"sourceSet":"main"},"dryRun":false});
+
+        let refused = PreparedSourceImport::parse(&request(call.clone()))
+            .expect_err("force without a confirmation is not executed");
+        assert_eq!(refused.diagnostics[0]["code"], "cancelled");
+        let choice = refused.human_choice.as_deref().expect("a confirmation");
+        // Надписи согласованы: менять их — только вместе с этим тестом.
+        assert_eq!(choice.code, "infobase.push_force");
+        assert_eq!(
+            choice.question,
+            "Перезаписать базу «origin» исходниками набора «main»?"
+        );
+        assert!(choice.proceeds_unasked);
+        assert_eq!(choice.options.len(), 1);
+        assert_eq!(choice.options[0].title, "Перезаписать базу");
+        assert_eq!(
+            choice.options[0].description,
+            "изменения, сделанные в базе после последнего обмена, пропадут"
+        );
+        assert_eq!(
+            choice.data,
+            Some(json!({"infobase": "origin", "sourceSets": ["main"]}))
+        );
+        assert_eq!(
+            Value::Object(without_confirmation(&choice.options[0].arguments)),
+            call
+        );
+
+        let confirmed = choice.options[0].arguments.clone();
+        let executed = PreparedSourceImport::parse(&request(Value::Object(confirmed.clone())))
+            .expect("a confirmed force is executed");
+        assert!(executed.arguments.force && !executed.dry_run);
+
+        // Подтверждение одного набора не перезаписывает базу другим.
+        let mut other = confirmed;
+        other["args"]["sourceSet"] = json!("ext-sales");
+        assert!(PreparedSourceImport::parse(&request(Value::Object(other))).is_err());
+
+        let all = PreparedSourceImport::parse(&request(
+            json!({"op":"push","args":{"force":true},"dryRun":false}),
+        ))
+        .expect_err("all sets need a confirmation too");
+        assert_eq!(
+            all.human_choice.as_deref().unwrap().question,
+            "Перезаписать базу «origin» исходниками наборов «main», «ext-sales»?"
+        );
+
+        let preview = PreparedSourceImport::parse(&request(
+            json!({"op":"push","args":{"force":true,"sourceSet":"main"},"dryRun":true}),
+        ))
+        .expect("a preview is not asked");
+        assert!(preview.arguments.force && preview.dry_run);
+        let unforced = PreparedSourceImport::parse(&request(
+            json!({"op":"push","args":{"sourceSet":"main"},"dryRun":false}),
+        ))
+        .expect("a push without force is not asked");
+        assert!(!unforced.arguments.force);
+    }
+    /// Исполняемый `push`, которому база и набор разошлись, несёт вопрос
+    /// человеку с согласованными надписями — базу, набор и что теряет каждый
+    /// выбор — и готовые вызовы: `push` с `force:true` и полный `pull` того
+    /// же набора. Превью вопроса не несёт: выбор исполнял бы
+    /// изменение. Сам `force` вопрос не добавляет — только выбранный вызов.
+    /// rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
+    /// rule: INV.RUNTIME.DESTRUCTIVE-CONFIRMATION
+    #[test]
+    fn an_executing_push_offers_the_person_a_choice_and_a_preview_does_not() {
+        let root = workspace();
+        let runner = SequenceRunner::new(vec![process(
+            captured("push-non-fast-forward-apply.json"),
+            false,
+        )]);
+        let result = run(
+            root.path(),
+            &prepared(root.path(), Some("main"), true, false),
+            &runner,
+        );
+        let choice = result.human_choice.as_deref().expect("a choice");
+        // Надписи согласованы: менять их — только вместе с этим тестом.
+        assert_eq!(
+            choice.question,
+            "База «origin» и исходники набора «main» разошлись."
+        );
+        let labels: Vec<(&str, &str, &str)> = choice
+            .options
+            .iter()
+            .map(|option| {
+                (
+                    option.id.as_str(),
+                    option.title.as_str(),
+                    option.description.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                (
+                    "overwrite",
+                    "Перезаписать базу",
+                    "изменения, сделанные в базе, пропадут"
+                ),
+                (
+                    "pull",
+                    "Перезаписать исходники",
+                    "несохранённые правки файлов пропадут"
+                ),
+            ]
+        );
+        assert_eq!(choice.options[0].tool, "unica.run");
+        assert_eq!(
+            Value::Object(without_confirmation(&choice.options[0].arguments)),
+            json!({"op": "push", "args": {"force": true, "sourceSet": "main", "full": true}, "dryRun": false})
+        );
+        // Выбор «Перезаписать базу» уже согласие на перезапись: вызов несёт
+        // подтверждение вопроса о перезаписи этого набора.
+        assert!(HumanChoice::is_confirmed(
+            &push_force_question(&["main".to_string()]),
+            "unica.run",
+            &choice.options[0].arguments
+        ));
+        assert_eq!(
+            Value::Object(choice.options[1].arguments.clone()),
+            json!({"op": "pull", "args": {"force": true, "sourceSet": "main"}, "dryRun": false})
+        );
+        // «Перезаписать исходники» согласием не засчитывается: несохранённые
+        // правки проверяет вопрос самого `pull` (INV.RUNTIME.DESTRUCTIVE-CONFIRMATION).
+        assert!(!choice.options[1]
+            .arguments
+            .contains_key(unica_execution_contract::invocation::HUMAN_CONFIRMATION_KEY));
+
+        let runner = SequenceRunner::new(vec![process(
+            untracked_015("push-no-memory-preview.json"),
+            false,
+        )]);
+        let preview = run(
+            root.path(),
+            &prepared(root.path(), None, false, true),
+            &runner,
+        );
+        assert_eq!(preview.diagnostics[0]["code"], "invalid_state");
+        assert!(preview.human_choice.is_none(), "{preview:?}");
+    }
+
     /// Живой отказ занятой базы (раннер 0.14.0): другая команда держит базу —
     /// повтор. База другой рабочей копии отказом больше не бывает: раннер 0.14
     /// пишет в неё с предупреждением, а `force:true` называет перезапись.
@@ -2265,10 +2794,10 @@ pub(super) mod tests {
     #[test]
     fn captured_base_contention_refusals_keep_their_outcomes() {
         let root = workspace();
-        let runner = SequenceRunner::new(vec![
-            process(captured("push-full-preview.json"), true),
-            process(captured_014("push-infobase-busy-apply.json"), false),
-        ]);
+        let runner = SequenceRunner::new(vec![process(
+            captured_014("push-infobase-busy-apply.json"),
+            false,
+        )]);
         let result = run(
             root.path(),
             &prepared(root.path(), Some("main"), true, false),
@@ -2284,15 +2813,15 @@ pub(super) mod tests {
             .unwrap()
             .contains("retry when it finishes"));
 
-        let runner = SequenceRunner::new(vec![
-            process(captured("push-other-copy-force-preview.json"), true),
-            process(captured("push-other-copy-force-apply.json"), true),
-        ]);
+        let runner = SequenceRunner::new(vec![process(
+            captured("push-other-copy-force-apply.json"),
+            true,
+        )]);
         let mut forced = prepared(root.path(), Some("main"), false, false);
         forced.arguments.force = true;
         let result = run(root.path(), &forced, &runner);
         assert!(result.ok, "{result:?}");
-        assert!(runner.joined_args(1).ends_with("push main --force"));
+        assert!(runner.joined_args(0).ends_with("push main --force"));
         assert_eq!(result.warnings[0]["code"], "infobase_overwritten");
         // Раннер 0.14 пишет в базу другой рабочей копии с предупреждением.
         // Ответ называет его своим предупреждением и выходом к своей базе —
@@ -2313,7 +2842,7 @@ pub(super) mod tests {
 
         // Отказ без памяти в чужой копии называет её так же, третьим выходом.
         let runner = SequenceRunner::new(vec![process(
-            captured("push-no-memory-preview.json"),
+            untracked_015("push-no-memory-preview.json"),
             false,
         )]);
         let refused = run(
@@ -2395,9 +2924,15 @@ pub(super) mod tests {
         let plan = [("main", full()), ("ext-sales", partial(3))];
         let runner = SequenceRunner::new(vec![process(envelope(&plan, true), true)]);
         let cancellation = CancellationToken::new();
-        assert!(
-            invoke_runner(&prepared, &tool(root.path()), &runner, &cancellation, false,).is_ok()
-        );
+        assert!(invoke_runner(
+            &prepared,
+            &capture_inputs(&prepared).unwrap(),
+            &tool(root.path()),
+            &runner,
+            &cancellation,
+            false,
+        )
+        .is_ok());
         let (_, child) = runner.calls.lock().unwrap()[0]
             .cancellation
             .spawn_with_gate(|| Ok(()))
@@ -2408,9 +2943,15 @@ pub(super) mod tests {
 
         let runner = SequenceRunner::new(vec![process(envelope(&plan, false), true)]);
         let cancellation = CancellationToken::new();
-        assert!(
-            invoke_runner(&prepared, &tool(root.path()), &runner, &cancellation, true,).is_ok()
-        );
+        assert!(invoke_runner(
+            &prepared,
+            &capture_inputs(&prepared).unwrap(),
+            &tool(root.path()),
+            &runner,
+            &cancellation,
+            true,
+        )
+        .is_ok());
         let (_, child) = runner.calls.lock().unwrap()[0]
             .cancellation
             .spawn_with_gate(|| Ok(()))
@@ -2440,10 +2981,7 @@ pub(super) mod tests {
         assert_eq!(plan["steps"][0]["mode"], "partial", "{preview:?}");
         assert!(preview.warnings.is_empty(), "{preview:?}");
 
-        let runner = SequenceRunner::new(vec![
-            process(captured("push-restored-preview.json"), true),
-            process(captured("push-restored.json"), true),
-        ]);
+        let runner = SequenceRunner::new(vec![process(captured("push-restored.json"), true)]);
         let result = run(
             root.path(),
             &prepared(root.path(), Some("main"), false, false),
@@ -2463,10 +3001,7 @@ pub(super) mod tests {
         assert!(result.warnings.is_empty(), "{result:?}");
 
         // Следующая отправка без правок ничего не грузит и так и говорит.
-        let runner = SequenceRunner::new(vec![
-            process(captured("push-again.json"), true),
-            process(captured("push-again.json"), true),
-        ]);
+        let runner = SequenceRunner::new(vec![process(captured("push-again.json"), true)]);
         let again = run(
             root.path(),
             &prepared(root.path(), Some("main"), false, false),
@@ -2491,10 +3026,7 @@ pub(super) mod tests {
         let sets = [("main", skipped()), ("ext-sales", skipped())];
         let mut applied = envelope(&sets, true);
         applied["data"]["steps"][0]["applied"] = json!(true);
-        let runner = SequenceRunner::new(vec![
-            process(envelope(&sets, false), true),
-            process(applied, true),
-        ]);
+        let runner = SequenceRunner::new(vec![process(applied, true)]);
         let result = run(
             root.path(),
             &prepared(root.path(), None, false, false),
@@ -2528,10 +3060,7 @@ pub(super) mod tests {
         // Применение без запуска платформы — противоречивый конверт.
         let mut undispatched = envelope(&sets, false);
         undispatched["data"]["steps"][0]["applied"] = json!(true);
-        let runner = SequenceRunner::new(vec![
-            process(envelope(&sets, false), true),
-            process(undispatched, true),
-        ]);
+        let runner = SequenceRunner::new(vec![process(undispatched, true)]);
         let result = run(
             root.path(),
             &prepared(root.path(), None, false, false),
@@ -2587,10 +3116,7 @@ pub(super) mod tests {
         let plan = [("main", partial(2))];
         let mut unapplied = envelope(&plan, true);
         unapplied["data"]["steps"][0]["applied"] = json!(false);
-        let runner = SequenceRunner::new(vec![
-            process(envelope(&plan, false), true),
-            process(unapplied, true),
-        ]);
+        let runner = SequenceRunner::new(vec![process(unapplied, true)]);
         let result = run(
             root.path(),
             &prepared(root.path(), Some("main"), false, false),
@@ -2629,10 +3155,8 @@ pub(super) mod tests {
             "{preview:?}"
         );
 
-        let runner = SequenceRunner::new(vec![
-            process(captured("push-unapplied-preview.json"), true),
-            process(captured("push-unapplied-applied.json"), true),
-        ]);
+        let runner =
+            SequenceRunner::new(vec![process(captured("push-unapplied-applied.json"), true)]);
         let result = run(
             root.path(),
             &prepared(root.path(), Some("main"), false, false),
@@ -2647,10 +3171,8 @@ pub(super) mod tests {
         );
         assert_eq!(result.changed[0]["appliedEarlierLoad"], true, "{result:?}");
 
-        let runner = SequenceRunner::new(vec![
-            process(captured("push-unapplied-preview.json"), true),
-            process(captured("push-unapplied-moved.json"), true),
-        ]);
+        let runner =
+            SequenceRunner::new(vec![process(captured("push-unapplied-moved.json"), true)]);
         let result = run(
             root.path(),
             &prepared(root.path(), Some("main"), false, false),
@@ -2697,10 +3219,7 @@ pub(super) mod tests {
             "message": "apply failed for source-set 'main' with exit code 1; source-set 'main' is loaded into the main configuration but not applied to the database configuration",
             "next": {"command": "apply", "source_set": "main"}
         });
-        let runner = SequenceRunner::new(vec![
-            process(envelope(&plan, false), true),
-            process(failed, false),
-        ]);
+        let runner = SequenceRunner::new(vec![process(failed, false)]);
         let result = run(
             root.path(),
             &prepared(root.path(), Some("main"), false, false),
@@ -2745,10 +3264,7 @@ pub(super) mod tests {
             });
             failed
         };
-        let runner = SequenceRunner::new(vec![
-            process(envelope(&plan, false), true),
-            process(failed_apply("ext-sales"), false),
-        ]);
+        let runner = SequenceRunner::new(vec![process(failed_apply("ext-sales"), false)]);
         let result = run(
             root.path(),
             &prepared(root.path(), None, false, false),
@@ -2763,10 +3279,7 @@ pub(super) mod tests {
         assert_eq!(result.changed[1]["mode"], "full");
         assert_eq!(result.changed[1]["appliedToDatabaseConfiguration"], false);
 
-        let runner = SequenceRunner::new(vec![
-            process(envelope(&plan, false), true),
-            process(failed_apply("other"), false),
-        ]);
+        let runner = SequenceRunner::new(vec![process(failed_apply("other"), false)]);
         let result = run(
             root.path(),
             &prepared(root.path(), None, false, false),
@@ -2793,10 +3306,7 @@ pub(super) mod tests {
             "message": "apply failed",
             "next": {"command": "apply", "source_set": "ext-sales"}
         });
-        let runner = SequenceRunner::new(vec![
-            process(envelope(&plan, false), true),
-            process(failed, false),
-        ]);
+        let runner = SequenceRunner::new(vec![process(failed, false)]);
         let result = run(
             root.path(),
             &prepared(root.path(), None, false, false),

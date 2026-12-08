@@ -6,6 +6,13 @@ use crate::domain::node_view::{BranchRef, NodeView};
 use serde_json::{Map, Value};
 use unica_address::address::{NodeKind, QualifiedAddress};
 
+pub(super) const METADATA_ITEM_BRANCH_FIELDS: [(&str, NodeKind); 4] = [
+    ("attributes", NodeKind::Attribute),
+    ("methods", NodeKind::Method),
+    ("parameters", NodeKind::Parameter),
+    ("standardAttributes", NodeKind::StandardAttribute),
+];
+
 /// Скаляры члена объекта метаданных в его `props`.
 const ITEM_SCALAR_KEYS: &[&str] = &[
     "synonym",
@@ -16,6 +23,8 @@ const ITEM_SCALAR_KEYS: &[&str] = &[
     "denyIncompleteValues",
     "fillValue",
     "addressingDimension",
+    // Цвет значения перечисления — с 8.5.1 (формат 2.21).
+    "color",
     "incomplete",
     "template",
     "httpMethod",
@@ -121,8 +130,13 @@ pub(super) fn metadata_item_node(
             .rev()
             .nth(1)
             .is_some_and(|segment| segment.kind() == NodeKind::TabularSection);
-        let allowed = if tabular {
+        let allowed: &[&str] = if tabular {
             unica_metadata::META_STANDARD_ATTRIBUTE_PROPERTY_NAMES
+        } else if matches!(address.segments(), [owner, member]
+            if owner.kind() == NodeKind::Catalog && owner.name().is_some()
+            && member.kind() == NodeKind::StandardAttribute && member.name() == Some("Owner"))
+        {
+            &["Synonym", "ToolTip", "FillChecking", "FillFromFillingValue"]
         } else {
             &["Synonym", "ToolTip", "FillChecking"]
         };
@@ -153,6 +167,22 @@ pub(super) fn metadata_item_node(
             );
         }
     }
+    if kind == NodeKind::StandardTabularSection {
+        for (field, key) in [("synonym", "Synonym"), ("toolTip", "ToolTip")] {
+            if let Some(values) = item.get(field) {
+                let observed = serde_json::json!({"kind": "localizedString", "values": values});
+                place_prop(
+                    &mut props,
+                    &mut limits,
+                    address,
+                    key,
+                    &observed,
+                    true,
+                    &format!("metadata standard tabular section property {key}"),
+                );
+            }
+        }
+    }
     for key in [
         "accountingFlags",
         "extDimensionTypes",
@@ -173,19 +203,14 @@ pub(super) fn metadata_item_node(
             );
         }
     }
-    let mut branches = [
-        ("attributes", NodeKind::Attribute),
-        ("methods", NodeKind::Method),
-        ("parameters", NodeKind::Parameter),
-        ("standardAttributes", NodeKind::StandardAttribute),
-    ]
-    .into_iter()
-    .filter_map(|(field, kind)| {
-        let items = item.get(field)?.as_array()?;
-        (!items.is_empty())
-            .then(|| BranchRef::new(format!("{}.{}", address, kind.as_str()), items.len()))
-    })
-    .collect::<Vec<_>>();
+    let mut branches = METADATA_ITEM_BRANCH_FIELDS
+        .into_iter()
+        .filter_map(|(field, kind)| {
+            let items = item.get(field)?.as_array()?;
+            (!items.is_empty())
+                .then(|| BranchRef::new(format!("{}.{}", address, kind.as_str()), items.len()))
+        })
+        .collect::<Vec<_>>();
     branches.extend(
         item.get("logicalBranches")
             .and_then(Value::as_array)
@@ -223,13 +248,42 @@ pub(super) fn metadata_item_node(
         );
     props.extend(member_props);
     limits.extend(member_limits);
+    if unica_metadata::external_data_source::kind(address.segments()) == Some(kind) {
+        let allowed = unica_metadata::external_data_source::inline_read_facts(kind);
+        for property in item
+            .get("properties")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(key) = property
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|key| allowed.contains(key))
+            else {
+                continue;
+            };
+            if let Some(value) = property.get("value") {
+                place_prop(
+                    &mut props,
+                    &mut limits,
+                    address,
+                    key,
+                    value,
+                    true,
+                    &format!("external data source property {key}"),
+                );
+            }
+        }
+    }
     NodeView::new(
         address.to_string(),
         kind.as_str(),
         item.get("synonym")
             .and_then(Value::as_str)
-            .or_else(|| item.get("name").and_then(Value::as_str))
-            .unwrap_or(kind.as_str()),
+            .and_then(super::super::localized_display_text)
+            .or_else(|| item.get("name").and_then(Value::as_str).map(str::to_string))
+            .unwrap_or_else(|| kind.as_str().to_string()),
         props,
     )
     .with_branches(branches)

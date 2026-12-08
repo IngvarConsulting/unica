@@ -7,6 +7,7 @@ use crate::infrastructure::source_workspace::WorkspaceActor;
 use std::sync::Arc;
 use std::time::Duration;
 use unica_source_contract::proposal::ApplyPlanErrorKind;
+use unica_source_contract::proposal::{SupportLock, SupportLockKind};
 use unica_source_contract::workspace::WorkspaceContext;
 use unica_work_control::cancellation::CancellationToken;
 use unica_work_control::provider_deadline::ProviderDeadline;
@@ -827,6 +828,264 @@ fn vendor_object_removal_with_locked_children_follows_the_support_policy() {
     assert!(outcome.expect("editable children do not block").is_empty());
 }
 
+/// The support operations a person's answer adds, as the daemon builds
+/// them: each from its own apply request.
+fn chosen_support_operations(requests: &[serde_json::Value]) -> Vec<crate::domain::apply::ApplyOp> {
+    requests
+        .iter()
+        .flat_map(|request| {
+            ApplyRequest::parse(request.as_object().unwrap(), &["main"])
+                .unwrap()
+                .ops()
+                .to_vec()
+        })
+        .collect()
+}
+
+/// A support change the person chose and the refused edit go into one plan:
+/// the plan removes the object and changes its support rule together, and
+/// the sources stay unchanged until the plan is published. The change lifts
+/// only the lock the person was asked about and only for its object.
+/// rule: INV.SOURCE.SUPPORT-SEPARATE-APPLY
+/// rule: INV.SAFETY.APPLY-SUPPORT-GATE
+#[test]
+fn a_person_chosen_support_change_and_the_edit_form_one_plan() {
+    use super::{plan_hidden_v13_apply_with_person_chosen_support, PersonChosenSupportChange};
+    use unica_workspace::test_support::tree_snapshot;
+
+    let rule_request = |at: &str, rule: &str| serde_json::json!({"at": at, "ops": [{"op": "supportRule.set", "args": {"values": {"rule": rule}}}], "dryRun": true});
+    let capability_request = serde_json::json!({"at": "main:Configuration", "ops": [{"op": "supportCapability.set", "args": {"values": {"enabled": true}}}], "dryRun": true});
+    for (marker, kind, requests) in [
+        (
+            vendor_removal_support_marker(0, true),
+            SupportLockKind::RemovalLocked,
+            vec![rule_request("main:Document.First", "off-support")],
+        ),
+        (
+            vendor_removal_support_marker(1, false),
+            SupportLockKind::ConfigurationLocked,
+            vec![
+                capability_request.clone(),
+                rule_request("main:Document.First", "editable"),
+            ],
+        ),
+    ] {
+        let fixture = ApplySeamFixture::new();
+        let source = fixture.source_dir();
+        std::fs::write(
+            source.parent().unwrap().join(".v8-project.json"),
+            serde_json::json!({"editingAllowedCheck": "deny"}).to_string(),
+        )
+        .unwrap();
+        std::fs::create_dir_all(source.join("Ext")).unwrap();
+        std::fs::write(source.join("Ext/ParentConfigurations.bin"), &marker).unwrap();
+        let before = tree_snapshot(&source);
+        let request = seam_request(
+            "main:Document.First",
+            "object.remove",
+            serde_json::json!({}),
+        );
+
+        let refused = plan_hidden_v13_apply(&request, &fixture.binding, &fixture.admission())
+            .expect_err("deny refuses the locked removal");
+        let lock = refused
+            .support_lock()
+            .expect("the refusal names its lock")
+            .clone();
+        assert_eq!(lock.kind, kind);
+        assert_eq!(lock.source_set, "main");
+        assert_eq!(lock.owner, "Document.First");
+
+        let operations = chosen_support_operations(&requests);
+        let (mut staged, _) = plan_hidden_v13_apply_with_person_chosen_support(
+            &request,
+            &fixture.binding,
+            &fixture.admission(),
+            PersonChosenSupportChange {
+                lock: &lock,
+                operations: &operations,
+            },
+        )
+        .unwrap_or_else(|error| panic!("{kind:?}: {error}"));
+        assert!(staged
+            .read(std::path::Path::new("Documents/First.xml"))
+            .unwrap()
+            .is_none());
+        let planned_marker = staged
+            .read(std::path::Path::new("Ext/ParentConfigurations.bin"))
+            .unwrap()
+            .expect("the plan keeps the support marker");
+        assert_ne!(planned_marker, marker.as_bytes(), "{kind:?}");
+        assert_eq!(tree_snapshot(&source), before, "{kind:?}");
+
+        // Another lock than the one the person was asked about stays.
+        let other = SupportLock {
+            owner: "Document.Second".to_string(),
+            ..lock.clone()
+        };
+        let error = plan_hidden_v13_apply_with_person_chosen_support(
+            &request,
+            &fixture.binding,
+            &fixture.admission(),
+            PersonChosenSupportChange {
+                lock: &other,
+                operations: &operations,
+            },
+        )
+        .expect_err("an answer about another object does not lift this lock");
+        assert_eq!(error.support_lock(), Some(&lock));
+
+        // The answer changes support of its own object only.
+        let foreign =
+            chosen_support_operations(&[rule_request("main:Document.Second", "off-support")]);
+        let error = plan_hidden_v13_apply_with_person_chosen_support(
+            &request,
+            &fixture.binding,
+            &fixture.admission(),
+            PersonChosenSupportChange {
+                lock: &lock,
+                operations: &foreign,
+            },
+        )
+        .expect_err("support of another object is not part of the answer");
+        assert_eq!(error.kind(), ApplyPlanErrorKind::InvalidState);
+        assert_eq!(tree_snapshot(&source), before, "{kind:?}");
+    }
+}
+
+/// An unreadable or damaged support state is not the absence of support:
+/// under `deny` and `off` the edit is refused before any byte is written,
+/// under `warn` it proceeds with `support_locked`.
+/// rule: INV.SAFETY.APPLY-SUPPORT-GATE
+/// rule: INV.APP.SUPPORT-STATE
+#[test]
+fn a_damaged_support_state_refuses_the_edit_under_deny() {
+    for damaged in [
+        // A header the strict reader does not accept (INV.APP.SUPPORT-STATE).
+        "\u{feff}{6,0,1}",
+        // Not the platform's marker of removed support: that is
+        // `{6,0,0,0,1,0}` (fixture `support-markers/removed.bin`).
+        "\u{feff}{6,0,0}",
+        // Not the support state at all.
+        "not a support state, but long enough to be read as one",
+    ] {
+        let (outcome, unchanged, _) = plan_vendor_removal("deny", damaged, |_| {});
+        let error = outcome.expect_err("deny refuses an edit over an unreadable support state");
+        assert_eq!(error.kind(), ApplyPlanErrorKind::InvalidSource, "{error}");
+        assert!(
+            error.to_string().contains("Ext/ParentConfigurations.bin"),
+            "{error}"
+        );
+        assert!(unchanged, "{damaged}");
+
+        let (outcome, unchanged, _) = plan_vendor_removal("warn", damaged, |_| {});
+        let warnings = outcome.expect("warn permits the edit");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(warnings[0]["code"], "support_locked");
+        assert!(unchanged);
+
+        // `off` silences locks, not a support state that cannot be read.
+        let (outcome, unchanged, _) = plan_vendor_removal("off", damaged, |_| {});
+        let error = outcome.expect_err("off refuses an unreadable support state too");
+        assert_eq!(error.kind(), ApplyPlanErrorKind::InvalidSource, "{error}");
+        assert!(unchanged);
+    }
+}
+
+/// An owner on support whose descriptor names no uuid has a rule nobody can
+/// look up: its support cannot be read. `deny` and `off` refuse before any
+/// byte is written, `warn` permits the edit with `support_locked`.
+/// rule: INV.SAFETY.APPLY-SUPPORT-GATE
+/// rule: INV.APP.SUPPORT-STATE
+#[test]
+fn an_owner_without_a_uuid_follows_the_unreadable_support_policy() {
+    let strip_uuid = |source: &std::path::Path| {
+        let path = source.join("Documents/First.xml");
+        let xml = std::fs::read_to_string(&path).unwrap();
+        let start = xml.find(" uuid=\"").expect("the fixture owner has a uuid");
+        let end = start + 7 + xml[start + 7..].find('"').unwrap() + 1;
+        std::fs::write(&path, format!("{}{}", &xml[..start], &xml[end..])).unwrap();
+    };
+    let marker = vendor_removal_support_marker(1, true);
+    for policy in ["deny", "off"] {
+        let (outcome, unchanged, _) = plan_vendor_removal(policy, &marker, strip_uuid);
+        let error = outcome.expect_err("an owner whose rule cannot be read is refused");
+        assert_eq!(
+            error.kind(),
+            ApplyPlanErrorKind::InvalidSource,
+            "{policy}: {error}"
+        );
+        assert!(error.to_string().contains("names no uuid"), "{error}");
+        // Not the marker: the person is not offered to take support off.
+        assert!(!error.support_state_unreadable(), "{policy}");
+        assert!(unchanged);
+    }
+    let (outcome, _, _) = plan_vendor_removal("warn", &marker, strip_uuid);
+    let warnings = outcome.expect("warn permits the edit");
+    assert_eq!(warnings[0]["code"], "support_locked", "{warnings:?}");
+}
+
+/// A person who takes the configuration off support entirely gets one plan:
+/// the unreadable marker is replaced by the platform's marker of removed
+/// support and the edit is made, and the sources stay as they are until the
+/// plan is published.
+/// rule: INV.SAFETY.APPLY-SUPPORT-GATE
+#[test]
+fn taking_support_off_replaces_an_unreadable_marker_in_the_same_plan() {
+    use super::{plan_hidden_v13_apply_with_person_choices, PersonChosenChanges};
+    use unica_workspace::test_support::tree_snapshot;
+
+    for policy in ["deny", "off"] {
+        let fixture = ApplySeamFixture::new();
+        let source = fixture.source_dir();
+        std::fs::write(
+            source.parent().unwrap().join(".v8-project.json"),
+            serde_json::json!({"editingAllowedCheck": policy}).to_string(),
+        )
+        .unwrap();
+        std::fs::create_dir_all(source.join("Ext")).unwrap();
+        std::fs::write(
+            source.join("Ext/ParentConfigurations.bin"),
+            "\u{feff}{6,0,1}",
+        )
+        .unwrap();
+        let before = tree_snapshot(&source);
+        let request = seam_request(
+            "main:Document.First",
+            "object.remove",
+            serde_json::json!({}),
+        );
+        let refused = plan_hidden_v13_apply(&request, &fixture.binding, &fixture.admission())
+            .expect_err("an unreadable marker refuses");
+        assert!(refused.support_state_unreadable(), "{policy}");
+
+        let (mut staged, _) = plan_hidden_v13_apply_with_person_choices(
+            &request,
+            &fixture.binding,
+            &fixture.admission(),
+            PersonChosenChanges {
+                mode_raise: None,
+                support: Vec::new(),
+                remove_support: true,
+            },
+            None,
+        )
+        .unwrap_or_else(|error| panic!("{policy}: {error}"));
+        assert_eq!(
+            staged
+                .read(std::path::Path::new("Ext/ParentConfigurations.bin"))
+                .unwrap()
+                .as_deref(),
+            Some(unica_metadata_designer::support::REMOVED_SUPPORT_MARKER)
+        );
+        assert!(staged
+            .read(std::path::Path::new("Documents/First.xml"))
+            .unwrap()
+            .is_none());
+        assert_eq!(tree_snapshot(&source), before, "{policy}");
+    }
+}
+
 fn vendor_removal_support_marker(rule: u8, editing_enabled: bool) -> String {
     let global_flag = u8::from(!editing_enabled);
     format!(
@@ -842,7 +1101,19 @@ fn vendor_object_removal_preserves_allowed_support_states() {
     for (policy, marker) in [
         ("deny", None),
         ("deny", Some(vendor_removal_support_marker(2, true))),
-        ("deny", Some("\u{feff}{6,0,0}".to_string())),
+        // The platform's marker of a configuration taken off support.
+        (
+            "deny",
+            Some(
+                String::from_utf8(
+                    include_bytes!(
+                        "../../../../../unica-metadata-designer/tests/fixtures/support-markers/removed.bin"
+                    )
+                    .to_vec(),
+                )
+                .unwrap(),
+            ),
+        ),
         // A locked object the removed one does not contain does not keep it.
         (
             "deny",
@@ -1570,6 +1841,53 @@ fn object_removal_lists_code_only_references_as_a_plan_warning() {
         );
 }
 
+#[test]
+fn object_removal_reports_each_scanned_file_without_changing_the_plan() {
+    use super::{plan_hidden_v13_apply_with_person_choices, PersonChosenChanges};
+
+    let fixture = ApplySeamFixture::new();
+    let source = fixture.source_dir();
+    std::fs::create_dir_all(source.join("Documents/Second/Ext")).unwrap();
+    std::fs::write(
+        source.join("Documents/Second/Ext/ObjectModule.bsl"),
+        "// ДокументСсылка.First\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(source.join("Documents/First/Ext")).unwrap();
+    std::fs::write(source.join("Documents/First/Ext/ObjectModule.bsl"), "").unwrap();
+    std::fs::write(source.join("notes.txt"), "DocumentRef.First").unwrap();
+
+    let request = seam_request(
+        "main:Document.First",
+        "object.remove",
+        serde_json::json!({}),
+    );
+    let (without_progress, effects) =
+        plan_hidden_v13_apply(&request, &fixture.binding, &fixture.admission()).unwrap();
+    let reports = std::cell::RefCell::new(Vec::new());
+    let (with_progress, observed) = plan_hidden_v13_apply_with_person_choices(
+        &request,
+        &fixture.binding,
+        &fixture.admission(),
+        PersonChosenChanges {
+            mode_raise: None,
+            support: Vec::new(),
+            remove_support: false,
+        },
+        Some(&|done, total| reports.borrow_mut().push((done, total))),
+    )
+    .unwrap();
+    // The other document, its module and the language are scanned. The
+    // removed document and its module, the root and notes.txt take no slots.
+    assert_eq!(reports.into_inner(), vec![(0, 3), (1, 3), (2, 3), (3, 3)]);
+    assert_eq!(
+        with_progress.planned_changes(),
+        without_progress.planned_changes()
+    );
+    assert_eq!(observed.warnings(), effects.warnings());
+    assert_eq!(observed.warnings()[0]["code"], "code_references");
+}
+
 /// Lays out two list forms and a data composition template of
 /// `Document.Second` whose query texts name `Document.First` in Russian
 /// and in English; `main_table` adds the dynamic list's main table.
@@ -1990,6 +2308,88 @@ fn object_removal_lists_russian_derived_types_in_code() {
     }
 }
 
+#[test]
+fn object_removal_finds_the_record_set_of_its_registered_recalculation() {
+    let fixture = ApplySeamFixture::new();
+    let source = fixture.source_dir();
+    let at = "main:CalculationRegister.Payroll";
+    add_removable_object(
+        &source,
+        "CalculationRegister",
+        "CalculationRegisters",
+        "Payroll",
+    );
+    let register = source.join("CalculationRegisters/Payroll.xml");
+    let descriptor = std::fs::read_to_string(&register).unwrap().replace(
+        "</CalculationRegister>",
+        "<ChildObjects><Recalculation>WorkHours</Recalculation></ChildObjects></CalculationRegister>",
+    );
+    std::fs::write(register, descriptor).unwrap();
+    let document = source.join("Documents/Second.xml");
+    let text = std::fs::read_to_string(&document).unwrap();
+    let with_type = |name| {
+        text.replace(
+            "<Name>Total</Name>",
+            &format!("<Name>Total</Name><Type><v8:Type>cfg:{name}</v8:Type></Type>"),
+        )
+    };
+    std::fs::write(
+        &document,
+        with_type("RecalculationRecordSet.Payroll.WorkHours"),
+    )
+    .unwrap();
+    let message = refused_removal(&fixture, at);
+    assert!(
+        message.contains("`main:Document.Second.Attribute.Total` → Type"),
+        "{message}"
+    );
+
+    for type_name in [
+        "RecalculationRecordSet.PayrollArchive.WorkHours",
+        "RecalculationRecordSet.WorkHours",
+    ] {
+        std::fs::write(&document, with_type(type_name)).unwrap();
+        plan_hidden_v13_apply(
+            &seam_request(at, "object.remove", serde_json::json!({})),
+            &fixture.binding,
+            &fixture.admission(),
+        )
+        .expect("an XML type must name both the removed owner and the declared child");
+    }
+    let module = source.join("Documents/Second/Ext/ObjectModule.bsl");
+    std::fs::create_dir_all(module.parent().unwrap()).unwrap();
+    std::fs::write(
+        module,
+        "Тип(\"ПерерасчетНаборЗаписей.Payroll.WorkHours\");\n\
+         Type(\"RecalculationRecordSet.Payroll.WorkHoursArchive\");\n\
+         Type(\"RecalculationRecordSet.Payroll.Other\");\n\
+         Type(\"RecalculationRecordSet.Payroll\");\n\
+         Type(\"RecalculationRecordSet.WorkHours.Other\");\n\
+         Type(\"RecalculationRecordSet.WorkHours\");\n\
+         Тип(\"ПерерасчетНаборЗаписей.WorkHours\");",
+    )
+    .unwrap();
+    let (_, effects) = plan_hidden_v13_apply(
+        &seam_request(at, "object.remove", serde_json::json!({})),
+        &fixture.binding,
+        &fixture.admission(),
+    )
+    .expect("both documented BSL spellings only warn about the reference");
+    let warning = effects
+        .warnings()
+        .iter()
+        .find(|warning| warning["code"] == "code_references")
+        .expect("the plan warns about the reference in BSL");
+    assert_eq!(
+        warning["references"],
+        serde_json::json!([
+            {"at": "main:Document.Second.Module.Object", "line": 1},
+            {"at": "main:Document.Second.Module.Object", "line": 6},
+            {"at": "main:Document.Second.Module.Object", "line": 7},
+        ]),
+    );
+}
+
 /// Next to an expression, a reference held in a property of the schema —
 /// the value type of a parameter — still refuses the removal.
 #[test]
@@ -2064,6 +2464,104 @@ fn add_removable_object(source: &std::path::Path, kind: &str, directory: &str, n
             format!("<MetaDataObject xmlns=\"http://v8.1c.ru/8.3/MDClasses\" version=\"2.20\"><{kind} uuid=\"cccccccc-cccc-4ccc-8ccc-cccccccccccc\"><Properties><Name>{name}</Name></Properties></{kind}></MetaDataObject>"),
         )
         .unwrap();
+}
+
+#[test]
+fn object_removal_respects_a_role_in_another_configuration_reference_list() {
+    let fixture = ApplySeamFixture::new();
+    let source = fixture.source_dir();
+    add_removable_object(&source, "Role", "Roles", "Чтение");
+    let configuration = source.join("Configuration.xml");
+    let xml = std::fs::read_to_string(&configuration).unwrap().replace(
+        "</Properties>",
+        r#"<StandaloneConfigurationRestrictionRoles xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><xr:Item xsi:type="xr:MDObjectRef">Role.чтение</xr:Item></StandaloneConfigurationRestrictionRoles></Properties>"#,
+    );
+    std::fs::write(&configuration, &xml).unwrap();
+
+    let message = refused_removal(&fixture, "main:Role.Чтение");
+    assert!(
+        message.contains("`main:Configuration` → StandaloneConfigurationRestrictionRoles"),
+        "{message}"
+    );
+    assert_eq!(std::fs::read_to_string(configuration).unwrap(), xml);
+    assert!(source.join("Roles/Чтение.xml").is_file());
+}
+
+#[test]
+fn object_removal_cleans_home_page_form_and_visibility_role_assigned_by_uuid() {
+    for (kind, directory) in [("Role", "Roles"), ("CommonForm", "CommonForms")] {
+        let fixture = ApplySeamFixture::new();
+        let source = fixture.source_dir();
+        add_removable_object(&source, kind, directory, "Probe");
+        let id = "CcCcCcCc-CcCc-4cCc-8cCc-CcCcCcCcCcCc";
+        let (form, role) = match kind {
+            "CommonForm" => (id, "Role.Other"),
+            _ => ("CommonForm.Other", id),
+        };
+        let page = source.join("Ext/HomePageWorkArea.xml");
+        std::fs::create_dir_all(page.parent().unwrap()).unwrap();
+        let visibility = format!(r#"<xr:Value name="{role}">true</xr:Value>"#);
+        let item = format!(
+            r#"<Item><Form>{form}</Form><Visibility>{visibility}<xr:Value name="Role.OtherReader">false</xr:Value></Visibility></Item>"#
+        );
+        let xml = format!(
+            r#"<HomePageWorkArea xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable"><Column>{item}<Item><Form>CommonForm.Neighbor</Form></Item></Column></HomePageWorkArea>"#
+        );
+        std::fs::write(&page, &xml).unwrap();
+        let (mut staged, effects) = plan_hidden_v13_apply(
+            &seam_request(
+                &format!("main:{kind}.Probe"),
+                "object.remove",
+                serde_json::json!({}),
+            ),
+            &fixture.binding,
+            &fixture.admission(),
+        )
+        .unwrap();
+        let expected = if kind == "CommonForm" {
+            xml.replace(&item, "")
+        } else {
+            xml.replace(&visibility, "")
+        };
+        assert_eq!(
+            staged
+                .read(std::path::Path::new("Ext/HomePageWorkArea.xml"))
+                .unwrap()
+                .unwrap(),
+            expected.as_bytes()
+        );
+        assert!(effects.warnings().iter().any(|warning|
+            warning["code"] == "composition_cleaned" && warning["entries"] == serde_json::json!([{"at":"main:Configuration","property":"HomePageWorkArea"}])
+        ));
+        assert_eq!(std::fs::read_to_string(&page).unwrap(), xml);
+        assert!(source.join(directory).join("Probe.xml").is_file());
+    }
+}
+
+#[test]
+fn object_removal_requires_a_valid_identity_to_exclude_assignments_by_uuid() {
+    let fixture = ApplySeamFixture::new();
+    let source = fixture.source_dir();
+    add_removable_object(&source, "CommonForm", "CommonForms", "Probe");
+    let path = source.join("CommonForms/Probe.xml");
+    let descriptor = std::fs::read_to_string(&path).unwrap();
+    for invalid in ["", "invalid", "00000000-0000-0000-0000-000000000000"] {
+        let damaged = descriptor.replace("cccccccc-cccc-4ccc-8ccc-cccccccccccc", invalid);
+        std::fs::write(&path, &damaged).unwrap();
+        let error = plan_hidden_v13_apply(
+            &seam_request(
+                "main:CommonForm.Probe",
+                "object.remove",
+                serde_json::json!({}),
+            ),
+            &fixture.binding,
+            &fixture.admission(),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), ApplyPlanErrorKind::InvalidSource);
+        assert!(error.to_string().contains("UUID"), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), damaged);
+    }
 }
 
 /// A data composition filter whose right value is `dcscor:DesignTimeValue`.
@@ -2456,4 +2954,116 @@ fn request_level_reconciliation_drops_cancelled_effect_before_deduplication() {
             )
         ]
     );
+}
+
+/// rule: INV.APP.APPLY-OPERATION-INDEX
+#[test]
+fn mixed_event_batch_refusal_names_the_original_operation() {
+    let fixture = ApplySeamFixture::new();
+    let descriptor = fixture.source_dir().join("Documents/First.xml");
+    let before = std::fs::read(&descriptor).unwrap();
+    let input = serde_json::json!({
+        "at": "main:Document.First",
+        "ops": [
+            {"op": "props.set", "args": {"values": {"Comment": "staged only"}}},
+            {"op": "event.implement", "args": {"at": "main:Document.First.Module.Object.Event.BeforeWrite"}},
+            {"op": "event.implement", "args": {"at": "main:Document.First.Module.Object.Event.OnWrite", "callType": "After"}}
+        ],
+        "dryRun": true
+    });
+    let request = ApplyRequest::parse(input.as_object().unwrap(), &["main"]).unwrap();
+    let admission = fixture.admission();
+    let error = plan_hidden_v13_apply(&request, &fixture.binding, &admission).unwrap_err();
+    assert_eq!(error.kind(), ApplyPlanErrorKind::BadValue);
+    assert_eq!(error.path(), Some("ops[2].args"));
+    assert_eq!(std::fs::read(descriptor).unwrap(), before);
+    assert!(!fixture
+        .source_dir()
+        .join("Documents/First/Ext/ObjectModule.bsl")
+        .exists());
+}
+
+/// rule: INV.SAFETY.APPLY-SUPPORT-GATE
+#[test]
+fn external_source_vendor_gate_binds_ancestor_and_inline_support_to_proved_uuids() {
+    use std::path::{Path, PathBuf};
+    use unica_address::address::QualifiedAddress;
+    use unica_source_contract::SourceSetKind;
+
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/formats/platform_xml/2.20/all_kinds/src");
+    let root = "ExternalDataSource.AllKindsExternalSource";
+    let root_path = PathBuf::from("ExternalDataSources/AllKindsExternalSource.xml");
+    let table_path = PathBuf::from("ExternalDataSources/AllKindsExternalSource/Tables/Items.xml");
+    let table_uuid = "072b8ab6-8343-5f19-8b69-7c1ef655b09b";
+    let field_uuid = "9ff1e2c8-e0b1-51c5-b64d-68b6b4c8f866";
+    let item = format!("main:{root}.Table.Items.Field.Code");
+    let neighbor = format!("main:{root}.Cube.Sales.Resource.Amount");
+
+    let gate = |target: &str, uuid: &str, damage: Option<(&Path, &str, &str)>| {
+        let path = QualifiedAddress::parse(target).unwrap();
+        let marker = format!(
+            "\u{feff}{{6,0,1,dddddddd-dddd-4ddd-8ddd-dddddddddddd,0,{uuid},\"1.0\",\"Vendor\",\"VendorConf\",3,1,0,44444444-4444-4444-8444-444444444444,44444444-4444-4444-8444-444444444444,0,-1,{uuid},{uuid}}}",
+        ).into_bytes();
+        let mut read = |relative: &Path| -> Result<Option<Vec<u8>>, std::io::Error> {
+            if relative == Path::new("Ext/ParentConfigurations.bin") {
+                return Ok(Some(marker.clone()));
+            }
+            let bytes = std::fs::read(src.join(relative))?;
+            if let Some((damaged, old, new)) = damage.filter(|(path, _, _)| *path == relative) {
+                let contents = String::from_utf8(bytes).unwrap();
+                assert_eq!(contents.matches(old).count(), 1, "{}", damaged.display());
+                return Ok(Some(contents.replace(old, new).into_bytes()));
+            }
+            Ok(Some(bytes))
+        };
+        super::support_gate_facts(
+            &path,
+            SourceSetKind::Configuration,
+            false,
+            &mut read,
+            &mut |_| Ok(Vec::new()),
+        )
+        .unwrap()
+    };
+    let ancestor = gate(&item, table_uuid, None);
+    assert_eq!(ancestor.lock.unwrap().owner, format!("{root}.Table.Items"));
+    let own = gate(&item, field_uuid, None);
+    assert_eq!(own.node_rule, Some(0));
+    assert_eq!(
+        own.lock.unwrap().owner,
+        format!("{root}.Table.Items.Field.Code")
+    );
+    let allowed = gate(&neighbor, field_uuid, None);
+    assert!(allowed.lock.is_none() && allowed.unreadable.is_none());
+    let missing_uuid = gate(
+        &item,
+        field_uuid,
+        Some((
+            &table_path,
+            r#" uuid="9ff1e2c8-e0b1-51c5-b64d-68b6b4c8f866""#,
+            "",
+        )),
+    );
+    assert!(missing_uuid.lock.is_none());
+    assert!(missing_uuid
+        .unreadable
+        .unwrap()
+        .reason
+        .contains("no valid UUID"));
+    let duplicate = gate(
+        &item,
+        field_uuid,
+        Some((
+            &root_path,
+            "<Table>Items</Table>",
+            "<Table>Items</Table><Table>Items</Table>",
+        )),
+    );
+    assert!(duplicate.lock.is_none());
+    assert!(duplicate
+        .unreadable
+        .unwrap()
+        .reason
+        .contains("ambiguous Table"));
 }

@@ -1,0 +1,131 @@
+{
+  "id": "S-3153-configuration-languages",
+  "issue": 3153,
+  "area": "Свойства конфигурации",
+  "workspace": "tests/fixtures/acceptance/workspace-language-code",
+  "task": "Сменить основной язык на зарегистрированный English и вариант встроенного языка на English. Сохранить существующие переводы и применить новые языковые настройки при создании отчёта и формы.",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {"at":"main:Configuration"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer":"/data/props/properties/defaultLanguage","eq":"Language.Русский"},
+        {"pointer":"/data/props/properties/scriptVariant","eq":"Russian"}
+      ],
+      "captures": {
+        "before":{"file":"src/Configuration.xml","kind":"sha256"},
+        "english":{"file":"src/Languages/English.xml","kind":"sha256"},
+        "russian":{"file":"src/Languages/Русский.xml","kind":"sha256"}
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at":"main:Configuration.Can.props.set"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer":"/data/props/contract/argsSchema/properties/values/properties/defaultLanguage/minLength","eq":1},
+        {"pointer":"/data/props/contract/argsSchema/properties/values/properties/scriptVariant/enum","eq":["Russian","English"]}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"at":"main:Configuration","ops":[{"op":"props.set","args":{"values":{"scriptVariant":"Portuguese"}}}]},
+      "expect": ["refused"],
+      "refusal": "bad_value: value is not one of the supported alternatives; allowed: [\"Russian\", \"English\"]",
+      "assertions": [{"pointer":"/diagnostics/0/code","eq":"bad_value"}]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"at":"main:Configuration","ops":[{"op":"props.set","args":{"values":{"defaultLanguage":""}}}]},
+      "expect": ["refused"],
+      "refusal": "bad_value: DefaultLanguage requires a language address",
+      "assertions": [{"pointer":"/diagnostics/0/code","eq":"bad_value"}]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"at":"main:Configuration","ops":[{"op":"props.set","args":{"values":{"defaultLanguage":"other:Language.English"}}}]},
+      "expect": ["refused"],
+      "refusal": "bad_value: DefaultLanguage expects an object in source set `main` of kind Language",
+      "assertions": [{"pointer":"/diagnostics/0/code","eq":"bad_value"}]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"at":"main:Configuration","ops":[{"op":"props.set","args":{"values":{"defaultLanguage":"main:Language.Missing"}}}]},
+      "expect": ["refused"],
+      "refusal": "not_found: `main:Language.Missing` is not registered in Configuration.xml",
+      "assertions": [{"pointer":"/diagnostics/0/code","eq":"not_found"}],
+      "fileAssertions": [{"kind":"sha256","path":"src/Configuration.xml","eq":"$capture.before"}]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at":"main:Configuration",
+        "ops":[
+          {"op":"props.set","args":{"values":{"defaultLanguage":"main:Language.English","scriptVariant":"English"}}},
+          {"op":"object.create","args":{"values":{"kind":"CommonCommand","name":"ReviewLanguages"}}}
+        ]
+      },
+      "expect": ["ok"],
+      "awaitTask": true,
+      "assertions": [{"pointer":"/data/mode","eq":"preview"}],
+      "captures": {"update":{"pointer":"/data/executionToken"}},
+      "fileAssertions": [
+        {"kind":"sha256","path":"src/Configuration.xml","eq":"$capture.before"},
+        {"kind":"sha256","path":"src/Languages/English.xml","eq":"$capture.english"},
+        {"kind":"sha256","path":"src/Languages/Русский.xml","eq":"$capture.russian"},
+        {"kind":"exists","path":"src/CommonCommands/ReviewLanguages.xml","eq":false}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"executionToken":"$capture.update"},
+      "expect": ["ok"],
+      "awaitTask": true,
+      "assertions": [{"pointer":"/data/mode","eq":"published"}],
+      "fileAssertions": [
+        {"kind":"sha256","path":"src/Languages/English.xml","eq":"$capture.english"},
+        {"kind":"sha256","path":"src/Languages/Русский.xml","eq":"$capture.russian"},
+        {"kind":"xml","path":"src/Configuration.xml","select":"./{*}Configuration/{*}Properties/{*}Synonym/{*}item/{*}content","eq":["Configuración"]}
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at":"main:CommonCommand.ReviewLanguages.Module.Command.Body"},
+      "expect": ["ok"],
+      "assertions": [{"pointer":"/sourceText","contains":"Procedure CommandProcessing"}]
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at":"main:Configuration"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer":"/data/props/properties/defaultLanguage","eq":"Language.English"},
+        {"pointer":"/data/props/properties/scriptVariant","eq":"English"}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at":"main:Configuration",
+        "ops":[
+          {"op":"object.create","args":{"values":{"kind":"Report","name":"Sales"}}},
+          {"op":"form.add","args":{"at":"main:Report.Sales","items":[{"type":"ObjectForm","name":"Details"}]}}
+        ]
+      },
+      "expect": ["ok"],
+      "awaitTask": true,
+      "captures": {"create":{"pointer":"/data/executionToken"}}
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"executionToken":"$capture.create"},
+      "expect": ["ok"],
+      "awaitTask": true,
+      "fileAssertions": [
+        {"kind":"xml","path":"src/Reports/Sales.xml","select":"./{*}Report/{*}Properties/{*}Synonym/{*}item/{*}lang","eq":["en"]},
+        {"kind":"xmlTags","path":"src/Reports/Sales/Forms/Details/Ext/Form.xml","select":".//{*}AutoCommandBar[@name='FormCommandBar']","eq":["AutoCommandBar"]}
+      ]
+    }
+  ]
+}

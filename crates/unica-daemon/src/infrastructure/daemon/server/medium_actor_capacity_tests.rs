@@ -5,9 +5,9 @@ include!(concat!(
     "/medium_actor_capacity_tests_modules.rs"
 ));
 
-use super::super::runner_015::VERSION as RUNNER_VERSION;
+use super::super::runner::VERSION as RUNNER_VERSION;
 use super::*;
-use unica_analysis_services::provider_host::ProviderHostKey;
+use crate::infrastructure::analysis_composition::provider_host::ProviderHostKey;
 use unica_artifact_delivery::shared::{ArtifactReady, DeliveryFormIdentity, DeliveryWorkKey};
 use unica_daemon_protocol::client_v5::V5DaemonProcessOwner;
 use unica_daemon_protocol::identity::DaemonStateDirectory;
@@ -26,12 +26,16 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Barrier, Condvar, Mutex};
 use std::thread;
 use std::time::Instant;
-use unica_adapter_v8_runner::request::RuntimeJobRequest;
+use unica_coder::infrastructure::daemon_adapters::runtime::RuntimeJobRequest;
 use unica_execution::runner::operation::RuntimeJobOperation;
 use unica_execution_contract::invocation::InvocationStatus;
 use unica_work_control::provider_deadline::ProviderDeadline;
 use unica_workspace::actor::{IndexWorkIdentity, WorkspaceSourceSetInput};
 use unica_workspace::test_support::retained_read_probe::{RetainedRead, RetainedReadProbe};
+
+mod apply_read_stability_tests {
+    include!("../apply_read_stability_tests.rs");
+}
 
 thread_local! {
     static LOGICAL_READ_NOW: RefCell<Option<Instant>> = const { RefCell::new(None) };
@@ -771,6 +775,87 @@ fn canonical_first_command_edit_creates_interface_of_new_subsystem() {
     );
     assert!(!refused.ok, "{refused:?}");
     assert!(!workspace.path().join("src").join(interface).exists());
+}
+
+/// rule: CTR.SOURCE.QUALIFIED-LOGICAL-ADDRESS
+/// rule: INV.SOURCE.SUBSYSTEM-REGISTRATION
+#[test]
+fn canonical_apply_and_view_use_the_registered_ninth_subsystem_level() {
+    let workspace = interface_order_workspace();
+    let root = workspace.path();
+    let runtime = V5CanonicalInvocationRuntime::new(canonical_v13_service(), Arc::new(TokioClock));
+    let apply = |arguments| interface_apply_call(&runtime, root, arguments);
+    let publish = |at: &str, operation: serde_json::Value| {
+        let preview = apply(serde_json::json!({"at": at, "ops": [operation]}));
+        assert!(preview.ok, "{at}: {preview:?}");
+        let applied = apply(serde_json::json!({
+            "executionToken": preview.data.unwrap()["executionToken"]
+        }));
+        assert!(applied.ok, "{at}: {applied:?}");
+    };
+    publish(
+        "main:Configuration",
+        serde_json::json!({"op": "subsystem.create", "args": {"values": {"name": "Depth1"}}}),
+    );
+    let mut at = "main:Subsystem.Depth1".to_string();
+    for depth in 2..=9 {
+        let name = format!("Depth{depth}");
+        publish(
+            &at,
+            serde_json::json!({"op":"childSubsystem.add","args":{"items":[{"name":name}]}}),
+        );
+        at.push_str(&format!(".Subsystem.{name}"));
+    }
+    publish(
+        &at,
+        serde_json::json!({"op":"props.set","args":{"values":{"Comment":"ninth"}}}),
+    );
+    let view = |at: &str| {
+        submit_canonical(
+            &runtime,
+            root,
+            ToolIdentity::View,
+            serde_json::json!({"at":at}),
+        )
+    };
+    let branch_child = |branch: &str, expected: &str| {
+        let response = view(branch);
+        assert!(response.ok, "{branch}: {response:?}");
+        let data = response.data.unwrap();
+        assert_eq!(data["at"], branch);
+        let child = data["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["at"] == expected)
+            .unwrap_or_else(|| panic!("{branch}: missing {expected} in {data}"));
+        assert_eq!(child["kind"], "Subsystem");
+        child["at"].as_str().unwrap().to_owned()
+    };
+    let _ = branch_child("main:Subsystem", "main:Subsystem.Depth1");
+    let depth_eight_branch = at.strip_suffix(".Depth9").unwrap();
+    let leaf = branch_child(depth_eight_branch, &at);
+    let details = view(&leaf);
+    assert!(details.ok, "{at}: {details:?}");
+    let data = details.data.unwrap();
+    assert_eq!(data["at"], at);
+    assert_eq!(data["props"]["Comment"], "ninth");
+
+    let missing = at.replace(".Subsystem.Depth8.", ".Subsystem.Missing.");
+    let source = root.join("src");
+    let before = unica_workspace::test_support::tree_snapshot(&source);
+    let refused = apply(serde_json::json!({
+        "at": missing,
+        "ops":[{"op":"props.set","args":{"values":{"Comment":"refused"}}}]
+    }));
+    assert!(!refused.ok, "{refused:?}");
+    assert_eq!(
+        unica_workspace::test_support::tree_snapshot(&source),
+        before
+    );
+    let absent = view(&missing);
+    assert!(!absent.ok, "{absent:?}");
+    assert_eq!(absent.diagnostics[0]["code"], "not_found", "{absent:?}");
 }
 
 /// Пока порядок разделов не задан, корневого `CommandInterface.xml` нет.
@@ -1582,8 +1667,8 @@ fn canonical_form_check_keeps_owner_format_warnings() {
         for path in [wrapper, owner] {
             let original = std::fs::read_to_string(&path).unwrap();
             for (version, code) in [
-                ("2.19", "formatMigrationAvailable"),
-                ("2.21", "platformVersionUnsupported"),
+                ("2.17", "formatVersionUnverified"),
+                ("2.23", "formatVersionUnverified"),
             ] {
                 std::fs::write(&path, original.replace("2.20", version)).unwrap();
                 let checked = call_dcs_check(workspace.path(), ToolIdentity::Check, &at);
@@ -1709,7 +1794,7 @@ fn canonical_dcs_check_accepts_external_report_processor_and_configuration() {
 #[test]
 fn canonical_template_read_warns_while_writes_keep_the_exact_owner_profile() {
     for kind in ["Report", "ExternalReport", "ExternalDataProcessor"] {
-        for version in [Some("2.21"), Some("2.19"), None] {
+        for version in [Some("2.23"), Some("2.17"), None] {
             let (workspace, at, body) = dcs_check_workspace(kind);
             let wrapper = body
                 .parent()
@@ -1736,7 +1821,7 @@ fn canonical_template_read_warns_while_writes_keep_the_exact_owner_profile() {
             };
             let arguments = serde_json::json!({
                 "at": format!("{at}.DataSet.НаборДанных1"),
-                "ops": [{"op": "field.add", "args": {"items": [{"dataPath": "Other", "title": "Other"}]}}]
+                "ops": [{"op": "field.add", "args": {"items": [{"dataPath": "Other", "title": "ru = 'Other'"}]}}]
             });
             let preview = call(ToolIdentity::Apply, arguments.clone());
             // External source sets have read/check support; the existing
@@ -1765,10 +1850,11 @@ fn canonical_template_read_warns_while_writes_keep_the_exact_owner_profile() {
             assert!(viewed.ok, "{kind} {version:?}: {viewed:?}");
             let checked = call(ToolIdentity::Check, serde_json::json!({"at": at}));
             assert!(checked.ok, "{kind} {version:?}: {checked:?}");
-            let expected = if version == Some("2.21") {
-                "platformVersionUnsupported"
+            // A known version is read by the 2.20 dialect; format 1.0 is not read.
+            let expected = if version.is_some() {
+                "formatVersionUnverified"
             } else {
-                "formatMigrationAvailable"
+                "formatVersionUnsupported"
             };
             assert!(
                 checked.data.as_ref().unwrap()["diagnostics"]
@@ -2459,6 +2545,7 @@ fn v5_tool(tool: ToolIdentity) -> V5ToolIdentity {
         ToolIdentity::Diff => V5ToolIdentity::Diff,
         ToolIdentity::Run => V5ToolIdentity::Run,
         ToolIdentity::Docs => V5ToolIdentity::Docs,
+        ToolIdentity::DependenciesInstall => V5ToolIdentity::DependenciesInstall,
     }
 }
 
@@ -2549,7 +2636,7 @@ impl LiveV5Daemon {
             Arc::new(TokioClock),
             Arc::clone(&actors),
         ));
-        let host = Arc::new(unica_lsp::UnicaLspHost::new(Arc::new(
+        let host = Arc::new(unica_editor_analysis::UnicaLspHost::new(Arc::new(
             super::super::lsp_workspaces::ProductLspWorkspaces::new(
                 actors,
                 Arc::new(
@@ -2819,7 +2906,7 @@ fn infobase_export_is_task_admitted_without_platform_xml_source_sets() {
 
 /// rule: INV.ANALYSIS.CALL-GRAPH-ON-DEMAND
 #[test]
-fn canonical_selected_engine_routes_request_delivery_before_provider_start() {
+fn canonical_selected_engine_routes_refuse_absent_provider_without_delivery() {
     const CHILD: &str = "UNICA_RUN_DELIVERY_TEST_CHILD";
     const ROOT: &str = "UNICA_RUN_DELIVERY_TEST_ROOT";
     if std::env::var_os(CHILD).is_some() {
@@ -2841,17 +2928,11 @@ fn canonical_selected_engine_routes_request_delivery_before_provider_start() {
             .execute(CancellationToken::new())
             .unwrap();
         assert!(!result.ok, "{result:?}");
-        assert_eq!(
-            result.data.as_ref().unwrap()["delivery"]["artifact"],
-            "v8-runner"
-        );
-        assert_eq!(
-            result.data.as_ref().unwrap()["delivery"]["status"],
-            "failed"
-        );
-        assert!(!serde_json::to_string(&result)
-            .unwrap()
-            .contains("bundled_tool_missing"));
+        let missing = result.data.as_ref().unwrap();
+        assert_eq!(missing["tool"], "v8-runner");
+        assert_eq!(missing["stage"], "delivery");
+        assert!(missing.get("delivery").is_none(), "{result:?}");
+        assert!(result.next.is_empty(), "the release manifest is missing");
 
         {
             let (role, artifact) = ("symbol", "bsl-analyzer");
@@ -2862,16 +2943,14 @@ fn canonical_selected_engine_routes_request_delivery_before_provider_start() {
                 serde_json::json!({"query":"Needle","role":role}),
             );
             assert!(!result.ok, "{role}: {result:?}");
-            assert_eq!(
-                result.data.as_ref().unwrap()["delivery"]["artifact"],
-                artifact,
-                "{role}: {result:?}"
-            );
+            let missing = result.data.as_ref().unwrap();
+            assert_eq!(missing["tool"], artifact);
+            assert_eq!(missing["stage"], "delivery");
+            assert!(missing.get("delivery").is_none(), "{result:?}");
+            assert!(result.next.is_empty());
         }
-        // Ветвь графа — единственный вход в граф вызовов: недостающий
-        // анализатор она заказывает этим же вызовом, и провал поставки
-        // приходит её типизированным отказом. Обычное чтение метода
-        // поставку не заказывает.
+        // Чтение метода доступно без анализатора. Только чтение ветви
+        // графа требует движок.
         let method = "main:CommonModule.Probe.Method.Ping";
         let plain = submit_canonical(
             &runtime,
@@ -2891,15 +2970,11 @@ fn canonical_selected_engine_routes_request_delivery_before_provider_start() {
             );
             assert!(!result.ok, "{kind}: {result:?}");
             assert_eq!(result.at.as_deref(), Some(branch.as_str()));
-            assert_eq!(
-                result.data.as_ref().unwrap()["delivery"],
-                serde_json::json!({
-                    "artifact": "bsl-analyzer",
-                    "status": "failed",
-                    "failureClass": "configuration",
-                }),
-                "{kind}: {result:?}"
-            );
+            let missing = result.data.as_ref().unwrap();
+            assert_eq!(missing["tool"], "bsl-analyzer");
+            assert_eq!(missing["stage"], "delivery");
+            assert!(missing.get("delivery").is_none(), "{kind}: {result:?}");
+            assert!(result.next.is_empty());
             assert_eq!(
                 serde_json::to_value(&result).unwrap()["diagnostics"][0]["detailCode"],
                 "provider_absent",
@@ -2948,6 +3023,7 @@ fn canonical_selected_engine_routes_request_delivery_before_provider_start() {
                 "literal search must not order an external engine: {result:?}"
             );
         }
+        assert!(!root.join("cache").exists());
         return;
     }
 
@@ -2995,7 +3071,7 @@ fn canonical_selected_engine_routes_request_delivery_before_provider_start() {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "infrastructure::daemon::server::medium_actor_capacity_tests::canonical_selected_engine_routes_request_delivery_before_provider_start",
+                "infrastructure::daemon::server::medium_actor_capacity_tests::canonical_selected_engine_routes_refuse_absent_provider_without_delivery",
                 "--nocapture",
             ])
             .env(CHILD, "1")
@@ -3398,8 +3474,9 @@ fn canonical_delivery_fixture_binary() -> Option<(std::path::PathBuf, String)> {
     Some((binary, expected))
 }
 
+/// rule: INV.RUNTIME.RUNNER-ONE-CAPABILITIES
 #[test]
-fn canonical_run_and_role_search_deliver_engines_and_run_supported_providers() {
+fn canonical_run_and_role_search_require_explicit_engine_install() {
     const CHILD: &str = "UNICA_CANONICAL_DELIVERY_SUCCESS_CHILD";
     const ROOT: &str = "UNICA_CANONICAL_DELIVERY_SUCCESS_ROOT";
     if std::env::var_os(CHILD).is_some() {
@@ -3440,6 +3517,15 @@ use std::io::{self, BufRead, Write};
 fn main() {
     let marker = std::path::PathBuf::from(std::env::var("UNICA_TEST_PROVIDER_MARKER_DIR").unwrap());
     let args = std::env::args().collect::<Vec<_>>();
+    if args.windows(2).any(|pair| pair == ["debug-server", "start"]) {
+        assert!(args.iter().any(|argument| argument == "--dry-run"));
+        assert!(args.windows(2).any(|pair| pair == ["--infobase", "origin"]));
+        assert!(args.windows(2).any(|pair| pair[0] == "--owner-pid" && pair[1].parse::<u32>().is_ok_and(|pid| pid > 0)));
+        let mut first_start = std::fs::File::create_new(marker.join("debug-start")).unwrap();
+        write!(first_start, "{}", std::env::current_exe().unwrap().display()).unwrap();
+        println!("{}", r#"{"ok":true,"command":"debug-server start","data":{"action":"planned"}}"#);
+        return;
+    }
     if args.iter().any(|argument| argument == "push") {
         assert!(args.iter().any(|argument| argument == "--dry-run"));
         assert!(args.iter().any(|argument| argument == "main"));
@@ -3545,6 +3631,7 @@ fn main() {
             }).to_string()).unwrap();
         std::env::set_var("UNICA_PLUGIN_ROOT", &plugin);
         std::env::set_var("UNICA_ARTIFACT_CACHE", &cache);
+        std::env::set_var("UNICA_PROVIDER_STATE_DIR", root.join("provider-state"));
         std::env::set_var("UNICA_RUNTIME_MANIFEST", &release_path);
         std::env::set_var("UNICA_TEST_PROVIDER_MARKER_DIR", &root);
         std::env::set_var("UNICA_WORKSPACE_SERVICE_IDLE_SECS", "1");
@@ -3562,6 +3649,136 @@ fn main() {
         .with_delivery_downloader_for_test(downloader.clone());
         assert!(!cache.join("v8-runner").exists());
         assert!(!cache.join("bsl-analyzer").exists());
+
+        let supports_start =
+            crate::application::v13::tool_catalog::PINNED_RUNNER.debug_server_start_v2;
+        let dictionary = submit_canonical(
+            &runtime,
+            &workspace,
+            ToolIdentity::Run,
+            serde_json::json!({}),
+        );
+        let operations = dictionary.data.as_ref().unwrap()["operations"]
+            .as_array()
+            .unwrap();
+        let start = operations
+            .iter()
+            .find(|row| row["op"] == "debug-server.start");
+        assert_eq!(start.is_some(), supports_start);
+        if let Some(start) = start {
+            assert_eq!(start["contractVersion"], 2);
+        }
+        assert_eq!(
+            operations
+                .iter()
+                .any(|row| row["op"] == "debug-server.stop"),
+            supports_start
+        );
+        assert_eq!(downloader.1.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(
+            !cache.join("v8-runner").exists(),
+            "discovery installed the runner"
+        );
+        let run_task = |tool, arguments| {
+            let request =
+                InvocationRequest::new(tool, arguments, workspace.display().to_string(), 7_000)
+                    .unwrap();
+            let prepared = runtime.bind(request).unwrap().prepare().unwrap();
+            assert_eq!(
+                prepared.execution_class(),
+                &ExecutionClass::KnownLong(KnownLongReason::ExternalProcess)
+            );
+            prepared.execute(CancellationToken::new()).unwrap()
+        };
+        for (tool, arguments, component) in [
+            (
+                ToolIdentity::Run,
+                serde_json::json!({"op":"extensions.list","args":{},"dryRun":true}),
+                "v8-runner",
+            ),
+            (
+                ToolIdentity::Search,
+                serde_json::json!({"query":"Needle","role":"symbol"}),
+                "bsl-analyzer",
+            ),
+        ] {
+            let refusal = if tool == ToolIdentity::Run {
+                run_task(tool, arguments)
+            } else {
+                submit_canonical(&runtime, &workspace, tool, arguments)
+            };
+            assert!(!refusal.ok, "{refusal:?}");
+            assert_eq!(refusal.next.len(), 1, "{refusal:?}");
+            assert_eq!(refusal.next[0]["tool"], "unica.dependencies.install");
+            assert_eq!(
+                refusal.next[0]["args"]["components"],
+                serde_json::json!([component])
+            );
+        }
+        assert_eq!(downloader.1.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(!root.join("run").exists());
+        assert!(!root.join("search").exists());
+
+        let installed = run_task(
+            ToolIdentity::DependenciesInstall,
+            serde_json::json!({"components":["v8-runner", "bsl-analyzer"]}),
+        );
+        assert!(installed.ok, "{installed:?}");
+        assert_eq!(
+            installed.data.as_ref().unwrap()["components"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(downloader.1.load(std::sync::atomic::Ordering::SeqCst), 2);
+        let reused = run_task(
+            ToolIdentity::DependenciesInstall,
+            serde_json::json!({"components":["bsl-analyzer"]}),
+        );
+        assert!(reused.ok, "{reused:?}");
+        assert_eq!(
+            reused.data.as_ref().unwrap()["components"][0]["reused"],
+            true
+        );
+        assert_eq!(downloader.1.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        let request = InvocationRequest::new(
+            ToolIdentity::Run,
+            serde_json::json!({"op":"debug-server.start","args":{"ownerPid":std::process::id()},"dryRun":true}),
+            workspace.display().to_string(),
+            7_000,
+        ).unwrap();
+        if supports_start {
+            let start = runtime
+                .bind(request)
+                .unwrap()
+                .prepare()
+                .unwrap()
+                .execute(CancellationToken::new())
+                .unwrap();
+            assert!(start.ok, "{start:?}");
+            let data = start.data.as_ref().unwrap();
+            assert_eq!(data["op"], "debug-server.start");
+            assert_eq!(data["contractVersion"], 2);
+            assert_eq!(data["action"], "planned");
+            let program = cache
+                .join("v8-runner")
+                .join(format!("{RUNNER_VERSION}--{digest}"))
+                .join(target)
+                .join(format!("bin/{target}/v8-runner{suffix}"));
+            let executed = std::fs::read_to_string(root.join("debug-start")).unwrap();
+            assert_eq!(
+                std::fs::canonicalize(executed).unwrap(),
+                std::fs::canonicalize(program).unwrap()
+            );
+            assert_eq!(downloader.1.load(std::sync::atomic::Ordering::SeqCst), 2);
+        } else {
+            let start = direct_v5(&runtime, request).unwrap();
+            assert_eq!(start.diagnostics[0]["code"], "unsupported_operation");
+            assert!(!root.join("debug-start").exists());
+            assert_eq!(downloader.1.load(std::sync::atomic::Ordering::SeqCst), 2);
+        }
 
         let request = InvocationRequest::new(
             ToolIdentity::Run,
@@ -3690,7 +3907,7 @@ fn main() {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "infrastructure::daemon::server::medium_actor_capacity_tests::canonical_run_and_role_search_deliver_engines_and_run_supported_providers",
+                "infrastructure::daemon::server::medium_actor_capacity_tests::canonical_run_and_role_search_require_explicit_engine_install",
                 "--nocapture",
             ])
             .env(CHILD, "1")
@@ -9595,10 +9812,9 @@ fn canonical_object_borrow_previews_publishes_and_rejects_changed_parent_revisio
     std::fs::create_dir_all(&forms).unwrap();
     std::fs::write(
         forms.join("ItemForm.xml"),
-        std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../tests/fixtures/platform_8_3_27/cfe_borrow/parent-catalog-form.xml"),
-        )
+        std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+            "../../tests/fixtures/formats/platform_xml/2.20/cfe_borrow/parent-catalog-form.xml",
+        ))
         .unwrap()
         .replace("<Name>CorpusForm</Name>", "<Name>ItemForm</Name>"),
     )
@@ -9998,12 +10214,9 @@ fn non_apply_execution_rejects_prepared_apply_before_actor_publication() {
     assert_eq!(std::fs::read_to_string(descriptor).unwrap(), preimage);
 }
 
-/// The canonical removal reports its cache impact in the same result:
-/// preview and publication both carry the cache mode, the event and the
-/// invalidation lists, so no second call is needed to learn what moved.
-/// rule: INV.CACHE.REPORTED-EFFECTS
+/// rule: INV.APP.APPLY-CHANGE-RESULT
 #[test]
-fn canonical_object_remove_reports_typed_cache_impact_in_preview_and_publication() {
+fn canonical_object_remove_reports_changes_without_cache_telemetry() {
     let workspace = tempfile::tempdir().unwrap();
     let source = workspace.path().join("src");
     std::fs::create_dir_all(source.join("Documents")).unwrap();
@@ -10046,20 +10259,13 @@ fn canonical_object_remove_reports_typed_cache_impact_in_preview_and_publication
         assert!(result.ok, "object.remove failed: {result:?}");
         result
     };
-    let assert_cache_impact = |result: &DomainResult, mode: &str| {
+    let assert_changes = |result: &DomainResult, mode: &str| {
         let data = result.data.as_ref().unwrap();
         assert_eq!(data["mode"], mode);
         assert!(data["effects"].as_u64().unwrap() >= 1);
-        let cache = &data["cache"];
-        assert!(cache["mode"].is_string(), "{cache}");
-        assert!(cache["events"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|event| event == "MetadataChanged"));
-        assert!(!cache["invalidated"].as_array().unwrap().is_empty());
+        assert!(data.get("cache").is_none(), "{data}");
         assert!(result.changed.iter().any(|change| {
-            change.get("at").and_then(serde_json::Value::as_str) == Some("main:Document.Order")
+            change["at"] == "main:Document.Order" && change["event"] == "MetadataChanged"
         }));
     };
     let preview = call(None);
@@ -10067,14 +10273,17 @@ fn canonical_object_remove_reports_typed_cache_impact_in_preview_and_publication
         descriptor.is_file(),
         "preview must not remove the descriptor"
     );
-    assert_cache_impact(&preview, "preview");
-    let published = call(Some(
-        preview.data.as_ref().unwrap()["executionToken"]
-            .as_str()
-            .unwrap(),
-    ));
+    assert_changes(&preview, "preview");
+    let token = preview.data.as_ref().unwrap()["executionToken"]
+        .as_str()
+        .unwrap();
+    let published = call(Some(token));
     assert!(!descriptor.exists(), "publication removes the descriptor");
-    assert_cache_impact(&published, "published");
+    assert_changes(&published, "published");
+    let replayed = call(Some(token));
+    assert_changes(&replayed, "published");
+    assert_eq!(replayed.changed, published.changed);
+    assert_eq!(replayed.rev, published.rev);
 }
 
 #[derive(Clone, Copy)]
@@ -11810,7 +12019,7 @@ fn default_operation_paths_reach_providers_without_a_deadline() {
     assert!(viewed.ok, "{viewed:?}");
 
     let (provider, analyzer) =
-        unica_adapter_bsl_analyzer::diagnostics::analyze_timeout_probe::recording_provider();
+        unica_coder::infrastructure::analysis_composition::diagnostics_probe::recording_provider();
     crate::infrastructure::application_ports::DIAGNOSTIC_PROVIDER_OVERRIDE
         .with(|slot| *slot.borrow_mut() = Some(provider));
     let check = admit(
@@ -11887,7 +12096,7 @@ fn execution_boundary_names_a_changed_workspace_only_for_a_lost_binding() {
 /// rule: INV.APP.DIAGNOSTIC-PROVIDERS
 #[test]
 fn module_check_names_why_the_analyzer_gave_no_result() {
-    use unica_adapter_bsl_analyzer::adapter::AnalyzerRunFailureKind;
+    use unica_coder::infrastructure::analysis_composition::diagnostics_probe::AnalyzerRunFailureKind;
     let workspace =
         scheduled_handler_workspace("CONFIGURATION", "Procedure Run() Export\nEndProcedure\n");
     let runtime = bootstrap_runtime();
@@ -11938,7 +12147,7 @@ fn module_check_names_why_the_analyzer_gave_no_result() {
             .unwrap();
             crate::infrastructure::application_ports::DIAGNOSTIC_PROVIDER_OVERRIDE.with(|slot| {
                 *slot.borrow_mut() =
-                    Some(unica_adapter_bsl_analyzer::diagnostics::analyze_timeout_probe::failing_provider(kind))
+                    Some(unica_coder::infrastructure::analysis_composition::diagnostics_probe::failing_provider(kind))
             });
             let checked = service.execute(&check, cancellation.clone()).unwrap();
             crate::infrastructure::application_ports::DIAGNOSTIC_PROVIDER_OVERRIDE
@@ -12322,6 +12531,7 @@ fn symbol_port_answers_in_unica_places_with_a_substituted_provider() {
                     buffer,
                     position: position(buffer.unwrap_or(MODULE), needle),
                     operation,
+                    definition_module: None,
                 },
                 &cancellation,
             );
@@ -12344,20 +12554,17 @@ fn symbol_port_answers_in_unica_places_with_a_substituted_provider() {
     assert_eq!(references["complete"], true);
     // An exported one is looked for in other modules by the set's name
     // index: built in the background, not ready on the first request.
-    let export = ask(None, "Run()", SymbolOperation::References);
+    let (export, index_build) =
+        crate::infrastructure::name_index::capture_name_index_build_for_test(|| {
+            ask(None, "Run()", SymbolOperation::References)
+        });
     assert_eq!(export["value"].as_array().unwrap().len(), 1);
     assert_eq!(
         export["reasons"],
         serde_json::json!([{"kind": "namesNotIndexed"}]),
     );
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    let export = loop {
-        let answer = ask(None, "Run()", SymbolOperation::References);
-        if answer["complete"] == true || std::time::Instant::now() > deadline {
-            break answer;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
+    index_build.join().expect("name index worker panicked");
+    let export = ask(None, "Run()", SymbolOperation::References);
     assert_eq!(export["complete"], true, "{export}");
     assert!(stub.0.lock().unwrap().is_empty(), "Unica answered alone");
 
@@ -12429,7 +12636,7 @@ fn module_check_fails_a_variable_declared_after_methods() {
         .begin_execution(&cancellation)
         .unwrap();
         let (provider, _analyzer) =
-            unica_adapter_bsl_analyzer::diagnostics::analyze_timeout_probe::recording_provider();
+            unica_coder::infrastructure::analysis_composition::diagnostics_probe::recording_provider();
         crate::infrastructure::application_ports::DIAGNOSTIC_PROVIDER_OVERRIDE
             .with(|slot| *slot.borrow_mut() = Some(provider));
         let checked = service.execute(&check, cancellation.clone());
@@ -12592,16 +12799,17 @@ fn module_check_answers_working_while_the_analyzer_is_being_delivered() {
         assert_eq!(checked.diagnostics.len(), 1);
         let diagnostic = &checked.diagnostics[0];
         assert_eq!(diagnostic["code"], "provider_unavailable");
-        assert_eq!(diagnostic["detailCode"], "delivery_in_progress");
-        assert_eq!(diagnostic["outcome"], "retry");
+        assert_eq!(diagnostic["detailCode"], "provider_absent");
         assert_eq!(
             checked.at.as_deref(),
             Some("main:CommonModule.Handlers.Body")
         );
-        let delivery = &checked.data.as_ref().expect("delivery state")["delivery"];
-        assert_eq!(delivery["artifact"], "bsl-analyzer");
-        assert_eq!(delivery["status"], "working");
-        assert!(delivery["retryAfterMs"].as_u64().is_some());
+        assert_eq!(checked.data.as_ref().unwrap()["tool"], "bsl-analyzer");
+        assert_eq!(checked.next[0]["tool"], "unica.dependencies.install");
+        assert_eq!(
+            checked.next[0]["args"],
+            serde_json::json!({"components":["bsl-analyzer"]})
+        );
         return;
     }
 
@@ -13140,13 +13348,14 @@ fn call_graph_branch_answers_working_while_the_analyzer_is_being_delivered() {
         );
         let diagnostic = &viewed.diagnostics[0];
         assert_eq!(diagnostic["code"], "provider_unavailable");
-        assert_eq!(diagnostic["detailCode"], "delivery_in_progress");
-        assert_eq!(diagnostic["outcome"], "retry");
+        assert_eq!(diagnostic["detailCode"], "provider_absent");
         assert_eq!(viewed.at.as_deref(), Some(branch));
-        let delivery = &viewed.data.as_ref().expect("delivery state")["delivery"];
-        assert_eq!(delivery["artifact"], "bsl-analyzer");
-        assert_eq!(delivery["status"], "working");
-        assert!(delivery["retryAfterMs"].as_u64().is_some());
+        assert_eq!(viewed.data.as_ref().unwrap()["tool"], "bsl-analyzer");
+        assert_eq!(viewed.next[0]["tool"], "unica.dependencies.install");
+        assert_eq!(
+            viewed.next[0]["args"],
+            serde_json::json!({"components":["bsl-analyzer"]})
+        );
         return;
     }
 
@@ -14117,6 +14326,7 @@ fn v5_view_without_at_prepares_root_inspection_without_source_actor_admission() 
 #[test]
 fn v5_run_dictionary_returns_directly_before_workspace_actor_admission() {
     let workspace = tempfile::tempdir().expect("temporary empty workspace");
+    let plugin = tempfile::tempdir().expect("plugin without a runner or a delivery manifest");
     let preparations = Arc::new(AtomicUsize::new(0));
     let runtime = V5CanonicalInvocationRuntime::new(
         Arc::new(CountingPrepareService {
@@ -14134,7 +14344,11 @@ fn v5_run_dictionary_returns_directly_before_workspace_actor_admission() {
     )
     .expect("valid run dictionary request");
 
-    let result = match runtime.bind(request) {
+    let bound =
+        crate::infrastructure::plugin_runtime::with_plugin_root_for_test(plugin.path(), || {
+            runtime.bind(request)
+        });
+    let result = match bound {
         Err(V5CanonicalPrepareError::Direct(result)) => result,
         Ok(_) => panic!("run dictionary must not enter actor admission"),
         Err(other) => panic!("run dictionary returned infrastructure failure: {other:?}"),
@@ -14154,16 +14368,31 @@ fn v5_run_dictionary_returns_directly_before_workspace_actor_admission() {
             "duplicate operation {name}"
         );
     }
-    // Only available operations are listed; an unavailable one keeps
-    // its refusal on call.
-    let available = catalog
+    let mut expected: std::collections::BTreeMap<_, _> = catalog
         .run_dictionary
         .iter()
         .filter(|operation| operation.implemented)
-        .collect::<Vec<_>>();
-    assert_eq!(published.len(), available.len());
-    for operation in available {
-        let name = operation.name();
+        .map(|operation| (operation.name(), operation))
+        .collect();
+    // The pinned adapter implements these commands. This installation has no
+    // runner or delivery manifest that could provide them.
+    for conditional in [
+        "debug-server.start",
+        "debug-server.stop",
+        "fetch",
+        "fetch.accept",
+        "test.yaxunit",
+    ] {
+        assert!(
+            expected.remove(conditional).is_some(),
+            "missing catalog entry {conditional}"
+        );
+    }
+    assert_eq!(
+        published.keys().collect::<Vec<_>>(),
+        expected.keys().collect::<Vec<_>>()
+    );
+    for (name, operation) in expected {
         let entry = published.get(name).expect("catalog operation is published");
         assert_eq!(entry["description"], operation.description(), "{name}");
         assert_eq!(
@@ -14184,6 +14413,7 @@ fn v5_run_dictionary_returns_directly_before_workspace_actor_admission() {
         assert!(entry.get("ifRevRequiredOnApply").is_none(), "{name}");
     }
     assert_eq!(preparations.load(Ordering::SeqCst), 0);
+    assert_eq!(runtime.workspace_actors.entry_len_for_test().unwrap(), 0);
 }
 
 /// rule: INV.WIRE.RUN-NAMES-ARE-LAYER-AND-DIRECTION
@@ -14394,7 +14624,27 @@ fn assert_development_cycle_admission(selected: &str) {
             continue;
         }
         for dry_run in [false, true] {
-            let arguments = serde_json::json!({"op":op,"args":args,"dryRun":dry_run});
+            let mut arguments = serde_json::json!({"op":op,"args":args,"dryRun":dry_run});
+            if matches!(op, "push" | "pull") && !dry_run {
+                // Исполняемые push и pull с force:true над набором вне git
+                // допускаются только после согласия человека: дверь подаёт
+                // аргументы выбранного варианта.
+                let unconfirmed = InvocationRequest::new(
+                    ToolIdentity::Run,
+                    arguments,
+                    workspace.path().display().to_string(),
+                    7000,
+                )
+                .unwrap();
+                let refused = match runtime.bind(unconfirmed) {
+                    Err(V5CanonicalPrepareError::Rejected(result)) => result,
+                    Ok(_) => panic!("an unconfirmed {op} with force:true was admitted"),
+                    Err(other) => panic!("{op}: {other:?}"),
+                };
+                assert_eq!(refused.diagnostics[0]["code"], "cancelled");
+                let choice = refused.human_choice.expect("the call asks the person");
+                arguments = serde_json::Value::Object(choice.options[0].arguments.clone());
+            }
             let request = InvocationRequest::new(
                 ToolIdentity::Run,
                 arguments,
@@ -15169,7 +15419,7 @@ fn daemon_long_work_capabilities_handoff_before_wait_and_preserve_exact_ownershi
     .unwrap();
     let runtime_service = Arc::new(RuntimeJobService::new(
         runtime_authority.path(),
-        Arc::new(unica_adapter_v8_runner::backend::CoordinationOnlyRunner),
+        Arc::new(unica_coder::infrastructure::daemon_adapters::runtime::CoordinationOnlyRunner),
     ));
 
     for kind in [

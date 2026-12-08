@@ -23,6 +23,8 @@ use unica_workspace::actor::{
 };
 use unica_workspace::selection_evidence::ResolvedProjectSourceAdmission;
 
+use unica_workspace::source_profile::platform_xml_source_profile;
+
 /// Набор, допущенный к актору: что объявлено и какой корень удержан при обходе.
 #[derive(Clone)]
 pub(super) struct DiscoveredActorSource {
@@ -41,6 +43,12 @@ pub(in crate::infrastructure::daemon) struct AdmittedActor {
     pub(in crate::infrastructure::daemon) identity: SafeIdentityHash,
     pub(super) source_admission: ResolvedProjectSourceAdmission,
     pub(super) workspace_root: PathBuf,
+}
+
+impl AdmittedActor {
+    pub(in crate::infrastructure::daemon) fn declaration_revision(&self) -> Option<[u8; 32]> {
+        self.source_admission.map().declaration_revision
+    }
 }
 
 /// Допустить рабочую область, найденную от `hint`.
@@ -115,12 +123,12 @@ pub(super) fn admit_workspace_actor(
             let retained_identity = source_admission
                 .source_root_identity(&relative)
                 .ok_or_else(|| unreadable("its declared root is absent or cannot be retained"))?;
-            let root = context.workspace_root.join(&relative);
+            let root = source_admission.workspace_path().join(&relative);
             Ok(DiscoveredActorSource {
                 name: source.name.clone(),
                 kind: source.kind,
                 source_format: source.source_format,
-                source_profile: SourceProfile::platform_xml_8_3_27_format_2_20(),
+                source_profile: platform_xml_source_profile(source.kind, &root),
                 root,
                 retained_identity,
             })

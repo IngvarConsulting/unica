@@ -30,7 +30,6 @@ use unica_workspace::paths::normalize_path_identity;
 // problem: неизвестно
 // on-reach: строка отклоняется с ошибкой потока LineTooLong, результат анализа не выдаётся как полный
 // decision: закреплено правилом
-// decision-date: 2026-09-22
 // decision-source: arch/rules/analysis/analyzer-jsonl-stream.md
 pub const MAX_DIAGNOSTICS_JSONL_LINE_BYTES: usize = 8 * 1024 * 1024;
 
@@ -56,6 +55,7 @@ pub struct AnalyzerDiagnosticsBatch {
 pub struct DiagnosticsJsonlParser {
     source_root: PathBuf,
     expected_module: Option<String>,
+    expected_files: Option<BTreeSet<String>>,
     first_error: Option<(usize, StreamErrorKind)>,
     started: bool,
     done: bool,
@@ -77,6 +77,7 @@ impl DiagnosticsJsonlParser {
         Ok(Self {
             source_root: normalize_absolute_root(source_root)?,
             expected_module: None,
+            expected_files: None,
             first_error: None,
             started: false,
             done: false,
@@ -103,6 +104,21 @@ impl DiagnosticsJsonlParser {
             normalize_reported_path(&parser.source_root, module)
                 .map_err(|_| "diagnostics module is outside the source root".to_string())?,
         );
+        Ok(parser)
+    }
+
+    pub(crate) fn for_files(source_root: &Path, files: &[PathBuf]) -> Result<Self, String> {
+        let mut parser = Self::new(source_root)?;
+        let mut expected = BTreeSet::new();
+        for path in files {
+            let path = path
+                .to_str()
+                .ok_or_else(|| "diagnostics scope path must be UTF-8".to_string())?;
+            let relative = normalize_reported_path(&parser.source_root, path)
+                .map_err(|_| "a diagnostics scope path is outside the source root".to_string())?;
+            expected.insert(relative);
+        }
+        parser.expected_files = Some(expected);
         Ok(parser)
     }
 
@@ -195,6 +211,18 @@ impl DiagnosticsJsonlParser {
                 "bsl-analyzer did not report exactly the requested module".to_string(),
             );
         }
+        if self
+            .expected_files
+            .as_ref()
+            .is_some_and(|expected| expected != &self.files_seen)
+        {
+            return self.failure(
+                DiagnosticProviderStatus::Failed,
+                "diagnostics_incomplete",
+                false,
+                "bsl-analyzer did not report exactly the requested files".to_string(),
+            );
+        }
         // A configured baseline is named with the result, so a list it emptied
         // is reported as filtered, never as a payload-free "no findings".
         let status = if self.observations.is_empty() && self.baseline.suppression.is_none() {
@@ -237,6 +265,9 @@ impl DiagnosticsJsonlParser {
                 if event.version.trim().is_empty() {
                     return Err(StreamErrorKind::EmptyVersion);
                 }
+                if event.line_base.unwrap_or(0) != 0 || event.column_base.unwrap_or(0) != 0 {
+                    return Err(StreamErrorKind::CoordinateBase);
+                }
                 self.started = true;
                 self.discovered = Some(event.total_files);
                 self.version = Some(event.version);
@@ -246,6 +277,13 @@ impl DiagnosticsJsonlParser {
                     return Err(StreamErrorKind::FileBeforeStart);
                 }
                 let path = normalize_reported_path(&self.source_root, &event.path)?;
+                if self
+                    .expected_files
+                    .as_ref()
+                    .is_some_and(|expected| !expected.contains(&path))
+                {
+                    return Err(StreamErrorKind::OutsidePath);
+                }
                 if !self.files_seen.insert(path.clone()) {
                     return Err(StreamErrorKind::DuplicateFile);
                 }
@@ -378,6 +416,10 @@ enum JsonlEvent {
 struct StartEvent {
     total_files: usize,
     version: String,
+    /// bsl-analyzer 0.4.5 states the coordinate base of every finding; the
+    /// adapter reads 0-based lines and columns only.
+    line_base: Option<u32>,
+    column_base: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1094,6 +1136,38 @@ mod tests {
                 parser.finish().outcome.error.unwrap().code,
                 "diagnostics_invalid"
             );
+        }
+    }
+
+    /// rule: INV.ANALYSIS.ANALYZER-JSONL-COMPLETION
+    /// bsl-analyzer 0.4.5 states the coordinate base in `start`: the adapter
+    /// reads 0-based coordinates, so a stream on another base is invalid.
+    #[test]
+    fn start_states_a_zero_coordinate_base_or_the_stream_is_invalid() {
+        let done = r#"{"type":"done","elapsed_secs":0.0,"total_files":0,"total_diagnostics":0,"failed_files":0}"#;
+        let mut accepted = parser();
+        feed(
+            &mut accepted,
+            &[
+                r#"{"type":"start","total_files":0,"version":"0.4.5","line_base":0,"column_base":0}"#,
+                done,
+            ],
+        );
+        let accepted = accepted.finish();
+        assert!(
+            accepted.outcome.error.is_none(),
+            "{:?}",
+            accepted.outcome.error
+        );
+        for start in [
+            r#"{"type":"start","total_files":0,"version":"0.4.5","line_base":1,"column_base":0}"#,
+            r#"{"type":"start","total_files":0,"version":"0.4.5","line_base":0,"column_base":1}"#,
+        ] {
+            let mut rejected = parser();
+            feed(&mut rejected, &[start, done]);
+            let error = rejected.finish().outcome.error.unwrap();
+            assert_eq!(error.code, "diagnostics_invalid", "{start}");
+            assert!(error.message.contains("line_base"), "{}", error.message);
         }
     }
 

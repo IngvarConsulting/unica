@@ -6,11 +6,11 @@ use unica_forms::operations::FormOperation;
 use unica_forms::{FormItemRole, FormObservation};
 
 use unica_metadata::event::EventOperation;
-use unica_metadata::MetadataKind;
+use unica_metadata::CreatableKind;
 use unica_metadata::{
     interface_operations::InterfaceOperation, subsystem_operations::SubsystemOperation,
 };
-use unica_operations::{OperationDescriptor, OperationFamily, OperationRegistry};
+use unica_operations::{OperationDescriptor, OperationRegistry};
 use unica_source_contract::context::{OperationSite, RegistryContext, SourceSetTraits};
 use unica_source_contract::{SourceFormat, SourceProfile, SourceSetKind};
 use unica_templates::operations::MxlOperation;
@@ -149,11 +149,10 @@ impl ApplyRequest {
                 let created = args.get("values").and_then(|value| {
                     let kind = match created_kind {
                         Some(kind) => kind,
-                        None => value.get("kind")?.as_str()?,
+                        None => CreatableKind::parse(value.get("kind")?.as_str()?)
+                            .ok()?
+                            .as_str(),
                     };
-                    if created_kind.is_none() {
-                        MetadataKind::parse(kind).ok()?;
-                    }
                     let object_name = value.get("name")?.as_str()?;
                     let object_name = if created_kind.is_some() {
                         unica_metadata::canonical_creation_identifier(object_name)?
@@ -237,6 +236,209 @@ impl ApplyRequest {
 
     pub fn if_rev(&self) -> Option<&str> {
         self.if_rev.as_deref()
+    }
+
+    pub fn extension_update(&self) -> Result<Option<ExtensionUpdate>, ApplyValidationError> {
+        use unica_metadata::apply_operations::MetadataOperation;
+
+        let update = MetadataOperation::ExtensionUpdate;
+        if !self
+            .ops()
+            .iter()
+            .any(|operation| operation.name() == update.name())
+        {
+            return Ok(None);
+        }
+        let [op] = self.ops() else {
+            return Err(ApplyValidationError::bad_value(
+                "ops",
+                "updating an extension requires a single operation",
+            ));
+        };
+        if op.at() != self.at()
+            || op.at().line_range().is_some()
+            || !unica_metadata::source_creation::is_anchor(
+                op.at().segments(),
+                SourceSetKind::Extension,
+            )
+        {
+            return Err(ApplyValidationError::bad_value(
+                "ops[0].args.at",
+                "extension.update targets the selected extension's Configuration root",
+            ));
+        }
+        let normalized = update
+            .contract_at(None)
+            .normalize(&Value::Object(op.args().clone()), "ops[0].args")
+            .map_err(|error| ApplyValidationError::bad_value(error.path, error.message))?;
+        let values = &normalized["values"];
+        let input =
+            parse_extension_package_path(values["input"].as_str().expect("normalized input"))?;
+        let baseline = values["baseline"]
+            .as_str()
+            .map(parse_extension_package_path)
+            .transpose()
+            .map_err(|error| {
+                ApplyValidationError::bad_value("ops[0].args.values.baseline", error.message)
+            })?;
+        Ok(Some(ExtensionUpdate { input, baseline }))
+    }
+
+    pub fn source_creation(&self) -> Result<Option<SourceCreation>, ApplyValidationError> {
+        use unica_metadata::apply_operations::MetadataOperation;
+        use unica_metadata::source_creation::ExternalSourceKind;
+
+        let Some(operation) = self.ops().iter().find_map(|operation| {
+            MetadataOperation::named(operation.name())
+                .filter(|operation| operation.creates_source_root())
+        }) else {
+            return Ok(None);
+        };
+        let [op] = self.ops() else {
+            return Err(ApplyValidationError::bad_value(
+                "ops",
+                "creating a source root requires a single operation",
+            ));
+        };
+        let kind = unica_metadata::source_creation::destination_kind(operation, op.at().segments())
+            .filter(|_| op.at() == self.at())
+            .ok_or_else(|| {
+                ApplyValidationError::bad_value(
+                    "ops[0].args.at",
+                    "source creation targets the declared root of the corresponding source kind",
+                )
+            })?;
+        let normalized = operation
+            .contract_at(None)
+            .normalize(&Value::Object(op.args().clone()), "ops[0].args")
+            .map_err(|error| ApplyValidationError::bad_value(error.path, error.message))?;
+        let values = &normalized["values"];
+        let name = || {
+            values["name"]
+                .as_str()
+                .expect("normalized source name")
+                .to_owned()
+        };
+        let root = match kind {
+            SourceSetKind::Configuration => SourceCreation::Configuration { name: name() },
+            SourceSetKind::ExternalProcessor => SourceCreation::External {
+                kind: ExternalSourceKind::Processor,
+                name: name(),
+            },
+            SourceSetKind::ExternalReport => SourceCreation::External {
+                kind: ExternalSourceKind::Report,
+                name: name(),
+            },
+            SourceSetKind::Extension => {
+                let parent =
+                    QualifiedAddress::parse(values["parent"].as_str().expect("normalized parent"))
+                        .map_err(|error| {
+                            ApplyValidationError::bad_value(
+                                "ops[0].args.values.parent",
+                                error.to_string(),
+                            )
+                        })?;
+                if parent.source_set() == self.at().source_set()
+                    || !unica_metadata::source_creation::is_anchor(
+                        parent.segments(),
+                        SourceSetKind::Configuration,
+                    )
+                {
+                    return Err(ApplyValidationError::bad_value(
+                        "ops[0].args.values.parent",
+                        "parent must name a distinct configuration set's Configuration root",
+                    ));
+                }
+                if operation == MetadataOperation::ExtensionImport {
+                    let input = parse_extension_package_path(
+                        values["input"]
+                            .as_str()
+                            .expect("normalized extension input"),
+                    )?;
+                    SourceCreation::ExtensionImport { input, parent }
+                } else {
+                    let name = name();
+                    let name_prefix = values["namePrefix"]
+                        .as_str()
+                        .map_or_else(|| format!("{name}_"), str::to_owned);
+                    SourceCreation::Extension {
+                        name,
+                        parent,
+                        name_prefix,
+                        purpose: values["purpose"]
+                            .as_str()
+                            .unwrap_or("Customization")
+                            .to_owned(),
+                    }
+                }
+            }
+        };
+        Ok(Some(root))
+    }
+}
+
+fn parse_extension_package_path(input: &str) -> Result<std::path::PathBuf, ApplyValidationError> {
+    let path = std::path::Path::new(input);
+    if input
+        .chars()
+        .any(|ch| ch.is_control() || matches!(ch, '\\' | ':' | '"' | '<' | '>' | '|' | '?' | '*'))
+        || input.split('/').any(|part| {
+            part.is_empty() || part == "." || part == ".." || part.ends_with(['.', ' '])
+        })
+        || !path
+            .extension()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("cfe"))
+    {
+        return Err(ApplyValidationError::bad_value(
+            "ops[0].args.values.input",
+            "input must name a project-relative .cfe file using / separators",
+        ));
+    }
+    Ok(path.to_path_buf())
+}
+
+#[derive(Debug)]
+pub struct ExtensionUpdate {
+    pub input: std::path::PathBuf,
+    pub baseline: Option<std::path::PathBuf>,
+}
+
+#[derive(Debug)]
+pub enum SourceCreation {
+    Configuration {
+        name: String,
+    },
+    Extension {
+        name: String,
+        parent: QualifiedAddress,
+        name_prefix: String,
+        purpose: String,
+    },
+    ExtensionImport {
+        input: std::path::PathBuf,
+        parent: QualifiedAddress,
+    },
+    External {
+        kind: unica_metadata::source_creation::ExternalSourceKind,
+        name: String,
+    },
+}
+
+impl SourceCreation {
+    pub const fn kind(&self) -> SourceSetKind {
+        match self {
+            Self::Configuration { .. } => SourceSetKind::Configuration,
+            Self::Extension { .. } | Self::ExtensionImport { .. } => SourceSetKind::Extension,
+            Self::External { kind, .. } => kind.source_set(),
+        }
+    }
+
+    pub const fn parent(&self) -> Option<&QualifiedAddress> {
+        match self {
+            Self::Extension { parent, .. } | Self::ExtensionImport { parent, .. } => Some(parent),
+            Self::Configuration { .. } | Self::External { .. } => None,
+        }
     }
 }
 
@@ -353,7 +555,9 @@ pub fn source_set_traits_for_read(
     kind: SourceSetKind,
     platform: PlatformProfile,
 ) -> SourceSetTraits {
-    let profile = SourceProfile::platform_xml_8_3_27_format_2_20();
+    // The profile of the line the reader admitted: 8.3.27, 8.5.1 or 8.5.4.
+    let profile = SourceProfile::platform_xml_of_line(platform.line())
+        .unwrap_or_else(SourceProfile::platform_xml_8_3_27_format_2_20);
     debug_assert_eq!(
         crate::source_capabilities::bsl_profile_for_source(profile),
         Some(platform)
@@ -362,38 +566,13 @@ pub fn source_set_traits_for_read(
 }
 
 pub fn source_classification_profile(source: SourceSetTraits) -> PlatformProfile {
-    crate::source_capabilities::bsl_profile_for_source(source.classification_profile())
-        .unwrap_or_else(PlatformProfile::v8_3_27)
+    PlatformProfile::for_line_or_base(source.classification_profile().semantic_line())
 }
 
 /// The sole semantic classifier binds pure source facts to a logical address.
 pub fn operation_site(at: &QualifiedAddress, source: SourceSetTraits) -> Option<OperationSite<'_>> {
     let route = classify_route(at, source_classification_profile(source))?;
     Some(OperationSite::from_route(at, source, route))
-}
-
-/// Family write policy remains with operation composition during extraction.
-pub trait SourceSetWriteSupport {
-    fn writes(self, family: OperationFamily) -> bool;
-}
-
-impl SourceSetWriteSupport for SourceSetTraits {
-    fn writes(self, family: OperationFamily) -> bool {
-        match family {
-            OperationFamily::Metadata
-            | OperationFamily::Properties
-            | OperationFamily::Form
-            | OperationFamily::Role
-            | OperationFamily::Dcs
-            | OperationFamily::Mxl
-            | OperationFamily::Xdto
-            | OperationFamily::Subsystem
-            | OperationFamily::Interface
-            | OperationFamily::Support
-            | OperationFamily::Code
-            | OperationFamily::Event => self.is_writable(),
-        }
-    }
 }
 
 /// Отказ записи в набор, который семейство не пишет. Один текст для
@@ -528,9 +707,20 @@ macro_rules! operation_descriptors {
 }
 
 operation_descriptors!(
+    (unica_metadata::apply_operations::MetadataOperation::ConfigurationCreate),
+    (unica_metadata::apply_operations::MetadataOperation::ExtensionCreate),
+    (unica_metadata::apply_operations::MetadataOperation::ExtensionImport),
+    (unica_metadata::apply_operations::MetadataOperation::ExtensionUpdate),
+    (unica_metadata::apply_operations::MetadataOperation::ExternalCreate),
     (unica_metadata::apply_operations::MetadataOperation::ObjectBorrow),
     (unica_metadata::apply_operations::MetadataOperation::ObjectCreate),
+    (unica_metadata::apply_operations::MetadataOperation::ObjectCopy),
+    (unica_metadata::apply_operations::MetadataOperation::ObjectRename),
     (unica_metadata::apply_operations::MetadataOperation::ObjectRemove),
+    (unica_metadata::apply_operations::MetadataOperation::ExternalTableAdd),
+    (unica_metadata::apply_operations::MetadataOperation::ExternalCubeAdd),
+    (unica_metadata::apply_operations::MetadataOperation::ExternalFunctionAdd),
+    (unica_metadata::apply_operations::MetadataOperation::ExternalDimensionTableAdd),
     (PropertiesOperation::Set),
     (unica_metadata::apply_operations::MetadataOperation::ContentSet),
     (unica_metadata::apply_operations::MetadataOperation::RelationAdd),
@@ -572,6 +762,8 @@ operation_descriptors!(
     (FormOperation::ItemRemove),
     (FormOperation::ItemMove),
     (FormOperation::AttributeAdd),
+    (FormOperation::AttributeSet),
+    (FormOperation::AttributeRemove),
     (FormOperation::ColumnAdd),
     (FormOperation::CommandAdd),
     (FormOperation::EventBind),
@@ -634,6 +826,7 @@ operation_descriptors!(
     (Primitive::ConditionalAppearanceRemove),
     (Primitive::DataSetLinkSet),
     (Primitive::DataSetLinkRemove),
+    (unica_metadata::apply_operations::MetadataOperation::ExternalFieldAdd),
     (MxlOperation::Set),
     (MxlOperation::AreaAdd),
     (XdtoOperation::AddValueType),
@@ -704,15 +897,15 @@ impl OperationRegistryExt for OperationRegistry {
 mod tests {
     use super::{
         operation_registry, operation_site, source_set_traits_for_read, ApplyRequest,
-        EventOperation, FormOperation, MxlOperation, OperationDescriptor, OperationFamily,
-        OperationSkeleton, Primitive, RoleOperation, SupportOperation, TemplateFormat,
-        OPERATION_DESCRIPTORS,
+        EventOperation, FormOperation, MxlOperation, OperationDescriptor, OperationSkeleton,
+        Primitive, RoleOperation, SupportOperation, TemplateFormat, OPERATION_DESCRIPTORS,
     };
     use super::{OperationDescriptorExt, OperationRegistryExt};
     use serde_json::{json, Value};
     use unica_address::address::QualifiedAddress;
     use unica_bsl::profile::PlatformProfile;
     use unica_metadata::descriptor_operations::PropertiesOperation;
+    use unica_operations::OperationFamily;
     use unica_source_contract::route::RouteClass;
     use unica_source_contract::SourceSetKind;
     use unica_xdto::operations::XdtoOperation;
@@ -755,28 +948,24 @@ mod tests {
     }
 
     #[test]
-    fn form_metadata_does_not_advertise_or_accept_owner_and_content_writers() {
+    fn form_metadata_advertises_only_its_descriptor_properties() {
         let registry = crate::apply::operation_registry();
         let traits =
             source_set_traits_for_read(SourceSetKind::Configuration, PlatformProfile::v8_3_27());
+        // Both a common form and a form of an object describe themselves in
+        // a descriptor; only `props.set` writes it, never the owner or the
+        // form content writers.
         for raw in [
             "main:CommonForm.Main.Metadata",
             "main:Document.Order.Form.Main.Metadata",
         ] {
             let at = address(raw);
             let site = operation_site(&at, traits).unwrap();
-            let comment_descriptor = raw == "main:CommonForm.Main.Metadata";
-            assert_eq!(
-                registry.copyable_skeletons(&site).len(),
-                usize::from(comment_descriptor),
-                "{raw}"
-            );
+            assert_eq!(registry.copyable_skeletons(&site).len(), 1, "{raw}");
             for operation in registry.descriptors() {
                 assert_eq!(
                     operation.applies_at(&site),
-                    comment_descriptor
-                        && operation.operation::<PropertiesOperation>()
-                            == Some(PropertiesOperation::Set),
+                    operation.operation::<PropertiesOperation>() == Some(PropertiesOperation::Set),
                     "{} applicability at {raw}",
                     operation.name()
                 );
@@ -791,13 +980,17 @@ mod tests {
 
     #[test]
     fn support_rule_addresses_a_form_without_addressing_its_contents() {
-        for at in ["main:Catalog.Items", "main:Catalog.Items.Form.Card"] {
+        for at in [
+            "main:Catalog.Items",
+            "main:Catalog.Items.Form.Card",
+            "main:Catalog.Items.Attribute.Code",
+            "main:Catalog.Items.TabularSection.Lines.Attribute.Quantity",
+        ] {
             assert!(applies("supportRule.set", at), "{at}");
         }
         for at in [
             "main:Catalog.Items.Form.Card.Item.Field",
             "main:Catalog.Items.Form.Card.Module.Form",
-            "main:Catalog.Items.Attribute.Code",
         ] {
             assert!(!applies("supportRule.set", at), "{at}");
         }
@@ -1050,6 +1243,26 @@ mod tests {
         ] {
             let error = parse(json!({"at": "main:Configuration", "ops": [{"op": "object.create", "args": {"values": malformed}}, configure("main:Constant.Enabled")], "dryRun": true})).unwrap_err();
             assert_eq!(error.location(), "ops[1].args.at");
+        }
+    }
+
+    #[test]
+    fn create_then_configure_accepts_only_the_declared_creatable_target() {
+        let request = |kind: &str, at: &str| {
+            parse(json!({"at":"main:Configuration","dryRun":true,"ops":[
+                {"op":"object.create","args":{"values":{"kind":kind,"name":"Probe"}}},
+                {"op":"props.set","args":{"at":at,"values":{"Comment":"x"}}}
+            ]}))
+        };
+        assert!(request("Style", "main:Style.Probe").is_ok());
+        for (kind, at) in [
+            ("Style", "main:Style.Other"),
+            ("Style", "extension:Style.Probe"),
+            ("Style", "main:Catalog.Probe"),
+            ("Role", "main:Role.Probe"),
+            ("Unknown", "main:Style.Probe"),
+        ] {
+            assert_eq!(request(kind, at).unwrap_err().location(), "ops[1].args.at");
         }
     }
 
@@ -1370,6 +1583,8 @@ mod tests {
             FormOperation::descriptor(FormOperation::ItemRemove),
             FormOperation::descriptor(FormOperation::ItemMove),
             FormOperation::descriptor(FormOperation::AttributeAdd),
+            FormOperation::descriptor(FormOperation::AttributeSet),
+            FormOperation::descriptor(FormOperation::AttributeRemove),
             FormOperation::descriptor(FormOperation::ColumnAdd),
             FormOperation::descriptor(FormOperation::CommandAdd),
             FormOperation::descriptor(FormOperation::EventBind),
@@ -1413,9 +1628,20 @@ mod tests {
     #[test]
     fn operation_registry_is_exact_closed_unique_and_drives_skeletons_and_dispatch() {
         let expected = [
+            "configuration.create",
+            "extension.create",
+            "extension.import",
+            "extension.update",
+            "external.create",
             "object.borrow",
             "object.create",
+            "object.copy",
+            "object.rename",
             "object.remove",
+            "table.add",
+            "cube.add",
+            "function.add",
+            "dimensionTable.add",
             "props.set",
             "content.set",
             "relation.add",
@@ -1457,6 +1683,8 @@ mod tests {
             "item.remove",
             "item.move",
             "attribute.add",
+            "attribute.set",
+            "attribute.remove",
             "column.add",
             "command.add",
             "event.bind",
@@ -1517,6 +1745,7 @@ mod tests {
             "conditionalAppearance.remove",
             "dataSetLink.set",
             "dataSetLink.remove",
+            "field.add",
             "mxl.set",
             "area.add",
             "valueType.add",
@@ -1545,16 +1774,41 @@ mod tests {
             "event.implement",
         ];
         let registry = crate::apply::operation_registry();
-        assert_eq!(expected.len(), 130);
+        assert_eq!(expected.len(), 144);
         assert_eq!(registry.names(), expected);
-        // Реквизит и команда формы названы по своему узлу, как у объекта
-        // метаданных, свойства формы — как свойства описания:
-        // имя одно, семейство выбирает адрес. Других повторов в реестре нет.
-        const SHARED_NAMES: &[(&str, OperationFamily)] = &[
-            ("attribute.add", OperationFamily::Metadata),
-            ("column.add", OperationFamily::Metadata),
-            ("command.add", OperationFamily::Metadata),
-            ("props.set", OperationFamily::Properties),
+        // Семейство одноимённых операций выбирается по каноническому адресу.
+        const SHARED_NAMES: &[(&str, OperationFamily, OperationFamily)] = &[
+            (
+                "attribute.add",
+                OperationFamily::Metadata,
+                OperationFamily::Form,
+            ),
+            (
+                "attribute.set",
+                OperationFamily::Metadata,
+                OperationFamily::Form,
+            ),
+            (
+                "attribute.remove",
+                OperationFamily::Metadata,
+                OperationFamily::Form,
+            ),
+            (
+                "column.add",
+                OperationFamily::Metadata,
+                OperationFamily::Form,
+            ),
+            (
+                "command.add",
+                OperationFamily::Metadata,
+                OperationFamily::Form,
+            ),
+            (
+                "props.set",
+                OperationFamily::Properties,
+                OperationFamily::Form,
+            ),
+            ("field.add", OperationFamily::Dcs, OperationFamily::Metadata),
         ];
         let mut unique = registry.names().to_vec();
         unique.sort_unstable();
@@ -1568,7 +1822,7 @@ mod tests {
         }
         assert_eq!(
             unica_metadata::apply_operations::MetadataOperation::ALL.len(),
-            36
+            48
         );
         assert_eq!(
             registry
@@ -1591,14 +1845,14 @@ mod tests {
                 "every Metadata identity must be registered exactly once: {operation:?}"
             );
         }
-        for (name, first) in SHARED_NAMES {
+        for (name, first, second) in SHARED_NAMES {
             let families = registry
                 .descriptors()
                 .iter()
                 .filter(|descriptor| descriptor.name() == *name)
                 .map(|descriptor| descriptor.family())
                 .collect::<Vec<_>>();
-            assert_eq!(families, [*first, OperationFamily::Form], "{name}");
+            assert_eq!(families, [*first, *second], "{name}");
         }
 
         assert_eq!(
@@ -1732,7 +1986,7 @@ mod tests {
             (
                 "attribute.set",
                 "main:Document.Order.Form.Main.Attribute.Object",
-                false,
+                true,
             ),
             // Элементы и события формы адресуются цепочкой `Item` любой
             // глубины: контейнер нового элемента — сам адрес.
@@ -2690,5 +2944,60 @@ mod tests {
             assert_ne!(value["args"].get("at"), Some(&json!("")));
             assert!(value.to_string().len() <= 256, "{value}");
         }
+    }
+
+    #[test]
+    fn form_attribute_remove_has_a_disjoint_site_and_a_closed_address_only_contract() {
+        for (at, family) in [
+            (
+                "main:Document.Order.Form.Main.Attribute.Unused",
+                OperationFamily::Form,
+            ),
+            (
+                "main:Document.Order.Attribute.Unused",
+                OperationFamily::Metadata,
+            ),
+        ] {
+            let at = address(at);
+            let site = operation_site(
+                &at,
+                source_set_traits_for_read(
+                    SourceSetKind::Configuration,
+                    PlatformProfile::v8_3_27(),
+                ),
+            )
+            .unwrap();
+            let descriptor = operation_registry()
+                .lookup_at("attribute.remove", &site)
+                .unwrap();
+            assert_eq!(descriptor.family(), family);
+            let contract = descriptor.argument_contract_at(&site).unwrap();
+            assert!(contract.normalize(&json!({}), "args").is_ok());
+            for args in [
+                json!({"name":"Other"}),
+                json!({"items":[]}),
+                json!({"values":{}}),
+            ] {
+                assert!(contract.normalize(&args, "args").is_err());
+            }
+        }
+        for at in [
+            "main:Document.Order.Form.Main",
+            "main:Document.Order.Form.Main.Attribute",
+            "main:Document.Order.Form.Main.Attribute.Rows.Column.Code",
+            "main:CommonForm.Main.Attribute.Unused",
+        ] {
+            assert!(!applies("attribute.remove", at), "{at}");
+        }
+        assert!(applies_in(
+            SourceSetKind::Extension,
+            "attribute.remove",
+            "main:Document.Order.Form.Main.Attribute.Unused"
+        ));
+        assert!(!applies_in(
+            SourceSetKind::ExternalReport,
+            "attribute.remove",
+            "main:Report.Order.Form.Main.Attribute.Unused"
+        ));
     }
 }

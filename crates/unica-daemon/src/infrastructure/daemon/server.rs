@@ -24,15 +24,15 @@ pub(crate) use self::invocation_service::{
 };
 use super::protocol::InvocationRequest;
 use crate::application::tool_contracts::SurfaceRelease;
+use crate::infrastructure::analysis_composition::provider_host::ProviderHostOwner;
 pub(super) use invocation_service::workspace_admission::admit_editor_folder;
-use unica_analysis_services::provider_host::ProviderHostOwner;
 use unica_execution::clock::TokioClock;
 use unica_execution::invocation::InvocationResponseDeadline;
 use unica_execution::receipt_runtime::ports::{ExecutionClass, KnownLongReason};
 use unica_work_control::clock::Clock;
 #[cfg(test)]
 type RuntimeJobService = unica_execution::runtime_jobs::RuntimeJobService<
-    unica_adapter_v8_runner::request::RuntimeJobRequest,
+    unica_coder::infrastructure::daemon_adapters::runtime::RuntimeJobRequest,
 >;
 use crate::infrastructure::source_workspace::WorkspaceActorRegistry;
 use std::sync::Arc;
@@ -40,6 +40,8 @@ use std::time::Duration;
 use unica_execution::runtime_jobs::RuntimeResourceOwner;
 use unica_execution_contract::invocation::{DomainResult, InvocationFailure};
 use unica_work_control::cancellation::CancellationToken;
+use unica_work_control::provider_deadline::ProviderDeadline;
+use unica_workspace::actor::SourceWriteLane;
 
 /// Безымянный неуспех — только для стенда.
 ///
@@ -275,7 +277,9 @@ fn operation_address_outside_view(request: &InvocationRequest) -> Option<DomainR
     let address = candidates.into_iter().find_map(|(location, raw)| {
         let raw = raw?;
         let parsed = unica_address::address::QualifiedAddress::parse(&raw).ok()?;
-        let what = if parsed.operation_query().is_some() {
+        let what = if parsed.is_configuration_relation() {
+            "a configuration-relation"
+        } else if parsed.operation_query().is_some() {
             "an operation-dictionary"
         } else if parsed.property_query().is_some() {
             // Свойство узла (#2088) — не узел исходников: проверять, менять
@@ -295,7 +299,9 @@ fn operation_address_outside_view(request: &InvocationRequest) -> Option<DomainR
     result.next.push(serde_json::json!({
         "tool": "unica.view",
         "args": {"at": address},
-        "reason": if what == "a node-property" {
+        "reason": if what == "a configuration-relation" {
+            "ссылки конфигурации читает view"
+        } else if what == "a node-property" {
             "свойство узла читает view"
         } else {
             "контракт операции читает view"
@@ -342,11 +348,16 @@ fn validate_hidden_v13_request(request: &InvocationRequest) -> Result<(), String
         .get("properties")
         .and_then(serde_json::Value::as_object)
         .ok_or_else(|| "canonical tool schema has no properties".to_string())?;
-    if let Some(unknown) = request
-        .arguments()
-        .keys()
-        .find(|name| !properties.contains_key(*name))
-    {
+    // Отметки ответа человека — согласие и перевыгрузку перед правкой —
+    // ставит дверь при повторе выбранного варианта; модельный вызов с ними
+    // дверь отвергает, поэтому схема их не называет. Перевыгрузка бывает
+    // только перед `unica.apply`.
+    if let Some(unknown) = request.arguments().keys().find(|name| {
+        !properties.contains_key(*name)
+            && name.as_str() != unica_execution_contract::invocation::HUMAN_CONFIRMATION_KEY
+            && !(name.as_str() == unica_execution_contract::invocation::HUMAN_REEXPORT_KEY
+                && request.tool() == unica_execution::invocation_store::ToolIdentity::Apply)
+    }) {
         return Err(format!(
             "canonical invocation has unknown argument `{unknown}`"
         ));
@@ -365,7 +376,25 @@ fn validate_hidden_v13_request(request: &InvocationRequest) -> Result<(), String
         }
     }
     for (name, value) in request.arguments() {
-        validate_canonical_value(name, value, &properties[name])?;
+        let Some(schema) = properties.get(name) else {
+            // The choice to re-export names a set and a format; its fields are
+            // checked where the re-export is prepared.
+            if name == unica_execution_contract::invocation::HUMAN_REEXPORT_KEY {
+                if !value.is_object() {
+                    return Err(format!(
+                        "canonical invocation argument `{name}` must be an object"
+                    ));
+                }
+                continue;
+            }
+            if !value.is_string() {
+                return Err(format!(
+                    "canonical invocation argument `{name}` must be text"
+                ));
+            }
+            continue;
+        };
+        validate_canonical_value(name, value, schema)?;
     }
     Ok(())
 }
@@ -557,6 +586,9 @@ impl unica_execution::receipt_runtime::ports::InvocationHost for CanonicalInvoca
             unica_execution::receipt_ledger::V5ToolIdentity::Docs => {
                 unica_execution::invocation_store::ToolIdentity::Docs
             }
+            unica_execution::receipt_ledger::V5ToolIdentity::DependenciesInstall => {
+                unica_execution::invocation_store::ToolIdentity::DependenciesInstall
+            }
         };
         let request = super::protocol::InvocationRequest::new(
             tool,
@@ -639,76 +671,46 @@ impl unica_execution::receipt_runtime::ports::PreparedInvocation for V5PreparedC
 }
 
 #[derive(Clone)]
-pub(super) struct RunEngineDelivery {
+pub(super) struct RunnerCall {
     workspace_hint: std::path::PathBuf,
-    desk: Arc<unica_artifact_delivery::desk::DeliveryDesk>,
 }
 
-impl RunEngineDelivery {
+impl RunnerCall {
     fn execute(
         &self,
         cancellation: CancellationToken,
         run: impl FnOnce(CancellationToken) -> DomainResult,
     ) -> DomainResult {
-        use unica_artifact_delivery::shared::EngineDeliveryState;
-
         if cancellation.is_cancelled() {
             return DomainResult::canonical_rejection(
                 None,
                 RefusalCode::Cancelled,
-                "run cancelled before engine delivery",
+                "run cancelled before provider launch",
             );
         }
-        let progress = unica_artifact_delivery::desk::CanonicalDeliveryProgress::default();
         let plugin_root =
             crate::infrastructure::plugin_runtime::find_plugin_root(&self.workspace_hint);
-        let state = plugin_root
-            .as_deref()
-            .map(|plugin_root| {
-                crate::infrastructure::engine_delivery::deliver_if_missing(
-                    &self.desk,
-                    plugin_root,
-                    "v8-runner",
-                    &cancellation,
-                    &progress,
-                )
-            })
-            .unwrap_or(EngineDeliveryState::NotRequired);
-        if cancellation.is_cancelled() {
-            return DomainResult::canonical_rejection(
-                None,
-                RefusalCode::Cancelled,
-                "run cancelled while waiting for engine delivery",
+        // #2124: redact project secrets even when the runner repeats them.
+        let secrets = super::runner_secrets::project_secrets(&self.workspace_hint);
+        let result = super::runner_secrets::redact_result(run(cancellation), &secrets);
+        if let Some(plugin_root) = plugin_root {
+            return super::v13_dependencies::with_engine_install_action(
+                result,
+                &plugin_root,
+                "v8-runner",
             );
         }
-        let delivery = match plugin_root.as_deref() {
-            Some(plugin_root) => {
-                crate::infrastructure::engine_delivery::canonical_engine_delivery_result(
-                    state,
-                    &progress,
-                    plugin_root,
-                    "v8-runner",
-                )
-            }
-            None => {
-                crate::infrastructure::engine_delivery::canonical_delivery_result(state, &progress)
-            }
-        };
-        match delivery {
-            Some(result) => result,
-            None => {
-                // #2124: the result never carries a secret of the project's
-                // configuration, however the runner repeated it.
-                let secrets = super::runner_secrets::project_secrets(&self.workspace_hint);
-                super::runner_secrets::redact_result(run(cancellation), &secrets)
-            }
-        }
+        result
     }
 }
 
 pub(crate) struct V5ActorBoundCanonicalInvocation(ActorBoundCanonicalInvocationState);
 
 enum ActorBoundCanonicalInvocationState {
+    DependenciesInstall {
+        install: super::v13_dependencies::PreparedDependenciesInstall,
+        desk: Arc<unica_artifact_delivery::desk::DeliveryDesk>,
+    },
     WorkspaceInspection {
         inspection: Arc<super::v13_workspace_bootstrap::PreparedWorkspaceInspection>,
     },
@@ -719,58 +721,85 @@ enum ActorBoundCanonicalInvocationState {
     Extensions {
         extensions: Arc<super::v13_extensions::PreparedExtensions>,
         workspace_identity_hash: unica_execution_contract::invocation::SafeIdentityHash,
-        delivery: RunEngineDelivery,
+        delivery: RunnerCall,
     },
     InfobaseExport {
         export: Arc<super::v13_infobase_exports::PreparedInfobaseExport>,
         workspace_identity_hash: unica_execution_contract::invocation::SafeIdentityHash,
-        delivery: RunEngineDelivery,
+        delivery: RunnerCall,
     },
     /// Терминальный запуск клиента: как выгрузка, готовится до admission
     /// PlatformXml и известен длинным по внешнему процессу.
     ClientRun {
-        launch: Arc<super::v13_client_run::PreparedClientRun>,
+        launch: Arc<super::v13_client_run::PreparedTerminalRun>,
         workspace_identity_hash: unica_execution_contract::invocation::SafeIdentityHash,
-        delivery: RunEngineDelivery,
+        delivery: RunnerCall,
+    },
+    InfobaseCheck {
+        check: Arc<super::v13_infobase_check::PreparedInfobaseCheck>,
+        workspace_identity_hash: unica_execution_contract::invocation::SafeIdentityHash,
+        delivery: RunnerCall,
+    },
+    Yaxunit {
+        test: Arc<super::v13_yaxunit::PreparedYaxunit>,
+        workspace_identity_hash: unica_execution_contract::invocation::SafeIdentityHash,
+        delivery: RunnerCall,
     },
     /// Создание базы: previewApply с забором, без аргументов, известно
     /// длинным по внешнему процессу.
     InfobaseCreate {
         create: Arc<super::v13_infobase_create::PreparedInfobaseCreate>,
         workspace_identity_hash: unica_execution_contract::invocation::SafeIdentityHash,
-        delivery: RunEngineDelivery,
+        delivery: RunnerCall,
     },
     /// Импорт исходников в базу: previewApply с забором, известен длинным по
     /// внешнему процессу.
     SourceImport {
         import: Arc<super::v13_source_import::PreparedSourceImport>,
+        source_writes: SourceWriteLane,
         workspace_identity_hash: unica_execution_contract::invocation::SafeIdentityHash,
-        delivery: RunEngineDelivery,
+        delivery: RunnerCall,
     },
     /// Выгрузка базы в исходники: previewApply с забором, известна длинной
     /// по внешнему процессу.
     SourceExport {
         export: Arc<super::v13_source_export::PreparedSourceExport>,
+        source_writes: SourceWriteLane,
         workspace_identity_hash: unica_execution_contract::invocation::SafeIdentityHash,
-        delivery: RunEngineDelivery,
+        delivery: Option<RunnerCall>,
     },
     /// Сборка CF/CFE из исходников: previewApply с забором, известна длинной
     /// по внешнему процессу.
     ArtifactBuild {
         build: Arc<super::v13_artifact_build::PreparedArtifactBuild>,
+        source_writes: SourceWriteLane,
         workspace_identity_hash: unica_execution_contract::invocation::SafeIdentityHash,
-        delivery: RunEngineDelivery,
+        delivery: RunnerCall,
     },
     Documentation {
         search: Arc<super::v13_documentation::PreparedDocumentationSearch>,
         workspace_identity_hash: unica_execution_contract::invocation::SafeIdentityHash,
         response_deadline: InvocationResponseDeadline,
     },
+    /// `unica.apply` after the person chose to re-export its set first: the
+    /// re-export, known long by its external process, then the edit, in one
+    /// call and one Task (INV.SOURCE.WRITABLE-PROFILE).
+    ReexportThenApply {
+        export: Arc<super::v13_source_export::PreparedSourceExport>,
+        source_writes: SourceWriteLane,
+        workspace_identity_hash: unica_execution_contract::invocation::SafeIdentityHash,
+        delivery: RunnerCall,
+        apply: Box<DeferredWorkspaceInvocation>,
+    },
 }
 
 pub(crate) struct V5PreparedCanonicalInvocation(PreparedCanonicalInvocationState);
 
 enum PreparedCanonicalInvocationState {
+    DependenciesInstall {
+        install: super::v13_dependencies::PreparedDependenciesInstall,
+        desk: Arc<unica_artifact_delivery::desk::DeliveryDesk>,
+    },
     WorkspaceInspection {
         inspection: Arc<super::v13_workspace_bootstrap::PreparedWorkspaceInspection>,
     },
@@ -781,34 +810,51 @@ enum PreparedCanonicalInvocationState {
     },
     Extensions {
         extensions: Arc<super::v13_extensions::PreparedExtensions>,
-        delivery: RunEngineDelivery,
+        delivery: RunnerCall,
     },
     InfobaseExport {
         export: Arc<super::v13_infobase_exports::PreparedInfobaseExport>,
-        delivery: RunEngineDelivery,
+        delivery: RunnerCall,
     },
     ClientRun {
-        launch: Arc<super::v13_client_run::PreparedClientRun>,
-        delivery: RunEngineDelivery,
+        launch: Arc<super::v13_client_run::PreparedTerminalRun>,
+        delivery: RunnerCall,
+    },
+    InfobaseCheck {
+        check: Arc<super::v13_infobase_check::PreparedInfobaseCheck>,
+        delivery: RunnerCall,
+    },
+    Yaxunit {
+        test: Arc<super::v13_yaxunit::PreparedYaxunit>,
+        delivery: RunnerCall,
     },
     InfobaseCreate {
         create: Arc<super::v13_infobase_create::PreparedInfobaseCreate>,
-        delivery: RunEngineDelivery,
+        delivery: RunnerCall,
     },
     SourceImport {
         import: Arc<super::v13_source_import::PreparedSourceImport>,
-        delivery: RunEngineDelivery,
+        source_writes: SourceWriteLane,
+        delivery: RunnerCall,
     },
     SourceExport {
         export: Arc<super::v13_source_export::PreparedSourceExport>,
-        delivery: RunEngineDelivery,
+        source_writes: SourceWriteLane,
+        delivery: Option<RunnerCall>,
     },
     ArtifactBuild {
         build: Arc<super::v13_artifact_build::PreparedArtifactBuild>,
-        delivery: RunEngineDelivery,
+        source_writes: SourceWriteLane,
+        delivery: RunnerCall,
     },
     Documentation {
         search: Arc<super::v13_documentation::PreparedDocumentationSearch>,
+    },
+    ReexportThenApply {
+        export: Arc<super::v13_source_export::PreparedSourceExport>,
+        source_writes: SourceWriteLane,
+        delivery: RunnerCall,
+        apply: Box<DeferredWorkspaceInvocation>,
     },
 }
 
@@ -820,7 +866,104 @@ fn detached_check_snapshots() -> Arc<unica_navigation::result_store::ViewCursorS
     Arc::new(super::v13_service::product_view_cursors())
 }
 
+/// A workspace invocation bound only when it runs: the edit after a re-export
+/// is admitted to its workspace after the re-export released the set, and it
+/// reads the sources the re-export wrote.
+pub(super) struct DeferredWorkspaceInvocation {
+    request: InvocationRequest,
+    service: Arc<dyn CanonicalInvocationService>,
+    clock: Arc<dyn Clock>,
+    workspace_actors: Arc<WorkspaceActorRegistry>,
+    deliveries: Arc<unica_artifact_delivery::desk::DeliveryDesk>,
+    provider_hosts: Arc<ProviderHostOwner>,
+    runtime_resources: Arc<RuntimeResourceOwner>,
+    #[cfg(test)]
+    runtime_service: Option<Arc<RuntimeJobService>>,
+}
+
+impl DeferredWorkspaceInvocation {
+    /// Binds, prepares and executes the invocation in the Task it is part of.
+    /// The answer of the Task is due later, so the deadline only bounds the
+    /// admission of this one step.
+    fn execute(self, cancellation: CancellationToken) -> Result<DomainResult, InvocationFailure> {
+        #[cfg(test)]
+        let runtime_service = self.runtime_service.clone();
+        #[cfg(not(test))]
+        let runtime_service = None;
+        let invocation = match bind_workspace_invocation_cancellable(
+            &self.request,
+            &self.workspace_actors,
+            ActorInvocationResources::new(
+                self.deliveries,
+                self.provider_hosts,
+                self.runtime_resources,
+                runtime_service,
+            ),
+            InvocationResponseDeadline::capture(self.clock),
+            &cancellation,
+        ) {
+            Ok(invocation) => invocation,
+            Err(error) => {
+                return match reject_workspace_admission(&self.request, error) {
+                    V5CanonicalPrepareError::Direct(result)
+                    | V5CanonicalPrepareError::Rejected(result) => Ok(*result),
+                    V5CanonicalPrepareError::WorkspaceRegistryFailed => {
+                        Err(InvocationFailure::new(
+                            "workspace_registry_failed",
+                            "the workspace actor registry failed after the re-export",
+                        ))
+                    }
+                }
+            }
+        };
+        if let Err(result) = self.service.prepare(&invocation) {
+            return Ok(*result);
+        }
+        let execution = invocation
+            .begin_execution(&cancellation)
+            .map_err(boundary_failure)?;
+        let outcome = self.service.execute(&execution, cancellation.clone());
+        execution
+            .publish(outcome, &cancellation)
+            .map_err(boundary_failure)?
+    }
+}
+
 impl V5CanonicalInvocationRuntime {
+    fn deferred_workspace_invocation(
+        &self,
+        request: InvocationRequest,
+    ) -> DeferredWorkspaceInvocation {
+        DeferredWorkspaceInvocation {
+            request,
+            service: Arc::clone(&self.service),
+            clock: Arc::clone(&self.clock),
+            workspace_actors: Arc::clone(&self.workspace_actors),
+            deliveries: Arc::clone(&self.deliveries),
+            provider_hosts: Arc::clone(&self.provider_hosts),
+            runtime_resources: Arc::clone(&self.runtime_resources),
+            #[cfg(test)]
+            runtime_service: self.runtime_service.clone(),
+        }
+    }
+
+    /// The lane of source writes of `workspace_root`, shared with the actors
+    /// of that workspace.
+    fn source_write_lane(
+        &self,
+        workspace_root: &std::path::Path,
+    ) -> Result<SourceWriteLane, V5CanonicalPrepareError> {
+        self.workspace_actors
+            .source_write_lane(workspace_root)
+            .map_err(|error| {
+                V5CanonicalPrepareError::Rejected(Box::new(DomainResult::canonical_rejection(
+                    None,
+                    RefusalCode::InvalidState,
+                    format!("workspace source write lane is unavailable: {error}"),
+                )))
+            })
+    }
+
     #[cfg(test)]
     pub(super) fn new(service: Arc<dyn CanonicalInvocationService>, clock: Arc<dyn Clock>) -> Self {
         Self::with_workspace_actors(
@@ -964,6 +1107,16 @@ impl V5CanonicalInvocationRuntime {
         if let Some(refusal) = operation_address_outside_view(&request) {
             return Err(V5CanonicalPrepareError::Rejected(Box::new(refusal)));
         }
+        if request.tool() == unica_execution::invocation_store::ToolIdentity::DependenciesInstall {
+            let install = super::v13_dependencies::PreparedDependenciesInstall::prepare(&request)
+                .map_err(V5CanonicalPrepareError::Rejected)?;
+            return Ok(V5ActorBoundCanonicalInvocation(
+                ActorBoundCanonicalInvocationState::DependenciesInstall {
+                    install,
+                    desk: Arc::clone(&self.deliveries),
+                },
+            ));
+        }
         match super::v13_workspace_bootstrap::prepare(
             &request,
             response_deadline.clone(),
@@ -983,9 +1136,8 @@ impl V5CanonicalInvocationRuntime {
         if let Some(result) = super::v13_run_dictionary::execute_run_dictionary(&request) {
             return Err(V5CanonicalPrepareError::Direct(Box::new(result)));
         }
-        let run_delivery = RunEngineDelivery {
+        let run_delivery = RunnerCall {
             workspace_hint: std::path::PathBuf::from(request.workspace_hint()),
-            desk: Arc::clone(&self.deliveries),
         };
         match super::v13_extensions::prepare(&request) {
             super::v13_extensions::Preparation::NotApplicable => {}
@@ -1035,6 +1187,31 @@ impl V5CanonicalInvocationRuntime {
                 ));
             }
         }
+        if let Some(test) = super::v13_yaxunit::prepare(&request) {
+            let test = test.map_err(V5CanonicalPrepareError::Rejected)?;
+            let workspace_identity_hash = test.workspace_identity_hash();
+            return Ok(V5ActorBoundCanonicalInvocation(
+                ActorBoundCanonicalInvocationState::Yaxunit {
+                    test,
+                    workspace_identity_hash,
+                    delivery: run_delivery.clone(),
+                },
+            ));
+        }
+        if let Some(check) = super::v13_infobase_check::prepare(&request) {
+            let check = check.map_err(V5CanonicalPrepareError::Rejected)?;
+            if check.dry_run {
+                return Err(V5CanonicalPrepareError::Direct(Box::new(check.preview())));
+            }
+            let workspace_identity_hash = check.workspace_identity_hash();
+            return Ok(V5ActorBoundCanonicalInvocation(
+                ActorBoundCanonicalInvocationState::InfobaseCheck {
+                    check,
+                    workspace_identity_hash,
+                    delivery: run_delivery.clone(),
+                },
+            ));
+        }
         match super::v13_infobase_create::prepare(&request) {
             super::v13_infobase_create::Preparation::NotApplicable => {}
             super::v13_infobase_create::Preparation::Rejected(result) => {
@@ -1051,6 +1228,25 @@ impl V5CanonicalInvocationRuntime {
                 ));
             }
         }
+        match super::v13_source_export::prepare_reexport_before_apply(&request) {
+            super::v13_source_export::ReexportBeforeApply::NotApplicable => {}
+            super::v13_source_export::ReexportBeforeApply::Rejected(result) => {
+                return Err(V5CanonicalPrepareError::Rejected(result))
+            }
+            super::v13_source_export::ReexportBeforeApply::Ready(export, apply) => {
+                let workspace_identity_hash = export.workspace_identity_hash();
+                let source_writes = self.source_write_lane(export.workspace_root())?;
+                return Ok(V5ActorBoundCanonicalInvocation(
+                    ActorBoundCanonicalInvocationState::ReexportThenApply {
+                        export,
+                        source_writes,
+                        workspace_identity_hash,
+                        delivery: run_delivery.clone(),
+                        apply: Box::new(self.deferred_workspace_invocation(apply)),
+                    },
+                ));
+            }
+        }
         match super::v13_source_import::prepare(&request) {
             super::v13_source_import::Preparation::NotApplicable => {}
             super::v13_source_import::Preparation::Rejected(result) => {
@@ -1058,9 +1254,11 @@ impl V5CanonicalInvocationRuntime {
             }
             super::v13_source_import::Preparation::Ready(import) => {
                 let workspace_identity_hash = import.workspace_identity_hash();
+                let source_writes = self.source_write_lane(import.workspace_root())?;
                 return Ok(V5ActorBoundCanonicalInvocation(
                     ActorBoundCanonicalInvocationState::SourceImport {
                         import,
+                        source_writes,
                         workspace_identity_hash,
                         delivery: run_delivery.clone(),
                     },
@@ -1074,11 +1272,14 @@ impl V5CanonicalInvocationRuntime {
             }
             super::v13_source_export::Preparation::Ready(export) => {
                 let workspace_identity_hash = export.workspace_identity_hash();
+                let source_writes = self.source_write_lane(export.workspace_root())?;
+                let delivery = export.requires_runner().then_some(run_delivery);
                 return Ok(V5ActorBoundCanonicalInvocation(
                     ActorBoundCanonicalInvocationState::SourceExport {
                         export,
+                        source_writes,
                         workspace_identity_hash,
-                        delivery: run_delivery.clone(),
+                        delivery,
                     },
                 ));
             }
@@ -1090,9 +1291,11 @@ impl V5CanonicalInvocationRuntime {
             }
             super::v13_artifact_build::Preparation::Ready(build) => {
                 let workspace_identity_hash = build.workspace_identity_hash();
+                let source_writes = self.source_write_lane(build.workspace_root())?;
                 return Ok(V5ActorBoundCanonicalInvocation(
                     ActorBoundCanonicalInvocationState::ArtifactBuild {
                         build,
+                        source_writes,
                         workspace_identity_hash,
                         delivery: run_delivery.clone(),
                     },
@@ -1153,13 +1356,17 @@ impl V5ActorBoundCanonicalInvocation {
             ActorBoundCanonicalInvocationState::Workspace { invocation, .. } => {
                 Some(invocation.response_deadline().clone())
             }
-            ActorBoundCanonicalInvocationState::Extensions { .. }
+            ActorBoundCanonicalInvocationState::DependenciesInstall { .. }
+            | ActorBoundCanonicalInvocationState::Extensions { .. }
             | ActorBoundCanonicalInvocationState::InfobaseExport { .. }
             | ActorBoundCanonicalInvocationState::ClientRun { .. }
+            | ActorBoundCanonicalInvocationState::InfobaseCheck { .. }
+            | ActorBoundCanonicalInvocationState::Yaxunit { .. }
             | ActorBoundCanonicalInvocationState::InfobaseCreate { .. }
             | ActorBoundCanonicalInvocationState::SourceImport { .. }
             | ActorBoundCanonicalInvocationState::SourceExport { .. }
-            | ActorBoundCanonicalInvocationState::ArtifactBuild { .. } => None,
+            | ActorBoundCanonicalInvocationState::ArtifactBuild { .. }
+            | ActorBoundCanonicalInvocationState::ReexportThenApply { .. } => None,
             // Справка не известна длинной: локальное попадание отвечает
             // сразу, сетевое доходит до седьмой секунды. Значит у неё тот же
             // cutoff, что у чтений, — захваченный при bind.
@@ -1179,6 +1386,9 @@ impl V5ActorBoundCanonicalInvocation {
             ActorBoundCanonicalInvocationState::WorkspaceInspection { inspection } => {
                 inspection.workspace_identity_hash()
             }
+            ActorBoundCanonicalInvocationState::DependenciesInstall { install, .. } => {
+                install.workspace_identity_hash()
+            }
             ActorBoundCanonicalInvocationState::Extensions {
                 workspace_identity_hash,
                 ..
@@ -1188,6 +1398,14 @@ impl V5ActorBoundCanonicalInvocation {
                 ..
             }
             | ActorBoundCanonicalInvocationState::ClientRun {
+                workspace_identity_hash,
+                ..
+            }
+            | ActorBoundCanonicalInvocationState::InfobaseCheck {
+                workspace_identity_hash,
+                ..
+            }
+            | ActorBoundCanonicalInvocationState::Yaxunit {
                 workspace_identity_hash,
                 ..
             }
@@ -1207,6 +1425,10 @@ impl V5ActorBoundCanonicalInvocation {
                 workspace_identity_hash,
                 ..
             }
+            | ActorBoundCanonicalInvocationState::ReexportThenApply {
+                workspace_identity_hash,
+                ..
+            }
             | ActorBoundCanonicalInvocationState::Documentation {
                 workspace_identity_hash,
                 ..
@@ -1216,6 +1438,11 @@ impl V5ActorBoundCanonicalInvocation {
 
     pub(super) fn prepare(self) -> Result<V5PreparedCanonicalInvocation, Box<DomainResult>> {
         match self.0 {
+            ActorBoundCanonicalInvocationState::DependenciesInstall { install, desk } => {
+                Ok(V5PreparedCanonicalInvocation(
+                    PreparedCanonicalInvocationState::DependenciesInstall { install, desk },
+                ))
+            }
             ActorBoundCanonicalInvocationState::WorkspaceInspection { inspection, .. } => {
                 Ok(V5PreparedCanonicalInvocation(
                     PreparedCanonicalInvocationState::WorkspaceInspection { inspection },
@@ -1254,25 +1481,70 @@ impl V5ActorBoundCanonicalInvocation {
             } => Ok(V5PreparedCanonicalInvocation(
                 PreparedCanonicalInvocationState::ClientRun { launch, delivery },
             )),
+            ActorBoundCanonicalInvocationState::InfobaseCheck {
+                check, delivery, ..
+            } => Ok(V5PreparedCanonicalInvocation(
+                PreparedCanonicalInvocationState::InfobaseCheck { check, delivery },
+            )),
+            ActorBoundCanonicalInvocationState::Yaxunit { test, delivery, .. } => {
+                Ok(V5PreparedCanonicalInvocation(
+                    PreparedCanonicalInvocationState::Yaxunit { test, delivery },
+                ))
+            }
             ActorBoundCanonicalInvocationState::InfobaseCreate {
                 create, delivery, ..
             } => Ok(V5PreparedCanonicalInvocation(
                 PreparedCanonicalInvocationState::InfobaseCreate { create, delivery },
             )),
             ActorBoundCanonicalInvocationState::SourceImport {
-                import, delivery, ..
+                import,
+                delivery,
+                source_writes,
+                ..
             } => Ok(V5PreparedCanonicalInvocation(
-                PreparedCanonicalInvocationState::SourceImport { import, delivery },
+                PreparedCanonicalInvocationState::SourceImport {
+                    import,
+                    delivery,
+                    source_writes,
+                },
             )),
             ActorBoundCanonicalInvocationState::SourceExport {
-                export, delivery, ..
+                export,
+                delivery,
+                source_writes,
+                ..
             } => Ok(V5PreparedCanonicalInvocation(
-                PreparedCanonicalInvocationState::SourceExport { export, delivery },
+                PreparedCanonicalInvocationState::SourceExport {
+                    export,
+                    delivery,
+                    source_writes,
+                },
             )),
             ActorBoundCanonicalInvocationState::ArtifactBuild {
-                build, delivery, ..
+                build,
+                delivery,
+                source_writes,
+                ..
             } => Ok(V5PreparedCanonicalInvocation(
-                PreparedCanonicalInvocationState::ArtifactBuild { build, delivery },
+                PreparedCanonicalInvocationState::ArtifactBuild {
+                    build,
+                    delivery,
+                    source_writes,
+                },
+            )),
+            ActorBoundCanonicalInvocationState::ReexportThenApply {
+                export,
+                source_writes,
+                delivery,
+                apply,
+                ..
+            } => Ok(V5PreparedCanonicalInvocation(
+                PreparedCanonicalInvocationState::ReexportThenApply {
+                    export,
+                    source_writes,
+                    delivery,
+                    apply,
+                },
             )),
             ActorBoundCanonicalInvocationState::Documentation { search, .. } => {
                 Ok(V5PreparedCanonicalInvocation(
@@ -1280,6 +1552,35 @@ impl V5ActorBoundCanonicalInvocation {
                 ))
             }
         }
+    }
+}
+
+/// `pull`, `push` and `make` run the runner over a whole source set: they hold
+/// the workspace's lane of source writes for the call, so Unica edits wait
+/// instead of interleaving with them. A preview takes no lane.
+fn exclude_source_writes(
+    lane: &SourceWriteLane,
+    operation: &'static str,
+    preview: bool,
+    cancellation: CancellationToken,
+    run: impl FnOnce(CancellationToken) -> DomainResult,
+) -> DomainResult {
+    if preview {
+        return run(cancellation);
+    }
+    let held = cancellation.clone();
+    match lane.hold(ProviderDeadline::no_deadline(), &held, || run(cancellation)) {
+        Ok(result) => result,
+        Err(error) if error.is_cancelled() => DomainResult::canonical_rejection(
+            Some(operation.to_string()),
+            RefusalCode::Cancelled,
+            format!("{operation} cancelled while waiting for source edits of the workspace"),
+        ),
+        Err(_) => DomainResult::canonical_rejection(
+            Some(operation.to_string()),
+            RefusalCode::InvalidState,
+            format!("{operation} could not exclude source edits of the workspace"),
+        ),
     }
 }
 
@@ -1305,13 +1606,17 @@ impl V5PreparedCanonicalInvocation {
             ExecutionClass::KnownLong(KnownLongReason::ExternalProcess);
         match &self.0 {
             PreparedCanonicalInvocationState::Workspace { class, .. } => class,
-            PreparedCanonicalInvocationState::Extensions { .. }
+            PreparedCanonicalInvocationState::DependenciesInstall { .. }
+            | PreparedCanonicalInvocationState::Extensions { .. }
             | PreparedCanonicalInvocationState::InfobaseExport { .. }
             | PreparedCanonicalInvocationState::ClientRun { .. }
+            | PreparedCanonicalInvocationState::InfobaseCheck { .. }
+            | PreparedCanonicalInvocationState::Yaxunit { .. }
             | PreparedCanonicalInvocationState::InfobaseCreate { .. }
             | PreparedCanonicalInvocationState::SourceImport { .. }
             | PreparedCanonicalInvocationState::SourceExport { .. }
-            | PreparedCanonicalInvocationState::ArtifactBuild { .. } => &INFOBASE_EXPORT_CLASS,
+            | PreparedCanonicalInvocationState::ArtifactBuild { .. }
+            | PreparedCanonicalInvocationState::ReexportThenApply { .. } => &INFOBASE_EXPORT_CLASS,
             PreparedCanonicalInvocationState::WorkspaceInspection { .. }
             | PreparedCanonicalInvocationState::Documentation { .. } => {
                 &ExecutionClass::InlineCandidate
@@ -1324,6 +1629,9 @@ impl V5PreparedCanonicalInvocation {
         cancellation: CancellationToken,
     ) -> Result<DomainResult, InvocationFailure> {
         match self.0 {
+            PreparedCanonicalInvocationState::DependenciesInstall { install, desk } => {
+                Ok(install.execute(&desk, cancellation))
+            }
             PreparedCanonicalInvocationState::WorkspaceInspection { inspection } => {
                 inspection.execute(cancellation)
             }
@@ -1352,20 +1660,90 @@ impl V5PreparedCanonicalInvocation {
             PreparedCanonicalInvocationState::ClientRun { launch, delivery } => {
                 Ok(delivery.execute(cancellation, |cancellation| launch.execute(cancellation)))
             }
+            PreparedCanonicalInvocationState::InfobaseCheck { check, delivery } => {
+                Ok(delivery.execute(cancellation, |token| check.execute(token)))
+            }
+            PreparedCanonicalInvocationState::Yaxunit { test, delivery } => {
+                Ok(delivery.execute(cancellation, |token| test.execute(token)))
+            }
             PreparedCanonicalInvocationState::InfobaseCreate { create, delivery } => {
                 Ok(delivery.execute(cancellation, |cancellation| create.execute(cancellation)))
             }
-            PreparedCanonicalInvocationState::SourceImport { import, delivery } => {
-                Ok(delivery.execute(cancellation, |cancellation| import.execute(cancellation)))
+            PreparedCanonicalInvocationState::SourceImport {
+                import,
+                delivery,
+                source_writes,
+            } => Ok(delivery.execute(cancellation, |cancellation| {
+                exclude_source_writes(
+                    &source_writes,
+                    "push",
+                    import.is_preview(),
+                    cancellation,
+                    |cancellation| import.execute(cancellation),
+                )
+            })),
+            PreparedCanonicalInvocationState::SourceExport {
+                export,
+                delivery,
+                source_writes,
+            } => {
+                let Some(delivery) = delivery else {
+                    return Ok(export.execute(cancellation));
+                };
+                Ok(delivery.execute(cancellation, |cancellation| {
+                    exclude_source_writes(
+                        &source_writes,
+                        "pull",
+                        !export.holds_source_writes(),
+                        cancellation,
+                        |cancellation| export.execute(cancellation),
+                    )
+                }))
             }
-            PreparedCanonicalInvocationState::SourceExport { export, delivery } => {
-                Ok(delivery.execute(cancellation, |cancellation| export.execute(cancellation)))
-            }
-            PreparedCanonicalInvocationState::ArtifactBuild { build, delivery } => {
-                Ok(delivery.execute(cancellation, |cancellation| build.execute(cancellation)))
-            }
+            PreparedCanonicalInvocationState::ArtifactBuild {
+                build,
+                delivery,
+                source_writes,
+            } => Ok(delivery.execute(cancellation, |cancellation| {
+                exclude_source_writes(
+                    &source_writes,
+                    "make",
+                    build.is_preview(),
+                    cancellation,
+                    |cancellation| build.execute(cancellation),
+                )
+            })),
             PreparedCanonicalInvocationState::Documentation { search } => {
                 Ok(search.execute(cancellation))
+            }
+            PreparedCanonicalInvocationState::ReexportThenApply {
+                export,
+                source_writes,
+                delivery,
+                apply,
+            } => {
+                let exported = delivery.execute(cancellation.clone(), |cancellation| {
+                    exclude_source_writes(
+                        &source_writes,
+                        super::v13_source_export::REEXPORT,
+                        false,
+                        cancellation,
+                        |cancellation| export.execute(cancellation),
+                    )
+                });
+                // A refused re-export is the answer: the edit does not run.
+                if !exported.ok {
+                    return Ok(exported);
+                }
+                let mut applied = apply.execute(cancellation)?;
+                applied.summary = format!("{} {}", exported.summary, applied.summary);
+                applied.changed.splice(0..0, exported.changed);
+                for warning in exported.warnings {
+                    if !applied.warnings.contains(&warning) {
+                        applied.warnings.push(warning);
+                    }
+                }
+                Ok(applied)
             }
         }
     }
@@ -1413,7 +1791,7 @@ impl DaemonServerConfig {
         let workspace_actors = Arc::new(crate::infrastructure::source_workspace::actor_registry());
         // The editor's door reaches the same actors and the same services as
         // the agent's calls.
-        let lsp_host = Arc::new(unica_lsp::UnicaLspHost::new(Arc::new(
+        let lsp_host = Arc::new(unica_editor_analysis::UnicaLspHost::new(Arc::new(
             super::lsp_workspaces::ProductLspWorkspaces::new(
                 Arc::clone(&workspace_actors),
                 read_service,
@@ -1653,6 +2031,10 @@ mod form_native_profile_tests;
 #[path = "form_properties_tests.rs"]
 mod form_properties_tests;
 #[cfg(test)]
+mod medium_extension_import_tests;
+#[cfg(test)]
+mod medium_extension_update_tests;
+#[cfg(test)]
 #[path = "server/external_cache_apply_tests.rs"]
 mod medium_external_cache_apply_tests;
 #[cfg(test)]
@@ -1660,6 +2042,9 @@ mod medium_external_cache_apply_tests;
 mod metadata_can_tests;
 #[cfg(test)]
 mod retained_directory_removal_tests;
+#[cfg(test)]
+#[path = "support_choice_tests.rs"]
+mod support_choice_tests;
 #[cfg(test)]
 #[path = "xdto_can_tests.rs"]
 mod xdto_can_tests;
@@ -1692,3 +2077,53 @@ mod medium_stored_secret_tests;
 pub(crate) use medium_actor_capacity_tests as actor_capacity_tests;
 #[cfg(test)]
 pub(crate) mod medium_actor_capacity_tests;
+
+#[cfg(test)]
+mod reexport_mark_tests {
+    use super::*;
+    use unica_execution::invocation_store::ToolIdentity;
+    use unica_execution_contract::invocation::HUMAN_REEXPORT_KEY;
+
+    fn request(tool: ToolIdentity, arguments: serde_json::Value) -> InvocationRequest {
+        InvocationRequest::new(tool, arguments, "/workspace", 7_000).unwrap()
+    }
+
+    /// The choice to re-export a set first comes only with an edit: another
+    /// tool that carries it is refused as an unknown argument, and a mark that
+    /// does not name a set and a format is refused before any work.
+    /// rule: INV.SOURCE.WRITABLE-PROFILE
+    #[test]
+    fn only_an_edit_carries_the_choice_to_reexport_first() {
+        let mark = serde_json::json!({"sourceSet": "main", "format": "2.20"});
+        let ops =
+            serde_json::json!([{"op": "attribute.add", "args": {"items": [{"name": "Extra"}]}}]);
+        let edit = request(
+            ToolIdentity::Apply,
+            serde_json::json!({"at": "main:Catalog.Products", "ops": ops, HUMAN_REEXPORT_KEY: mark}),
+        );
+        assert_eq!(validate_hidden_v13_request(&edit), Ok(()));
+
+        let run = request(
+            ToolIdentity::Run,
+            serde_json::json!({"op": "pull", "args": {}, "dryRun": true, HUMAN_REEXPORT_KEY: mark}),
+        );
+        let refused = validate_hidden_v13_request(&run).unwrap_err();
+        assert!(refused.contains(HUMAN_REEXPORT_KEY), "{refused}");
+
+        let malformed = request(
+            ToolIdentity::Apply,
+            serde_json::json!({"at": "main:Catalog.Products", "ops": ops, HUMAN_REEXPORT_KEY: "2.20"}),
+        );
+        assert!(validate_hidden_v13_request(&malformed).is_err());
+        let malformed = request(
+            ToolIdentity::Apply,
+            serde_json::json!({"at": "main:Catalog.Products", "ops": ops, HUMAN_REEXPORT_KEY: {"format": "2.20"}}),
+        );
+        match super::super::v13_source_export::prepare_reexport_before_apply(&malformed) {
+            super::super::v13_source_export::ReexportBeforeApply::Rejected(result) => {
+                assert_eq!(result.diagnostics[0]["code"], "bad_value", "{result:?}");
+            }
+            _ => panic!("a mark without a set and a format is refused"),
+        }
+    }
+}
