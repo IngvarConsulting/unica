@@ -755,20 +755,74 @@ pub fn platform_documentation(
     })
 }
 
+/// A hover for an exported manager method, even without platform help.
+fn manager_hover(
+    parsed: &ParsedModule<'_>,
+    offset: usize,
+    sources: &dyn CompletionSources,
+) -> Option<(MemberDocumentation, std::ops::Range<usize>)> {
+    let path = parsed.name_path_at(offset)?;
+    let [(collection, _), (object, _), (method, range)] = path.segments.as_slice() else {
+        return None;
+    };
+    if !path.plain
+        || path.cursor != 2
+        || !path.is_call
+        || has_variable_binding(parsed, offset, collection)
+    {
+        return None;
+    }
+    let kind = metadata_collection_kind(collection)?;
+    let declared = sources
+        .metadata_names(kind)
+        .into_iter()
+        .find(|name| unica_bsl_parser::symbols::same_name(name, object))?;
+    let text = sources.manager_module_text(kind, &declared)?;
+    let exported = find_method(&parse(&text).editor_symbols(), method, true)?;
+    Some((
+        documented_method(exported, sources.display_language()),
+        range.clone(),
+    ))
+}
+/// Documentation found in the declaring module or a candidate with its normal resolver.
+pub enum HoverSubject {
+    ManagerMethod(MemberDocumentation),
+    Candidate(CompletionItem),
+}
+
+pub fn hover_subject(
+    text: &str,
+    offset: usize,
+    sources: &dyn CompletionSources,
+) -> Option<(HoverSubject, std::ops::Range<usize>)> {
+    let parsed = parse(text);
+    if let Some((method, range)) = manager_hover(&parsed, offset, sources) {
+        return Some((HoverSubject::ManagerMethod(method), range));
+    }
+    let (item, range) = parsed_hover_candidate(&parsed, offset, sources)?;
+    Some((HoverSubject::Candidate(item), range))
+}
+
 /// The same scoped candidate that completion offers, with the selected token range.
 pub fn hover_candidate(
     text: &str,
     offset: usize,
     sources: &dyn CompletionSources,
 ) -> Option<(CompletionItem, std::ops::Range<usize>)> {
-    let parsed = parse(text);
+    parsed_hover_candidate(&parse(text), offset, sources)
+}
+fn parsed_hover_candidate(
+    parsed: &ParsedModule<'_>,
+    offset: usize,
+    sources: &dyn CompletionSources,
+) -> Option<(CompletionItem, std::ops::Range<usize>)> {
     let path = parsed.name_path_at(offset)?;
     let (name, range) = path.segments.get(path.cursor)?;
     let items = Items {
         exact_name: Some(name.clone()),
         ..Items::default()
     };
-    let answer = completion_in(&parsed, range.end, sources, items)?;
+    let answer = completion_in(parsed, range.end, sources, items)?;
     if answer.replaces != *range {
         return None;
     }
@@ -782,7 +836,7 @@ pub fn hover_candidate(
             .local_definition(name, range.start, false)
             .is_some_and(|symbol| symbol.kind == LocalSymbolKind::Parameter);
         if is_parameter {
-            if let Some(parameter) = completion_records::parameter(&parsed, range.start, name) {
+            if let Some(parameter) = completion_records::parameter(parsed, range.start, name) {
                 let mut detail = "Параметр".to_owned();
                 if !parameter.type_text.is_empty() {
                     detail.push_str(" · ");
@@ -806,14 +860,14 @@ pub fn hover_candidate(
         let type_offset = parsed
             .assignment_target_end(range.start)
             .unwrap_or(range.start);
-        let inferred = typed_chain(&parsed, type_offset, &[root], sources, MAX_INFERENCE_DEPTH)
+        let inferred = typed_chain(parsed, type_offset, &[root], sources, MAX_INFERENCE_DEPTH)
             .map(|receiver| receiver.type_name())
             .filter(|name| !name.is_empty())
             .or_else(|| {
                 let (_, constructor) = parsed.visible_assignment(type_offset, name)?;
                 constructor.or_else(|| {
                     let (assignment, call) = parsed.visible_assigned_receiver(type_offset, name)?;
-                    documented_call_type(&parsed, assignment, &call, sources)
+                    documented_call_type(parsed, assignment, &call, sources)
                 })
             });
         if inferred.is_some() {
@@ -846,6 +900,13 @@ pub fn method_documentation(
         &method.name,
         method.common_module.is_some(),
     )?;
+    Some(documented_method(candidate, language))
+}
+
+fn documented_method(
+    candidate: EditorSymbol,
+    language: Option<ScriptVariant>,
+) -> MemberDocumentation {
     let mut detail = if language.is_some() {
         let (parameters, _) = documented_signature_parts(&candidate, language);
         let suffix = if candidate.is_export {
@@ -870,10 +931,10 @@ pub fn method_documentation(
             ));
         }
     }
-    Some(MemberDocumentation {
+    MemberDocumentation {
         detail: Some(detail),
         description: candidate.description,
-    })
+    }
 }
 
 /// The description of a method an item names: the comment above it in
