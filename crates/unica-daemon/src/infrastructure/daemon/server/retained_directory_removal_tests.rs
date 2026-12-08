@@ -71,6 +71,103 @@ fn removal_preview(runtime: &V5CanonicalInvocationRuntime, workspace: &Path) -> 
     preview.data.unwrap()["executionToken"].clone()
 }
 
+/// rule: INV.SOURCE.REVISION-PROJECTION-CAPTURE-EQUALITY
+#[test]
+fn removal_preview_rechecks_an_indexed_absence_after_an_external_edit() {
+    let (workspace, source) = object_fixture(false);
+    let reference = source.join("Documents/Other.xml");
+    let before = "<Value>Document.Other</Value>";
+    let after = "<Value>Document.Order</Value>";
+    std::fs::write(&reference, before).unwrap();
+    let runtime = runtime();
+    removal_preview(&runtime, workspace.path());
+    let warm = removal_preview(&runtime, workspace.path());
+    let modified = std::fs::metadata(&reference).unwrap().modified().unwrap();
+    std::fs::write(&reference, after).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&reference)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    let stale = invoke_apply(
+        &runtime,
+        workspace.path(),
+        serde_json::json!({"executionToken": warm}),
+    );
+    assert!(!stale.ok, "{stale:?}");
+    assert!(source.join("Documents/Order.xml").is_file());
+    let preview = invoke_apply(
+        &runtime,
+        workspace.path(),
+        serde_json::json!({"at":"main:Document.Order","ops":[{"op":"object.remove"}]}),
+    );
+    assert!(!preview.ok, "{preview:?}");
+    assert!(
+        preview
+            .diagnostics
+            .iter()
+            .any(|item| item.to_string().contains("Document.Other")),
+        "{preview:?}"
+    );
+    assert_eq!(std::fs::read_to_string(reference).unwrap(), after);
+}
+
+#[test]
+fn indexed_refusal_reports_every_current_metadata_referrer() {
+    let (workspace, source) = object_fixture(false);
+    let first = source.join("Documents/First.xml");
+    let second = source.join("Documents/Second.xml");
+    std::fs::write(&first, "<Type>Document.Order</Type>").unwrap();
+    std::fs::write(&second, "<Type>Document.Other</Type>").unwrap();
+    let runtime = runtime();
+    let preview = || {
+        invoke_apply(
+            &runtime,
+            workspace.path(),
+            serde_json::json!({
+                "at":"main:Document.Order","ops":[{"op":"object.remove"}]
+            }),
+        )
+    };
+    assert!(!preview().ok);
+    std::fs::write(&second, "<Type>Document.Order</Type>").unwrap();
+    let refused = preview();
+    assert!(!refused.ok);
+    let diagnostics = serde_json::json!(refused.diagnostics).to_string();
+    for owner in ["Document.First", "Document.Second"] {
+        assert!(diagnostics.contains(owner), "{diagnostics}");
+    }
+    assert!(source.join("Documents/Order.xml").is_file());
+}
+
+/// rule: INV.SOURCE.REVISION-PROJECTION-CAPTURE-EQUALITY
+#[test]
+fn removal_preview_reports_a_new_code_reference_after_the_index_warmed() {
+    let (workspace, source) = object_fixture(false);
+    let dir = source.join("CommonModules/Helper/Ext");
+    std::fs::create_dir_all(&dir).unwrap();
+    let module = dir.join("Module.bsl");
+    std::fs::write(&module, "Documents.Other.CreateDocument();").unwrap();
+    let runtime = runtime();
+    removal_preview(&runtime, workspace.path());
+    std::fs::write(&module, "Documents.Order.CreateDocument();").unwrap();
+    let preview = invoke_apply(
+        &runtime,
+        workspace.path(),
+        serde_json::json!({"at":"main:Document.Order","ops":[{"op":"object.remove"}]}),
+    );
+    assert!(preview.ok, "{preview:?}");
+    assert!(
+        preview
+            .warnings
+            .iter()
+            .any(|warning| warning["code"] == "code_references" && warning["count"] == 1),
+        "{preview:?}"
+    );
+    assert!(source.join("Documents/Order.xml").is_file());
+}
+
 #[test]
 fn canonical_object_remove_removes_its_directories_and_preserves_unknown_siblings() {
     for unknown_sibling in [false, true] {

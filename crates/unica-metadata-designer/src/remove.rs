@@ -1,5 +1,7 @@
 //! Bounded metadata reference/subsystem removal planning over issued read observations.
+pub mod index;
 mod owned_references;
+
 use memchr::memmem;
 pub use owned_references::OwnedRemovalReferences;
 use roxmltree::{Document, Node};
@@ -1430,7 +1432,10 @@ impl MetaRemoveSearch {
 }
 
 /// Patterns naming the removed object, each with its searcher built once.
-struct MetaRemovePatterns(Vec<MetaRemovePattern>);
+struct MetaRemovePatterns {
+    patterns: Vec<MetaRemovePattern>,
+    required_keys: index::RequiredKeys,
+}
 
 struct MetaRemovePattern {
     finder: MetaRemoveFinder,
@@ -1452,7 +1457,7 @@ enum MetaRemoveFinder {
 
 impl MetaRemovePatterns {
     fn new(patterns: &[String]) -> Self {
-        Self::with_finder(patterns, |pattern| {
+        Self::with_finder(patterns, index::Input::Xml, |pattern| {
             MetaRemoveFinder::Exact(Box::new(
                 memmem::Finder::new(pattern.as_bytes()).into_owned(),
             ))
@@ -1460,7 +1465,7 @@ impl MetaRemovePatterns {
     }
 
     fn for_bsl(patterns: &[String]) -> Self {
-        Self::with_finder(patterns, |pattern| {
+        Self::with_finder(patterns, index::Input::Bsl, |pattern| {
             let literal = regex::escape(pattern);
             let expression = regex::RegexBuilder::new(&literal)
                 .case_insensitive(true)
@@ -1472,16 +1477,23 @@ impl MetaRemovePatterns {
     }
 
     fn add_short_type_names(&mut self, names: &[String]) {
-        self.0
-            .extend(Self::for_bsl(names).0.into_iter().map(|mut pattern| {
+        let short = Self::for_bsl(names);
+        self.required_keys.extend(short.required_keys);
+        self.patterns
+            .extend(short.patterns.into_iter().map(|mut pattern| {
                 pattern.terminal = true;
                 pattern
             }));
     }
 
-    fn with_finder(patterns: &[String], finder: impl Fn(&str) -> MetaRemoveFinder) -> Self {
-        Self(
-            patterns
+    fn with_finder(
+        patterns: &[String],
+        input: index::Input,
+        finder: impl Fn(&str) -> MetaRemoveFinder,
+    ) -> Self {
+        Self {
+            required_keys: index::RequiredKeys::from_patterns(patterns, input),
+            patterns: patterns
                 .iter()
                 .map(|pattern| MetaRemovePattern {
                     finder: finder(pattern),
@@ -1490,11 +1502,13 @@ impl MetaRemovePatterns {
                     terminal: false,
                 })
                 .collect(),
-        )
+        }
     }
 
     fn mentioned_in(&self, text: &str) -> bool {
-        self.0.iter().any(|pattern| pattern.mentioned_in(text))
+        self.patterns
+            .iter()
+            .any(|pattern| pattern.mentioned_in(text))
     }
 }
 
@@ -1503,7 +1517,7 @@ impl MetaRemovePattern {
     /// `Catalog.X` does not match `Catalog.XY` or `MyCatalog.X`. The
     /// original text determines the identifier boundaries for either matcher.
     fn mentioned_in(&self, text: &str) -> bool {
-        let identifier = |ch: char| ch.is_alphanumeric() || ch == '_';
+        let identifier = is_reference_word_char;
         let whole_name = |start, end| {
             let before = text[..start].chars().next_back();
             let after = text[end..].chars().next();
@@ -1520,6 +1534,10 @@ impl MetaRemovePattern {
                 .any(|found| whole_name(found.start(), found.end())),
         }
     }
+}
+
+fn is_reference_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
 }
 
 #[cfg(test)]

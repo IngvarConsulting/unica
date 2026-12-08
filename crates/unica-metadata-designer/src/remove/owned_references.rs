@@ -104,6 +104,25 @@ impl OwnedRemovalReferences {
         Ok(())
     }
 
+    pub(crate) fn fingerprint(&self, key: &mut sha2::Sha256) {
+        use sha2::Digest;
+        // BTreeMap fixes UUID order. Form registrations include the identity
+        // obtained from the separate form descriptor as well as its address.
+        for (id, kind) in &self.0 {
+            key.update(id.as_bytes());
+            match kind {
+                OwnedKind::Object => key.update([0]),
+                OwnedKind::Member => key.update([1]),
+                OwnedKind::Command => key.update([2]),
+                OwnedKind::Form(name) => {
+                    key.update([3]);
+                    key.update((name.len() as u64).to_be_bytes());
+                    key.update(name.as_bytes());
+                }
+            }
+        }
+    }
+
     pub(crate) fn forms(&self) -> impl Iterator<Item = (&str, &Uuid)> {
         self.0.iter().filter_map(|(id, kind)| match kind {
             OwnedKind::Form(name) => Some((name.as_str(), id)),

@@ -8,6 +8,27 @@ impl CanonicalV13ReadService {
         invocation: &ActorBoundExecution,
         cancellation: &CancellationToken,
     ) -> DomainResult {
+        let deferred = std::cell::Cell::new(false);
+        let result = self.apply_once(invocation, cancellation, true, &deferred);
+        // A changed indexed file must yield the same references or refusal as
+        // a fresh scan. A successful preview already validated every digest.
+        if deferred.get() && !result.ok {
+            if cancellation.is_cancelled() {
+                return error_result(None, RefusalCode::Cancelled, "apply preview cancelled");
+            }
+            self.apply_once(invocation, cancellation, false, &deferred)
+        } else {
+            result
+        }
+    }
+
+    fn apply_once(
+        &self,
+        invocation: &ActorBoundExecution,
+        cancellation: &CancellationToken,
+        use_index: bool,
+        deferred: &std::cell::Cell<bool>,
+    ) -> DomainResult {
         if let Some(token) = invocation.arguments().get("executionToken") {
             if invocation.arguments().len() != 1 || token.as_str().is_none_or(str::is_empty) {
                 return error_result(
@@ -225,6 +246,15 @@ impl CanonicalV13ReadService {
         let observe_removal_scan = cancellation
             .observes_task_progress()
             .then_some(&report_removal_scan as &dyn Fn(usize, usize));
+        let artifacts = request
+            .ops()
+            .iter()
+            .any(|op| op.name() == "object.remove")
+            .then(|| invocation.removal_source_artifacts(&binding))
+            .flatten();
+        let index = artifacts.as_ref().map(|source| {
+            families::RemovalIndexPass::new(&source.removal_index, use_index, deferred)
+        });
         let mut extension_import = None;
         let mut extension_update_details = None;
         let planned = loop {
@@ -276,7 +306,7 @@ impl CanonicalV13ReadService {
             if let Some(creation) = &creation {
                 break families::plan_source_creation(creation, &admission);
             }
-            let planned = families::plan_hidden_v13_apply_with_person_choices(
+            let planned = families::plan_apply(
                 &request,
                 &binding,
                 &admission,
@@ -294,6 +324,7 @@ impl CanonicalV13ReadService {
                     remove_support,
                 },
                 observe_removal_scan,
+                index.as_ref(),
             );
             let Err(error) = &planned else {
                 break planned;

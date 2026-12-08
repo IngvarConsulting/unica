@@ -249,6 +249,8 @@ pub struct RegistrationIndex {
 /// файл разбирается при каждом обращении. Обхода дерева нет. Отравленная
 /// блокировка сбрасывает запись, а не отказывает дальше.
 pub struct RegistrationCache {
+    /// Reference candidates for object removal under this bound source root.
+    pub removal_index: unica_metadata_designer::planner::RemovalIndex,
     /// Which modules of the set spell a name, built in the background.
     names: Arc<crate::infrastructure::name_index::SourceNameIndex>,
     registrations: Mutex<Option<(FileStamp, Arc<RegistrationIndex>)>>,
@@ -317,6 +319,7 @@ pub(crate) const SETTLE_WINDOW: std::time::Duration = std::time::Duration::from_
 impl Default for RegistrationCache {
     fn default() -> Self {
         Self {
+            removal_index: Default::default(),
             names: Arc::default(),
             registrations: Mutex::new(None),
             configuration: Mutex::new(None),

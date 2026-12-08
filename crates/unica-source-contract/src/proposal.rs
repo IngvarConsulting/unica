@@ -452,6 +452,33 @@ impl ProposalBinding {
     }
 }
 
+/// Fingerprint of the exact bytes on which a source index entry is based.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReferenceFingerprint {
+    pub identity: FileIdentity,
+    pub length: u64,
+    pub sha256: [u8; 32],
+}
+
+/// An index miss supplies bytes. A deferred hit installs the fingerprint as
+/// a transaction precondition, checked before the preview is issued.
+pub enum ReferenceInput {
+    Read {
+        bytes: Option<Vec<u8>>,
+        fingerprint: Option<ReferenceFingerprint>,
+    },
+    Deferred,
+}
+
+impl ReferenceInput {
+    pub fn unindexed(bytes: Option<Vec<u8>>) -> Self {
+        Self::Read {
+            bytes,
+            fingerprint: None,
+        }
+    }
+}
+
 /// The existing captured-input overlay, without finalization or publication.
 pub trait SourceProposal {
     fn checkpoint(&self, phase: &str) -> Result<(), ApplyStagingError>;
@@ -480,6 +507,14 @@ pub trait SourceProposal {
         relative: &Path,
         limit: usize,
     ) -> Result<Option<Vec<u8>>, ApplyStagingError>;
+    fn indexed_reference(
+        &mut self,
+        relative: &Path,
+        _expected: Option<ReferenceFingerprint>,
+    ) -> Result<ReferenceInput, ApplyStagingError> {
+        self.read_guarded_bounded(relative, usize::MAX)
+            .map(ReferenceInput::unindexed)
+    }
     fn create(&mut self, relative: &Path, bytes: Vec<u8>) -> Result<(), ApplyStagingError>;
     fn replace(
         &mut self,
@@ -560,6 +595,13 @@ impl<'a> ApplyProposal<'a> {
         limit: usize,
     ) -> Result<Option<Vec<u8>>, ApplyStagingError> {
         self.owner.read_guarded_bounded(relative, limit)
+    }
+    pub fn indexed_reference(
+        &mut self,
+        relative: &Path,
+        expected: Option<ReferenceFingerprint>,
+    ) -> Result<ReferenceInput, ApplyStagingError> {
+        self.owner.indexed_reference(relative, expected)
     }
     pub fn create(
         &mut self,

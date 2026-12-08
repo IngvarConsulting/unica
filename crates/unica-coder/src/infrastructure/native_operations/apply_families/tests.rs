@@ -1888,6 +1888,48 @@ fn object_removal_reports_each_scanned_file_without_changing_the_plan() {
     assert_eq!(observed.warnings()[0]["code"], "code_references");
 }
 
+#[test]
+fn object_removal_reuses_only_indexed_files_that_cannot_name_the_target() {
+    let fixture = ApplySeamFixture::new();
+    let source = fixture.source_dir();
+    std::fs::create_dir_all(source.join("Documents/Second/Ext")).unwrap();
+    std::fs::write(
+        source.join("Documents/Second/Ext/ObjectModule.bsl"),
+        "Документы.First.СоздатьДокумент();",
+    )
+    .unwrap();
+    let request = seam_request(
+        "main:Document.First",
+        "object.remove",
+        serde_json::json!({}),
+    );
+    let cache = unica_metadata_designer::planner::RemovalIndex::default();
+    let deferred = std::cell::Cell::new(false);
+    let index = super::RemovalIndexPass::new(&cache, true, &deferred);
+    let run = || {
+        super::plan_apply(
+            &request,
+            &fixture.binding,
+            &fixture.admission(),
+            super::PersonChosenChanges {
+                mode_raise: None,
+                support: Vec::new(),
+                remove_support: false,
+            },
+            None,
+            Some(&index),
+        )
+        .unwrap()
+    };
+    let (cold, expected) = run();
+    assert!(!deferred.get());
+    let (warm, actual) = run();
+    assert!(deferred.get());
+    assert_eq!(cold.planned_changes(), warm.planned_changes());
+    assert_eq!(actual.warnings(), expected.warnings());
+    assert_eq!(actual.warnings()[0]["count"], 1);
+}
+
 /// Lays out two list forms and a data composition template of
 /// `Document.Second` whose query texts name `Document.First` in Russian
 /// and in English; `main_table` adds the dynamic list's main table.

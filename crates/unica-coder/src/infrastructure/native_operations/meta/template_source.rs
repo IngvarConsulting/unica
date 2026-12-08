@@ -120,6 +120,7 @@ pub(crate) struct MetadataPlanningReadAdapter<'a> {
     authority: &'a dyn unica_source_contract::proposal::ApplySourceAuthority,
     ordinary: unica_workspace::discovery::ProjectDiscoveryReader,
     observe_removal_scan: Option<&'a dyn Fn(usize, usize)>,
+    removal_index: Option<&'a unica_metadata_designer::planner::RemovalIndexPass<'a>>,
 }
 impl<'a> MetadataPlanningReadAdapter<'a> {
     pub(crate) fn new(
@@ -131,7 +132,16 @@ impl<'a> MetadataPlanningReadAdapter<'a> {
                 &authority.workspace_context().cwd,
             ),
             observe_removal_scan: None,
+            removal_index: None,
         }
+    }
+
+    pub(crate) fn with_removal_index(
+        mut self,
+        index: Option<&'a unica_metadata_designer::planner::RemovalIndexPass<'a>>,
+    ) -> Self {
+        self.removal_index = index;
+        self
     }
 
     pub(crate) fn with_removal_scan_observer(
@@ -144,6 +154,9 @@ impl<'a> MetadataPlanningReadAdapter<'a> {
 }
 impl unica_metadata_designer::planner::MetadataPlanningRead for MetadataPlanningReadAdapter<'_> {
     type Guard = ClosedPlatformXmlTarget;
+    fn removal_index(&self) -> Option<&unica_metadata_designer::planner::RemovalIndexPass<'_>> {
+        self.removal_index
+    }
     fn fresh_uuid(&self) -> String {
         crate::infrastructure::source_ids::fresh_uuid()
     }

@@ -673,6 +673,13 @@ impl ActorBoundExecution {
         self.issue_read_source(&source, ProviderDeadline::no_deadline())
     }
 
+    pub(in crate::infrastructure::daemon) fn removal_source_artifacts(
+        &self,
+        binding: &ProviderRootBinding,
+    ) -> Option<Arc<RegistrationCache>> {
+        self.invocation.actor.source_artifacts(binding).ok()
+    }
+
     pub(in crate::infrastructure::daemon) fn admit_apply(
         &self,
         request: &ApplyRequest,

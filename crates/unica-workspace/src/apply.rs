@@ -13,6 +13,7 @@ use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use unica_source_contract::portable_path::PortablePathExt;
+use unica_source_contract::proposal::{ReferenceFingerprint, ReferenceInput};
 use unica_work_control::cancellation::CancellationToken;
 use unica_work_control::provider_deadline::ProviderDeadline;
 
@@ -705,8 +706,77 @@ impl ApplyStagedState {
         relative: &Path,
         limit: usize,
     ) -> Result<Option<Vec<u8>>, ApplyStagingError> {
+        match self.read_reference(relative, limit, None)? {
+            ReferenceInput::Read { bytes, .. } => Ok(bytes),
+            ReferenceInput::Deferred => unreachable!("a fresh read has no indexed precondition"),
+        }
+    }
+
+    /// Two observations of a physical file may share one guard only if their
+    /// relative paths are equal under the retained directories' name policies.
+    fn check_reference_route(
+        &self,
+        first: &Path,
+        first_ids: &[FileIdentity],
+        second: &Path,
+        second_ids: &[FileIdentity],
+    ) -> Result<(), ApplyStagingError> {
+        let changed = || {
+            ApplyStagingError::new(
+                ApplyStagingErrorKind::ConcurrentRevision,
+                format!(
+                    "reference input moved between observations: {}",
+                    second.portable()
+                ),
+            )
+        };
+        if first_ids != second_ids {
+            return Err(changed());
+        }
+        if first == second {
+            return Ok(());
+        }
+        let mut directory = self.root.as_ref().clone();
+        let mut other = second.iter();
+        for (depth, name) in first.iter().enumerate() {
+            self.checkpoint("apply reference route spelling")?;
+            let alternate = other.next().ok_or_else(changed)?;
+            if !directory
+                .child_names_equivalent(name, alternate)
+                .map_err(source_route_io_error)?
+            {
+                return Err(changed());
+            }
+            if let Some(expected) = first_ids.get(depth) {
+                directory = match directory.retain_immediate_child_nofollow(name) {
+                    Ok(RetainedChildCapability::Directory(child))
+                        if child.identity() == *expected =>
+                    {
+                        child
+                    }
+                    _ => return Err(changed()),
+                };
+            }
+        }
+        if other.next().is_some() {
+            return Err(changed());
+        }
+        Ok(())
+    }
+
+    fn read_reference(
+        &mut self,
+        relative: &Path,
+        limit: usize,
+        expected: Option<ReferenceFingerprint>,
+    ) -> Result<ReferenceInput, ApplyStagingError> {
         let relative = strict_relative(relative)?;
         self.checkpoint("apply reference input")?;
+        if let Some(expected) = expected {
+            if self.defer_enumerated_reference(&relative, expected) {
+                return Ok(ReferenceInput::Deferred);
+            }
+        }
         let components = relative
             .components()
             .map(|part| match part {
@@ -733,7 +803,9 @@ impl ApplyStagedState {
                     child
                 }
                 Err(error) if error.kind() == ErrorKind::NotFound => {
-                    return self.read_bounded(&relative, limit);
+                    return self
+                        .read_bounded(&relative, limit)
+                        .map(ReferenceInput::unindexed);
                 }
                 Ok(RetainedChildCapability::ReparsePoint) => {
                     return Err(ApplyStagingError::new(
@@ -766,7 +838,9 @@ impl ApplyStagedState {
         let file = match parent.retain_immediate_child_nofollow(&name) {
             Ok(RetainedChildCapability::RegularFile(file)) => file,
             Err(error) if error.kind() == ErrorKind::NotFound => {
-                return self.read_bounded(&relative, limit);
+                return self
+                    .read_bounded(&relative, limit)
+                    .map(ReferenceInput::unindexed);
             }
             Ok(RetainedChildCapability::ReparsePoint) => {
                 return Err(ApplyStagingError::new(
@@ -807,6 +881,7 @@ impl ApplyStagedState {
         if let Some(entry) = self.entries.iter().find(|entry| {
             matches!(&entry.target_identity, StagedTargetIdentity::Existing(existing) if *existing == id)
         }) {
+            self.check_reference_route(&entry.relative_path, &entry.route_identities, &relative, &route_identities)?;
             let current = entry.current.as_option();
             if current.as_ref().is_some_and(|bytes| bytes.len() > limit) {
                 return Err(ApplyStagingError::new(
@@ -814,7 +889,7 @@ impl ApplyStagedState {
                     format!("staged input exceeds read bound: {}", relative.portable()),
                 ));
             }
-            return Ok(current);
+            return Ok(ReferenceInput::unindexed(current));
         }
         let bytes = file
             .read_checked(limit, || self.checkpoint("apply reference input read"))
@@ -827,8 +902,21 @@ impl ApplyStagedState {
             })?;
         self.checkpoint("apply reference input result")?;
         let digest: [u8; 32] = sha2::Sha256::digest(&bytes).into();
+        let fingerprint = ReferenceFingerprint {
+            identity: id,
+            length: bytes.len() as u64,
+            sha256: digest,
+        };
         if let Some(guard) = self.read_guards.get(&id) {
-            if guard.expected_len != bytes.len() as u64 || guard.expected_sha256 != digest {
+            self.check_reference_route(
+                &guard.relative_path,
+                &guard.route_identities,
+                &relative,
+                &route_identities,
+            )?;
+            if guard.expected_len != fingerprint.length
+                || guard.expected_sha256 != fingerprint.sha256
+            {
                 return Err(ApplyStagingError::new(
                     ApplyStagingErrorKind::ConcurrentRevision,
                     format!(
@@ -845,14 +933,82 @@ impl ApplyStagedState {
                     relative_path: relative,
                     route_identities,
                     file_identity: id,
-                    expected_len: bytes.len() as u64,
-                    expected_sha256: digest,
+                    expected_len: fingerprint.length,
+                    expected_sha256: fingerprint.sha256,
                     deadline: self.deadline,
                     cancellation: self.cancellation.clone(),
                 },
             );
         }
-        Ok(Some(bytes))
+        Ok(ReferenceInput::Read {
+            bytes: Some(bytes),
+            fingerprint: Some(fingerprint),
+        })
+    }
+
+    /// Reuse the route already captured by this plan's retained tree walk.
+    /// The old file identity and digest are only proposed preconditions. Both
+    /// must match a fresh no-follow open before a preview can be returned.
+    fn defer_enumerated_reference(
+        &mut self,
+        relative: &Path,
+        expected: ReferenceFingerprint,
+    ) -> bool {
+        // Aliases and earlier overlay reads still take the normal read path.
+        // A precondition from the index never replaces a read made in this plan.
+        if self.read_guards.contains_key(&expected.identity)
+            || self.entries.iter().any(|entry| {
+                entry.relative_path == relative
+                    || matches!(entry.target_identity,
+                StagedTargetIdentity::Existing(id) if id == expected.identity)
+            })
+        {
+            return false;
+        }
+        let mut parent = PathBuf::new();
+        let mut route_identities = Vec::new();
+        let mut parts = relative.components().peekable();
+        while let Some(Component::Normal(name)) = parts.next() {
+            let Some(namespace) = self.namespaces.get(&parent) else {
+                return false;
+            };
+            let kind = namespace
+                .children
+                .as_ref()
+                .and_then(|children| children.get(name));
+            if parts.peek().is_none() {
+                if kind != Some(&2) {
+                    return false;
+                }
+            } else {
+                if kind != Some(&1) {
+                    return false;
+                }
+                parent.push(name);
+                let Some(directory) = self
+                    .namespaces
+                    .get(&parent)
+                    .and_then(|guard| guard.identity)
+                else {
+                    return false;
+                };
+                route_identities.push(directory);
+            }
+        }
+        self.read_guards.insert(
+            expected.identity,
+            RetainedApplyReadGuardBinding {
+                root: Arc::clone(&self.root),
+                relative_path: relative.to_owned(),
+                route_identities,
+                file_identity: expected.identity,
+                expected_len: expected.length,
+                expected_sha256: expected.sha256,
+                deadline: self.deadline,
+                cancellation: self.cancellation.clone(),
+            },
+        );
+        true
     }
 
     pub fn create(
@@ -1362,6 +1518,12 @@ impl ApplyStagedState {
             .expect("regular or absent target has an identity")
         {
             if let Some(guard) = self.read_guards.get(identity) {
+                self.check_reference_route(
+                    &guard.relative_path,
+                    &guard.route_identities,
+                    relative,
+                    &route_identities,
+                )?;
                 let observed = guard.retain_named_route().map_err(|error| {
                     // A stop request keeps its own kind; any route change stales the plan.
                     let kind = match error.kind() {
@@ -1539,6 +1701,13 @@ impl unica_source_contract::proposal::SourceProposal for ApplyStagedState {
         limit: usize,
     ) -> Result<Option<Vec<u8>>, ApplyStagingError> {
         self.read_guarded_bounded(relative, limit)
+    }
+    fn indexed_reference(
+        &mut self,
+        relative: &Path,
+        expected: Option<ReferenceFingerprint>,
+    ) -> Result<ReferenceInput, ApplyStagingError> {
+        self.read_reference(relative, usize::MAX, expected)
     }
     fn create(&mut self, relative: &Path, bytes: Vec<u8>) -> Result<(), ApplyStagingError> {
         self.create(relative, bytes)
@@ -1963,6 +2132,66 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(state.entries.len(), 1);
         assert_eq!(state.read_guards.len(), 2);
+    }
+
+    /// rule: INV.SOURCE.REVISION-PROJECTION-CAPTURE-EQUALITY
+    #[test]
+    fn indexed_reference_cannot_absorb_a_second_name_for_its_cached_identity() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let (a, b) = (Path::new("A.xml"), Path::new("B.xml"));
+        for path in [a, b] {
+            std::fs::write(root.join(path), b"same").unwrap();
+        }
+        let mut initial = staged(root);
+        let super::ReferenceInput::Read {
+            fingerprint: Some(fingerprint),
+            ..
+        } = initial.read_reference(b, 4, None).unwrap()
+        else {
+            panic!("missing fingerprint")
+        };
+        for write in [false, true] {
+            let mut state = staged(root);
+            state.enumerate_tree(Path::new("")).unwrap();
+            assert!(matches!(
+                state.read_reference(a, 4, Some(fingerprint)).unwrap(),
+                super::ReferenceInput::Deferred
+            ));
+            let error = if write {
+                state.replace(b, b"same", b"next".to_vec()).unwrap_err()
+            } else {
+                state.read_guarded_bounded(b, 4).unwrap_err()
+            };
+            assert_eq!(
+                error.kind(),
+                super::ApplyStagingErrorKind::ConcurrentRevision
+            );
+            assert_eq!(std::fs::read(root.join(b)).unwrap(), b"same");
+        }
+    }
+
+    #[test]
+    fn stale_index_hint_cannot_override_an_earlier_read_in_the_same_plan() {
+        let temp = tempfile::tempdir().unwrap();
+        let name = Path::new("Reference.bsl");
+        std::fs::write(temp.path().join(name), b"new").unwrap();
+        let mut state = staged(temp.path());
+        state.read_guarded_bounded(name, 3).unwrap();
+        state.enumerate_tree(Path::new("")).unwrap();
+        let identity = *state.read_guards.keys().next().unwrap();
+        let stale = super::ReferenceFingerprint {
+            identity,
+            length: 3,
+            sha256: [0; 32],
+        };
+        match state.read_reference(name, 3, Some(stale)).unwrap() {
+            super::ReferenceInput::Read { bytes, .. } => {
+                assert_eq!(bytes.as_deref(), Some(&b"new"[..]))
+            }
+            super::ReferenceInput::Deferred => panic!("a stale hint replaced a current read"),
+        }
+        state.finalize().unwrap();
     }
 
     #[test]

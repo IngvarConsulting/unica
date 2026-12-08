@@ -2,7 +2,9 @@
 mod catalog_rename;
 mod document_copy;
 mod predefined_code_type_plan;
+mod removal_index;
 pub use predefined_code_type_plan::PredefinedCodeTypePlan;
+pub use removal_index::{RemovalIndex, RemovalIndexPass};
 
 use crate::decode::*;
 use crate::dialect::root_version;
@@ -64,6 +66,9 @@ pub trait MetadataPlanningRead {
         crate::remove::RemoveObservationHooks::NONE
     }
     fn report_removal_scan(&self, _done: usize, _total: usize) {}
+    fn removal_index(&self) -> Option<&RemovalIndexPass<'_>> {
+        None
+    }
     fn external_write_descriptor(
         &self,
         _staged: &mut ApplyProposal<'_>,
@@ -1476,27 +1481,67 @@ fn stage_object_remove<R: MetadataPlanningRead>(
     // Keep work observations bounded on large configurations. The final
     // count records completion of the scan, before any other planning work.
     let report_interval = total.div_ceil(100).max(1);
+    let target_key = removal_index::target_key(
+        source_set,
+        kind,
+        name,
+        layout.directory,
+        &descriptor_preimage,
+        &metadata_search.owned_references,
+    );
+    let add_reference =
+        |reference: &MetaRemoveReference,
+         metadata_references: &mut Vec<String>,
+         code_references: &mut Vec<(String, usize)>| match reference {
+            MetaRemoveReference::Metadata { at, property } => {
+                metadata_references.push(format!("`{at}` → {property}"))
+            }
+            MetaRemoveReference::Code { at, line } => code_references.push((at.clone(), *line)),
+        };
     for (index, (relative, search, skipped, composition, form_groups)) in
         reference_inputs.into_iter().enumerate()
     {
-        let bytes = staged
-            // #1119: every XML and BSL file of the reference scan is read
-            // whole; a large module must not refuse the removal.
-            .read_guarded_bounded(relative, usize::MAX)
-            .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?
-            .ok_or_else(|| {
-                ApplyPlanError::new(
-                    ApplyPlanErrorKind::InvalidState,
-                    "reference input disappeared",
-                )
-            })?;
+        if index > 0 && index.is_multiple_of(report_interval) {
+            reader.report_removal_scan(index, total);
+        }
+        // Composition and form cleanup inspect more than reference words.
+        let index_pass = reader
+            .removal_index()
+            .filter(|_| composition.is_none() && !form_groups && !skipped);
+        let cached = index_pass.and_then(|pass| pass.lookup(relative, search, &target_key));
+        let expected = cached.as_ref().map(|hit| hit.fingerprint);
+        let input = staged
+            .indexed_reference(relative, expected)
+            .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?;
+        let (bytes, fingerprint) = match input {
+            unica_source_contract::proposal::ReferenceInput::Deferred => {
+                if let Some(pass) = index_pass {
+                    pass.note_deferred();
+                }
+                if let Some(refs) = cached.and_then(|hit| hit.references) {
+                    for reference in refs.iter() {
+                        add_reference(reference, &mut metadata_references, &mut code_references);
+                    }
+                }
+                continue;
+            }
+            unica_source_contract::proposal::ReferenceInput::Read { bytes, fingerprint } => {
+                let bytes = bytes.ok_or_else(|| {
+                    ApplyPlanError::new(
+                        ApplyPlanErrorKind::InvalidState,
+                        "reference input disappeared",
+                    )
+                })?;
+                (bytes, fingerprint)
+            }
+        };
         let text = std::str::from_utf8(&bytes).map_err(|error| {
             ApplyPlanError::new(
                 ApplyPlanErrorKind::InvalidSource,
                 format!("reference input is not UTF-8: {error}"),
             )
         })?;
-        let mut text = text.trim_start_matches('\u{feff}').to_string();
+        let mut text = std::borrow::Cow::Borrowed(text.trim_start_matches('\u{feff}'));
         if let Some((rules, property)) = composition {
             if kind == "SessionParameter" && property == "Rights" {
                 let (role, _) = meta_remove_referrer(relative);
@@ -1538,7 +1583,7 @@ fn stage_object_remove<R: MetadataPlanningRead>(
                     bytes.clone(),
                     meta_remove_composition_image(&bytes, updated.clone()),
                 ));
-                text = updated;
+                text = std::borrow::Cow::Owned(updated);
             }
         }
         if form_groups {
@@ -1555,23 +1600,21 @@ fn stage_object_remove<R: MetadataPlanningRead>(
                     bytes.clone(),
                     meta_remove_composition_image(&bytes, updated.clone()),
                 ));
-                text = updated;
+                text = std::borrow::Cow::Owned(updated);
             }
         }
         if !skipped {
-            for reference in meta_remove_references(source_set, relative, &text, search) {
-                match reference {
-                    MetaRemoveReference::Metadata { at, property } => {
-                        metadata_references.push(format!("`{at}` → {property}"));
-                    }
-                    MetaRemoveReference::Code { at, line } => code_references.push((at, line)),
-                }
+            let refs = meta_remove_references(source_set, relative, &text, search);
+            if let (Some(pass), Some(fingerprint)) = (index_pass, fingerprint) {
+                pass.record(relative, fingerprint, &text, target_key, &refs);
+            }
+            for reference in &refs {
+                add_reference(reference, &mut metadata_references, &mut code_references);
             }
         }
-        let done = index + 1;
-        if done == total || done.is_multiple_of(report_interval) {
-            reader.report_removal_scan(done, total);
-        }
+    }
+    if total > 0 {
+        reader.report_removal_scan(total, total);
     }
     if !metadata_references.is_empty() {
         let mut shown = metadata_references

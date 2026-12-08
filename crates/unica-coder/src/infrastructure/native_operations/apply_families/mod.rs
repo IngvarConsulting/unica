@@ -2013,6 +2013,8 @@ pub fn staged_node_existence(
     }
 }
 
+pub use unica_metadata_designer::planner::RemovalIndexPass;
+
 pub fn plan_hidden_v13_apply(
     request: &ApplyRequest,
     binding: &ProviderRootBinding,
@@ -2027,6 +2029,7 @@ pub fn plan_hidden_v13_apply(
             support: Vec::new(),
             remove_support: false,
         },
+        None,
         None,
     )
 }
@@ -2058,6 +2061,7 @@ pub fn plan_hidden_v13_apply_with_person_chosen_support(
             support: vec![change],
             remove_support: false,
         },
+        None,
         None,
     )
 }
@@ -2092,15 +2096,23 @@ pub fn plan_hidden_v13_apply_with_person_choices(
     chosen: PersonChosenChanges<'_>,
     observe_removal_scan: Option<&dyn Fn(usize, usize)>,
 ) -> Result<(ApplyStagedState, PlannedApplyEffects), ApplyPlanError> {
-    plan_apply(request, binding, admission, chosen, observe_removal_scan)
+    plan_apply(
+        request,
+        binding,
+        admission,
+        chosen,
+        observe_removal_scan,
+        None,
+    )
 }
 
-fn plan_apply(
+pub fn plan_apply(
     request: &ApplyRequest,
     binding: &ProviderRootBinding,
     admission: &ApplyAdmission,
     chosen: PersonChosenChanges<'_>,
     observe_removal_scan: Option<&dyn Fn(usize, usize)>,
+    removal_index: Option<&RemovalIndexPass<'_>>,
 ) -> Result<(ApplyStagedState, PlannedApplyEffects), ApplyPlanError> {
     let PersonChosenChanges {
         mode_raise,
@@ -2456,7 +2468,8 @@ fn plan_apply(
                     admission.metadata_planning_authority(binding)?
                 };
                 let source = crate::infrastructure::native_operations::meta::template_source::MetadataPlanningReadAdapter::new(&authority)
-                    .with_removal_scan_observer(observe_removal_scan);
+                    .with_removal_scan_observer(observe_removal_scan)
+                    .with_removal_index(removal_index);
                 let planned = unica_metadata_designer::planner::plan_metadata_batch(
                     &source,
                     unica_metadata_designer::planner::TemplateSeedEmitter(
