@@ -179,7 +179,7 @@ impl CanonicalV13ReadService {
         {
             return with_unknown_argument_contract(*refusal, &request, traits);
         }
-        let extension_update = match request.extension_update() {
+        let handler = match unica_coder::composition::apply_handler::select(&request) {
             Ok(update) => update,
             Err(error) => {
                 return with_unknown_argument_contract(
@@ -243,32 +243,33 @@ impl CanonicalV13ReadService {
                     (staged, effects)
                 });
             }
-            if let Some(update) = &extension_update {
-                break super::super::v13_extension_update::plan(
-                    &request,
-                    update,
-                    invocation.workspace_context(),
-                    &binding,
-                    &mut admission,
-                    cancellation,
-                    &|mode, installed_mode, package| {
-                        if package {
-                            support_choice::extension_package_mode_raise_chosen(
-                                mode,
-                                &source_set,
-                                installed_mode,
-                                invocation.arguments(),
-                            )
-                        } else {
-                            support_choice::mode_raise_chosen(
-                                mode,
-                                &source_set,
-                                invocation.arguments(),
-                            )
-                        }
-                    },
-                )
-                .map(|(staged, effects, details)| {
+            if let Some(planned) = handler.plan(
+                &request,
+                &binding,
+                &mut admission,
+                &|mode, installed_mode, package| {
+                    if package {
+                        support_choice::extension_package_mode_raise_chosen(
+                            mode,
+                            &source_set,
+                            installed_mode,
+                            invocation.arguments(),
+                        )
+                    } else {
+                        support_choice::mode_raise_chosen(mode, &source_set, invocation.arguments())
+                    }
+                },
+                &|admission, input, profile| {
+                    super::super::v13_extension_import::prepare_package(
+                        invocation.workspace_context(),
+                        admission,
+                        input,
+                        profile,
+                        cancellation,
+                    )
+                },
+            ) {
+                break planned.map(|(staged, effects, details)| {
                     extension_update_details = Some(details);
                     (staged, effects)
                 });
@@ -375,14 +376,13 @@ impl CanonicalV13ReadService {
                 // The question carries the answers the person already gave
                 // about this call, so the plan comes out once, with all of them.
                 let choice = match (error.read_only_mode(), error.support_lock()) {
-                    (Some(read_only), _)
-                        if extension_update.is_some()
-                            && error.path() == Some(super::super::v13_extension_update::INPUT) =>
-                    {
+                    (Some(read_only), _) if handler.is_package_mode_refusal(&error) => {
                         Some(support_choice::extension_package_mode_choice(
                             read_only,
                             &source_set,
-                            super::super::v13_extension_update::installed_mode_in_refusal(&error),
+                            unica_coder::composition::apply_handler::installed_mode_in_refusal(
+                                &error,
+                            ),
                             invocation.arguments(),
                         ))
                     }
