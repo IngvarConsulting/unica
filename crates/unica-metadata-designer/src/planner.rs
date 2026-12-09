@@ -1461,10 +1461,10 @@ fn stage_object_remove<R: MetadataPlanningRead>(
                 true,
                 true,
             );
-            let composition =
-                meta_remove_composition(relative).filter(|_| !absolute.starts_with(&object_dir));
             // A form's command interface places commands into command groups.
             let form_groups = kind == "CommandGroup" && meta_remove_is_form(relative);
+            let composition = meta_remove_composition(relative)
+                .filter(|_| !form_groups && !absolute.starts_with(&object_dir));
             (!skipped || composition.is_some() || form_groups).then_some((
                 relative,
                 search,
@@ -1564,6 +1564,16 @@ fn stage_object_remove<R: MetadataPlanningRead>(
             }
         }
         if !skipped {
+            if relative
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("bsl"))
+            {
+                text = crate::remove::reference_query::prepare_bsl_references(
+                    &text,
+                    &unica_bsl_parser::parse(&text),
+                )
+                .0;
+            }
             for reference in meta_remove_references(source_set, relative, &text, search) {
                 match reference {
                     MetaRemoveReference::Metadata { at, property } => {
@@ -1579,6 +1589,25 @@ fn stage_object_remove<R: MetadataPlanningRead>(
         }
     }
     if !metadata_references.is_empty() {
+        let diagnostics = std::iter::once(serde_json::json!({
+            "code": "blocking_references",
+            "references": metadata_references,
+        }))
+        .chain(cleaned.iter().map(|(at, property)| {
+            serde_json::json!({
+                "code": "composition_cleanup_pending",
+                "at": at,
+                "property": property,
+            })
+        }))
+        .chain(code_references.iter().map(|(at, line)| {
+            serde_json::json!({
+                "code": "code_reference",
+                "at": at,
+                "line": line,
+            })
+        }))
+        .collect();
         let mut shown = metadata_references
             .iter()
             .take(10)
@@ -1594,14 +1623,14 @@ fn stage_object_remove<R: MetadataPlanningRead>(
                 "`{removed}` is referenced by other metadata: {shown}; remove these references first"
             ),
         )
-        .at_path(at_path));
+        .at_path(at_path)
+        .with_diagnostics(diagnostics));
     }
     // References only in module code or query-language text do not block
     // the removal: the plan names them, and executing its token confirms it.
     let code_warning = (!code_references.is_empty()).then(|| {
         let places = code_references
             .iter()
-            .take(20)
             .map(|(at, line)| serde_json::json!({"at": at, "line": line}))
             .collect::<Vec<_>>();
         let mut shown = code_references

@@ -944,3 +944,90 @@ fn canonical_object_remove_refuses_a_common_template_other_metadata_names() {
         before
     );
 }
+
+#[test]
+fn document_removal_previews_and_cleans_common_attribute_and_form_settings() {
+    let (workspace, source) = object_fixture(false);
+    let attribute = source.join("CommonAttributes/Probe.xml");
+    let form = source.join("CommonForms/Window/Ext/Form.xml");
+    for path in [&attribute, &form] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    }
+    let attr_entry =
+        "<xr:Item><xr:Metadata>Document.Order</xr:Metadata><xr:Use>DontUse</xr:Use></xr:Item>";
+    let attr_xml = format!(
+        "<MetaDataObject xmlns=\"http://v8.1c.ru/8.3/MDClasses\" xmlns:xr=\"http://v8.1c.ru/8.3/xcf/readable\"><CommonAttribute><Properties><Name>Probe</Name><Content>{attr_entry}<xr:Item><xr:Metadata>Document.Other</xr:Metadata><xr:Use>Use</xr:Use></xr:Item></Content></Properties></CommonAttribute></MetaDataObject>"
+    );
+    let form_entry = "<Item><Command>Document.Order.StandardCommand.CreateBasedOn</Command><Type>Auto</Type><DefaultVisible>false</DefaultVisible></Item>";
+    let form_xml = format!(
+        "<Form xmlns=\"http://v8.1c.ru/8.3/xcf/logform\"><CommandInterface><CommandBar>{form_entry}<Item><Command>Document.Other.StandardCommand.CreateBasedOn</Command><DefaultVisible>false</DefaultVisible></Item></CommandBar></CommandInterface></Form>"
+    );
+    std::fs::write(&attribute, &attr_xml).unwrap();
+    std::fs::write(&form, &form_xml).unwrap();
+    let module = source.join("CommonModules/Printing/Ext/Module.bsl");
+    std::fs::create_dir_all(module.parent().unwrap()).unwrap();
+    let bsl = "Function QueryText() Export\n    Return \"SELECT * FROM Document.\" + \"Order\";\n    // Document.Order\nEndFunction\n";
+    std::fs::write(&module, bsl).unwrap();
+    let runtime = runtime();
+    let preview = invoke_apply(
+        &runtime,
+        workspace.path(),
+        serde_json::json!({
+            "at":"main:Document.Order", "ops":[{"op":"object.remove"}]
+        }),
+    );
+    assert!(preview.ok, "{preview:?}");
+    let code = preview
+        .warnings
+        .iter()
+        .find(|warning| warning["code"] == "code_references")
+        .expect("preview reports the reference in the joined query text");
+    assert_eq!(
+        code["references"],
+        serde_json::json!([{
+            "at": "main:CommonModule.Printing",
+            "line": 2
+        }])
+    );
+    let warnings = preview
+        .warnings
+        .iter()
+        .find(|item| item["code"] == "composition_cleaned")
+        .unwrap();
+    let entries = warnings["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry["at"] == "main:CommonAttribute.Probe"
+                && entry["property"] == "Content"),
+        "{entries:?}"
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry["at"] == "main:CommonForm.Window"
+                && entry["property"] == "CommandInterface"),
+        "{entries:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&attribute).unwrap(), attr_xml);
+    assert_eq!(std::fs::read_to_string(&form).unwrap(), form_xml);
+    let applied = invoke_apply(
+        &runtime,
+        workspace.path(),
+        serde_json::json!({
+            "executionToken": preview.data.unwrap()["executionToken"]
+        }),
+    );
+    assert!(applied.ok, "{applied:?}");
+    assert_eq!(std::fs::read_to_string(module).unwrap(), bsl);
+    assert!(!source.join("Documents/Order.xml").exists());
+    assert_eq!(
+        std::fs::read_to_string(attribute).unwrap(),
+        attr_xml.replace(attr_entry, "")
+    );
+    assert_eq!(
+        std::fs::read_to_string(form).unwrap(),
+        form_xml.replace(form_entry, "")
+    );
+}

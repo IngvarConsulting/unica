@@ -79,6 +79,39 @@ fn qualified_patterns(layout: &MetadataLayout, name: &str) -> Vec<String> {
     patterns
 }
 
+pub(crate) fn prepare_bsl_references(
+    text: &str,
+    parsed: &unica_bsl_parser::ParsedModule<'_>,
+) -> (String, Vec<usize>) {
+    let mut lines = text
+        .split_inclusive('\n')
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let mut starts = Vec::with_capacity(lines.len());
+    let mut offset = 0;
+    for line in &lines {
+        starts.push(offset);
+        offset += line.len();
+    }
+    let line_for = |offset| starts.partition_point(|start| *start <= offset) - 1;
+    for comment in parsed.comment_ranges() {
+        let index = line_for(comment.start);
+        lines[index].truncate(comment.start - starts[index]);
+    }
+    for (offset, content) in parsed.string_literal_concatenations() {
+        let line = &mut lines[line_for(offset)];
+        line.truncate(line.trim_end_matches(['\r', '\n']).len());
+        line.push(' ');
+        line.push_str(&content);
+    }
+    let normalized = lines
+        .iter()
+        .map(|line| line.trim_end_matches(['\r', '\n']))
+        .collect::<Vec<_>>()
+        .join("\n");
+    (normalized, starts)
+}
+
 fn joined_bsl_literals(text: &str) -> Vec<(usize, String)> {
     unica_bsl_parser::parse(text).string_literal_concatenations()
 }
@@ -277,32 +310,8 @@ impl ReferenceQuery {
     ) -> Result<Vec<MetaRemoveReference>, String> {
         if ReferenceSearchArea::of_source(relative) == ReferenceSearchArea::Modules {
             let parsed = unica_bsl_parser::parse(text);
-            let mut lines = text
-                .split_inclusive('\n')
-                .map(str::to_owned)
-                .collect::<Vec<_>>();
-            let mut starts = Vec::with_capacity(lines.len());
-            let mut offset = 0;
-            for line in &lines {
-                starts.push(offset);
-                offset += line.len();
-            }
+            let (text, starts) = prepare_bsl_references(text, &parsed);
             let line_for = |offset| starts.partition_point(|start| *start <= offset) - 1;
-            for comment in parsed.comment_ranges() {
-                let index = line_for(comment.start);
-                lines[index].truncate(comment.start - starts[index]);
-            }
-            for (offset, content) in parsed.string_literal_concatenations() {
-                let line = &mut lines[line_for(offset)];
-                line.truncate(line.trim_end_matches(['\r', '\n']).len());
-                line.push(' ');
-                line.push_str(&content);
-            }
-            let text = lines
-                .iter()
-                .map(|line| line.trim_end_matches(['\r', '\n']))
-                .collect::<Vec<_>>()
-                .join("\n");
             let mut found = super::meta_remove_references(source, relative, &text, &self.code);
             if let Some(name) = &self.functional_option {
                 const GETTERS: [&str; 4] = [
@@ -498,6 +507,10 @@ fn has_descriptor_entry(
                             .is_some_and(|element| element.tag_name().name() == parent)
                     })
                     && match rule.key {
+                        CompositionKey::CommonAttributeObject
+                        | CompositionKey::FormStandardCommand => {
+                            return super::exact_object_setting(node, rule.key, target);
+                        }
                         CompositionKey::Text => scalar_text(node),
                         CompositionKey::Attribute(name) => node.attribute(name).map(Cow::Borrowed),
                         CompositionKey::Child(name) => node
@@ -541,4 +554,16 @@ mod reference_search_area_tests {
             );
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn prepared_bsl_keeps_joined_query_references_and_discards_comments() {
+    let text = r#"Function ReadOrders()
+    Return "SELECT * FROM Document." + "Order";
+    // Document.Other
+EndFunction"#;
+    let (prepared, _) = prepare_bsl_references(text, &unica_bsl_parser::parse(text));
+    assert!(prepared.lines().nth(1).unwrap().contains("Document.Order"));
+    assert!(!prepared.contains("Document.Other"));
 }

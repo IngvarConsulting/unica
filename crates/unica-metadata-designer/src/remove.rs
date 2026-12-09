@@ -66,6 +66,8 @@ pub enum CompositionKey {
     Attribute(&'static str),
     /// The text of a child element: `<object><name>Catalog.X</name>…</object>`.
     Child(&'static str),
+    CommonAttributeObject,
+    FormStandardCommand,
 }
 
 /// One kind of entry a composition lists, optionally only directly under
@@ -140,6 +142,16 @@ pub fn meta_remove_composition(
         parent: Some("Content"),
         key: CompositionKey::Text,
     }];
+    const COMMON_ATTRIBUTE_CONTENT: &[CompositionRule] = &[CompositionRule {
+        entry: "Item",
+        parent: Some("Content"),
+        key: CompositionKey::CommonAttributeObject,
+    }];
+    const FORM_STANDARD_COMMAND: &[CompositionRule] = &[CompositionRule {
+        entry: "Item",
+        parent: None,
+        key: CompositionKey::FormStandardCommand,
+    }];
     let parts = relative
         .components()
         .filter_map(|component| component.as_os_str().to_str())
@@ -155,6 +167,10 @@ pub fn meta_remove_composition(
         ["FunctionalOptions", descriptor] if descriptor.ends_with(".xml") => {
             Some((FUNCTIONAL_OPTION_CONTENT, "Content"))
         }
+        ["CommonAttributes", descriptor] if descriptor.ends_with(".xml") => {
+            Some((COMMON_ATTRIBUTE_CONTENT, "Content"))
+        }
+        _ if meta_remove_is_form(relative) => Some((FORM_STANDARD_COMMAND, "CommandInterface")),
         _ => None,
     }
 }
@@ -195,6 +211,10 @@ pub fn remove_composition_entries(
                             .is_some_and(|element| element.tag_name().name() == parent)
                     })
                     && match rule.key {
+                        CompositionKey::CommonAttributeObject
+                        | CompositionKey::FormStandardCommand => {
+                            return exact_object_setting(*node, rule.key, qualified_object_name);
+                        }
                         CompositionKey::Text => scalar_text(*node),
                         CompositionKey::Attribute(name) => node.attribute(name).map(Cow::Borrowed),
                         CompositionKey::Child(name) => node
@@ -208,6 +228,69 @@ pub fn remove_composition_entries(
         .map(|node| node.range())
         .collect::<Vec<_>>();
     Ok(remove_entry_ranges(xml_text, ranges))
+}
+
+fn exact_object_setting(node: Node<'_, '_>, key: CompositionKey, target: &str) -> bool {
+    use crate::configuration::{CF_MD_NS, CF_XR_NS};
+    const FORM_NS: &str = "http://v8.1c.ru/8.3/xcf/logform";
+    let parent = node.parent_element();
+    let root = node.document().root_element();
+    let (ns, child_name) = match key {
+        CompositionKey::CommonAttributeObject
+            if node.has_tag_name((CF_XR_NS, "Item"))
+                && root.has_tag_name((CF_MD_NS, "MetaDataObject"))
+                && parent.is_some_and(|content| {
+                    content.has_tag_name((CF_MD_NS, "Content"))
+                        && content.parent_element().is_some_and(|properties| {
+                            properties.has_tag_name((CF_MD_NS, "Properties"))
+                                && properties.parent_element().is_some_and(|owner| {
+                                    owner.has_tag_name((CF_MD_NS, "CommonAttribute"))
+                                        && owner.parent_element() == Some(root)
+                                })
+                        })
+                }) =>
+        {
+            (CF_XR_NS, "Metadata")
+        }
+        CompositionKey::FormStandardCommand
+            if node.has_tag_name((FORM_NS, "Item"))
+                && root.has_tag_name((FORM_NS, "Form"))
+                && parent.is_some_and(|panel| {
+                    panel.tag_name().namespace() == Some(FORM_NS)
+                        && matches!(panel.tag_name().name(), "CommandBar" | "NavigationPanel")
+                        && panel.parent_element().is_some_and(|interface| {
+                            interface.has_tag_name((FORM_NS, "CommandInterface"))
+                                && interface.parent_element() == Some(root)
+                        })
+                }) =>
+        {
+            (FORM_NS, "Command")
+        }
+        _ => return false,
+    };
+    let mut values = node
+        .children()
+        .filter(|child| child.has_tag_name((ns, child_name)));
+    let Some(value) = values.next().and_then(scalar_text) else {
+        return false;
+    };
+    if values.next().is_some() {
+        return false;
+    }
+    let value = value.trim();
+    match key {
+        CompositionKey::CommonAttributeObject => unica_metadata::metadata_name_eq(value, target),
+        CompositionKey::FormStandardCommand => {
+            value.rsplit_once('.').is_some_and(|(owner, command)| {
+                owner.rsplit_once('.').is_some_and(|(owner, class)| {
+                    unica_metadata::metadata_name_eq(owner, target)
+                        && unica_metadata::metadata_name_eq(class, "StandardCommand")
+                        && unica_metadata::identifier::is_1c_identifier(command)
+                })
+            })
+        }
+        _ => false,
+    }
 }
 
 /// The XML simple value can span text, CDATA, comments and instructions.
