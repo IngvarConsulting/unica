@@ -231,6 +231,12 @@ pub trait CompletionSources {
     fn form_attributes(&self) -> Option<FormAttributes> {
         None
     }
+    fn predefined_names(&self, _kind: &str, _name: &str) -> Vec<String> {
+        Vec::new()
+    }
+    fn common_attribute_names(&self, _kind: &str, _name: &str) -> Vec<String> {
+        Vec::new()
+    }
     fn object_members(&self, kind: &str, name: &str) -> Option<ObjectMembers>;
     /// The object whose object module or form module is being edited.
     fn module_owner(&self) -> Option<ModuleOwner>;
@@ -1081,7 +1087,7 @@ fn names_in_scope(
             );
         }
     } else if let Some(owner) = sources.module_owner().filter(|owner| !owner.form) {
-        if let Some(members) = object_members(sources, &owner.kind, &owner.name) {
+        if let Some(members) = owner_fields(sources, &owner.kind, &owner.name) {
             let address = format!("{}.{}", owner.kind, owner.name);
             for name in &members.attributes {
                 module_attribute(
@@ -1172,6 +1178,39 @@ fn names_in_scope(
     }
 }
 
+fn predefined_items(path: &[String], sources: &dyn CompletionSources, items: &mut Items) {
+    let [root, name, tail @ ..] = path else {
+        return;
+    };
+    let Some(kind) = manager_kind(root).filter(|_| tail.len() <= 1) else {
+        return;
+    };
+    let Some(owner) = sources
+        .metadata_names(kind)
+        .into_iter()
+        .find(|registered| unica_bsl_parser::symbols::same_name(registered, name))
+    else {
+        return;
+    };
+    let names = sources.predefined_names(kind, &owner);
+    match tail {
+        [] => {
+            for item in names {
+                items.push(&item, CompletionKind::Property, 0, None, None);
+            }
+        }
+        [item]
+            if names
+                .iter()
+                .any(|declared| unica_bsl_parser::symbols::same_name(declared, item)) =>
+        {
+            if let Some(fields) = owner_fields(sources, kind, &owner) {
+                object_items(&fields, 2, items);
+            }
+        }
+        _ => {}
+    }
+}
 fn members_of(
     parsed: &ParsedModule<'_>,
     offset: usize,
@@ -1231,13 +1270,19 @@ fn members_of(
         if let Some(receiver) = typed_chain(parsed, offset, &chain(), sources, MAX_INFERENCE_DEPTH)
         {
             receiver.items(parsed, offset, sources, items);
+            return;
+        }
+        if let [root, _, ..] = path {
+            if !has_variable_binding(parsed, offset, root)
+                && parsed.visible_assignment(offset, root).is_none()
+            {
+                predefined_items(path, sources, items);
+            }
         }
         return;
     };
     if let Some((at, chain)) = parsed.visible_assigned_receiver(offset, single) {
-        if chain.iter().any(|segment| segment.indices != 0) {
-            completion_indexed_rows::add(parsed, at, &chain, sources, items);
-        }
+        completion_indexed_rows::add(parsed, at, &chain, sources, items);
     }
     let assigned = parsed.visible_assignment(offset, single).is_some();
     let variable = assigned || has_variable_binding(parsed, offset, single);
@@ -1365,7 +1410,7 @@ fn typed_chain<'a>(
         receiver = receiver.indexed(catalog, indices)?;
         for part in &chain[index + 1..] {
             receiver = receiver
-                .follow(catalog, &part.name, part.call)?
+                .follow(catalog, &part.name, part.call, sources)?
                 .indexed(catalog, part.indices)?;
         }
         return Some(receiver);
@@ -1384,7 +1429,7 @@ fn typed_chain<'a>(
                 ty: global,
                 owner: None,
             }
-            .follow(catalog, &root.name, true)?
+            .follow(catalog, &root.name, true, sources)?
         }
     } else {
         let assigned = parsed.visible_assignment(offset, &root.name);
@@ -1439,7 +1484,7 @@ fn typed_chain<'a>(
         }
     };
     for step in steps {
-        receiver = receiver.follow(catalog, &step.name, step.call)?;
+        receiver = receiver.follow(catalog, &step.name, step.call, sources)?;
     }
     Some(receiver)
 }
@@ -1756,8 +1801,26 @@ fn object_of(
             } else {
                 matches!(lower.as_str(), "этотобъект" | "thisobject")
             };
+            if names_owner && owner.form {
+                let Some(form) = sources.form_attributes() else {
+                    return object_members(sources, &owner.kind, &owner.name);
+                };
+                let mut attributes = form
+                    .attributes
+                    .iter()
+                    .filter(|(name, _)| unica_bsl_parser::symbols::same_name(name, variable));
+                let (_, ty) = attributes.next()?;
+                if attributes.next().is_some() {
+                    return None;
+                }
+                let (class, name) = ty.as_deref()?.split_once('.')?;
+                let kind = class
+                    .strip_suffix("Object")
+                    .or_else(|| class.strip_suffix("Ref"))?;
+                return owner_fields(sources, kind, name);
+            }
             return names_owner
-                .then(|| object_members(sources, &owner.kind, &owner.name))
+                .then(|| owner_fields(sources, &owner.kind, &owner.name))
                 .flatten();
         }
     };
@@ -1801,6 +1864,18 @@ fn object_members(
         .into_iter()
         .find(|known| known.to_lowercase() == lower)?;
     sources.object_members(kind, &registered)
+}
+
+fn owner_fields(sources: &dyn CompletionSources, kind: &str, name: &str) -> Option<ObjectMembers> {
+    let owner = sources
+        .metadata_names(kind)
+        .into_iter()
+        .find(|known| unica_bsl_parser::symbols::same_name(known, name))?;
+    let mut fields = sources.object_members(kind, &owner)?;
+    fields
+        .attributes
+        .extend(sources.common_attribute_names(kind, &owner));
+    Some(fields)
 }
 
 fn module_attribute(

@@ -62,7 +62,7 @@ impl<'a> TypedReceiver<'a> {
             None => return None,
         };
         for (name, call) in chain {
-            receiver = receiver.follow(catalog, name, call)?;
+            receiver = receiver.follow(catalog, name, call, sources)?;
         }
         Some(receiver)
     }
@@ -91,9 +91,24 @@ impl<'a> TypedReceiver<'a> {
         catalog: &'a PlatformCatalog,
         name: &str,
         call: bool,
+        sources: &dyn CompletionSources,
     ) -> Option<Self> {
         let family = template_family(self.ty);
-        self.ty = platform_member_type(catalog, self.ty, name, call)?;
+        self.ty = if let Some(member) = platform_member_type(catalog, self.ty, name, call) {
+            member
+        } else {
+            let (kind, owner) = self.owner.as_ref()?;
+            if call
+                || !self.is_manager(sources)
+                || !sources
+                    .predefined_names(kind, owner)
+                    .iter()
+                    .any(|item| unica_bsl_parser::symbols::same_name(item, name))
+            {
+                return None;
+            }
+            manager_template(catalog, self.ty)?
+        };
         if template_family(self.ty) != family || !is_applied_template(self.ty) {
             self.owner = None;
         }
@@ -110,6 +125,20 @@ impl<'a> TypedReceiver<'a> {
             (Some((_, owner)), Some((prefix, _))) => format!("{prefix}.{owner}"),
             _ => name.to_owned(),
         }
+    }
+
+    fn is_manager(&self, sources: &dyn CompletionSources) -> bool {
+        let Some((kind, _)) = &self.owner else {
+            return false;
+        };
+        let Some(catalog) = sources.platform_catalog() else {
+            return false;
+        };
+        super::metadata_collection_names(kind)
+            .and_then(|names| names.first().copied())
+            .and_then(|root| collection_type(catalog, root))
+            .and_then(|collection| manager_template(catalog, collection))
+            .is_some_and(|manager| manager.id == self.ty.id)
     }
 
     fn catalog_manager_text(&self, sources: &dyn CompletionSources) -> Option<String> {
@@ -133,9 +162,14 @@ impl<'a> TypedReceiver<'a> {
         sources: &dyn CompletionSources,
         items: &mut Items,
     ) {
+        if let Some((kind, owner)) = self.owner.as_ref().filter(|_| self.is_manager(sources)) {
+            for item in sources.predefined_names(kind, owner) {
+                items.push(&item, super::CompletionKind::Property, 0, None, None);
+            }
+        }
         let applied_name = self.owner.as_ref().map(|(_, name)| name.as_str());
         if let Some((kind, object)) = self.owner.as_ref().filter(|_| shows_object_fields(self.ty)) {
-            if let Some(members) = sources.object_members(kind, object) {
+            if let Some(members) = super::owner_fields(sources, kind, object) {
                 super::object_items(&members, 2, items);
             }
         }

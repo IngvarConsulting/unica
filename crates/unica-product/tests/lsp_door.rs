@@ -1181,6 +1181,111 @@ fn form_current_rows_follow_tree_section_and_record_set_bindings() {
     assert_eq!(editor.wait(), Some(0));
 }
 
+#[test]
+fn predefined_items_common_attributes_and_added_rows_stay_with_their_owner() {
+    let workspace = catalog_workspace();
+    let src = workspace.path().join("src");
+    let owners = [
+        (
+            "Items",
+            "ПредОпрSKU",
+            "ОбщийSKU",
+            "КолонкаSKU",
+            "Справочники",
+            "Добавить",
+        ),
+        (
+            "Prices",
+            "PriceDefault",
+            "PriceShared",
+            "PriceColumn",
+            "Catalogs",
+            "Add",
+        ),
+    ];
+    std::fs::create_dir_all(src.join("CommonAttributes")).unwrap();
+    let mut entries = String::new();
+    for (i, (owner, predefined, common, column, _, _)) in owners.iter().enumerate() {
+        entries.push_str(&format!(
+            "<Catalog>{owner}</Catalog><CommonAttribute>{common}</CommonAttribute>"
+        ));
+        let ext = src.join(format!("Catalogs/{owner}/Ext"));
+        std::fs::create_dir_all(&ext).unwrap();
+        std::fs::write(src.join(format!("Catalogs/{owner}.xml")), format!(r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Catalog uuid="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa{i}"><Properties><Name>{owner}</Name><CodeType>String</CodeType><CodeLength>9</CodeLength></Properties><ChildObjects>
+        <TabularSection uuid="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb{i}"><Properties><Name>Lines</Name></Properties><ChildObjects>
+        <Attribute uuid="cccccccc-cccc-4ccc-8ccc-ccccccccccc{i}"><Properties><Name>{column}</Name></Properties></Attribute></ChildObjects></TabularSection>
+        </ChildObjects></Catalog></MetaDataObject>"#)).unwrap();
+        std::fs::write(ext.join("Predefined.xml"),format!(r#"<PredefinedData xmlns="http://v8.1c.ru/8.3/xcf/predef" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="CatalogPredefinedItems" version="2.20"><Item id="dddddddd-dddd-4ddd-8ddd-ddddddddddd{i}"><Name>{predefined}</Name><Code>001</Code><Description>Default</Description><IsFolder>false</IsFolder></Item></PredefinedData>"#)).unwrap();
+        std::fs::write(src.join(format!("CommonAttributes/{common}.xml")), format!(r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" version="2.20"><CommonAttribute uuid="eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee{i}"><Properties><Name>{common}</Name><Content><xr:Item><xr:Metadata>Catalog.{owner}</xr:Metadata><xr:Use>Use</xr:Use><xr:ConditionalSeparation/></xr:Item></Content><AutoUse>DontUse</AutoUse></Properties></CommonAttribute></MetaDataObject>"#)).unwrap();
+    }
+    let config = src.join("Configuration.xml");
+    let descriptor = std::fs::read_to_string(&config)
+        .unwrap()
+        .replace("<Catalog>Items</Catalog>", &entries);
+    std::fs::write(config, descriptor).unwrap();
+    let state = workspace.path().join(".unica-test-state");
+    std::fs::create_dir_all(&state).unwrap();
+    let _teardown = Teardown(state.clone());
+    let mut editor = Frontend::start(workspace.path(), &state, &["lsp"]);
+    editor.lsp_request(1, "initialize", initialize_params(workspace.path()));
+    editor.lsp_send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}));
+    let mut request_id = 2;
+    for (index, (owner, predefined, common, column, manager, add)) in owners.iter().enumerate() {
+        let (_, other_predefined, other_common, other_column, _, _) = owners[1 - index];
+        let uri = format!("unica://work/main/Catalog.{owner}.Module.Object.Body");
+        let receivers = [
+            format!("{manager}.{owner}."),
+            format!("{manager}.{owner}.{predefined}."),
+            format!("Lines.{add}()."),
+            "CreatedRow.".to_owned(),
+        ];
+        let names = [
+            (*predefined, other_predefined),
+            (*common, other_common),
+            (*column, other_column),
+            (*column, other_column),
+        ];
+        let mut buffer = format!("Процедура Проверить()\n    CreatedRow = Lines.{add}();\n");
+        for (receiver, (own, _)) in receivers.iter().zip(names) {
+            buffer.push_str(&format!("    Сообщить({receiver}{own});\n"));
+        }
+        buffer.push_str("КонецПроцедуры");
+        std::fs::write(
+            src.join(format!("Catalogs/{owner}/Ext/ObjectModule.bsl")),
+            &buffer,
+        )
+        .unwrap();
+        editor.lsp_send(json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"languageId":"bsl","version":1,"text":buffer}}}));
+        for (line, (receiver, (own, foreign))) in receivers.iter().zip(names).enumerate() {
+            let character = format!("    Сообщить({receiver}").encode_utf16().count();
+            let reply=editor.lsp_request(request_id,"textDocument/completion",json!({"textDocument":{"uri":uri},"position":{"line":line+2,"character":character}}));
+            request_id += 1;
+            let items = reply["result"]["items"]
+                .as_array()
+                .expect("completion list");
+            let labels: Vec<_> = items
+                .iter()
+                .filter_map(|item| item["label"].as_str())
+                .collect();
+            let matches: Vec<_> = labels
+                .iter()
+                .copied()
+                .filter(|label| label.to_lowercase() == own.to_lowercase())
+                .collect();
+            assert_eq!(matches, [own], "{receiver}: {labels:?}");
+            assert!(
+                !labels
+                    .iter()
+                    .any(|label| label.to_lowercase() == foreign.to_lowercase()),
+                "{receiver}: {foreign}"
+            );
+        }
+    }
+    editor.lsp_request(request_id, "shutdown", Value::Null);
+    editor.lsp_send(json!({"jsonrpc":"2.0","method":"exit"}));
+    assert_eq!(editor.wait(), Some(0));
+}
+
 struct Teardown(PathBuf);
 
 impl Drop for Teardown {

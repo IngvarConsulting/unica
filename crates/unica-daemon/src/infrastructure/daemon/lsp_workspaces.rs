@@ -726,13 +726,13 @@ impl ProductCompletion {
         Ok(names)
     }
 
-    fn dependency_metadata_descriptor(
+    fn dependency_metadata_owner(
         &self,
         levels: &[Vec<String>],
         kind: &str,
         name: &str,
         cancellation: &CancellationToken,
-    ) -> Result<Option<Vec<u8>>, ViewError> {
+    ) -> Result<Option<(ProviderReadAuthority, MetadataAddress)>, ViewError> {
         let wanted = name.to_lowercase();
         let checkpoint = || completion_dependency_checkpoint(cancellation);
         for level in levels {
@@ -743,15 +743,17 @@ impl ProductCompletion {
                     .space
                     .bound(dependency)
                     .map_err(|_| completion_dependency_unavailable())?;
+                if binding.source_kind().is_external() {
+                    continue;
+                }
                 let source = self.space.saved_read(binding).with_artifacts(artifacts);
                 let index = source
                     .artifacts()
                     .registrations(source.retained_root(), &checkpoint)?;
-                for declared in index.names_for_kind(kind, &checkpoint)? {
-                    if declared.to_lowercase() != wanted {
-                        continue;
-                    }
-                    if found.is_some() {
+                let names = index.names_for_kind(kind, &checkpoint)?;
+                let mut matches = names.iter().filter(|n| n.to_lowercase() == wanted);
+                if let Some(declared) = matches.next() {
+                    if found.is_some() || matches.next().is_some() {
                         return Err(ViewError::new(
                             RefusalCode::InvalidState,
                             "ambiguous metadata object in dependencies",
@@ -759,7 +761,7 @@ impl ProductCompletion {
                     }
                     let target = MetadataAddress::parse_logical(&format!("{kind}.{declared}"))
                         .map_err(|_| completion_dependency_unavailable())?;
-                    found = Some(source.metadata_descriptor(&target)?);
+                    found = Some((source, target));
                 }
             }
             if found.is_some() {
@@ -847,13 +849,18 @@ impl ProductCompletion {
                 cancellation,
             )
         };
-        let dependency_descriptor = |kind: &str, name: &str| {
-            self.dependency_metadata_descriptor(
+        let dependency_owner = |kind: &str, name: &str| {
+            self.dependency_metadata_owner(
                 dependency_levels().as_ref().map_err(Clone::clone)?,
                 kind,
                 name,
                 cancellation,
             )
+        };
+        let dependency_descriptor = |kind: &str, name: &str| {
+            dependency_owner(kind, name)?
+                .map(|(source, target)| source.metadata_descriptor(&target))
+                .transpose()
         };
         let api_authorities = std::cell::OnceCell::new();
         let api_readers = std::cell::OnceCell::new();
@@ -917,6 +924,7 @@ impl ProductCompletion {
                 text: &dependency_module,
                 names: &dependency_names,
                 descriptor: &dependency_descriptor,
+                owner: &dependency_owner,
                 api: &dependency_module_api,
             },
         )?;
@@ -1204,6 +1212,7 @@ impl LspCompletion for ProductCompletion {
                     text: &dependency_module,
                     names: &|_| Ok(Vec::new()),
                     descriptor: &|_, _| Ok(None),
+                    owner: &|_, _| Ok(None),
                     api: &|_, _| Ok(CompletionApiLookup::Missing),
                 },
             )

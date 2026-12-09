@@ -1456,6 +1456,83 @@ fn completion_is_incomplete_while_the_platform_context_loads() {
         "{outcome:?}"
     );
 }
+#[test]
+fn common_attribute_completion_respects_the_direction_of_source_dependencies() {
+    let workspace = diagnosed_workspace();
+    let root = workspace.path();
+    let main = root.join("src");
+    let ext = root.join("ext");
+    fs::write(root.join("v8project.yaml"), "format: DESIGNER\nsource-set:\n  - {name: main, type: CONFIGURATION, path: src}\n  - {name: ext, type: EXTENSION, path: ext, dependsOn: [main]}\n").unwrap();
+    fs::create_dir_all(ext.join("CommonModules/Main/Ext")).unwrap();
+    for path in [
+        "CommonModules/Main.xml",
+        "CommonModules/Main/Ext/Module.bsl",
+    ] {
+        fs::copy(main.join(path), ext.join(path)).unwrap();
+    }
+    let config = fs::read_to_string(main.join("Configuration.xml")).unwrap();
+    for (dir, attr, extra) in [
+        (&main, "BaseField", "<Catalog>Goods</Catalog>"),
+        (&ext, "ExtensionField", ""),
+    ] {
+        fs::write(
+            dir.join("Configuration.xml"),
+            config.replace(
+                "</ChildObjects>",
+                &format!("<CommonAttribute>{attr}</CommonAttribute>{extra}</ChildObjects>"),
+            ),
+        )
+        .unwrap();
+        fs::create_dir_all(dir.join("CommonAttributes")).unwrap();
+        fs::write(dir.join(format!("CommonAttributes/{attr}.xml")), format!(r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><CommonAttribute><Properties><Name>{attr}</Name><AutoUse>Use</AutoUse><Content/></Properties></CommonAttribute></MetaDataObject>"#)).unwrap();
+    }
+    let catalog = main.join("Catalogs");
+    fs::create_dir_all(catalog.join("Goods/Ext")).unwrap();
+    fs::write(catalog.join("Goods.xml"), r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Catalog uuid="11111111-1111-4111-8111-111111111112"><Properties><Name>Goods</Name><CodeType>String</CodeType></Properties><ChildObjects/></Catalog></MetaDataObject>"#).unwrap();
+    fs::write(catalog.join("Goods/Ext/Predefined.xml"), r#"<PredefinedData xmlns="http://v8.1c.ru/8.3/xcf/predef" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="CatalogPredefinedItems" version="2.20"><Item id="22222222-2222-4222-8222-222222222221"><Name>Sample</Name><Code>001</Code><Description>Sample</Description><IsFolder>false</IsFolder></Item></PredefinedData>"#).unwrap();
+    let (host, _workspaces) = service();
+    let editor = V5LspSessionId::new();
+    host.open(&editor, &[folder(root, "Work")], client(), soon())
+        .unwrap();
+    let expression = "Catalogs.Goods.Sample.";
+    for caller in ["main", "ext"] {
+        let uri = format!("unica://work/{caller}/CommonModule.Main.Body");
+        host.notify(
+            &editor,
+            V5LspNotification::DidOpen {
+                uri: uri.clone(),
+                language_id: "bsl".into(),
+                version: 1,
+                text: format!("Procedure Check()\n{expression}\nEndProcedure"),
+            },
+            soon(),
+        )
+        .unwrap();
+        let result = ask(
+            &host,
+            &editor,
+            V5LspCall::Completion {
+                uri,
+                position: V5LspPosition {
+                    line: 1,
+                    character: expression.len() as u32,
+                },
+                locale: None,
+            },
+        );
+        let V5LspOutcome::CompletionList { items, .. } = result else {
+            panic!("{result:?}");
+        };
+        let labels: Vec<_> = items.iter().map(|i| i.label.as_str()).collect();
+        assert!(labels.contains(&"BaseField"), "{caller}: {labels:?}");
+        assert_eq!(
+            labels.contains(&"ExtensionField"),
+            caller == "ext",
+            "{caller}: {labels:?}"
+        );
+    }
+}
+
 /// rule: INV.LSP.DOCUMENT-ADDRESS
 #[test]
 fn definition_opens_exported_methods_in_source_set_dependencies() {

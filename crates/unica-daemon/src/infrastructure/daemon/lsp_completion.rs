@@ -115,9 +115,13 @@ use unica_metadata::subsystem_topology::{SubsystemCompletionMembership, Subsyste
 
 type DependencyDescriptor<'a> = dyn Fn(&str, &str) -> Result<Option<Vec<u8>>, ViewError> + 'a;
 
+type DependencyOwner<'a> =
+    dyn Fn(&str, &str) -> Result<Option<(ProviderReadAuthority, MetadataAddress)>, ViewError> + 'a;
+
 pub(super) struct DependencyModules<'a> {
     pub(super) text: &'a dyn Fn(&str) -> Result<Option<String>, ViewError>,
     pub(super) names: &'a dyn Fn(&str) -> Result<Vec<String>, ViewError>,
+    pub(super) owner: &'a DependencyOwner<'a>,
     pub(super) descriptor: &'a DependencyDescriptor<'a>,
     pub(super) api: &'a dyn Fn(&str, bool) -> Result<CompletionApiLookup, ViewError>,
 }
@@ -251,6 +255,39 @@ impl SessionSources<'_> {
         None
     }
 
+    /// The caller supplies the canonical spelling returned by metadata_names.
+    fn read_registered<T: Default>(
+        &self,
+        kind: &str,
+        name: &str,
+        read: impl FnOnce(&ProviderReadAuthority, &MetadataAddress) -> Result<T, ViewError>,
+    ) -> T {
+        let result = (|| {
+            if let Some(index) = self.registrations() {
+                if index.contains(kind, name, &|| self.checkpoint())? {
+                    let target = MetadataAddress::parse_logical(&format!("{kind}.{name}"))
+                        .map_err(|e| {
+                            ViewError::detailed(
+                                unica_refusal::RefusalDetail::SourceUnreadable,
+                                e.to_string(),
+                            )
+                        })?;
+                    return read(&self.descriptors, &target);
+                }
+            } else if !self.is_external {
+                return Ok(T::default());
+            }
+            match (self.dependencies.owner)(kind, name)? {
+                Some((source, target)) => read(&source, &target),
+                None => Ok(T::default()),
+            }
+        })();
+        result.unwrap_or_else(|_| {
+            self.missed.set(true);
+            T::default()
+        })
+    }
+
     fn registrations(&self) -> Option<&Arc<RegistrationIndex>> {
         if self.is_external {
             return None;
@@ -317,6 +354,37 @@ impl CompletionSources for SessionSources<'_> {
             Err(_) => self.missed.set(true),
         }
         names
+    }
+
+    fn predefined_names(&self, kind: &str, name: &str) -> Vec<String> {
+        self.read_registered(kind, name, |source, owner| {
+            source.completion_predefined_names(owner, &mut || self.checkpoint())
+        })
+    }
+
+    fn common_attribute_names(&self, kind: &str, name: &str) -> Vec<String> {
+        // The caller has already resolved this owner before requesting its fields.
+        let Ok(target) = MetadataAddress::parse_logical(&format!("{kind}.{name}")) else {
+            return Vec::new();
+        };
+        let mut included = Vec::new();
+        for attribute in self.metadata_names("CommonAttribute") {
+            if self.checkpoint().is_err() {
+                self.missed.set(true);
+                break;
+            }
+            if self.read_registered("CommonAttribute", &attribute, |source, registered| {
+                let descriptor = source.metadata_descriptor(registered)?;
+                crate::infrastructure::family_codecs::metadata_read_codec()
+                    .common_attribute_applies(&descriptor, registered, &target)
+                    .map_err(|message| {
+                        ViewError::detailed(unica_refusal::RefusalDetail::SourceUnreadable, message)
+                    })
+            }) {
+                included.push(attribute);
+            }
+        }
+        included
     }
 
     fn manager_module_text(&self, kind: &str, name: &str) -> Option<String> {
