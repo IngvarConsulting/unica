@@ -1107,9 +1107,11 @@ fn external_save_changes_both_a_pending_removal_and_the_next_preview() {
     assert_eq!(std::fs::read_to_string(pending).unwrap(), changed);
 }
 
-#[cfg(windows)]
 #[test]
 fn first_removal_reuses_reference_search_observations() {
+    if !unica_workspace::read::ObservedSourceTree::is_available() {
+        return;
+    }
     use unica_workspace::test_support::retained_read_probe::{RetainedRead, RetainedReadProbe};
 
     let (workspace, source) = catalog_fixture();
@@ -1180,9 +1182,11 @@ EndFunction
 }
 
 /// rule: INV.SOURCE.REVISION-PROJECTION-CAPTURE-EQUALITY
-#[cfg(windows)]
 #[test]
 fn adding_a_subsystem_parent_invalidates_removal_with_a_preexisting_nested_reference() {
+    if !unica_workspace::read::ObservedSourceTree::is_available() {
+        return;
+    }
     for late in [false, true] {
         let (workspace, source) = catalog_fixture();
         let nested = source.join("Subsystems/Root/Subsystems/Nested.xml");
