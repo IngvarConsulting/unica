@@ -995,7 +995,10 @@ mod tests {
         let catalog = catalog_for(SurfaceRelease::V13).expect("canonical catalog");
         let corpus = input_field(&catalog.tools, "search", "corpus");
         assert_eq!(corpus["type"], "string");
-        assert_eq!(corpus["enum"], serde_json::json!(["text", "names", "references"]));
+        assert_eq!(
+            corpus["enum"],
+            serde_json::json!(["text", "names", "references"])
+        );
         assert_eq!(corpus["default"], "text");
     }
 

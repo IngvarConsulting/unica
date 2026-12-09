@@ -249,7 +249,8 @@ pub struct RegistrationIndex {
 /// файл разбирается при каждом обращении. Обхода дерева нет. Отравленная
 /// блокировка сбрасывает запись, а не отказывает дальше.
 pub struct RegistrationCache {
-    pub(crate) source_references: Arc<crate::infrastructure::source_reference_index::SourceReferenceIndex>,
+    pub(crate) source_references:
+        Arc<crate::infrastructure::source_reference_index::SourceReferenceIndex>,
     /// Which modules of the set spell a name, built in the background.
     names: Arc<crate::infrastructure::name_index::SourceNameIndex>,
     registrations: Mutex<Option<(FileStamp, Arc<RegistrationIndex>)>>,

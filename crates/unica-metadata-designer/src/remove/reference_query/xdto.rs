@@ -297,11 +297,9 @@ mod tests {
         )
         .unwrap();
         let body = format!(r#"<package xmlns="{XDTO_NS}" targetNamespace="urn:one"/>"#);
-        assert!(
-            package_reference(body.as_bytes(), &ns, true)
-                .unwrap()
-                .is_none()
-        );
+        assert!(package_reference(body.as_bytes(), &ns, true)
+            .unwrap()
+            .is_none());
         assert!(package_reference(body.as_bytes(), "urn:other", true).is_err());
         assert_eq!(
             package_reference(body.as_bytes(), &ns, false).unwrap(),
@@ -348,11 +346,9 @@ mod tests {
         }
         let control =
             package(r#"<s:valueType xmlns="urn:keep" name="Other" memberTypes="One k:Two"/>"#);
-        assert!(
-            package_reference(control.as_bytes(), "urn:removed", false)
-                .unwrap()
-                .is_none()
-        );
+        assert!(package_reference(control.as_bytes(), "urn:removed", false)
+            .unwrap()
+            .is_none());
     }
 
     #[test]
@@ -367,17 +363,15 @@ mod tests {
         assert_eq!(refs.len(), 2);
         assert!(refs[0].ends_with("XDTOReturningValueType"));
         assert!(refs[1].ends_with("XDTOValueType"));
-        assert!(
-            web_references(
-                doc.replace("x:Result", "String")
-                    .replace("x:Request", "String")
-                    .as_bytes(),
-                "urn:one",
-                "WebService.Orders",
-                "main"
-            )
-            .unwrap()
-            .is_empty()
-        );
+        assert!(web_references(
+            doc.replace("x:Result", "String")
+                .replace("x:Request", "String")
+                .as_bytes(),
+            "urn:one",
+            "WebService.Orders",
+            "main"
+        )
+        .unwrap()
+        .is_empty());
     }
 }

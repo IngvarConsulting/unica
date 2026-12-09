@@ -370,7 +370,11 @@ pub(super) enum FieldReference {
     },
 }
 
-pub(super) fn local_name_in<'a>(node: Node<'_, '_>, qname: &'a str, namespace: &str) -> Option<&'a str> {
+pub(super) fn local_name_in<'a>(
+    node: Node<'_, '_>,
+    qname: &'a str,
+    namespace: &str,
+) -> Option<&'a str> {
     let qname = qname.trim();
     let (prefix, local) = qname
         .split_once(':')

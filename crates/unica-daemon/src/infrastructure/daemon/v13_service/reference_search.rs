@@ -103,7 +103,7 @@ impl CanonicalV13ReadService {
         let sources = match invocation.read_sources() {
             Ok(sources) => sources,
             Err(message) => {
-                return error_result(Some(at), RefusalCode::ProviderUnavailable, message);
+                return error_result_detailed(Some(at), RefusalDetail::BackendBroken, message);
             }
         };
         let Some(source) = sources
@@ -125,8 +125,16 @@ impl CanonicalV13ReadService {
                     ApplyPlanErrorKind::Staging(ApplyStagingErrorKind::Cancelled) => {
                         RefusalCode::Cancelled
                     }
-                    ApplyPlanErrorKind::Staging(ApplyStagingErrorKind::Deadline)
-                    | ApplyPlanErrorKind::ProviderUnavailable => RefusalCode::ProviderUnavailable,
+                    ApplyPlanErrorKind::Staging(ApplyStagingErrorKind::Deadline) => {
+                        RefusalCode::DeadlineExceeded
+                    }
+                    ApplyPlanErrorKind::ProviderUnavailable => {
+                        return error_result_detailed(
+                            Some(at),
+                            RefusalDetail::SourceUnreadable,
+                            error.to_string(),
+                        )
+                    }
                     _ => RefusalCode::InvalidState,
                 };
                 return error_result(Some(at), code, error.to_string());

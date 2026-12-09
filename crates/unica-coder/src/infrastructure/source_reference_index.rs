@@ -119,9 +119,12 @@ impl IndexHistory {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[test]
 fn index_history_reopens_without_admitting_unverified_edges() {
+    if !ObservedSourceTree::is_available() {
+        return;
+    }
     let tmp = tempfile::tempdir().unwrap();
     let parent = StateDirectory::open(tmp.path()).unwrap();
     let label = OsStr::new("reference-cache");
@@ -229,7 +232,7 @@ impl SourceReferenceIndex {
             None => {
                 // resource-limit: reference-index.observed-entries
                 // class: retention
-                // unit: entries
+                // unit: count
                 // scope: source-set
                 // value: 262144
                 // resource: Число одновременно наблюдаемых файлов и каталогов источников.
@@ -295,7 +298,7 @@ impl SourceReferenceIndex {
     }
 
     pub(crate) fn start(self: &Arc<Self>, binding: &ProviderRootBinding) {
-        if !cfg!(windows)
+        if !ObservedSourceTree::is_available()
             || binding.source_format() != unica_source_contract::SourceFormat::PlatformXml
             || self.warming_started.swap(true, Ordering::AcqRel)
         {
@@ -341,7 +344,7 @@ impl SourceReferenceIndex {
         checkpoint: &mut dyn FnMut() -> Result<(), ApplyStagingError>,
         progress: &dyn Fn(usize, usize),
     ) -> Result<Option<(Vec<std::path::PathBuf>, Vec<UnobservedInput>)>, ApplyStagingError> {
-        if !cfg!(windows) || !ReferenceIndex::supports_kind(kind) {
+        if !ObservedSourceTree::is_available() || !ReferenceIndex::supports_kind(kind) {
             return Ok(None);
         }
         let select = |cache: &Cache, unobserved| {

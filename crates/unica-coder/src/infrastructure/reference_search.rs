@@ -306,7 +306,7 @@ impl ReferenceReads<'_> {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::super::v13_large_configuration::RegistrationCache;
     use super::*;
@@ -316,6 +316,9 @@ mod tests {
 
     #[test]
     fn warm_search_reads_only_changed_candidates_after_save() {
+        if !unica_workspace::read::ObservedSourceTree::is_available() {
+            return;
+        }
         let temp = tempfile::tempdir().unwrap();
         let workspace = temp.path().canonicalize().unwrap();
         let root = workspace.join("source");

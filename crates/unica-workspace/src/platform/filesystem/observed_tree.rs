@@ -25,6 +25,10 @@ pub struct ObservedSourceTree {
 }
 
 impl ObservedSourceTree {
+    pub const fn is_available() -> bool {
+        cfg!(windows)
+    }
+
     pub(crate) fn new(root: Arc<RetainedDirectoryCapability>, capacity: usize) -> io::Result<Self> {
         #[cfg(windows)]
         {

@@ -191,7 +191,11 @@ impl ActorReadSourceCapability {
         cancellation: &CancellationToken,
     ) -> Result<Vec<serde_json::Value>, unica_source_contract::proposal::ApplyPlanError> {
         unica_coder::infrastructure::reference_search::search(
-            &self.binding, &self.registration_cache, at, cancellation, self.deadline,
+            &self.binding,
+            &self.registration_cache,
+            at,
+            cancellation,
+            self.deadline,
         )
     }
 
@@ -1079,9 +1083,15 @@ impl ActorBoundExecution {
     ) -> Result<ActorReadSourceCapability, String> {
         self.invocation.actor.validate_binding(&source.binding)?;
         if self.invocation.tool() == unica_execution::invocation_store::ToolIdentity::View
-            && self.invocation.declared_source_names.iter().any(|name| name == source.binding.source_set_name())
+            && self
+                .invocation
+                .declared_source_names
+                .iter()
+                .any(|name| name == source.binding.source_set_name())
         {
-            source.registration_cache.open_reference_index(&source.binding);
+            source
+                .registration_cache
+                .open_reference_index(&source.binding);
         }
         Ok(ActorReadSourceCapability {
             binding: source.binding.clone(),
