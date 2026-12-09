@@ -28,14 +28,15 @@ impl Query {
         target_hits: &[&str],
         originals: &[(&str, ReferenceProjectionKind)],
     ) -> Arc<Self> {
+        let root = fs::canonicalize(root).unwrap();
         Arc::new(Self {
-            root: root.to_owned(),
-            root_id: entry_identity(root, ReferenceProjectionKind::Directory),
+            root_id: entry_identity(&root, ReferenceProjectionKind::Directory),
             target_hits: target_hits.iter().map(PathBuf::from).collect(),
             original_ids: originals
                 .iter()
                 .map(|(path, kind)| (PathBuf::from(path), entry_identity(&root.join(path), *kind)))
                 .collect(),
+            root,
         })
     }
 }
@@ -319,7 +320,8 @@ fn late_edits_preserve_foreign_bytes_and_the_recovered_preimage() {
         use ReferenceProjectionKind::File;
 
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
+        let canonical_root = fs::canonicalize(dir.path()).unwrap();
+        let root = canonical_root.as_path();
         fs::write(root.join("Owner.bsl"), b"ref").unwrap();
         fs::write(root.join("Object.xml"), b"<A/>").unwrap();
         let query = Arc::new(UnchangedProjection(entry_identity(
