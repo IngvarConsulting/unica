@@ -360,7 +360,7 @@ async fn object_remove_scan_progress_is_read_by_the_same_public_task_id() {
     }
     std::fs::write(
         source.join("Documents/Second/Ext/ObjectModule.bsl"),
-        "// DocumentRef.First\n",
+        "Value = Type(\"DocumentRef.First\");\n",
     )
     .unwrap();
 

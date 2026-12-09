@@ -3134,6 +3134,16 @@ fn references_search_uses_at_and_pages_classified_matches() {
         "<Catalog>Currencies</Catalog></ChildObjects>",
     );
     std::fs::write(&descriptor, configuration).unwrap();
+    let stage = |paths: &[&str]| {
+        assert!(Command::new("git")
+            .args(["add", "--"])
+            .args(paths)
+            .current_dir(root.path())
+            .status()
+            .unwrap()
+            .success());
+    };
+    stage(&["Configuration.xml", "Catalogs/Currencies.xml"]);
 
     let mut mcp = McpProcess::start(root.path());
     initialize_body_mcp(&mut mcp);
@@ -3170,6 +3180,10 @@ fn references_search_uses_at_and_pages_classified_matches() {
         root.path().join("Constants/DefaultCurrency.xml"),
         r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" version="2.20"><Constant uuid="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"><Properties><Name>DefaultCurrency</Name><Type><v8:Type>cfg:CatalogRef.Currencies</v8:Type></Type></Properties></Constant></MetaDataObject>"#,
     ).unwrap();
+    stage(&[
+        "CommonModules/Main/Ext/Module.bsl",
+        "Constants/DefaultCurrency.xml",
+    ]);
     let started = Instant::now();
     let updated = mcp.completed_tool_call(call_tool(
         4,
@@ -3200,6 +3214,10 @@ fn references_search_uses_at_and_pages_classified_matches() {
     std::fs::write(root.path().join("ExchangePlans/Primary/Ext/Content.xml"), format!(
         r#"<ExchangePlanContent xmlns="http://v8.1c.ru/8.3/xcf/extrnprops"><Item><Metadata>{uuid}</Metadata></Item></ExchangePlanContent>"#
     )).unwrap();
+    stage(&[
+        "CommonCommands/Export.xml",
+        "ExchangePlans/Primary/Ext/Content.xml",
+    ]);
     let command = mcp.completed_tool_call(call_tool(
         5,
         "unica.search",

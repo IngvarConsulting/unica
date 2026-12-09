@@ -1339,8 +1339,11 @@ impl CompileTransaction {
             Err(primary) => {
                 #[cfg(any(test, feature = "test-support"))]
                 run_retained_apply_before_rollback_hook();
-                let mut rollback_errors =
-                    rollback_retained_apply(&mut published, &mut created_directories);
+                let mut rollback_errors = rollback_retained_apply(
+                    &mut published,
+                    &mut created_directories,
+                    self.reference_projections.is_some(),
+                );
                 Self::rollback_removed_directories(&removed_directories, &mut rollback_errors);
                 if rollback_errors.is_empty() {
                     Err(primary)
@@ -1526,8 +1529,11 @@ impl CompileTransaction {
             Err(primary) => {
                 #[cfg(any(test, feature = "test-support"))]
                 run_retained_apply_before_rollback_hook();
-                let mut rollback_errors =
-                    rollback_retained_apply(&mut published, &mut created_directories);
+                let mut rollback_errors = rollback_retained_apply(
+                    &mut published,
+                    &mut created_directories,
+                    self.reference_projections.is_some(),
+                );
                 Self::rollback_removed_directories(&removed_directories, &mut rollback_errors);
                 if rollback_errors.is_empty() {
                     Err(primary)
@@ -4048,6 +4054,7 @@ fn validate_displaced_apply_preimage_typed(
 fn rollback_retained_apply(
     published: &mut Vec<PublishedRetainedApplyChange>,
     created_directories: &mut Vec<CreatedRetainedApplyDirectory>,
+    preserve_modified_postimages: bool,
 ) -> Vec<String> {
     let mut errors = Vec::new();
     while let Some(mut change) = published.pop() {
@@ -4060,13 +4067,15 @@ fn rollback_retained_apply(
                 ));
         });
         if let Some(file) = change.published.take() {
-            let observed = file.sha256_checked(|| Ok::<(), std::convert::Infallible>(()));
-            if !matches!(observed, Ok(actual) if Some(actual) == change.expected_postimage) {
-                errors.push(
-                    "published apply child changed; its contents and recovery were preserved"
-                        .to_string(),
-                );
-                continue;
+            if preserve_modified_postimages {
+                let observed = file.sha256_checked(|| Ok::<(), std::convert::Infallible>(()));
+                if !matches!(observed, Ok(actual) if Some(actual) == change.expected_postimage) {
+                    errors.push(
+                        "published apply child changed; its contents and recovery were preserved"
+                            .to_string(),
+                    );
+                    continue;
+                }
             }
             let removal = file
                 .remove_named_identity_relative_for_retained_apply(&retained_apply_stage_name());

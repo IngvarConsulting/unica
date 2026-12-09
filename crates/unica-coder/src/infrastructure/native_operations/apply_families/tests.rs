@@ -1851,7 +1851,7 @@ fn object_removal_reports_each_scanned_file_without_changing_the_plan() {
     std::fs::create_dir_all(source.join("Documents/Second/Ext")).unwrap();
     std::fs::write(
         source.join("Documents/Second/Ext/ObjectModule.bsl"),
-        "// ДокументСсылка.First\n",
+        "Значение = Тип(\"ДокументСсылка.First\");\n",
     )
     .unwrap();
     std::fs::create_dir_all(source.join("Documents/First/Ext")).unwrap();
@@ -2268,7 +2268,7 @@ fn object_removal_lists_russian_derived_types_in_code() {
             "ChartOfCharacteristicTypes",
             "ChartsOfCharacteristicTypes",
             "Props",
-            "\t// Значение - Характеристика.Props - значение свойства.",
+            "\tЗначение = Тип(\"Характеристика.Props\");",
         ),
     ] {
         let fixture = ApplySeamFixture::new();
