@@ -289,13 +289,13 @@ impl ProductSpace {
         )
     }
 
-    fn metadata_in_levels(
+    fn metadata_owner_in_levels(
         &self,
         levels: &[Vec<String>],
         kind: &str,
         name: &str,
         cancellation: &CancellationToken,
-    ) -> Result<Option<(String, MetadataAddress)>, ViewError> {
+    ) -> Result<Option<(ProviderReadAuthority, MetadataAddress)>, ViewError> {
         let wanted = name.to_lowercase();
         let checkpoint = || completion_dependency_checkpoint(cancellation);
         for level in levels {
@@ -305,15 +305,17 @@ impl ProductSpace {
                 let (_, binding, artifacts) = self
                     .bound(dependency)
                     .map_err(|_| completion_dependency_unavailable())?;
+                if binding.source_kind().is_external() {
+                    continue;
+                }
                 let source = self.saved_read(binding).with_artifacts(artifacts);
                 let index = source
                     .artifacts()
                     .registrations(source.retained_root(), &checkpoint)?;
-                for declared in index.names_for_kind(kind, &checkpoint)? {
-                    if declared.to_lowercase() != wanted {
-                        continue;
-                    }
-                    if found.is_some() {
+                let names = index.names_for_kind(kind, &checkpoint)?;
+                let mut matches = names.iter().filter(|n| n.to_lowercase() == wanted);
+                if let Some(declared) = matches.next() {
+                    if found.is_some() || matches.next().is_some() {
                         return Err(ViewError::new(
                             RefusalCode::InvalidState,
                             "ambiguous metadata object in dependencies",
@@ -321,7 +323,7 @@ impl ProductSpace {
                     }
                     let target = MetadataAddress::parse_logical(&format!("{kind}.{declared}"))
                         .map_err(|_| completion_dependency_unavailable())?;
-                    found = Some((dependency.clone(), target));
+                    found = Some((source, target));
                 }
             }
             if found.is_some() {
@@ -768,27 +770,6 @@ impl ProductCompletion {
         Ok(names)
     }
 
-    fn dependency_metadata_descriptor(
-        &self,
-        levels: &[Vec<String>],
-        kind: &str,
-        name: &str,
-        cancellation: &CancellationToken,
-    ) -> Result<Option<Vec<u8>>, ViewError> {
-        let Some((source_set, target)) =
-            self.space
-                .metadata_in_levels(levels, kind, name, cancellation)?
-        else {
-            return Ok(None);
-        };
-        let (_, binding, artifacts) = self
-            .space
-            .bound(&source_set)
-            .map_err(|_| completion_dependency_unavailable())?;
-        let source = self.space.saved_read(binding).with_artifacts(artifacts);
-        Ok(Some(source.metadata_descriptor(&target)?))
-    }
-
     fn sources<'a>(
         &'a self,
         session: &str,
@@ -867,13 +848,18 @@ impl ProductCompletion {
                 cancellation,
             )
         };
-        let dependency_descriptor = |kind: &str, name: &str| {
-            self.dependency_metadata_descriptor(
+        let dependency_owner = |kind: &str, name: &str| {
+            self.space.metadata_owner_in_levels(
                 dependency_levels().as_ref().map_err(Clone::clone)?,
                 kind,
                 name,
                 cancellation,
             )
+        };
+        let dependency_descriptor = |kind: &str, name: &str| {
+            dependency_owner(kind, name)?
+                .map(|(source, target)| source.metadata_descriptor(&target))
+                .transpose()
         };
         let api_authorities = std::cell::OnceCell::new();
         let api_readers = std::cell::OnceCell::new();
@@ -937,6 +923,7 @@ impl ProductCompletion {
                 text: &dependency_module,
                 names: &dependency_names,
                 descriptor: &dependency_descriptor,
+                owner: &dependency_owner,
                 api: &dependency_module_api,
             },
         )?;
@@ -1224,6 +1211,7 @@ impl LspCompletion for ProductCompletion {
                     text: &dependency_module,
                     names: &|_| Ok(Vec::new()),
                     descriptor: &|_, _| Ok(None),
+                    owner: &|_, _| Ok(None),
                     api: &|_, _| Ok(CompletionApiLookup::Missing),
                 },
             )
@@ -1406,23 +1394,27 @@ impl LspSymbols for ProductSymbols {
         let find_metadata = |kind: &str, name: &str| {
             let find = || {
                 let local = [vec![request.source_set.to_owned()]];
-                let target =
-                    match self
-                        .space
-                        .metadata_in_levels(&local, kind, name, context.cancellation)?
-                    {
-                        Some(target) => Some(target),
-                        None => self.space.metadata_in_levels(
-                            &self.space.dependency_levels(request.source_set)?,
-                            kind,
-                            name,
-                            context.cancellation,
-                        )?,
-                    };
-                Ok::<_, ViewError>(
-                    target
-                        .map(|(source_set, address)| format!("{source_set}:{}", address.as_str())),
-                )
+                let target = match self.space.metadata_owner_in_levels(
+                    &local,
+                    kind,
+                    name,
+                    context.cancellation,
+                )? {
+                    Some(target) => Some(target),
+                    None => self.space.metadata_owner_in_levels(
+                        &self.space.dependency_levels(request.source_set)?,
+                        kind,
+                        name,
+                        context.cancellation,
+                    )?,
+                };
+                Ok::<_, ViewError>(target.map(|(source, address)| {
+                    format!(
+                        "{}:{}",
+                        ModuleSourceRead::source_set(&source),
+                        address.as_str()
+                    )
+                }))
             };
             find().map_err(|_| unica_code_intelligence::symbols::Incompleteness::OtherModules)
         };

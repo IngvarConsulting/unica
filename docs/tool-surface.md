@@ -183,17 +183,18 @@ List canonical runtime operations and their invocation contract, or preview/exec
 
 ### `unica.search`
 
-Search one corpus for a query: BSL module text, or the names and synonyms of metadata objects. Optionally under one logical subtree. Results use pages; `symbol` and `semantic` report whether their finite search window is complete. Names report descriptor-read coverage separately from approximate name matching.
+Search BSL module text, metadata names and synonyms, or references to a metadata object. Optionally under one logical subtree. Results use pages; `symbol` and `semantic` report whether their finite search window is complete. Names report descriptor-read coverage separately from approximate name matching.
 
 | Аргумент | Тип | Обяз. | Описание |
 | --- | --- | --- | --- |
-| `corpus` | string | нет | Where to search: `text` matches BSL module content and answers scope, line, column, snippet and the proven module address at; a hit without one carries unaddressed and fileId instead; `names` matches metadata names and synonyms and answers at, kind and title. Defaults to `text`. |
+| `at` | string | по условию | Qualified address of a named top-level metadata object for the references corpus. |
+| `corpus` | string | нет | Where to search: `text` matches BSL module content and answers scope, line, column, snippet and the proven module address at; a hit without one carries unaddressed and fileId instead; `names` matches metadata names and synonyms and answers at, kind and title; `references` uses at and answers the referrer address, search area and property or line. Defaults to `text`. |
 | `cursor` | string | нет | Continue a previous search page. Bound to the question, source sets and page limit. Text search reads live sources; indexed providers report freshness and the build generation when known. |
 | `ignoreCase` | boolean | нет | Literal search without a role: ignore letter case. Omit to match case. |
 | `kind` | string | нет | `names` corpus only: narrow the search to one logical node kind. |
 | `limit` | integer | нет | Maximum matches per page, from 1 to 50. `symbol` and `semantic` may stop after their first 200 retrieved matches and mark the search incomplete. |
 | `match` | string | нет | For names: match a case-insensitive substring of the metadata name only. |
-| `query` | string | да | Literal BSL text, symbol, or metadata name to search for. |
+| `query` | string | нет | Literal BSL text, symbol, or metadata name to search for. |
 | `regex` | boolean | нет | Literal search without a role: match a regular expression instead of the literal text. |
 | `role` | string | нет | `text` corpus only: which provider answers. `symbol` uses the symbol index, `semantic` matches by meaning. Omit for the literal search, which pages to the last match; its first page adds `data.totals`, the exact matches and files by kind and the leading modules. |
 | `scope` | string | нет | logical subtree address |

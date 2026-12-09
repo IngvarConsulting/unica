@@ -997,6 +997,12 @@ fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
     let catalog = sources.catalog.as_mut().unwrap();
     catalog.types.extend([
         ty(
+            "tabular-section/row",
+            "Line of a tabular section",
+            vec![property("НомерСтроки", "LineNumber", "number")],
+            vec![],
+        ),
+        ty(
             "document/collection",
             "DocumentsManager",
             vec![property("<Имя>", "<Name>", "document/manager")],
@@ -1068,6 +1074,24 @@ fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
         .unwrap()
         .description = Some("Пометка удаления объекта.".into());
     catalog.types.sort_by(|left, right| left.id.cmp(&right.id));
+
+    for body in ["Штрихкоды.Добавить().", "Row = Штрихкоды.Add();\nRow."]
+    {
+        let text = format!("Процедура Проверка()\n{body}");
+        let result = completion(&text, text.len(), &sources).unwrap();
+        for label in ["НомерСтроки", "LineNumber"] {
+            let item = result
+                .items
+                .iter()
+                .find(|item| item.label == label)
+                .unwrap();
+            assert_eq!(
+                item.method.as_ref().unwrap().applied_owner.as_deref(),
+                Some("Номенклатура")
+            );
+        }
+        assert!(labels(&result).contains(&"Штрихкод"));
+    }
 
     let table = "Таблица = Новый ТаблицаЗначений;\nТаблица.Колонки.Добавить(\"Артикул\");\n";
     let candidates = |body: &str| {

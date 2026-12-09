@@ -76,6 +76,18 @@ pub trait MetadataReadCodec: Send + Sync {
     /// чтение остальных и попадает в `unreadable`.
     fn numerator(&self, descriptor: &[u8]) -> Result<NumeratorFacts, String>;
 
+    fn common_attribute_applies(
+        &self,
+        descriptor: &[u8],
+        attribute: &MetadataAddress,
+        owner: &MetadataAddress,
+    ) -> Result<bool, String>;
+    fn completion_predefined_code_type(
+        &self,
+        descriptor: &[u8],
+        owner: &MetadataAddress,
+        kind: MetadataKind,
+    ) -> Result<Option<String>, String>;
     /// Флаги индексирования, истории и ввода общего реквизита.
     /// Нечитаемые поля попадают в `unreadable`, остальные сохраняются.
     fn common_attribute(&self, descriptor: &[u8], payload: &mut Value) -> Result<(), String>;

@@ -295,6 +295,7 @@ pub(super) use apply_tool::with_argument_dictionary;
 #[cfg(test)]
 pub(super) use apply_tool::with_unknown_argument_contract;
 mod check_tool;
+pub(super) mod reference_search;
 mod resolve_tool;
 mod search_tool;
 mod view_tool;

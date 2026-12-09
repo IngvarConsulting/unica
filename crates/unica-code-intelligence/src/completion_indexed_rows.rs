@@ -1,4 +1,4 @@
-//! Fields of a value tree row or an indexed tabular section.
+//! Fields of value tree rows and tabular section rows.
 use super::*;
 use unica_bsl_parser::symbols::same_name;
 
@@ -12,9 +12,6 @@ pub(super) fn add(
     let Some((last, parents)) = chain.split_last() else {
         return;
     };
-    if last.call || last.indices != 1 {
-        return;
-    }
     if let Some((tree, rows)) = chain.split_first() {
         if !tree.call
             && tree.indices == 0
@@ -30,14 +27,38 @@ pub(super) fn add(
         }
     }
 
-    let Some(members) = section_owner(parsed, offset, parents, &last.name, sources) else {
+    let added = last.call
+        && last.indices == 0
+        && (same_name(&last.name, "Добавить") || same_name(&last.name, "Add"));
+    let (section, owner) = if added {
+        let Some((section, owner)) = parents.split_last() else {
+            return;
+        };
+        if section.call || section.indices != 0 {
+            return;
+        }
+        (section, owner)
+    } else if !last.call && last.indices == 1 {
+        (last, parents)
+    } else {
+        return;
+    };
+    let Some((members, owner_name)) =
+        section_owner(parsed, offset, owner, &section.name, sources, added)
+    else {
         return;
     };
     let mut sections = members
         .tabular_sections
         .iter()
-        .filter(|(name, _)| same_name(name, &last.name));
+        .filter(|(name, _)| same_name(name, &section.name));
     if let (Some((_, fields)), None) = (sections.next(), sections.next()) {
+        if let Some(ty) = sources
+            .platform_catalog()
+            .and_then(|catalog| catalog.type_by_name("Line of a tabular section"))
+        {
+            platform_items(ty, Some(&owner_name), sources, items);
+        }
         for name in fields {
             items.push(name, CompletionKind::Field, 0, None, None);
         }
@@ -52,20 +73,27 @@ fn section_owner(
     parents: &[ReceiverSegment],
     section: &str,
     sources: &dyn CompletionSources,
-) -> Option<ObjectMembers> {
+    mutable: bool,
+) -> Option<(ObjectMembers, String)> {
     if parents.is_empty() {
         if has_variable_binding(parsed, offset, section) {
             return None;
         }
         let owner = sources.module_owner().filter(|owner| !owner.form)?;
-        return object_members(sources, &owner.kind, &owner.name);
+        return Some((
+            object_members(sources, &owner.kind, &owner.name)?,
+            owner.name,
+        ));
     }
     if let [root] = parents {
         if !root.call && root.indices == 0 && !has_variable_binding(parsed, offset, &root.name) {
             if same_name(&root.name, "ЭтотОбъект") || same_name(&root.name, "ThisObject")
             {
                 if let Some(owner) = sources.module_owner().filter(|owner| !owner.form) {
-                    return object_members(sources, &owner.kind, &owner.name);
+                    return Some((
+                        object_members(sources, &owner.kind, &owner.name)?,
+                        owner.name,
+                    ));
                 }
             }
             if let Some(form) = sources.form_attributes() {
@@ -79,7 +107,7 @@ fn section_owner(
                     }
                     let (class, name) = ty.as_deref()?.split_once('.')?;
                     let kind = class.strip_suffix("Object")?;
-                    return object_members(sources, kind, name);
+                    return Some((object_members(sources, kind, name)?, name.to_owned()));
                 }
             }
         }
@@ -89,10 +117,10 @@ fn section_owner(
     let (family, _) = receiver.ty.en.split_once(".<")?;
     if family
         .strip_suffix("Object")
-        .or_else(|| family.strip_suffix("Ref"))
+        .or_else(|| family.strip_suffix("Ref").filter(|_| !mutable))
         != Some(kind)
     {
         return None;
     }
-    object_members(sources, kind, &name)
+    Some((object_members(sources, kind, &name)?, name))
 }
