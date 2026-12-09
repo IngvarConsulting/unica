@@ -944,3 +944,344 @@ fn canonical_object_remove_refuses_a_common_template_other_metadata_names() {
         before
     );
 }
+
+#[test]
+fn document_removal_previews_and_cleans_common_attribute_and_form_settings() {
+    check_document_removal_with_cleanups(false);
+}
+
+/// rule: INV.SOURCE.STAGED-REFERENCE-SNAPSHOT
+#[test]
+fn staged_document_removal_previews_and_cleans_common_attribute_and_form_settings() {
+    check_document_removal_with_cleanups(true);
+}
+
+fn check_document_removal_with_cleanups(staged: bool) {
+    let (workspace, source) = object_fixture(false);
+    let attribute = source.join("CommonAttributes/Probe.xml");
+    let form = source.join("CommonForms/Window/Ext/Form.xml");
+    for path in [&attribute, &form] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    }
+    let attr_entry =
+        "<xr:Item><xr:Metadata>Document.Order</xr:Metadata><xr:Use>DontUse</xr:Use></xr:Item>";
+    let attr_xml = format!(
+        "<MetaDataObject xmlns=\"http://v8.1c.ru/8.3/MDClasses\" xmlns:xr=\"http://v8.1c.ru/8.3/xcf/readable\"><CommonAttribute><Properties><Name>Probe</Name><Content>{attr_entry}<xr:Item><xr:Metadata>Document.Other</xr:Metadata><xr:Use>Use</xr:Use></xr:Item></Content></Properties></CommonAttribute></MetaDataObject>"
+    );
+    let form_entry = "<Item><Command>Document.Order.StandardCommand.CreateBasedOn</Command><Type>Auto</Type><DefaultVisible>false</DefaultVisible></Item>";
+    let form_xml = format!(
+        "<Form xmlns=\"http://v8.1c.ru/8.3/xcf/logform\"><CommandInterface><CommandBar>{form_entry}<Item><Command>Document.Other.StandardCommand.CreateBasedOn</Command><DefaultVisible>false</DefaultVisible></Item></CommandBar></CommandInterface></Form>"
+    );
+    std::fs::write(&attribute, &attr_xml).unwrap();
+    std::fs::write(&form, &form_xml).unwrap();
+    let module = source.join("CommonModules/Printing/Ext/Module.bsl");
+    std::fs::create_dir_all(module.parent().unwrap()).unwrap();
+    let bsl = "Function QueryText() Export\n    Return \"SELECT * FROM Document.\" + \"Order\";\n    // Document.Order\nEndFunction\n";
+    std::fs::write(&module, bsl).unwrap();
+    if staged {
+        git_fixture(workspace.path(), &["init", "--quiet"]);
+        git_fixture(workspace.path(), &["add", "--", "src"]);
+    }
+    let runtime = runtime();
+    let preview = invoke_apply(
+        &runtime,
+        workspace.path(),
+        serde_json::json!({
+            "at":"main:Document.Order", "ops":[{"op":"object.remove"}]
+        }),
+    );
+    assert!(preview.ok, "{preview:?}");
+    let code = preview
+        .warnings
+        .iter()
+        .find(|warning| warning["code"] == "code_references")
+        .expect("preview reports the reference in the joined query text");
+    assert_eq!(
+        code["references"],
+        serde_json::json!([{
+            "at": "main:CommonModule.Printing",
+            "line": 2
+        }])
+    );
+    let warnings = preview
+        .warnings
+        .iter()
+        .find(|item| item["code"] == "composition_cleaned")
+        .unwrap();
+    let entries = warnings["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry["at"] == "main:CommonAttribute.Probe"
+                && entry["property"] == "Content"),
+        "{entries:?}"
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry["at"] == "main:CommonForm.Window"
+                && entry["property"] == "CommandInterface"),
+        "{entries:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&attribute).unwrap(), attr_xml);
+    assert_eq!(std::fs::read_to_string(&form).unwrap(), form_xml);
+    let applied = invoke_apply(
+        &runtime,
+        workspace.path(),
+        serde_json::json!({
+            "executionToken": preview.data.unwrap()["executionToken"]
+        }),
+    );
+    assert!(applied.ok, "{applied:?}");
+    assert_eq!(std::fs::read_to_string(module).unwrap(), bsl);
+    assert!(!source.join("Documents/Order.xml").exists());
+    assert_eq!(
+        std::fs::read_to_string(attribute).unwrap(),
+        attr_xml.replace(attr_entry, "")
+    );
+    assert_eq!(
+        std::fs::read_to_string(form).unwrap(),
+        form_xml.replace(form_entry, "")
+    );
+}
+
+fn git_fixture(workspace: &Path, arguments: &[&str]) {
+    let output = std::process::Command::new("git")
+        .current_dir(workspace)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .args(arguments)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn catalog_fixture() -> (tempfile::TempDir, std::path::PathBuf) {
+    let (workspace, source) = object_fixture(false);
+    // Both fixtures use a registered metadata object with an object module.
+    std::fs::rename(source.join("Documents"), source.join("Catalogs")).unwrap();
+    for path in ["Configuration.xml", "Catalogs/Order.xml"] {
+        let file = source.join(path);
+        let bytes = std::fs::read_to_string(&file)
+            .unwrap()
+            .replace("<Document", "<Catalog")
+            .replace("</Document>", "</Catalog>");
+        std::fs::write(file, bytes).unwrap();
+    }
+    (workspace, source)
+}
+
+fn catalog_removal() -> serde_json::Value {
+    serde_json::json!({"at":"main:Catalog.Order","ops":[{"op":"object.remove"}]})
+}
+
+fn preview_catalog(runtime: &V5CanonicalInvocationRuntime, workspace: &Path) -> serde_json::Value {
+    let result = invoke_apply(runtime, workspace, catalog_removal());
+    assert!(result.ok, "{result:?}");
+    result.data.unwrap()["executionToken"].clone()
+}
+
+/// rule: INV.SOURCE.REVISION-PROJECTION-CAPTURE-EQUALITY
+#[test]
+fn external_save_changes_both_a_pending_removal_and_the_next_preview() {
+    let (workspace, source) = catalog_fixture();
+    let runtime = runtime();
+    let pending = source.join("Catalogs/Audit.xml");
+    let other_catalog = std::fs::read_to_string(source.join("Catalogs/Order.xml"))
+        .unwrap()
+        .replace("<Name>Order</Name>", "<Name>Audit</Name>")
+        .replace("11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222")
+        .replace("<ChildObjects/>", r#"<ChildObjects><Attribute uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Source</Name><Type><v8:Type>cfg:CatalogRef.Other</v8:Type></Type></Properties></Attribute></ChildObjects>"#);
+    std::fs::write(&pending, &other_catalog).unwrap();
+    let config = source.join("Configuration.xml");
+    let registration = std::fs::read_to_string(&config)
+        .unwrap()
+        .replace("</ChildObjects>", "<Catalog>Audit</Catalog></ChildObjects>");
+    std::fs::write(&config, &registration).unwrap();
+    let token = preview_catalog(&runtime, workspace.path());
+
+    let modified = std::fs::metadata(&pending).unwrap().modified().unwrap();
+    let changed = other_catalog.replace("cfg:CatalogRef.Other", "cfg:CatalogRef.Order");
+    assert_ne!(changed, other_catalog);
+    assert_eq!(changed.len(), other_catalog.len());
+    std::fs::write(&pending, &changed).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&pending)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+
+    let stale = invoke_apply(
+        &runtime,
+        workspace.path(),
+        serde_json::json!({"executionToken":token}),
+    );
+    assert!(!stale.ok, "{stale:?}");
+    assert_eq!(stale.diagnostics[0]["code"], "stale_revision");
+    let next = invoke_apply(&runtime, workspace.path(), catalog_removal());
+    assert!(!next.ok, "{next:?}");
+    assert_eq!(next.diagnostics[0]["code"], "invalid_state");
+    assert!(next.diagnostics[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("Catalog.Audit"));
+    assert!(source.join("Catalogs/Order.xml").is_file());
+    assert_eq!(std::fs::read_to_string(config).unwrap(), registration);
+    assert_eq!(std::fs::read_to_string(pending).unwrap(), changed);
+}
+
+#[test]
+fn first_removal_reuses_reference_search_observations() {
+    use unica_workspace::test_support::retained_read_probe::{RetainedRead, RetainedReadProbe};
+
+    let (workspace, source) = catalog_fixture();
+    let relative = Path::new("CommonModules/Unrelated/Ext/Module.bsl");
+    let module = source.join(relative);
+    std::fs::create_dir_all(module.parent().unwrap()).unwrap();
+    std::fs::write(&module, "Procedure Unrelated() Export\nEndProcedure\n").unwrap();
+    let reader = source.join("CommonModules/Reader/Ext/Module.bsl");
+    std::fs::create_dir_all(reader.parent().unwrap()).unwrap();
+    std::fs::write(&reader, "Procedure Reader() Export\nEndProcedure\n").unwrap();
+    git_fixture(workspace.path(), &["init", "--quiet"]);
+    git_fixture(workspace.path(), &["add", "--", "src"]);
+    let runtime = runtime();
+    let request = InvocationRequest::new(
+        ToolIdentity::Search,
+        serde_json::json!({"corpus":"references","at":"main:Catalog.Order"}),
+        std::fs::canonicalize(workspace.path())
+            .unwrap()
+            .to_string_lossy(),
+        7_000,
+    )
+    .unwrap();
+    let search = runtime
+        .bind(request)
+        .unwrap()
+        .prepare()
+        .unwrap()
+        .execute(CancellationToken::new())
+        .unwrap();
+    assert!(search.ok, "{search:?}");
+
+    std::fs::write(
+        &reader,
+        r#"Function QueryText() Export
+    Return "SELECT * FROM Catalog." + "Order";
+EndFunction
+"#,
+    )
+    .unwrap();
+    let probe = RetainedReadProbe::watch(&source);
+    let preview = invoke_apply(&runtime, workspace.path(), catalog_removal());
+    assert!(preview.ok, "{preview:?}");
+    assert!(
+        !preview
+            .warnings
+            .iter()
+            .any(|warning| warning["code"] == "code_references"),
+        "{preview:?}"
+    );
+    let token = preview.data.unwrap()["executionToken"].clone();
+    let applied = invoke_apply(
+        &runtime,
+        workspace.path(),
+        serde_json::json!({"executionToken":token}),
+    );
+    assert!(applied.ok, "{applied:?}");
+    assert!(!source.join("Catalogs/Order.xml").exists());
+    assert!(module.is_file());
+    let reads = probe.take();
+    assert!(
+        !reads.contains(&RetainedRead::Listed(relative.parent().unwrap().to_owned())),
+        "{reads:?}"
+    );
+    assert!(
+        !reads.contains(&RetainedRead::Opened(relative.to_owned())),
+        "{reads:?}"
+    );
+}
+
+/// rule: INV.SOURCE.REVISION-PROJECTION-CAPTURE-EQUALITY
+#[test]
+fn adding_a_subsystem_parent_invalidates_removal_with_a_preexisting_nested_reference() {
+    if !unica_workspace::read::ObservedSourceTree::is_available() {
+        return;
+    }
+    for late in [false, true] {
+        let (workspace, source) = catalog_fixture();
+        let nested = source.join("Subsystems/Root/Subsystems/Nested.xml");
+        std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        std::fs::write(
+        nested,
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"><Subsystem><Properties><Name>Nested</Name><Content><Item>Catalog.Order</Item></Content></Properties></Subsystem></MetaDataObject>"#,
+    )
+    .unwrap();
+        let runtime = runtime();
+        let token = preview_catalog(&runtime, workspace.path());
+        let parent = source.join(if late {
+            "Subsystems/Root.XML"
+        } else {
+            "Subsystems/Root.xml"
+        });
+        let external_edit = move || {
+            std::fs::write(
+        parent,
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"><Subsystem><Properties><Name>Root</Name><Content/></Properties></Subsystem></MetaDataObject>"#,
+    ).unwrap()
+        };
+        if late {
+            unica_workspace::compile_transaction::set_retained_apply_before_post_validation_hook(
+                external_edit,
+            );
+        } else {
+            external_edit();
+        }
+        let result = invoke_apply(
+            &runtime,
+            workspace.path(),
+            serde_json::json!({"executionToken":token}),
+        );
+        assert!(!result.ok, "{result:?}");
+        assert_eq!(result.diagnostics[0]["code"], "stale_revision");
+        assert!(source.join("Catalogs/Order.xml").is_file());
+    }
+}
+
+/// rule: INV.SOURCE.STAGED-REFERENCE-SNAPSHOT
+#[test]
+fn git_removal_refuses_dirty_targets_and_stage_changes() {
+    for change_snapshot in [false, true] {
+        let (workspace, source) = catalog_fixture();
+        git_fixture(workspace.path(), &["init", "--quiet"]);
+        git_fixture(workspace.path(), &["add", "--", "src"]);
+        let descriptor = source.join("Catalogs/Order.xml");
+        let original = std::fs::read_to_string(&descriptor).unwrap();
+        let edited = original.replace("<Name>Order</Name>", "<Name>Changed</Name>");
+        assert_ne!(original, edited);
+        if !change_snapshot {
+            std::fs::write(&descriptor, &edited).unwrap();
+        }
+        let runtime = runtime();
+        let token = preview_catalog(&runtime, workspace.path());
+        if change_snapshot {
+            std::fs::write(source.join("Unrelated.xml"), "<External/>").unwrap();
+            git_fixture(workspace.path(), &["add", "--", "src/Unrelated.xml"]);
+        }
+        let applied = invoke_apply(
+            &runtime,
+            workspace.path(),
+            serde_json::json!({"executionToken":token}),
+        );
+        assert!(!applied.ok, "{applied:?}");
+        assert_eq!(applied.diagnostics[0]["code"], "stale_revision");
+        let expected = if change_snapshot { &original } else { &edited };
+        assert_eq!(&std::fs::read_to_string(&descriptor).unwrap(), expected);
+    }
+}

@@ -9,7 +9,7 @@ pub use index::ReferenceIndex;
 use super::{scalar_text, MetaRemoveReference, MetaRemoveSearch};
 use std::path::Path;
 
-const DESCRIPTOR_KINDS: &[&str] = &[
+pub(crate) const DESCRIPTOR_KINDS: &[&str] = &[
     "CommonAttribute",
     "CommonCommand",
     "CommonPicture",
@@ -77,6 +77,91 @@ fn qualified_patterns(layout: &MetadataLayout, name: &str) -> Vec<String> {
         );
     }
     patterns
+}
+
+pub(crate) fn module_references(
+    source: &str,
+    relative: &Path,
+    text: &str,
+    code: &super::MetaRemoveSearch,
+    functional_option: Option<&str>,
+) -> Vec<MetaRemoveReference> {
+    let parsed = unica_bsl_parser::parse(text);
+    let (text, starts) = prepare_bsl_references(text, &parsed);
+    let line_for = |offset| starts.partition_point(|start| *start <= offset) - 1;
+    let mut found = super::meta_remove_references(source, relative, &text, code);
+    if let Some(name) = functional_option {
+        const GETTERS: [&str; 4] = [
+            "GetFunctionalOption",
+            "ПолучитьФункциональнуюОпцию",
+            "GetInterfaceFunctionalOption",
+            "ПолучитьФункциональнуюОпциюИнтерфейса",
+        ];
+        let (owner, _) = super::meta_remove_referrer(relative);
+        let owner = unica_source_designer::module_layout::platform_xml_module_identity(relative)
+            .ok()
+            .and_then(|identity| {
+                unica_source_designer::module_layout::logical_module_from_metadata(
+                    identity.address.as_str(),
+                )
+            })
+            .unwrap_or(owner);
+        for call in parsed.calls() {
+            let [getter] = call.path.as_slice() else {
+                continue;
+            };
+            if GETTERS
+                .iter()
+                .any(|known| unica_metadata::metadata_name_eq(known, getter))
+                && call
+                    .first_string_argument
+                    .as_deref()
+                    .is_some_and(|argument| unica_metadata::metadata_name_eq(argument, name))
+            {
+                let row = MetaRemoveReference::Code {
+                    at: format!("{source}:{owner}"),
+                    line: line_for(call.range.start) + 1,
+                };
+                if !found.contains(&row) {
+                    found.push(row);
+                }
+            }
+        }
+    }
+    found
+}
+
+fn prepare_bsl_references(
+    text: &str,
+    parsed: &unica_bsl_parser::ParsedModule<'_>,
+) -> (String, Vec<usize>) {
+    let mut lines = text
+        .split_inclusive('\n')
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let mut starts = Vec::with_capacity(lines.len());
+    let mut offset = 0;
+    for line in &lines {
+        starts.push(offset);
+        offset += line.len();
+    }
+    let line_for = |offset| starts.partition_point(|start| *start <= offset) - 1;
+    for comment in parsed.comment_ranges() {
+        let index = line_for(comment.start);
+        lines[index].truncate(comment.start - starts[index]);
+    }
+    for (offset, content) in parsed.string_literal_concatenations() {
+        let line = &mut lines[line_for(offset)];
+        line.truncate(line.trim_end_matches(['\r', '\n']).len());
+        line.push(' ');
+        line.push_str(&content);
+    }
+    let normalized = lines
+        .iter()
+        .map(|line| line.trim_end_matches(['\r', '\n']))
+        .collect::<Vec<_>>()
+        .join("\n");
+    (normalized, starts)
 }
 
 fn joined_bsl_literals(text: &str) -> Vec<(usize, String)> {
@@ -276,76 +361,13 @@ impl ReferenceQuery {
         mut read: impl FnMut(&Path) -> Result<Vec<u8>, String>,
     ) -> Result<Vec<MetaRemoveReference>, String> {
         if ReferenceSearchArea::of_source(relative) == ReferenceSearchArea::Modules {
-            let parsed = unica_bsl_parser::parse(text);
-            let mut lines = text
-                .split_inclusive('\n')
-                .map(str::to_owned)
-                .collect::<Vec<_>>();
-            let mut starts = Vec::with_capacity(lines.len());
-            let mut offset = 0;
-            for line in &lines {
-                starts.push(offset);
-                offset += line.len();
-            }
-            let line_for = |offset| starts.partition_point(|start| *start <= offset) - 1;
-            for comment in parsed.comment_ranges() {
-                let index = line_for(comment.start);
-                lines[index].truncate(comment.start - starts[index]);
-            }
-            for (offset, content) in parsed.string_literal_concatenations() {
-                let line = &mut lines[line_for(offset)];
-                line.truncate(line.trim_end_matches(['\r', '\n']).len());
-                line.push(' ');
-                line.push_str(&content);
-            }
-            let text = lines
-                .iter()
-                .map(|line| line.trim_end_matches(['\r', '\n']))
-                .collect::<Vec<_>>()
-                .join("\n");
-            let mut found = super::meta_remove_references(source, relative, &text, &self.code);
-            if let Some(name) = &self.functional_option {
-                const GETTERS: [&str; 4] = [
-                    "GetFunctionalOption",
-                    "ПолучитьФункциональнуюОпцию",
-                    "GetInterfaceFunctionalOption",
-                    "ПолучитьФункциональнуюОпциюИнтерфейса",
-                ];
-                let (owner, _) = super::meta_remove_referrer(relative);
-                let owner =
-                    unica_source_designer::module_layout::platform_xml_module_identity(relative)
-                        .ok()
-                        .and_then(|identity| {
-                            unica_source_designer::module_layout::logical_module_from_metadata(
-                                identity.address.as_str(),
-                            )
-                        })
-                        .unwrap_or(owner);
-                for call in parsed.calls() {
-                    let [getter] = call.path.as_slice() else {
-                        continue;
-                    };
-                    if GETTERS
-                        .iter()
-                        .any(|known| unica_metadata::metadata_name_eq(known, getter))
-                        && call
-                            .first_string_argument
-                            .as_deref()
-                            .is_some_and(|argument| {
-                                unica_metadata::metadata_name_eq(argument, name)
-                            })
-                    {
-                        let row = MetaRemoveReference::Code {
-                            at: format!("{source}:{owner}"),
-                            line: line_for(call.range.start) + 1,
-                        };
-                        if !found.contains(&row) {
-                            found.push(row);
-                        }
-                    }
-                }
-            }
-            return Ok(found);
+            return Ok(module_references(
+                source,
+                relative,
+                text,
+                &self.code,
+                self.functional_option.as_deref(),
+            ));
         }
         if relative == Path::new("Configuration.xml") {
             let at = format!("{source}:Configuration");
@@ -359,6 +381,40 @@ impl ReferenceQuery {
                 .collect());
         }
         let mut found = super::meta_remove_references(source, relative, text, &self.metadata);
+        self.extend_structural_references(source, relative, text, &mut read, &mut found)?;
+        if let Some((rules, property)) = super::meta_remove_composition(relative) {
+            let (_, count) = super::remove_composition_entries(
+                text,
+                rules,
+                &self.qualified,
+                &self.metadata.owned_references,
+            )?;
+            let descriptor_entry = self
+                .descriptor_references
+                .as_ref()
+                .is_some_and(|proof| has_descriptor_entry(text, rules, &self.qualified, proof));
+            if count != 0 || descriptor_entry {
+                let (owner, _) = super::meta_remove_referrer(relative);
+                let reference = MetaRemoveReference::Metadata {
+                    at: format!("{source}:{owner}"),
+                    property: property.to_owned(),
+                };
+                if !found.contains(&reference) {
+                    found.push(reference);
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    pub(crate) fn extend_structural_references(
+        &self,
+        source: &str,
+        relative: &Path,
+        text: &str,
+        mut read: impl FnMut(&Path) -> Result<Vec<u8>, String>,
+        found: &mut Vec<MetaRemoveReference>,
+    ) -> Result<(), String> {
         if let Some((scope, form)) = self
             .common_attribute
             .as_ref()
@@ -415,29 +471,7 @@ impl ReferenceQuery {
                 }
             }
         }
-        if let Some((rules, property)) = super::meta_remove_composition(relative) {
-            let (_, count) = super::remove_composition_entries(
-                text,
-                rules,
-                &self.qualified,
-                &self.metadata.owned_references,
-            )?;
-            let descriptor_entry = self
-                .descriptor_references
-                .as_ref()
-                .is_some_and(|proof| has_descriptor_entry(text, rules, &self.qualified, proof));
-            if count != 0 || descriptor_entry {
-                let (owner, _) = super::meta_remove_referrer(relative);
-                let reference = MetaRemoveReference::Metadata {
-                    at: format!("{source}:{owner}"),
-                    property: property.to_owned(),
-                };
-                if !found.contains(&reference) {
-                    found.push(reference);
-                }
-            }
-        }
-        Ok(found)
+        Ok(())
     }
 }
 
@@ -498,6 +532,10 @@ fn has_descriptor_entry(
                             .is_some_and(|element| element.tag_name().name() == parent)
                     })
                     && match rule.key {
+                        CompositionKey::CommonAttributeObject
+                        | CompositionKey::FormStandardCommand => {
+                            return super::exact_object_setting(node, rule.key, target);
+                        }
                         CompositionKey::Text => scalar_text(node),
                         CompositionKey::Attribute(name) => node.attribute(name).map(Cow::Borrowed),
                         CompositionKey::Child(name) => node
@@ -541,4 +579,16 @@ mod reference_search_area_tests {
             );
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn prepared_bsl_keeps_joined_query_references_and_discards_comments() {
+    let text = r#"Function ReadOrders()
+    Return "SELECT * FROM Document." + "Order";
+    // Document.Other
+EndFunction"#;
+    let (prepared, _) = prepare_bsl_references(text, &unica_bsl_parser::parse(text));
+    assert!(prepared.lines().nth(1).unwrap().contains("Document.Order"));
+    assert!(!prepared.contains("Document.Other"));
 }

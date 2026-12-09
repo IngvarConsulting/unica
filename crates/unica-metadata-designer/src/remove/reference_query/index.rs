@@ -102,6 +102,10 @@ impl ReferenceIndex {
             && indexed_layout(kind).is_some()
     }
 
+    pub fn observed_digest(&self, path: &Path) -> Option<[u8; 32]> {
+        self.digests.get(path).copied()
+    }
+
     /// Index a new or changed file from the snapshot, replacing its old edges.
     pub fn replace(&mut self, relative: &Path, bytes: &[u8]) {
         self.remove(relative);

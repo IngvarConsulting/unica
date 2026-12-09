@@ -675,6 +675,13 @@ impl ActorBoundExecution {
         self.issue_read_source(&source, ProviderDeadline::no_deadline())
     }
 
+    pub(in crate::infrastructure::daemon) fn apply_source_artifacts(
+        &self,
+        binding: &ProviderRootBinding,
+    ) -> Result<Arc<RegistrationCache>, String> {
+        self.invocation.actor.source_artifacts(binding)
+    }
+
     pub(in crate::infrastructure::daemon) fn admit_apply(
         &self,
         request: &ApplyRequest,

@@ -14,7 +14,7 @@ use unica_source_contract::proposal::{
 };
 use unica_source_contract::read::{SourceDirectory, SourceEntry};
 use unica_work_control::{cancellation::CancellationToken, provider_deadline::ProviderDeadline};
-use unica_workspace::{actor::ProviderRootBinding, read::UnobservedInput};
+use unica_workspace::actor::ProviderRootBinding;
 
 pub fn search(
     binding: &ProviderRootBinding,
@@ -47,33 +47,30 @@ pub fn search(
         deadline,
     };
     let stage = |error| ApplyPlanError::staging(error, "at");
-    let descriptor_bytes = reads
-        .root
-        .read_relative_regular_bounded(&descriptor, usize::MAX)
-        .map_err(|error| {
-            if error.kind() == io::ErrorKind::NotFound {
-                ApplyPlanError::new(
-                    ApplyPlanErrorKind::NotFound,
-                    "metadata descriptor was not found",
-                )
-            } else {
-                stage(read_error(error))
-            }
-        })?;
+    let snapshot =
+        super::git_source_snapshot::GitSourceSnapshot::capture(binding, cancellation, deadline)
+            .map_err(|error| stage(read_error(error)))?;
+    let read = |path: &Path| match &snapshot {
+        Some(snapshot) => snapshot.read_blob(path, cancellation, deadline),
+        None => reads.root.read_relative_regular_bounded(path, usize::MAX),
+    };
+    let descriptor_bytes = read(&descriptor).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            ApplyPlanError::new(
+                ApplyPlanErrorKind::NotFound,
+                "metadata descriptor was not found",
+            )
+        } else {
+            stage(read_error(error))
+        }
+    })?;
     let query = ReferenceQuery::new(layout, name, &descriptor_bytes, |form| {
-        let form = payload.join("Forms").join(form).with_extension("xml");
-        reads
-            .root
-            .read_relative_regular_bounded(&form, usize::MAX)
+        read(&payload.join("Forms").join(form).with_extension("xml"))
             .map_err(|error| error.to_string())
     })
     .map_err(|message| ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message))?;
     if layout.tag == "XDTOPackage" {
-        let body = payload.join("Ext/Package.bin");
-        reads
-            .root
-            .read_relative_regular_bounded(&body, usize::MAX)
-            .map_err(|error| stage(read_error(error)))?;
+        read(&payload.join("Ext/Package.bin")).map_err(|error| stage(read_error(error)))?;
     }
     let progress = |done, total| {
         cancellation.publish_task_progress(serde_json::json!({
@@ -81,90 +78,144 @@ pub fn search(
             "count": {"done": done, "total": total, "unit": "files"},
         }))
     };
-    let indexed = match query.index_ids() {
-        Some(ids) => cache
-            .source_references
-            .candidates(
-                binding,
-                layout.tag,
-                name,
-                &ids,
-                &mut || reads.checkpoint("source index"),
-                &progress,
-            )
-            .map_err(stage)?,
-        None => None,
-    };
     let mut candidates = std::collections::BTreeSet::new();
-    if let Some(indexed) = indexed {
-        candidates.extend(indexed.paths);
+    if let Some(snapshot) = &snapshot {
+        candidates.extend(
+            cache
+                .git_references
+                .candidates(
+                    snapshot,
+                    layout,
+                    name,
+                    cancellation,
+                    deadline,
+                    Some(&progress),
+                )
+                .map_err(stage)?,
+        );
         candidates.insert(PathBuf::from("Configuration.xml"));
-        candidates.insert(descriptor);
-        candidates.extend(reads.enumerate_tree(&payload).map_err(stage)?);
-        for input in indexed.unobserved {
-            match input {
-                UnobservedInput::File(path) => {
-                    candidates.insert(path);
-                }
-                UnobservedInput::Directory(path) => {
-                    candidates.extend(reads.enumerate_tree(&path).map_err(stage)?)
-                }
-            }
+        candidates.insert(descriptor.clone());
+        candidates.extend(
+            snapshot
+                .entries()
+                .range(payload.clone()..)
+                .take_while(|(path, _)| path.starts_with(&payload))
+                .map(|(path, _)| path.clone()),
+        );
+        if layout.tag == "XDTOPackage" {
+            candidates.extend(
+                snapshot
+                    .entries()
+                    .keys()
+                    .filter(|path| {
+                        path.starts_with("XDTOPackages") && path.ends_with("Ext/Package.bin")
+                    })
+                    .cloned(),
+            );
         }
     } else {
-        candidates.extend(reads.enumerate_tree(Path::new("")).map_err(stage)?);
+        let indexed = match query.index_ids() {
+            Some(ids) => cache
+                .source_references
+                .candidates(
+                    binding,
+                    layout.tag,
+                    name,
+                    &ids,
+                    &mut || reads.checkpoint("source index"),
+                    &progress,
+                )
+                .map_err(stage)?,
+            None => None,
+        };
+        if let Some(indexed) = indexed {
+            candidates.extend(indexed.paths);
+            candidates.insert(PathBuf::from("Configuration.xml"));
+            candidates.insert(descriptor);
+            candidates.extend(reads.enumerate_tree(&payload).map_err(stage)?);
+            for input in indexed.unobserved {
+                match input {
+                    unica_workspace::read::UnobservedInput::File(path) => {
+                        candidates.insert(path);
+                    }
+                    unica_workspace::read::UnobservedInput::Directory(path) => {
+                        candidates.extend(reads.enumerate_tree(&path).map_err(stage)?)
+                    }
+                }
+            }
+        } else {
+            candidates.extend(reads.enumerate_tree(Path::new("")).map_err(stage)?);
+        }
     }
-    let mut matches = std::collections::BTreeMap::<_, Vec<_>>::new();
-    for path in candidates {
-        reads.checkpoint("reference file").map_err(stage)?;
-        let is_package = layout.tag == "XDTOPackage"
+    let package_path = |path: &Path| {
+        layout.tag == "XDTOPackage"
             && path
                 .iter()
                 .next()
                 .is_some_and(|directory| directory.eq_ignore_ascii_case("XDTOPackages"))
             && path
                 .file_name()
-                .is_some_and(|name| name.eq_ignore_ascii_case("Package.bin"));
-        if !is_package
-            && !path.extension().is_some_and(|extension| {
-                extension.eq_ignore_ascii_case("xml") || extension.eq_ignore_ascii_case("bsl")
-            })
-            || path == Path::new("ConfigDumpInfo.xml")
-        {
-            continue;
-        }
-        let bytes = reads
-            .root
-            .read_relative_regular_bounded(&path, usize::MAX)
-            .map_err(|error| stage(read_error(error)))?;
-        let area = ReferenceSearchArea::of_source(&path);
+                .is_some_and(|name| name.eq_ignore_ascii_case("Package.bin"))
+    };
+    let paths: Vec<_> = candidates
+        .into_iter()
+        .filter(|path| {
+            path != Path::new("ConfigDumpInfo.xml")
+                && (package_path(path)
+                    || path.extension().is_some_and(|extension| {
+                        extension.eq_ignore_ascii_case("xml")
+                            || extension.eq_ignore_ascii_case("bsl")
+                    }))
+        })
+        .collect();
+    let mut matches = std::collections::BTreeMap::<_, Vec<_>>::new();
+    let mut collect = |path: &Path, bytes: &[u8]| -> Result<(), ApplyPlanError> {
+        reads.checkpoint("reference file").map_err(stage)?;
+        let area = ReferenceSearchArea::of_source(path);
         if let Some(rows) = query
-            .package_references(binding.source_set_name(), &path, &bytes)
+            .package_references(binding.source_set_name(), path, bytes)
             .map_err(|message| ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message))?
         {
             matches.entry(area).or_default().extend(rows);
-            continue;
+            return Ok(());
         }
-        if is_package {
-            continue;
+        if package_path(path) {
+            return Ok(());
         }
-        let text = std::str::from_utf8(&bytes).map_err(|error| {
+        let text = std::str::from_utf8(bytes).map_err(|error| {
             ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, error.to_string())
         })?;
         let rows = query
             .references(
                 binding.source_set_name(),
-                &path,
+                path,
                 text.trim_start_matches('\u{feff}'),
-                |relative| {
-                    reads
-                        .root
-                        .read_relative_regular_bounded(relative, usize::MAX)
-                        .map_err(|error| error.to_string())
-                },
+                |relative| read(relative).map_err(|error| error.to_string()),
             )
             .map_err(|message| ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message))?;
         matches.entry(area).or_default().extend(rows);
+        Ok(())
+    };
+    if let Some(snapshot) = &snapshot {
+        let mut failure = None;
+        let streamed = snapshot.read_blobs(&paths, cancellation, deadline, |path, bytes| {
+            collect(path, bytes).map_err(|error| {
+                failure = Some(error);
+                io::Error::other("Git reference matching stopped")
+            })
+        });
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        streamed.map_err(|error| stage(read_error(error)))?;
+    } else {
+        for path in paths {
+            reads.checkpoint("reference file").map_err(stage)?;
+            collect(
+                &path,
+                &read(&path).map_err(|error| stage(read_error(error)))?,
+            )?;
+        }
     }
     reads
         .root

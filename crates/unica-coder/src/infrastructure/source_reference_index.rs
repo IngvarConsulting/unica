@@ -1,4 +1,4 @@
-//! Observed candidate index for read-only metadata queries.
+//! Observed candidates shared by metadata search and removal planning.
 use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
 use std::fmt;
@@ -24,16 +24,16 @@ use unica_workspace::state_fs::{self, StateDirectory};
 // on-reach: заново извлекаем ссылки из подтверждённых входов
 const MAX_HISTORY_BYTES: usize = 128 * 1024 * 1024;
 
-struct IndexHistory {
+pub(crate) struct IndexHistory {
     directory: StateDirectory,
     name: String,
 }
 
 impl IndexHistory {
-    fn open(binding: &ProviderRootBinding) -> Option<Self> {
+    pub(crate) fn open(source_root: &Path, version: &str) -> Option<Self> {
         let path = unica_bootstrap::provider_state_root().ok()?;
         let path = state_fs::state_root_with_resolved_ancestors(&path).ok()?;
-        if path.starts_with(binding.source_root()) {
+        if path.starts_with(source_root) {
             return None;
         }
         let parent = StateDirectory::open_or_create(&path).ok()?;
@@ -53,17 +53,16 @@ impl IndexHistory {
             })
             .ok()?;
         directory.verify_owner_only().ok()?;
-        let path_key =
-            unica_workspace::paths::stable_path_identity_bytes(binding.source_root()).ok()?;
+        let path_key = unica_workspace::paths::stable_path_identity_bytes(source_root).ok()?;
         let name = format!(
-            "v3-{}-{:x}.index",
+            "{version}-{}-{:x}.index",
             env!("CARGO_PKG_VERSION"),
             Sha256::digest(path_key)
         );
         Some(Self { directory, name })
     }
 
-    fn read(&self) -> Option<ReferenceIndex> {
+    pub(crate) fn read(&self) -> Option<ReferenceIndex> {
         let file = self
             .directory
             .retain_regular_child(OsStr::new(&self.name))
@@ -80,7 +79,7 @@ impl IndexHistory {
         Some(ReferenceIndex::from_history(payload))
     }
 
-    fn save(&self, index: &ReferenceIndex) {
+    pub(crate) fn save(&self, index: &ReferenceIndex) {
         let Ok(bytes) = index.snapshot() else {
             return;
         };
@@ -250,7 +249,7 @@ impl SourceReferenceIndex {
                     Ok(tree) => tree,
                     Err(_) => return Ok(None),
                 };
-                let history = IndexHistory::open(binding);
+                let history = IndexHistory::open(binding.source_root(), "v3");
                 let previous = history
                     .as_ref()
                     .and_then(IndexHistory::read)

@@ -29,7 +29,7 @@ pub fn read_extension_update_tree(
     let at = request.at().to_string();
     let staging = |error| ApplyPlanError::staging(error, at.clone());
     let mut staged = admission.staged_state().map_err(staging)?;
-    refuse_targets_outside_writable_profile(request, binding, &mut staged)?;
+    refuse_targets_outside_writable_profile(request, binding, &mut staged.proposal())?;
     let paths = staged.enumerate_tree(Path::new("")).map_err(staging)?;
     require_extension_paths(paths.iter(), &at)?;
     let mut files = ExtensionTree::new();

@@ -492,8 +492,62 @@ impl RetainedPathSpellingGuard {
     }
 }
 
+/// A trusted source query whose observed result participates in atomic apply.
+pub trait ReferenceProjection: std::fmt::Debug + Send + Sync {
+    fn root_identity(&self) -> FileIdentity;
+    /// Identifies the query and the expected result captured for this preview.
+    fn fingerprint(&self) -> [u8; 32];
+    /// Compare the current result to the preview, accounting for this transaction's
+    /// source changes after publication. Report a changed result as ConcurrentRevision.
+    /// Call checkpoint during enumeration and content reads.
+    fn validate(
+        &self,
+        phase: ReferenceProjectionPhase<'_>,
+        deadline: ProviderDeadline,
+        cancellation: &CancellationToken,
+        checkpoint: &mut dyn FnMut() -> Result<(), ApplyStagingError>,
+    ) -> Result<(), ApplyStagingError>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReferenceProjectionKind {
+    File,
+    Directory,
+}
+
+/// One published source change. A removed directory represents its retained subtree.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ReferenceProjectionChange {
+    pub path: PathBuf,
+    pub kind: ReferenceProjectionKind,
+    pub before: Option<FileIdentity>,
+    pub after: Option<FileIdentity>,
+}
+
+/// The journal owns this exact physical entry until the final publication gate.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ReferenceProjectionRecovery {
+    pub path: PathBuf,
+    pub original_path: PathBuf,
+    pub kind: ReferenceProjectionKind,
+    pub identity: FileIdentity,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum ReferenceProjectionPhase<'a> {
+    Preview,
+    BeforePublication,
+    /// Paths are relative to the bound source root. An observer may account for
+    /// a recovery only when its current identity and kind also match.
+    AfterPublication {
+        changes: &'a [ReferenceProjectionChange],
+        recoveries: &'a [ReferenceProjectionRecovery],
+    },
+}
+
 #[derive(Debug)]
 pub struct ApplyStagedState {
+    reference_projections: Vec<Arc<dyn ReferenceProjection>>,
     root: Arc<RetainedDirectoryCapability>,
     entries: Vec<StagedEntry>,
     read_guards: std::collections::BTreeMap<FileIdentity, RetainedApplyReadGuardBinding>,
@@ -509,6 +563,24 @@ pub struct ApplyStagedState {
 }
 
 impl ApplyStagedState {
+    pub fn bind_reference_projection(
+        &mut self,
+        projection: Arc<dyn ReferenceProjection>,
+    ) -> Result<(), ApplyStagingError> {
+        if projection.root_identity() != self.root.identity() {
+            return Err(ApplyStagingError::new(
+                ApplyStagingErrorKind::ContainmentIdentity,
+                "reference projection belongs to another source root",
+            ));
+        }
+        self.reference_projections.push(projection);
+        Ok(())
+    }
+
+    pub fn provider_context(&self) -> (ProviderDeadline, CancellationToken) {
+        (self.deadline, self.cancellation.clone())
+    }
+
     pub fn proposal(&mut self) -> unica_source_contract::proposal::ApplyProposal<'_> {
         unica_source_contract::proposal::ApplyProposal::from_port(self)
     }
@@ -520,6 +592,7 @@ impl ApplyStagedState {
         writer_authority: crate::actor::ApplyWriterAuthority,
     ) -> Self {
         Self {
+            reference_projections: Vec::new(),
             root,
             entries: Vec::new(),
             read_guards: Default::default(),
@@ -990,6 +1063,13 @@ impl ApplyStagedState {
     pub fn fingerprint_inputs(&self, hash: &mut sha2::Sha256) -> Result<(), ApplyStagingError> {
         use sha2::Digest;
         hash.update(self.root.identity().stable_bytes());
+        if !self.reference_projections.is_empty() {
+            hash.update(b"reference-projections");
+            hash.update((self.reference_projections.len() as u64).to_be_bytes());
+            for projection in &self.reference_projections {
+                hash.update(projection.fingerprint());
+            }
+        }
         hash.update((self.entries.len() as u64).to_be_bytes());
         let mut entries = self.entries.iter().collect::<Vec<_>>();
         entries.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
@@ -1084,6 +1164,11 @@ impl ApplyStagedState {
         transaction
             .bind_retained_apply_root(Arc::clone(&self.root), &self.writer_authority)
             .map_err(|error| ApplyStagingError::new(ApplyStagingErrorKind::Invariant, error))?;
+        transaction.bind_reference_projections(
+            self.reference_projections,
+            self.deadline,
+            self.cancellation.clone(),
+        );
         transaction.bind_retained_directory_removals(directories);
         transaction.bind_retained_namespaces(self.namespaces.into_values().collect());
         transaction.bind_retained_apply_read_guards(self.read_guards.into_values().collect());
@@ -1121,7 +1206,7 @@ impl ApplyStagedState {
                 .map_err(|error| ApplyStagingError::new(ApplyStagingErrorKind::Invariant, error))?;
         }
         transaction
-            .validate_retained_for_apply_typed()
+            .validate_retained_for_preview_typed()
             .map_err(ApplyStagingError::from)?;
         Ok(transaction)
     }
@@ -1466,19 +1551,27 @@ impl ApplyStagedState {
     }
 
     pub(super) fn checkpoint(&self, phase: &str) -> Result<(), ApplyStagingError> {
-        if self.cancellation.is_cancelled() {
-            Err(ApplyStagingError::new(
-                ApplyStagingErrorKind::Cancelled,
-                format!("{phase} cancelled"),
-            ))
-        } else if self.deadline.is_elapsed() {
-            Err(ApplyStagingError::new(
-                ApplyStagingErrorKind::Deadline,
-                format!("{phase} deadline exceeded"),
-            ))
-        } else {
-            Ok(())
-        }
+        staging_checkpoint(self.deadline, &self.cancellation, phase)
+    }
+}
+
+pub(super) fn staging_checkpoint(
+    deadline: ProviderDeadline,
+    cancellation: &CancellationToken,
+    phase: &str,
+) -> Result<(), ApplyStagingError> {
+    if cancellation.is_cancelled() {
+        Err(ApplyStagingError::new(
+            ApplyStagingErrorKind::Cancelled,
+            format!("{phase} cancelled"),
+        ))
+    } else if deadline.is_elapsed() {
+        Err(ApplyStagingError::new(
+            ApplyStagingErrorKind::Deadline,
+            format!("{phase} deadline exceeded"),
+        ))
+    } else {
+        Ok(())
     }
 }
 
@@ -1591,6 +1684,10 @@ fn strict_relative(relative: &Path) -> Result<PathBuf, ApplyStagingError> {
 #[cfg(test)]
 #[path = "../tests/support/apply.rs"]
 mod test_support;
+
+#[cfg(test)]
+#[path = "../tests/support/reference_projection.rs"]
+mod reference_projection_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
