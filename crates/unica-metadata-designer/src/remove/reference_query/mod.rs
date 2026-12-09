@@ -9,7 +9,7 @@ pub use index::ReferenceIndex;
 use super::{scalar_text, MetaRemoveReference, MetaRemoveSearch};
 use std::path::Path;
 
-const DESCRIPTOR_KINDS: &[&str] = &[
+pub(crate) const DESCRIPTOR_KINDS: &[&str] = &[
     "CommonAttribute",
     "CommonCommand",
     "CommonPicture",
@@ -381,6 +381,40 @@ impl ReferenceQuery {
                 .collect());
         }
         let mut found = super::meta_remove_references(source, relative, text, &self.metadata);
+        self.extend_structural_references(source, relative, text, &mut read, &mut found)?;
+        if let Some((rules, property)) = super::meta_remove_composition(relative) {
+            let (_, count) = super::remove_composition_entries(
+                text,
+                rules,
+                &self.qualified,
+                &self.metadata.owned_references,
+            )?;
+            let descriptor_entry = self
+                .descriptor_references
+                .as_ref()
+                .is_some_and(|proof| has_descriptor_entry(text, rules, &self.qualified, proof));
+            if count != 0 || descriptor_entry {
+                let (owner, _) = super::meta_remove_referrer(relative);
+                let reference = MetaRemoveReference::Metadata {
+                    at: format!("{source}:{owner}"),
+                    property: property.to_owned(),
+                };
+                if !found.contains(&reference) {
+                    found.push(reference);
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    pub(crate) fn extend_structural_references(
+        &self,
+        source: &str,
+        relative: &Path,
+        text: &str,
+        mut read: impl FnMut(&Path) -> Result<Vec<u8>, String>,
+        found: &mut Vec<MetaRemoveReference>,
+    ) -> Result<(), String> {
         if let Some((scope, form)) = self
             .common_attribute
             .as_ref()
@@ -437,29 +471,7 @@ impl ReferenceQuery {
                 }
             }
         }
-        if let Some((rules, property)) = super::meta_remove_composition(relative) {
-            let (_, count) = super::remove_composition_entries(
-                text,
-                rules,
-                &self.qualified,
-                &self.metadata.owned_references,
-            )?;
-            let descriptor_entry = self
-                .descriptor_references
-                .as_ref()
-                .is_some_and(|proof| has_descriptor_entry(text, rules, &self.qualified, proof));
-            if count != 0 || descriptor_entry {
-                let (owner, _) = super::meta_remove_referrer(relative);
-                let reference = MetaRemoveReference::Metadata {
-                    at: format!("{source}:{owner}"),
-                    property: property.to_owned(),
-                };
-                if !found.contains(&reference) {
-                    found.push(reference);
-                }
-            }
-        }
-        Ok(found)
+        Ok(())
     }
 }
 

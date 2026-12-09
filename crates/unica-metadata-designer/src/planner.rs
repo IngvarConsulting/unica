@@ -1321,6 +1321,29 @@ fn stage_object_remove<R: MetadataPlanningRead>(
                 ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, error).at_path(&at_path)
             })?;
     }
+    let typed_references = crate::remove::reference_query::DESCRIPTOR_KINDS
+        .contains(&kind)
+        .then(|| {
+            crate::remove::reference_query::ReferenceQuery::new(
+                layout,
+                name,
+                &descriptor_preimage,
+                |form| {
+                    let path = object_relative
+                        .join("Forms")
+                        .join(form)
+                        .with_extension("xml");
+                    staged
+                        .read(&path)
+                        .map_err(|error| error.to_string())?
+                        .ok_or_else(|| format!("missing descriptor for form {form}"))
+                },
+            )
+        })
+        .transpose()
+        .map_err(|error| {
+            ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, error).at_path(&at_path)
+        })?;
     let source_set = authority.source_set_name();
     let removed = format!("{source_set}:{}", target.as_str());
     let mut metadata_references = Vec::new();
@@ -1604,7 +1627,27 @@ fn stage_object_remove<R: MetadataPlanningRead>(
                     (kind == "FunctionalOption").then_some(name),
                 )
             } else {
-                meta_remove_references(source_set, relative, &text, search)
+                let mut found = meta_remove_references(source_set, relative, &text, search);
+                if let Some(query) = &typed_references {
+                    query
+                        .extend_structural_references(
+                            source_set,
+                            relative,
+                            &text,
+                            |path| {
+                                staged
+                                    .read(path)
+                                    .map_err(|error| error.to_string())?
+                                    .ok_or_else(|| "reference owner disappeared".to_string())
+                            },
+                            &mut found,
+                        )
+                        .map_err(|error| {
+                            ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, error)
+                                .at_path(&at_path)
+                        })?;
+                }
+                found
             };
             for reference in references {
                 match reference {

@@ -291,42 +291,68 @@ fn query_binds_root_fingerprint_and_execution_context_without_write_targets() {
 }
 
 #[test]
-fn late_in_place_edit_preserves_foreign_bytes_and_the_recovered_preimage() {
-    use ReferenceProjectionKind::File;
+fn late_edits_preserve_foreign_bytes_and_the_recovered_preimage() {
+    #[derive(Debug)]
+    struct UnchangedProjection(FileIdentity);
 
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    fs::write(root.join("Owner.bsl"), b"ref").unwrap();
-    fs::write(root.join("Object.xml"), b"<A/>").unwrap();
-    let query = Query::capture(
-        root,
-        &["Owner.bsl"],
-        &[("Owner.bsl", File), ("Object.xml", File)],
-    );
-    let authority = crate::actor::apply_writer_authority_for_test();
-    let mut state = staged_with_authority(root, authority.clone());
-    state.bind_reference_projection(query).unwrap();
-    state
-        .replace("Owner.bsl", b"ref", b"cleared".to_vec())
-        .unwrap();
-    state.remove("Object.xml", b"<A/>").unwrap();
-    let tx = state.finalize().unwrap();
-
-    let result = tx.commit_retained_apply_with(
-        authority,
-        || Ok(()),
-        || {
-            let owner = root.join("Owner.bsl");
-            let id = entry_identity(&owner, File);
-            fs::write(&owner, b"foreign").unwrap();
-            assert_eq!(entry_identity(&owner, File), id);
+    impl ReferenceProjection for UnchangedProjection {
+        fn root_identity(&self) -> FileIdentity {
+            self.0
+        }
+        fn fingerprint(&self) -> [u8; 32] {
+            [1; 32]
+        }
+        fn validate(
+            &self,
+            _: ReferenceProjectionPhase<'_>,
+            _: &mut dyn FnMut() -> Result<(), ApplyStagingError>,
+        ) -> Result<(), ApplyStagingError> {
             Ok(())
-        },
-    );
-    assert!(result.is_err());
-    assert_eq!(fs::read(root.join("Owner.bsl")).unwrap(), b"foreign");
-    assert_eq!(fs::read(root.join("Object.xml")).unwrap(), b"<A/>");
-    assert!(fs::read_dir(root)
-        .unwrap()
-        .any(|entry| { fs::read(entry.unwrap().path()).is_ok_and(|bytes| bytes == b"ref") }));
+        }
+    }
+
+    for replace in [false, true] {
+        use ReferenceProjectionKind::File;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("Owner.bsl"), b"ref").unwrap();
+        fs::write(root.join("Object.xml"), b"<A/>").unwrap();
+        let query = Arc::new(UnchangedProjection(entry_identity(
+            root,
+            ReferenceProjectionKind::Directory,
+        )));
+        let authority = crate::actor::apply_writer_authority_for_test();
+        let mut state = staged_with_authority(root, authority.clone());
+        state.bind_reference_projection(query).unwrap();
+        state
+            .replace("Owner.bsl", b"ref", b"cleared".to_vec())
+            .unwrap();
+        state.remove("Object.xml", b"<A/>").unwrap();
+        let tx = state.finalize().unwrap();
+
+        let result = tx.commit_retained_apply_with(
+            authority,
+            || Ok(()),
+            || {
+                let owner = root.join("Owner.bsl");
+                let id = entry_identity(&owner, File);
+                if replace {
+                    let temporary = root.join("foreign.tmp");
+                    fs::write(&temporary, b"foreign").unwrap();
+                    fs::rename(temporary, &owner).unwrap();
+                } else {
+                    fs::write(&owner, b"foreign").unwrap();
+                }
+                assert_eq!(entry_identity(&owner, File) != id, replace);
+                Ok(())
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(fs::read(root.join("Owner.bsl")).unwrap(), b"foreign");
+        assert_eq!(fs::read(root.join("Object.xml")).unwrap(), b"<A/>");
+        assert!(fs::read_dir(root)
+            .unwrap()
+            .any(|entry| { fs::read(entry.unwrap().path()).is_ok_and(|bytes| bytes == b"ref") }));
+    }
 }
