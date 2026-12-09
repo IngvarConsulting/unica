@@ -1183,27 +1183,38 @@ EndFunction
 #[cfg(windows)]
 #[test]
 fn adding_a_subsystem_parent_invalidates_removal_with_a_preexisting_nested_reference() {
-    let (workspace, source) = catalog_fixture();
-    let nested = source.join("Subsystems/Root/Subsystems/Nested.xml");
-    std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
-    std::fs::write(
+    for late in [false, true] {
+        let (workspace, source) = catalog_fixture();
+        let nested = source.join("Subsystems/Root/Subsystems/Nested.xml");
+        std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        std::fs::write(
         nested,
         r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"><Subsystem><Properties><Name>Nested</Name><Content><Item>Catalog.Order</Item></Content></Properties></Subsystem></MetaDataObject>"#,
     )
     .unwrap();
-    let runtime = runtime();
-    let token = preview_catalog(&runtime, workspace.path());
-    std::fs::write(
-        source.join("Subsystems/Root.xml"),
+        let runtime = runtime();
+        let token = preview_catalog(&runtime, workspace.path());
+        let parent = source.join("Subsystems/Root.xml");
+        let external_edit = move || {
+            std::fs::write(
+        parent,
         r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"><Subsystem><Properties><Name>Root</Name><Content/></Properties></Subsystem></MetaDataObject>"#,
-    )
-    .unwrap();
-    let result = invoke_apply(
-        &runtime,
-        workspace.path(),
-        serde_json::json!({"executionToken":token}),
-    );
-    assert!(!result.ok, "{result:?}");
-    assert_eq!(result.diagnostics[0]["code"], "stale_revision");
-    assert!(source.join("Catalogs/Order.xml").is_file());
+    ).unwrap()
+        };
+        if late {
+            unica_workspace::compile_transaction::set_retained_apply_before_post_validation_hook(
+                external_edit,
+            );
+        } else {
+            external_edit();
+        }
+        let result = invoke_apply(
+            &runtime,
+            workspace.path(),
+            serde_json::json!({"executionToken":token}),
+        );
+        assert!(!result.ok, "{result:?}");
+        assert_eq!(result.diagnostics[0]["code"], "stale_revision");
+        assert!(source.join("Catalogs/Order.xml").is_file());
+    }
 }
