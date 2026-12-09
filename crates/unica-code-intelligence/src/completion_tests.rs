@@ -535,6 +535,25 @@ fn platform_constructor_and_call_chains_use_catalog_types() {
             ),
         ],
     });
+    let text = "Процедура Пример()\n    Перем Набор;\n    Набор = Новый Набор();\nКонецПроцедуры";
+    for (offset, expected) in [
+        (text.find("Набор =").unwrap(), CompletionKind::Variable),
+        (after(text, "Новый "), CompletionKind::Class),
+    ] {
+        let (item, range) = hover_candidate(text, offset + 'Н'.len_utf8(), &sources).unwrap();
+        assert_eq!(item.kind, expected);
+        assert_eq!(range, offset..offset + "Набор".len());
+    }
+    let answer = completion(text, after(text, "Новый Наб"), &sources).unwrap();
+    let matches: Vec<_> = answer
+        .items
+        .iter()
+        .filter(|item| item.label == "Набор")
+        .collect();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].kind, CompletionKind::Class);
+    assert_eq!(&text[answer.replaces], "Набор");
+
     for (expr, expected, absent) in [
         ("Переменная = Новый Наб", "Набор", "Сообщить"),
         (
@@ -1151,4 +1170,56 @@ fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
             .items
             .is_empty());
     }
+}
+
+#[test]
+fn hover_distinguishes_a_documented_structure_field_from_a_local_namesake() {
+    let text = r#"// Параметры:
+//  Заказ - Структура:
+//    * Сумма - Число - стоимость заказа
+Процедура Показать(Заказ)
+    Сумма = "локальное значение";
+    Сообщить(Заказ.Сумма);
+    Сообщить(Сумма);
+КонецПроцедуры"#;
+    let sources = sources();
+    let field_offset = after(text, "Сообщить(Заказ.");
+    let local_offset = text.rfind("Сообщить(Сумма").unwrap() + "Сообщить(".len();
+    for (at, kind) in [
+        (field_offset, CompletionKind::Field),
+        (local_offset, CompletionKind::Variable),
+    ] {
+        let (HoverSubject::Candidate(item), range) = hover_subject(text, at, &sources).unwrap()
+        else {
+            panic!("expected a source symbol")
+        };
+        assert_eq!(range, at..at + "Сумма".len());
+        assert_eq!(item.kind, kind);
+        if kind == CompletionKind::Field {
+            assert_eq!(item.detail.as_deref(), Some("Число · стоимость заказа"));
+        }
+    }
+}
+
+#[test]
+fn completion_distinguishes_code_from_its_spelling_in_comments_and_strings() {
+    let text = r#"Процедура Проверить()
+    Сообщить("Сооб и ОбщМод.Мет");
+    // Сооб и ОбщМод.Мет
+    ОбщМод.Метод();
+КонецПроцедуры"#;
+    let sources = sources();
+    for prefix in [
+        "Сообщить(\"Сооб",
+        "Сообщить(\"Сооб и ОбщМод.Мет",
+        "// Сооб",
+        "// Сооб и ОбщМод.Мет",
+    ] {
+        assert!(completion(text, after(text, prefix), &sources).is_none());
+    }
+    let globals = completion(text, after(text, "    Сооб"), &sources).unwrap();
+    assert!(labels(&globals).contains(&"Сообщить"));
+    let answer = completion(text, after(text, "    ОбщМод.Мет"), &sources).unwrap();
+    assert_eq!(&text[answer.replaces.clone()], "Метод");
+    assert_eq!(labels(&answer), ["Метод"]);
 }

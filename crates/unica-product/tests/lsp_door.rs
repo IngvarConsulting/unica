@@ -63,6 +63,67 @@ fn a_killed_lsp_client_leaves_the_same_daemon_serving_mcp_and_a_new_editor() {
     mcp.close();
 }
 
+#[test]
+fn completing_the_middle_of_a_method_name_preserves_its_argument() {
+    let workspace = catalog_workspace();
+    let module = workspace
+        .path()
+        .join("src/Catalogs/Items/Ext/ObjectModule.bsl");
+    std::fs::create_dir_all(module.parent().unwrap()).unwrap();
+    std::fs::write(&module, "").unwrap();
+    let state = workspace.path().join(".unica-test-state");
+    std::fs::create_dir_all(&state).unwrap();
+    let _teardown = Teardown(state.clone());
+    let mut lsp = Frontend::start(workspace.path(), &state, &["lsp"]);
+    let initialized = lsp.lsp_request(1, "initialize", initialize_params(workspace.path()));
+    assert!(initialized["result"]["capabilities"]["completionProvider"].is_object());
+    lsp.lsp_send(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
+    let uri = "unica://work/main/Catalog.Items.Module.Object.Body";
+    let prefix = r#"    Текст = "🧾" + Строка("#;
+    let line = format!("{prefix}ценаПозиции(1));");
+    let source = format!("Функция ЦенаПозиции(Номер)\nВозврат Номер;\nКонецФункции\nПроцедура Проверить()\n{line}\nКонецПроцедуры");
+    lsp.lsp_send(json!({
+        "jsonrpc": "2.0", "method": "textDocument/didOpen",
+        "params": {"textDocument": {"uri": uri, "languageId": "bsl", "version": 1, "text": source}}
+    }));
+    let start = prefix.encode_utf16().count();
+    let end = start + "ценаПозиции".encode_utf16().count();
+    let answer = lsp.lsp_request(
+        2,
+        "textDocument/completion",
+        json!({
+            "textDocument": {"uri": uri},
+            "position": {"line": 4, "character": start + "ценаПо".encode_utf16().count()}
+        }),
+    );
+    let item = answer["result"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["label"] == "ЦенаПозиции")
+        .unwrap();
+    let edit = &item["textEdit"];
+    assert_eq!(
+        edit["range"],
+        json!({
+            "start": {"line": 4, "character": start},
+            "end": {"line": 4, "character": end}
+        })
+    );
+    let mut edited = line.encode_utf16().collect::<Vec<_>>();
+    edited.splice(start..end, edit["newText"].as_str().unwrap().encode_utf16());
+    assert_eq!(
+        String::from_utf16(&edited).unwrap(),
+        format!("{prefix}ЦенаПозиции(1));")
+    );
+    assert_eq!(
+        lsp.lsp_request(3, "shutdown", Value::Null)["result"],
+        Value::Null
+    );
+    lsp.lsp_send(json!({"jsonrpc": "2.0", "method": "exit"}));
+    assert_eq!(lsp.wait(), Some(0));
+}
+
 /// rule: INV.LSP.DOCUMENT-ADDRESS
 #[test]
 fn unica_lsp_opens_a_module_by_the_address_of_its_body() {
