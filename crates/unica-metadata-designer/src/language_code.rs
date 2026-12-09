@@ -16,6 +16,7 @@ use unica_metadata::MetaInfoPropertyValueKind;
 
 const MD: &str = "http://v8.1c.ru/8.3/MDClasses";
 const CORE: &str = "http://v8.1c.ru/8.1/data/core";
+#[cfg(test)]
 const EXTRN: &str = "http://v8.1c.ru/8.3/xcf/extrnprops";
 
 struct Language {
@@ -250,9 +251,7 @@ fn dependencies(bytes: &[u8], path: &Path, old: &str, new: &str) -> Result<(), S
         let document = Document::parse(text)
             .map_err(|error| format!("cannot inspect XML language dependencies: {error}"))?;
         for node in document.descendants().filter(Node::is_element) {
-            if (node.has_tag_name((CORE, "lang"))
-                || (node.has_tag_name((EXTRN, "Page"))
-                    && document.root_element().has_tag_name((EXTRN, "Help"))))
+            if (node.has_tag_name((CORE, "lang")) || crate::help::is_help_page(node))
                 && uses(&direct_text_content(node))
             {
                 return Err(

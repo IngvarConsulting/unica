@@ -155,6 +155,8 @@ pub struct FindDocument {
     /// Exact root descriptor observed by point lookup. A path is not authority;
     /// the resource reader proves this owner before accepting its contents.
     owner_descriptor: Option<String>,
+    /// Point lookup: the descriptor to prove when the path returns its owner.
+    attached_owner_descriptor: Option<String>,
     facts: Vec<FindFact>,
 }
 
@@ -186,6 +188,7 @@ impl FindDocument {
             path: None,
             path_alias: None,
             owner_descriptor: None,
+            attached_owner_descriptor: None,
             facts,
         }
     }
@@ -196,6 +199,15 @@ impl FindDocument {
     }
     pub fn owner_descriptor(&self) -> Option<&str> {
         self.owner_descriptor.as_deref()
+    }
+
+    pub fn with_attached_owner_descriptor(mut self, descriptor: impl Into<String>) -> Self {
+        self.attached_owner_descriptor = Some(descriptor.into());
+        self
+    }
+
+    pub fn attached_owner_descriptor(&self) -> Option<&str> {
+        self.attached_owner_descriptor.as_deref()
     }
 
     pub fn with_path(mut self, path: impl Into<String>) -> Self {

@@ -3506,6 +3506,7 @@ fn staged_code_selector_kind_does_not_depend_on_error_message_words() {
                         "Procedure Added()\nEndProcedure",
                         Some(anchor),
                     ),
+                    CodeSelector::Region(_) => unreachable!("replacement does not take a region"),
                 },
                 _ => unreachable!(),
             }];

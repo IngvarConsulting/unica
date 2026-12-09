@@ -441,6 +441,56 @@ impl<'a> LogicalViewReadAuthority<'a> {
         Ok(path)
     }
 
+    /// An owner fallback uses the descriptor proof without reading the full
+    /// logical node or substituting its descriptor for the requested resource.
+    pub fn verify_attached_resource_owner(
+        &self,
+        at: &QualifiedAddress,
+        descriptor: &str,
+        relative: &str,
+    ) -> Result<(), ViewError> {
+        self.read_checkpoint()?;
+        let admitted = self.snapshot(at)?;
+        let route = route_logical_address(at, self.profile)
+            .map_err(|error| ViewError::new(RefusalCode::NotFound, error.to_string()))?;
+        if route.reader() != LogicalReader::Configuration {
+            let target = route.reader_metadata_path().ok_or_else(|| {
+                ViewError::new(RefusalCode::NotFound, "resource has no metadata owner")
+            })?;
+            self.verify_registered_owner(target, &admitted)?;
+        }
+        if self.identity_export_path(at)?.as_deref() != Some(descriptor) {
+            return Err(ViewError::new(
+                RefusalCode::InvalidSource,
+                "the logical reader does not place the resource owner at this descriptor",
+            ));
+        }
+        let root = self.read.retained_root();
+        for path in [descriptor, relative] {
+            root.open_relative_regular_nofollow(std::path::Path::new(path))
+                .map_err(|error| {
+                    if error.kind() == std::io::ErrorKind::NotFound {
+                        ViewError::new(
+                            RefusalCode::ConcurrentChange,
+                            "resource or descriptor disappeared during source location resolution",
+                        )
+                    } else {
+                        ViewError::detailed(
+                            RefusalDetail::SourceUnreadable,
+                            "resource or descriptor could not be read safely",
+                        )
+                    }
+                })?;
+        }
+        if self.exact_revision()? != admitted.revision {
+            return Err(ViewError::new(
+                RefusalCode::StaleCursor,
+                "source revision changed during source location resolution",
+            ));
+        }
+        self.read_checkpoint()
+    }
+
     /// Resolve can reuse the typed identity locator only after reading the
     /// exact node. View treats an absent BSL file as empty; a source location
     /// must distinguish that case from an existing empty file.

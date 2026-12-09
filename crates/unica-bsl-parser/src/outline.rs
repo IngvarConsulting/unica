@@ -283,7 +283,7 @@ fn pair_regions(markers: &[SyntaxNode], lines: &LineIndex) -> Vec<OutlineRegion>
     regions
 }
 
-fn region_marker(node: &SyntaxNode) -> Option<SyntaxToken> {
+pub(super) fn region_marker(node: &SyntaxNode) -> Option<SyntaxToken> {
     node.descendants_with_tokens()
         .filter_map(|element| element.into_token())
         .find(|token| {
@@ -294,7 +294,7 @@ fn region_marker(node: &SyntaxNode) -> Option<SyntaxToken> {
         })
 }
 
-fn region_name(node: &SyntaxNode) -> Option<String> {
+pub(super) fn region_name(node: &SyntaxNode) -> Option<String> {
     node.descendants_with_tokens()
         .filter_map(|element| element.into_token())
         .find(|token| token.kind() == SyntaxKind::IDENT)

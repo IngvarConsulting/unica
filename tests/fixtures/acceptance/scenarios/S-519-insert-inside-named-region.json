@@ -1,0 +1,833 @@
+{
+  "id": "S-519-insert-inside-named-region",
+  "issue": 519,
+  "area": "Код BSL",
+  "task": "По опубликованному адресу вложенной области вставить метод в модуль без методов, затем вставить метод перед закрывающей директивой внешней области и сверить исходные байты, повторы и устаревший план.",
+  "workspace": "tests/fixtures/acceptance/workspace-code-region-insert",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Module.ManagedApplication.Region.Внешняя"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Module.ManagedApplication.Region.Внешняя.Region.Прикладная"
+        }
+      ],
+      "captures": {
+        "inner": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.inner"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Module.ManagedApplication.Region.Внешняя.Region.Прикладная"
+        },
+        {
+          "pointer": "/data/items",
+          "eq": []
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Module.ManagedApplication",
+        "ops": [
+          {
+            "op": "code.insert",
+            "args": {
+              "selector": {
+                "region": {
+                  "at": "$capture.inner",
+                  "edge": "start"
+                }
+              },
+              "text": "Процедура Новая()\nКонецПроцедуры"
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Ext/ManagedApplicationModule.bsl",
+          "eq": "72f7881fc486888305f79f3f9f1f92926c8c4464f5c8a7645c93b0e6e243004d"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Ext/SessionModule.bsl",
+          "eq": "6a056c615e4d34293760d6593504c3df2bd5f69ddcc6604bd110fbe61c4458a1"
+        }
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "captures": {
+        "firstToken": {
+          "pointer": "/data/executionToken"
+        }
+      }
+    },
+    {
+      "tool": "unica.diff",
+      "args": {
+        "executionToken": "$capture.firstToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Ext/ManagedApplicationModule.bsl",
+          "eq": "72f7881fc486888305f79f3f9f1f92926c8c4464f5c8a7645c93b0e6e243004d"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Ext/SessionModule.bsl",
+          "eq": "6a056c615e4d34293760d6593504c3df2bd5f69ddcc6604bd110fbe61c4458a1"
+        }
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/chunks/1/path",
+          "eq": "Ext/ManagedApplicationModule.bsl"
+        },
+        {
+          "pointer": "/data/chunks/1/side",
+          "eq": "after"
+        },
+        {
+          "pointer": "/data/chunks/1/content",
+          "eq": "#Если Сервер Тогда\r\n#Область Внешняя\r\n#Область Прикладная // Заголовок\r\nПроцедура Новая()\r\nКонецПроцедуры\r\n\t// Существующий текст\r\n#КонецОбласти\r\n#КонецОбласти // Последняя в обёртке\r\n"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Module.ManagedApplication",
+        "ops": [
+          {
+            "op": "code.insert",
+            "args": {
+              "selector": {
+                "region": {
+                  "at": "main:Module.ManagedApplication.Region.Внешняя",
+                  "edge": "end"
+                }
+              },
+              "text": "// Отложенный план"
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Ext/ManagedApplicationModule.bsl",
+          "eq": "72f7881fc486888305f79f3f9f1f92926c8c4464f5c8a7645c93b0e6e243004d"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Ext/SessionModule.bsl",
+          "eq": "6a056c615e4d34293760d6593504c3df2bd5f69ddcc6604bd110fbe61c4458a1"
+        }
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "captures": {
+        "staleToken": {
+          "pointer": "/data/executionToken"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.firstToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Ext/ManagedApplicationModule.bsl",
+          "eq": "cd8be21b40fe066f20eb9e3e1006bf61d5f09ffc68eb148386c5ea44cffca405"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Ext/SessionModule.bsl",
+          "eq": "6a056c615e4d34293760d6593504c3df2bd5f69ddcc6604bd110fbe61c4458a1"
+        }
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.staleToken"
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "stale_revision: retained apply preimage changed: Ext/ManagedApplicationModule.bsl; input `Ext/ManagedApplicationModule.bsl`: source write target; the plan retains its original ",
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Ext/ManagedApplicationModule.bsl",
+          "eq": "cd8be21b40fe066f20eb9e3e1006bf61d5f09ffc68eb148386c5ea44cffca405"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Ext/SessionModule.bsl",
+          "eq": "6a056c615e4d34293760d6593504c3df2bd5f69ddcc6604bd110fbe61c4458a1"
+        }
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/message",
+          "eq": "retained apply preimage changed: Ext/ManagedApplicationModule.bsl; input `Ext/ManagedApplicationModule.bsl`: source write target; the plan retains its original state to prevent overwriting changes; request a fresh plan with apply(at, ops)"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Module.ManagedApplication",
+        "ops": [
+          {
+            "op": "code.insert",
+            "args": {
+              "selector": {
+                "region": {
+                  "at": "main:Module.ManagedApplication.Region.Внешняя",
+                  "edge": "end"
+                }
+              },
+              "text": "Процедура Последняя()\nКонецПроцедуры"
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Ext/ManagedApplicationModule.bsl",
+          "eq": "cd8be21b40fe066f20eb9e3e1006bf61d5f09ffc68eb148386c5ea44cffca405"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Ext/SessionModule.bsl",
+          "eq": "6a056c615e4d34293760d6593504c3df2bd5f69ddcc6604bd110fbe61c4458a1"
+        }
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "captures": {
+        "lastToken": {
+          "pointer": "/data/executionToken"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.lastToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Ext/ManagedApplicationModule.bsl",
+          "eq": "6a444cbf3f3fab80dff99f8f2ff7f427a226017d4dab9033cde3352fd54554a8"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Ext/SessionModule.bsl",
+          "eq": "6a056c615e4d34293760d6593504c3df2bd5f69ddcc6604bd110fbe61c4458a1"
+        }
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Module.ManagedApplication.Body"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/sourceText",
+          "eq": "// Outside LF\n#Если Сервер Тогда\r\n#Область Внешняя\r\n#Область Прикладная // Заголовок\r\nПроцедура Новая()\r\nКонецПроцедуры\r\n\t// Существующий текст\r\n#КонецОбласти\r\n\r\nПроцедура Последняя()\r\nКонецПроцедуры\r\n#КонецОбласти // Последняя в обёртке\r\n#КонецЕсли\n#Область Повтор\n#КонецОбласти\n#Область Повтор\n#КонецОбласти\n// EOF"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Ext/ManagedApplicationModule.bsl",
+          "eq": "6a444cbf3f3fab80dff99f8f2ff7f427a226017d4dab9033cde3352fd54554a8"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Ext/SessionModule.bsl",
+          "eq": "6a056c615e4d34293760d6593504c3df2bd5f69ddcc6604bd110fbe61c4458a1"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Module.ManagedApplication",
+        "ops": [
+          {
+            "op": "code.insert",
+            "args": {
+              "selector": {
+                "region": {
+                  "at": "main:Module.ManagedApplication.Region.Внешняя.Region.Прикладная",
+                  "edge": "start"
+                }
+              },
+              "text": "Процедура Новая()\nКонецПроцедуры"
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Ext/ManagedApplicationModule.bsl",
+          "eq": "6a444cbf3f3fab80dff99f8f2ff7f427a226017d4dab9033cde3352fd54554a8"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Ext/SessionModule.bsl",
+          "eq": "6a056c615e4d34293760d6593504c3df2bd5f69ddcc6604bd110fbe61c4458a1"
+        }
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 0
+        }
+      ],
+      "captures": {
+        "noopToken": {
+          "pointer": "/data/executionToken"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.noopToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Ext/ManagedApplicationModule.bsl",
+          "eq": "6a444cbf3f3fab80dff99f8f2ff7f427a226017d4dab9033cde3352fd54554a8"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Ext/SessionModule.bsl",
+          "eq": "6a056c615e4d34293760d6593504c3df2bd5f69ddcc6604bd110fbe61c4458a1"
+        }
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Module.ManagedApplication",
+        "ops": [
+          {
+            "op": "code.insert",
+            "args": {
+              "selector": {
+                "region": {
+                  "at": "main:Module.ManagedApplication.Region.Внешняя",
+                  "edge": "end"
+                }
+              },
+              "text": "Процедура Последняя()\nКонецПроцедуры"
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Ext/ManagedApplicationModule.bsl",
+          "eq": "6a444cbf3f3fab80dff99f8f2ff7f427a226017d4dab9033cde3352fd54554a8"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Ext/SessionModule.bsl",
+          "eq": "6a056c615e4d34293760d6593504c3df2bd5f69ddcc6604bd110fbe61c4458a1"
+        }
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 0
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Module.ManagedApplication",
+        "ops": [
+          {
+            "op": "code.insert",
+            "args": {
+              "selector": {
+                "region": {
+                  "at": "main:Module.ManagedApplication.Region.Missing",
+                  "edge": "end"
+                }
+              },
+              "text": "// no"
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Ext/ManagedApplicationModule.bsl",
+          "eq": "6a444cbf3f3fab80dff99f8f2ff7f427a226017d4dab9033cde3352fd54554a8"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Ext/SessionModule.bsl",
+          "eq": "6a056c615e4d34293760d6593504c3df2bd5f69ddcc6604bd110fbe61c4458a1"
+        }
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "not_found"
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "refusal": "not_found: region selector did not identify an existing BSL region"
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Module.ManagedApplication",
+        "ops": [
+          {
+            "op": "code.insert",
+            "args": {
+              "selector": {
+                "region": {
+                  "at": "main:Module.ManagedApplication.Region.Повтор",
+                  "edge": "end"
+                }
+              },
+              "text": "// no"
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Ext/ManagedApplicationModule.bsl",
+          "eq": "6a444cbf3f3fab80dff99f8f2ff7f427a226017d4dab9033cde3352fd54554a8"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Ext/SessionModule.bsl",
+          "eq": "6a056c615e4d34293760d6593504c3df2bd5f69ddcc6604bd110fbe61c4458a1"
+        }
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "invalid_state"
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "refusal": "invalid_state: region selector matches ambiguous sibling names"
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Module.ManagedApplication",
+        "ops": [
+          {
+            "op": "code.insert",
+            "args": {
+              "selector": {
+                "region": {
+                  "at": "main:Module.Session.Region.Unrelated",
+                  "edge": "end"
+                }
+              },
+              "text": "// no"
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Ext/ManagedApplicationModule.bsl",
+          "eq": "6a444cbf3f3fab80dff99f8f2ff7f427a226017d4dab9033cde3352fd54554a8"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Ext/SessionModule.bsl",
+          "eq": "6a056c615e4d34293760d6593504c3df2bd5f69ddcc6604bd110fbe61c4458a1"
+        }
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "bad_value"
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "refusal": "bad_value: region at must name an exact Region in the addressed module"
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Module.ManagedApplication",
+        "ops": [
+          {
+            "op": "code.insert",
+            "args": {
+              "selector": {
+                "region": {
+                  "at": "extension:Module.ManagedApplication.Region.Внешняя",
+                  "edge": "end"
+                }
+              },
+              "text": "// no"
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Ext/ManagedApplicationModule.bsl",
+          "eq": "6a444cbf3f3fab80dff99f8f2ff7f427a226017d4dab9033cde3352fd54554a8"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Ext/SessionModule.bsl",
+          "eq": "6a056c615e4d34293760d6593504c3df2bd5f69ddcc6604bd110fbe61c4458a1"
+        }
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "bad_value"
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "refusal": "bad_value: region at must name an exact Region in the addressed module"
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Module.ManagedApplication",
+        "ops": [
+          {
+            "op": "code.insert",
+            "args": {
+              "selector": {
+                "region": {
+                  "at": "main:Module.ManagedApplication.Region.Внешняя",
+                  "edge": "end"
+                }
+              },
+              "text": "// no",
+              "position": "before"
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Ext/ManagedApplicationModule.bsl",
+          "eq": "6a444cbf3f3fab80dff99f8f2ff7f427a226017d4dab9033cde3352fd54554a8"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Ext/SessionModule.bsl",
+          "eq": "6a056c615e4d34293760d6593504c3df2bd5f69ddcc6604bd110fbe61c4458a1"
+        }
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "bad_value"
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "refusal": "bad_value: position is unavailable with selector.region; use selector.region.edge"
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Module.ManagedApplication",
+        "ops": [
+          {
+            "op": "code.insert",
+            "args": {
+              "selector": {
+                "region": {
+                  "at": "main:Module.ManagedApplication.Region.Внешняя.Region.Прикладная",
+                  "edge": "end"
+                }
+              },
+              "text": "#КонецОбласти\n#Область Другая"
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Ext/ManagedApplicationModule.bsl",
+          "eq": "6a444cbf3f3fab80dff99f8f2ff7f427a226017d4dab9033cde3352fd54554a8"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Ext/SessionModule.bsl",
+          "eq": "6a056c615e4d34293760d6593504c3df2bd5f69ddcc6604bd110fbe61c4458a1"
+        }
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "bad_value"
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "refusal": "bad_value: inserted text must keep the original opening and closing directives of the target region paired"
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Module.Session",
+        "ops": [
+          {
+            "op": "code.insert",
+            "args": {
+              "selector": {
+                "region": {
+                  "at": "main:Module.Session.Region.Unrelated",
+                  "edge": "start"
+                }
+              },
+              "text": "#EndRegion\n"
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Ext/ManagedApplicationModule.bsl",
+          "eq": "6a444cbf3f3fab80dff99f8f2ff7f427a226017d4dab9033cde3352fd54554a8"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Ext/SessionModule.bsl",
+          "eq": "6a056c615e4d34293760d6593504c3df2bd5f69ddcc6604bd110fbe61c4458a1"
+        }
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "bad_value"
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "refusal": "bad_value: inserted text must keep the original opening and closing directives of the target region paired"
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Module.Session",
+        "ops": [
+          {
+            "op": "code.insert",
+            "args": {
+              "selector": {
+                "region": {
+                  "at": "main:Module.Session.Region.Unrelated",
+                  "edge": "end"
+                }
+              },
+              "text": "#Region Unrelated\n"
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Ext/ManagedApplicationModule.bsl",
+          "eq": "6a444cbf3f3fab80dff99f8f2ff7f427a226017d4dab9033cde3352fd54554a8"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Ext/SessionModule.bsl",
+          "eq": "6a056c615e4d34293760d6593504c3df2bd5f69ddcc6604bd110fbe61c4458a1"
+        }
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "bad_value"
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "refusal": "bad_value: inserted text must keep the original opening and closing directives of the target region paired"
+    }
+  ]
+}

@@ -129,6 +129,9 @@ pub trait MetadataReadCodec: Send + Sync {
         payload: &mut Value,
     ) -> Result<(), String>;
 
+    /// Явные факты фиксированного XML-описания общей картинки.
+    fn common_picture_descriptor(&self, bytes: &[u8]) -> Result<CommonPictureFacts, String>;
+
     /// Комментарий и цвет элемента стиля `name`. `relative` — путь
     /// дескриптора в источнике: по нему кодек узнаёт профиль записи.
     fn style_properties(
@@ -393,6 +396,13 @@ pub struct FunctionalOptionFacts {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NumeratorFacts {
     pub properties: Vec<MetaObservedProperty>,
+    pub unreadable: Vec<ReadFinding>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CommonPictureFacts {
+    pub reference: Option<String>,
+    pub load_transparent: Option<bool>,
     pub unreadable: Vec<ReadFinding>,
 }
 
