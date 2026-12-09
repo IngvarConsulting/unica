@@ -385,6 +385,10 @@ fn completion_keeps_foreign_exports_and_alternate_platform_names_selectable() {
     );
     let preferred = candidate(&names, "Справочники");
     let alternate = candidate(&names, "Catalogs");
+    let filter = alternate["filterText"]
+        .as_str()
+        .unwrap_or_else(|| alternate["label"].as_str().unwrap());
+    assert!(filter.to_ascii_lowercase().starts_with("cata"), "{filter}");
     assert!(preferred["data"]["unicaRecommendation"].is_null());
     assert!(preferred["sortText"].as_str().unwrap() < alternate["sortText"].as_str().unwrap());
     assert_eq!(
