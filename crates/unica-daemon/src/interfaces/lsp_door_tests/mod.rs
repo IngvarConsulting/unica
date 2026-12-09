@@ -1333,16 +1333,21 @@ impl LspHost for HeldHost {
                 };
             }
             V5LspCall::SignatureHelp { .. } => {
+                let parameter =
+                    |label: &str| unica_lsp_contract::protocol::V5LspSignatureParameter {
+                        label: label.into(),
+                        documentation: None,
+                    };
                 return V5LspOutcome::SignatureHelp {
                     signature: Some(unica_lsp_contract::protocol::V5LspSignature {
                         signatures: vec![
                             unica_lsp_contract::protocol::V5LspSignatureInformation {
                                 label: "Method(First)".into(),
-                                parameters: vec!["First".into()],
+                                parameters: vec![parameter("First")],
                             },
                             unica_lsp_contract::protocol::V5LspSignatureInformation {
                                 label: "Method(First, Second)".into(),
-                                parameters: vec!["First".into(), "Second".into()],
+                                parameters: vec![parameter("First"), parameter("Second")],
                             },
                         ],
                         active_signature: 1,

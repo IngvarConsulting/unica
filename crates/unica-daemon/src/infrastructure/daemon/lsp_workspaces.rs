@@ -1176,7 +1176,16 @@ impl LspCompletion for ProductCompletion {
                     .map(
                         |variant| unica_lsp_contract::protocol::V5LspSignatureInformation {
                             label: variant.label,
-                            parameters: variant.parameters,
+                            parameters: variant
+                                .parameters
+                                .into_iter()
+                                .map(|parameter| {
+                                    unica_lsp_contract::protocol::V5LspSignatureParameter {
+                                        label: parameter.label,
+                                        documentation: parameter.documentation,
+                                    }
+                                })
+                                .collect(),
                         },
                     )
                     .collect(),

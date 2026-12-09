@@ -385,6 +385,13 @@ impl Builder<'_> {
                     .map(|(_, texts)| self.resolve_all(texts))
                     .unwrap_or_default(),
                 default: param.default.clone(),
+                description_ru: documented
+                    .parameter_descriptions
+                    .iter()
+                    .find(|(name, _)| name.to_lowercase() == param.name.to_lowercase())
+                    .map(|(_, description)| description.clone())
+                    .unwrap_or_default(),
+                description_en: String::new(),
             })
             .collect();
         let returns = if facts.function {
