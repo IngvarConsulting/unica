@@ -26,6 +26,8 @@ use unica_forms::events::{
 use unica_metadata::event_catalog::PlatformEventSpec;
 use unica_refusal::RefusalCode;
 
+mod completion_contexts;
+pub use completion_contexts::{CompletionContexts, CompletionSite};
 mod variables;
 
 const PLATFORM_CONTEXTS: &[&str] = &[
@@ -1045,6 +1047,17 @@ fn accumulated_guard(line: usize, compilation: &[CompilationProjection]) -> Opti
 }
 
 pub(crate) fn evaluate_guard(guard: &str, context: &str) -> bool {
+    guard_result(guard, context).0.legacy
+}
+
+#[derive(Clone, Copy)]
+struct GuardValue {
+    legacy: bool,
+    possible: bool,
+    certain: bool,
+}
+
+fn guard_result(guard: &str, context: &str) -> (GuardValue, bool) {
     let tokens = guard
         .replace('(', " ( ")
         .replace(')', " ) ")
@@ -1055,45 +1068,61 @@ pub(crate) fn evaluate_guard(guard: &str, context: &str) -> bool {
         tokens: &tokens,
         index: 0,
         context,
+        valid: true,
     };
-    parser.parse_or()
+    let result = parser.parse_or();
+    (result, parser.valid && parser.index == tokens.len())
 }
 
 struct GuardParser<'a> {
     tokens: &'a [String],
     index: usize,
     context: &'a str,
+    valid: bool,
 }
 
 impl GuardParser<'_> {
-    fn parse_or(&mut self) -> bool {
+    fn parse_or(&mut self) -> GuardValue {
         let mut value = self.parse_and();
         while self.peek("Or") {
             self.index += 1;
-            value |= self.parse_and();
+            let rhs = self.parse_and();
+            value.legacy |= rhs.legacy;
+            value.possible |= rhs.possible;
+            value.certain |= rhs.certain;
         }
         value
     }
 
-    fn parse_and(&mut self) -> bool {
+    fn parse_and(&mut self) -> GuardValue {
         let mut value = self.parse_not();
         while self.peek("And") {
             self.index += 1;
-            value &= self.parse_not();
+            let rhs = self.parse_not();
+            value.legacy &= rhs.legacy;
+            value.possible &= rhs.possible;
+            value.certain &= rhs.certain;
         }
         value
     }
 
-    fn parse_not(&mut self) -> bool {
+    fn parse_not(&mut self) -> GuardValue {
         if self.peek("Not") {
             self.index += 1;
-            return !self.parse_not();
+            let value = self.parse_not();
+            return GuardValue {
+                legacy: !value.legacy,
+                possible: !value.certain,
+                certain: !value.possible,
+            };
         }
         if self.peek("(") {
             self.index += 1;
             let value = self.parse_or();
             if self.peek(")") {
                 self.index += 1;
+            } else {
+                self.valid = false;
             }
             return value;
         }
@@ -1103,7 +1132,16 @@ impl GuardParser<'_> {
             .map(String::as_str)
             .unwrap_or("");
         self.index += usize::from(self.index < self.tokens.len());
-        context_matches_symbol(self.context, symbol)
+        let matched = symbol_matches(self.context, symbol);
+        let mut chars = symbol.chars();
+        self.valid &= chars.next().is_some_and(|c| c == '_' || c.is_alphabetic())
+            && chars.all(|c| c == '_' || c.is_alphanumeric())
+            && !matches!(symbol, "And" | "Or");
+        GuardValue {
+            legacy: matched.unwrap_or(false),
+            possible: matched.unwrap_or(true),
+            certain: matched.unwrap_or(false),
+        }
     }
 
     fn peek(&self, token: &str) -> bool {
@@ -1114,7 +1152,11 @@ impl GuardParser<'_> {
 }
 
 fn context_matches_symbol(context: &str, symbol: &str) -> bool {
-    match symbol {
+    symbol_matches(context, symbol).unwrap_or(false)
+}
+
+fn symbol_matches(context: &str, symbol: &str) -> Option<bool> {
+    Some(match symbol {
         "Client" => matches!(
             context,
             "thinClient"
@@ -1135,8 +1177,8 @@ fn context_matches_symbol(context: &str, symbol: &str) -> bool {
         "MobileClient" => context == "mobileClient",
         "MobileAppClient" => context == "mobileAppClient",
         "MobileAppServer" => context == "mobileAppServer",
-        _ => false,
-    }
+        _ => return None,
+    })
 }
 
 /// `None` — контексты неизвестны: у заимствованного общего модуля
@@ -1145,7 +1187,37 @@ pub(crate) fn base_contexts(
     capability: ModuleCapability,
     common: Option<&CommonModuleProperties>,
 ) -> Option<Vec<String>> {
-    let raw: Vec<&str> = match capability.role() {
+    role_contexts(capability.role(), common)
+}
+
+fn common_contexts(common: &CommonModuleProperties, unknown_allowed: bool) -> Vec<String> {
+    let mut contexts = Vec::new();
+    if common.client_managed_application.unwrap_or(unknown_allowed) {
+        contexts.extend([
+            "thinClient",
+            "webClient",
+            "thickClientManaged",
+            "mobileClient",
+            "mobileAppClient",
+        ]);
+    }
+    if common
+        .client_ordinary_application
+        .unwrap_or(unknown_allowed)
+    {
+        contexts.push("thickClientOrdinary");
+    }
+    if common.server.unwrap_or(unknown_allowed) {
+        contexts.extend(["server", "mobileAppServer", "mobileStandaloneServer"]);
+    }
+    if common.external_connection.unwrap_or(unknown_allowed) {
+        contexts.push("externalConnection");
+    }
+    contexts.into_iter().map(str::to_string).collect()
+}
+
+fn role_contexts(role: ModuleRole, common: Option<&CommonModuleProperties>) -> Option<Vec<String>> {
+    let raw: Vec<&str> = match role {
         ModuleRole::Common => {
             let Some(common) = common else {
                 return Some(
@@ -1158,26 +1230,7 @@ pub(crate) fn base_contexts(
             if !common.execution_environment_known() {
                 return None;
             }
-            let mut contexts = Vec::new();
-            if common.client_managed_application == Some(true) {
-                contexts.extend([
-                    "thinClient",
-                    "webClient",
-                    "thickClientManaged",
-                    "mobileClient",
-                    "mobileAppClient",
-                ]);
-            }
-            if common.client_ordinary_application == Some(true) {
-                contexts.push("thickClientOrdinary");
-            }
-            if common.server == Some(true) {
-                contexts.extend(["server", "mobileAppServer", "mobileStandaloneServer"]);
-            }
-            if common.external_connection == Some(true) {
-                contexts.push("externalConnection");
-            }
-            return Some(contexts.into_iter().map(str::to_string).collect());
+            return Some(common_contexts(common, false));
         }
         ModuleRole::Form => PLATFORM_CONTEXTS.to_vec(),
         ModuleRole::Command => vec![

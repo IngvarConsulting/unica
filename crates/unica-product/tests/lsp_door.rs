@@ -544,6 +544,220 @@ fn bare_attribute_requests(form: bool) {
     assert_eq!(editor.wait(), Some(0));
 }
 
+#[test]
+fn completion_in_nested_preprocessor_branch_excludes_the_opposite_branch() {
+    assert_form_method_completion(
+        "#Если Сервер Тогда
+#Если Сервер Тогда
+&НаСервере
+Процедура КандидатВнутренний()
+КонецПроцедуры
+#Иначе
+&НаСервере
+Процедура КандидатПротивоположный()
+КонецПроцедуры
+#КонецЕсли
+&НаСервере
+Процедура Проверить()
+    Кандидат¦Внутренний();
+КонецПроцедуры
+#КонецЕсли",
+        &["КандидатВнутренний"],
+        &["КандидатПротивоположный"],
+    );
+}
+
+#[test]
+fn completion_inside_impossible_branch_keeps_ordinary_methods() {
+    assert_form_method_completion(
+        "&НаСервере
+Процедура КандидатОбычный()
+КонецПроцедуры
+
+&НаСервере
+Процедура Проверить()
+#Если Сервер И Не Сервер Тогда
+    Кандидат¦Обычный();
+#КонецЕсли
+КонецПроцедуры",
+        &["КандидатОбычный"],
+        &[],
+    );
+}
+
+#[test]
+fn form_server_method_completion_excludes_client_only_method() {
+    assert_form_method_completion(
+        "&НаКлиенте
+Процедура КандидатКлиент()
+КонецПроцедуры
+&НаСервере
+Процедура КандидатСервер()
+КонецПроцедуры
+&НаСервере
+Процедура Проверить()
+    Кандидат¦Сервер();
+КонецПроцедуры",
+        &["КандидатСервер"],
+        &["КандидатКлиент"],
+    );
+}
+
+#[test]
+fn form_client_method_completion_includes_callable_server_method() {
+    assert_form_method_completion(
+        "&НаСервере
+Процедура КандидатСервер()
+КонецПроцедуры
+&НаКлиенте
+Процедура Проверить()
+    Кандидат¦Сервер();
+КонецПроцедуры",
+        &["КандидатСервер"],
+        &[],
+    );
+}
+
+#[test]
+fn completion_keeps_methods_in_both_branches_of_unknown_flag() {
+    assert_form_method_completion(
+        "#Если ФлагРасширения Тогда
+&НаСервере
+Процедура КандидатПервый()
+КонецПроцедуры
+#Иначе
+&НаСервере
+Процедура КандидатВторой()
+КонецПроцедуры
+#КонецЕсли
+&НаСервере
+Процедура Проверить()
+    Кандидат¦Первый();
+КонецПроцедуры",
+        &["КандидатПервый", "КандидатВторой"],
+        &[],
+    );
+}
+
+fn assert_form_method_completion(marked: &str, visible: &[&str], hidden: &[&str]) {
+    let workspace = catalog_workspace();
+    let forms = completion_form(&workspace);
+    let (before, after) = marked.split_once('¦').unwrap();
+    let buffer = format!("{before}{after}");
+    std::fs::write(forms.join("Card/Ext/Form/Module.bsl"), &buffer).unwrap();
+    let uri = "unica://work/main/Catalog.Items.Form.Card.Module.Form.Body";
+    let state = workspace.path().join(".unica-test-state");
+    std::fs::create_dir_all(&state).unwrap();
+    let _teardown = Teardown(state.clone());
+    let mut editor = Frontend::start(workspace.path(), &state, &["lsp"]);
+    editor.lsp_request(1, "initialize", initialize_params(workspace.path()));
+    editor.lsp_send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}));
+    editor.lsp_send(json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"languageId":"bsl","version":1,"text":buffer}}}));
+    let line = before.lines().count() - 1;
+    let character = before.lines().last().unwrap().encode_utf16().count();
+    let reply = editor.lsp_request(
+        2,
+        "textDocument/completion",
+        json!({"textDocument":{"uri":uri},"position":{"line":line,"character":character}}),
+    );
+    let candidates: Vec<_> = reply["result"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|i| i["label"].as_str())
+        .filter(|label| label.starts_with("Кандидат"))
+        .collect();
+    for name in visible {
+        assert!(candidates.contains(name), "missing {name}: {candidates:?}");
+    }
+    for name in hidden {
+        assert!(
+            !candidates.contains(name),
+            "unexpected {name}: {candidates:?}"
+        );
+    }
+    editor.lsp_request(3, "shutdown", Value::Null);
+    editor.lsp_send(json!({"jsonrpc":"2.0","method":"exit"}));
+    assert_eq!(editor.wait(), Some(0));
+}
+
+#[test]
+fn common_module_export_from_client_form_respects_server_call_when_known() {
+    let workspace = catalog_workspace();
+    let forms = completion_form(&workspace);
+    let src = workspace.path().join("src");
+    let config = src.join("Configuration.xml");
+    let mut xml = std::fs::read_to_string(&config).unwrap();
+    let modules = src.join("CommonModules");
+    for (index, (name, execution_properties)) in [
+        ("Allowed", "<ClientOrdinaryApplication>false</ClientOrdinaryApplication><ExternalConnection>false</ExternalConnection><ServerCall>true</ServerCall>"),
+        ("Denied", "<ClientOrdinaryApplication>false</ClientOrdinaryApplication><ExternalConnection>false</ExternalConnection><ServerCall>false</ServerCall>"),
+        ("Unknown", ""), ("Partial", "<ClientOrdinaryApplication>false</ClientOrdinaryApplication><ServerCall>false</ServerCall>"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        xml = xml.replace(
+            "</ChildObjects>",
+            &format!("<CommonModule>{name}</CommonModule></ChildObjects>"),
+        );
+        let method_dir = modules.join(name).join("Ext");
+        std::fs::create_dir_all(&method_dir).unwrap();
+        std::fs::write(modules.join(format!("{name}.xml")),format!(r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><CommonModule uuid="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb{index}"><Properties><Name>{name}</Name><Server>true</Server><ClientManagedApplication>false</ClientManagedApplication>{execution_properties}</Properties></CommonModule></MetaDataObject>"#)).unwrap();
+        std::fs::write(method_dir.join("Module.bsl"), "#Область ПрограммныйИнтерфейс\nПроцедура FindPublic() Экспорт\nКонецПроцедуры\n#КонецОбласти").unwrap();
+    }
+    std::fs::write(config, xml).unwrap();
+    let marked = "&НаКлиенте\nПроцедура ПроверитьКлиент()\n    Allowed.Find¦Public();\n    Denied.Find¦Public();\n    Unknown.Find¦Public();\n    Partial.Find¦Public();\nКонецПроцедуры\n&НаСервере\nПроцедура ПроверитьСервер()\n    Denied.Find¦Public();\nКонецПроцедуры";
+    let buffer = marked.replace('¦', "");
+    std::fs::write(forms.join("Card/Ext/Form/Module.bsl"), &buffer).unwrap();
+    let uri = "unica://work/main/Catalog.Items.Form.Card.Module.Form.Body";
+    let state = workspace.path().join(".unica-test-state");
+    std::fs::create_dir_all(&state).unwrap();
+    let _teardown = Teardown(state.clone());
+    let mut editor = Frontend::start(workspace.path(), &state, &["lsp"]);
+    editor.lsp_request(1, "initialize", initialize_params(workspace.path()));
+    editor.lsp_send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}));
+    editor.lsp_send(json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"languageId":"bsl","version":1,"text":buffer}}}));
+    for (line, visible) in [(2, true), (3, false), (4, true), (5, false), (9, true)] {
+        let statement = marked.lines().nth(line).unwrap();
+        let character = statement.split_once('¦').unwrap().0.encode_utf16().count();
+        let reply = editor.lsp_request(
+            line as u64 + 2,
+            "textDocument/completion",
+            json!({"textDocument":{"uri":uri},"position":{"line":line,"character":character}}),
+        );
+        let items = reply["result"]["items"]
+            .as_array()
+            .expect("completion list");
+        assert_eq!(
+            items.iter().any(|item| item["label"] == "FindPublic"),
+            visible,
+            "{statement}: {items:?}"
+        );
+    }
+    editor.lsp_request(11, "shutdown", Value::Null);
+    editor.lsp_send(json!({"jsonrpc":"2.0","method":"exit"}));
+    assert_eq!(editor.wait(), Some(0));
+}
+
+fn completion_form(workspace: &tempfile::TempDir) -> PathBuf {
+    let catalog = workspace.path().join("src/Catalogs/Items.xml");
+    let descriptor = std::fs::read_to_string(&catalog).unwrap().replace(
+        "<ChildObjects/>",
+        "<ChildObjects><Form>Card</Form></ChildObjects>",
+    );
+    std::fs::write(catalog, descriptor).unwrap();
+    let forms = workspace.path().join("src/Catalogs/Items/Forms");
+    std::fs::create_dir_all(forms.join("Card/Ext/Form")).unwrap();
+    std::fs::write(forms.join("Card.xml"), r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Form uuid="dddddddd-dddd-4ddd-8ddd-dddddddddddd"><Properties><Name>Card</Name><FormType>Managed</FormType></Properties></Form></MetaDataObject>"#).unwrap();
+    std::fs::write(
+        forms.join("Card/Ext/Form.xml"),
+        r#"<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/></Form>"#,
+    )
+    .unwrap();
+    forms
+}
+
 struct Teardown(PathBuf);
 
 impl Drop for Teardown {

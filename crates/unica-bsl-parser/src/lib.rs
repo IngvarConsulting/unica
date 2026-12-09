@@ -151,6 +151,11 @@ pub fn parse(text: &str) -> ParsedModule<'_> {
 }
 
 impl ParsedModule<'_> {
+    /// Source corresponding to the byte ranges in this syntax tree.
+    pub fn source_text(&self) -> &str {
+        self.source
+    }
+
     pub fn errors(&self) -> &[ParseDiagnostic] {
         &self.diagnostics
     }
@@ -307,7 +312,12 @@ impl ParsedModule<'_> {
             for clause in node.elsif_clauses() {
                 if let Some(condition) = clause.condition() {
                     let condition = normalize_guard(condition.syntax());
-                    let guard = format!("Not ({}) And {condition}", prior.join(" Or "));
+                    let current = if condition.contains(" Or ") {
+                        format!("({condition})")
+                    } else {
+                        condition.clone()
+                    };
+                    let guard = format!("Not ({}) And {current}", prior.join(" Or "));
                     if let Some(range) = node_range(clause.body_nodes()) {
                         branches.push(ConditionalBranch { range, guard });
                     }
@@ -438,6 +448,16 @@ mod tests {
                 assert_eq!(Some(&source[range]), method.name.as_deref());
             }
         }
+    }
+
+    #[test]
+    fn elsif_disjunction_stays_under_the_previous_branch_exclusion() {
+        let parsed =
+            parse("#If Server Then\nReturn;\n#ElsIf Client Or Server Then\nReturn;\n#EndIf");
+        assert_eq!(
+            parsed.conditional_branches()[1].guard,
+            "Not (Server) And (Client Or Server)"
+        );
     }
 
     #[test]

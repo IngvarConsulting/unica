@@ -107,7 +107,13 @@ impl<'a> TypedReceiver<'a> {
         sources.manager_module_text(kind, name)
     }
 
-    pub(super) fn items(self, sources: &dyn CompletionSources, items: &mut Items) {
+    pub(super) fn items(
+        self,
+        parsed: &super::ParsedModule<'_>,
+        offset: usize,
+        sources: &dyn CompletionSources,
+        items: &mut Items,
+    ) {
         let applied_name = self.owner.as_ref().map(|(_, name)| name.as_str());
         if let Some((kind, object)) = self.owner.as_ref().filter(|_| shows_object_fields(self.ty)) {
             if let Some(members) = sources.object_members(kind, object) {
@@ -115,10 +121,25 @@ impl<'a> TypedReceiver<'a> {
             }
         }
         if let Some(text) = self.catalog_manager_text(sources) {
-            for method in super::methods(&super::parse(&text).editor_symbols())
+            let target = super::parse(&text);
+            let visibility = items.exact_name.is_none().then(|| {
+                (
+                    super::CallerScope::new(sources)
+                        .caller(&super::CompletionContexts::new(parsed), offset),
+                    super::CompletionContexts::new(&target),
+                )
+            });
+            for method in super::methods(&target.editor_symbols())
                 .into_iter()
                 .filter(|method| method.is_export)
             {
+                if let Some((caller, contexts)) = &visibility {
+                    let mut site = contexts.at_offset(method.selection_range.start);
+                    site.restrict(super::ModuleRole::Manager, None);
+                    if !caller.may_call(&site, false) {
+                        continue;
+                    }
+                }
                 items.push(
                     &method.name,
                     super::CompletionKind::Method,
