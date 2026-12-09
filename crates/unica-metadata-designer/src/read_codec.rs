@@ -126,6 +126,29 @@ impl MetadataReadCodec for DesignerMetadataReadCodec {
         })
     }
 
+    fn common_attribute_applies(
+        &self,
+        descriptor: &[u8],
+        attribute: &MetadataAddress,
+        owner: &MetadataAddress,
+    ) -> Result<bool, String> {
+        crate::common_attribute_read::applies(descriptor, attribute, owner)
+    }
+
+    fn completion_predefined_code_type(
+        &self,
+        descriptor: &[u8],
+        owner: &MetadataAddress,
+        kind: MetadataKind,
+    ) -> Result<Option<String>, String> {
+        let (_, doc) = unica_xml_format::read::parse_metadata_image(descriptor)?;
+        let properties = crate::common_attribute_read::owner_properties(&doc, owner)?;
+        Ok(crate::info::predefined_code_type_for_info(
+            Some(properties),
+            kind,
+        ))
+    }
+
     fn common_attribute(&self, descriptor: &[u8], payload: &mut Value) -> Result<(), String> {
         crate::common_attribute_read::enrich_common_attribute(descriptor, payload)
     }
