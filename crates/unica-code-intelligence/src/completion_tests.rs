@@ -728,6 +728,48 @@ EndProcedure"#;
 }
 
 #[test]
+fn indexed_tree_rows_keep_columns_of_their_own_tree() {
+    let text = r#"Procedure Inspect()
+    First = New ValueTree;
+    First.Columns.Add("Old");
+    First.Columns.Clear();
+    First.Columns.Add("Price");
+    Second = New ValueTree;
+    Second.Columns.Add("Code");
+    Items = New ValueTable;
+    Items.Columns.Add("Hidden");
+"#;
+    for (expression, expected) in [
+        ("First.Rows[0].", vec!["Price"]),
+        ("First.Rows[0].Rows[0].", vec!["Price"]),
+        ("Second.Rows[0].", vec!["Code"]),
+        ("Items.Rows[0].", vec![]),
+        ("First[0].", vec![]),
+    ] {
+        let module = format!("{text}    {expression}\nEndProcedure");
+        let answer = completion(&module, after(&module, expression), &sources()).unwrap();
+        assert_eq!(labels(&answer), expected, "{expression}");
+    }
+}
+
+#[test]
+fn indexed_tabular_section_offers_only_the_row_columns_in_scope() {
+    for receiver in ["ЭтотОбъект.Штрихкоды[0].", "Штрихкоды[0]."] {
+        let text = format!("Процедура Прочитать()\n    {receiver}\nКонецПроцедуры");
+        let answer = completion(&text, after(&text, receiver), &sources()).unwrap();
+        let names = labels(&answer);
+        assert!(
+            names.contains(&"Штрихкод") && names.contains(&"Упаковка"),
+            "{receiver}: {names:?}"
+        );
+        assert!(!names.contains(&"Артикул"), "{receiver}: {names:?}");
+    }
+    let text = "Процедура Другая(Штрихкоды)\n    Штрихкоды[0].\nКонецПроцедуры";
+    let answer = completion(text, after(text, "Штрихкоды[0]."), &sources()).unwrap();
+    assert!(!labels(&answer).contains(&"Штрихкод"));
+}
+
+#[test]
 fn record_completion_ignores_sibling_assignments_and_honors_local_parameters() {
     let text = r#"// Параметры:
 //  ОбщМод - Структура:

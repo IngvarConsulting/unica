@@ -1,43 +1,68 @@
 //! Имена реквизитов и табличных частей объекта из его дескриптора: то, что
 //! код модуля объекта видит как свои члены.
 
+use crate::validation::{
+    exact_child_name, exact_mdclasses_children, exact_metadata_artifact, optional_mdclasses_child,
+    MetadataAdmission,
+};
 use roxmltree::Node;
+use std::collections::HashSet;
 use unica_metadata::read_codec::ObjectMemberNames;
 
-/// Реквизиты и табличные части с их реквизитами из `ChildObjects` первого
-/// объекта дескриптора. Член без имени пропускается.
+/// Реквизиты и табличные части с их реквизитами из дескриптора объекта.
+/// Член без имени пропускается.
 pub(crate) fn read(descriptor: &[u8]) -> Result<ObjectMemberNames, String> {
     let (_, document) = unica_xml_format::read::parse_metadata_image(descriptor)?;
-    let object = document
-        .root_element()
-        .children()
-        .find(Node::is_element)
-        .ok_or_else(|| "metadata descriptor has no object".to_owned())?;
+    let object = exact_metadata_artifact(&document, MetadataAdmission::Read)?;
     let mut members = ObjectMemberNames::default();
-    for attribute in children(object, "Attribute") {
-        let Some(name) = name(attribute) else {
+    let Some(list) = optional_mdclasses_child(object, "ChildObjects", object.tag_name().name())?
+    else {
+        return Ok(members);
+    };
+    let mut names = HashSet::new();
+    for attribute in exact_mdclasses_children(list, "Attribute", "object")? {
+        if let Some(name) = member_name(attribute, &mut names)? {
+            if let Some(ty) = attribute_type(attribute) {
+                members.attribute_types.insert(name.clone(), ty);
+            }
+            members.attributes.push(name);
+        }
+    }
+    for section in exact_mdclasses_children(list, "TabularSection", "object")? {
+        let Some(name) = member_name(section, &mut names)? else {
             continue;
         };
-        if let Some(ty) = attribute_type(attribute) {
-            members.attribute_types.insert(name.clone(), ty);
+        let mut fields = Vec::new();
+        if let Some(columns) = optional_mdclasses_child(section, "ChildObjects", "TabularSection")?
+        {
+            let mut column_names = HashSet::new();
+            for column in exact_mdclasses_children(columns, "Attribute", "TabularSection")? {
+                if let Some(column) = member_name(column, &mut column_names)? {
+                    fields.push(column);
+                }
+            }
         }
-        members.attributes.push(name);
+        members.tabular_sections.push((name, fields));
     }
-    Ok(ObjectMemberNames {
-        tabular_sections: children(object, "TabularSection")
-            .into_iter()
-            .filter_map(|section| {
-                Some((
-                    name(section)?,
-                    children(section, "Attribute")
-                        .into_iter()
-                        .filter_map(name)
-                        .collect(),
-                ))
-            })
-            .collect(),
-        ..members
-    })
+    Ok(members)
+}
+
+fn member_name(node: Node<'_, '_>, names: &mut HashSet<String>) -> Result<Option<String>, String> {
+    let kind = node.tag_name().name();
+    let Some(props) = optional_mdclasses_child(node, "Properties", kind)? else {
+        return Ok(None);
+    };
+    let Some(name) = optional_mdclasses_child(props, "Name", kind)? else {
+        return Ok(None);
+    };
+    let name = unica_xml_format::read::direct_text(name).trim().to_owned();
+    if name.is_empty() {
+        return Ok(None);
+    }
+    if !names.insert(name.to_lowercase()) {
+        return Err(format!("ambiguous {kind} member {name}"));
+    }
+    Ok(Some(name))
 }
 
 fn attribute_type(attribute: Node<'_, '_>) -> Option<String> {
@@ -88,11 +113,6 @@ pub(crate) fn dynamic_list_fields(
     descriptor: &[u8],
     target: &unica_address::source_target::MetadataAddress,
 ) -> Result<Vec<(String, Option<String>)>, String> {
-    use crate::validation::{
-        exact_child_name, exact_mdclasses_children, exact_metadata_artifact,
-        optional_mdclasses_child, MetadataAdmission,
-    };
-
     let (_, doc) = unica_xml_format::read::parse_metadata_image(descriptor)?;
     let object = exact_metadata_artifact(&doc, MetadataAdmission::Read)?;
     let kind = object.tag_name().name();
@@ -165,25 +185,6 @@ pub(crate) fn dynamic_list_fields(
     Ok(fields)
 }
 
-/// The `kind` elements in a node's `ChildObjects`.
-fn children<'a, 'input>(node: Node<'a, 'input>, kind: &'static str) -> Vec<Node<'a, 'input>> {
-    node.children()
-        .find(|child| child.has_tag_name("ChildObjects"))
-        .into_iter()
-        .flat_map(|list| list.children().filter(|child| child.has_tag_name(kind)))
-        .collect()
-}
-
-/// The `Properties/Name` of a child object.
-fn name(node: Node<'_, '_>) -> Option<String> {
-    node.children()
-        .find(|child| child.has_tag_name("Properties"))?
-        .children()
-        .find(|child| child.has_tag_name("Name"))?
-        .text()
-        .map(str::to_owned)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,6 +200,36 @@ mod tests {
                 tabular_sections: vec![("Barcodes".to_owned(), vec!["Barcode".to_owned()])],
             })
         );
+    }
+
+    #[test]
+    fn tabular_section_fields_require_a_unique_mdclasses_declaration() {
+        let section = "<TabularSection><Properties><Name>Rows</Name></Properties><ChildObjects><Attribute><Properties><Name>Amount</Name></Properties></Attribute></ChildObjects></TabularSection>";
+        let wrap = |children: &str| {
+            format!(
+                r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:f="urn:foreign" version="2.20"><Document><Properties><Name>Order</Name></Properties>{children}</Document></MetaDataObject>"#
+            )
+        };
+        let members =
+            read(wrap(&format!("<ChildObjects>{section}</ChildObjects>")).as_bytes()).unwrap();
+        assert_eq!(
+            members.tabular_sections,
+            [("Rows".to_owned(), vec!["Amount".to_owned()])]
+        );
+
+        let outer = format!("<ChildObjects>{section}</ChildObjects>");
+        for invalid in [
+            format!("{outer}{outer}"),
+            outer.replace("TabularSection>", "f:TabularSection>"),
+            outer.replace("Attribute>", "f:Attribute>"),
+            outer.replace("<Name>Amount</Name>", "<f:Name>Amount</f:Name>"),
+            outer.replace("</TabularSection>", "<ChildObjects/></TabularSection>"),
+            outer.replace("</Attribute>", "<Properties><Name>Other</Name></Properties></Attribute>"),
+            outer.replace("</Attribute>", "</Attribute><Attribute><Properties><Name>amount</Name></Properties></Attribute>"),
+            outer.replace("</TabularSection>", "</TabularSection><Attribute><Properties><Name>ROWS</Name></Properties></Attribute>"),
+        ] {
+            assert!(read(wrap(&invalid).as_bytes()).is_err(), "{invalid}");
+        }
     }
 
     #[test]

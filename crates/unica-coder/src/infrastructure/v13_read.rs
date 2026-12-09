@@ -172,6 +172,7 @@ mod exchange_membership;
 pub(crate) use exchange_membership::ExchangeMembership;
 mod configuration_relations;
 mod form_payload;
+pub use form_payload::FormRowSource;
 mod http_service_handler;
 mod method_doc;
 mod module_body_read;

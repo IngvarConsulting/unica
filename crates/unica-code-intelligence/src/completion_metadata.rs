@@ -67,6 +67,25 @@ impl<'a> TypedReceiver<'a> {
         Some(receiver)
     }
 
+    /// Only use an iteration element as an indexed row for platform collections
+    /// that also support positional lookup. Maps and structures index by key.
+    pub(super) fn indexed(mut self, catalog: &'a PlatformCatalog, count: usize) -> Option<Self> {
+        for _ in 0..count {
+            if !matches!(self.ty.en.as_str(), "ValueTable" | "ValueTreeRowCollection") {
+                return None;
+            }
+            let [element] = self.ty.collection_element.as_slice() else {
+                return None;
+            };
+            let unica_bsl_types::TypeName::Context(id) = &element.ty else {
+                return None;
+            };
+            self.ty = catalog.type_by_id(id)?;
+            self.owner = None;
+        }
+        Some(self)
+    }
+
     pub(super) fn follow(
         mut self,
         catalog: &'a PlatformCatalog,

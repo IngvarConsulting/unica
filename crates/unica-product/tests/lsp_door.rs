@@ -1042,6 +1042,145 @@ fn conditional_construct_completion_applies_localized_snippet_edits() {
     }
 }
 
+#[test]
+fn indexed_value_table_completion_keeps_each_tables_columns() {
+    let workspace = catalog_workspace();
+    let buffer = "Процедура Проверить()\n    Цены = Новый ТаблицаЗначений;\n    Цены.Колонки.Добавить(\"Цена\");\n    Остатки = Новый ТаблицаЗначений;\n    Остатки.Колонки.Добавить(\"Остаток\");\n    Сообщить(Цены[0].Цена);\n    Сообщить(Остатки[0].Остаток);\nКонецПроцедуры";
+    let module = workspace
+        .path()
+        .join("src/Catalogs/Items/Ext/ObjectModule.bsl");
+    std::fs::create_dir_all(module.parent().unwrap()).unwrap();
+    std::fs::write(module, buffer).unwrap();
+    let state = workspace.path().join(".unica-test-state");
+    std::fs::create_dir_all(&state).unwrap();
+    let _teardown = Teardown(state.clone());
+    let mut editor = Frontend::start(workspace.path(), &state, &["lsp"]);
+    let uri = "unica://work/main/Catalog.Items.Module.Object.Body";
+    editor.lsp_request(1, "initialize", initialize_params(workspace.path()));
+    editor.lsp_send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}));
+    editor.lsp_send(json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"languageId":"bsl","version":1,"text":buffer}}}));
+    for (line, own, foreign) in [(5, "Цена", "Остаток"), (6, "Остаток", "Цена")]
+    {
+        let statement = buffer.lines().nth(line).unwrap();
+        let before_dot = statement.split_once('.').unwrap().0;
+        let character = before_dot.encode_utf16().count() + 1;
+        let reply = editor.lsp_request(line as u64, "textDocument/completion",json!({"textDocument":{"uri":uri},"position":{"line":line,"character":character},"context":{"triggerKind":2,"triggerCharacter":"."}}));
+        let labels: Vec<_> = reply["result"]["items"]
+            .as_array()
+            .expect("completion list")
+            .iter()
+            .filter_map(|item| item["label"].as_str())
+            .collect();
+        assert!(labels.contains(&own), "{statement}: {labels:?}");
+        for excluded in [
+            foreign,
+            "Колонки",
+            "Добавить",
+            "Свернуть",
+            "Columns",
+            "Add",
+            "GroupBy",
+        ] {
+            assert!(!labels.contains(&excluded), "{statement}: {excluded}");
+        }
+    }
+    editor.lsp_request(8, "shutdown", Value::Null);
+    editor.lsp_send(json!({"jsonrpc":"2.0","method":"exit"}));
+    assert_eq!(editor.wait(), Some(0));
+}
+
+#[test]
+fn form_current_rows_follow_tree_section_and_record_set_bindings() {
+    let workspace = catalog_workspace();
+    let forms = completion_form(&workspace);
+    let source = workspace.path().join("src");
+    let catalog = source.join("Catalogs/Items.xml");
+    let descriptor = std::fs::read_to_string(&catalog).unwrap().replace("</ChildObjects></Catalog>", r#"
+        <TabularSection uuid="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"><Properties><Name>Lines</Name></Properties><ChildObjects>
+          <Attribute uuid="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1"><Properties><Name>Quantity</Name></Properties></Attribute>
+        </ChildObjects></TabularSection></ChildObjects></Catalog>"#);
+    std::fs::write(catalog, descriptor).unwrap();
+    let config = source.join("Configuration.xml");
+    let descriptor = std::fs::read_to_string(&config).unwrap().replace(
+        "</ChildObjects>",
+        "<InformationRegister>Prices</InformationRegister></ChildObjects>",
+    );
+    std::fs::write(config, descriptor).unwrap();
+    std::fs::create_dir_all(source.join("InformationRegisters")).unwrap();
+    std::fs::write(source.join("InformationRegisters/Prices.xml"),r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">
+      <InformationRegister uuid="cccccccc-cccc-4ccc-8ccc-cccccccccccc"><Properties><Name>Prices</Name></Properties><ChildObjects>
+        <Dimension uuid="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2"><Properties><Name>Product</Name></Properties></Dimension>
+        <Resource uuid="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3"><Properties><Name>Price</Name></Properties></Resource>
+      </ChildObjects></InformationRegister></MetaDataObject>"#).unwrap();
+    std::fs::write(forms.join("Card/Ext/Form.xml"), r#"<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" version="2.20">
+      <ChildItems>
+        <Table name="Nodes" id="1"><DataPath>Tree</DataPath></Table>
+        <Table name="Branches" id="2"><DataPath>OtherTree</DataPath></Table>
+        <Table name="LinesView" id="3"><DataPath>Object.Lines</DataPath></Table>
+        <Table name="PricesView" id="4"><DataPath>Rows</DataPath></Table>
+      </ChildItems>
+      <Attributes>
+        <Attribute name="Tree" id="1"><Type><v8:Type>v8:ValueTree</v8:Type></Type><Columns>
+          <Column name="Caption" id="1"><Type><v8:Type>xs:string</v8:Type></Type></Column>
+          <Column name="Depth" id="2"><Type><v8:Type>xs:decimal</v8:Type></Type></Column>
+        </Columns></Attribute>
+        <Attribute name="OtherTree" id="2"><Type><v8:Type>v8:ValueTree</v8:Type></Type><Columns>
+          <Column name="BranchCode" id="1"><Type><v8:Type>xs:string</v8:Type></Type></Column>
+        </Columns></Attribute>
+        <Attribute name="Object" id="3"><Type><v8:Type>cfg:CatalogObject.Items</v8:Type></Type><MainAttribute>true</MainAttribute></Attribute>
+        <Attribute name="Rows" id="4"><Type><v8:Type>cfg:InformationRegisterRecordSet.Prices</v8:Type></Type></Attribute>
+      </Attributes></Form>"#).unwrap();
+    let cases: &[(&str, &[&str])] = &[
+        ("Nodes", &["Caption", "Depth"]),
+        ("Branches", &["BranchCode"]),
+        ("LinesView", &["Quantity"]),
+        ("PricesView", &["Product", "Price"]),
+    ];
+    let mut buffer = String::from("Процедура Проверить()\n");
+    for (table, fields) in cases {
+        buffer.push_str(&format!(
+            "    Сообщить(Элементы.{table}.ТекущиеДанные.{});\n",
+            fields[0]
+        ));
+    }
+    buffer.push_str("КонецПроцедуры");
+    std::fs::write(forms.join("Card/Ext/Form/Module.bsl"), &buffer).unwrap();
+    let state = workspace.path().join(".unica-test-state");
+    std::fs::create_dir_all(&state).unwrap();
+    let _teardown = Teardown(state.clone());
+    let mut editor = Frontend::start(workspace.path(), &state, &["lsp"]);
+    let uri = "unica://work/main/Catalog.Items.Form.Card.Module.Form.Body";
+    editor.lsp_request(1, "initialize", initialize_params(workspace.path()));
+    editor.lsp_send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}));
+    editor.lsp_send(json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"languageId":"bsl","version":1,"text":buffer}}}));
+    for (index, (table, expected)) in cases.iter().enumerate() {
+        let character = format!("    Сообщить(Элементы.{table}.ТекущиеДанные.")
+            .encode_utf16()
+            .count();
+        let reply = editor.lsp_request(
+            index as u64 + 2,
+            "textDocument/completion",
+            json!({"textDocument":{"uri":uri},"position":{"line":index+1,"character":character}}),
+        );
+        let labels: Vec<_> = reply["result"]["items"]
+            .as_array()
+            .expect("completion list")
+            .iter()
+            .filter_map(|i| i["label"].as_str())
+            .collect();
+        for field in cases.iter().flat_map(|(_, fields)| fields.iter()) {
+            assert_eq!(
+                labels.contains(field),
+                expected.contains(field),
+                "{table}, {field}: {labels:?}"
+            );
+        }
+    }
+    editor.lsp_request(7, "shutdown", Value::Null);
+    editor.lsp_send(json!({"jsonrpc":"2.0","method":"exit"}));
+    assert_eq!(editor.wait(), Some(0));
+}
+
 struct Teardown(PathBuf);
 
 impl Drop for Teardown {

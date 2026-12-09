@@ -9,6 +9,7 @@ use unica_bsl_types::{doc_comment, DocParameter, Field};
 enum RecordKind {
     Structure,
     ValueTable,
+    ValueTree,
 }
 
 fn record_kind(name: &str) -> Option<RecordKind> {
@@ -17,6 +18,7 @@ fn record_kind(name: &str) -> Option<RecordKind> {
             Some(RecordKind::Structure)
         }
         "таблицазначений" | "valuetable" => Some(RecordKind::ValueTable),
+        "деревозначений" | "valuetree" => Some(RecordKind::ValueTree),
         _ => None,
     }
 }
@@ -69,6 +71,12 @@ pub(super) fn record_items(
                     .is_none_or(|(assignment, _)| assignment < *start)
             })
             .or_else(|| {
+                let (at, chain) = parsed.visible_assigned_receiver(offset, head)?;
+                if let [source] = chain.as_slice() {
+                    if source.indices == 1 && !source.call {
+                        return Some((at, vec![source.name.clone()]));
+                    }
+                }
                 let (at, path) = parsed.visible_assigned_call(offset, head)?;
                 let [table, method] = path.as_slice() else {
                     return None;
@@ -87,7 +95,15 @@ pub(super) fn record_items(
         }
         None => (head.as_str(), offset, false),
     };
-    record_fields(parsed, lookup_at, offset, name, tail, row, items)
+    record_fields(
+        parsed,
+        lookup_at,
+        offset,
+        name,
+        tail,
+        row.then_some(RecordKind::ValueTable),
+        items,
+    )
 }
 
 pub(super) fn called_row_items(
@@ -96,11 +112,54 @@ pub(super) fn called_row_items(
     chain: &[ReceiverSegment],
     items: &mut Items,
 ) {
-    if let [table, method] = chain {
-        if !table.call && method.call && adds_row(&method.name) {
-            record_fields(parsed, offset, offset, &table.name, &[], true, items);
+    if let [table] = chain {
+        if !table.call && table.indices == 1 {
+            record_fields(
+                parsed,
+                offset,
+                offset,
+                &table.name,
+                &[],
+                Some(RecordKind::ValueTable),
+                items,
+            );
         }
     }
+    if let [table, method] = chain {
+        if table.indices == 0
+            && method.indices == 0
+            && !table.call
+            && method.call
+            && adds_row(&method.name)
+        {
+            record_fields(
+                parsed,
+                offset,
+                offset,
+                &table.name,
+                &[],
+                Some(RecordKind::ValueTable),
+                items,
+            );
+        }
+    }
+}
+
+pub(super) fn tree_row_items(
+    parsed: &ParsedModule<'_>,
+    offset: usize,
+    tree: &str,
+    items: &mut Items,
+) -> bool {
+    record_fields(
+        parsed,
+        offset,
+        offset,
+        tree,
+        &[],
+        Some(RecordKind::ValueTree),
+        items,
+    )
 }
 
 fn adds_row(method: &str) -> bool {
@@ -113,7 +172,7 @@ fn record_fields(
     offset: usize,
     name: &str,
     tail: &[String],
-    row: bool,
+    row: Option<RecordKind>,
     items: &mut Items,
 ) -> bool {
     let assignment = parsed.visible_assignment(lookup_at, name);
@@ -129,13 +188,13 @@ fn record_fields(
         record_kind(type_name)
     });
     let Some(kind) = kind else { return false };
-    if row && kind != RecordKind::ValueTable {
+    if row.is_some_and(|collection| collection != kind) {
         return false;
     }
 
-    let columns =
-        kind == RecordKind::ValueTable && matches!(tail, [name] if column_collection(name));
-    if kind == RecordKind::ValueTable && !row && !columns {
+    let collection = matches!(kind, RecordKind::ValueTable | RecordKind::ValueTree);
+    let columns = collection && matches!(tail, [name] if column_collection(name));
+    if collection && row.is_none() && !columns {
         return tail.is_empty();
     }
     if kind == RecordKind::Structure && !tail.is_empty() {
@@ -188,7 +247,7 @@ fn record_fields(
     for call in parsed.preceding_calls(changes_until, assignment.map_or(0, |(at, _)| at)) {
         let method = match (kind, call.path.as_slice()) {
             (RecordKind::Structure, [receiver, method]) if same_name(receiver, name) => method,
-            (RecordKind::ValueTable, [receiver, columns, method])
+            (RecordKind::ValueTable | RecordKind::ValueTree, [receiver, columns, method])
                 if same_name(receiver, name) && column_collection(columns) =>
             {
                 method
@@ -216,7 +275,7 @@ fn record_fields(
         let key = label.to_lowercase();
         match (kind, method.as_str()) {
             (RecordKind::Structure, "вставить" | "insert")
-            | (RecordKind::ValueTable, "добавить" | "add") => {
+            | (RecordKind::ValueTable | RecordKind::ValueTree, "добавить" | "add") => {
                 let field = fields.entry(key).or_insert((label, None));
                 if documented.is_none() {
                     // A new value supersedes the type inherited from the constructor.

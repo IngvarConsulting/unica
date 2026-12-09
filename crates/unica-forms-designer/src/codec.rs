@@ -1560,6 +1560,11 @@ fn form_info_attributes(
             FormInfoAttribute {
                 localized: form_localized_properties(attr, &[("Title", "title")]),
                 name: attr.attribute("name").unwrap_or("").to_string(),
+                completion_type: if dynamic_list.is_some() || is_value_list {
+                    type_name.clone()
+                } else {
+                    crate::column_type::completion_attribute_type(attr)
+                },
                 type_name,
                 is_main,
                 main_table,
