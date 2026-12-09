@@ -864,7 +864,15 @@ impl PlatformPresentation<'_> {
 
     fn method_detail(&self, method: &unica_bsl_types::Method, label: &str) -> Option<String> {
         let english = unica_bsl_parser::symbols::same_name(label, &method.en);
-        let variant = method.variants.first()?;
+        Some(self.variant_detail(method.variants.first()?, label, english))
+    }
+
+    fn variant_detail(
+        &self,
+        variant: &unica_bsl_types::Signature,
+        label: &str,
+        english: bool,
+    ) -> String {
         let parameters = variant
             .params
             .iter()
@@ -887,9 +895,23 @@ impl PlatformPresentation<'_> {
         if !returns.is_empty() {
             detail.push_str(&format!(" → {returns}"));
         }
-        Some(detail)
+        detail
     }
 
+    fn variant_details(
+        &self,
+        variants: &[unica_bsl_types::Signature],
+        label: &str,
+        english: bool,
+    ) -> Option<String> {
+        let mut seen = BTreeSet::new();
+        let details = variants
+            .iter()
+            .map(|variant| self.variant_detail(variant, label, english))
+            .filter(|variant| seen.insert(variant.clone()))
+            .collect::<Vec<_>>();
+        (!details.is_empty()).then(|| details.join("\n"))
+    }
     fn property_detail(&self, property: &unica_bsl_types::Property, label: &str) -> Option<String> {
         let value_types = self.types(
             &property.types,
@@ -951,12 +973,87 @@ pub fn platform_documentation(
     })
 }
 
+/// The platform owner and all distinct syntax variants available for hover.
+pub fn platform_hover_documentation(
+    platform: &PlatformCompletion,
+    method: &CompletionMethod,
+    language: Option<ScriptVariant>,
+) -> Option<(String, MemberDocumentation)> {
+    let owner = method.platform_owner.as_deref()?;
+    let catalog = platform.catalog.as_ref();
+    let applied_owner = method.applied_owner.as_deref();
+    if let Some((catalog, ty)) =
+        catalog.and_then(|catalog| Some((catalog, catalog.type_by_id(owner)?)))
+    {
+        let property = ty.property(&method.name);
+        let entry = ty.method(&method.name);
+        let english_spelling = property
+            .map(|property| property.en.as_str())
+            .or_else(|| entry.map(|entry| entry.en.as_str()))
+            .is_some_and(|english| unica_bsl_parser::symbols::same_name(&method.name, english));
+        let english = language.map_or(english_spelling, |language| {
+            language == ScriptVariant::English
+        });
+        let owner_name = if (english && !ty.en.is_empty()) || ty.ru.is_empty() {
+            &ty.en
+        } else {
+            &ty.ru
+        };
+        let owner_name = match (owner_name.split_once(".<"), applied_owner) {
+            (Some((prefix, _)), Some(applied)) => format!("{prefix}.{applied}"),
+            _ => owner_name.clone(),
+        };
+        let presentation = PlatformPresentation {
+            catalog,
+            receiver: ty,
+            applied_owner,
+            language,
+        };
+        if let Some(property) = property {
+            return Some((
+                owner_name,
+                MemberDocumentation {
+                    detail: presentation.property_detail(property, &method.name),
+                    description: property.description.clone(),
+                },
+            ));
+        }
+        if let Some(entry) = entry {
+            return Some((
+                owner_name,
+                MemberDocumentation {
+                    detail: presentation.variant_details(
+                        &entry.variants,
+                        &method.name,
+                        english_spelling,
+                    ),
+                    description: entry.description.clone(),
+                },
+            ));
+        }
+    }
+    let name = if language == Some(ScriptVariant::English) {
+        "Global context"
+    } else {
+        "Глобальный контекст"
+    };
+    platform_documentation(
+        catalog,
+        &platform.globals,
+        owner,
+        &method.name,
+        applied_owner,
+        language,
+    )
+    .map(|doc| (name.to_owned(), doc))
+}
+
 /// A hover for an exported manager method, even without platform help.
 fn manager_hover(
     parsed: &ParsedModule<'_>,
     offset: usize,
     sources: &dyn CompletionSources,
-) -> Option<(MemberDocumentation, std::ops::Range<usize>)> {
+) -> Option<(HoverSubject, std::ops::Range<usize>)> {
     let path = parsed.name_path_at(offset)?;
     let [(collection, _), (object, _), (method, range)] = path.segments.as_slice() else {
         return None;
@@ -976,13 +1073,23 @@ fn manager_hover(
     let text = sources.manager_module_text(kind, &declared)?;
     let exported = find_method(&parse(&text).editor_symbols(), method, true)?;
     Some((
-        documented_method(exported, sources.display_language()),
+        HoverSubject::Method {
+            doc: documented_method(exported, sources.display_language()),
+            owner: Some(format!("{kind}.{declared}.Module.Manager")),
+        },
         range.clone(),
     ))
 }
 /// Documentation found in the declaring module or a candidate with its normal resolver.
 pub enum HoverSubject {
-    Method(MemberDocumentation),
+    Method {
+        doc: MemberDocumentation,
+        owner: Option<String>,
+    },
+    Keyword {
+        syntax: &'static str,
+        description: &'static str,
+    },
     Candidate(Box<CompletionItem>),
 }
 
@@ -992,16 +1099,57 @@ pub fn hover_subject(
     sources: &dyn CompletionSources,
 ) -> Option<(HoverSubject, std::ops::Range<usize>)> {
     let parsed = parse(text);
-    if let Some((method, range)) = manager_hover(&parsed, offset, sources) {
-        return Some((HoverSubject::Method(method), range));
+    if let Some(range) = parsed.keyword_at(offset) {
+        let (syntax, description) = crate::keyword_documentation::documentation(
+            &text[range.clone()],
+            sources.display_language(),
+        )?;
+        return Some((
+            HoverSubject::Keyword {
+                syntax,
+                description,
+            },
+            range,
+        ));
+    }
+    if let Some(hover) = manager_hover(&parsed, offset, sources) {
+        return Some(hover);
     }
     let (item, range) = parsed_hover_candidate(&parsed, offset, sources)?;
+    if item.kind == CompletionKind::Class && parsed.follows_new_keyword(range.start) {
+        if let Some((catalog, ty)) = sources
+            .platform_catalog()
+            .and_then(|catalog| Some((catalog, catalog.type_by_name(&item.label)?)))
+        {
+            let english = unica_bsl_parser::symbols::same_name(&item.label, &ty.en);
+            let presentation = PlatformPresentation {
+                catalog,
+                receiver: ty,
+                applied_owner: None,
+                language: sources.display_language(),
+            };
+            if let Some(detail) =
+                presentation.variant_details(&ty.constructors, &item.label, english)
+            {
+                return Some((
+                    HoverSubject::Method {
+                        doc: MemberDocumentation {
+                            detail: Some(detail),
+                            description: None,
+                        },
+                        owner: Some(item.label),
+                    },
+                    range,
+                ));
+            }
+        }
+    }
     if let Some(doc) = item
         .method
         .as_ref()
         .and_then(|method| local_return_documentation(&parsed, method, sources))
     {
-        return Some((HoverSubject::Method(doc), range));
+        return Some((HoverSubject::Method { doc, owner: None }, range));
     }
     Some((HoverSubject::Candidate(Box::new(item)), range))
 }

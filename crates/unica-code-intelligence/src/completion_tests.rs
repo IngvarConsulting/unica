@@ -974,10 +974,17 @@ fn constructor_signature_help_preserves_bilingual_overloads_and_selects_by_argum
             id: "structure".into(),
             ru: "Структура".into(),
             en: "Structure".into(),
-            constructors: vec![short, long],
+            constructors: vec![short.clone(), long.clone()],
             enum_values: Vec::new(),
             properties: Vec::new(),
-            methods: Vec::new(),
+            methods: vec![unica_bsl_types::Method {
+                ru: "Заполнить".into(),
+                en: "Fill".into(),
+                description: Some("Описание метода.".into()),
+                variants: vec![short, long],
+                contexts: Vec::new(),
+                server_call: false,
+            }],
             events: Vec::new(),
             collection_element: Vec::new(),
             contexts: Vec::new(),
@@ -1011,7 +1018,54 @@ fn constructor_signature_help_preserves_bilingual_overloads_and_selects_by_argum
         );
         assert_eq!(help.active_signature, 1);
         assert_eq!(help.active_parameter, 1);
+
+        let (owner, member) = match language {
+            ScriptVariant::Russian => ("Структура", "Заполнить"),
+            ScriptVariant::English => ("Structure", "Fill"),
+        };
+        let offset = source.find(owner).unwrap() + 1;
+        let (HoverSubject::Method { doc, owner: found }, _) =
+            hover_subject(source, offset, &sources).unwrap()
+        else {
+            panic!("expected the platform constructor");
+        };
+        assert_eq!(found.as_deref(), Some(owner));
+        assert_eq!(doc.detail.as_deref(), Some(expected.join("\n").as_str()));
+
+        let platform = PlatformCompletion {
+            catalog: sources.catalog.clone(),
+            globals: Vec::new(),
+        };
+        let (found, doc) = platform_hover_documentation(
+            &platform,
+            &CompletionMethod {
+                name: member.into(),
+                common_module: None,
+                platform_owner: Some("structure".into()),
+                applied_owner: None,
+            },
+            Some(language),
+        )
+        .unwrap();
+        assert_eq!(found, owner);
+        assert_eq!(doc.detail, Some(expected.join("\n").replace(owner, member)));
+        assert_eq!(doc.description.as_deref(), Some("Описание метода."));
     }
+}
+
+#[test]
+fn english_keyword_hover_uses_the_short_language_help() {
+    let source = "Function Answer()\n    Return 42;\nEndFunction";
+    let start = source.find("Return").unwrap();
+    let (subject, range) = hover_subject(source, start + 1, &sources()).unwrap();
+    assert!(matches!(
+        subject,
+        HoverSubject::Keyword {
+            syntax: "Return [Expression]",
+            description: "Exits the method and returns a value from a function.",
+        }
+    ));
+    assert_eq!(&source[range], "Return");
 }
 
 #[test]

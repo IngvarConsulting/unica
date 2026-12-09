@@ -1754,3 +1754,88 @@ fn catalog_workspace() -> tempfile::TempDir {
     .unwrap();
     workspace
 }
+
+#[test]
+fn hover_shows_the_manager_owner_and_reads_the_open_declaration() {
+    let workspace = catalog_workspace();
+    let folder = workspace.path().join("src/Catalogs/Items/Ext");
+    std::fs::create_dir_all(&folder).unwrap();
+    let declaration = "// Цена позиции.\n//\n// Возвращаемое значение:\n//  Число - Цена.\nФункция ЦенаПозиции() Экспорт\n    Возврат 2;\nКонецФункции";
+    let caller = "Процедура Проверить()\n    Сумма = Справочники.Items.ЦенаПозиции();\n    Сообщить(Сумма);\nКонецПроцедуры";
+    std::fs::write(folder.join("ManagerModule.bsl"), declaration).unwrap();
+    std::fs::write(folder.join("ObjectModule.bsl"), caller).unwrap();
+    let state = workspace.path().join(".unica-test-state");
+    std::fs::create_dir_all(&state).unwrap();
+    let _teardown = Teardown(state.clone());
+    let mut editor = Frontend::start(workspace.path(), &state, &["lsp"]);
+    let mut params = initialize_params(workspace.path());
+    params["locale"] = json!("ru");
+    assert!(editor.lsp_request(1, "initialize", params)["result"].is_object());
+    editor.lsp_send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}));
+    let manager = "unica://work/main/Catalog.Items.Module.Manager.Body";
+    let object = "unica://work/main/Catalog.Items.Module.Object.Body";
+    for (uri, text) in [(manager, declaration), (object, caller)] {
+        editor.lsp_send(json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"languageId":"bsl","version":1,"text":text}}}));
+    }
+    let mut id = 2;
+    for (version, signature, summary) in [
+        (1, "ЦенаПозиции()", "Цена позиции."),
+        (2, "НоваяЦена(Код)", "Изменённое описание."),
+    ] {
+        if version == 2 {
+            let declaration = declaration
+                .replace("ЦенаПозиции()", signature)
+                .replace("Цена позиции.", summary);
+            let caller = caller.replace("ЦенаПозиции()", "НоваяЦена(1)");
+            for (uri, text) in [(manager, &declaration), (object, &caller)] {
+                editor.lsp_send(json!({
+                    "jsonrpc":"2.0","method":"textDocument/didChange",
+                    "params":{"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":text}]}
+                }));
+            }
+        }
+
+        let declaration =
+            json!({"textDocument":{"uri":manager},"position":{"line":4,"character":9}});
+        let call = json!({"textDocument":{"uri":object},"position":{"line":1,"character":31}});
+        let declared = editor.lsp_request(id, "textDocument/hover", declaration);
+        let used = editor.lsp_request(id + 1, "textDocument/hover", call.clone());
+        let expected = format!(
+            "```bsl\n{signature} Экспорт → Число\n```\n\n`Catalog.Items.Module.Manager`\n\n{summary}\n\nВозвращаемое значение:\n Число - Цена."
+        );
+        assert_eq!(
+            declared["result"]["contents"]["value"], expected,
+            "{declared}"
+        );
+        assert_eq!(used["result"]["contents"]["value"], expected, "{used}");
+
+        let target = editor.lsp_request(id + 2, "textDocument/definition", call);
+        let name = signature.split_once('(').unwrap().0;
+        assert_eq!(
+            target["result"],
+            json!([{"uri":manager,"range":{
+                "start":{"line":4,"character":8},
+                "end":{"line":4,"character":8 + name.encode_utf16().count()}
+            }}]),
+            "{target}"
+        );
+        id += 3;
+    }
+
+    let keyword = editor.lsp_request(
+        id,
+        "textDocument/hover",
+        json!({
+            "textDocument":{"uri":manager},"position":{"line":5,"character":5}
+        }),
+    );
+    assert_eq!(
+        keyword["result"]["contents"]["value"],
+        "```bsl\nВозврат [Выражение]\n```\n\nЗавершает выполнение метода и возвращает значение из функции.",
+        "{keyword}"
+    );
+    id += 1;
+    editor.lsp_request(id, "shutdown", Value::Null);
+    editor.lsp_send(json!({"jsonrpc":"2.0","method":"exit"}));
+    assert_eq!(editor.wait(), Some(0));
+}
