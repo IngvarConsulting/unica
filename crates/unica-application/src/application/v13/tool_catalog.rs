@@ -424,7 +424,7 @@ pub fn catalog_for(release: SurfaceRelease) -> Option<V13Catalog> {
                     description: "Inspect the workspace with no arguments, or read one logical 1C node by address. Collection pages report data.offset and data.total. Root metadata collections keep Configuration.xml registration order. For example, main:Catalog lists catalogs. Each row gives its address (at), kind and name (title). props.synonym is the optional localized name; props.children counts explicitly declared children of all kinds. Zero means none declared; a missing count is unknown. Open the row's at, then the Form branch's returned at to list its forms. For a clipped synonym, follow the address in limits. offset and from start a fresh question; cursor continues its immutable snapshot.",
                     input_schema: schema(
                         json!({
-                            "at": logical_address_with("Qualified logical address: <sourceSet>:<Kind>[.<Name>...]. A node answer lists its operations in can; append .Can.<op> for one operation's argument contract. Omit for the workspace."),
+                            "at": logical_address_with("Qualified logical address: <sourceSet>:<Kind>[.<Name>...]. A source set candidate address returned by resolve reads its kind and paged inventory. A node answer lists its operations in can; append .Can.<op> for one operation's argument contract. Omit for the workspace."),
                             // No schema `default` (#1210): form clients send it, and
                             // limit without at is refused.
                             "limit": {"type": "integer", "minimum": 1, "maximum": 50,
@@ -466,7 +466,7 @@ pub fn catalog_for(release: SurfaceRelease) -> Option<V13Catalog> {
                     input_schema: schema(
                         json!({
                             "at": logical_address_with("Qualified logical address whose source location is needed."),
-                            "path": {"type": "string", "description": "Path to a source file or object directory, absolute or relative to the workspace root."},
+                            "path": {"type": "string", "description": "Path to a source file, object directory or undeclared source set inside the workspace. For a source set candidate, pass the returned data.at to view."},
                             "paths": {
                                 "type": "array",
                                 "minItems": 1,

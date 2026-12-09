@@ -110,10 +110,13 @@ struct LocatedSource {
     external_binding: Option<unica_source_designer::external_artifact::ExternalArtifactBinding>,
 }
 
+pub(super) mod candidate;
+
 /// Canonical v0.13 service installed by the production v3 daemon composition.
 /// Each public name has a useful closed mode; unfinished variants fail with a
 /// typed `unsupported_*` result rather than pretending an engine is missing.
 pub(crate) struct CanonicalV13ReadService {
+    candidates: Arc<candidate::CandidateRegistry>,
     cursors: Arc<ViewCursorStore>,
     search_cursors: Arc<SearchCursorStore>,
     diff: Arc<DiffHandler>,
@@ -146,6 +149,7 @@ pub(crate) fn product_view_cursors() -> ViewCursorStore {
 impl Default for CanonicalV13ReadService {
     fn default() -> Self {
         Self {
+            candidates: Default::default(),
             cursors: Arc::new(product_view_cursors()),
             search_cursors: Arc::new(SearchCursorStore::default()),
             diff: Arc::new(DiffHandler::default()),
@@ -166,6 +170,10 @@ impl Default for CanonicalV13ReadService {
 }
 
 impl CanonicalInvocationService for CanonicalV13ReadService {
+    fn candidate_registry(&self) -> Option<Arc<candidate::CandidateRegistry>> {
+        Some(Arc::clone(&self.candidates))
+    }
+
     fn check_snapshots(&self) -> Option<Arc<ViewCursorStore>> {
         Some(Arc::clone(&self.cursors))
     }

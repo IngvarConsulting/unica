@@ -1326,7 +1326,7 @@ impl V5CanonicalInvocationRuntime {
         let runtime_service = self.runtime_service.clone();
         #[cfg(not(test))]
         let runtime_service = None;
-        let invocation = bind_workspace_invocation_cancellable(
+        let invocation = match bind_workspace_invocation_cancellable(
             &request,
             &self.workspace_actors,
             ActorInvocationResources::new(
@@ -1335,10 +1335,48 @@ impl V5CanonicalInvocationRuntime {
                 Arc::clone(&self.runtime_resources),
                 runtime_service,
             ),
-            response_deadline,
+            response_deadline.clone(),
             admission_cancellation,
-        )
-        .map_err(|error| reject_workspace_admission(&request, error))?;
+        ) {
+            Ok(invocation) => invocation,
+            Err(WorkspaceAdmissionError::Unadmitted {
+                workspace_root,
+                cause: UnadmittedCause::Uninitialized,
+            }) => {
+                use super::v13_workspace_bootstrap::{FirstCandidate, PreparedWorkspaceInspection};
+                let refusal = reject_workspace_admission(
+                    &request,
+                    WorkspaceAdmissionError::Unadmitted {
+                        workspace_root: workspace_root.clone(),
+                        cause: UnadmittedCause::Uninitialized,
+                    },
+                );
+                let Some(candidate) = FirstCandidate::from_request(&request) else {
+                    return Err(refusal);
+                };
+                let Some(registry) = self.service.candidate_registry() else {
+                    return Err(refusal);
+                };
+                let unavailable = match refusal {
+                    V5CanonicalPrepareError::Rejected(result)
+                    | V5CanonicalPrepareError::Direct(result) => result,
+                    other => return Err(other),
+                };
+                let inspection = PreparedWorkspaceInspection::first_candidate(
+                    &workspace_root,
+                    candidate,
+                    response_deadline,
+                    registry,
+                    Arc::clone(&self.check_snapshots),
+                    unavailable,
+                )
+                .map_err(V5CanonicalPrepareError::Rejected)?;
+                return Ok(V5ActorBoundCanonicalInvocation(
+                    ActorBoundCanonicalInvocationState::WorkspaceInspection { inspection },
+                ));
+            }
+            Err(error) => return Err(reject_workspace_admission(&request, error)),
+        };
         Ok(V5ActorBoundCanonicalInvocation(
             ActorBoundCanonicalInvocationState::Workspace {
                 invocation: Box::new(invocation),

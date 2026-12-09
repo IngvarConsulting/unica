@@ -68,12 +68,56 @@ enum RootQuestion {
     Verdict,
 }
 
+pub(super) enum FirstCandidate {
+    Resolve(String),
+    View {
+        at: String,
+        arguments: Map<String, Value>,
+    },
+}
+
+impl FirstCandidate {
+    pub(super) fn from_request(request: &InvocationRequest) -> Option<Self> {
+        let args = request.arguments();
+        match request.tool() {
+            ToolIdentity::Resolve if args.len() == 1 => {
+                let path = args.get("path")?.as_str()?.trim();
+                (!path.is_empty()).then(|| Self::Resolve(path.to_owned()))
+            }
+            ToolIdentity::View => {
+                let at = args.get("at")?.as_str()?;
+                super::v13_service::candidate::is_candidate_address(at).then(|| Self::View {
+                    at: at.to_owned(),
+                    arguments: args.clone(),
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
 pub(super) struct PreparedWorkspaceInspection {
+    response_deadline: InvocationResponseDeadline,
+    workspace_identity_hash: SafeIdentityHash,
+    inspection: WorkspaceInspection,
+}
+
+enum WorkspaceInspection {
+    Root(RootWorkspaceInspection),
+    FirstCandidate {
+        root: PathBuf,
+        request: FirstCandidate,
+        registry: Arc<super::v13_service::candidate::CandidateRegistry>,
+        pages: Arc<ViewCursorStore>,
+        unavailable: Box<DomainResult>,
+    },
+}
+
+struct RootWorkspaceInspection {
     context: WorkspaceContext,
     requested_directory: String,
     origin: Option<unica_bootstrap::WorkspaceOrigin>,
     question: RootQuestion,
-    response_deadline: InvocationResponseDeadline,
     workspace_identity_hash: SafeIdentityHash,
     continuation: Option<Arc<Mutex<ResourceContinuation>>>,
     pages: Arc<ViewCursorStore>,
@@ -140,24 +184,25 @@ pub(super) fn prepare(
             )))
         }
     };
-    let mut hasher = Sha256::new();
-    hasher.update(b"unica-v13-workspace-inspection-v1\0");
-    hasher.update(canonical_root.as_os_str().as_encoded_bytes());
+    let workspace_identity_hash = inspection_identity(&canonical_root);
     // A continuation reads the saved verdict and inspects nothing.
     let continuation = (question == RootQuestion::Verdict && cursor.is_none())
         .then(|| continuations.for_workspace(&canonical_root))
         .flatten();
     Preparation::Ready(Arc::new(PreparedWorkspaceInspection {
-        context,
-        requested_directory: request.workspace_hint().to_owned(),
-        origin: request.workspace_origin().cloned(),
-        question,
         response_deadline,
-        workspace_identity_hash: SafeIdentityHash::from_sha256(hasher.finalize().into()),
-        continuation,
-        pages: Arc::clone(pages),
-        limit,
-        cursor,
+        workspace_identity_hash: workspace_identity_hash.clone(),
+        inspection: WorkspaceInspection::Root(RootWorkspaceInspection {
+            context,
+            requested_directory: request.workspace_hint().to_owned(),
+            origin: request.workspace_origin().cloned(),
+            question,
+            workspace_identity_hash,
+            continuation,
+            pages: Arc::clone(pages),
+            limit,
+            cursor,
+        }),
     }))
 }
 
@@ -190,7 +235,37 @@ fn root_check_page(arguments: &Map<String, Value>) -> Result<(usize, Option<Stri
     Ok((limit, cursor))
 }
 
+fn inspection_identity(canonical_root: &std::path::Path) -> SafeIdentityHash {
+    let mut hasher = Sha256::new();
+    hasher.update(b"unica-v13-workspace-inspection-v1\0");
+    hasher.update(canonical_root.as_os_str().as_encoded_bytes());
+    SafeIdentityHash::from_sha256(hasher.finalize().into())
+}
+
 impl PreparedWorkspaceInspection {
+    pub(super) fn first_candidate(
+        root: &std::path::Path,
+        request: FirstCandidate,
+        response_deadline: InvocationResponseDeadline,
+        registry: Arc<super::v13_service::candidate::CandidateRegistry>,
+        pages: Arc<ViewCursorStore>,
+        unavailable: Box<DomainResult>,
+    ) -> Result<Arc<Self>, Box<DomainResult>> {
+        let Ok(canonical_root) = normalize_path_identity(root) else {
+            return Err(unavailable);
+        };
+        Ok(Arc::new(Self {
+            response_deadline,
+            workspace_identity_hash: inspection_identity(&canonical_root),
+            inspection: WorkspaceInspection::FirstCandidate {
+                root: root.to_owned(),
+                request,
+                registry,
+                pages,
+                unavailable,
+            },
+        }))
+    }
     pub(super) fn workspace_identity_hash(&self) -> &SafeIdentityHash {
         &self.workspace_identity_hash
     }
@@ -203,6 +278,43 @@ impl PreparedWorkspaceInspection {
         &self,
         cancellation: CancellationToken,
     ) -> Result<DomainResult, InvocationFailure> {
+        match &self.inspection {
+            WorkspaceInspection::Root(root) => root.execute(cancellation),
+            WorkspaceInspection::FirstCandidate {
+                root,
+                request,
+                registry,
+                pages,
+                unavailable,
+            } => {
+                check_cancellation(&cancellation)?;
+                let workspace = self.workspace_identity_hash.as_str();
+                let answer = match request {
+                    FirstCandidate::Resolve(path) => {
+                        unica_workspace::discovery::lexical_contained_source_root(root, path)
+                            .ok()
+                            .and_then(|directory| {
+                                registry.register_candidate(workspace, &directory, path)
+                            })
+                    }
+                    FirstCandidate::View { at, arguments } => Some(registry.view_candidate(
+                        root,
+                        pages,
+                        workspace,
+                        at,
+                        arguments,
+                        &cancellation,
+                    )),
+                };
+                check_cancellation(&cancellation)?;
+                Ok(answer.unwrap_or_else(|| unavailable.as_ref().clone()))
+            }
+        }
+    }
+}
+
+impl RootWorkspaceInspection {
+    fn execute(&self, cancellation: CancellationToken) -> Result<DomainResult, InvocationFailure> {
         let question = RootCheckQuestion::new(self.workspace_identity_hash.as_str(), self.limit);
         if let Some(cursor) = &self.cursor {
             check_cancellation(&cancellation)?;

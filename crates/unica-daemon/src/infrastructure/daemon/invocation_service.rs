@@ -274,6 +274,7 @@ struct ActorLayoutReadLease {
 
 enum ActorLogicalReadRoute {
     Admitted,
+    SourceSetCandidate,
     Rejected(Box<DomainResult>),
 }
 
@@ -400,6 +401,7 @@ impl ActorBoundInvocation {
                     unica_execution::invocation_store::ToolIdentity::View
                     | unica_execution::invocation_store::ToolIdentity::Resolve => {
                         match self.arguments.get("at").and_then(serde_json::Value::as_str) {
+                            Some(at) if self.tool == unica_execution::invocation_store::ToolIdentity::View && crate::infrastructure::daemon::v13_service::candidate::is_candidate_address(at) => (Vec::new(), ActorLogicalReadRoute::SourceSetCandidate),
                             Some(at) => match QualifiedAddress::parse(at) {
                                 Ok(address) => match self
                                 .read_sources
@@ -1084,7 +1086,7 @@ impl ActorBoundExecution {
             return None;
         };
         match &lease.route {
-            ActorLogicalReadRoute::Admitted => None,
+            ActorLogicalReadRoute::Admitted | ActorLogicalReadRoute::SourceSetCandidate => None,
             ActorLogicalReadRoute::Rejected(result) => Some(result.as_ref().clone()),
         }
     }
@@ -1405,6 +1407,13 @@ pub(crate) trait CanonicalInvocationService: Send + Sync {
         invocation: &ActorBoundExecution,
         cancellation: CancellationToken,
     ) -> Result<DomainResult, InvocationFailure>;
+
+    /// Share candidate addresses with workspace bootstrap before the first source set is declared.
+    fn candidate_registry(
+        &self,
+    ) -> Option<Arc<crate::infrastructure::daemon::v13_service::candidate::CandidateRegistry>> {
+        None
+    }
 
     /// The store that keeps this service's check snapshots. The workspace
     /// verdict saves its pages there too, so one retention budget covers

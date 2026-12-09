@@ -24,6 +24,16 @@ impl CanonicalV13ReadService {
                 "view requires string argument `at`",
             );
         };
+        if candidate::is_candidate_address(at) {
+            return self.candidates.view_candidate(
+                &invocation.workspace_context().workspace_root,
+                &self.cursors,
+                invocation.workspace_identity_hash().as_str(),
+                at,
+                arguments,
+                cancellation,
+            );
+        }
         // `<узел>.Can.<op>` спрашивает контракт одной операции словаря узла:
         // читается сам узел, а ответ — его операция.
         let mut operation = None;
