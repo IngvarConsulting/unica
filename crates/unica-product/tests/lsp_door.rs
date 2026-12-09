@@ -758,6 +758,93 @@ fn completion_form(workspace: &tempfile::TempDir) -> PathBuf {
     forms
 }
 
+#[test]
+fn continue_completion_follows_loop_body_in_both_script_variants() {
+    for (variant, locale, keyword, marked) in [
+        (
+            "Russian",
+            "ru",
+            "Продолжить",
+            "Процедура Проверка()
+    Пока Продол¦жатьРаботу Цикл
+        Для Счетчик = 1 По 2 Цикл
+            Продол¦;
+        КонецЦикла;
+        Если Истина Тогда
+            ~Повтор: Продол¦;
+        КонецЕсли;
+    КонецЦикла;
+КонецПроцедуры
+
+Процедура Рядом()
+    Продол¦;
+КонецПроцедуры",
+        ),
+        (
+            "English",
+            "en",
+            "Continue",
+            "Procedure CheckLoop()
+    While Conti¦nuingWork Do
+        For Counter = 1 To 2 Do
+            Conti¦;
+        EndDo;
+        If True Then
+            ~Retry: Conti¦;
+        EndIf;
+    EndDo;
+EndProcedure
+
+Procedure Neighbor()
+    Conti¦;
+EndProcedure",
+        ),
+    ] {
+        let workspace = catalog_workspace();
+        let src = workspace.path().join("src");
+        let config = src.join("Configuration.xml");
+        let descriptor = std::fs::read_to_string(&config).unwrap().replace(
+            "</Properties>",
+            &format!("<ScriptVariant>{variant}</ScriptVariant></Properties>"),
+        );
+        std::fs::write(config, descriptor).unwrap();
+        let module = src.join("Catalogs/Items/Ext");
+        std::fs::create_dir_all(&module).unwrap();
+        let buffer = marked.replace('¦', "");
+        std::fs::write(module.join("ObjectModule.bsl"), &buffer).unwrap();
+        let state = workspace.path().join(".unica-test-state");
+        std::fs::create_dir_all(&state).unwrap();
+        let _teardown = Teardown(state.clone());
+        let mut editor = Frontend::start(workspace.path(), &state, &["lsp"]);
+        let mut initialize = initialize_params(workspace.path());
+        initialize["locale"] = json!(locale);
+        editor.lsp_request(1, "initialize", initialize);
+        editor.lsp_send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}));
+        let uri = "unica://work/main/Catalog.Items.Module.Object.Body";
+        editor.lsp_send(json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"languageId":"bsl","version":1,"text":buffer}}}));
+        for (line, visible) in [(1, false), (3, true), (6, true), (12, false)] {
+            let prefix = marked.lines().nth(line).unwrap().split_once('¦').unwrap().0;
+            let character = prefix.encode_utf16().count();
+            let reply = editor.lsp_request(
+                line as u64 + 2,
+                "textDocument/completion",
+                json!({"textDocument":{"uri":uri},"position":{"line":line,"character":character}}),
+            );
+            let candidates = reply["result"]["items"]
+                .as_array()
+                .expect("completion list");
+            let item = candidates.iter().find(|item| item["label"] == keyword);
+            assert_eq!(item.is_some(), visible, "{variant}, line {line}: {keyword}");
+            if let Some(item) = item {
+                assert_eq!(item["kind"], 14, "{keyword} must be a keyword");
+            }
+        }
+        editor.lsp_request(20, "shutdown", Value::Null);
+        editor.lsp_send(json!({"jsonrpc":"2.0","method":"exit"}));
+        assert_eq!(editor.wait(), Some(0));
+    }
+}
+
 struct Teardown(PathBuf);
 
 impl Drop for Teardown {

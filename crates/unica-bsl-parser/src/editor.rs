@@ -527,6 +527,57 @@ impl ParsedModule<'_> {
         })
     }
 
+    /// Whether a statement can begin here within the body of a loop.
+    pub fn is_loop_statement_position(&self, offset: usize) -> bool {
+        let Ok(at) = u32::try_from(offset) else {
+            return false;
+        };
+        let root = self.parsed.syntax_node();
+        let previous = root
+            .token_at_offset(at.into())
+            .find(|token| token.text_range().start() < at.into())
+            .and_then(|token| {
+                if token.kind().is_trivia() {
+                    previous_code(token)
+                } else {
+                    Some(token)
+                }
+            });
+        let Some(previous) = previous else {
+            return false;
+        };
+        let label_end = previous.kind() == SyntaxKind::COLON
+            && previous
+                .parent()
+                .is_some_and(|node| node.kind() == SyntaxKind::LABEL_STMT);
+        if !label_end
+            && !matches!(
+                previous.kind(),
+                SyntaxKind::KW_DO
+                    | SyntaxKind::KW_THEN
+                    | SyntaxKind::KW_ELSE
+                    | SyntaxKind::KW_TRY
+                    | SyntaxKind::KW_EXCEPT
+                    | SyntaxKind::SEMICOLON
+            )
+        {
+            return false;
+        }
+        previous
+            .parent()
+            .into_iter()
+            .flat_map(|node| node.ancestors())
+            .any(|node| {
+                matches!(
+                    node.kind(),
+                    SyntaxKind::WHILE_STMT | SyntaxKind::FOR_STMT | SyntaxKind::FOR_EACH_STMT
+                ) && direct_token(&node, SyntaxKind::KW_DO)
+                    .is_some_and(|token| token.text_range().end() <= at.into())
+                    && direct_token(&node, SyntaxKind::KW_END_DO)
+                        .is_none_or(|token| token.text_range().start() >= at.into())
+            })
+    }
+
     /// The function terminator matching a prefix at the start of a statement line.
     pub fn function_end(&self, prefix: Range<usize>) -> Option<FunctionEnd<'_>> {
         let typed = self.source.get(prefix.clone())?;
