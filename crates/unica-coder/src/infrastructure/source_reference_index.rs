@@ -382,20 +382,6 @@ struct RemovalTarget {
 struct Selection {
     paths: BTreeSet<PathBuf>,
     digests: BTreeMap<PathBuf, Option<[u8; 32]>>,
-    unobserved: Vec<UnobservedInput>,
-}
-
-impl Selection {
-    fn guards_directory(&self, path: &Path) -> bool {
-        self.unobserved.iter().any(|input| match input {
-            UnobservedInput::Directory(directory) => path.starts_with(directory),
-            UnobservedInput::File(_) => false,
-        })
-    }
-
-    fn guards_file(&self, path: &Path) -> bool {
-        self.paths.contains(path) || self.guards_directory(path)
-    }
 }
 
 impl SourceReferenceIndex {
@@ -471,20 +457,28 @@ impl SourceReferenceIndex {
                 .collect::<BTreeSet<_>>();
             let digests = paths
                 .iter()
-                .map(|path| (path.clone(), cache.index.0.observed_digest(path)))
+                .cloned()
+                .chain(std::iter::once(PathBuf::from("Configuration.xml")))
+                .chain(
+                    paths
+                        .iter()
+                        .filter_map(|path| {
+                            unica_metadata_designer::remove::subsystem_parent_descriptors(path)
+                        })
+                        .flatten(),
+                )
+                .map(|path| {
+                    let digest = cache.index.0.observed_digest(&path);
+                    (path, digest)
+                })
                 .collect();
-            Ok(Some(Selection {
-                paths,
-                digests,
-                unobserved: unobserved
-                    .into_iter()
-                    .filter(|entry| match entry {
-                        UnobservedInput::File(path) | UnobservedInput::Directory(path) => {
-                            outside_owner(path)
-                        }
-                    })
-                    .collect(),
-            }))
+            if unobserved.iter().any(|input| match input {
+                UnobservedInput::File(path) => is_reference_input(path) && outside_owner(path),
+                UnobservedInput::Directory(path) => outside_owner(path),
+            }) {
+                return Ok(None);
+            }
+            Ok(Some(Selection { paths, digests }))
         })
     }
 
@@ -536,21 +530,6 @@ impl SourceReferenceIndex {
             return Ok(None);
         };
         selection.paths.insert(PathBuf::from("Configuration.xml"));
-        for input in &selection.unobserved {
-            match input {
-                UnobservedInput::File(path) => {
-                    selection.paths.insert(path.clone());
-                }
-                UnobservedInput::Directory(path) => {
-                    selection.paths.extend(
-                        staged
-                            .enumerate_tree(path)?
-                            .into_iter()
-                            .filter(|p| is_reference_input(p)),
-                    );
-                }
-            }
-        }
         let mut hash = Sha256::new();
         hash.update(b"metadata-reference-projection-v1");
         hash.update((layout.tag.len() as u64).to_be_bytes());
@@ -620,15 +599,7 @@ impl ReferenceProjection for RemovalProjection {
                 None,
             )?
             .ok_or_else(stale)?;
-        if current
-            .paths
-            .iter()
-            .any(|path| !self.selection.guards_file(path))
-            || current.unobserved.iter().any(|input| match input {
-                UnobservedInput::File(path) => !self.selection.guards_file(path),
-                UnobservedInput::Directory(path) => !self.selection.guards_directory(path),
-            })
-        {
+        if !current.paths.is_subset(&self.selection.paths) {
             return Err(stale());
         }
         Ok(())

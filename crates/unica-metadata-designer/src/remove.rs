@@ -86,7 +86,7 @@ pub(crate) const SUBSYSTEM_CONTENT: &[CompositionRule] = &[CompositionRule {
 }];
 
 /// The layout of a subsystem descriptor also identifies the descriptors of its parents.
-pub(crate) fn subsystem_parent_descriptors(relative: &Path) -> Option<Vec<PathBuf>> {
+pub fn subsystem_parent_descriptors(relative: &Path) -> Option<Vec<PathBuf>> {
     if !relative
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("xml"))
