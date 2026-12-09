@@ -1311,6 +1311,20 @@ impl ParsedApplyOperation {
     fn same_family(&self, other: &Self) -> bool {
         std::mem::discriminant(self) == std::mem::discriminant(other)
     }
+
+    fn removal_target(
+        &self,
+    ) -> Option<(&'static unica_source_designer::layout::MetadataLayout, &str)> {
+        let Self::Metadata(operation) = self else {
+            return None;
+        };
+        match &operation.operation().kind {
+            unica_metadata_designer::decode::MetadataPlanKind::Remove { layout, name, .. } => {
+                Some((*layout, name))
+            }
+            _ => None,
+        }
+    }
 }
 
 fn batch_effects_as_provisional(
@@ -2164,17 +2178,11 @@ fn plan_apply(
         .staged_state()
         .map_err(|error| ApplyPlanError::staging(error, "ops"))?;
     let (deadline, cancellation) = staged.provider_context();
-    let standalone_removal = match parsed.as_slice() {
-        [ParsedApplyOperation::Metadata(single)] => match &single.operation().kind {
-            unica_metadata_designer::decode::MetadataPlanKind::Remove { layout, name, .. } => {
-                Some((*layout, name.clone()))
-            }
-            _ => None,
-        },
-        _ => None,
-    };
     let stage_error = |error| ApplyPlanError::staging(error, "object.remove");
-    let snapshot = if standalone_removal.is_some() {
+    let snapshot = if parsed
+        .iter()
+        .any(|operation| operation.removal_target().is_some())
+    {
         GitSourceSnapshot::capture(binding, &cancellation, deadline).map_err(|error| {
             ApplyPlanError::new(ApplyPlanErrorKind::ProviderUnavailable, error.to_string())
                 .at_path("object.remove")
@@ -2183,8 +2191,9 @@ fn plan_apply(
         None
     };
     // A set older than the oldest editable compatibility mode is read-only.
+    // Mixed requests keep the working-file admission for their ordinary edits.
     let mut git_gate;
-    let mut gate_source = if let Some(snapshot) = &snapshot {
+    let mut gate_source = if let Some(snapshot) = snapshot.as_ref().filter(|_| parsed.len() == 1) {
         git_gate = GitRemovalProposal::new(&mut staged, snapshot, deadline, &cancellation);
         git_gate.proposal()
     } else {
@@ -2404,11 +2413,21 @@ fn plan_apply(
         if let ParsedApplyOperation::Unsupported(index) = &parsed[cursor] {
             return Err(hidden_apply_family_unimplemented(*index));
         }
-        let end = parsed[cursor..]
-            .iter()
-            .take_while(|operation| operation.same_family(&parsed[cursor]))
-            .count()
-            + cursor;
+        let git_removal = snapshot.as_ref().zip(parsed[cursor].removal_target());
+        // Give just the removal the Git view, then continue on the same
+        // transaction and in the original operation order.
+        let end = if git_removal.is_some() {
+            cursor + 1
+        } else {
+            parsed[cursor..]
+                .iter()
+                .take_while(|operation| {
+                    operation.same_family(&parsed[cursor])
+                        && (snapshot.is_none() || operation.removal_target().is_none())
+                })
+                .count()
+                + cursor
+        };
         match &parsed[cursor] {
             ParsedApplyOperation::Borrow(_) => {
                 for operation in &parsed[cursor..end] {
@@ -2511,9 +2530,12 @@ fn plan_apply(
                 };
                 let source = crate::infrastructure::native_operations::meta::template_source::MetadataPlanningReadAdapter::new(&authority)
                     .with_removal_scan_observer(observe_removal_scan);
-                let planned = if let (Some((layout, name)), Some(snapshot)) =
-                    (standalone_removal.as_ref(), snapshot.as_ref())
-                {
+                let planned = if let Some((snapshot, (layout, name))) = git_removal {
+                    unica_source_designer::registration::require_untouched_staged_state(
+                        &staged.proposal(),
+                        "object.remove",
+                        &format!("ops[{}].args.at", operations[0].index()),
+                    )?;
                     let local_index = GitReferences::default();
                     let index = cache.map_or(&local_index, |cache| &cache.git_references);
                     let candidates = index
