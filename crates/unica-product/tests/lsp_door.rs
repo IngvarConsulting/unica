@@ -116,7 +116,10 @@ fn completing_the_middle_of_a_method_name_preserves_its_argument() {
     std::fs::create_dir_all(&state).unwrap();
     let _teardown = Teardown(state.clone());
     let mut lsp = Frontend::start(workspace.path(), &state, &["lsp"]);
-    let initialized = lsp.lsp_request(1, "initialize", initialize_params(workspace.path()));
+    let mut params = initialize_params(workspace.path());
+    params["capabilities"]["textDocument"]["completion"]["completionItem"]["snippetSupport"] =
+        json!(true);
+    let initialized = lsp.lsp_request(1, "initialize", params);
     assert!(initialized["result"]["capabilities"]["completionProvider"].is_object());
     lsp.lsp_send(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
     let uri = "unica://work/main/Catalog.Items.Module.Object.Body";
@@ -129,36 +132,80 @@ fn completing_the_middle_of_a_method_name_preserves_its_argument() {
     }));
     let start = prefix.encode_utf16().count();
     let end = start + "ценаПозиции".encode_utf16().count();
-    let answer = lsp.lsp_request(
-        2,
-        "textDocument/completion",
-        json!({
-            "textDocument": {"uri": uri},
-            "position": {"line": 4, "character": start + "ценаПо".encode_utf16().count()}
-        }),
-    );
-    let item = answer["result"]["items"]
-        .as_array()
-        .unwrap()
+    let request = |lsp: &mut Frontend, id, character| {
+        lsp.lsp_request(
+            id,
+            "textDocument/completion",
+            json!({
+                "textDocument": {"uri": uri},
+                "position": {"line": 4, "character": character}
+            }),
+        )["result"]["items"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let apply = |items: &[Value], line: &str| {
+        let item = items
+            .iter()
+            .find(|item| item["label"] == "ЦенаПозиции")
+            .unwrap();
+        let edit = &item["textEdit"];
+        assert_eq!(
+            edit["range"],
+            json!({
+                "start": {"line": 4, "character": start},
+                "end": {"line": 4, "character": end}
+            })
+        );
+        let mut edited = line.encode_utf16().collect::<Vec<_>>();
+        edited.splice(start..end, edit["newText"].as_str().unwrap().encode_utf16());
+        String::from_utf16(&edited).unwrap()
+    };
+    for (index, character) in [start, start + "ценаПо".encode_utf16().count(), end]
+        .into_iter()
+        .enumerate()
+    {
+        let items = request(&mut lsp, 2 + index as u64, character);
+        assert_eq!(apply(&items, &line), format!("{prefix}ЦенаПозиции(1));"));
+    }
+    let new_call_line = format!("{prefix}ценаПозиции); // ЦенаПозиции");
+    let updated = source.replace(&line, &new_call_line);
+    lsp.lsp_send(json!({
+        "jsonrpc":"2.0", "method":"textDocument/didChange",
+        "params":{"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":updated}]}
+    }));
+    let items = request(&mut lsp, 5, end);
+    let item = items
         .iter()
         .find(|item| item["label"] == "ЦенаПозиции")
         .unwrap();
-    let edit = &item["textEdit"];
+    assert_eq!(item["insertTextFormat"], 2);
+    assert_eq!(item["kind"], 3);
+    assert_eq!(item["data"]["method"], "ЦенаПозиции");
+    let resolved = lsp.lsp_request(9, "completionItem/resolve", item.clone());
+    for field in ["kind", "insertTextFormat", "textEdit", "data"] {
+        assert_eq!(resolved["result"][field], item[field], "{field}");
+    }
     assert_eq!(
-        edit["range"],
-        json!({
-            "start": {"line": 4, "character": start},
-            "end": {"line": 4, "character": end}
-        })
+        apply(&items, &new_call_line),
+        format!("{prefix}ЦенаПозиции($0)); // ЦенаПозиции")
     );
-    let mut edited = line.encode_utf16().collect::<Vec<_>>();
-    edited.splice(start..end, edit["newText"].as_str().unwrap().encode_utf16());
+    for (id, character) in [(6, end + 8), (7, "    Текст = \"".encode_utf16().count())] {
+        assert!(request(&mut lsp, id, character).is_empty());
+    }
+    let commented_call = format!("{prefix}ценаПозиции // пояснение\n        (1));");
+    let updated = source.replace(&line, &commented_call);
+    lsp.lsp_send(json!({
+        "jsonrpc":"2.0", "method":"textDocument/didChange",
+        "params":{"textDocument":{"uri":uri,"version":3},"contentChanges":[{"text":updated}]}
+    }));
     assert_eq!(
-        String::from_utf16(&edited).unwrap(),
-        format!("{prefix}ЦенаПозиции(1));")
+        apply(&request(&mut lsp, 10, end), &commented_call),
+        format!("{prefix}ЦенаПозиции // пояснение\n        (1));")
     );
     assert_eq!(
-        lsp.lsp_request(3, "shutdown", Value::Null)["result"],
+        lsp.lsp_request(8, "shutdown", Value::Null)["result"],
         Value::Null
     );
     lsp.lsp_send(json!({"jsonrpc": "2.0", "method": "exit"}));
@@ -415,7 +462,7 @@ fn completion_keeps_foreign_exports_and_alternate_platform_names_selectable() {
         previous = sort;
         assert_eq!(
             item["textEdit"],
-            json!({"range":{"start":{"line":1,"character":6},"end":{"line":1,"character":10}},"newText":name})
+            json!({"range":{"start":{"line":1,"character":6},"end":{"line":1,"character":10}},"newText":format!("{name}()")})
         );
     }
 

@@ -1187,6 +1187,13 @@ fn completion_answer(
         start: point(completion.replaces.start),
         end: point(completion.replaces.end),
     };
+    let mut following = asked.text[completion.replaces.end..].trim_start();
+    while let Some(comment) = following.strip_prefix("//") {
+        following = comment
+            .split_once(['\r', '\n'])
+            .map_or("", |(_, rest)| rest.trim_start());
+    }
+    let has_arguments = following.starts_with('(');
     let mut items = completion
         .items
         .into_iter()
@@ -1224,10 +1231,21 @@ fn completion_answer(
                         end: point(edit.replaces.end),
                     },
                     new_text: edit.new_text,
+                    snippet_text: None,
                 },
+                None if !has_arguments
+                    && matches!(item.kind, CompletionKind::Method | CompletionKind::Function) =>
+                {
+                    V5LspTextEdit {
+                        range: replaces,
+                        new_text: format!("{}()", item.label),
+                        snippet_text: Some(format!("{}($0)", item.label)),
+                    }
+                }
                 None => V5LspTextEdit {
                     range: replaces,
                     new_text: item.label.clone(),
+                    snippet_text: None,
                 },
             }),
             data: item.method.map(|method| V5LspCompletionData {

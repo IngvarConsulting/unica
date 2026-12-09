@@ -1300,6 +1300,7 @@ impl LspHost for HeldHost {
                                 },
                             },
                             new_text: "Свойство".into(),
+                            snippet_text: None,
                         }),
                         data: None,
                     });
@@ -1324,6 +1325,7 @@ impl LspHost for HeldHost {
                             },
                         },
                         new_text: "Если ${1:Условие} Тогда\r\n\t\t$0\r\n\tКонецЕсли;".into(),
+                        snippet_text: None,
                     }),
                     data: None,
                 });
