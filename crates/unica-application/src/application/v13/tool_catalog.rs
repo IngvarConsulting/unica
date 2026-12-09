@@ -484,13 +484,13 @@ pub fn catalog_for(release: SurfaceRelease) -> Option<V13Catalog> {
                         "query": {"type": "string", "description": "Literal BSL text, symbol, or metadata name to search for."},
                         "at": logical_address_with("Qualified address of a named top-level metadata object for the references corpus."),
                         "match": {"type":"string","enum":["nameContains"],"description":"For names: match a case-insensitive substring of the metadata name only."},
-                        "corpus": {"type": "string", "enum": ["text", "names", "references"], "description": "Where to search: `text` matches BSL module content and answers scope, line, column, snippet and the proven module address at; a hit without one carries unaddressed and fileId instead; `names` matches metadata names and synonyms and answers at, kind and title; `references` uses at and answers the referrer address, search area and property or line. Defaults to `text`.", "default": "text"},
+                        "corpus": {"type": "string", "enum": ["text", "names", "references"], "description": "Where to search: `text` matches BSL module content and answers scope, line, column, snippet and the proven module address at; a hit without one carries unaddressed and fileId instead; `names` matches metadata names and synonyms and answers at, kind and title; `references` uses at and answers the referrer address, search area and property or line. Defaults to `text`."},
                         "kind": {"type": "string", "description": "`names` corpus only: narrow the search to one logical node kind."},
                         "role": {"type": "string", "enum": ["symbol", "semantic"], "description": "`text` corpus only: which provider answers. `symbol` uses the symbol index, `semantic` matches by meaning. Omit for the literal search, which pages to the last match; its first page adds `data.totals`, the exact matches and files by kind and the leading modules."},
                         "scope": logical_subtree_address(),
-                        "regex": {"type": "boolean", "description": "Literal search without a role: match a regular expression instead of the literal text.", "default": false},
+                        "regex": {"type": "boolean", "description": "Literal search without a role: match a regular expression instead of the literal text."},
                         "ignoreCase": {"type": "boolean", "description": "Literal search without a role: ignore letter case. Omit to match case."},
-                        "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20,
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 50,
                             "description": "Maximum matches per page, from 1 to 50. `symbol` and `semantic` may stop after their first 200 retrieved matches and mark the search incomplete."},
                         "cursor": cursor("Continue a previous search page. Bound to the question, source sets and page limit. Text search reads live sources; indexed providers report freshness and the build generation when known."),
                     })),
@@ -996,12 +996,9 @@ mod tests {
         );
     }
 
-    /// Свод объявлен закрытым набором и по умолчанию текстовый: третий свод
-    /// нельзя добавить молча, а существующий вызов без `corpus` обязан
-    /// остаться текстовым поиском, каким он был.
     /// rule: INV.WIRE.SEARCH-CORPUS
     #[test]
-    fn search_publishes_exactly_two_corpora_and_defaults_to_text() {
+    fn search_publishes_three_corpora_and_requires_the_matching_input() {
         let catalog = catalog_for(SurfaceRelease::V13).expect("canonical catalog");
         let corpus = input_field(&catalog.tools, "search", "corpus");
         assert_eq!(corpus["type"], "string");
@@ -1009,7 +1006,6 @@ mod tests {
             corpus["enum"],
             serde_json::json!(["text", "names", "references"])
         );
-        assert_eq!(corpus["default"], "text");
         let schema = &contract(&catalog.tools, "search").input_schema;
         assert_eq!(schema["then"]["required"], json!(["at"]));
         assert_eq!(schema["else"]["required"], json!(["query"]));
@@ -1170,10 +1166,9 @@ mod tests {
         );
         assert_eq!(input_field(&catalog.tools, "docs", "limit")["default"], 20);
         assert_eq!(input_field(&catalog.tools, "docs", "limit")["maximum"], 50);
-        assert_eq!(
-            input_field(&catalog.tools, "search", "limit")["default"],
-            20
-        );
+        assert!(input_field(&catalog.tools, "search", "limit")
+            .get("default")
+            .is_none());
         assert_eq!(
             input_field(&catalog.tools, "search", "limit")["maximum"],
             50
@@ -1188,10 +1183,9 @@ mod tests {
             input_field(&catalog.tools, "search", "regex")["type"],
             "boolean"
         );
-        assert_eq!(
-            input_field(&catalog.tools, "search", "regex")["default"],
-            false
-        );
+        assert!(input_field(&catalog.tools, "search", "regex")
+            .get("default")
+            .is_none());
 
         let apply = contract(&catalog.tools, "apply");
         assert_eq!(apply.input_schema["properties"]["ops"]["type"], "array");

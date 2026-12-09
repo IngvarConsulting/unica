@@ -369,13 +369,15 @@ mod tests {
         let file = ext.join("Form.xml");
         fs::create_dir_all(&ext).unwrap();
         fs::write(&file, b"before").unwrap();
-        let mut guard = WindowsChangeGuard::new(4).unwrap();
-        let ids = [
-            arm(&mut guard, &File::open(&file).unwrap()),
-            arm(&mut guard, &directory(&ext)),
-            arm(&mut guard, &directory(&parent)),
-            arm(&mut guard, &directory(&root)),
+        // Finish opening the fixture before any lease is armed.
+        let sources = [
+            File::open(&file).unwrap(),
+            directory(&ext),
+            directory(&parent),
+            directory(&root),
         ];
+        let mut guard = WindowsChangeGuard::new(sources.len()).unwrap();
+        let ids = sources.map(|source| arm(&mut guard, &source));
         let initial = guard.checkpoint(&ids);
         assert!(initial.is_empty(), "{initial:?}");
         let renamed = root.join("Renamed");
