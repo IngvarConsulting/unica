@@ -201,65 +201,38 @@ fn canonical_type_contents(node: Node<'_, '_>) -> Result<(String, Vec<String>), 
 /// Type identities used for completion. Storage qualifiers do not change BSL types.
 pub(crate) fn completion_attribute_type(attribute: Node<'_, '_>) -> Option<String> {
     let ty = child(attribute, "Type").ok()?;
-    if ty.descendants().filter(Node::is_text).any(|text| {
-        let value = text.text().unwrap_or_default();
-        value.trim() != value.trim_matches([' ', '\t', '\r', '\n'])
-    }) {
-        return None;
-    }
     if ty.attributes().len() != 0 || !unica_xml_format::read::direct_text(ty).trim().is_empty() {
         return None;
     }
-    let mut members = String::new();
-    for child in ty.children().filter(Node::is_element) {
-        if child.tag_name().namespace() != Some(CORE) {
+    let mut names = Vec::new();
+    for member in ty.children().filter(Node::is_element) {
+        if member.tag_name().namespace() != Some(CORE) {
             return None;
         }
-        match child.tag_name().name() {
-            "Type" | "TypeSet" => members.push_str(&canonical_node(child).ok()?),
-            "NumberQualifiers" | "StringQualifiers" | "DateQualifiers" => {}
+        match member.tag_name().name() {
+            "NumberQualifiers" | "StringQualifiers" | "DateQualifiers" => continue,
+            "Type" | "TypeSet" => {}
             _ => return None,
         }
-    }
-    if members.is_empty() {
-        return None;
-    }
-    let normalized = with_namespaces(&format!("<Type>{members}</Type>"), None);
-    let doc = Document::parse(&normalized).ok()?;
-    let root = doc.root_element();
-    for member in root.children().filter(Node::is_element) {
-        let tag = member.tag_name().name();
-        if matches!(tag, "Type" | "TypeSet") {
-            let name = member.text()?;
-            if let Some(local) = name.strip_prefix("cfg:") {
-                // A configuration QName without a family is not a platform collection.
-                if matches!(local, "ValueTree" | "ValueTable")
-                    || (tag == "TypeSet" && !local.starts_with("DefinedType."))
-                {
-                    return None;
-                }
-            } else if tag == "TypeSet" {
-                return None;
-            }
+        if member.attributes().len() != 0 || member.children().any(|child| child.is_element()) {
+            return None;
         }
+        let qname =
+            canonical_qname(member, member.text()?.trim_matches([' ', '\t', '\r', '\n'])).ok()?;
+        if member.tag_name().name() == "TypeSet" && !qname.starts_with("cfg:DefinedType.") {
+            return None;
+        }
+        let name = match qname.as_str() {
+            "xs:string" => "String",
+            "xs:decimal" => "Number",
+            "xs:boolean" => "Boolean",
+            "xs:dateTime" => "Date",
+            "cfg:ValueTree" | "cfg:ValueTable" => return None,
+            value => crate::codec::form_type_display_name(value),
+        };
+        names.push(name.to_owned());
     }
-    let display = crate::codec::form_format_type(root);
-    if display.is_empty() {
-        return None;
-    }
-    Some(
-        display
-            .split(" | ")
-            .map(|member| match member.split('(').next().unwrap_or(member) {
-                "string" => "String",
-                "decimal" => "Number",
-                "boolean" => "Boolean",
-                "date" | "time" | "dateTime" => "Date",
-                _ => member,
-            })
-            .collect::<Vec<_>>()
-            .join(" | "),
-    )
+    (!names.is_empty()).then(|| names.join(" | "))
 }
 
 fn supported_shape(node: Node<'_, '_>) -> Result<Vec<String>, ColumnTypeError> {

@@ -60,6 +60,8 @@ fn completion_rows_use_the_attribute_bound_to_each_table() {
         <Table name="Untyped" id="5"><DataPath>Missing</DataPath></Table>
         <Table name="Invalid" id="6"><DataPath>Records.Lines</DataPath></Table>
         <Table name="Forged" id="7"><DataPath>Other.Lines</DataPath></Table>
+        <Table name="ForeignTree" id="9"><DataPath>ForeignTreeData</DataPath></Table>
+        <Table name="ForeignSet" id="10"><DataPath>ForeignSetData</DataPath></Table>
         <Table name="Damaged" id="8"><DataPath>DamagedTree</DataPath></Table>
       </ChildItems>
       <Attributes>
@@ -67,6 +69,8 @@ fn completion_rows_use_the_attribute_bound_to_each_table() {
         <Attribute name="Doc" id="2"><Type><v8:Type>md:DocumentObject.Orders</v8:Type></Type></Attribute>
         <Attribute name="Records" id="3"><Type><v8:Type>md:InformationRegisterRecordSet.Prices</v8:Type></Type></Attribute>
         <Attribute name="Other" id="4"><Type><v8:Type>cfg:DocumentObject.Orders</v8:Type></Type></Attribute>
+        <Attribute name="ForeignTreeData" id="6"><Type><v8:Type>cfg:ValueTree</v8:Type></Type></Attribute>
+        <Attribute name="ForeignSetData" id="7"><Type><v8:Type>cfg:InformationRegisterRecordSet.Prices</v8:Type></Type></Attribute>
         <Attribute name="DamagedTree" id="5"><Type><v8:Type>core:ValueTree</v8:Type></Type><Columns/><Columns/></Attribute>
       </Attributes></Form>"#,
     );
@@ -87,7 +91,14 @@ fn completion_rows_use_the_attribute_bound_to_each_table() {
     assert!(
         matches!(row("Prices"), Some(FormRowSource::RecordSet(owner)) if owner.as_str() == "InformationRegister.Prices")
     );
-    for name in ["Nested", "Untyped", "Invalid", "Forged"] {
+    for name in [
+        "Nested",
+        "Untyped",
+        "Invalid",
+        "Forged",
+        "ForeignTree",
+        "ForeignSet",
+    ] {
         assert_eq!(row(name), None, "{name}");
     }
 }
