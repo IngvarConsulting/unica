@@ -7,6 +7,15 @@ use bsl_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 use std::collections::BTreeSet;
 use std::ops::Range;
 
+/// Primitive type established by a literal constructor argument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiteralKind {
+    Number,
+    String,
+    Date,
+    Boolean,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditorSymbolKind {
     Region,
@@ -761,6 +770,48 @@ impl ParsedModule<'_> {
         ))
     }
 
+    /// For the constructor assigned at this byte, the literal names string and
+    /// the following positional value types. Omitted or computed slots stay unknown.
+    pub fn constructor_field_arguments(
+        &self,
+        assignment_offset: usize,
+    ) -> Option<(String, Vec<Option<LiteralKind>>)> {
+        let root = self.parsed.syntax_node();
+        let at = u32::try_from(assignment_offset).ok()?.into();
+        if at >= root.text_range().end() {
+            return None;
+        }
+        let assignment = root
+            .token_at_offset(at)
+            .right_biased()?
+            .parent()?
+            .ancestors()
+            .find(|node| {
+                node.kind() == SyntaxKind::ASSIGN_STMT && node.text_range().start() == at
+            })?;
+        let constructor = assignment_expression(&assignment)?;
+        if constructor.kind() != SyntaxKind::NEW_EXPR {
+            return None;
+        }
+        let names = crate::symbols::first_string_argument(&constructor)?;
+        let arguments = constructor
+            .children()
+            .find(|node| node.kind() == SyntaxKind::ARG_LIST)?;
+        let mut values = Vec::new();
+        for element in arguments.children_with_tokens() {
+            match element.kind() {
+                SyntaxKind::COMMA => values.push(None),
+                SyntaxKind::EXPR => {
+                    if let Some(slot) = values.last_mut() {
+                        *slot = literal_kind(&element.into_node()?);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Some((names, values))
+    }
+
     /// First visible rebinding after a value was captured by another variable.
     pub fn visible_rebinding_after(
         &self,
@@ -806,7 +857,7 @@ impl ParsedModule<'_> {
         )
     }
 
-    fn enclosing_method(&self, offset: usize) -> Option<SyntaxNode> {
+    pub(crate) fn enclosing_method(&self, offset: usize) -> Option<SyntaxNode> {
         self.method_nodes().find(|method| {
             let range = byte_range(method.text_range());
             range.start <= offset && offset <= range.end
@@ -814,17 +865,38 @@ impl ParsedModule<'_> {
     }
 }
 
-/// `А.Б.В` as `[А, Б, В]`, read backwards from the end of `chain`; `None`
-/// when the last segment is not a name (`Ф()`, `М[0]`, nothing).
-fn constructor_name(assignment: &SyntaxNode) -> Option<String> {
-    let value = assignment
+fn assignment_expression(assignment: &SyntaxNode) -> Option<SyntaxNode> {
+    assignment
         .children()
-        .find(|child| child.kind() == SyntaxKind::EXPR)?;
-    let expression = value
+        .find(|child| child.kind() == SyntaxKind::EXPR)?
+        .descendants()
+        .find(|node| node.kind() != SyntaxKind::EXPR)
+}
+
+fn constructor_name(assignment: &SyntaxNode) -> Option<String> {
+    bsl_syntax::ast_utils::new_expr_type_name_token(&assignment_expression(assignment)?)
+        .map(|token| token.text().to_owned())
+}
+
+fn literal_kind(expression: &SyntaxNode) -> Option<LiteralKind> {
+    let value = expression
         .descendants()
         .find(|node| node.kind() != SyntaxKind::EXPR)?;
-    bsl_syntax::ast_utils::new_expr_type_name_token(&expression)
-        .map(|token| token.text().to_owned())
+    if value.kind() != SyntaxKind::LITERAL {
+        return None;
+    }
+    let kind = value.first_token()?.kind();
+    if kind == SyntaxKind::DATE {
+        Some(LiteralKind::Date)
+    } else if kind.is_number_literal() {
+        Some(LiteralKind::Number)
+    } else if kind.is_string_literal() {
+        Some(LiteralKind::String)
+    } else if kind.is_boolean_literal() {
+        Some(LiteralKind::Boolean)
+    } else {
+        None
+    }
 }
 
 fn previous_code(token: SyntaxToken) -> Option<SyntaxToken> {

@@ -16,6 +16,60 @@ fn form_event_projections(
 }
 
 impl<'a> LogicalViewReadAuthority<'a> {
+    /// Metadata source of the automatic dynamic list displayed by the table.
+    pub fn completion_list_source(
+        &self,
+        module: &QualifiedAddress,
+        table: &str,
+    ) -> Result<Option<MetadataAddress>, ViewError> {
+        let form = module.prefix(module.segments().len() - 1);
+        let target = MetadataAddress::parse_logical(&form.logical_path()).map_err(|error| {
+            ViewError::detailed(RefusalDetail::SourceUnreadable, error.to_string())
+        })?;
+        let admitted = self.snapshot(&form)?;
+        self.verify_registered_owner(&target, &admitted)?;
+        let data = self.form_data(&target, &admitted)?;
+        let table = table.to_lowercase();
+        let mut pending: Vec<_> = data.elements.iter().collect();
+        let mut matches = Vec::new();
+        while let Some(item) = pending.pop() {
+            if item.name.to_lowercase() == table {
+                matches.push(item);
+            }
+            pending.extend(&item.children);
+        }
+        let [item] = matches.as_slice() else {
+            return Ok(None);
+        };
+        if item.event_kind != Some(unica_forms::events::FormElementKind::Table) {
+            return Ok(None);
+        }
+        let Some(path) = &item.data_path else {
+            return Ok(None);
+        };
+        let path = path.to_lowercase();
+        let mut attributes = data
+            .attributes
+            .iter()
+            .filter(|attr| attr.name.to_lowercase() == path);
+        let Some(attribute) = attributes.next() else {
+            return Ok(None);
+        };
+        if attributes.next().is_some() {
+            return Ok(None);
+        }
+        let Some(settings) = &attribute.dynamic_list else {
+            return Ok(None);
+        };
+        if settings.manual_query == Some(true) || !settings.limits.is_empty() {
+            return Ok(None);
+        }
+        Ok(settings
+            .main_table
+            .as_deref()
+            .and_then(|table| MetadataAddress::parse_logical(table).ok()))
+    }
+
     pub(super) fn form_method_bindings(
         &self,
         module_at: &QualifiedAddress,

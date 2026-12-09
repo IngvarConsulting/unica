@@ -405,6 +405,45 @@ impl CompletionSources for SessionSources<'_> {
             .collect()
     }
 
+    fn dynamic_list_row_fields(&self, table: &str) -> Vec<(String, Option<String>)> {
+        if !self.module.ends_with(".Module.Form") {
+            return Vec::new();
+        }
+        let Ok(module) = QualifiedAddress::parse(self.module) else {
+            return Vec::new();
+        };
+        let fields = (|| {
+            let Some(target) = self.view.completion_list_source(&module, table)? else {
+                return Ok(Vec::new());
+            };
+            let Some((kind, name)) = target.as_str().split_once('.') else {
+                return Ok(Vec::new());
+            };
+            if name.contains('.') {
+                return Ok(Vec::new());
+            }
+            let Some(index) = self.registrations() else {
+                return Ok(Vec::new());
+            };
+            let descriptor = if index.contains(kind, name, &|| self.checkpoint())? {
+                self.descriptors.metadata_descriptor(&target)?
+            } else if let Some(bytes) = (self.dependencies.descriptor)(kind, name)? {
+                bytes
+            } else {
+                return Ok(Vec::new());
+            };
+            crate::infrastructure::family_codecs::metadata_read_codec()
+                .dynamic_list_fields(&descriptor, &target)
+                .map_err(|message| {
+                    ViewError::new(unica_refusal::RefusalCode::ProviderUnavailable, message)
+                })
+        })();
+        fields.unwrap_or_else(|_| {
+            self.missed.set(true);
+            Vec::new()
+        })
+    }
+
     fn object_members(&self, kind: &str, name: &str) -> Option<ObjectMembers> {
         let target = MetadataAddress::parse_logical(&format!("{kind}.{name}")).ok()?;
         let registered = self

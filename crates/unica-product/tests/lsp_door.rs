@@ -240,6 +240,61 @@ fn an_unknown_subcommand_fails_at_once_instead_of_starting_mcp() {
     }
 }
 
+#[test]
+fn current_dynamic_list_row_uses_the_bound_table_source() {
+    let workspace = catalog_workspace();
+    let source = workspace.path().join("src");
+    let catalog = source.join("Catalogs/Items.xml");
+    let xml = std::fs::read_to_string(&catalog).unwrap();
+    let owner_attribute = r#"<Attribute uuid="abababab-abab-4bab-8bab-abababababab"><Properties><Name>ForeignField</Name></Properties></Attribute>"#;
+    std::fs::write(
+        &catalog,
+        xml.replace(
+            "<ChildObjects/>",
+            &format!("<ChildObjects><Form>List</Form>{owner_attribute}</ChildObjects>"),
+        ),
+    )
+    .unwrap();
+    let configuration = source.join("Configuration.xml");
+    let xml = std::fs::read_to_string(&configuration).unwrap().replace(
+        "<Catalog>Items</Catalog>",
+        "<Catalog>Items</Catalog><Catalog>Prices</Catalog>",
+    );
+    std::fs::write(configuration, xml).unwrap();
+    let metadata = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Catalog uuid="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"><Properties><Name>Prices</Name><CodeLength>9</CodeLength><DescriptionLength>50</DescriptionLength></Properties><ChildObjects><Attribute uuid="cccccccc-cccc-4ccc-8ccc-cccccccccccc"><Properties><Name>Цена</Name></Properties></Attribute></ChildObjects></Catalog></MetaDataObject>"#;
+    std::fs::write(source.join("Catalogs/Prices.xml"), metadata).unwrap();
+    let forms = source.join("Catalogs/Items/Forms");
+    let form = forms.join("List/Ext");
+    std::fs::create_dir_all(form.join("Form")).unwrap();
+    std::fs::write(forms.join("List.xml"), r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Form uuid="dddddddd-dddd-4ddd-8ddd-dddddddddddd"><Properties><Name>List</Name><FormType>Managed</FormType></Properties></Form></MetaDataObject>"#).unwrap();
+    std::fs::write(form.join("Form.xml"), r#"<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.20"><ChildItems><Table name="ТаблицаЦен" id="1"><DataPath>ДанныеЦен</DataPath></Table></ChildItems><Attributes><Attribute name="ДанныеЦен" id="1"><Type><v8:Type>cfg:DynamicList</v8:Type></Type><Settings xsi:type="DynamicList"><MainTable>Catalog.Prices</MainTable><ManualQuery>false</ManualQuery></Settings></Attribute></Attributes></Form>"#).unwrap();
+    let line = "    Элементы.ТаблицаЦен.ТекущиеДанные.";
+    let text = format!("Процедура Показать()\n{line}\nКонецПроцедуры\n");
+    std::fs::write(form.join("Form/Module.bsl"), &text).unwrap();
+    let state = workspace.path().join(".unica-test-state");
+    std::fs::create_dir_all(&state).unwrap();
+    let _teardown = Teardown(state.clone());
+    let mut editor = Frontend::start(workspace.path(), &state, &["lsp"]);
+    editor.lsp_request(1, "initialize", initialize_params(workspace.path()));
+    editor.lsp_send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}));
+    let uri = "unica://work/main/Catalog.Items.Form.List.Module.Form.Body";
+    editor.lsp_send(json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"languageId":"bsl","version":1,"text":text}}}));
+    let result = editor.lsp_request(2, "textDocument/completion", json!({"textDocument":{"uri":uri},"position":{"line":1,"character":line.encode_utf16().count()}}));
+    let labels: Vec<_> = result["result"]["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("completion response: {result}"))
+        .iter()
+        .filter_map(|item| item["label"].as_str())
+        .collect();
+    for expected in ["Цена", "Наименование", "Код", "Ссылка"] {
+        assert!(labels.contains(&expected), "{expected}: {labels:?}");
+    }
+    assert!(!labels.contains(&"ForeignField"), "{labels:?}");
+    editor.lsp_request(3, "shutdown", Value::Null);
+    editor.lsp_send(json!({"jsonrpc":"2.0","method":"exit"}));
+    assert_eq!(editor.wait(), Some(0));
+}
+
 struct Teardown(PathBuf);
 
 impl Drop for Teardown {

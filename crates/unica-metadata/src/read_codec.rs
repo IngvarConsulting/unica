@@ -280,6 +280,13 @@ pub trait MetadataReadCodec: Send + Sync {
     /// Профиль содержимого формы по её дескриптору.
     fn form_profile(&self, descriptor: &[u8]) -> Result<MetadataChildProfile, String>;
 
+    /// Поля основной таблицы автоматического динамического списка.
+    fn dynamic_list_fields(
+        &self,
+        descriptor: &[u8],
+        target: &MetadataAddress,
+    ) -> Result<Vec<(String, Option<String>)>, String>;
+
     /// Имена реквизитов и табличных частей объекта с реквизитами каждой из
     /// них. Член без имени пропускается.
     fn object_member_names(&self, descriptor: &[u8]) -> Result<ObjectMemberNames, String>;

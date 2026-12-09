@@ -397,6 +397,14 @@ impl MetadataReadCodec for DesignerMetadataReadCodec {
         form_profile(*properties)
     }
 
+    fn dynamic_list_fields(
+        &self,
+        descriptor: &[u8],
+        target: &MetadataAddress,
+    ) -> Result<Vec<(String, Option<String>)>, String> {
+        crate::object_member_names::dynamic_list_fields(descriptor, target)
+    }
+
     fn object_member_names(&self, descriptor: &[u8]) -> Result<ObjectMemberNames, String> {
         crate::object_member_names::read(descriptor)
     }

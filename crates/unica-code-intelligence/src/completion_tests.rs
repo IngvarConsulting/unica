@@ -605,6 +605,76 @@ fn a_comment_ending_in_new_does_not_hide_names_in_scope() {
 }
 
 #[test]
+fn constructor_fields_belong_to_the_assigned_structure() {
+    let text = r#"Процедура Проверить(Имя)
+    Первая = Новый Структура("Цена, Код", 1, "Т");
+    Вторая = New Structure("Артикул", 2);
+    Сообщить(Первая.Цена);
+    Сообщить(Вторая.Артикул);
+    Вторая.Артикул = Имя;
+    Сообщить(Вторая.Артикул);
+    Первая.Вставить("Цена", Имя);
+    Сообщить(Первая.Цена);
+    Первая.Вставить(Имя, 0);
+    Сообщить(Первая.Код);
+    Первая = Новый Структура(Имя, 3);
+    Сообщить(Первая.Цена);
+КонецПроцедуры"#;
+    let sources = sources();
+    for (site, name, own_fields) in [
+        ("Сообщить(Первая.", "Цена", &["Код", "Цена"][..]),
+        ("Сообщить(Вторая.", "Артикул", &["Артикул"][..]),
+    ] {
+        let at = after(text, site);
+        let result = completion(text, at, &sources).unwrap();
+        assert_eq!(labels(&result), own_fields);
+        let (item, range) = hover_candidate(text, at, &sources).unwrap();
+        assert_eq!(item.kind, CompletionKind::Field);
+        assert_eq!(&text[range], name);
+        assert_eq!(item.detail.as_deref(), Some("Число"));
+    }
+    let at = after(text, "Артикул = Имя;\n    Сообщить(Вторая.");
+    let (field, _) = hover_candidate(text, at, &sources).unwrap();
+    assert!(field.detail.is_none());
+    let at = after(text, "Имя);\n    Сообщить(Первая.");
+    let (field, _) = hover_candidate(text, at, &sources).unwrap();
+    assert!(field.detail.is_none());
+    let at = after(text, "Сообщить(Первая.Код") - "Код".len();
+    let (field, _) = hover_candidate(text, at, &sources).unwrap();
+    assert!(field.detail.is_none());
+    let at = text.rfind("Первая.Цена").unwrap() + "Первая.".len();
+    assert!(completion(text, at, &sources).unwrap().items.is_empty());
+}
+
+#[test]
+fn structure_constructor_keeps_types_aligned_with_omitted_arguments() {
+    let text = r#"Procedure Test(Value)
+    Data = New Structure("Missing, Active, Day, Caption, Computed", , True, '20261209', "total", Value + 1);
+    Print(Data.Missing);
+    Print(Data.Active);
+    Print(Data.Day);
+    Print(Data.Caption);
+    Print(Data.Computed);
+EndProcedure"#;
+    let sources = FixtureSources {
+        language: Some(ScriptVariant::English),
+        ..sources()
+    };
+    for (label, detail) in [
+        ("Missing", None),
+        ("Active", Some("Boolean")),
+        ("Day", Some("Date")),
+        ("Caption", Some("String")),
+        ("Computed", None),
+    ] {
+        let at = text.find(&format!("Data.{label}")).unwrap() + "Data.".len();
+        let (item, range) = hover_candidate(text, at, &sources).unwrap();
+        assert_eq!(&text[range], label);
+        assert_eq!(item.detail.as_deref(), detail);
+    }
+}
+
+#[test]
 fn completion_combines_documented_keys_and_prior_structure_insertions() {
     let text = r#"// Параметры:
 //  Заказ - Структура:
