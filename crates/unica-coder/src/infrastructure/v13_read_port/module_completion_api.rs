@@ -10,6 +10,7 @@ use unica_source_contract::read::{FileIdentity, FileStamp};
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct CompletionApiMethod {
+    pub compilation: unica_bindings::projection::CompletionSite,
     pub name: String,
     pub signature: String,
     pub area: Option<MethodArea>,
@@ -251,15 +252,17 @@ impl CompletionModuleApiReader<'_> {
 fn module_api(source: &str) -> CompletionModuleApi {
     fn visit(
         symbols: &[EditorSymbol],
+        contexts: &unica_bindings::projection::CompletionContexts,
         area: Option<MethodArea>,
         methods: &mut Vec<CompletionApiMethod>,
     ) {
         for symbol in symbols {
             if symbol.kind == EditorSymbolKind::Region {
                 let area = MethodArea::from_region_name(&symbol.name).or(area);
-                visit(&symbol.children, area, methods);
+                visit(&symbol.children, contexts, area, methods);
             } else if symbol.is_export {
                 methods.push(CompletionApiMethod {
+                    compilation: contexts.at_offset(symbol.selection_range.start),
                     name: symbol.name.clone(),
                     signature: symbol.signature_label(),
                     area,
@@ -268,8 +271,10 @@ fn module_api(source: &str) -> CompletionModuleApi {
         }
     }
     let mut api = CompletionModuleApi::default();
+    let parsed = parse(source.trim_start_matches('\u{feff}'));
     visit(
-        &parse(source.trim_start_matches('\u{feff}')).editor_symbols(),
+        &parsed.editor_symbols(),
+        &unica_bindings::projection::CompletionContexts::new(&parsed),
         None,
         &mut api.methods,
     );

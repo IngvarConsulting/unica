@@ -7,11 +7,13 @@
 //! [`CompletionSources`]; nothing of an analysis provider is asked.
 
 use std::collections::{BTreeMap, BTreeSet};
+use unica_address::module_routes::ModuleRole;
 use unica_address::source_target::{
     metadata_collection_kind, metadata_collection_names, metadata_kind_has_objects,
     metadata_manager_kinds,
 };
-use unica_bsl::projection::MethodArea;
+use unica_bindings::projection::{CompletionContexts, CompletionSite};
+use unica_bsl::projection::{CommonModuleProperties, MethodArea};
 pub use unica_bsl_parser::TokenClass;
 use unica_bsl_parser::{parse, EditorSymbol, EditorSymbolKind, ParsedModule, ReceiverSegment};
 pub use unica_bsl_types::PlatformCatalog;
@@ -82,6 +84,7 @@ pub enum ApiBoundary {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportedMethod {
+    pub compilation: CompletionSite,
     pub name: String,
     pub signature: String,
     pub area: Option<MethodArea>,
@@ -202,6 +205,15 @@ pub trait CompletionSources {
         names: &[String],
     ) -> Vec<Option<CompletionRecommendation>> {
         vec![None; names.len()]
+    }
+    fn caller_role(&self) -> Option<ModuleRole> {
+        None
+    }
+    fn caller_common_module(&self) -> Option<String> {
+        None
+    }
+    fn common_module_properties(&self, _name: &str) -> Option<CommonModuleProperties> {
+        None
     }
     fn common_module_api(&self, _name: &str) -> Option<CommonModuleApi> {
         None
@@ -356,7 +368,7 @@ fn completion_in(
     } else if let Some(chain) = &site.call_receiver {
         completion_records::called_row_items(parsed, offset, chain, &mut items);
         if let Some(receiver) = typed_chain(parsed, offset, chain, sources, MAX_INFERENCE_DEPTH) {
-            receiver.items(sources, &mut items);
+            receiver.items(parsed, offset, sources, &mut items);
         } else if !chain
             .first()
             .is_some_and(|root| !root.call && manager_kind(&root.name).is_some())
@@ -366,7 +378,7 @@ fn completion_in(
                 module_names: sources.metadata_names("CommonModule"),
             };
             if let Some(module) = resolver.resolve(chain, parsed, offset, MAX_INFERENCE_DEPTH) {
-                common_module_items(sources, &module, &mut items);
+                common_module_items(parsed, offset, sources, &module, &mut items);
             }
         }
     } else {
@@ -995,7 +1007,22 @@ fn names_in_scope(
             None,
         );
     }
+    let visibility = items.exact_name.is_none().then(|| {
+        let contexts = CompletionContexts::new(parsed);
+        let scope = CallerScope::new(sources);
+        let caller = scope.caller(&contexts, offset);
+        (contexts, scope, caller)
+    });
     for method in methods(&parsed.editor_symbols()) {
+        if let Some((contexts, scope, caller)) = &visibility {
+            let declaration = scope.site(contexts.at_offset(method.selection_range.start));
+            if !caller.may_call(
+                &declaration,
+                scope.role.is_none_or(|role| role == ModuleRole::Form),
+            ) {
+                continue;
+            }
+        }
         let kind = if method.kind == EditorSymbolKind::Function {
             CompletionKind::Function
         } else {
@@ -1167,7 +1194,7 @@ fn members_of(
     let [single] = path else {
         if let Some(receiver) = typed_chain(parsed, offset, &chain(), sources, MAX_INFERENCE_DEPTH)
         {
-            receiver.items(sources, items);
+            receiver.items(parsed, offset, sources, items);
         }
         return;
     };
@@ -1181,7 +1208,7 @@ fn members_of(
         return;
     }
     if let Some(receiver) = typed_chain(parsed, offset, &chain(), sources, MAX_INFERENCE_DEPTH) {
-        receiver.items(sources, items);
+        receiver.items(parsed, offset, sources, items);
         return;
     }
     if local_record {
@@ -1194,7 +1221,7 @@ fn members_of(
         };
         if let Some((at, rhs)) = parsed.visible_assigned_receiver(offset, single) {
             if let Some(module) = resolver.resolve(&rhs, parsed, at, MAX_INFERENCE_DEPTH) {
-                common_module_items(sources, &module, items);
+                common_module_items(parsed, offset, sources, &module, items);
                 return;
             }
         }
@@ -1211,7 +1238,7 @@ fn members_of(
         .into_iter()
         .find(|module| module.to_lowercase() == lower);
     if let Some(module) = module {
-        common_module_items(sources, &module, items);
+        common_module_items(parsed, offset, sources, &module, items);
         return;
     }
     if let Some(members) = object_of(parsed, offset, path, sources, MAX_INFERENCE_DEPTH) {
@@ -1453,9 +1480,61 @@ fn platform_items(
     }
 }
 
-fn common_module_items(sources: &dyn CompletionSources, module: &str, items: &mut Items) {
+struct CallerScope {
+    role: Option<ModuleRole>,
+    common: Option<CommonModuleProperties>,
+}
+
+impl CallerScope {
+    fn new(sources: &dyn CompletionSources) -> Self {
+        Self {
+            role: sources.caller_role(),
+            common: sources
+                .caller_common_module()
+                .and_then(|name| sources.common_module_properties(&name)),
+        }
+    }
+
+    fn caller(&self, contexts: &CompletionContexts, offset: usize) -> CompletionSite {
+        let caller = self.site(contexts.caller_at_offset(offset));
+        if caller.is_empty() {
+            return self.site(CompletionSite::unrestricted());
+        }
+        caller
+    }
+
+    fn site(&self, mut site: CompletionSite) -> CompletionSite {
+        if let Some(role) = self.role {
+            site.restrict(role, self.common.as_ref())
+        }
+        site
+    }
+}
+
+fn common_module_items(
+    parsed: &ParsedModule<'_>,
+    offset: usize,
+    sources: &dyn CompletionSources,
+    module: &str,
+    items: &mut Items,
+) {
+    let context = items.exact_name.is_none().then(|| {
+        let caller = CallerScope::new(sources).caller(&CompletionContexts::new(parsed), offset);
+        (caller, sources.common_module_properties(module))
+    });
+    let reachable = |mut site: CompletionSite| {
+        let Some((caller, props)) = &context else {
+            return true;
+        };
+        site.restrict(ModuleRole::Common, props.as_ref());
+        let bridge = props.as_ref().and_then(|p| p.server_call) != Some(false);
+        caller.may_call(&site, bridge)
+    };
     if let Some(api) = sources.common_module_api(module) {
         for method in api.methods {
+            if !reachable(method.compilation) {
+                continue;
+            }
             let recommendation = method_recommendation(method.area, api.boundary);
             items.add(CompletionItem {
                 edit: None,
@@ -1477,9 +1556,13 @@ fn common_module_items(sources: &dyn CompletionSources, module: &str, items: &mu
     let Some(text) = sources.common_module_text(module) else {
         return;
     };
-    for method in methods(&parse(&text).editor_symbols())
+    let parsed_target = parse(&text);
+    let contexts = CompletionContexts::new(&parsed_target);
+    for method in methods(&parsed_target.editor_symbols())
         .into_iter()
-        .filter(|method| method.is_export)
+        .filter(|method| {
+            method.is_export && reachable(contexts.at_offset(method.selection_range.start))
+        })
     {
         items.push(
             &method.name,
