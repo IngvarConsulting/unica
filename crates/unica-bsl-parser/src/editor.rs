@@ -246,7 +246,7 @@ impl ParsedModule<'_> {
             .collect()
     }
 
-    fn method_nodes(&self) -> impl Iterator<Item = SyntaxNode> {
+    pub(crate) fn method_nodes(&self) -> impl Iterator<Item = SyntaxNode> {
         self.parsed.syntax_node().descendants().filter(|node| {
             matches!(
                 node.kind(),
@@ -848,7 +848,7 @@ impl ParsedModule<'_> {
         ))
     }
 
-    /// For the constructor assigned at this byte, the literal names string and
+    /// For the assignment or constructor starting at this byte, the literal names string and
     /// the following positional value types. Omitted or computed slots stay unknown.
     pub fn constructor_field_arguments(
         &self,
@@ -859,15 +859,20 @@ impl ParsedModule<'_> {
         if at >= root.text_range().end() {
             return None;
         }
-        let assignment = root
+        let node = root
             .token_at_offset(at)
             .right_biased()?
             .parent()?
             .ancestors()
             .find(|node| {
-                node.kind() == SyntaxKind::ASSIGN_STMT && node.text_range().start() == at
+                matches!(node.kind(), SyntaxKind::ASSIGN_STMT | SyntaxKind::NEW_EXPR)
+                    && node.text_range().start() == at
             })?;
-        let constructor = assignment_expression(&assignment)?;
+        let constructor = if node.kind() == SyntaxKind::NEW_EXPR {
+            node
+        } else {
+            assignment_expression(&node)?
+        };
         if constructor.kind() != SyntaxKind::NEW_EXPR {
             return None;
         }
@@ -982,7 +987,7 @@ fn previous_code(token: SyntaxToken) -> Option<SyntaxToken> {
         .find(|token| !token.kind().is_trivia())
 }
 
-fn chain_ending_at(mut token: SyntaxToken) -> Option<(usize, Vec<ReceiverSegment>)> {
+pub(crate) fn chain_ending_at(mut token: SyntaxToken) -> Option<(usize, Vec<ReceiverSegment>)> {
     let mut segments = Vec::new();
     loop {
         let mut indices = 0;

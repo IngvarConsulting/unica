@@ -1480,3 +1480,119 @@ fn completion_distinguishes_code_from_its_spelling_in_comments_and_strings() {
     assert_eq!(&text[answer.replaces.clone()], "Метод");
     assert_eq!(labels(&answer), ["Метод"]);
 }
+
+#[test]
+fn documented_structure_return_keeps_nested_field_identity_after_assignment() {
+    let text = r#"// Возвращаемое значение:
+//   Структура:
+//    * Клиент - Структура - данные клиента
+//     ** Код - Строка - код клиента
+Функция Карточка()
+КонецФункции
+Процедура Проверить()
+    Запись = Карточка();
+    Получатель = Запись.Клиент;
+    Другая = Новый Структура("Код, Лишнее", 5, 2);
+    Сообщить(Получатель.Код);
+    Сообщить(Карточка().Клиент.Код);
+    Сообщить(Другая.Код);
+КонецПроцедуры"#;
+    let src = sources();
+    for prefix in ["Сообщить(Получатель.", "Сообщить(Карточка().Клиент."]
+    {
+        let at = after(text, prefix);
+        let completion = completion(text, at, &src).unwrap();
+        assert_eq!(labels(&completion), ["Код"]);
+        let (hover, range) = hover_candidate(text, at, &src).unwrap();
+        assert_eq!(&text[range], "Код");
+        assert_eq!(hover.detail.as_deref(), Some("Строка · код клиента"));
+    }
+    let (other, _) = hover_candidate(text, after(text, "Сообщить(Другая."), &src).unwrap();
+    assert_eq!(other.detail.as_deref(), Some("Число"));
+}
+
+#[test]
+fn structure_alternatives_rank_shared_fields_before_branch_specific_fields() {
+    let text = r#"Procedure Probe(Flag)
+    Other = New Structure("Foreign", 1);
+    If Flag Then
+        Data = New Structure("Id, Price", 1, 100);
+    Else
+        Data = New Structure("Id, Note", 2, "ok");
+    EndIf;
+    Print(Data.Price);
+EndProcedure"#;
+    let at = after(text, "Print(Data.");
+    let answer = completion(text, at, &sources()).unwrap();
+    assert_eq!(labels(&answer), ["Id", "Note", "Price"]);
+    let id = answer.items.iter().find(|i| i.label == "Id").unwrap();
+    let price = answer.items.iter().find(|i| i.label == "Price").unwrap();
+    assert!(id.rank < price.rank);
+    let (hover, _) = hover_candidate(text, at, &sources()).unwrap();
+    assert_eq!(hover.detail, price.detail);
+    assert_eq!(hover.detail.as_deref(), Some("Число · Structure"));
+}
+
+#[test]
+fn local_function_returns_only_its_constructed_structure_fields() {
+    let text = r#"// Возвращаемое значение:
+//   Структура
+Function NewBox()
+    Box = New Structure("Code", 2);
+    Return Box;
+EndFunction
+Procedure Inspect()
+    Unrelated = New Structure("Other", 1);
+    Box = NewBox();
+    Print(Box.Code);
+EndProcedure"#;
+    let offset = after(text, "Print(Box.");
+    let answer = completion(text, offset, &sources()).unwrap();
+    assert_eq!(labels(&answer), ["Code"]);
+    let (hover, _) = hover_candidate(text, offset, &sources()).unwrap();
+    assert_eq!(hover.detail.as_deref(), Some("Число"));
+}
+
+#[test]
+fn structure_mixed_with_array_marks_the_field_with_its_receiver_type() {
+    let text = r#"Процедура Проверить(Флаг)
+    Чужая = Новый Структура("Артикул", 2);
+    Если Флаг Тогда
+        Данные = Новый Массив;
+    Иначе
+        Данные = Новый Структура("Цена", 1);
+    КонецЕсли;
+    Сообщить(Данные.Цена);
+КонецПроцедуры"#;
+    let at = after(text, "Сообщить(Данные.");
+    let result = completion(text, at, &sources()).unwrap();
+    assert!(!labels(&result).contains(&"Артикул"));
+    let price = result.items.iter().find(|i| i.label == "Цена").unwrap();
+    assert_eq!(price.detail.as_deref(), Some("Число · Структура"));
+    assert_eq!(price.rank, 8);
+    assert_eq!(
+        hover_candidate(text, at, &sources()).unwrap().0.detail,
+        price.detail
+    );
+}
+
+#[test]
+fn module_level_structure_insertions_preserve_their_value_types() {
+    let text = r#"First = New Structure;
+First.Insert("Value", 123);
+Second = New Structure;
+Second.Insert("Value", "other");
+Second.Insert("Extra", True);
+Print(First.Value);
+Print(Second.Value);"#;
+    for (prefix, value, extra) in [
+        ("Print(First.", "Число", false),
+        ("Print(Second.", "Строка", true),
+    ] {
+        let at = after(text, prefix);
+        let answer = completion(text, at, &sources()).unwrap();
+        assert_eq!(labels(&answer).contains(&"Extra"), extra);
+        let (key, _) = hover_candidate(text, at, &sources()).unwrap();
+        assert_eq!(key.detail.as_deref(), Some(value));
+    }
+}

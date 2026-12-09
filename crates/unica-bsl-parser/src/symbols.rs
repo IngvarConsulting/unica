@@ -105,6 +105,7 @@ pub struct LocalCall {
     /// Decoded first argument only when it is one complete string literal.
     /// Expressions, omitted arguments and non-string literals remain unknown.
     pub first_string_argument: Option<String>,
+    pub second_argument: Option<crate::ExpressionFact>,
 }
 
 pub(crate) fn first_string_argument(call: &SyntaxNode) -> Option<String> {
@@ -614,16 +615,7 @@ impl ParsedModule<'_> {
     /// Calls completed before the cursor in the same method and in a
     /// statement list enclosing it. A sibling branch cannot add definite fields.
     pub fn preceding_calls(&self, offset: usize, after: usize) -> Vec<LocalCall> {
-        let Some(method) = self.parsed.syntax_node().descendants().find(|node| {
-            is_method(node) && {
-                let range = byte_range(node.text_range());
-                range.start <= offset && offset <= range.end
-            }
-        }) else {
-            return Vec::new();
-        };
-        method
-            .descendants()
+        self.scope_statements(offset)
             .filter(|node| node.kind() == SyntaxKind::CALL_EXPR)
             .filter(|node| {
                 let range = byte_range(node.text_range());
@@ -634,12 +626,13 @@ impl ParsedModule<'_> {
     }
 
     /// Direct writes to a member of this value since its assignment.
-    pub fn written_fields(&self, offset: usize, after: usize, receiver: &str) -> Vec<String> {
-        let Some(method) = self.enclosing_method(offset) else {
-            return Vec::new();
-        };
-        method
-            .descendants()
+    pub fn written_field_positions(
+        &self,
+        offset: usize,
+        after: usize,
+        receiver: &str,
+    ) -> Vec<(usize, String)> {
+        self.scope_statements(offset)
             .filter(|node| node.kind() == SyntaxKind::ASSIGN_STMT)
             .filter(|node| {
                 let range = byte_range(node.text_range());
@@ -650,7 +643,12 @@ impl ParsedModule<'_> {
                 let [owner, field] = path.as_slice() else {
                     return None;
                 };
-                same_name(owner.text(), receiver).then(|| field.text().to_owned())
+                same_name(owner.text(), receiver).then(|| {
+                    (
+                        usize::from(node.text_range().start()),
+                        field.text().to_owned(),
+                    )
+                })
             })
             .collect()
     }
@@ -661,6 +659,17 @@ impl ParsedModule<'_> {
             .into_iter()
             .filter(|call| method.range.contains(&call.range.start))
             .collect()
+    }
+
+    fn scope_statements(&self, offset: usize) -> impl Iterator<Item = SyntaxNode> {
+        let method = self.enclosing_method(offset);
+        let module_level = method.is_none();
+        method
+            .unwrap_or_else(|| self.parsed.syntax_node())
+            .descendants()
+            .filter(move |node| {
+                !module_level || !node.ancestors().any(|ancestor| is_method(&ancestor))
+            })
     }
 }
 
@@ -674,8 +683,21 @@ fn local_call(node: SyntaxNode) -> Option<LocalCall> {
     let segments = flatten(&node.first_child()?)?;
     let last = segments.last()?;
     let first_string_argument = first_string_argument(&node);
+    let second_argument = node
+        .children()
+        .find(|n| n.kind() == SyntaxKind::ARG_LIST)
+        .and_then(|arguments| {
+            arguments
+                .children_with_tokens()
+                .skip_while(|el| el.kind() != SyntaxKind::COMMA)
+                .skip(1)
+                .take_while(|el| el.kind() != SyntaxKind::COMMA)
+                .find_map(|el| el.into_node().filter(|n| n.kind() == SyntaxKind::EXPR))
+                .map(crate::expression_facts::expression)
+        });
     Some(LocalCall {
         first_string_argument,
+        second_argument,
         path: segments
             .iter()
             .map(|segment| segment.text().to_string())
@@ -714,6 +736,24 @@ mod tests {
         assert!(calls[3].first_string_argument.is_none());
         assert!(calls[4].first_string_argument.is_none());
         assert_eq!(calls[5].first_string_argument.as_deref(), Some("a\"b"));
+    }
+
+    #[test]
+    fn module_scope_calls_and_writes_exclude_method_locals() {
+        let text = "Procedure P()\nS.Insert(\"Hidden\", 2);\nS.Wrong = 0;\nEndProcedure\nS.Insert(\"Visible\", 1);\nS.Field = 0;\nPrint(S);";
+        let parsed = parse(text);
+        let at = text.find("Print").unwrap();
+        let calls = parsed.preceding_calls(at, 0);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].first_string_argument.as_deref(), Some("Visible"));
+        assert_eq!(
+            calls[0].second_argument.as_ref().unwrap().value,
+            crate::ExpressionValue::Literal(crate::LiteralKind::Number)
+        );
+        assert_eq!(
+            parsed.written_field_positions(at, 0, "s"),
+            [(text.find("S.Field").unwrap(), "Field".to_owned())]
+        );
     }
 
     #[test]

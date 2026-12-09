@@ -997,7 +997,7 @@ impl LspCompletion for ProductCompletion {
             |sources| {
                 let (subject, range) = hover_subject(request.text, request.offset, sources)?;
                 let (heading, note, description) = match subject {
-                    HoverSubject::ManagerMethod(doc) => (doc.detail?, None, doc.description),
+                    HoverSubject::Method(doc) => (doc.detail?, None, doc.description),
                     HoverSubject::Candidate(item) => {
                         let mut detail = item.detail;
                         let mut description = None;
