@@ -185,6 +185,16 @@ impl ActorReadSourceCapability {
         )
     }
 
+    pub(in crate::infrastructure::daemon) fn search_object_references(
+        &self,
+        at: &QualifiedAddress,
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<serde_json::Value>, unica_source_contract::proposal::ApplyPlanError> {
+        unica_coder::infrastructure::reference_search::search(
+            &self.binding, &self.registration_cache, at, cancellation, self.deadline,
+        )
+    }
+
     pub(in crate::infrastructure::daemon) fn retained_root(&self) -> Arc<SourceDirectory> {
         self.binding.retained_root()
     }
@@ -1068,6 +1078,11 @@ impl ActorBoundExecution {
         read_deadline: ProviderDeadline,
     ) -> Result<ActorReadSourceCapability, String> {
         self.invocation.actor.validate_binding(&source.binding)?;
+        if self.invocation.tool() == unica_execution::invocation_store::ToolIdentity::View
+            && self.invocation.declared_source_names.iter().any(|name| name == source.binding.source_set_name())
+        {
+            source.registration_cache.open_reference_index(&source.binding);
+        }
         Ok(ActorReadSourceCapability {
             binding: source.binding.clone(),
             identity: format!(

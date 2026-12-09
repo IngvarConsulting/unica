@@ -9,6 +9,9 @@ impl CanonicalV13ReadService {
         cancellation: &CancellationToken,
     ) -> DomainResult {
         let arguments = invocation.arguments();
+        if super::reference_search::is_reference_search(arguments) {
+            return self.execute_reference_search(invocation, cancellation);
+        }
         let Some(query) = arguments.get("query").and_then(Value::as_str) else {
             return error_result(
                 None,

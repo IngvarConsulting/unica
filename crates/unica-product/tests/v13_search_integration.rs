@@ -3115,3 +3115,79 @@ fn live_name_search_continues_past_a_removed_owner() {
     assert_eq!(second["data"], replay["data"]);
     mcp.finish();
 }
+
+#[test]
+fn references_search_uses_at_and_pages_classified_matches() {
+    let root = tempfile::tempdir().unwrap();
+    body_workspace(
+        root.path(),
+        "Procedure Ping() Export\n  First = Catalogs.Currencies.EmptyRef();\n  Second = Catalogs.Currencies.EmptyRef();\nEndProcedure\n".as_bytes(),
+    );
+    std::fs::create_dir_all(root.path().join("Catalogs")).unwrap();
+    std::fs::write(
+        root.path().join("Catalogs/Currencies.xml"),
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Catalog uuid="eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"><Properties><Name>Currencies</Name></Properties></Catalog></MetaDataObject>"#,
+    ).unwrap();
+    let descriptor = root.path().join("Configuration.xml");
+    let configuration = std::fs::read_to_string(&descriptor).unwrap()
+        .replace("</ChildObjects>", "<Catalog>Currencies</Catalog></ChildObjects>");
+    std::fs::write(&descriptor, configuration).unwrap();
+
+    let mut mcp = McpProcess::start(root.path());
+    initialize_body_mcp(&mut mcp);
+    let at = "main:Catalog.Currencies";
+    let first = mcp.completed_tool_call(call_tool(2, "unica.search", json!({
+        "corpus": "references", "at": at, "limit": 1,
+    })));
+    assert_eq!(first["ok"], true, "{first:#}");
+    assert_eq!(first["data"]["sourceCoverage"]["complete"], true);
+    assert_eq!(first["data"]["matches"][0]["at"], "main:CommonModule.Main");
+    assert_eq!(first["data"]["matches"][0]["area"], "modules");
+    assert_eq!(first["data"]["matches"][0]["line"], 2);
+    let next = first["cursor"].as_str().expect("second page exists");
+    let second = mcp.completed_tool_call(call_tool(3, "unica.search", json!({
+        "corpus": "references", "at": at, "limit": 1, "cursor": next,
+    })));
+    assert_eq!(second["ok"], true, "{second:#}");
+    assert_eq!(second["data"]["matches"][0]["line"], 3);
+    assert!(second["cursor"].is_null(), "{second:#}");
+    std::fs::write(
+        root.path().join("CommonModules/Main/Ext/Module.bsl"),
+        "Procedure Ping() Export\n  Other = Catalogs.Other.EmptyRef();\n  New = Type(\"CatalogRef.Cur\" + \"rencies\");\nEndProcedure\n",
+    ).unwrap();
+    std::fs::create_dir_all(root.path().join("Constants")).unwrap();
+    std::fs::write(
+        root.path().join("Constants/DefaultCurrency.xml"),
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" version="2.20"><Constant uuid="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"><Properties><Name>DefaultCurrency</Name><Type><v8:Type>cfg:CatalogRef.Currencies</v8:Type></Type></Properties></Constant></MetaDataObject>"#,
+    ).unwrap();
+    let started = Instant::now();
+    let updated = mcp.completed_tool_call(call_tool(4, "unica.search", json!({
+        "corpus": "references", "at": at,
+    })));
+    let elapsed = started.elapsed();
+    #[cfg(windows)]
+    assert!(elapsed <= Duration::from_secs(3), "{elapsed:?}");
+    println!("warm public reference search after external save: {elapsed:?}");
+    assert_eq!(updated["ok"], true, "{updated:#}");
+    assert_eq!(updated["data"]["matches"], json!([
+        {"at":"main:Constant.DefaultCurrency","area":"properties","property":"Type"},
+        {"at":"main:CommonModule.Main","area":"modules","line":3}
+    ]));
+    let uuid = "88888888-8888-4888-8888-888888888888";
+    std::fs::create_dir_all(root.path().join("CommonCommands")).unwrap();
+    std::fs::write(root.path().join("CommonCommands/Export.xml"), format!(
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><CommonCommand uuid="{uuid}"><Properties><Name>Export</Name></Properties></CommonCommand></MetaDataObject>"#
+    )).unwrap();
+    std::fs::create_dir_all(root.path().join("ExchangePlans/Primary/Ext")).unwrap();
+    std::fs::write(root.path().join("ExchangePlans/Primary/Ext/Content.xml"), format!(
+        r#"<ExchangePlanContent xmlns="http://v8.1c.ru/8.3/xcf/extrnprops"><Item><Metadata>{uuid}</Metadata></Item></ExchangePlanContent>"#
+    )).unwrap();
+    let command = mcp.completed_tool_call(call_tool(5, "unica.search", json!({
+        "corpus": "references", "at": "main:CommonCommand.Export",
+    })));
+    assert_eq!(command["ok"], true, "{command:#}");
+    assert_eq!(command["data"]["matches"], json!([
+        {"at":"main:ExchangePlan.Primary","area":"properties","property":"Content"}
+    ]));
+    mcp.finish();
+}

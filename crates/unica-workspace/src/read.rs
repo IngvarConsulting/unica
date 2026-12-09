@@ -5,6 +5,9 @@ use std::fs::Metadata;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
+pub use crate::platform::filesystem::observed_tree::{
+    ObservedSourceIndex, ObservedSourceTree, UnobservedInput,
+};
 #[cfg(any(test, feature = "test-support"))]
 pub use crate::platform::secure_read::with_secure_tree_test_hook;
 pub use crate::platform::secure_read::{

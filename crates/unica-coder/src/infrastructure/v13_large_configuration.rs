@@ -249,6 +249,7 @@ pub struct RegistrationIndex {
 /// файл разбирается при каждом обращении. Обхода дерева нет. Отравленная
 /// блокировка сбрасывает запись, а не отказывает дальше.
 pub struct RegistrationCache {
+    pub(crate) source_references: Arc<crate::infrastructure::source_reference_index::SourceReferenceIndex>,
     /// Which modules of the set spell a name, built in the background.
     names: Arc<crate::infrastructure::name_index::SourceNameIndex>,
     registrations: Mutex<Option<(FileStamp, Arc<RegistrationIndex>)>>,
@@ -317,6 +318,7 @@ pub(crate) const SETTLE_WINDOW: std::time::Duration = std::time::Duration::from_
 impl Default for RegistrationCache {
     fn default() -> Self {
         Self {
+            source_references: Arc::default(),
             names: Arc::default(),
             registrations: Mutex::new(None),
             configuration: Mutex::new(None),
@@ -2760,5 +2762,11 @@ mod root_version_tests {
         })
         .unwrap_err();
         assert_eq!(error.code(), unica_refusal::RefusalCode::Cancelled);
+    }
+}
+
+impl RegistrationCache {
+    pub fn open_reference_index(&self, binding: &unica_workspace::actor::ProviderRootBinding) {
+        self.source_references.start(binding);
     }
 }
