@@ -295,6 +295,116 @@ fn current_dynamic_list_row_uses_the_bound_table_source() {
     assert_eq!(editor.wait(), Some(0));
 }
 
+/// rule: INV.SOURCE.COMPLETION-API-BOUNDARY
+#[test]
+fn completion_keeps_foreign_exports_and_alternate_platform_names_selectable() {
+    let workspace = catalog_workspace();
+    let source = workspace.path().join("src");
+    let configuration = source.join("Configuration.xml");
+    let xml = std::fs::read_to_string(&configuration)
+        .unwrap()
+        .replace(
+            "</Properties>",
+            "<ScriptVariant>Russian</ScriptVariant></Properties>",
+        )
+        .replace(
+            "</ChildObjects>",
+            "<CommonModule>Tools</CommonModule></ChildObjects>",
+        );
+    std::fs::write(configuration, xml).unwrap();
+    let modules = source.join("CommonModules");
+    std::fs::create_dir_all(modules.join("Tools/Ext")).unwrap();
+    std::fs::write(modules.join("Tools.xml"), r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><CommonModule uuid="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"><Properties><Name>Tools</Name><Server>true</Server></Properties></CommonModule></MetaDataObject>"#).unwrap();
+    let mut methods = String::new();
+    for (region, method) in [
+        ("ПрограммныйИнтерфейс", "FindPublic"),
+        ("СлужебныйПрограммныйИнтерфейс", "FindInternal"),
+        ("СлужебныеПроцедурыИФункции", "FindPrivate"),
+    ] {
+        methods.push_str(&format!(
+            "#Область {region}\nПроцедура {method}() Экспорт\nКонецПроцедуры\n#КонецОбласти\n"
+        ));
+    }
+    std::fs::write(modules.join("Tools/Ext/Module.bsl"), methods).unwrap();
+    let object_module = source.join("Catalogs/Items/Ext");
+    std::fs::create_dir_all(&object_module).unwrap();
+    let buffer = "Процедура Проверить()\nTools.Find\nCata\nКонецПроцедуры";
+    std::fs::write(object_module.join("ObjectModule.bsl"), buffer).unwrap();
+
+    let state = workspace.path().join(".unica-test-state");
+    std::fs::create_dir_all(&state).unwrap();
+    let _teardown = Teardown(state.clone());
+    let mut editor = Frontend::start(workspace.path(), &state, &["lsp"]);
+    let mut params = initialize_params(workspace.path());
+    params["locale"] = json!("en");
+    editor.lsp_request(1, "initialize", params);
+    editor.lsp_send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}));
+    let uri = "unica://work/main/Catalog.Items.Module.Object.Body";
+    editor.lsp_send(json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"languageId":"bsl","version":1,"text":buffer}}}));
+
+    fn candidate<'a>(reply: &'a Value, label: &str) -> &'a Value {
+        reply["result"]["items"]
+            .as_array()
+            .expect("completion items")
+            .iter()
+            .find(|item| item["label"] == label)
+            .unwrap_or_else(|| panic!("missing {label}"))
+    }
+    let exports = editor.lsp_request(
+        2,
+        "textDocument/completion",
+        json!({"textDocument":{"uri":uri},"position":{"line":1,"character":10}}),
+    );
+    let mut previous = "";
+    for (name, recommendation) in [
+        ("FindPublic", Value::Null),
+        (
+            "FindInternal",
+            json!({"group":1,"reason":"Служебный API другой библиотеки"}),
+        ),
+        (
+            "FindPrivate",
+            json!({"group":2,"reason":"Внутренний метод другой подсистемы"}),
+        ),
+    ] {
+        let item = candidate(&exports, name);
+        assert_eq!(item["data"]["unicaRecommendation"], recommendation);
+        let sort = item["sortText"].as_str().unwrap();
+        assert!(previous < sort);
+        previous = sort;
+        assert_eq!(
+            item["textEdit"],
+            json!({"range":{"start":{"line":1,"character":6},"end":{"line":1,"character":10}},"newText":name})
+        );
+    }
+
+    let names = editor.lsp_request(
+        3,
+        "textDocument/completion",
+        json!({"textDocument":{"uri":uri},"position":{"line":2,"character":4}}),
+    );
+    let preferred = candidate(&names, "Справочники");
+    let alternate = candidate(&names, "Catalogs");
+    let filter = alternate["filterText"]
+        .as_str()
+        .unwrap_or_else(|| alternate["label"].as_str().unwrap());
+    assert!(filter.to_ascii_lowercase().starts_with("cata"), "{filter}");
+    assert!(preferred["data"]["unicaRecommendation"].is_null());
+    assert!(preferred["sortText"].as_str().unwrap() < alternate["sortText"].as_str().unwrap());
+    assert_eq!(
+        alternate["data"]["unicaRecommendation"],
+        json!({"group":1,"source":"scriptVariant","reason":"Встроенный язык Русский"})
+    );
+    assert_eq!(
+        alternate["textEdit"],
+        json!({"range":{"start":{"line":2,"character":0},"end":{"line":2,"character":4}},"newText":"Catalogs"})
+    );
+
+    editor.lsp_request(4, "shutdown", Value::Null);
+    editor.lsp_send(json!({"jsonrpc":"2.0","method":"exit"}));
+    assert_eq!(editor.wait(), Some(0));
+}
+
 struct Teardown(PathBuf);
 
 impl Drop for Teardown {
