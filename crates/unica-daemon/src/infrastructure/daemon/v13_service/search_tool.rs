@@ -614,11 +614,7 @@ impl CanonicalV13ReadService {
         use crate::application::v13::view::PREFERRED_PAGE_BYTES;
         use unica_execution_contract::result_size::MAX_CANONICAL_RESULT_BYTES;
 
-        let mode = if binding.mode == "names.contains" {
-            "names"
-        } else {
-            binding.mode.as_str()
-        };
+        let mode = binding.mode.as_str();
         let limit = if binding.mode == "names.contains" && cursor.is_none() {
             1
         } else {

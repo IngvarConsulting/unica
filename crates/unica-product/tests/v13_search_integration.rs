@@ -3082,6 +3082,18 @@ fn live_name_search_continues_past_a_removed_owner() {
         first["data"]["matches"][0]["at"],
         "main:Document.Alpha.Attribute.Маршрут"
     );
+    let path = &first["data"]["pathNodes"];
+    assert_eq!(
+        path["main:Document.Alpha.Attribute.Маршрут"]["parent"],
+        "main:Document.Alpha.Attribute"
+    );
+    assert_eq!(
+        path["main:Document.Alpha.Attribute"]["parent"],
+        "main:Document.Alpha"
+    );
+    assert_eq!(path["main:Document.Alpha"]["name"], "Alpha");
+    assert_eq!(path["main:Document"]["parent"], "main:Configuration");
+    assert!(path.get("main:Document.Beta").is_none());
     args["cursor"] = first["cursor"].clone();
     assert!(args["cursor"].is_string());
     std::fs::remove_file(workspace.join("Documents/Alpha.xml")).unwrap();
