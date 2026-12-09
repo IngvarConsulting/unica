@@ -3342,7 +3342,6 @@ dependencies = [
  "tempfile",
  "unica-address",
  "unica-bsl",
- "unica-bsl-parser",
  "unica-code-model",
  "unica-execution-contract",
  "unica-lsp-contract",

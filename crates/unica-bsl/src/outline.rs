@@ -38,3 +38,10 @@ pub struct CodeOutlineRegion {
 }
 
 pub use unica_bsl_parser::{CodeOutlineMethod, CodeOutlineMethodKind, CodeOutlineParameter};
+
+pub use unica_bsl_parser::{EditorSymbol, EditorSymbolKind};
+
+/// Regions, methods and parameters with byte ranges into the supplied module text.
+pub fn editor_symbols(text: &str) -> Vec<EditorSymbol> {
+    unica_bsl_parser::parse(text).editor_symbols()
+}

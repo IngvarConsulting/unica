@@ -602,38 +602,3 @@ fn document_symbols_follow_unsaved_method_and_region_edits() {
     change(7, String::new());
     assert!(ask().is_empty());
 }
-
-#[test]
-#[ignore = "requires a local BSL module"]
-fn measure_document_symbols_for_open_module() {
-    let text = fs::read_to_string(std::env::var_os("UNICA_BSL_MEASURE_MODULE").unwrap()).unwrap();
-    let workspace = workspace();
-    let (host, _) = service();
-    let session = open(&host, workspace.path(), "Work");
-    open_buffer(
-        &host,
-        &session,
-        BODY_URI,
-        text.trim_start_matches('\u{feff}'),
-    );
-    let mut elapsed = Vec::new();
-    for _ in 0..5 {
-        let context = LspCallContext::for_test(Instant::now() + Duration::from_secs(90));
-        let start = Instant::now();
-        let reply = host.call(
-            &session,
-            V5LspCall::DocumentSymbol {
-                uri: BODY_URI.into(),
-            },
-            &context,
-        );
-        elapsed.push(start.elapsed());
-        assert!(matches!(reply, V5LspOutcome::DocumentSymbols { symbols } if !symbols.is_empty()));
-    }
-    elapsed.sort();
-    eprintln!(
-        "documentSymbol: {} bytes, five requests, median {:?}",
-        text.len(),
-        elapsed[2]
-    );
-}

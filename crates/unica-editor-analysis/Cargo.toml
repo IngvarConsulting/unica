@@ -14,7 +14,6 @@ percent-encoding.workspace = true
 sha2.workspace = true
 unica-address = { path = "../unica-address" }
 unica-bsl = { path = "../unica-bsl" }
-unica-bsl-parser = { path = "../unica-bsl-parser" }
 unica-code-model = { path = "../unica-code-model" }
 unica-execution-contract = { path = "../unica-execution-contract" }
 unica-lsp-contract = { path = "../unica-lsp-contract" }

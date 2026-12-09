@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use unica_bsl_parser::{parse, EditorSymbol, EditorSymbolKind};
+use unica_bsl::outline::{editor_symbols, EditorSymbol, EditorSymbolKind};
 use unica_lsp_contract::host::LspCallContext;
 use unica_lsp_contract::protocol::{V5DocumentSymbol, V5LspOutcome, V5LspPosition, V5LspRange};
 
@@ -9,7 +9,7 @@ use crate::position::LineIndex;
 pub(crate) fn answer(text: &str, context: &LspCallContext) -> V5LspOutcome {
     let lines = LineIndex::new(text);
     let mut symbols = Vec::new();
-    for symbol in parse(text).editor_symbols() {
+    for symbol in editor_symbols(text) {
         if context.is_cancelled() {
             return V5LspOutcome::Cancelled {};
         }
