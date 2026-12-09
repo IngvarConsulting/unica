@@ -38,6 +38,19 @@ fn opener_indent<'a>(source: &'a str, node: &SyntaxNode) -> &'a str {
 }
 
 impl ParsedModule<'_> {
+    /// Range of a language keyword at the cursor, excluding names used after a dot.
+    pub fn keyword_at(&self, offset: usize) -> Option<Range<usize>> {
+        let root = self.parsed.syntax_node();
+        let offset = u32::try_from(offset).ok()?.into();
+        let token = root.token_at_offset(offset).find(|token| {
+            token.kind().is_keyword()
+                && !token
+                    .parent()
+                    .is_some_and(|parent| parent.kind() == K::FIELD_EXPR)
+        })?;
+        Some(crate::byte_range(token.text_range()))
+    }
+
     /// Grammar continuations before the identifier being replaced. Uses the original
     /// tokens so an incomplete identifier need not parse as its intended keyword.
     pub fn construct_position(&self, prefix: Range<usize>) -> ConstructPosition {
@@ -331,6 +344,24 @@ impl ParsedModule<'_> {
 mod tests {
     use crate::parse;
 
+    #[test]
+    fn keyword_at_recognizes_code_but_not_strings_comments_or_member_names() {
+        let text = "Функция Тест()\n    Запрос.Выполнить(); // Возврат\n    Возврат \"Возврат\";\nКонецФункции";
+        let parsed = parse(text);
+        let mut returns = text.match_indices("Возврат").map(|(start, _)| start);
+        let comment = returns.next().unwrap();
+        let statement = returns.next().unwrap();
+        let string = returns.next().unwrap();
+        let member = text.find("Выполнить").unwrap();
+
+        assert_eq!(parsed.keyword_at(comment + 2), None);
+        assert_eq!(parsed.keyword_at(member + 2), None);
+        assert_eq!(parsed.keyword_at(string + 2), None);
+        assert_eq!(
+            parsed.keyword_at(statement + 2),
+            Some(statement..statement + "Возврат".len())
+        );
+    }
     #[test]
     fn keywords_depend_on_the_slot_being_edited() {
         for (source, expected, unwanted) in [

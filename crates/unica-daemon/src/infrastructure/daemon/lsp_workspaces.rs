@@ -986,7 +986,7 @@ impl LspCompletion for ProductCompletion {
         cancellation: &CancellationToken,
     ) -> Result<Option<unica_editor_analysis::HoverDocumentation>, V5LspFailure> {
         use unica_code_intelligence::completion::{
-            hover_subject, method_documentation, platform_documentation, CompletionSources,
+            hover_subject, method_documentation, platform_hover_documentation, CompletionSources,
             HoverSubject,
         };
         let platform = self.platform().unwrap_or_default();
@@ -996,24 +996,48 @@ impl LspCompletion for ProductCompletion {
             cancellation,
             |sources| {
                 let (subject, range) = hover_subject(request.text, request.offset, sources)?;
+                let current_owner = || {
+                    request
+                        .module
+                        .module()
+                        .split_once(':')
+                        .map_or(request.module.module(), |(_, module)| module)
+                        .to_owned()
+                };
+                let owner_note = |owner: String| format!("`{owner}`");
                 let (heading, note, description) = match subject {
-                    HoverSubject::Method(doc) => (doc.detail?, None, doc.description),
+                    HoverSubject::Method { doc, owner } => (
+                        doc.detail?,
+                        Some(owner_note(owner.unwrap_or_else(current_owner))),
+                        doc.description,
+                    ),
+                    HoverSubject::Keyword {
+                        syntax,
+                        description,
+                    } => (syntax.to_owned(), None, Some(description.to_owned())),
                     HoverSubject::Candidate(item) => {
                         let mut detail = item.detail;
                         let mut description = None;
+                        let mut owner = None;
                         if let Some(method) = &item.method {
-                            if let Some(owner) = &method.platform_owner {
-                                let resolved = platform_documentation(
-                                    platform.catalog.as_ref(),
-                                    &platform.globals,
-                                    owner,
-                                    &method.name,
-                                    method.applied_owner.as_deref(),
+                            if method.platform_owner.is_some() {
+                                let (platform_owner, resolved) = platform_hover_documentation(
+                                    &platform,
+                                    method,
                                     sources.display_language(),
                                 )?;
+                                owner = Some(platform_owner);
                                 detail = resolved.detail.or(detail);
                                 description = resolved.description;
                             } else {
+                                owner = Some(
+                                    method
+                                        .common_module
+                                        .as_ref()
+                                        .map_or_else(current_owner, |name| {
+                                            format!("CommonModule.{name}")
+                                        }),
+                                );
                                 let common = method
                                     .common_module
                                     .as_deref()
@@ -1032,7 +1056,7 @@ impl LspCompletion for ProductCompletion {
                             }
                         }
                         let (heading, note) = if item.method.is_some() {
-                            (detail.unwrap_or(item.label), None)
+                            (detail.unwrap_or(item.label), owner.map(owner_note))
                         } else {
                             (item.label, detail)
                         };
