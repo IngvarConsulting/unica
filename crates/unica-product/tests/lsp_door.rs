@@ -405,6 +405,145 @@ fn completion_keeps_foreign_exports_and_alternate_platform_names_selectable() {
     assert_eq!(editor.wait(), Some(0));
 }
 
+#[test]
+fn bare_object_attribute_has_its_declared_type_and_owner() {
+    bare_attribute_requests(false);
+}
+
+#[test]
+fn bare_form_attributes_include_the_main_attribute_and_exclude_object_fields() {
+    bare_attribute_requests(true);
+}
+
+fn bare_attribute_requests(form: bool) {
+    let workspace = catalog_workspace();
+    let src = workspace.path().join("src");
+    let catalog = src.join("Catalogs/Items.xml");
+    let xml = std::fs::read_to_string(&catalog).unwrap().replace("<ChildObjects/>", r#"<ChildObjects><Attribute uuid="cccccccc-cccc-4ccc-8ccc-cccccccccccc"><Properties><Name>FlagItem</Name><Type xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xs="http://www.w3.org/2001/XMLSchema"><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>10</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type></Properties></Attribute><Form>Card</Form></ChildObjects>"#);
+    std::fs::write(catalog, xml).unwrap();
+    let forms = src.join("Catalogs/Items/Forms");
+    std::fs::create_dir_all(forms.join("Card/Ext/Form")).unwrap();
+    std::fs::write(forms.join("Card.xml"),r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Form uuid="dddddddd-dddd-4ddd-8ddd-dddddddddddd"><Properties><Name>Card</Name><FormType>Managed</FormType></Properties></Form></MetaDataObject>"#).unwrap();
+    std::fs::write(forms.join("Card/Ext/Form.xml"),r#"<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" version="2.20"><Attributes><Attribute name="Объект" id="1"><Type><v8:Type>cfg:CatalogObject.Items</v8:Type></Type><MainAttribute>true</MainAttribute></Attribute><Attribute name="FlagForm" id="2"><Type><v8:Type>xs:string</v8:Type></Type></Attribute></Attributes></Form>"#).unwrap();
+    let (uri, file, own, foreign, owner) = if form {
+        (
+            "unica://work/main/Catalog.Items.Form.Card.Module.Form.Body",
+            forms.join("Card/Ext/Form/Module.bsl"),
+            "FlagForm",
+            "FlagItem",
+            "Card",
+        )
+    } else {
+        (
+            "unica://work/main/Catalog.Items.Module.Object.Body",
+            src.join("Catalogs/Items/Ext/ObjectModule.bsl"),
+            "FlagItem",
+            "FlagForm",
+            "Items",
+        )
+    };
+    let buffer = format!(
+        "Процедура Проверить()\n    Сообщить({own});\n    Сообщить(Объект);\n    Сообщить(Объект.FlagItem);\nКонецПроцедуры\nПроцедура Затенение()\n    Перем {own};\n    Сообщить({own});\nКонецПроцедуры"
+    );
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, &buffer).unwrap();
+    let manager_uri = "unica://work/main/Catalog.Items.Module.Manager.Body";
+    let manager = "Процедура Проверить(FlagParameter)\n    Сообщить(FlagItem);\nКонецПроцедуры";
+    std::fs::create_dir_all(src.join("Catalogs/Items/Ext")).unwrap();
+    std::fs::write(src.join("Catalogs/Items/Ext/ManagerModule.bsl"), manager).unwrap();
+    let state = workspace.path().join(".unica-test-state");
+    std::fs::create_dir_all(&state).unwrap();
+    let _teardown = Teardown(state.clone());
+    let mut editor = Frontend::start(workspace.path(), &state, &["lsp"]);
+    let mut params = initialize_params(workspace.path());
+    params["locale"] = json!("ru");
+    editor.lsp_request(1, "initialize", params);
+    editor.lsp_send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}));
+    editor.lsp_send(json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"languageId":"bsl","version":1,"text":buffer}}}));
+    let position = "    Сообщить(".encode_utf16().count() + 2;
+    let request =
+        |line| json!({"textDocument":{"uri":uri},"position":{"line":line,"character":position}});
+    let completion = editor.lsp_request(2, "textDocument/completion", request(1));
+    let items = completion["result"]["items"]
+        .as_array()
+        .expect("completion list");
+    assert!(items.iter().any(|i| i["label"] == own), "missing {own}");
+    assert!(
+        !items.iter().any(|i| i["label"] == foreign),
+        "unexpected {foreign}"
+    );
+    let hover = editor.lsp_request(3, "textDocument/hover", request(1));
+    let markup = hover["result"]["contents"]["value"]
+        .as_str()
+        .expect("attribute hover");
+    assert!(
+        markup.contains(own) && markup.contains("Строка") && markup.contains(owner),
+        "{markup}"
+    );
+    if form {
+        let reply = editor.lsp_request(4, "textDocument/completion", request(2));
+        assert!(reply["result"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["label"] == "Объект"));
+        let hover = editor.lsp_request(5, "textDocument/hover", request(2));
+        let markup = hover["result"]["contents"]["value"]
+            .as_str()
+            .expect("main attribute hover");
+        assert!(
+            markup.contains("Объект") && markup.contains("Items") && markup.contains(owner),
+            "{markup}"
+        );
+    }
+    let shadow = editor.lsp_request(6, "textDocument/completion", request(7));
+    let same_name: Vec<_> = shadow["result"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["label"] == own)
+        .collect();
+    assert_eq!(same_name.len(), 1);
+    assert_eq!(same_name[0]["kind"], 6, "shadowed name must be a variable");
+    let hover = editor.lsp_request(7, "textDocument/hover", request(7));
+    assert!(hover["result"]["contents"]["value"]
+        .as_str()
+        .unwrap()
+        .contains("Локальная переменная"));
+    if form {
+        let qualified = json!({"textDocument":{"uri":uri},"position":{"line":3,"character":position+"Объект.".encode_utf16().count()}});
+        let reply = editor.lsp_request(8, "textDocument/completion", qualified.clone());
+        let fields = reply["result"]["items"].as_array().unwrap();
+        assert!(fields.iter().any(|i| i["label"] == "FlagItem"));
+        assert!(!fields.iter().any(|i| i["label"] == "FlagForm"));
+        let hover = editor.lsp_request(9, "textDocument/hover", qualified);
+        let text = hover["result"]["contents"]["value"].as_str().unwrap();
+        assert!(
+            text.contains("FlagItem") && text.contains("Реквизит"),
+            "{text}"
+        );
+
+        editor.lsp_send(json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":manager_uri,"languageId":"bsl","version":1,"text":manager}}}));
+        let position =
+            json!({"textDocument":{"uri":manager_uri},"position":{"line":1,"character":position}});
+        let reply = editor.lsp_request(10, "textDocument/completion", position.clone());
+        let fields = reply["result"]["items"].as_array().unwrap();
+        assert!(fields.iter().any(|i| i["label"] == "FlagParameter"));
+        assert!(!fields
+            .iter()
+            .any(|i| i["label"] == "FlagItem" || i["label"] == "FlagForm"));
+        let hover = editor.lsp_request(11, "textDocument/hover", position);
+        assert!(hover.get("error").is_none(), "{hover}");
+        assert!(!hover["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Реквизит"));
+    }
+    editor.lsp_request(12, "shutdown", Value::Null);
+    editor.lsp_send(json!({"jsonrpc":"2.0","method":"exit"}));
+    assert_eq!(editor.wait(), Some(0));
+}
+
 struct Teardown(PathBuf);
 
 impl Drop for Teardown {

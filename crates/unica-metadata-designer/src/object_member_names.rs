@@ -13,11 +13,17 @@ pub(crate) fn read(descriptor: &[u8]) -> Result<ObjectMemberNames, String> {
         .children()
         .find(Node::is_element)
         .ok_or_else(|| "metadata descriptor has no object".to_owned())?;
+    let mut members = ObjectMemberNames::default();
+    for attribute in children(object, "Attribute") {
+        let Some(name) = name(attribute) else {
+            continue;
+        };
+        if let Some(ty) = attribute_type(attribute) {
+            members.attribute_types.insert(name.clone(), ty);
+        }
+        members.attributes.push(name);
+    }
     Ok(ObjectMemberNames {
-        attributes: children(object, "Attribute")
-            .into_iter()
-            .filter_map(name)
-            .collect(),
         tabular_sections: children(object, "TabularSection")
             .into_iter()
             .filter_map(|section| {
@@ -30,7 +36,50 @@ pub(crate) fn read(descriptor: &[u8]) -> Result<ObjectMemberNames, String> {
                 ))
             })
             .collect(),
+        ..members
     })
+}
+
+fn attribute_type(attribute: Node<'_, '_>) -> Option<String> {
+    use unica_metadata::ObservedMetadataTypeVariant as Variant;
+    let properties = attribute
+        .children()
+        .find(|child| child.has_tag_name("Properties"))?;
+    let ty = crate::info_projection::parse_observed_metadata_type_node(properties).ok()?;
+    let variants = ty
+        .variants
+        .iter()
+        .map(|variant| {
+            Some(match variant {
+                Variant::String { .. } => "String".to_owned(),
+                Variant::Number { .. } => "Number".to_owned(),
+                Variant::Boolean => "Boolean".to_owned(),
+                Variant::Date { .. } => "Date".to_owned(),
+                Variant::BinaryData { .. } => "BinaryData".to_owned(),
+                Variant::ValueStorage => "ValueStorage".to_owned(),
+                Variant::FixedStructure => "FixedStructure".to_owned(),
+                Variant::Uuid => "UUID".to_owned(),
+                Variant::Reference { metadata_path }
+                | Variant::Object { metadata_path }
+                | Variant::RecordSet { metadata_path } => {
+                    let (kind, name) = metadata_path.as_str().split_once('.')?;
+                    let suffix = match variant {
+                        Variant::Reference { .. } => "Ref",
+                        Variant::Object { .. } => "Object",
+                        _ => "RecordSet",
+                    };
+                    format!("{kind}{suffix}.{name}")
+                }
+                Variant::DefinedType { metadata_path }
+                | Variant::CharacteristicTypes { metadata_path } => {
+                    metadata_path.as_str().to_owned()
+                }
+                Variant::ReferenceFamily { type_name, .. } => type_name.clone(),
+                Variant::TypeId { .. } => return None,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(variants.join(", "))
 }
 
 /// Columns of the primary table behind an automatic dynamic list. A tabular
@@ -145,6 +194,7 @@ mod tests {
         assert_eq!(
             read(descriptor.as_bytes()),
             Ok(ObjectMemberNames {
+                attribute_types: Default::default(),
                 attributes: vec!["Article".to_owned()],
                 tabular_sections: vec![("Barcodes".to_owned(), vec!["Barcode".to_owned()])],
             })

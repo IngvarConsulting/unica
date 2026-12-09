@@ -14,6 +14,37 @@ fn fixture(xml: &str) -> RealReaderFixture {
     fixture
 }
 
+#[test]
+fn completion_reads_main_composite_and_untyped_form_attributes() {
+    let fixture = fixture(
+        r#"<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core"
+            xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config"
+            xmlns:xs="http://www.w3.org/2001/XMLSchema" version="2.20"><Attributes>
+          <Attribute name="Report" id="1"><Type><v8:Type>cfg:ReportObject.ParityReport</v8:Type></Type><MainAttribute>true</MainAttribute></Attribute>
+          <Attribute name="Choice" id="2"><Type><v8:Type>xs:string</v8:Type><v8:Type>xs:decimal</v8:Type><v8:Type>xs:boolean</v8:Type><v8:Type>xs:dateTime</v8:Type>
+            <v8:StringQualifiers><v8:Length>20</v8:Length></v8:StringQualifiers>
+            <v8:NumberQualifiers><v8:Digits>10</v8:Digits><v8:FractionDigits>2</v8:FractionDigits></v8:NumberQualifiers>
+          </Type></Attribute>
+          <Attribute name="Untyped" id="3"/>
+        </Attributes></Form>"#,
+    );
+    let module = super::QualifiedAddress::parse(&format!("{FORM}.Module.Form")).unwrap();
+    assert_eq!(
+        fixture
+            .read_authority()
+            .completion_form_attributes(&module)
+            .unwrap(),
+        vec![
+            ("Report".into(), Some("ReportObject.ParityReport".into())),
+            (
+                "Choice".into(),
+                Some("String | Number | Boolean | Date".into())
+            ),
+            ("Untyped".into(), None),
+        ]
+    );
+}
+
 fn detail(fixture: &RealReaderFixture, at: &str) -> Value {
     let reply = fixture.view_service().view(ViewRequest::new(at).unwrap());
     assert!(reply.ok, "{at}: {reply:?}");

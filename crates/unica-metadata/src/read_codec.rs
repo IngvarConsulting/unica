@@ -314,6 +314,7 @@ pub trait MetadataReadCodec: Send + Sync {
 /// Имена членов объекта, которые видит код его модуля.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ObjectMemberNames {
+    pub attribute_types: std::collections::BTreeMap<String, String>,
     pub attributes: Vec<String>,
     /// Табличные части и имена их реквизитов.
     pub tabular_sections: Vec<(String, Vec<String>)>,
