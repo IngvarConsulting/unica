@@ -483,6 +483,7 @@ pub fn catalog_for(release: SurfaceRelease) -> Option<V13Catalog> {
                     input_schema: search_schema(json!({
                         "query": {"type": "string", "description": "Literal BSL text, symbol, or metadata name to search for."},
                         "at": logical_address_with("Qualified address of a named top-level metadata object for the references corpus."),
+                        "match": {"type":"string","enum":["nameContains"],"description":"For names: match a case-insensitive substring of the metadata name only."},
                         "corpus": {"type": "string", "enum": ["text", "names", "references"], "description": "Where to search: `text` matches BSL module content and answers scope, line, column, snippet and the proven module address at; a hit without one carries unaddressed and fileId instead; `names` matches metadata names and synonyms and answers at, kind and title; `references` uses at and answers the referrer address, search area and property or line. Defaults to `text`.", "default": "text"},
                         "kind": {"type": "string", "description": "`names` corpus only: narrow the search to one logical node kind."},
                         "role": {"type": "string", "enum": ["symbol", "semantic"], "description": "`text` corpus only: which provider answers. `symbol` uses the symbol index, `semantic` matches by meaning. Omit for the literal search, which pages to the last match; its first page adds `data.totals`, the exact matches and files by kind and the leading modules."},
@@ -1009,6 +1010,9 @@ mod tests {
             serde_json::json!(["text", "names", "references"])
         );
         assert_eq!(corpus["default"], "text");
+        let schema = &contract(&catalog.tools, "search").input_schema;
+        assert_eq!(schema["then"]["required"], json!(["at"]));
+        assert_eq!(schema["else"]["required"], json!(["query"]));
     }
 
     /// rule: INV.SURFACE.CHECK-INFERS-VALIDATORS
@@ -1066,9 +1070,10 @@ mod tests {
         assert_schema(
             &catalog.tools,
             "search",
-            json!(["query"]),
+            json!([]),
             &[
                 "query",
+                "at",
                 "match",
                 "corpus",
                 "kind",

@@ -97,23 +97,7 @@ impl CanonicalV13ReadService {
             };
             return render(items, next);
         }
-        let sources = match invocation.read_sources() {
-            Ok(sources) => sources,
-            Err(message) => {
-                return error_result_detailed(Some(at), RefusalDetail::BackendBroken, message);
-            }
-        };
-        let Some(source) = sources
-            .iter()
-            .find(|source| source.source_set_name() == question.at.source_set())
-        else {
-            return error_result(
-                Some(at),
-                RefusalCode::NotFound,
-                "reference source set was not admitted",
-            );
-        };
-        let items = match source.search_object_references(&question.at, cancellation) {
+        let items = match invocation.search_object_references(&question.at, cancellation) {
             Ok(items) => items,
             Err(error) => {
                 let code = match error.kind() {
