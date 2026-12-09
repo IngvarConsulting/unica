@@ -976,7 +976,13 @@ fn completion_prioritizes_bilingual_platform_names_by_source() {
                     assert_eq!(selected.label, spelling, "{uri}: {prefix}");
                     assert_eq!(selected.kind, kind, "{uri}: {prefix}");
                     let edit = selected.text_edit.as_ref().unwrap();
-                    assert_eq!(edit.new_text, spelling, "{uri}: {prefix}");
+                    let (insertion, snippet) = if kind == V5LspCompletionKind::Function {
+                        (format!("{spelling}()"), Some(format!("{spelling}($0)")))
+                    } else {
+                        (spelling.to_owned(), None)
+                    };
+                    assert_eq!(edit.new_text, insertion, "{uri}: {prefix}");
+                    assert_eq!(edit.snippet_text, snippet, "{uri}: {prefix}");
                     assert_eq!(
                         edit.range.start,
                         V5LspPosition { line, character: 0 },
