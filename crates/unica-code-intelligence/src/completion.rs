@@ -6,7 +6,7 @@
 //! the byte range its items replace. What lies beyond the module comes from
 //! [`CompletionSources`]; nothing of an analysis provider is asked.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use unica_address::source_target::{
     metadata_collection_kind, metadata_collection_names, metadata_kind_has_objects,
     metadata_manager_kinds,
@@ -51,8 +51,14 @@ pub struct PlatformCompletion {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ObjectMembers {
     pub attributes: Vec<String>,
+    pub attribute_types: BTreeMap<String, String>,
     /// Each tabular section with its columns.
     pub tabular_sections: Vec<(String, Vec<String>)>,
+}
+
+pub struct FormAttributes {
+    pub owner: String,
+    pub attributes: Vec<(String, Option<String>)>,
 }
 
 /// The metadata object a module belongs to.
@@ -204,6 +210,9 @@ pub trait CompletionSources {
         Vec::new()
     }
 
+    fn form_attributes(&self) -> Option<FormAttributes> {
+        None
+    }
     fn object_members(&self, kind: &str, name: &str) -> Option<ObjectMembers>;
     /// The object whose object module or form module is being edited.
     fn module_owner(&self) -> Option<ModuleOwner>;
@@ -1005,10 +1014,32 @@ fn names_in_scope(
             }),
         );
     }
-    // In an object module the object's attributes are names of the module.
-    if let Some(owner) = sources.module_owner().filter(|owner| !owner.form) {
+    if sources.cancelled() || items.exact_match_found() {
+        return;
+    }
+    if let Some(form) = sources.form_attributes() {
+        for (name, ty) in form.attributes {
+            module_attribute(
+                items,
+                &name,
+                ty.as_deref(),
+                &form.owner,
+                sources.display_language(),
+            );
+        }
+    } else if let Some(owner) = sources.module_owner().filter(|owner| !owner.form) {
         if let Some(members) = object_members(sources, &owner.kind, &owner.name) {
-            object_items(&members, 2, items);
+            let address = format!("{}.{}", owner.kind, owner.name);
+            for name in &members.attributes {
+                module_attribute(
+                    items,
+                    name,
+                    members.attribute_types.get(name).map(String::as_str),
+                    &address,
+                    sources.display_language(),
+                );
+            }
+            section_items(&members, 2, items);
         }
     }
     if sources.cancelled() || items.exact_match_found() {
@@ -1605,6 +1636,7 @@ fn object_of(
         .into_iter()
         .find(|(name, _)| name.to_lowercase() == section)
         .map(|(_, columns)| ObjectMembers {
+            attribute_types: BTreeMap::new(),
             attributes: columns,
             tabular_sections: Vec::new(),
         })
@@ -1625,6 +1657,19 @@ fn object_members(
     sources.object_members(kind, &registered)
 }
 
+fn module_attribute(
+    items: &mut Items,
+    name: &str,
+    ty: Option<&str>,
+    owner: &str,
+    language: Option<ScriptVariant>,
+) {
+    let detail = match ty {
+        Some(ty) => format!("{} · Реквизит {owner}", display_type_text(ty, language)),
+        None => format!("Реквизит {owner}"),
+    };
+    items.push(name, CompletionKind::Field, 2, Some(detail), None);
+}
 fn object_items(members: &ObjectMembers, rank: u8, items: &mut Items) {
     for attribute in &members.attributes {
         items.push(
@@ -1635,6 +1680,9 @@ fn object_items(members: &ObjectMembers, rank: u8, items: &mut Items) {
             None,
         );
     }
+    section_items(members, rank, items);
+}
+fn section_items(members: &ObjectMembers, rank: u8, items: &mut Items) {
     for (section, _) in &members.tabular_sections {
         items.push(
             section,

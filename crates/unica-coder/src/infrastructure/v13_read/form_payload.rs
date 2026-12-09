@@ -3,6 +3,22 @@
 use super::*;
 use unica_bsl::projection::EventState;
 
+/// The form reader includes storage qualifiers in its type names. In BSL the
+/// value has the same scalar type regardless of its length or precision.
+fn completion_form_type(display: &str) -> String {
+    display
+        .split(" | ")
+        .map(|member| match member.split('(').next().unwrap_or(member) {
+            "string" => "String",
+            "decimal" => "Number",
+            "boolean" => "Boolean",
+            "date" | "time" | "dateTime" => "Date",
+            _ => member,
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
 fn form_event_projections(
     form_at: &QualifiedAddress,
     data: &FormInfoData,
@@ -16,19 +32,44 @@ fn form_event_projections(
 }
 
 impl<'a> LogicalViewReadAuthority<'a> {
-    /// Metadata source of the automatic dynamic list displayed by the table.
-    pub fn completion_list_source(
+    fn completion_form_data(
         &self,
         module: &QualifiedAddress,
-        table: &str,
-    ) -> Result<Option<MetadataAddress>, ViewError> {
+    ) -> Result<Arc<FormInfoData>, ViewError> {
         let form = module.prefix(module.segments().len() - 1);
         let target = MetadataAddress::parse_logical(&form.logical_path()).map_err(|error| {
             ViewError::detailed(RefusalDetail::SourceUnreadable, error.to_string())
         })?;
         let admitted = self.snapshot(&form)?;
         self.verify_registered_owner(&target, &admitted)?;
-        let data = self.form_data(&target, &admitted)?;
+        self.form_data(&target, &admitted)
+    }
+
+    /// Names and declared display types available in the form module.
+    pub fn completion_form_attributes(
+        &self,
+        module: &QualifiedAddress,
+    ) -> Result<Vec<(String, Option<String>)>, ViewError> {
+        let data = self.completion_form_data(module)?;
+        Ok(data
+            .attributes
+            .iter()
+            .map(|attribute| {
+                (
+                    attribute.name.clone(),
+                    attribute.type_name.as_deref().map(completion_form_type),
+                )
+            })
+            .collect())
+    }
+
+    /// Metadata source of the automatic dynamic list displayed by the table.
+    pub fn completion_list_source(
+        &self,
+        module: &QualifiedAddress,
+        table: &str,
+    ) -> Result<Option<MetadataAddress>, ViewError> {
+        let data = self.completion_form_data(module)?;
         let table = table.to_lowercase();
         let mut pending: Vec<_> = data.elements.iter().collect();
         let mut matches = Vec::new();

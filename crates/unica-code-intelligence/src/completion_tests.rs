@@ -116,11 +116,13 @@ EndFunction",
         };
         if let Some(attribute) = attribute {
             return Some(ObjectMembers {
+                attribute_types: Default::default(),
                 attributes: vec![attribute.to_owned()],
                 tabular_sections: Vec::new(),
             });
         }
         (kind == "Catalog" && name == "Номенклатура").then(|| ObjectMembers {
+            attribute_types: Default::default(),
             attributes: vec!["Артикул".to_owned()],
             tabular_sections: vec![(
                 "Штрихкоды".to_owned(),

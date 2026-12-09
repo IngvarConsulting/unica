@@ -471,6 +471,23 @@ impl CompletionSources for SessionSources<'_> {
         members
     }
 
+    fn form_attributes(&self) -> Option<unica_code_intelligence::completion::FormAttributes> {
+        if !self.module.ends_with(".Module.Form") {
+            return None;
+        }
+        let module = QualifiedAddress::parse(self.module).ok()?;
+        let form = module.prefix(module.segments().len() - 1);
+        match self.view.completion_form_attributes(&module) {
+            Ok(attributes) => Some(unica_code_intelligence::completion::FormAttributes {
+                owner: form.logical_path(),
+                attributes,
+            }),
+            Err(_) => {
+                self.missed.set(true);
+                None
+            }
+        }
+    }
     fn module_owner(&self) -> Option<ModuleOwner> {
         module_owner(self.module)
     }
@@ -503,6 +520,7 @@ pub(super) fn object_members(descriptor: &[u8]) -> Option<ObjectMembers> {
         .object_member_names(descriptor)
         .ok()?;
     Some(ObjectMembers {
+        attribute_types: names.attribute_types,
         attributes: names.attributes,
         tabular_sections: names.tabular_sections,
     })
