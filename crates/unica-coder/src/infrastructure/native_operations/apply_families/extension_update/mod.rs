@@ -4,7 +4,8 @@ use super::{compatibility_warnings, refuse_targets_outside_writable_profile};
 use crate::domain::apply::ApplyRequest;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use tree::{BaselineMismatch, ExtensionTreeChange};
+use tree::ExtensionTreeChange;
+pub(crate) use tree::{require_baseline, BaselineMismatch};
 use unica_source_contract::events::{DomainEvent, DomainEventKind};
 use unica_source_contract::portable_path::PortablePathExt;
 use unica_source_contract::proposal::{
@@ -17,7 +18,6 @@ use unica_workspace::apply::ApplyStagedState;
 use unica_workspace::paths::same_host_path;
 
 const CONFIGURATION_SUPPORT_FILE: &str = "Ext/ParentConfigurations.bin";
-const BASELINE: &str = "ops[0].args.values.baseline";
 
 pub type ExtensionTree = BTreeMap<PathBuf, Vec<u8>>;
 
@@ -68,27 +68,6 @@ fn require_extension_paths<'a>(
         .at_path(at));
     }
     Ok(())
-}
-
-pub fn require_extension_update_baseline(
-    installed: &ExtensionTree,
-    baseline: &ExtensionTree,
-) -> Result<(), ApplyPlanError> {
-    tree::require_baseline(installed, baseline).map_err(|mismatch| {
-        let (kind, path) = match mismatch {
-            BaselineMismatch::Missing(path) => ("missing file", path),
-            BaselineMismatch::Changed(path) => ("changed file", path),
-            BaselineMismatch::Extra(path) => ("additional file", path),
-        };
-        ApplyPlanError::new(
-            ApplyPlanErrorKind::Conflict,
-            format!(
-                "the installed extension differs from the baseline: {kind} {}",
-                path.portable()
-            ),
-        )
-        .at_path(BASELINE)
-    })
 }
 
 pub fn extension_source_stamp(

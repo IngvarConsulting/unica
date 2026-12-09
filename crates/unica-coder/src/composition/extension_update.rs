@@ -1,31 +1,30 @@
 //! Prepares a replacement CFE for the chosen source set and seals its baseline.
 
-use super::v13_extension_import::{self, ExtensionImportDetails};
+use super::apply_handler::{LoadPackage, PlannedUpdate};
+use super::extension_package::{validate_export, ExtensionImportDetails};
 use crate::domain::apply::{ApplyRequest, ExtensionUpdate};
 use crate::infrastructure::native_operations::apply_families::extension_update as sources;
 use serde::Serialize;
 use std::path::Path;
 use unica_metadata::metadata_name_eq;
 use unica_source_contract::compatibility::{CompatibilityMode, MINIMUM_EDITABLE_MODE};
+use unica_source_contract::portable_path::PortablePathExt;
 use unica_source_contract::proposal::{
-    ApplyPlanError, ApplyPlanErrorKind, PlannedApplyEffects, ReadOnlyMode, StagedChangeKind,
+    ApplyPlanError, ApplyPlanErrorKind, ReadOnlyMode, StagedChangeKind,
 };
-use unica_source_contract::workspace::WorkspaceContext;
 use unica_source_contract::SourceSetKind;
 use unica_source_designer::extension_mode::{
     extension_compatibility_mode, refuse_edit_below_minimum_mode,
 };
-use unica_work_control::cancellation::CancellationToken;
-use unica_workspace::actor::{ApplyAdmission, ProviderRootBinding};
-use unica_workspace::apply::ApplyStagedState;
+use unica_workspace::actor::{ApplyAdmission, ExtensionBaselineStamp, ProviderRootBinding};
 
-pub(super) const INPUT: &str = "ops[0].args.values.input";
+pub const INPUT: &str = "ops[0].args.values.input";
 const BASELINE: &str = "ops[0].args.values.baseline";
 const CONFIGURATION: &str = "Configuration.xml";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct ExtensionUpdateDetails {
+pub struct ExtensionUpdateDetails {
     name: String,
     uuid: uuid::Uuid,
     previous_version: Option<String>,
@@ -39,75 +38,35 @@ pub(super) struct ExtensionUpdateDetails {
     removed: usize,
 }
 
-pub(super) fn plan(
+pub fn plan(
     request: &ApplyRequest,
     update: &ExtensionUpdate,
-    context: &WorkspaceContext,
     binding: &ProviderRootBinding,
     admission: &mut ApplyAdmission,
-    cancellation: &CancellationToken,
     mode_change_confirmed: &dyn Fn(&ReadOnlyMode, Option<CompatibilityMode>, bool) -> bool,
-) -> Result<
-    (
-        ApplyStagedState,
-        PlannedApplyEffects,
-        ExtensionUpdateDetails,
-    ),
-    ApplyPlanError,
-> {
+    prepare_package: &LoadPackage<'_>,
+) -> PlannedUpdate {
     let package_inputs = std::iter::once((update.input.as_path(), INPUT))
         .chain(update.baseline.as_deref().map(|path| (path, BASELINE)))
         .collect::<Vec<(&Path, &str)>>();
     admission.require_extension_update_scope(&package_inputs)?;
     let profile = binding.source_profile();
     let (staged, current_tree) = sources::read_extension_update_tree(request, binding, admission)?;
-    let current = v13_extension_import::validate_export(&current_tree, profile)
+    let current = validate_export(&current_tree, profile)
         .map_err(|error| error.at_path(request.at().to_string()))?;
-    if let Some(baseline) = &update.baseline {
-        let baseline = v13_extension_import::prepare_package(
-            context,
-            admission,
-            baseline,
-            profile,
-            cancellation,
-        )
-        .map_err(|error| error.at_path(BASELINE))?;
+    let explicit_baseline = if let Some(baseline) = &update.baseline {
+        let baseline = prepare_package(admission, baseline, profile)
+            .map_err(|error| error.at_path(BASELINE))?;
         sources::require_extension_package_tree(&baseline.files, BASELINE)?;
         require_same_extension(&current, &baseline.details, BASELINE)?;
-        sources::require_extension_update_baseline(&current_tree, &baseline.files)
-            .map_err(|error| with_baseline_diagnostic(error, "extension_source_conflict"))?;
+        Some(baseline.files)
     } else {
-        let expected = admission
-            .read_extension_baseline(current.uuid)
-            .map_err(|error| error.at_path(BASELINE))?
-            .ok_or_else(|| {
-                with_baseline_diagnostic(
-                    ApplyPlanError::new(
-                        ApplyPlanErrorKind::InvalidState,
-                        "no confirmed baseline is available; provide the installed CFE as baseline",
-                    )
-                    .at_path(BASELINE),
-                    "baseline_required",
-                )
-            })?;
-        if !sources::extension_source_matches_stamp(&current_tree, expected)? {
-            return Err(with_baseline_diagnostic(
-                ApplyPlanError::new(
-                    ApplyPlanErrorKind::Conflict,
-                    "the installed extension has changed since its confirmed publication",
-                )
-                .at_path(BASELINE),
-                "extension_source_conflict",
-            ));
-        }
-    }
-    let mut replacement = v13_extension_import::prepare_package(
-        context,
-        admission,
-        &update.input,
-        profile,
-        cancellation,
-    )?;
+        None
+    };
+    require_update_baseline(&current_tree, explicit_baseline, || {
+        admission.read_extension_baseline(current.uuid)
+    })?;
+    let mut replacement = prepare_package(admission, &update.input, profile)?;
     sources::require_extension_package_tree(&replacement.files, INPUT)?;
     require_same_extension(&current, &replacement.details, INPUT)?;
     let descriptor = Path::new(CONFIGURATION);
@@ -172,6 +131,57 @@ pub(super) fn plan(
     Ok((staged, effects, details))
 }
 
+fn require_update_baseline(
+    current_tree: &sources::ExtensionTree,
+    explicit: Option<sources::ExtensionTree>,
+    saved: impl FnOnce() -> Result<Option<ExtensionBaselineStamp>, ApplyPlanError>,
+) -> Result<(), ApplyPlanError> {
+    if let Some(baseline) = explicit {
+        return sources::require_baseline(current_tree, &baseline).map_err(|mismatch| {
+            let (kind, path) = match mismatch {
+                sources::BaselineMismatch::Missing(path) => ("missing file", path),
+                sources::BaselineMismatch::Changed(path) => ("changed file", path),
+                sources::BaselineMismatch::Extra(path) => ("additional file", path),
+            };
+            with_baseline_diagnostic(
+                ApplyPlanError::new(
+                    ApplyPlanErrorKind::Conflict,
+                    format!(
+                        "the installed extension differs from the baseline: {kind} {}",
+                        path.portable()
+                    ),
+                )
+                .at_path(BASELINE),
+                "extension_source_conflict",
+            )
+        });
+    }
+    let expected = saved()
+        .map_err(|error| error.at_path(BASELINE))?
+        .ok_or_else(|| {
+            with_baseline_diagnostic(
+                ApplyPlanError::new(
+                    ApplyPlanErrorKind::InvalidState,
+                    "no confirmed baseline is available; provide the installed CFE as baseline",
+                )
+                .at_path(BASELINE),
+                "baseline_required",
+            )
+        })?;
+    if !sources::extension_source_matches_stamp(current_tree, expected)? {
+        return Err(with_baseline_diagnostic(
+            ApplyPlanError::new(
+                ApplyPlanErrorKind::Conflict,
+                "the installed extension has changed since its confirmed publication",
+            )
+            .at_path(BASELINE),
+            "extension_source_conflict",
+        ));
+    }
+
+    Ok(())
+}
+
 fn with_baseline_diagnostic(error: ApplyPlanError, code: &str) -> ApplyPlanError {
     let cause = serde_json::json!({"code": code, "at": BASELINE, "message": error.to_string()});
     let mut diagnostics = error.diagnostics().to_vec();
@@ -187,7 +197,7 @@ fn with_installed_mode(error: ApplyPlanError, mode: Option<CompatibilityMode>) -
     error.with_diagnostics(diagnostics)
 }
 
-pub(super) fn installed_mode_in_refusal(error: &ApplyPlanError) -> Option<CompatibilityMode> {
+pub fn installed_mode_in_refusal(error: &ApplyPlanError) -> Option<CompatibilityMode> {
     error
         .diagnostics()
         .first()?
@@ -295,6 +305,38 @@ fn require_same_extension(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_baseline_matches_without_reading_saved_stamp() {
+        let current = sources::ExtensionTree::from([("Module.bsl".into(), b"original".to_vec())]);
+        require_update_baseline(&current, Some(current.clone()), || {
+            panic!("unused saved stamp")
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn missing_saved_baseline_requests_the_installed_package() {
+        let error =
+            require_update_baseline(&sources::ExtensionTree::new(), None, || Ok(None)).unwrap_err();
+        assert_eq!(error.path(), Some(BASELINE));
+        assert_eq!(error.diagnostics()[0]["code"], "baseline_required");
+    }
+
+    #[test]
+    fn changed_installed_tree_conflicts_with_either_baseline() {
+        let baseline = sources::ExtensionTree::from([("Module.bsl".into(), b"original".to_vec())]);
+        let stamp = sources::extension_source_stamp(&baseline).unwrap();
+        let current = sources::ExtensionTree::from([("Module.bsl".into(), b"edited".to_vec())]);
+        for result in [
+            require_update_baseline(&current, Some(baseline), || panic!("unused saved stamp")),
+            require_update_baseline(&current, None, || Ok(Some(stamp))),
+        ] {
+            let error = result.unwrap_err();
+            assert_eq!(error.path(), Some(BASELINE));
+            assert_eq!(error.diagnostics()[0]["code"], "extension_source_conflict");
+        }
+    }
 
     fn descriptor(mode: &str) -> Vec<u8> {
         format!(concat!(
