@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
 use std::fmt;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use unica_metadata_designer::remove::reference_query::ReferenceIndex;
@@ -194,6 +194,11 @@ fn provider(error: impl fmt::Display) -> ApplyStagingError {
     )
 }
 
+pub(crate) struct ReferenceCandidates {
+    pub(crate) paths: Vec<PathBuf>,
+    pub(crate) unobserved: Vec<UnobservedInput>,
+}
+
 impl SourceReferenceIndex {
     fn with_current<T>(
         &self,
@@ -343,7 +348,7 @@ impl SourceReferenceIndex {
         ids: &[uuid::Uuid],
         checkpoint: &mut dyn FnMut() -> Result<(), ApplyStagingError>,
         progress: &dyn Fn(usize, usize),
-    ) -> Result<Option<(Vec<std::path::PathBuf>, Vec<UnobservedInput>)>, ApplyStagingError> {
+    ) -> Result<Option<ReferenceCandidates>, ApplyStagingError> {
         if !ObservedSourceTree::is_available() || !ReferenceIndex::supports_kind(kind) {
             return Ok(None);
         }
@@ -352,7 +357,10 @@ impl SourceReferenceIndex {
                 .index
                 .0
                 .candidates_for(kind, name, ids)
-                .map(|paths| (paths.into_iter().map(Path::to_owned).collect(), unobserved)))
+                .map(|paths| ReferenceCandidates {
+                    paths: paths.into_iter().map(Path::to_owned).collect(),
+                    unobserved,
+                }))
         };
         if let Some(selection) = self.with_current(binding, checkpoint, Some(progress), select)? {
             return Ok(Some(selection));

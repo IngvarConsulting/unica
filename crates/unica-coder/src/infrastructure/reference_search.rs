@@ -96,12 +96,12 @@ pub fn search(
         None => None,
     };
     let mut candidates = std::collections::BTreeSet::new();
-    if let Some((paths, unobserved)) = indexed {
-        candidates.extend(paths);
+    if let Some(indexed) = indexed {
+        candidates.extend(indexed.paths);
         candidates.insert(PathBuf::from("Configuration.xml"));
         candidates.insert(descriptor);
         candidates.extend(reads.enumerate_tree(&payload).map_err(stage)?);
-        for input in unobserved {
+        for input in indexed.unobserved {
             match input {
                 UnobservedInput::File(path) => {
                     candidates.insert(path);

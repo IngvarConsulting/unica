@@ -625,6 +625,15 @@ fn schema_for_plan_diff() -> Value {
     result
 }
 
+fn search_schema(properties: Value) -> Value {
+    let mut result = schema(properties, json!([]));
+    result["if"] =
+        json!({"required": ["corpus"], "properties": {"corpus": {"const": "references"}}});
+    result["then"] = json!({"required": ["at"]});
+    result["else"] = json!({"required": ["query"]});
+    result
+}
+
 fn schema(properties: Value, required: Value) -> Value {
     json!({
         "type": "object",
@@ -1892,13 +1901,4 @@ mod tests {
             }))
         );
     }
-}
-
-fn search_schema(properties: Value) -> Value {
-    let mut result = schema(properties, json!([]));
-    result["if"] =
-        json!({"required": ["corpus"], "properties": {"corpus": {"const": "references"}}});
-    result["then"] = json!({"required": ["at"]});
-    result["else"] = json!({"required": ["query"]});
-    result
 }

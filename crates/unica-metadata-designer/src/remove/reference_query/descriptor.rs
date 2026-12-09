@@ -168,8 +168,7 @@ impl OwnedRemovalReferences {
         })
     }
 
-    /// A second descriptor or inline ChildObjects declaration owns the same ID.
-
+    /// The UUID declared by a descriptor or inline metadata child.
     pub(super) fn declared_id(node: Node<'_, '_>) -> Option<Uuid> {
         let id = parse_uuid(node.attribute("uuid")?.trim())?;
         declares_metadata_id(node).then_some(id)
@@ -204,9 +203,6 @@ fn declares_metadata_id(mut node: Node<'_, '_>) -> bool {
 }
 
 impl OwnedRemovalReferences {
-    /// Look for arbitrary-case UUID literals, including those following `0:`.
-    /// Character references and CDATA take the ordinary parsed path in the caller.
-
     /// Classify only platform slots that accept an object, command or form UUID.
     pub(super) fn blocks(&self, node: Node<'_, '_>) -> bool {
         self.blocks_slot(node) && (!self.has_interface_slots() || platform_ancestry(node))

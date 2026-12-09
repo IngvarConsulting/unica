@@ -55,36 +55,6 @@ impl ReferenceSearchArea {
     }
 }
 
-#[cfg(test)]
-mod reference_search_area_tests {
-    use super::{Path, ReferenceSearchArea};
-
-    #[test]
-    fn separates_source_areas_even_when_they_share_a_form_owner() {
-        use ReferenceSearchArea::*;
-        for (path, expected) in [
-            ("Documents/First.xml", Properties),
-            ("Documents/First/Forms/List.xml", Properties),
-            ("Documents/First/Forms/List/Ext/Form.xml", Forms),
-            ("Documents/First/Forms/List/Ext/Form/Module.bsl", Modules),
-            ("Reports/First/Templates/Main/Ext/Template.xml", Templates),
-            ("Catalogs/First/Ext/Help.xml", Help),
-            ("AccumulationRegisters/First/Ext/Aggregates.xml", Aggregates),
-            (
-                "InformationRegisters/First/Ext/AdditionalIndexes.xml",
-                AdditionalIndexes,
-            ),
-            ("BusinessProcesses/First/Ext/Flowchart.xml", RouteMaps),
-        ] {
-            assert_eq!(
-                ReferenceSearchArea::of_source(Path::new(path)),
-                expected,
-                "{path}"
-            );
-        }
-    }
-}
-
 fn qualified_patterns(layout: &MetadataLayout, name: &str) -> Vec<String> {
     let kind = layout.tag;
     let mut patterns = super::meta_remove_search_patterns(kind, name, layout.directory);
@@ -541,4 +511,34 @@ fn has_descriptor_entry(
                     })
             })
         })
+}
+
+#[cfg(test)]
+mod reference_search_area_tests {
+    use super::{Path, ReferenceSearchArea};
+
+    #[test]
+    fn separates_source_areas_even_when_they_share_a_form_owner() {
+        use ReferenceSearchArea::*;
+        for (path, expected) in [
+            ("Documents/First.xml", Properties),
+            ("Documents/First/Forms/List.xml", Properties),
+            ("Documents/First/Forms/List/Ext/Form.xml", Forms),
+            ("Documents/First/Forms/List/Ext/Form/Module.bsl", Modules),
+            ("Reports/First/Templates/Main/Ext/Template.xml", Templates),
+            ("Catalogs/First/Ext/Help.xml", Help),
+            ("AccumulationRegisters/First/Ext/Aggregates.xml", Aggregates),
+            (
+                "InformationRegisters/First/Ext/AdditionalIndexes.xml",
+                AdditionalIndexes,
+            ),
+            ("BusinessProcesses/First/Ext/Flowchart.xml", RouteMaps),
+        ] {
+            assert_eq!(
+                ReferenceSearchArea::of_source(Path::new(path)),
+                expected,
+                "{path}"
+            );
+        }
+    }
 }

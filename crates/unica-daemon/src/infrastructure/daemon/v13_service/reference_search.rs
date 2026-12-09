@@ -16,32 +16,29 @@ pub(in crate::infrastructure::daemon) struct ReferenceQuestion<'a> {
 impl<'a> ReferenceQuestion<'a> {
     pub(in crate::infrastructure::daemon) fn parse(
         arguments: &'a Map<String, Value>,
-    ) -> Result<Self, DomainResult> {
-        let bad = |message| error_result(None, RefusalCode::BadValue, message);
+    ) -> Result<Self, &'static str> {
         if arguments
             .keys()
             .any(|key| !matches!(key.as_str(), "at" | "corpus" | "cursor" | "limit"))
         {
-            return Err(bad("references accepts only at, corpus, cursor and limit"));
+            return Err("references accepts only at, corpus, cursor and limit");
         }
         let at = arguments
             .get("at")
             .and_then(Value::as_str)
             .and_then(|at| QualifiedAddress::parse(at).ok())
             .filter(|at| matches!(at.segments(), [owner] if owner.name().is_some()))
-            .ok_or_else(|| {
-                bad("references requires the qualified address of a top-level metadata object")
-            })?;
+            .ok_or("references requires the qualified address of a top-level metadata object")?;
         let limit = match arguments.get("limit") {
             None => 20,
             Some(value) => bounded_usize(value)
                 .filter(|limit| (1..=50).contains(limit))
-                .ok_or_else(|| bad("search limit must be an integer from 1 through 50"))?,
+                .ok_or("search limit must be an integer from 1 through 50")?,
         };
         let cursor = match arguments.get("cursor") {
             None => None,
             Some(Value::String(cursor)) => Some(cursor.as_str()),
-            Some(_) => return Err(bad("search cursor must be a string")),
+            Some(_) => return Err("search cursor must be a string"),
         };
         Ok(Self { at, cursor, limit })
     }
@@ -55,7 +52,7 @@ impl CanonicalV13ReadService {
     ) -> DomainResult {
         let question = match ReferenceQuestion::parse(invocation.arguments()) {
             Ok(question) => question,
-            Err(result) => return result,
+            Err(message) => return error_result(None, RefusalCode::BadValue, message),
         };
         let at = question.at.to_string();
         let mut binding = ViewCursorBinding {

@@ -438,6 +438,10 @@ fn slot<T>(mutex: &Mutex<Option<T>>) -> std::sync::MutexGuard<'_, Option<T>> {
 }
 
 impl RegistrationCache {
+    pub fn open_reference_index(&self, binding: &unica_workspace::actor::ProviderRootBinding) {
+        self.source_references.start(binding);
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn with_settle_window_for_test(window: std::time::Duration) -> Self {
         Self {
@@ -2763,11 +2767,5 @@ mod root_version_tests {
         })
         .unwrap_err();
         assert_eq!(error.code(), unica_refusal::RefusalCode::Cancelled);
-    }
-}
-
-impl RegistrationCache {
-    pub fn open_reference_index(&self, binding: &unica_workspace::actor::ProviderRootBinding) {
-        self.source_references.start(binding);
     }
 }

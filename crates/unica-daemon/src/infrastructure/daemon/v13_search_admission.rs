@@ -59,7 +59,7 @@ pub(super) fn admit_search_call(
     if super::v13_service::reference_search::is_reference_search(arguments) {
         return super::v13_service::reference_search::ReferenceQuestion::parse(arguments)
             .map(drop)
-            .map_err(Box::new);
+            .map_err(refusal);
     }
     if arguments.contains_key("at") {
         return Err(refusal(
