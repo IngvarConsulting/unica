@@ -38,6 +38,7 @@ pub(crate) struct Page {
     /// The help notes that a call goes to the server.
     pub(crate) server_call: bool,
     pub(crate) collection_element: Vec<TypeRef>,
+    pub(crate) enum_value_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -83,6 +84,12 @@ pub(crate) fn parse(path: &str, html: &str) -> Option<Page> {
 fn from_article(article: Article, kind: PageKind) -> Page {
     Page {
         kind,
+        enum_value_ids: article
+            .member_lists
+            .iter()
+            .filter(|list| matches!(list.title.as_str(), "Значения" | "Values"))
+            .flat_map(|list| list.members.iter().map(|link| link.path.clone()))
+            .collect(),
         description: article.description.parsed().cloned(),
         variants: article
             .variants

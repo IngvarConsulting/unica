@@ -567,7 +567,9 @@ pub fn parse(path: &str, html: &str) -> Article {
             | "Конструкторы"
             | "Constructors"
             | "События"
-            | "Events" => {
+            | "Events"
+            | "Значения"
+            | "Values" => {
                 article.member_lists.push(MemberList {
                     title: title.clone(),
                     members: article_links(content, &base),

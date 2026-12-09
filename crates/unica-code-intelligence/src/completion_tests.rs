@@ -502,6 +502,7 @@ fn platform_constructor_and_call_chains_use_catalog_types() {
         ru: name.into(),
         en: String::new(),
         constructors: vec![signature(Vec::new())],
+        enum_values: Vec::new(),
         properties: Vec::new(),
         methods,
         events: Vec::new(),
@@ -869,13 +870,17 @@ fn signature_help_uses_the_live_argument_and_the_resolved_common_module() {
     let common_text = "Процедура Пример()\n    ОбщМод.Метод()\nКонецПроцедуры";
     let common =
         signature_help(common_text, after(common_text, "ОбщМод.Метод("), &sources).unwrap();
-    assert_eq!(common.label, "Метод(Первый)");
+    assert_eq!(common.signatures.len(), 1);
+    assert_eq!(common.signatures[0].label, "Метод(Первый)");
     assert_eq!(common.active_parameter, 0);
     let first = signature_help(text, after(text, "Проверить("), &sources).unwrap();
     let second = signature_help(text, after(text, "Число(\"1,2\"),"), &sources).unwrap();
     assert_eq!(first.active_parameter, 0);
     assert_eq!(second.active_parameter, 1);
-    assert_eq!(parameter_labels(&second.parameters), "Первый, Второй = 2");
+    assert_eq!(
+        parameter_labels(&second.signatures[0].parameters),
+        "Первый, Второй = 2"
+    );
     assert!(signature_help(common_text, after(common_text, "ОбщМод.Метод()"), &sources).is_none());
 }
 
@@ -921,11 +926,131 @@ fn signature_help_uses_the_active_platform_parameter_description_in_each_languag
             let signature = signature_help(&text, before + active, &sources).unwrap();
             assert_eq!(signature.active_parameter, active);
             assert_eq!(
-                signature.parameters[active].documentation.as_deref(),
+                signature.signatures[signature.active_signature].parameters[active]
+                    .documentation
+                    .as_deref(),
                 Some(description)
             );
         }
     }
+}
+
+#[test]
+fn constructor_signature_help_preserves_bilingual_overloads_and_selects_by_argument() {
+    use unica_bsl_types::{Param, Signature};
+    let parameter = |ru: &str, en: &str| Param {
+        ru: ru.into(),
+        en: en.into(),
+        optional: false,
+        types: Vec::new(),
+        default: None,
+        description_ru: String::new(),
+        description_en: String::new(),
+    };
+    let short = Signature {
+        name: String::new(),
+        params: vec![parameter("Источник", "Source")],
+        returns: Vec::new(),
+    };
+    let long = Signature {
+        name: String::new(),
+        params: vec![
+            parameter("Ключи", "Keys"),
+            Param {
+                types: vec![unica_bsl_types::TypeRef {
+                    ty: TypeName::Unresolved("Произвольный".into()),
+                    element: None,
+                }],
+                ..parameter("Значения", "Values")
+            },
+        ],
+        returns: Vec::new(),
+    };
+    let mut sources = sources();
+    sources.catalog = Some(PlatformCatalog {
+        platform: "fixture".into(),
+        generator: 0,
+        types: vec![PlatformType {
+            id: "structure".into(),
+            ru: "Структура".into(),
+            en: "Structure".into(),
+            constructors: vec![short, long],
+            enum_values: Vec::new(),
+            properties: Vec::new(),
+            methods: Vec::new(),
+            events: Vec::new(),
+            collection_element: Vec::new(),
+            contexts: Vec::new(),
+        }],
+    });
+    for (language, source, prefix, expected) in [
+        (
+            ScriptVariant::Russian,
+            "X = Новый Структура(1, );",
+            "X = Новый Структура(1,",
+            [
+                "Структура(Источник)",
+                "Структура(Ключи, Значения: Произвольный)",
+            ],
+        ),
+        (
+            ScriptVariant::English,
+            "X = New Structure(1, );",
+            "X = New Structure(1,",
+            ["Structure(Source)", "Structure(Keys, Values: Arbitrary)"],
+        ),
+    ] {
+        sources.language = Some(language);
+        let help = signature_help(source, prefix.len(), &sources).unwrap();
+        assert_eq!(
+            help.signatures
+                .iter()
+                .map(|signature| signature.label.as_str())
+                .collect::<Vec<_>>(),
+            expected,
+        );
+        assert_eq!(help.active_signature, 1);
+        assert_eq!(help.active_parameter, 1);
+    }
+}
+
+#[test]
+fn constructor_completion_filters_known_contexts_and_keeps_unknown_ones() {
+    use unica_bsl_types::{Context, Signature};
+    let constructor = |id: &str, ru: &str, en: &str, contexts| PlatformType {
+        id: id.into(),
+        ru: ru.into(),
+        en: en.into(),
+        properties: Vec::new(),
+        enum_values: Vec::new(),
+        methods: Vec::new(),
+        events: Vec::new(),
+        constructors: vec![Signature {
+            name: String::new(),
+            params: Vec::new(),
+            returns: Vec::new(),
+        }],
+        collection_element: Vec::new(),
+        contexts,
+    };
+    let mut sources = sources();
+    sources.catalog = Some(PlatformCatalog {
+        platform: "fixture".into(),
+        generator: 0,
+        types: vec![
+            constructor("a", "Запрос", "Query", vec![Context::Server]),
+            constructor("b", "Неизвестный", "Unknown", vec![]),
+        ],
+    });
+    let text = "Procedure Check()\n#If ThinClient Then\nX = New Que\n#EndIf\nEndProcedure";
+    let thin = completion(text, after(text, "New Que"), &sources).unwrap();
+    assert!(!labels(&thin).contains(&"Query"));
+    assert!(labels(&thin).contains(&"Unknown"));
+
+    let text =
+        "Процедура Проверить()\n#Если Сервер Тогда\nX = Новый Зап\n#КонецЕсли\nКонецПроцедуры";
+    let server = completion(text, after(text, "Новый Зап"), &sources).unwrap();
+    assert!(labels(&server).contains(&"Запрос"));
 }
 
 #[test]
@@ -980,6 +1105,7 @@ fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
         properties,
         methods,
         constructors: vec![],
+        enum_values: Vec::new(),
         events: vec![],
         collection_element: vec![],
         contexts: vec![],

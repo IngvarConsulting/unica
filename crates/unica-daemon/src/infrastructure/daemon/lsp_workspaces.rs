@@ -1170,17 +1170,26 @@ impl LspCompletion for ProductCompletion {
         )?;
         Ok(
             signature.map(|signature| unica_lsp_contract::protocol::V5LspSignature {
-                label: signature.label,
-                parameters: signature
-                    .parameters
+                signatures: signature
+                    .signatures
                     .into_iter()
                     .map(
-                        |parameter| unica_lsp_contract::protocol::V5LspSignatureParameter {
-                            label: parameter.label,
-                            documentation: parameter.documentation,
+                        |variant| unica_lsp_contract::protocol::V5LspSignatureInformation {
+                            label: variant.label,
+                            parameters: variant
+                                .parameters
+                                .into_iter()
+                                .map(|parameter| {
+                                    unica_lsp_contract::protocol::V5LspSignatureParameter {
+                                        label: parameter.label,
+                                        documentation: parameter.documentation,
+                                    }
+                                })
+                                .collect(),
                         },
                     )
                     .collect(),
+                active_signature: signature.active_signature,
                 active_parameter: signature.active_parameter,
             }),
         )

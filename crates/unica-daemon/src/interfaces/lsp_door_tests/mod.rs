@@ -412,11 +412,14 @@ fn capabilities_follow_what_the_lsp_service_declares() {
     assert_eq!(
         signature["result"],
         json!({
-            "signatures": [{
-                "label": "Method(First, Second)",
-                "parameters": [{"label": "First"}, {"label": "Second"}]
-            }],
-            "activeSignature": 0,
+            "signatures": [
+                {"label": "Method(First)", "parameters": [{"label": "First"}]},
+                {
+                    "label": "Method(First, Second)",
+                    "parameters": [{"label": "First"}, {"label": "Second"}]
+                }
+            ],
+            "activeSignature": 1,
             "activeParameter": 1
         })
     );
@@ -1330,18 +1333,24 @@ impl LspHost for HeldHost {
                 };
             }
             V5LspCall::SignatureHelp { .. } => {
+                let parameter =
+                    |label: &str| unica_lsp_contract::protocol::V5LspSignatureParameter {
+                        label: label.into(),
+                        documentation: None,
+                    };
                 return V5LspOutcome::SignatureHelp {
                     signature: Some(unica_lsp_contract::protocol::V5LspSignature {
-                        label: "Method(First, Second)".into(),
-                        parameters: ["First", "Second"]
-                            .into_iter()
-                            .map(
-                                |label| unica_lsp_contract::protocol::V5LspSignatureParameter {
-                                    label: label.into(),
-                                    documentation: None,
-                                },
-                            )
-                            .collect(),
+                        signatures: vec![
+                            unica_lsp_contract::protocol::V5LspSignatureInformation {
+                                label: "Method(First)".into(),
+                                parameters: vec![parameter("First")],
+                            },
+                            unica_lsp_contract::protocol::V5LspSignatureInformation {
+                                label: "Method(First, Second)".into(),
+                                parameters: vec![parameter("First"), parameter("Second")],
+                            },
+                        ],
+                        active_signature: 1,
                         active_parameter: 1,
                     }),
                 };
