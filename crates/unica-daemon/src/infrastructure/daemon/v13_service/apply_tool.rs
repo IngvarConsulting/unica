@@ -156,6 +156,15 @@ impl CanonicalV13ReadService {
             )
         };
         let form_observation = |item: &QualifiedAddress| {
+            // Roles of previously edited members are checked against the proposal.
+            if request.ops().len() > 1
+                && item
+                    .segments()
+                    .iter()
+                    .any(|part| part.kind() == unica_address::address::NodeKind::Item)
+            {
+                return None;
+            }
             crate::infrastructure::native_operations::apply_families::staged_form_observation(
                 &admission, &binding, item,
             )

@@ -20,7 +20,7 @@
         },
         {
           "pointer": "/data/branches/0/count",
-          "eq": 11
+          "eq": 16
         }
       ],
       "captures": {
@@ -65,7 +65,7 @@
       "assertions": [
         {
           "pointer": "/data/total",
-          "eq": 11
+          "eq": 16
         },
         {
           "pointer": "/data/items/0/props/Autofill",
@@ -80,8 +80,23 @@
           "eq": "[Group:V,collapse]"
         },
         {
-          "pointer": "/data/items/2/props/AutoRefreshPeriod",
+          "pointer": "/data/items/4/props/AutoRefreshPeriod",
           "eq": 0
+        },
+        {
+          "pointer": "/data/items/2/props/parentAt",
+          "eq": "main:Catalog.Items.Form.Main.Item.Layout"
+        },
+        {
+          "pointer": "/data/items/2/props/order",
+          "eq": 0
+        },
+        {
+          "pointer": "/data/items/2/props/MinValue",
+          "eq": {
+            "type": "xs:decimal",
+            "value": "-99.00"
+          }
         }
       ],
       "captures": {
@@ -94,16 +109,16 @@
         "layout": {
           "pointer": "/data/items/1/at"
         },
-        "rows": {
+        "price": {
           "pointer": "/data/items/2/at"
         },
-        "pages": {
+        "damaged": {
           "pointer": "/data/items/3/at"
         },
-        "button": {
+        "rows": {
           "pointer": "/data/items/4/at"
         },
-        "label": {
+        "columns": {
           "pointer": "/data/items/5/at"
         }
       }
@@ -125,24 +140,30 @@
         },
         {
           "pointer": "/data/total",
-          "eq": 11
+          "eq": 16
         }
       ],
       "captures": {
-        "badge": {
+        "cursor2": {
+          "pointer": "/cursor"
+        },
+        "checked": {
           "pointer": "/data/items/0/at"
         },
-        "preview": {
+        "pages": {
           "pointer": "/data/items/1/at"
         },
-        "mode": {
+        "page": {
           "pointer": "/data/items/2/at"
         },
-        "actions": {
+        "button": {
           "pointer": "/data/items/3/at"
         },
-        "labelValue": {
+        "label": {
           "pointer": "/data/items/4/at"
+        },
+        "badge": {
+          "pointer": "/data/items/5/at"
         }
       }
     },
@@ -215,40 +236,40 @@
           "pointer": "/data/props/ToolTipRepresentation",
           "eq": "Button"
         }
-      ],
-      "captures": {
-        "layoutItems": {
-          "pointer": "/data/branches/0/at"
-        }
-      }
+      ]
     },
     {
       "tool": "unica.view",
       "args": {
-        "at": "$capture.layoutItems"
+        "at": "$capture.items",
+        "limit": 6,
+        "cursor": "$capture.cursor2"
       },
       "expect": [
         "ok"
       ],
       "assertions": [
         {
-          "pointer": "/data/total",
-          "eq": 2
+          "pointer": "/data/offset",
+          "eq": 12
         },
         {
-          "pointer": "/data/items/0/props/MinValue",
-          "eq": {
-            "type": "xs:decimal",
-            "value": "-99.00"
-          }
+          "pointer": "/data/total",
+          "eq": 16
         }
       ],
       "captures": {
-        "price": {
+        "preview": {
           "pointer": "/data/items/0/at"
         },
-        "damaged": {
+        "mode": {
           "pointer": "/data/items/1/at"
+        },
+        "actions": {
+          "pointer": "/data/items/2/at"
+        },
+        "labelValue": {
+          "pointer": "/data/items/3/at"
         }
       }
     },
@@ -592,14 +613,14 @@
       "assertions": [
         {
           "pointer": "/data/at",
-          "eq": "main:Catalog.Items.Form.Main.Item.Layout.Item.Price.Event"
+          "eq": "main:Catalog.Items.Form.Main.Item.Price.Event"
         }
       ]
     },
     {
       "tool": "unica.view",
       "args": {
-        "at": "main:Catalog.Items.Form.Main.Item.Layout.Item.Price.Event.OnChange"
+        "at": "main:Catalog.Items.Form.Main.Item.Price.Event.OnChange"
       },
       "expect": [
         "ok"
@@ -614,7 +635,7 @@
     {
       "tool": "unica.view",
       "args": {
-        "at": "main:Catalog.Items.Form.Main.Item.Layout.Item.Price.Props.MinValue"
+        "at": "main:Catalog.Items.Form.Main.Item.Price.Props.MinValue"
       },
       "expect": [
         "ok"
@@ -784,32 +805,26 @@
           "pointer": "/data/props/VerticalLines",
           "eq": false
         }
-      ],
-      "captures": {
-        "rowItems": {
-          "pointer": "/data/branches/0/at"
-        }
-      }
+      ]
     },
     {
       "tool": "unica.view",
       "args": {
-        "at": "$capture.rowItems"
+        "at": "$capture.columns"
       },
       "expect": [
         "ok"
       ],
       "assertions": [
         {
-          "pointer": "/data/items/0/props/Group",
-          "eq": "InCell"
+          "pointer": "/data/props/parentAt",
+          "eq": "main:Catalog.Items.Form.Main.Item.Rows"
+        },
+        {
+          "pointer": "/data/props/order",
+          "eq": 0
         }
-      ],
-      "captures": {
-        "columns": {
-          "pointer": "/data/items/0/at"
-        }
-      }
+      ]
     },
     {
       "tool": "unica.view",
@@ -832,33 +847,32 @@
           "pointer": "/data/props/ShowInHeader",
           "eq": true
         }
-      ],
-      "captures": {
-        "columnItems": {
-          "pointer": "/data/branches/0/at"
-        }
-      }
+      ]
     },
     {
       "tool": "unica.view",
       "args": {
-        "at": "$capture.columnItems"
+        "at": "$capture.checked"
       },
       "expect": [
         "ok"
       ],
       "assertions": [
         {
-          "pointer": "/data/items/0/props/CheckBoxType",
+          "pointer": "/data/props/CheckBoxType",
           "eq": "Switcher"
         },
         {
-          "pointer": "/data/items/0/props/WarningOnEdit",
+          "pointer": "/data/props/WarningOnEdit",
           "eq": "en = 'Confirm edit'"
         },
         {
-          "pointer": "/data/items/0/props/WarningOnEditRepresentation",
+          "pointer": "/data/props/WarningOnEditRepresentation",
           "eq": "Show"
+        },
+        {
+          "pointer": "/data/props/parentAt",
+          "eq": "main:Catalog.Items.Form.Main.Item.Columns"
         }
       ]
     },
@@ -875,29 +889,28 @@
           "pointer": "/data/props/PagesRepresentation",
           "eq": "TabsOnTop"
         }
-      ],
-      "captures": {
-        "pageItems": {
-          "pointer": "/data/branches/0/at"
-        }
-      }
+      ]
     },
     {
       "tool": "unica.view",
       "args": {
-        "at": "$capture.pageItems"
+        "at": "$capture.page"
       },
       "expect": [
         "ok"
       ],
       "assertions": [
         {
-          "pointer": "/data/items/0/props/Group",
+          "pointer": "/data/props/Group",
           "eq": "Horizontal"
         },
         {
-          "pointer": "/data/items/0/props/TitleDataPath",
+          "pointer": "/data/props/TitleDataPath",
           "eq": "Record.PageTitle"
+        },
+        {
+          "pointer": "/data/props/parentAt",
+          "eq": "main:Catalog.Items.Form.Main.Item.Pages"
         }
       ]
     },

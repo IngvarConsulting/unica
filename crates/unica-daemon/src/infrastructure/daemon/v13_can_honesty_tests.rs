@@ -1782,10 +1782,7 @@ fn honest_can_on_form_items_and_events() {
         ),
         (format!("{form}.Item.ПолеНаименование"), &["item.remove"]),
         (format!("{form}.Item.ФормаКоманднаяПанель"), &["item.add"]),
-        (
-            format!("{list}.Item.List.Item.ListCommandBar"),
-            &["item.add"],
-        ),
+        (format!("{list}.Item.ListCommandBar"), &["item.add"]),
         (
             format!("{form}.Event.OnOpen"),
             &["event.bind", "event.implement"],

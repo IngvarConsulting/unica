@@ -462,7 +462,7 @@ fn form_command_composition_requires_a_non_nil_form() {
             "Setting.CommandInterface",
             "Setting.CommandSet",
             "Setting.MobileDeviceCommandBarContent",
-            "Setting.CommandInterface.Item.NavigationPanel.Item.Entry1",
+            "Setting.CommandInterface.Item.Entry1",
         ] {
             no_node(&fixture, &format!("{FORM}.{suffix}"));
         }

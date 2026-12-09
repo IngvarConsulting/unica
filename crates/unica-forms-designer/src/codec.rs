@@ -1377,16 +1377,17 @@ fn form_info_tree(
 
 /// Элементы владельца, как их адресует `view`: его автоматическая командная
 /// панель (у формы и таблицы), затем `ChildItems`. Панель — место кнопок,
-/// которые добавляет `item.add` по её адресу (#1355); остальные
-/// companions (`ContextMenu`, `ExtendedTooltip`, …) в дерево не входят.
+/// которые добавляет `item.add` по её адресу (#1355). Именованное
+/// контекстное меню также представлено в дереве элементов.
 fn form_info_children(
     owner: roxmltree::Node<'_, '_>,
     context: item_properties::OwnerContext,
 ) -> Vec<FormInfoElement> {
-    form_child(owner, "AutoCommandBar")
-        .filter(|bar| bar.attribute("name").is_some_and(|name| !name.is_empty()))
-        .map(|bar| form_info_element(bar, context))
+    ["AutoCommandBar", "ContextMenu"]
         .into_iter()
+        .filter_map(|role| form_child(owner, role))
+        .filter(|item| item.attribute("name").is_some_and(|name| !name.is_empty()))
+        .map(|item| form_info_element(item, context))
         .chain(
             form_child(owner, "ChildItems")
                 .map(|items| form_info_tree(items, context))
@@ -5436,7 +5437,7 @@ pub fn form_edit_validate_element_name_tree(
     names: &mut HashSet<String>,
 ) -> Result<(), String> {
     if let Some(name) = form_edit_element_display_name(element) {
-        if !names.insert(name.clone()) {
+        if !names.insert(name.to_lowercase()) {
             return Err(format!(
                 "[ERROR] Element '{name}' already exists in edit definition -- element names must be unique"
             ));
@@ -5568,10 +5569,14 @@ pub fn form_edit_element_name_exists(xml_text: &str, name: &str) -> bool {
     let Ok(doc) = Document::parse(xml_text) else {
         return false;
     };
+    let key = name.to_lowercase();
     doc.descendants().any(|node| {
         node.is_element()
-            && FormElementKind::from_xml_tag(node.tag_name().name()).is_some()
-            && node.attribute("name") == Some(name)
+            && (FormElementKind::from_xml_tag(node.tag_name().name()).is_some()
+                || matches!(node.tag_name().name(), "ColumnGroup" | "ContextMenu"))
+            && node
+                .attribute("name")
+                .is_some_and(|name| name.to_lowercase() == key)
     })
 }
 
@@ -5686,9 +5691,9 @@ fn form_edit_elements_match_target(
             let Some(child_items) = form_child(target, "ChildItems") else {
                 return false;
             };
-            (child_items, None)
+            (child_items, after_name.filter(|name| !name.is_empty()))
         } else if let Some(after_name) = after_name.filter(|name| !name.is_empty()) {
-            let Some(after) = form_edit_find_placement_element(root, after_name)
+            let Some(after) = form_edit_find_after(root, into_name, after_name)
                 .ok()
                 .flatten()
             else {
@@ -5731,10 +5736,13 @@ fn form_edit_elements_match_target(
                 })
         },
         |predecessor| {
-            child_names
+            let key = predecessor.to_lowercase();
+            let mut matches = child_names
                 .iter()
-                .position(|name| *name == predecessor)
-                .map(|index| index + 1)
+                .enumerate()
+                .filter(|(_, name)| name.to_lowercase() == key);
+            let (index, _) = matches.next()?;
+            matches.next().is_none().then_some(index + 1)
         },
     ) else {
         return false;
@@ -5990,6 +5998,21 @@ pub fn form_edit_target_child_items_range(
     let doc = Document::parse(xml_text).map_err(|err| format!("[ERROR] XML parse error: {err}"))?;
     let root = doc.root_element();
     let root_child_items = form_child(root, "ChildItems");
+    if let Some(after_name) = after_name.filter(|name| !name.is_empty()) {
+        let Some(after_element) = form_edit_find_after(root, into_name, after_name)? else {
+            return Err(format!("[ERROR] Element '{after_name}' not found"));
+        };
+        let child_items = after_element
+            .parent_element()
+            .filter(|node| node.has_tag_name((FORM_LOGFORM_NS, "ChildItems")))
+            .ok_or_else(|| {
+                format!("No parent <ChildItems> section found for form element '{after_name}'")
+            })?;
+        return Ok(FormEditInsertTarget::AfterElement {
+            child_indent: form_edit_child_indent_for_section(xml_text, child_items.range()),
+            pos: after_element.range().end,
+        });
+    }
     if let Some(into_name) = into_name.filter(|name| !name.is_empty()) {
         let Some(target) = form_edit_find_placement_element(root, into_name)? else {
             return Err(format!("[ERROR] Target group '{into_name}' not found"));
@@ -6009,21 +6032,6 @@ pub fn form_edit_target_child_items_range(
             element_indent,
             child_items_indent,
             child_indent,
-        });
-    }
-    if let Some(after_name) = after_name.filter(|name| !name.is_empty()) {
-        let Some(after_element) = form_edit_find_placement_element(root, after_name)? else {
-            return Err(format!("[ERROR] Element '{after_name}' not found"));
-        };
-        let child_items = after_element
-            .parent_element()
-            .filter(|node| node.has_tag_name((FORM_LOGFORM_NS, "ChildItems")))
-            .ok_or_else(|| {
-                format!("No parent <ChildItems> section found for form element '{after_name}'")
-            })?;
-        return Ok(FormEditInsertTarget::AfterElement {
-            child_indent: form_edit_child_indent_for_section(xml_text, child_items.range()),
-            pos: after_element.range().end,
         });
     }
     let Some(child_items) = root_child_items else {
@@ -6055,6 +6063,42 @@ pub fn form_edit_target_child_items_range(
     })
 }
 
+fn form_edit_find_after<'a, 'input>(
+    root: roxmltree::Node<'a, 'input>,
+    into: Option<&str>,
+    name: &str,
+) -> Result<Option<roxmltree::Node<'a, 'input>>, String> {
+    let Some(into) = into else {
+        return form_edit_find_placement_element(root, name);
+    };
+    let owner = if into.is_empty() {
+        Some(root)
+    } else {
+        form_edit_find_placement_element(root, into)?
+    };
+    let key = name.to_lowercase();
+    let mut matches = owner
+        .and_then(|owner| {
+            owner
+                .children()
+                .find(|child| child.has_tag_name((FORM_LOGFORM_NS, "ChildItems")))
+        })
+        .into_iter()
+        .flat_map(|items| items.children())
+        .filter(|node| {
+            node.is_element()
+                && node.tag_name().namespace() == Some(FORM_LOGFORM_NS)
+                && node
+                    .attribute("name")
+                    .is_some_and(|value| value.to_lowercase() == key)
+        });
+    let first = matches.next();
+    if matches.next().is_some() {
+        return Err(format!("form sibling {name:?} is ambiguous"));
+    }
+    Ok(first)
+}
+
 fn form_edit_placement_is_command_bar(
     root: roxmltree::Node<'_, '_>,
     into_name: Option<&str>,
@@ -6069,7 +6113,9 @@ fn form_edit_placement_container<'a, 'input>(
     into_name: Option<&str>,
     after_name: Option<&str>,
 ) -> Result<Option<roxmltree::Node<'a, 'input>>, String> {
-    let container = if let Some(name) = into_name.filter(|name| !name.is_empty()) {
+    let container = if into_name == Some("") {
+        Some(root)
+    } else if let Some(name) = into_name {
         form_edit_find_placement_element(root, name)?
     } else if let Some(name) = after_name.filter(|name| !name.is_empty()) {
         form_edit_find_placement_element(root, name)?

@@ -79,59 +79,63 @@
       "expect": [
         "ok"
       ],
-      "captures": {
-        "groupChildren": {
-          "pointer": "/data/branches/0/at"
+      "assertions": [
+        {
+          "pointer": "/data/props/parentAt",
+          "eq": "main:Catalog.Команды.Form.ФормаСписка"
         }
-      }
+      ]
     },
     {
       "tool": "unica.view",
       "args": {
-        "at": "$capture.groupChildren"
+        "at": "$capture.rootItems"
       },
       "expect": [
         "ok"
       ],
       "assertions": [
         {
-          "pointer": "/data/items/0/props/DataPath",
+          "pointer": "/data/items/1/props/DataPath",
           "eq": "Объект.Code"
         },
         {
-          "pointer": "/data/items/0/props/visible",
+          "pointer": "/data/items/1/props/visible",
           "eq": false
         },
         {
-          "pointer": "/data/items/1/props/DataPath",
+          "pointer": "/data/items/2/props/DataPath",
           "eq": "Объект.Товары"
         },
         {
-          "pointer": "/data/items/2/props/CommandName",
+          "pointer": "/data/items/4/props/CommandName",
           "eq": "Form.Command.Заполнить"
         },
         {
-          "pointer": "/data/items/3/props/CommandName",
+          "pointer": "/data/items/5/props/CommandName",
           "eq": "Form.StandardCommand.Close"
         },
         {
-          "pointer": "/data/items/4/props/DataPath",
+          "pointer": "/data/items/6/props/DataPath",
           "eq": "Объект.Ref"
         },
         {
-          "pointer": "/data/items/4/props/CommandName",
+          "pointer": "/data/items/6/props/CommandName",
           "eq": "CommonCommand.ОбщаяКоманда"
         }
       ],
       "captures": {
         "field": {
-          "pointer": "/data/items/0/at"
-        },
-        "table": {
           "pointer": "/data/items/1/at"
         },
+        "table": {
+          "pointer": "/data/items/2/at"
+        },
+        "column": {
+          "pointer": "/data/items/3/at"
+        },
         "common": {
-          "pointer": "/data/items/4/at"
+          "pointer": "/data/items/6/at"
         }
       }
     },
@@ -162,31 +166,31 @@
       "expect": [
         "ok"
       ],
-      "captures": {
-        "tableChildren": {
-          "pointer": "/data/branches/0/at"
+      "assertions": [
+        {
+          "pointer": "/data/props/parentAt",
+          "eq": "main:Catalog.Команды.Form.ФормаСписка.Item.Группа"
         }
-      }
+      ]
     },
     {
       "tool": "unica.view",
       "args": {
-        "at": "$capture.tableChildren"
+        "at": "$capture.column"
       },
       "expect": [
         "ok"
       ],
       "assertions": [
         {
-          "pointer": "/data/items/0/props/DataPath",
-          "eq": "Объект.Товары.Quantity"
+          "pointer": "/data/props/parentAt",
+          "eq": "main:Catalog.Команды.Form.ФормаСписка.Item.Товары"
+        },
+        {
+          "pointer": "/data/props/order",
+          "eq": 0
         }
-      ],
-      "captures": {
-        "column": {
-          "pointer": "/data/items/0/at"
-        }
-      }
+      ]
     },
     {
       "tool": "unica.view",
@@ -225,7 +229,7 @@
     {
       "tool": "unica.view",
       "args": {
-        "at": "main:Catalog.Команды.Form.ФормаСписка.Item.Группа.Item.Свободная"
+        "at": "main:Catalog.Команды.Form.ФормаСписка.Item.Свободная"
       },
       "expect": [
         "ok"
@@ -244,7 +248,7 @@
     {
       "tool": "unica.view",
       "args": {
-        "at": "main:Catalog.Команды.Form.ФормаСписка.Item.Группа.Item.Поврежденная"
+        "at": "main:Catalog.Команды.Form.ФормаСписка.Item.Поврежденная"
       },
       "expect": [
         "ok"
@@ -267,7 +271,7 @@
     {
       "tool": "unica.view",
       "args": {
-        "at": "main:Catalog.Команды.Form.ФормаСписка.Item.Группа.Item.Длинная"
+        "at": "main:Catalog.Команды.Form.ФормаСписка.Item.Длинная"
       },
       "expect": [
         "ok"
@@ -279,14 +283,14 @@
         },
         {
           "pointer": "/data/limits",
-          "contains": "DataPath exceeds the compact property limit of 2048 bytes; read it whole at main:Catalog.Команды.Form.ФормаСписка.Item.Группа.Item.Длинная.Props.DataPath"
+          "contains": "DataPath exceeds the compact property limit of 2048 bytes; read it whole at main:Catalog.Команды.Form.ФормаСписка.Item.Длинная.Props.DataPath"
         }
       ]
     },
     {
       "tool": "unica.view",
       "args": {
-        "at": "main:Catalog.Команды.Form.ФормаСписка.Item.Группа.Item.Длинная.Props.DataPath"
+        "at": "main:Catalog.Команды.Form.ФормаСписка.Item.Длинная.Props.DataPath"
       },
       "expect": [
         "ok"

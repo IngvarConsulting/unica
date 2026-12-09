@@ -200,6 +200,8 @@ pub enum FormItemRole {
     AutoCommandBar,
     /// Поле, декорация, кнопка: вложенных элементов не принимает.
     Leaf,
+    /// A platform-owned context menu moves and is removed with its owner.
+    ContextMenu,
 }
 
 /// Why a Columns container cannot supply data or accept a column edit.
@@ -288,6 +290,7 @@ impl FormItemRole {
             .unwrap_or_default();
         match kind {
             "AutoCommandBar" => Self::AutoCommandBar,
+            "ContextMenu" => Self::ContextMenu,
             "Group" | "Table" | "ColumnGroup" | "CmdBar" | "Pages" | "Page" | "Popup"
             | "BtnGroup" => Self::Container,
             _ => Self::Leaf,

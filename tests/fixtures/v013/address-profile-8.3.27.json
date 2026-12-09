@@ -79,9 +79,9 @@
       "route": "form"
     },
     {
-      "case": "form-table-column-arbitrary-depth",
-      "input": "main:Document.Заказ.Form.ФормаДокумента.Item.Товары.Item.Количество.Event.Change",
-      "canonical": "main:Document.Заказ.Form.ФормаДокумента.Item.Товары.Item.Количество.Event.Change",
+      "case": "form-table-column-event",
+      "input": "main:Document.Заказ.Form.ФормаДокумента.Item.Количество.Event.Change",
+      "canonical": "main:Document.Заказ.Form.ФормаДокумента.Item.Количество.Event.Change",
       "terminalKind": "Event",
       "route": "form"
     },

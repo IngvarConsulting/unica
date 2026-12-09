@@ -2032,7 +2032,7 @@ fn native_form_and_template_addresses_follow_text_registrations() {
             "main:Catalog.Валюты.Form",
             "main:DataProcessor.Обработка.Form",
             "main:DataProcessor.Обработка.Form.Форма.Item",
-            "main:Catalog.Валюты.Form.ФормаСписка.Item.List.Item",
+            "main:Catalog.Валюты.Form.ФормаСписка.Item",
             "main:Catalog.Валюты.Form.ФормаЭлемента.Item",
             "main:CommonForm.MainA.Item",
             "main:DataProcessor.Обработка.Template",
@@ -3684,36 +3684,45 @@ fn check_native_form_items(
     covered: &mut BTreeSet<String>,
     evidence: &mut EvidenceRows,
 ) {
-    let bars = native_form_children(raw, "AutoCommandBar").filter(|bar| {
-        // Unnamed platform chrome has no logical item identity.
-        bar.attribute("name").is_some_and(|name| !name.is_empty())
-    });
-    let children: Vec<_> = bars
-        .chain(
-            native_form_children(raw, "ChildItems")
-                .flat_map(|container| container.children().filter(|node| node.is_element())),
-        )
-        .map(|node| {
+    fn collect<'a, 'input: 'a>(
+        raw: roxmltree::Node<'a, 'input>,
+        parent: &str,
+        branch: &str,
+        rows: &mut Vec<(&'a str, String, usize)>,
+    ) {
+        let chrome = ["AutoCommandBar", "ContextMenu"]
+            .into_iter()
+            .flat_map(|tag| native_form_children(raw, tag))
+            .filter(|node| node.attribute("name").is_some_and(|name| !name.is_empty()));
+        let items = native_form_children(raw, "ChildItems")
+            .flat_map(|container| container.children().filter(|node| node.is_element()));
+        for (order, node) in chrome.chain(items).enumerate() {
             assert_eq!(node.tag_name().namespace(), Some(NATIVE_FORM_NS));
             let name = node.attribute("name").expect("native form item name");
             assert!(!name.is_empty());
-            (name, node)
-        })
-        .collect();
-    if children.is_empty() {
+            rows.push((name, parent.to_owned(), order));
+            collect(node, &format!("{branch}.{name}"), branch, rows);
+        }
+    }
+
+    let branch = format!("{owner}.Item");
+    let mut rows = Vec::new();
+    collect(raw, owner, &branch, &mut rows);
+    if rows.is_empty() {
         return;
     }
-    let names: Vec<_> = children.iter().map(|(name, _)| *name).collect();
+    let names = rows.iter().map(|(name, _, _)| *name).collect::<Vec<_>>();
     check_native_form_collection(authority, owner, "Item", &names, origin, evidence);
-    let branch = format!("{owner}.Item");
     assert!(
         covered.insert(branch.clone()),
         "duplicate form branch {branch}"
     );
     let branch = QualifiedAddress::parse(&branch).unwrap();
-    for (name, node) in children {
-        let item = branch.member(name).unwrap().to_string();
-        check_native_form_items(authority, &item, node, origin, covered, evidence);
+    for (name, parent_at, order) in rows {
+        let at = branch.member(name).unwrap().to_string();
+        let item = read(authority, &at);
+        assert_eq!(item["props"]["parentAt"], parent_at, "{at}");
+        assert_eq!(item["props"]["order"], order, "{at}");
     }
 }
 
