@@ -731,7 +731,7 @@ pub fn call_daemon(
             "id": id,
             "result": {
                 "isIncomplete": incomplete,
-                "items": items.iter().filter(|item| snippet_support || item.kind != V5LspCompletionKind::Snippet).map(completion_item_json).collect::<Vec<_>>(),
+                "items": items.iter().filter(|item| snippet_support || item.kind != V5LspCompletionKind::Snippet).map(|item| completion_item_json(item, snippet_support)).collect::<Vec<_>>(),
             },
         }),
         Ok(V5LspOutcome::SignatureHelp { signature }) => {
@@ -750,7 +750,7 @@ pub fn call_daemon(
             json!({"jsonrpc": "2.0", "id": id, "result": result})
         }
         Ok(V5LspOutcome::CompletionItem { item }) => {
-            json!({"jsonrpc": "2.0", "id": id, "result": completion_item_json(&item)})
+            json!({"jsonrpc": "2.0", "id": id, "result": completion_item_json(&item, snippet_support)})
         }
         Ok(V5LspOutcome::Locations { locations }) => {
             json!({"jsonrpc": "2.0", "id": id, "result": locations})
@@ -986,7 +986,7 @@ pub const COMPLETION_KINDS: [(V5LspCompletionKind, u64); 10] = [
 
 /// A completion item as LSP `CompletionItem`. Its document and method ride
 /// in `data`, so `completionItem/resolve` finds the description.
-pub fn completion_item_json(item: &V5LspCompletionItem) -> Value {
+pub fn completion_item_json(item: &V5LspCompletionItem, snippet_support: bool) -> Value {
     let kind = COMPLETION_KINDS
         .iter()
         .find(|(kind, _)| *kind == item.kind)
@@ -1007,7 +1007,14 @@ pub fn completion_item_json(item: &V5LspCompletionItem) -> Value {
         json["documentation"] = json!({"kind": "plaintext", "value": documentation});
     }
     if let Some(edit) = &item.text_edit {
-        json["textEdit"] = json!({"range": edit.range, "newText": edit.new_text});
+        let new_text = match &edit.snippet_text {
+            Some(snippet) if snippet_support => {
+                json["insertTextFormat"] = json!(2);
+                snippet
+            }
+            _ => &edit.new_text,
+        };
+        json["textEdit"] = json!({"range": edit.range, "newText": new_text});
     }
     if let Some(data) = &item.data {
         json["data"] = json!({
@@ -1051,9 +1058,13 @@ pub fn completion_item(params: &Value) -> Option<V5LspCompletionItem> {
         // Some editors put the resolved item in place of the offered one: it
         // keeps the range it replaces.
         text_edit: params.get("textEdit").and_then(|edit| {
+            let new_text = edit.get("newText")?.as_str()?.to_owned();
             Some(unica_lsp_contract::protocol::V5LspTextEdit {
                 range: serde_json::from_value(edit.get("range")?.clone()).ok()?,
-                new_text: edit.get("newText")?.as_str()?.to_owned(),
+                snippet_text: (kind != V5LspCompletionKind::Snippet
+                    && params.get("insertTextFormat").and_then(Value::as_u64) == Some(2))
+                .then(|| new_text.clone()),
+                new_text,
             })
         }),
         data: Some(V5LspCompletionData {

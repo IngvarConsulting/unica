@@ -531,6 +531,9 @@ pub enum V5LspCompletionKind {
 pub struct V5LspTextEdit {
     pub range: V5LspRange,
     pub new_text: String,
+    /// Insertion for clients that support LSP snippets, with the same range.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snippet_text: Option<String>,
 }
 
 /// Документ и метод элемента: по ним служба находит описание метода.
