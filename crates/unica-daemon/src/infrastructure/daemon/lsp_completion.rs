@@ -435,7 +435,7 @@ impl CompletionSources for SessionSources<'_> {
             crate::infrastructure::family_codecs::metadata_read_codec()
                 .dynamic_list_fields(&descriptor, &target)
                 .map_err(|message| {
-                    ViewError::new(unica_refusal::RefusalCode::ProviderUnavailable, message)
+                    ViewError::detailed(unica_refusal::RefusalDetail::SourceUnreadable, message)
                 })
         })();
         fields.unwrap_or_else(|_| {
