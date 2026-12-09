@@ -1,7 +1,7 @@
 //! Indexed metadata references over a retained read source.
 use std::ffi::OsString;
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use unica_address::address::QualifiedAddress;
@@ -114,38 +114,7 @@ pub fn search(
             );
         }
     } else {
-        let indexed = match query.index_ids() {
-            Some(ids) => cache
-                .source_references
-                .candidates(
-                    binding,
-                    layout.tag,
-                    name,
-                    &ids,
-                    &mut || reads.checkpoint("source index"),
-                    &progress,
-                )
-                .map_err(stage)?,
-            None => None,
-        };
-        if let Some(indexed) = indexed {
-            candidates.extend(indexed.paths);
-            candidates.insert(PathBuf::from("Configuration.xml"));
-            candidates.insert(descriptor);
-            candidates.extend(reads.enumerate_tree(&payload).map_err(stage)?);
-            for input in indexed.unobserved {
-                match input {
-                    unica_workspace::read::UnobservedInput::File(path) => {
-                        candidates.insert(path);
-                    }
-                    unica_workspace::read::UnobservedInput::Directory(path) => {
-                        candidates.extend(reads.enumerate_tree(&path).map_err(stage)?)
-                    }
-                }
-            }
-        } else {
-            candidates.extend(reads.enumerate_tree(Path::new("")).map_err(stage)?);
-        }
+        candidates.extend(reads.enumerate_tree().map_err(stage)?);
     }
     let package_path = |path: &Path| {
         layout.tag == "XDTOPackage"
@@ -280,29 +249,6 @@ impl ReferenceReads<'_> {
         result.map_err(read_error)
     }
 
-    fn directory(&self, relative: &Path) -> Result<Option<SourceDirectory>, ApplyStagingError> {
-        let mut directory = self.root.as_ref().clone();
-        for component in relative.components() {
-            let Component::Normal(name) = component else {
-                return Err(ApplyStagingError::new(
-                    ApplyStagingErrorKind::ContainmentIdentity,
-                    "expected a relative source path",
-                ));
-            };
-            match directory.retain_immediate_child_nofollow(name) {
-                Ok(SourceEntry::Directory(child)) => directory = child,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-                Err(error) => return Err(read_error(error)),
-                Ok(_) => {
-                    return Err(ApplyStagingError::new(
-                        ApplyStagingErrorKind::ContainmentIdentity,
-                        "expected a retained source directory",
-                    ));
-                }
-            }
-        }
-        Ok(Some(directory))
-    }
     fn checkpoint(&self, _phase: &str) -> Result<(), ApplyStagingError> {
         if self.cancellation.is_cancelled() {
             return Err(ApplyStagingError::new(
@@ -318,24 +264,12 @@ impl ReferenceReads<'_> {
         }
         Ok(())
     }
-    fn enumerate_tree(&self, path: &Path) -> Result<Vec<PathBuf>, ApplyStagingError> {
-        self.enumerate_tree_with_root_absence(path)
-            .map(|(paths, _)| paths)
-    }
-    fn enumerate_tree_with_root_absence(
-        &self,
-        path: &Path,
-    ) -> Result<(Vec<PathBuf>, bool), ApplyStagingError> {
-        if path.as_os_str().is_empty() {
-            self.cancellation.publish_task_progress(serde_json::json!({
-                "phase": {"id": "scan_source_tree"},
-            }));
-        }
-        let Some(directory) = self.directory(path)? else {
-            return Ok((Vec::new(), true));
-        };
+    fn enumerate_tree(&self) -> Result<Vec<PathBuf>, ApplyStagingError> {
+        self.cancellation.publish_task_progress(serde_json::json!({
+            "phase": {"id": "scan_source_tree"},
+        }));
         let mut files = Vec::new();
-        let mut pending = vec![(path.to_path_buf(), directory)];
+        let mut pending = vec![(PathBuf::new(), self.root.as_ref().clone())];
         while let Some((relative, directory)) = pending.pop() {
             for name in self.names(&directory)? {
                 self.checkpoint("enumerate")?;
@@ -353,7 +287,7 @@ impl ReferenceReads<'_> {
             }
         }
         files.sort_unstable();
-        Ok((files, false))
+        Ok(files)
     }
 }
 
@@ -365,11 +299,19 @@ mod tests {
     use unica_source_contract::{SourceFormat, SourceProfile, SourceSetKind};
     use unica_workspace::actor::{WorkspaceIdentity, WorkspaceSourceSetInput};
 
+    /// rule: INV.PLATFORM.PORTABLE-SOURCE-EVIDENCE
     #[test]
     fn warm_search_reads_only_changed_candidates_after_save() {
-        if !unica_workspace::read::ObservedSourceTree::is_available() {
-            return;
-        }
+        check_reference_search_changes(true);
+    }
+
+    /// rule: INV.PLATFORM.PORTABLE-SOURCE-EVIDENCE
+    #[test]
+    fn search_without_git_reads_current_sources_on_every_query() {
+        check_reference_search_changes(false);
+    }
+
+    fn check_reference_search_changes(use_git: bool) {
         let temp = tempfile::tempdir().unwrap();
         let workspace = temp.path().canonicalize().unwrap();
         let root = workspace.join("source");
@@ -385,10 +327,29 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let module = dir.join("Module.bsl");
         std::fs::write(&module, "Old = Catalogs.Items.EmptyRef();").unwrap();
+        let git = |args: &[&str]| {
+            let result = std::process::Command::new("git")
+                .current_dir(&workspace)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_INDEX_FILE")
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        };
+        if use_git {
+            git(&["init", "--quiet"]);
+            git(&["add", "--", "source"]);
+        }
         let context = WorkspaceContext {
             cwd: workspace.clone(),
             cache_root: workspace.join(".build/unica"),
-            workspace_root: workspace,
+            workspace_root: workspace.clone(),
             workspace_epoch: 1,
         };
         let identity = WorkspaceIdentity::new(
@@ -406,7 +367,7 @@ mod tests {
         let actor = crate::infrastructure::source_workspace::new_actor(identity, context).unwrap();
         let binding = actor.bind_provider_root("main", &root).unwrap();
         let target = QualifiedAddress::parse("main:Catalog.Items").unwrap();
-        let run = |cache, token| {
+        let run = |cache: &RegistrationCache, token: &CancellationToken| {
             search(
                 &binding,
                 cache,
@@ -419,38 +380,51 @@ mod tests {
         let cache = RegistrationCache::default();
         let cold = CancellationToken::new().with_task_progress();
         let first = run(&cache, &cold);
-        assert_eq!(first[0]["line"], 1);
-        let (_, capture) = cold.task_progress().unwrap();
-        assert_eq!(capture["phase"]["id"], "reconcile_references");
-        assert!(
-            capture["count"]["total"].as_u64().unwrap() >= 20,
-            "{capture:#}"
+        assert_eq!(
+            first,
+            [serde_json::json!({"at":"main:CommonModule.Calls","line":1,"area":"modules"})]
         );
+        let (_, capture) = cold.task_progress().unwrap();
+        if use_git {
+            assert_eq!(capture["phase"]["id"], "reconcile_references");
+            assert!(
+                capture["count"]["total"].as_u64().unwrap() >= 20,
+                "{capture:#}"
+            );
+        } else {
+            assert_eq!(capture["phase"]["id"], "scan_source_tree");
+        }
 
         std::fs::write(
             &module,
             "Other = Catalogs.Other.EmptyRef();\nHit = Type(\"CatalogRef.It\" + \"ems\");",
         )
         .unwrap();
+        if use_git {
+            assert_eq!(run(&cache, &CancellationToken::new()), first);
+            git(&["add", "--", "source/CommonModules/Calls/Ext/Module.bsl"]);
+        }
         let warm = CancellationToken::new().with_task_progress();
-        let started = std::time::Instant::now();
         let after = run(&cache, &warm);
-        assert!(started.elapsed() <= std::time::Duration::from_secs(3));
         assert_eq!(
             after,
             [serde_json::json!({"at":"main:CommonModule.Calls","line":2,"area":"modules"})]
         );
         let (_, progress) = warm.task_progress().unwrap();
-        assert_eq!(progress["phase"]["id"], "reconcile_references");
-        assert_eq!(progress["count"]["total"], 1, "{progress:#}");
+        if use_git {
+            assert_eq!(progress["phase"]["id"], "reconcile_references");
+            assert_eq!(progress["count"]["total"], 1, "{progress:#}");
 
-        let lost = CancellationToken::new().with_task_progress();
-        assert_eq!(run(&RegistrationCache::default(), &lost), after);
-        let (_, capture) = lost.task_progress().unwrap();
-        assert_eq!(capture["phase"]["id"], "reconcile_references");
-        assert!(
-            capture["count"]["total"].as_u64().unwrap() >= 20,
-            "{capture:#}"
-        );
+            let lost = CancellationToken::new().with_task_progress();
+            assert_eq!(run(&RegistrationCache::default(), &lost), after);
+            let (_, capture) = lost.task_progress().unwrap();
+            assert_eq!(capture["phase"]["id"], "reconcile_references");
+            assert!(
+                capture["count"]["total"].as_u64().unwrap() >= 20,
+                "{capture:#}"
+            );
+        } else {
+            assert_eq!(progress["phase"]["id"], "scan_source_tree");
+        }
     }
 }

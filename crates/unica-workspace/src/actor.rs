@@ -441,14 +441,6 @@ impl ProviderRootBinding {
         self.source_root.path()
     }
 
-    /// Observe file changes beneath this retained source root.
-    pub fn observe_source_tree(
-        &self,
-        capacity: usize,
-    ) -> std::io::Result<crate::read::ObservedSourceTree> {
-        crate::read::ObservedSourceTree::new(Arc::clone(&self.source_root), capacity)
-    }
-
     pub fn retained_root(&self) -> Arc<unica_source_contract::read::SourceDirectory> {
         Arc::new(crate::read::retained_source_directory(
             (*self.source_root).clone(),

@@ -151,7 +151,7 @@ impl GitReferences {
             }
         };
         if !cache.history_loaded {
-            cache.history = IndexHistory::open(snapshot.source_root(), "git-v1");
+            cache.history = IndexHistory::open(snapshot.source_root());
             if let Some(index) = cache.history.as_ref().and_then(IndexHistory::read) {
                 cache.index = index;
             }

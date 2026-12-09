@@ -250,8 +250,6 @@ pub struct RegistrationIndex {
 /// блокировка сбрасывает запись, а не отказывает дальше.
 pub struct RegistrationCache {
     pub(crate) git_references: Arc<super::git_removal::GitReferences>,
-    pub(crate) source_references:
-        Arc<crate::infrastructure::source_reference_index::SourceReferenceIndex>,
     /// Which modules of the set spell a name, built in the background.
     names: Arc<crate::infrastructure::name_index::SourceNameIndex>,
     registrations: Mutex<Option<(FileStamp, Arc<RegistrationIndex>)>>,
@@ -320,7 +318,6 @@ pub(crate) const SETTLE_WINDOW: std::time::Duration = std::time::Duration::from_
 impl Default for RegistrationCache {
     fn default() -> Self {
         Self {
-            source_references: Arc::default(),
             git_references: Default::default(),
             names: Arc::default(),
             registrations: Mutex::new(None),
@@ -444,10 +441,10 @@ impl RegistrationCache {
         if binding.source_format() != unica_source_contract::SourceFormat::PlatformXml {
             return;
         }
-        match super::git_source_snapshot::GitSourceSnapshot::has_worktree(binding.source_root()) {
-            Ok(true) => self.git_references.start(binding),
-            Ok(false) => self.source_references.start(binding),
-            Err(_) => {}
+        if super::git_source_snapshot::GitSourceSnapshot::has_worktree(binding.source_root())
+            .is_ok_and(|present| present)
+        {
+            self.git_references.start(binding);
         }
     }
 

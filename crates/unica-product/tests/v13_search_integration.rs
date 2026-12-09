@@ -3117,6 +3117,7 @@ fn live_name_search_continues_past_a_removed_owner() {
 }
 
 /// rule: INV.WIRE.SEARCH-CORPUS
+/// rule: INV.PLATFORM.PORTABLE-SOURCE-EVIDENCE
 #[test]
 fn references_search_uses_at_and_pages_classified_matches() {
     let root = tempfile::tempdir().unwrap();
@@ -3181,23 +3182,30 @@ fn references_search_uses_at_and_pages_classified_matches() {
         root.path().join("Constants/DefaultCurrency.xml"),
         r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" version="2.20"><Constant uuid="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"><Properties><Name>DefaultCurrency</Name><Type><v8:Type>cfg:CatalogRef.Currencies</v8:Type></Type></Properties></Constant></MetaDataObject>"#,
     ).unwrap();
+    let unstaged = mcp.completed_tool_call(call_tool(
+        4,
+        "unica.search",
+        json!({"corpus":"references","at":at}),
+    ));
+    assert_eq!(unstaged["ok"], true, "{unstaged:#}");
+    assert_eq!(
+        unstaged["data"]["matches"],
+        json!([
+            {"at":"main:CommonModule.Main","area":"modules","line":2},
+            {"at":"main:CommonModule.Main","area":"modules","line":3}
+        ])
+    );
     stage(&[
         "CommonModules/Main/Ext/Module.bsl",
         "Constants/DefaultCurrency.xml",
     ]);
-    let started = Instant::now();
     let updated = mcp.completed_tool_call(call_tool(
-        4,
+        5,
         "unica.search",
         json!({
             "corpus": "references", "at": at,
         }),
     ));
-    let elapsed = started.elapsed();
-    if unica_workspace::read::ObservedSourceTree::is_available() {
-        assert!(elapsed <= Duration::from_secs(3), "{elapsed:?}");
-    }
-    println!("warm public reference search after external save: {elapsed:?}");
     assert_eq!(updated["ok"], true, "{updated:#}");
     assert_eq!(
         updated["data"]["matches"],
@@ -3220,7 +3228,7 @@ fn references_search_uses_at_and_pages_classified_matches() {
         "ExchangePlans/Primary/Ext/Content.xml",
     ]);
     let command = mcp.completed_tool_call(call_tool(
-        5,
+        6,
         "unica.search",
         json!({
             "corpus": "references", "at": "main:CommonCommand.Export",
