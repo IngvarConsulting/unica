@@ -56,6 +56,8 @@ impl ReferenceProjection for Query {
     fn validate(
         &self,
         phase: ReferenceProjectionPhase<'_>,
+        _: unica_work_control::provider_deadline::ProviderDeadline,
+        _: &unica_work_control::cancellation::CancellationToken,
         checkpoint: &mut dyn FnMut() -> Result<(), ApplyStagingError>,
     ) -> Result<(), ApplyStagingError> {
         let mut expected = self.target_hits.clone();
@@ -305,6 +307,8 @@ fn late_edits_preserve_foreign_bytes_and_the_recovered_preimage() {
         fn validate(
             &self,
             _: ReferenceProjectionPhase<'_>,
+            _: unica_work_control::provider_deadline::ProviderDeadline,
+            _: &unica_work_control::cancellation::CancellationToken,
             _: &mut dyn FnMut() -> Result<(), ApplyStagingError>,
         ) -> Result<(), ApplyStagingError> {
             Ok(())

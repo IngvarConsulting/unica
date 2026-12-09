@@ -947,6 +947,16 @@ fn canonical_object_remove_refuses_a_common_template_other_metadata_names() {
 
 #[test]
 fn document_removal_previews_and_cleans_common_attribute_and_form_settings() {
+    check_document_removal_with_cleanups(false);
+}
+
+/// rule: INV.SOURCE.STAGED-REFERENCE-SNAPSHOT
+#[test]
+fn staged_document_removal_previews_and_cleans_common_attribute_and_form_settings() {
+    check_document_removal_with_cleanups(true);
+}
+
+fn check_document_removal_with_cleanups(staged: bool) {
     let (workspace, source) = object_fixture(false);
     let attribute = source.join("CommonAttributes/Probe.xml");
     let form = source.join("CommonForms/Window/Ext/Form.xml");
@@ -968,6 +978,10 @@ fn document_removal_previews_and_cleans_common_attribute_and_form_settings() {
     std::fs::create_dir_all(module.parent().unwrap()).unwrap();
     let bsl = "Function QueryText() Export\n    Return \"SELECT * FROM Document.\" + \"Order\";\n    // Document.Order\nEndFunction\n";
     std::fs::write(&module, bsl).unwrap();
+    if staged {
+        git_fixture(workspace.path(), &["init", "--quiet"]);
+        git_fixture(workspace.path(), &["add", "--", "src"]);
+    }
     let runtime = runtime();
     let preview = invoke_apply(
         &runtime,
@@ -1029,6 +1043,22 @@ fn document_removal_previews_and_cleans_common_attribute_and_form_settings() {
     assert_eq!(
         std::fs::read_to_string(form).unwrap(),
         form_xml.replace(form_entry, "")
+    );
+}
+
+fn git_fixture(workspace: &Path, arguments: &[&str]) {
+    let output = std::process::Command::new("git")
+        .current_dir(workspace)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .args(arguments)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 
@@ -1109,9 +1139,6 @@ fn external_save_changes_both_a_pending_removal_and_the_next_preview() {
 
 #[test]
 fn first_removal_reuses_reference_search_observations() {
-    if !unica_workspace::read::ObservedSourceTree::is_available() {
-        return;
-    }
     use unica_workspace::test_support::retained_read_probe::{RetainedRead, RetainedReadProbe};
 
     let (workspace, source) = catalog_fixture();
@@ -1122,6 +1149,8 @@ fn first_removal_reuses_reference_search_observations() {
     let reader = source.join("CommonModules/Reader/Ext/Module.bsl");
     std::fs::create_dir_all(reader.parent().unwrap()).unwrap();
     std::fs::write(&reader, "Procedure Reader() Export\nEndProcedure\n").unwrap();
+    git_fixture(workspace.path(), &["init", "--quiet"]);
+    git_fixture(workspace.path(), &["add", "--", "src"]);
     let runtime = runtime();
     let request = InvocationRequest::new(
         ToolIdentity::Search,
@@ -1152,14 +1181,12 @@ EndFunction
     let probe = RetainedReadProbe::watch(&source);
     let preview = invoke_apply(&runtime, workspace.path(), catalog_removal());
     assert!(preview.ok, "{preview:?}");
-    let refs = preview
-        .warnings
-        .iter()
-        .find(|row| row["code"] == "code_references")
-        .unwrap();
-    assert_eq!(
-        refs["references"],
-        serde_json::json!([{"at":"main:CommonModule.Reader","line":2}])
+    assert!(
+        !preview
+            .warnings
+            .iter()
+            .any(|warning| warning["code"] == "code_references"),
+        "{preview:?}"
     );
     let token = preview.data.unwrap()["executionToken"].clone();
     let applied = invoke_apply(
@@ -1224,5 +1251,37 @@ fn adding_a_subsystem_parent_invalidates_removal_with_a_preexisting_nested_refer
         assert!(!result.ok, "{result:?}");
         assert_eq!(result.diagnostics[0]["code"], "stale_revision");
         assert!(source.join("Catalogs/Order.xml").is_file());
+    }
+}
+
+/// rule: INV.SOURCE.STAGED-REFERENCE-SNAPSHOT
+#[test]
+fn git_removal_refuses_dirty_targets_and_stage_changes() {
+    for change_snapshot in [false, true] {
+        let (workspace, source) = catalog_fixture();
+        git_fixture(workspace.path(), &["init", "--quiet"]);
+        git_fixture(workspace.path(), &["add", "--", "src"]);
+        let descriptor = source.join("Catalogs/Order.xml");
+        let original = std::fs::read_to_string(&descriptor).unwrap();
+        let edited = original.replace("<Name>Order</Name>", "<Name>Changed</Name>");
+        assert_ne!(original, edited);
+        if !change_snapshot {
+            std::fs::write(&descriptor, &edited).unwrap();
+        }
+        let runtime = runtime();
+        let token = preview_catalog(&runtime, workspace.path());
+        if change_snapshot {
+            std::fs::write(source.join("Unrelated.xml"), "<External/>").unwrap();
+            git_fixture(workspace.path(), &["add", "--", "src/Unrelated.xml"]);
+        }
+        let applied = invoke_apply(
+            &runtime,
+            workspace.path(),
+            serde_json::json!({"executionToken":token}),
+        );
+        assert!(!applied.ok, "{applied:?}");
+        assert_eq!(applied.diagnostics[0]["code"], "stale_revision");
+        let expected = if change_snapshot { &original } else { &edited };
+        assert_eq!(&std::fs::read_to_string(&descriptor).unwrap(), expected);
     }
 }

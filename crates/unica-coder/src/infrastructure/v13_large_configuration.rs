@@ -249,6 +249,7 @@ pub struct RegistrationIndex {
 /// файл разбирается при каждом обращении. Обхода дерева нет. Отравленная
 /// блокировка сбрасывает запись, а не отказывает дальше.
 pub struct RegistrationCache {
+    pub(crate) git_references: Arc<super::git_removal::GitReferences>,
     pub(crate) source_references:
         Arc<crate::infrastructure::source_reference_index::SourceReferenceIndex>,
     /// Which modules of the set spell a name, built in the background.
@@ -320,6 +321,7 @@ impl Default for RegistrationCache {
     fn default() -> Self {
         Self {
             source_references: Arc::default(),
+            git_references: Default::default(),
             names: Arc::default(),
             registrations: Mutex::new(None),
             configuration: Mutex::new(None),
@@ -439,7 +441,14 @@ fn slot<T>(mutex: &Mutex<Option<T>>) -> std::sync::MutexGuard<'_, Option<T>> {
 
 impl RegistrationCache {
     pub fn open_reference_index(&self, binding: &unica_workspace::actor::ProviderRootBinding) {
-        self.source_references.start(binding);
+        if binding.source_format() != unica_source_contract::SourceFormat::PlatformXml {
+            return;
+        }
+        match super::git_source_snapshot::GitSourceSnapshot::has_worktree(binding.source_root()) {
+            Ok(true) => self.git_references.start(binding),
+            Ok(false) => self.source_references.start(binding),
+            Err(_) => {}
+        }
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -1330,12 +1339,12 @@ pub(crate) fn read_configuration_root_version_literal(
                 return Ok(unica_source_designer::roots::root_version_literal(
                     &complete,
                     document.root_element(),
-                ));
+                ))
             }
             XmlEvent::Doctype { .. } => {
                 return Err(source_unreadable(
                     "Configuration.xml has an unsupported DOCTYPE",
-                ))
+                ));
             }
             XmlEvent::EndDocument => {
                 return Err(source_unreadable("Configuration.xml has no root"))

@@ -757,7 +757,7 @@ impl CompileTransaction {
         })?;
         for projection in &bound.queries {
             projection
-                .validate(phase, &mut checkpoint)
+                .validate(phase, bound.deadline, &bound.cancellation, &mut checkpoint)
                 .map_err(validation_error)?;
             checkpoint().map_err(validation_error)?;
         }
@@ -1139,14 +1139,24 @@ impl CompileTransaction {
         Ok(self)
     }
 
+    #[cfg(test)]
     pub(crate) fn validate_retained_for_apply_typed(
         &self,
     ) -> Result<(), RetainedApplyValidationError> {
-        self.validate_retained_for_apply_and_bind().map(drop)
+        self.validate_retained_for_apply_and_bind(ReferenceProjectionPhase::BeforePublication)
+            .map(drop)
+    }
+
+    pub(crate) fn validate_retained_for_preview_typed(
+        &self,
+    ) -> Result<(), RetainedApplyValidationError> {
+        self.validate_retained_for_apply_and_bind(ReferenceProjectionPhase::Preview)
+            .map(drop)
     }
 
     fn validate_retained_for_apply_and_bind(
         &self,
+        phase: ReferenceProjectionPhase<'_>,
     ) -> Result<Vec<RetainedApplyExecutionBinding>, RetainedApplyValidationError> {
         #[cfg(any(test, feature = "test-support"))]
         if TEST_RETAINED_APPLY_VALIDATION_PROVIDER_FAILURE.with(|slot| slot.replace(false)) {
@@ -1155,7 +1165,7 @@ impl CompileTransaction {
                 "injected retained apply provider validation failure",
             ));
         }
-        self.validate_reference_projections(ReferenceProjectionPhase::BeforePublication)?;
+        self.validate_reference_projections(phase)?;
         self.validate_retained_path_spellings()?;
         self.validate_retained_namespaces(&[])?;
         self.validate_retained_apply_read_guards()?;
@@ -1230,7 +1240,7 @@ impl CompileTransaction {
             return Err("retained apply commit requires its actor-issued authority".to_string());
         }
         let execution_bindings = self
-            .validate_retained_for_apply_and_bind()
+            .validate_retained_for_apply_and_bind(ReferenceProjectionPhase::BeforePublication)
             .map_err(|error| error.to_string())?;
         checkpoint()?;
         let mut published = Vec::with_capacity(self.retained_apply.len());
@@ -1362,7 +1372,7 @@ impl CompileTransaction {
             )
         })?;
         let execution_bindings = self
-            .validate_retained_for_apply_and_bind()
+            .validate_retained_for_apply_and_bind(ReferenceProjectionPhase::BeforePublication)
             .map_err(retained_apply_validation_publication_error)?;
         final_gate.checkpoint("prepared apply commit")?;
         let mut published = Vec::with_capacity(self.retained_apply.len());

@@ -503,6 +503,8 @@ pub trait ReferenceProjection: std::fmt::Debug + Send + Sync {
     fn validate(
         &self,
         phase: ReferenceProjectionPhase<'_>,
+        deadline: ProviderDeadline,
+        cancellation: &CancellationToken,
         checkpoint: &mut dyn FnMut() -> Result<(), ApplyStagingError>,
     ) -> Result<(), ApplyStagingError>;
 }
@@ -533,6 +535,7 @@ pub struct ReferenceProjectionRecovery {
 
 #[derive(Debug, Clone, Copy)]
 pub enum ReferenceProjectionPhase<'a> {
+    Preview,
     BeforePublication,
     /// Paths are relative to the bound source root. An observer may account for
     /// a recovery only when its current identity and kind also match.
@@ -572,6 +575,10 @@ impl ApplyStagedState {
         }
         self.reference_projections.push(projection);
         Ok(())
+    }
+
+    pub fn provider_context(&self) -> (ProviderDeadline, CancellationToken) {
+        (self.deadline, self.cancellation.clone())
     }
 
     pub fn proposal(&mut self) -> unica_source_contract::proposal::ApplyProposal<'_> {
@@ -1199,7 +1206,7 @@ impl ApplyStagedState {
                 .map_err(|error| ApplyStagingError::new(ApplyStagingErrorKind::Invariant, error))?;
         }
         transaction
-            .validate_retained_for_apply_typed()
+            .validate_retained_for_preview_typed()
             .map_err(ApplyStagingError::from)?;
         Ok(transaction)
     }

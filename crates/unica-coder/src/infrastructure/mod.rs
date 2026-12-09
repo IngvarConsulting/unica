@@ -124,3 +124,5 @@ pub mod external_artifact_inventory;
 
 pub mod reference_search;
 mod source_reference_index;
+mod git_removal;
+mod git_source_snapshot;
