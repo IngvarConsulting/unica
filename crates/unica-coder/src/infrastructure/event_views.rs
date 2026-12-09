@@ -66,7 +66,7 @@ pub(crate) fn resolve_property_event_source(
             .ok_or_else(|| {
                 EventProjectionError::not_found(format!("form item {name:?} was not found"))
             })?;
-        source.item_path = path.into_boxed_slice();
+        source.item_path = path;
         *owner_at = QualifiedAddress::parse(&format!("{}.Item.{}", source.form_at, item.name))
             .map_err(|e| EventProjectionError::invalid_source(e.to_string()))?;
         let event = event_at

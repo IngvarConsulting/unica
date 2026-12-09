@@ -285,7 +285,7 @@ fn form_evidence_resolver_returns_complete_typed_owner_chains_at_arbitrary_depth
             "{raw}"
         );
         assert_eq!(
-            source.item_path.as_ref(),
+            source.item_path,
             expected_addresses
                 .iter()
                 .skip(1)

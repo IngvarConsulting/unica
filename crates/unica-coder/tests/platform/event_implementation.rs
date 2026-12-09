@@ -66,7 +66,7 @@ fn form_source() -> PropertyEventSource {
         form_xml_relative: PathBuf::from("CommonForms/Main/Ext/Form.xml"),
         module_relative: PathBuf::from("CommonForms/Main/Ext/Form/Module.bsl"),
         module_at: QualifiedAddress::parse("main:CommonForm.Main.Module.Form").unwrap(),
-        item_path: Box::default(),
+        item_path: Vec::new(),
         owner_chain: vec![PropertyEventOwner {
             kind: PropertyEventOwnerKind::Form,
             at: form_at,

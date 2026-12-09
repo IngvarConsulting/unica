@@ -33,7 +33,7 @@ pub(crate) struct PropertyEventSource {
     pub(crate) module_relative: PathBuf,
     pub(crate) module_at: QualifiedAddress,
     pub(crate) owner_chain: Vec<PropertyEventOwner>,
-    pub(crate) item_path: Box<[String]>,
+    pub(crate) item_path: Vec<String>,
     pub(crate) descriptor_requirements: Vec<PathBuf>,
     pub(crate) owner_evidence: EventOwnerEvidencePlan,
     /// Профиль линии набора, в котором найден источник события: по нему
@@ -43,8 +43,8 @@ pub(crate) struct PropertyEventSource {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LogicalEventSource {
-    Platform(PlatformEventSource),
-    Property(PropertyEventSource),
+    Platform(Box<PlatformEventSource>),
+    Property(Box<PropertyEventSource>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,13 +130,14 @@ pub(crate) fn resolve_event_source(
             source_set_kind,
         )
         .map_err(EventSourceError::unavailable)?;
-        return Ok(LogicalEventSource::Platform(PlatformEventSource {
+        let source = PlatformEventSource {
             event_at: event_at.clone(),
             module_at,
             module_target,
             module_relative,
             descriptor_requirements,
-        }));
+        };
+        return Ok(LogicalEventSource::Platform(Box::new(source)));
     }
 
     let source = resolve_property_event_source(source_set_kind, profile, event_at)?;
@@ -149,7 +150,7 @@ pub(crate) fn resolve_event_source(
             "direct form Item owner is ambiguous without retained Form.xml evidence",
         ));
     }
-    Ok(LogicalEventSource::Property(source))
+    Ok(LogicalEventSource::Property(Box::new(source)))
 }
 
 pub(in crate::infrastructure) fn resolve_event_source_for_form_evidence(
@@ -238,7 +239,7 @@ fn resolve_property_event_source(
         module_relative,
         module_at,
         owner_chain,
-        item_path: Box::default(),
+        item_path: Vec::new(),
         descriptor_requirements,
         owner_evidence,
         platform: profile,
