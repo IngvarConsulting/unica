@@ -200,6 +200,22 @@ pub enum V5LspCall {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         locale: Option<V5LspLocale>,
     },
+    /// Complete a separate expression in the scope at the start of a module line.
+    #[serde(rename = "unica/expressionCompletion")]
+    ExpressionCompletion {
+        uri: String,
+        context_line: u32,
+        expression: String,
+        position: V5LspPosition,
+    },
+    /// Describe a symbol in a separate expression in the scope of a module line.
+    #[serde(rename = "unica/expressionHover")]
+    ExpressionHover {
+        uri: String,
+        context_line: u32,
+        expression: String,
+        position: V5LspPosition,
+    },
     #[serde(rename = "textDocument/signatureHelp")]
     SignatureHelp {
         uri: String,
@@ -231,6 +247,8 @@ impl V5LspCall {
             | Self::References { uri, .. }
             | Self::Diagnostic { uri }
             | Self::Completion { uri, .. }
+            | Self::ExpressionCompletion { uri, .. }
+            | Self::ExpressionHover { uri, .. }
             | Self::SignatureHelp { uri, .. }
             | Self::DocumentSymbol { uri }
             | Self::SemanticTokens { uri }
@@ -496,6 +514,8 @@ pub enum V5LspFailure {
     WorkspaceUnavailable,
     /// Адрес не называет модуль, доступный этому соединению.
     DocumentUnknown,
+    /// Координаты запроса не указывают на текст.
+    InvalidPosition,
     /// Источник ответа не готов, а без него ничего не найдено: это не
     /// значит, что искомого нет.
     Incomplete,

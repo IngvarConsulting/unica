@@ -1886,3 +1886,139 @@ fn hover_shows_the_manager_owner_and_reads_the_open_declaration() {
     editor.lsp_send(json!({"jsonrpc":"2.0","method":"exit"}));
     assert_eq!(editor.wait(), Some(0));
 }
+
+#[test]
+fn expression_requests_use_module_scope_and_expression_ranges_without_editing_the_module() {
+    let workspace = catalog_workspace();
+    let folder = workspace.path().join("src/Catalogs/Items/Ext");
+    std::fs::create_dir_all(&folder).unwrap();
+    let module = folder.join("ObjectModule.bsl");
+    let disk = "Процедура Диск() КонецПроцедуры\n";
+    std::fs::write(&module, disk).unwrap();
+    let buffer = concat!(
+        "// Курс для расчёта.\n",
+        "Функция ПолучитьКурс()\n",
+        "    Возврат 2;\n",
+        "КонецФункции\n",
+        "\n",
+        "Процедура Проверить()\n",
+        "    Поля = Новый Массив;\n",
+        "    Сообщить(ПолучитьКурс());\n",
+        "КонецПроцедуры\n",
+        "Процедура Другая()\n",
+        "    Сообщить(0);\n",
+        "КонецПроцедуры\n",
+    );
+    let state = workspace.path().join(".unica-test-state");
+    std::fs::create_dir_all(&state).unwrap();
+    let _teardown = Teardown(state.clone());
+    let mut editor = Frontend::start(workspace.path(), &state, &["lsp"]);
+    let mut params = initialize_params(workspace.path());
+    params["locale"] = json!("ru");
+    assert!(editor.lsp_request(1, "initialize", params)["result"].is_object());
+    editor.lsp_send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}));
+    let uri = "unica://work/main/Catalog.Items.Module.Object.Body";
+    editor.lsp_send(json!({
+        "jsonrpc":"2.0","method":"textDocument/didOpen",
+        "params":{"textDocument":{"uri":uri,"languageId":"bsl","version":1,"text":buffer}}
+    }));
+
+    let expression_params = |context_line, expression: &str, character| {
+        json!({
+            "textDocument":{"uri":uri},
+            "contextLine":context_line,"expression":expression,
+            "position":{"line":0,"character":character},
+        })
+    };
+    for (id, input, name, new_text, start, end) in [
+        (2, "ПолучитьКу", "ПолучитьКурс", "ПолучитьКурс()", 0, 10),
+        (4, "Пол", "Поля", "Поля", 0, 3),
+    ] {
+        let reply = editor.lsp_request(
+            id,
+            "unica/expressionCompletion",
+            expression_params(7, input, end),
+        );
+        let item = reply["result"]["items"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{reply}"))
+            .iter()
+            .find(|item| item["label"] == name)
+            .unwrap_or_else(|| panic!("{reply}"));
+        assert_eq!(
+            item["textEdit"],
+            json!({
+                "range":{"start":{"line":0,"character":start},"end":{"line":0,"character":end}},
+                "newText":new_text,
+            })
+        );
+    }
+    let foreign = editor.lsp_request(
+        6,
+        "unica/expressionCompletion",
+        expression_params(10, "Пол", 3),
+    );
+    assert!(
+        foreign["result"]["items"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{foreign}"))
+            .iter()
+            .all(|item| item["label"] != "Поля"),
+        "{foreign}"
+    );
+
+    let hover = editor.lsp_request(
+        7,
+        "unica/expressionHover",
+        expression_params(7, "ПолучитьКурс()", 4),
+    );
+    let normal = editor.lsp_request(
+        8,
+        "textDocument/hover",
+        json!({
+            "textDocument":{"uri":uri},"position":{"line":7,"character":17}
+        }),
+    );
+    let markdown = hover["result"]["contents"]["value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{hover}"));
+    assert!(
+        markdown.contains("ПолучитьКурс()") && markdown.contains("Курс для расчёта."),
+        "{hover}"
+    );
+    assert_eq!(
+        hover["result"]["contents"], normal["result"]["contents"],
+        "{normal}"
+    );
+    assert_eq!(
+        hover["result"]["range"],
+        json!({
+            "start":{"line":0,"character":0},"end":{"line":0,"character":12}
+        })
+    );
+
+    let invalid = editor.lsp_request(
+        11,
+        "unica/expressionHover",
+        expression_params(100, "Поля", 2),
+    );
+    assert_eq!(invalid["error"]["code"], -32602, "{invalid}");
+    let contents = editor.lsp_request(12, "workspace/textDocumentContent", json!({"uri":uri}));
+    assert_eq!(contents["result"]["text"], buffer, "{contents}");
+    assert_eq!(std::fs::read(&module).unwrap(), disk.as_bytes());
+
+    let header = editor.lsp_request(
+        14,
+        "unica/expressionHover",
+        expression_params(1, "ПолучитьКурс()", 4),
+    );
+    assert!(
+        header["result"]["contents"]["value"]
+            .as_str()
+            .is_some_and(|text| text.contains("Курс для расчёта.")),
+        "{header}"
+    );
+    editor.lsp_request(15, "shutdown", Value::Null);
+    editor.lsp_send(json!({"jsonrpc":"2.0","method":"exit"}));
+    assert_eq!(editor.wait(), Some(0));
+}

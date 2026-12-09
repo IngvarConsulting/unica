@@ -89,7 +89,13 @@ impl ProductLspWorkspaces {
         root: std::path::PathBuf,
         members: Vec<PlatformMember>,
     ) -> Self {
-        self.platform.ready_for_test(root.clone(), members);
+        self.platform.ready_for_test(
+            root.clone(),
+            PlatformCompletion {
+                globals: members,
+                catalog: None,
+            },
+        );
         self.installation = Arc::new(move |_| Some(root.clone()));
         self
     }

@@ -1839,3 +1839,115 @@ fn medium_definition_tracks_the_manager_export_in_each_editors_document() {
     host.close(&editor);
     host.close(&other);
 }
+
+#[test]
+fn expression_requests_infer_array_members_at_the_start_of_the_context_statement() {
+    let workspace = diagnosed_workspace();
+    let root = workspace.path().join("platform");
+    let mut workspaces = ProductLspWorkspaces::new(
+        Arc::new(crate::infrastructure::source_workspace::actor_registry()),
+        Arc::new(super::super::v13_service::CanonicalV13ReadService::default()),
+    );
+    let catalog = serde_json::from_value(serde_json::json!({
+        "platform": "synthetic", "generator": 1, "types": [{
+            "id": "Array", "ru": "Массив", "en": "Array",
+            "properties": [], "enum_values": [], "events": [], "constructors": [],
+            "collection_element": [], "contexts": [],
+            "methods": [{
+                "ru": "Количество", "en": "Count", "description": "Число элементов массива.",
+                "variants": [{"name": "", "params": [], "returns": [{
+                    "ty": {"Primitive": "Number"}, "element": null
+                }]}],
+                "contexts": [], "server_call": false
+            }]
+        }]
+    }))
+    .unwrap();
+    workspaces.platform.ready_for_test(
+        root.clone(),
+        PlatformCompletion {
+            globals: Vec::new(),
+            catalog: Some(catalog),
+        },
+    );
+    workspaces.installation = Arc::new(move |_| Some(root.clone()));
+    let host = UnicaLspHost::new(Arc::new(workspaces));
+    let editor = V5LspSessionId::new();
+    host.open(
+        &editor,
+        &[folder(workspace.path(), "Work")],
+        client(),
+        soon(),
+    )
+    .unwrap();
+    host.notify(
+        &editor,
+        V5LspNotification::DidOpen {
+            uri: BODY_URI.into(),
+            language_id: "bsl".into(),
+            version: 1,
+            text: concat!(
+                "Процедура Проверить()\n",
+                "    Поля = Новый Массив;\n",
+                "    Сообщить(\"Первая строка\n",
+                "        |Вторая строка\");\n",
+                "КонецПроцедуры\n",
+            )
+            .into(),
+        },
+        soon(),
+    )
+    .unwrap();
+
+    let at = |character| V5LspPosition { line: 0, character };
+    let complete = |context_line| match ask(
+        &host,
+        &editor,
+        V5LspCall::ExpressionCompletion {
+            uri: BODY_URI.into(),
+            context_line,
+            expression: "Поля.".into(),
+            position: at(5),
+        },
+    ) {
+        V5LspOutcome::CompletionList {
+            incomplete: false,
+            items,
+        } => items,
+        other => panic!("expected a complete list: {other:?}"),
+    };
+    assert!(complete(1).iter().all(|item| item.label != "Количество"));
+    for context_line in [2, 3] {
+        let items = complete(context_line);
+        let count = items
+            .iter()
+            .find(|item| item.label == "Количество")
+            .unwrap_or_else(|| panic!("missing array method: {items:?}"));
+        let edit = count.text_edit.as_ref().expect("method text edit");
+        assert_eq!(edit.new_text, "Количество()");
+        assert_eq!(
+            edit.range,
+            V5LspRange {
+                start: at(5),
+                end: at(5)
+            }
+        );
+
+        let hover = ask(
+            &host,
+            &editor,
+            V5LspCall::ExpressionHover {
+                uri: BODY_URI.into(),
+                context_line,
+                expression: "Поля.Количество()".into(),
+                position: at(8),
+            },
+        );
+        assert!(
+            matches!(&hover, V5LspOutcome::Hover { contents: Some(text), range: Some(range) }
+            if text.contains("Количество()") && text.contains("Число элементов массива.")
+            && range.start == at(5) && range.end == at(15)),
+            "{hover:?}"
+        );
+    }
+}

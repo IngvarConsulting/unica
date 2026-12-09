@@ -45,3 +45,8 @@ pub use unica_bsl_parser::{EditorSymbol, EditorSymbolKind};
 pub fn editor_symbols(text: &str) -> Vec<EditorSymbol> {
     unica_bsl_parser::parse(text).editor_symbols()
 }
+
+/// Find the source statement boundary for expression analysis at a line start.
+pub fn expression_anchor(text: &str, line_start: usize) -> usize {
+    unica_bsl_parser::parse(text).expression_anchor(line_start)
+}
