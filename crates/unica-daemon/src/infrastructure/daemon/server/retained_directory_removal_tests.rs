@@ -1211,9 +1211,6 @@ EndFunction
 /// rule: INV.SOURCE.REVISION-PROJECTION-CAPTURE-EQUALITY
 #[test]
 fn adding_a_subsystem_parent_invalidates_removal_with_a_preexisting_nested_reference() {
-    if !unica_workspace::read::ObservedSourceTree::is_available() {
-        return;
-    }
     for late in [false, true] {
         let (workspace, source) = catalog_fixture();
         let nested = source.join("Subsystems/Root/Subsystems/Nested.xml");

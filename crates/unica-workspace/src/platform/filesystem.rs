@@ -8,10 +8,7 @@ use std::sync::Arc;
 pub(crate) mod execution_store;
 pub(crate) mod history;
 pub(crate) mod namespace_exchange;
-pub(crate) mod observed_tree;
 pub(crate) mod retained_tree_removal;
-#[cfg(windows)]
-pub(crate) mod windows_change_guard;
 #[cfg(windows)]
 pub(crate) mod windows_history;
 
