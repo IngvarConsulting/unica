@@ -321,6 +321,14 @@ impl Frontend {
                     _ => self.send(json!({"jsonrpc": "2.0", "id": id, "result": params})),
                 }
             }
+            (Phase::Running(_), "textDocument/documentSymbol") => match document_uri(&params) {
+                Some(uri) => self.dispatch(id, V5LspCall::DocumentSymbol { uri }),
+                None => self.send(error_response(
+                    id,
+                    INVALID_PARAMS,
+                    "invalid document symbol params",
+                )),
+            },
             (Phase::Running(_), "textDocument/semanticTokens/full") => {
                 match document_uri(&params) {
                     Some(uri) => self.dispatch(id, V5LspCall::SemanticTokens { uri }),
@@ -698,6 +706,9 @@ pub fn call_daemon(
             });
             json!({"jsonrpc": "2.0", "id": id, "result": result})
         }
+        Ok(V5LspOutcome::DocumentSymbols { symbols }) => {
+            json!({"jsonrpc":"2.0","id":id,"result":symbols})
+        }
         Ok(V5LspOutcome::SemanticTokens { data }) => json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -903,6 +914,9 @@ pub fn capabilities_json(opening: V5LspOpening) -> Value {
             "signatureHelpProvider".into(),
             json!({"triggerCharacters": ["(", ","], "retriggerCharacters": [")"]}),
         );
+    }
+    if capabilities.document_symbol {
+        result.insert("documentSymbolProvider".into(), json!(true));
     }
     if capabilities.semantic_tokens {
         use unica_lsp_contract::protocol::{SEMANTIC_TOKEN_MODIFIERS, SEMANTIC_TOKEN_TYPES};

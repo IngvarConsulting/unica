@@ -3,6 +3,7 @@
 //! cursor. Names compare case-insensitively, as the language does.
 
 use crate::{byte_range, ParsedModule};
+use bsl_syntax::ast::{AstNode, FunctionDef, ProcedureDef};
 use bsl_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -18,6 +19,7 @@ pub enum EditorSymbolKind {
 pub struct EditorParameter {
     pub name: String,
     pub range: Range<usize>,
+    pub declaration_range: Range<usize>,
     pub by_value: bool,
     pub default_value: Option<String>,
 }
@@ -29,6 +31,7 @@ pub struct EditorSymbol {
     /// The whole symbol: a method with its annotations, a region from its
     /// start marker to its end marker (or the end of the text when unclosed).
     pub range: Range<usize>,
+    pub declaration_range: Range<usize>,
     /// The name, or the start marker of an unnamed region.
     pub selection_range: Range<usize>,
     pub is_export: bool,
@@ -195,7 +198,11 @@ impl ParsedModule<'_> {
     fn method_symbols(&self) -> Vec<EditorSymbol> {
         self.method_nodes()
             .map(|node| {
-                let name = direct_token(&node, SyntaxKind::IDENT);
+                let name = ProcedureDef::cast(node.clone())
+                    .and_then(|method| method.name_or_keyword())
+                    .or_else(|| {
+                        FunctionDef::cast(node.clone()).and_then(|method| method.name_or_keyword())
+                    });
                 let header = direct_token(&node, SyntaxKind::KW_PROCEDURE)
                     .or_else(|| direct_token(&node, SyntaxKind::KW_FUNCTION));
                 let range = byte_range(node.text_range());
@@ -209,6 +216,12 @@ impl ParsedModule<'_> {
                     } else {
                         EditorSymbolKind::Procedure
                     },
+                    declaration_range: header
+                        .as_ref()
+                        .map_or(range.start, |token| usize::from(token.text_range().start()))
+                        ..direct_token(&node, SyntaxKind::KW_END_PROCEDURE)
+                            .or_else(|| direct_token(&node, SyntaxKind::KW_END_FUNCTION))
+                            .map_or(range.end, |token| usize::from(token.text_range().end())),
                     selection_range: name
                         .or(header)
                         .map(|token| byte_range(token.text_range()))
@@ -254,6 +267,7 @@ impl ParsedModule<'_> {
                 Some(EditorParameter {
                     name: name.text().to_owned(),
                     range: byte_range(name.text_range()),
+                    declaration_range: byte_range(param.text_range()),
                     by_value: direct_token(&param, SyntaxKind::KW_VAL).is_some(),
                     default_value,
                 })
@@ -935,6 +949,7 @@ fn region(
     EditorSymbol {
         name: name.unwrap_or_default(),
         kind: EditorSymbolKind::Region,
+        declaration_range: range.clone(),
         range,
         selection_range: name_range.unwrap_or(start),
         is_export: false,
