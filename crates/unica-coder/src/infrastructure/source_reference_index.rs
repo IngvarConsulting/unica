@@ -382,6 +382,7 @@ struct RemovalTarget {
 struct Selection {
     paths: BTreeSet<PathBuf>,
     digests: BTreeMap<PathBuf, Option<[u8; 32]>>,
+    subsystem_parents: BTreeMap<PathBuf, Option<[u8; 32]>>,
 }
 
 impl SourceReferenceIndex {
@@ -403,6 +404,14 @@ impl SourceReferenceIndex {
             let Some(candidates) = candidates else {
                 return Ok(None);
             };
+            let parent_digest = |path: &Path| match binding
+                .retained_root()
+                .read_relative_regular_bounded(path, usize::MAX)
+            {
+                Ok(bytes) => Ok(Some(Sha256::digest(&bytes).into())),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(provider(error)),
+            };
             if let Some(expected) = expected {
                 let changed_by_transaction = |path: &Path| match phase {
                     ReferenceProjectionPhase::BeforePublication => false,
@@ -420,6 +429,14 @@ impl SourceReferenceIndex {
                         ApplyStagingErrorKind::ConcurrentRevision,
                         "metadata reference input contents changed",
                     ));
+                }
+                for (path, digest) in &expected.subsystem_parents {
+                    if !changed_by_transaction(path) && parent_digest(path)? != *digest {
+                        return Err(ApplyStagingError::new(
+                            ApplyStagingErrorKind::ConcurrentRevision,
+                            "subsystem ancestry changed",
+                        ));
+                    }
                 }
             }
             let mut recoveries = Vec::new();
@@ -459,14 +476,6 @@ impl SourceReferenceIndex {
                 .iter()
                 .cloned()
                 .chain(std::iter::once(PathBuf::from("Configuration.xml")))
-                .chain(
-                    paths
-                        .iter()
-                        .filter_map(|path| {
-                            unica_metadata_designer::remove::subsystem_parent_descriptors(path)
-                        })
-                        .flatten(),
-                )
                 .map(|path| {
                     let digest = cache.index.0.observed_digest(&path);
                     (path, digest)
@@ -478,7 +487,22 @@ impl SourceReferenceIndex {
             }) {
                 return Ok(None);
             }
-            Ok(Some(Selection { paths, digests }))
+            let parents = paths
+                .iter()
+                .filter_map(|path| {
+                    unica_metadata_designer::remove::subsystem_parent_descriptors(path)
+                })
+                .flatten()
+                .collect::<BTreeSet<_>>();
+            let subsystem_parents = parents
+                .into_iter()
+                .map(|path| parent_digest(&path).map(|digest| (path, digest)))
+                .collect::<Result<_, _>>()?;
+            Ok(Some(Selection {
+                paths,
+                digests,
+                subsystem_parents,
+            }))
         })
     }
 

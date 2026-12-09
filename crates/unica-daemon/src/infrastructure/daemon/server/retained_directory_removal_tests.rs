@@ -1198,7 +1198,11 @@ fn adding_a_subsystem_parent_invalidates_removal_with_a_preexisting_nested_refer
     .unwrap();
         let runtime = runtime();
         let token = preview_catalog(&runtime, workspace.path());
-        let parent = source.join("Subsystems/Root.xml");
+        let parent = source.join(if late {
+            "Subsystems/Root.XML"
+        } else {
+            "Subsystems/Root.xml"
+        });
         let external_edit = move || {
             std::fs::write(
         parent,
