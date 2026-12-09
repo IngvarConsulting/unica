@@ -64,6 +64,9 @@ pub trait MetadataPlanningRead {
     fn removal_observations(&self) -> crate::remove::RemoveObservationHooks {
         crate::remove::RemoveObservationHooks::NONE
     }
+    fn removal_candidates(&self) -> Option<&[PathBuf]> {
+        None
+    }
     fn report_removal_scan(&self, _done: usize, _total: usize) {}
     fn external_write_descriptor(
         &self,
@@ -1283,10 +1286,16 @@ fn stage_object_remove<R: MetadataPlanningRead>(
         descriptor_owner()?;
     }
     let descriptor_absolute = root.join(&descriptor_relative);
-    let object_dir = root.join(layout.directory).join(name);
-    let files = staged
-        .enumerate_tree(Path::new(""))
-        .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?;
+    let object_relative = Path::new(layout.directory).join(name);
+    let object_dir = root.join(&object_relative);
+    let candidates = reader.removal_candidates();
+    let files = match candidates {
+        Some(_) => staged
+            .enumerate_tree_with_root_absence(&object_relative)
+            .map(|(files, _)| files),
+        None => staged.enumerate_tree(Path::new("")),
+    }
+    .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?;
     let (mut metadata_search, code_search) =
         meta_remove_searches(kind, name, layout.directory, &descriptor_preimage).map_err(
             |message| {
@@ -1438,7 +1447,8 @@ fn stage_object_remove<R: MetadataPlanningRead>(
     // exchange plan and functional option content — lose its entries with it.
     let mut cleaned = Vec::new();
     let mut cleaned_files = Vec::new();
-    let reference_inputs = files
+    let reference_inputs = candidates
+        .unwrap_or(&files)
         .iter()
         .filter_map(|relative| {
             let extension = relative
@@ -1463,14 +1473,21 @@ fn stage_object_remove<R: MetadataPlanningRead>(
             );
             // A form's command interface places commands into command groups.
             let form_groups = kind == "CommandGroup" && meta_remove_is_form(relative);
-            let composition = meta_remove_composition(relative)
-                .filter(|_| !form_groups && !absolute.starts_with(&object_dir));
+            let subsystem_parents =
+                candidates.and_then(|_| crate::remove::subsystem_parent_descriptors(relative));
+            let composition = if subsystem_parents.is_some() {
+                Some((crate::remove::SUBSYSTEM_CONTENT, "Content"))
+            } else {
+                meta_remove_composition(relative)
+            }
+            .filter(|_| !form_groups && !absolute.starts_with(&object_dir));
             (!skipped || composition.is_some() || form_groups).then_some((
                 relative,
                 search,
                 skipped,
                 composition,
                 form_groups,
+                subsystem_parents,
             ))
         })
         .collect::<Vec<_>>();
@@ -1481,7 +1498,7 @@ fn stage_object_remove<R: MetadataPlanningRead>(
     // Keep work observations bounded on large configurations. The final
     // count records completion of the scan, before any other planning work.
     let report_interval = total.div_ceil(100).max(1);
-    for (index, (relative, search, skipped, composition, form_groups)) in
+    for (index, (relative, search, skipped, composition, form_groups, subsystem_parents)) in
         reference_inputs.into_iter().enumerate()
     {
         let bytes = staged
@@ -1502,7 +1519,18 @@ fn stage_object_remove<R: MetadataPlanningRead>(
             )
         })?;
         let mut text = text.trim_start_matches('\u{feff}').to_string();
-        if let Some((rules, property)) = composition {
+        let mut reachable = true;
+        for parent in subsystem_parents.into_iter().flatten() {
+            if staged
+                .read(&parent)
+                .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?
+                .is_none()
+            {
+                reachable = false;
+                break;
+            }
+        }
+        if let Some((rules, property)) = composition.filter(|_| reachable) {
             if kind == "SessionParameter" && property == "Rights" {
                 let (role, _) = meta_remove_referrer(relative);
                 let referenced = crate::remove::role_restrictions_use_session_parameter(
@@ -1564,17 +1592,21 @@ fn stage_object_remove<R: MetadataPlanningRead>(
             }
         }
         if !skipped {
-            if relative
+            let references = if relative
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("bsl"))
             {
-                text = crate::remove::reference_query::prepare_bsl_references(
+                crate::remove::reference_query::module_references(
+                    source_set,
+                    relative,
                     &text,
-                    &unica_bsl_parser::parse(&text),
+                    search,
+                    (kind == "FunctionalOption").then_some(name),
                 )
-                .0;
-            }
-            for reference in meta_remove_references(source_set, relative, &text, search) {
+            } else {
+                meta_remove_references(source_set, relative, &text, search)
+            };
+            for reference in references {
                 match reference {
                     MetaRemoveReference::Metadata { at, property } => {
                         metadata_references.push(format!("`{at}` → {property}"));
@@ -1586,6 +1618,44 @@ fn stage_object_remove<R: MetadataPlanningRead>(
         let done = index + 1;
         if done == total || done.is_multiple_of(report_interval) {
             reader.report_removal_scan(done, total);
+        }
+    }
+    let subsystems_dir = root.join("Subsystems");
+    if candidates.is_none()
+        && unica_source_designer::read::path_is_dir(reader.ordinary_read(), &subsystems_dir)
+    {
+        let mut replacements = Vec::new();
+        let mut reads = Vec::new();
+        plan_meta_remove_subsystem_replacements(
+            reader.ordinary_read(),
+            reader.removal_observations(),
+            &subsystems_dir,
+            target.as_str(),
+            &metadata_search.owned_references,
+            &mut replacements,
+            &mut reads,
+        )
+        .map_err(|error| {
+            ApplyPlanError::new(ApplyPlanErrorKind::ProviderUnavailable, error)
+                .at_path(at_path.clone())
+        })?;
+        for read in reads {
+            let relative = staged_relative(root, &read.path, op_index)?;
+            let observed = staged
+                .read(&relative)
+                .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?;
+            if observed.as_deref() != Some(read.raw.as_slice()) {
+                return Err(ApplyPlanError::new(
+                    ApplyPlanErrorKind::InvalidState,
+                    "subsystem input changed while planning",
+                ));
+            }
+        }
+        for replacement in replacements {
+            let relative = staged_relative(root, &replacement.path, op_index)?;
+            let (referrer, _) = meta_remove_referrer(&relative);
+            cleaned.push((format!("{source_set}:{referrer}"), "Content"));
+            cleaned_files.push((relative, replacement.original, replacement.replacement));
         }
     }
     if !metadata_references.is_empty() {
@@ -1671,45 +1741,6 @@ fn stage_object_remove<R: MetadataPlanningRead>(
             .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?;
         touched.push(relative.clone());
     }
-    let subsystems_dir = root.join("Subsystems");
-    if unica_source_designer::read::path_is_dir(reader.ordinary_read(), &subsystems_dir) {
-        let mut replacements = Vec::new();
-        let mut reads = Vec::new();
-        plan_meta_remove_subsystem_replacements(
-            reader.ordinary_read(),
-            reader.removal_observations(),
-            &subsystems_dir,
-            target.as_str(),
-            &metadata_search.owned_references,
-            &mut replacements,
-            &mut reads,
-        )
-        .map_err(|error| {
-            ApplyPlanError::new(ApplyPlanErrorKind::ProviderUnavailable, error)
-                .at_path(at_path.clone())
-        })?;
-        for read in reads {
-            let relative = staged_relative(root, &read.path, op_index)?;
-            let observed = staged
-                .read(&relative)
-                .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?;
-            if observed.as_deref() != Some(read.raw.as_slice()) {
-                return Err(ApplyPlanError::new(
-                    ApplyPlanErrorKind::InvalidState,
-                    "subsystem input changed while planning",
-                ));
-            }
-        }
-        for replacement in replacements {
-            let relative = staged_relative(root, &replacement.path, op_index)?;
-            let (referrer, _) = meta_remove_referrer(&relative);
-            cleaned.push((format!("{source_set}:{referrer}"), "Content"));
-            staged
-                .replace(&relative, &replacement.original, replacement.replacement)
-                .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?;
-            touched.push(relative);
-        }
-    }
     for (relative, original, replacement) in cleaned_files {
         staged
             .replace(&relative, &original, replacement)
@@ -1784,7 +1815,6 @@ fn stage_object_remove<R: MetadataPlanningRead>(
             "count": cleaned.len(),
             "entries": cleaned
                 .iter()
-                .take(20)
                 .map(|(at, property)| serde_json::json!({"at": at, "property": property}))
                 .collect::<Vec<_>>(),
             "message": if kind == "CommandGroup" {

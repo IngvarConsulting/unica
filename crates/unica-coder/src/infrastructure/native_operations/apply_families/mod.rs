@@ -2037,6 +2037,7 @@ pub fn plan_hidden_v13_apply(
             remove_support: false,
         },
         None,
+        None,
     )
 }
 
@@ -2067,6 +2068,7 @@ pub fn plan_hidden_v13_apply_with_person_chosen_support(
             support: vec![change],
             remove_support: false,
         },
+        None,
         None,
     )
 }
@@ -2100,8 +2102,16 @@ pub fn plan_hidden_v13_apply_with_person_choices(
     admission: &ApplyAdmission,
     chosen: PersonChosenChanges<'_>,
     observe_removal_scan: Option<&dyn Fn(usize, usize)>,
+    cache: Option<&crate::infrastructure::v13_large_configuration::RegistrationCache>,
 ) -> Result<(ApplyStagedState, PlannedApplyEffects), ApplyPlanError> {
-    plan_apply(request, binding, admission, chosen, observe_removal_scan)
+    plan_apply(
+        request,
+        binding,
+        admission,
+        chosen,
+        observe_removal_scan,
+        cache,
+    )
 }
 
 fn plan_apply(
@@ -2110,6 +2120,7 @@ fn plan_apply(
     admission: &ApplyAdmission,
     chosen: PersonChosenChanges<'_>,
     observe_removal_scan: Option<&dyn Fn(usize, usize)>,
+    cache: Option<&crate::infrastructure::v13_large_configuration::RegistrationCache>,
 ) -> Result<(ApplyStagedState, PlannedApplyEffects), ApplyPlanError> {
     let PersonChosenChanges {
         mode_raise,
@@ -2464,7 +2475,32 @@ fn plan_apply(
                 } else {
                     admission.metadata_planning_authority(binding)?
                 };
+                let candidates = match (cache, parsed.as_slice()) {
+                    (Some(cache), [ParsedApplyOperation::Metadata(single)]) => {
+                        if let unica_metadata_designer::decode::MetadataPlanKind::Remove {
+                            layout,
+                            name,
+                            ..
+                        } = &single.operation().kind
+                        {
+                            cache
+                                .source_references
+                                .bind_removal(
+                                    binding,
+                                    &mut staged,
+                                    layout,
+                                    name,
+                                    observe_removal_scan,
+                                )
+                                .map_err(|error| ApplyPlanError::staging(error, "object.remove"))?
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
                 let source = crate::infrastructure::native_operations::meta::template_source::MetadataPlanningReadAdapter::new(&authority)
+                    .with_removal_candidates(candidates)
                     .with_removal_scan_observer(observe_removal_scan);
                 let planned = unica_metadata_designer::planner::plan_metadata_batch(
                     &source,

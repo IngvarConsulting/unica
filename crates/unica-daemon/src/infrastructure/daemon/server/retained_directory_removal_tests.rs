@@ -1031,3 +1031,132 @@ fn document_removal_previews_and_cleans_common_attribute_and_form_settings() {
         form_xml.replace(form_entry, "")
     );
 }
+
+fn catalog_fixture() -> (tempfile::TempDir, std::path::PathBuf) {
+    let (workspace, source) = object_fixture(false);
+    // Both fixtures use a registered metadata object with an object module.
+    std::fs::rename(source.join("Documents"), source.join("Catalogs")).unwrap();
+    for path in ["Configuration.xml", "Catalogs/Order.xml"] {
+        let file = source.join(path);
+        let bytes = std::fs::read_to_string(&file)
+            .unwrap()
+            .replace("<Document", "<Catalog")
+            .replace("</Document>", "</Catalog>");
+        std::fs::write(file, bytes).unwrap();
+    }
+    (workspace, source)
+}
+
+fn catalog_removal() -> serde_json::Value {
+    serde_json::json!({"at":"main:Catalog.Order","ops":[{"op":"object.remove"}]})
+}
+
+fn preview_catalog(runtime: &V5CanonicalInvocationRuntime, workspace: &Path) -> serde_json::Value {
+    let result = invoke_apply(runtime, workspace, catalog_removal());
+    assert!(result.ok, "{result:?}");
+    result.data.unwrap()["executionToken"].clone()
+}
+
+/// rule: INV.SOURCE.REVISION-PROJECTION-CAPTURE-EQUALITY
+#[test]
+fn external_save_changes_both_a_pending_removal_and_the_next_preview() {
+    let (workspace, source) = catalog_fixture();
+    let runtime = runtime();
+    let pending = source.join("Catalogs/Audit.xml");
+    let other_catalog = std::fs::read_to_string(source.join("Catalogs/Order.xml"))
+        .unwrap()
+        .replace("<Name>Order</Name>", "<Name>Audit</Name>")
+        .replace("11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222")
+        .replace("<ChildObjects/>", r#"<ChildObjects><Attribute uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Source</Name><Type><v8:Type>cfg:CatalogRef.Other</v8:Type></Type></Properties></Attribute></ChildObjects>"#);
+    std::fs::write(&pending, &other_catalog).unwrap();
+    let config = source.join("Configuration.xml");
+    let registration = std::fs::read_to_string(&config)
+        .unwrap()
+        .replace("</ChildObjects>", "<Catalog>Audit</Catalog></ChildObjects>");
+    std::fs::write(&config, &registration).unwrap();
+    let token = preview_catalog(&runtime, workspace.path());
+
+    let modified = std::fs::metadata(&pending).unwrap().modified().unwrap();
+    let changed = other_catalog.replace("cfg:CatalogRef.Other", "cfg:CatalogRef.Order");
+    assert_ne!(changed, other_catalog);
+    assert_eq!(changed.len(), other_catalog.len());
+    std::fs::write(&pending, &changed).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&pending)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+
+    let stale = invoke_apply(
+        &runtime,
+        workspace.path(),
+        serde_json::json!({"executionToken":token}),
+    );
+    assert!(!stale.ok, "{stale:?}");
+    assert_eq!(stale.diagnostics[0]["code"], "stale_revision");
+    let next = invoke_apply(&runtime, workspace.path(), catalog_removal());
+    assert!(!next.ok, "{next:?}");
+    assert_eq!(next.diagnostics[0]["code"], "invalid_state");
+    assert!(next.diagnostics[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("Catalog.Audit"));
+    assert!(source.join("Catalogs/Order.xml").is_file());
+    assert_eq!(std::fs::read_to_string(config).unwrap(), registration);
+    assert_eq!(std::fs::read_to_string(pending).unwrap(), changed);
+}
+
+#[cfg(windows)]
+#[test]
+fn first_removal_reuses_reference_search_observations() {
+    use unica_workspace::test_support::retained_read_probe::{RetainedRead, RetainedReadProbe};
+
+    let (workspace, source) = catalog_fixture();
+    let relative = Path::new("CommonModules/Unrelated/Ext/Module.bsl");
+    let module = source.join(relative);
+    std::fs::create_dir_all(module.parent().unwrap()).unwrap();
+    std::fs::write(&module, "Procedure Unrelated() Export\nEndProcedure\n").unwrap();
+    let runtime = runtime();
+    let request = InvocationRequest::new(
+        ToolIdentity::Search,
+        serde_json::json!({"corpus":"references","at":"main:Catalog.Order"}),
+        std::fs::canonicalize(workspace.path())
+            .unwrap()
+            .to_string_lossy(),
+        7_000,
+    )
+    .unwrap();
+    let search = runtime
+        .bind(request)
+        .unwrap()
+        .prepare()
+        .unwrap()
+        .execute(CancellationToken::new())
+        .unwrap();
+    assert!(search.ok, "{search:?}");
+
+    let probe = RetainedReadProbe::watch(&source);
+    let token = preview_catalog(&runtime, workspace.path());
+    let applied = invoke_apply(
+        &runtime,
+        workspace.path(),
+        serde_json::json!({"executionToken":token}),
+    );
+    assert!(applied.ok, "{applied:?}");
+    assert!(!source.join("Catalogs/Order.xml").exists());
+    assert!(module.is_file());
+    let reads = probe.take();
+    assert!(
+        !reads.contains(&RetainedRead::Listed(Path::new("").to_owned())),
+        "{reads:?}"
+    );
+    assert!(
+        !reads.contains(&RetainedRead::Listed(relative.parent().unwrap().to_owned())),
+        "{reads:?}"
+    );
+    assert!(
+        !reads.contains(&RetainedRead::Opened(relative.to_owned())),
+        "{reads:?}"
+    );
+}

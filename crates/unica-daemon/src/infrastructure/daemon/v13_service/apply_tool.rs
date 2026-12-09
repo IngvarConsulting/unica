@@ -286,6 +286,14 @@ impl CanonicalV13ReadService {
             if let Some(creation) = &creation {
                 break families::plan_source_creation(creation, &admission);
             }
+            let cache = if request.ops().iter().any(|op| op.name() == "object.remove") {
+                match invocation.apply_source_artifacts(&binding) {
+                    Ok(cache) => Some(cache),
+                    Err(message) => return error_result(None, RefusalCode::InvalidState, message),
+                }
+            } else {
+                None
+            };
             let planned = families::plan_hidden_v13_apply_with_person_choices(
                 &request,
                 &binding,
@@ -304,6 +312,7 @@ impl CanonicalV13ReadService {
                     remove_support,
                 },
                 observe_removal_scan,
+                cache.as_deref(),
             );
             let Err(error) = &planned else {
                 break planned;

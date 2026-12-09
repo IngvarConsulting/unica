@@ -79,7 +79,59 @@ fn qualified_patterns(layout: &MetadataLayout, name: &str) -> Vec<String> {
     patterns
 }
 
-pub(crate) fn prepare_bsl_references(
+pub(crate) fn module_references(
+    source: &str,
+    relative: &Path,
+    text: &str,
+    code: &super::MetaRemoveSearch,
+    functional_option: Option<&str>,
+) -> Vec<MetaRemoveReference> {
+    let parsed = unica_bsl_parser::parse(text);
+    let (text, starts) = prepare_bsl_references(text, &parsed);
+    let line_for = |offset| starts.partition_point(|start| *start <= offset) - 1;
+    let mut found = super::meta_remove_references(source, relative, &text, code);
+    if let Some(name) = functional_option {
+        const GETTERS: [&str; 4] = [
+            "GetFunctionalOption",
+            "ПолучитьФункциональнуюОпцию",
+            "GetInterfaceFunctionalOption",
+            "ПолучитьФункциональнуюОпциюИнтерфейса",
+        ];
+        let (owner, _) = super::meta_remove_referrer(relative);
+        let owner = unica_source_designer::module_layout::platform_xml_module_identity(relative)
+            .ok()
+            .and_then(|identity| {
+                unica_source_designer::module_layout::logical_module_from_metadata(
+                    identity.address.as_str(),
+                )
+            })
+            .unwrap_or(owner);
+        for call in parsed.calls() {
+            let [getter] = call.path.as_slice() else {
+                continue;
+            };
+            if GETTERS
+                .iter()
+                .any(|known| unica_metadata::metadata_name_eq(known, getter))
+                && call
+                    .first_string_argument
+                    .as_deref()
+                    .is_some_and(|argument| unica_metadata::metadata_name_eq(argument, name))
+            {
+                let row = MetaRemoveReference::Code {
+                    at: format!("{source}:{owner}"),
+                    line: line_for(call.range.start) + 1,
+                };
+                if !found.contains(&row) {
+                    found.push(row);
+                }
+            }
+        }
+    }
+    found
+}
+
+fn prepare_bsl_references(
     text: &str,
     parsed: &unica_bsl_parser::ParsedModule<'_>,
 ) -> (String, Vec<usize>) {
@@ -309,52 +361,13 @@ impl ReferenceQuery {
         mut read: impl FnMut(&Path) -> Result<Vec<u8>, String>,
     ) -> Result<Vec<MetaRemoveReference>, String> {
         if ReferenceSearchArea::of_source(relative) == ReferenceSearchArea::Modules {
-            let parsed = unica_bsl_parser::parse(text);
-            let (text, starts) = prepare_bsl_references(text, &parsed);
-            let line_for = |offset| starts.partition_point(|start| *start <= offset) - 1;
-            let mut found = super::meta_remove_references(source, relative, &text, &self.code);
-            if let Some(name) = &self.functional_option {
-                const GETTERS: [&str; 4] = [
-                    "GetFunctionalOption",
-                    "ПолучитьФункциональнуюОпцию",
-                    "GetInterfaceFunctionalOption",
-                    "ПолучитьФункциональнуюОпциюИнтерфейса",
-                ];
-                let (owner, _) = super::meta_remove_referrer(relative);
-                let owner =
-                    unica_source_designer::module_layout::platform_xml_module_identity(relative)
-                        .ok()
-                        .and_then(|identity| {
-                            unica_source_designer::module_layout::logical_module_from_metadata(
-                                identity.address.as_str(),
-                            )
-                        })
-                        .unwrap_or(owner);
-                for call in parsed.calls() {
-                    let [getter] = call.path.as_slice() else {
-                        continue;
-                    };
-                    if GETTERS
-                        .iter()
-                        .any(|known| unica_metadata::metadata_name_eq(known, getter))
-                        && call
-                            .first_string_argument
-                            .as_deref()
-                            .is_some_and(|argument| {
-                                unica_metadata::metadata_name_eq(argument, name)
-                            })
-                    {
-                        let row = MetaRemoveReference::Code {
-                            at: format!("{source}:{owner}"),
-                            line: line_for(call.range.start) + 1,
-                        };
-                        if !found.contains(&row) {
-                            found.push(row);
-                        }
-                    }
-                }
-            }
-            return Ok(found);
+            return Ok(module_references(
+                source,
+                relative,
+                text,
+                &self.code,
+                self.functional_option.as_deref(),
+            ));
         }
         if relative == Path::new("Configuration.xml") {
             let at = format!("{source}:Configuration");

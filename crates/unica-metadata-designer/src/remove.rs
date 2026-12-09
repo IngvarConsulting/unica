@@ -79,11 +79,36 @@ pub struct CompositionRule {
     pub key: CompositionKey,
 }
 
-const SUBSYSTEM_CONTENT: &[CompositionRule] = &[CompositionRule {
+pub(crate) const SUBSYSTEM_CONTENT: &[CompositionRule] = &[CompositionRule {
     entry: "Item",
     parent: Some("Content"),
     key: CompositionKey::Text,
 }];
+
+/// The layout of a subsystem descriptor also identifies the descriptors of its parents.
+pub(crate) fn subsystem_parent_descriptors(relative: &Path) -> Option<Vec<PathBuf>> {
+    if !relative
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("xml"))
+    {
+        return None;
+    }
+    let mut parts = relative.iter();
+    let mut parent = PathBuf::new();
+    let mut descriptors = Vec::new();
+    loop {
+        if parts.next()? != "Subsystems" {
+            return None;
+        }
+        let name = parts.next()?;
+        parent.push("Subsystems");
+        parent.push(name);
+        if parts.clone().next().is_none() {
+            return Some(descriptors);
+        }
+        descriptors.push(parent.with_extension("xml"));
+    }
+}
 
 /// The compositions that list other objects and are cleaned with the
 /// removed object, as the configurator cleans them, and the property each

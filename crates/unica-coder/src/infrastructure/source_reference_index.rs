@@ -1,14 +1,18 @@
-//! Observed candidate index for read-only metadata queries.
+//! Observed candidates shared by metadata search and removal planning.
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fmt;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use unica_metadata_designer::remove::reference_query::ReferenceIndex;
-use unica_source_contract::proposal::{ApplyStagingError, ApplyStagingErrorKind};
+use unica_metadata_designer::remove::reference_query::{ReferenceIndex, ReferenceQuery};
+use unica_source_contract::proposal::{ApplyStagingError, ApplyStagingErrorKind, SourceProposal};
+use unica_source_contract::read::FileIdentity;
+use unica_source_designer::layout::MetadataLayout;
 use unica_workspace::actor::ProviderRootBinding;
+use unica_workspace::apply::{ApplyStagedState, ReferenceProjection, ReferenceProjectionPhase};
 use unica_workspace::read::{ObservedSourceIndex, ObservedSourceTree, UnobservedInput};
 use unica_workspace::state_fs::{self, StateDirectory};
 
@@ -366,5 +370,232 @@ impl SourceReferenceIndex {
             return Ok(Some(selection));
         }
         self.with_current(binding, checkpoint, Some(progress), select)
+    }
+}
+
+struct RemovalTarget {
+    layout: &'static MetadataLayout,
+    name: String,
+    ids: Vec<uuid::Uuid>,
+}
+
+struct Selection {
+    paths: BTreeSet<PathBuf>,
+    unobserved: Vec<UnobservedInput>,
+}
+
+impl Selection {
+    fn guards_directory(&self, path: &Path) -> bool {
+        self.unobserved.iter().any(|input| match input {
+            UnobservedInput::Directory(directory) => path.starts_with(directory),
+            UnobservedInput::File(_) => false,
+        })
+    }
+
+    fn guards_file(&self, path: &Path) -> bool {
+        self.paths.contains(path) || self.guards_directory(path)
+    }
+}
+
+impl SourceReferenceIndex {
+    fn removal_selection(
+        &self,
+        binding: &ProviderRootBinding,
+        target: &RemovalTarget,
+        checkpoint: &mut dyn FnMut() -> Result<(), ApplyStagingError>,
+        phase: ReferenceProjectionPhase<'_>,
+        progress: Option<&dyn Fn(usize, usize)>,
+    ) -> Result<Option<Selection>, ApplyStagingError> {
+        self.with_current(binding, checkpoint, progress, |cache, unobserved| {
+            let candidates =
+                cache
+                    .index
+                    .0
+                    .candidates_for(target.layout.tag, &target.name, &target.ids);
+            let Some(candidates) = candidates else {
+                return Ok(None);
+            };
+            let mut recoveries = Vec::new();
+            if let ReferenceProjectionPhase::AfterPublication {
+                recoveries: published,
+                ..
+            } = phase
+            {
+                for item in published {
+                    let expected = (
+                        item.identity,
+                        item.kind == unica_workspace::apply::ReferenceProjectionKind::Directory,
+                    );
+                    if cache.tree.named_entry(&item.path).map_err(provider)? != expected {
+                        return Err(ApplyStagingError::new(
+                            ApplyStagingErrorKind::ConcurrentRevision,
+                            "recovery path changed identity",
+                        ));
+                    }
+                    recoveries.push(&item.path);
+                }
+            }
+            let payload = Path::new(target.layout.directory).join(&target.name);
+            let descriptor = payload.with_extension("xml");
+            let outside_owner = |path: &Path| {
+                path != Path::new("Configuration.xml")
+                    && path != descriptor
+                    && !path.starts_with(&payload)
+                    && !recoveries.iter().any(|p| path.starts_with(p))
+            };
+            Ok(Some(Selection {
+                paths: candidates
+                    .into_iter()
+                    .filter(|p| outside_owner(p))
+                    .map(Path::to_owned)
+                    .collect(),
+                unobserved: unobserved
+                    .into_iter()
+                    .filter(|entry| match entry {
+                        UnobservedInput::File(path) | UnobservedInput::Directory(path) => {
+                            outside_owner(path)
+                        }
+                    })
+                    .collect(),
+            }))
+        })
+    }
+
+    pub(crate) fn bind_removal(
+        self: &Arc<Self>,
+        binding: &ProviderRootBinding,
+        staged: &mut ApplyStagedState,
+        layout: &'static MetadataLayout,
+        name: &str,
+        progress: Option<&dyn Fn(usize, usize)>,
+    ) -> Result<Option<Vec<PathBuf>>, ApplyStagingError> {
+        if !ObservedSourceTree::is_available() || !ReferenceIndex::supports_kind(layout.tag) {
+            return Ok(None);
+        }
+        let payload = Path::new(layout.directory).join(name);
+        let Some(bytes) = staged.read(&payload.with_extension("xml"))? else {
+            return Ok(None);
+        };
+        let Ok(query) = ReferenceQuery::new(layout, name, &bytes, |form| {
+            staged
+                .read(&payload.join("Forms").join(form).with_extension("xml"))
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| format!("missing descriptor for form {form}"))
+        }) else {
+            return Ok(None);
+        };
+        let Some(ids) = query.index_ids() else {
+            return Ok(None);
+        };
+        let target = RemovalTarget {
+            layout,
+            name: name.to_owned(),
+            ids,
+        };
+        let select = || {
+            self.removal_selection(
+                binding,
+                &target,
+                &mut || SourceProposal::checkpoint(staged, "metadata references"),
+                ReferenceProjectionPhase::BeforePublication,
+                progress,
+            )
+        };
+        let Some(mut selection) = (match select()? {
+            Some(selection) => Some(selection),
+            None => select()?,
+        }) else {
+            return Ok(None);
+        };
+        selection.paths.insert(PathBuf::from("Configuration.xml"));
+        for input in &selection.unobserved {
+            match input {
+                UnobservedInput::File(path) => {
+                    selection.paths.insert(path.clone());
+                }
+                UnobservedInput::Directory(path) => {
+                    selection.paths.extend(
+                        staged
+                            .enumerate_tree(path)?
+                            .into_iter()
+                            .filter(|p| is_reference_input(p)),
+                    );
+                }
+            }
+        }
+        let mut hash = Sha256::new();
+        hash.update(b"metadata-reference-projection-v1");
+        hash.update((layout.tag.len() as u64).to_be_bytes());
+        hash.update(layout.tag.as_bytes());
+        hash.update((name.len() as u64).to_be_bytes());
+        hash.update(name.as_bytes());
+        for path in &selection.paths {
+            let encoded =
+                unica_workspace::paths::stable_path_identity_bytes(path).map_err(provider)?;
+            hash.update((encoded.len() as u64).to_be_bytes());
+            hash.update(encoded);
+        }
+        let candidates = selection.paths.iter().cloned().collect();
+        staged.bind_reference_projection(Arc::new(RemovalProjection {
+            index: self.clone(),
+            binding: binding.clone(),
+            target,
+            selection,
+            fingerprint: hash.finalize().into(),
+        }))?;
+        Ok(Some(candidates))
+    }
+}
+
+struct RemovalProjection {
+    index: Arc<SourceReferenceIndex>,
+    binding: ProviderRootBinding,
+    target: RemovalTarget,
+    selection: Selection,
+    fingerprint: [u8; 32],
+}
+
+impl fmt::Debug for RemovalProjection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RemovalProjection")
+            .field("name", &self.target.name)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ReferenceProjection for RemovalProjection {
+    fn root_identity(&self) -> FileIdentity {
+        self.binding.retained_root().identity()
+    }
+    fn fingerprint(&self) -> [u8; 32] {
+        self.fingerprint
+    }
+    fn validate(
+        &self,
+        phase: ReferenceProjectionPhase<'_>,
+        checkpoint: &mut dyn FnMut() -> Result<(), ApplyStagingError>,
+    ) -> Result<(), ApplyStagingError> {
+        let stale = || {
+            ApplyStagingError::new(
+                ApplyStagingErrorKind::ConcurrentRevision,
+                "metadata reference inputs changed",
+            )
+        };
+        let current = self
+            .index
+            .removal_selection(&self.binding, &self.target, checkpoint, phase, None)?
+            .ok_or_else(stale)?;
+        if current
+            .paths
+            .iter()
+            .any(|path| !self.selection.guards_file(path))
+            || current.unobserved.iter().any(|input| match input {
+                UnobservedInput::File(path) => !self.selection.guards_file(path),
+                UnobservedInput::Directory(path) => !self.selection.guards_directory(path),
+            })
+        {
+            return Err(stale());
+        }
+        Ok(())
     }
 }
