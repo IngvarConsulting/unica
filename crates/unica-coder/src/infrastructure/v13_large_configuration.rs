@@ -1339,7 +1339,7 @@ pub(crate) fn read_configuration_root_version_literal(
                 return Ok(unica_source_designer::roots::root_version_literal(
                     &complete,
                     document.root_element(),
-                ))
+                ));
             }
             XmlEvent::Doctype { .. } => {
                 return Err(source_unreadable(
