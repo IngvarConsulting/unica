@@ -8,6 +8,7 @@ use unica_address::address::{AddressSegment, NodeKind, QualifiedAddress};
 use unica_refusal::RefusalCode;
 
 mod data_properties;
+mod item_properties;
 
 /// Скаляры корня формы в его `props`.
 const FORM_ROOT_SCALAR_KEYS: &[&str] = &[
@@ -447,6 +448,7 @@ fn form_node(
     localized_properties(address, item, &mut props, &mut limits);
     data_properties::project(kind, address, item, &mut props, &mut limits);
     if kind == NodeKind::Item {
+        item_properties::project(address, item, &mut props, &mut limits);
         for (source, property) in [("dataPath", "DataPath"), ("commandName", "CommandName")] {
             if let Some(value) = item.get(source).filter(|value| value.is_string()) {
                 super::place_prop(
