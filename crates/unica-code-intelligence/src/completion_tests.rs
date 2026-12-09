@@ -869,14 +869,91 @@ fn signature_help_uses_the_live_argument_and_the_resolved_common_module() {
     let common_text = "Процедура Пример()\n    ОбщМод.Метод()\nКонецПроцедуры";
     let common =
         signature_help(common_text, after(common_text, "ОбщМод.Метод("), &sources).unwrap();
-    assert_eq!(common.label, "Метод(Первый)");
+    assert_eq!(common.signatures.len(), 1);
+    assert_eq!(common.signatures[0].label, "Метод(Первый)");
     assert_eq!(common.active_parameter, 0);
     let first = signature_help(text, after(text, "Проверить("), &sources).unwrap();
     let second = signature_help(text, after(text, "Число(\"1,2\"),"), &sources).unwrap();
     assert_eq!(first.active_parameter, 0);
     assert_eq!(second.active_parameter, 1);
-    assert_eq!(second.parameters, ["Первый", "Второй = 2"]);
+    assert_eq!(second.signatures[0].parameters, ["Первый", "Второй = 2"]);
     assert!(signature_help(common_text, after(common_text, "ОбщМод.Метод()"), &sources).is_none());
+}
+
+#[test]
+fn constructor_signature_help_preserves_bilingual_overloads_and_selects_by_argument() {
+    use unica_bsl_types::{Param, Signature};
+    let parameter = |ru: &str, en: &str| Param {
+        ru: ru.into(),
+        en: en.into(),
+        optional: false,
+        types: Vec::new(),
+        default: None,
+    };
+    let short = Signature {
+        name: String::new(),
+        params: vec![parameter("Источник", "Source")],
+        returns: Vec::new(),
+    };
+    let long = Signature {
+        name: String::new(),
+        params: vec![
+            parameter("Ключи", "Keys"),
+            Param {
+                types: vec![unica_bsl_types::TypeRef {
+                    ty: TypeName::Unresolved("Произвольный".into()),
+                    element: None,
+                }],
+                ..parameter("Значения", "Values")
+            },
+        ],
+        returns: Vec::new(),
+    };
+    let mut sources = sources();
+    sources.catalog = Some(PlatformCatalog {
+        platform: "fixture".into(),
+        generator: 0,
+        types: vec![PlatformType {
+            id: "structure".into(),
+            ru: "Структура".into(),
+            en: "Structure".into(),
+            constructors: vec![short, long],
+            properties: Vec::new(),
+            methods: Vec::new(),
+            events: Vec::new(),
+            collection_element: Vec::new(),
+            contexts: Vec::new(),
+        }],
+    });
+    for (language, source, prefix, expected) in [
+        (
+            ScriptVariant::Russian,
+            "X = Новый Структура(1, );",
+            "X = Новый Структура(1,",
+            [
+                "Структура(Источник)",
+                "Структура(Ключи, Значения: Произвольный)",
+            ],
+        ),
+        (
+            ScriptVariant::English,
+            "X = New Structure(1, );",
+            "X = New Structure(1,",
+            ["Structure(Source)", "Structure(Keys, Values: Arbitrary)"],
+        ),
+    ] {
+        sources.language = Some(language);
+        let help = signature_help(source, prefix.len(), &sources).unwrap();
+        assert_eq!(
+            help.signatures
+                .iter()
+                .map(|signature| signature.label.as_str())
+                .collect::<Vec<_>>(),
+            expected,
+        );
+        assert_eq!(help.active_signature, 1);
+        assert_eq!(help.active_parameter, 1);
+    }
 }
 
 #[test]

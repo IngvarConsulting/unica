@@ -125,6 +125,7 @@ pub struct CallSite {
     pub qualifier: Option<String>,
     pub name: String,
     pub name_range: Range<usize>,
+    pub is_constructor: bool,
     /// Zero-based: the commas of the argument list before the cursor.
     pub active_parameter: usize,
 }
@@ -421,9 +422,15 @@ impl ParsedModule<'_> {
             .min_by_key(|list| list.text_range().len())
             .and_then(|list| {
                 let call = list.parent()?;
-                if call.kind() != SyntaxKind::CALL_EXPR {
-                    return None;
-                }
+                let is_constructor = call.kind() == SyntaxKind::NEW_EXPR;
+                let (qualifier, name) = match call.kind() {
+                    SyntaxKind::CALL_EXPR => callee(&call.first_child()?)?,
+                    SyntaxKind::NEW_EXPR => (
+                        None,
+                        bsl_syntax::ast_utils::new_expr_type_name_token(&call)?,
+                    ),
+                    _ => return None,
+                };
                 let active_parameter = list
                     .children_with_tokens()
                     .filter_map(|element| element.into_token())
@@ -432,11 +439,11 @@ impl ParsedModule<'_> {
                             && usize::from(token.text_range().start()) < offset
                     })
                     .count();
-                let (qualifier, name) = callee(&call.first_child()?)?;
                 Some(CallSite {
                     qualifier,
                     name: name.text().to_owned(),
                     name_range: byte_range(name.text_range()),
+                    is_constructor,
                     active_parameter,
                 })
             })

@@ -736,14 +736,21 @@ pub fn call_daemon(
         }),
         Ok(V5LspOutcome::SignatureHelp { signature }) => {
             let result = signature.map(|signature| {
-                let parameters: Vec<_> = signature
-                    .parameters
+                let signatures: Vec<_> = signature
+                    .signatures
                     .into_iter()
-                    .map(|label| json!({"label": label}))
+                    .map(|variant| {
+                        let parameters: Vec<_> = variant
+                            .parameters
+                            .into_iter()
+                            .map(|label| json!({"label": label}))
+                            .collect();
+                        json!({"label": variant.label, "parameters": parameters})
+                    })
                     .collect();
                 json!({
-                    "signatures": [{"label": signature.label, "parameters": parameters}],
-                    "activeSignature": 0,
+                    "signatures": signatures,
+                    "activeSignature": signature.active_signature,
                     "activeParameter": signature.active_parameter
                 })
             });

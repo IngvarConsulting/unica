@@ -696,9 +696,16 @@ pub enum V5LspMessageLevel {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct V5LspSignature {
+    pub signatures: Vec<V5LspSignatureInformation>,
+    pub active_signature: usize,
+    pub active_parameter: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct V5LspSignatureInformation {
     pub label: String,
     pub parameters: Vec<String>,
-    pub active_parameter: usize,
 }
 
 /// Уведомление демона редактору.

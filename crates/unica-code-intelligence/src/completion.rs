@@ -450,19 +450,37 @@ fn completion_in(
 pub struct CallSignature {
     pub label: String,
     pub parameters: Vec<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct CallSignatures {
+    pub signatures: Vec<CallSignature>,
+    pub active_signature: usize,
     pub active_parameter: usize,
 }
 
-/// The signature of the innermost call in the current editor buffer.
+/// The signatures of the innermost call in the current editor buffer.
 pub fn signature_help(
     text: &str,
     offset: usize,
     sources: &dyn CompletionSources,
-) -> Option<CallSignature> {
+) -> Option<CallSignatures> {
     let parsed = parse(text);
     let call = parsed.call_at(offset)?;
     let language = sources.display_language();
     let catalog = sources.platform_catalog();
+    if call.is_constructor {
+        let catalog = catalog?;
+        let ty = catalog.type_by_name(&call.name)?;
+        return render_platform_signatures(
+            sources,
+            &call,
+            catalog,
+            &completion_metadata::TypedReceiver { ty, owner: None },
+            (&ty.ru, &ty.en),
+            &ty.constructors,
+        );
+    }
     let typed = match &call.qualifier {
         Some(qualifier) => typed_chain(
             &parsed,
@@ -480,50 +498,20 @@ pub fn signature_help(
             .map(|ty| completion_metadata::TypedReceiver { ty, owner: None }),
         None => None,
     };
-    let (name, parameters, returns) = if let Some((catalog, typed, method)) = catalog
+    if let Some((catalog, typed, method)) = catalog
         .zip(typed.as_ref())
         .and_then(|(catalog, typed)| Some((catalog, typed, typed.ty.method(&call.name)?)))
     {
-        let signature = method
-            .variants
-            .iter()
-            .find(|variant| variant.params.len() > call.active_parameter)
-            .or_else(|| method.variants.first())?;
-        let english = unica_bsl_parser::symbols::same_name(&call.name, &method.en);
-        let types = |refs: &[unica_bsl_types::TypeRef]| {
-            platform_types(
-                catalog,
-                typed.ty,
-                refs,
-                typed.owner.as_ref().map(|(_, name)| name.as_str()),
-                english,
-                language,
-            )
-        };
-        let parameters = signature
-            .params
-            .iter()
-            .map(|param| {
-                let name = if english && !param.en.is_empty() {
-                    &param.en
-                } else {
-                    &param.ru
-                };
-                let ty = language.map_or_else(String::new, |_| types(&param.types));
-                typed_parameter_label(name, &ty, param.default.as_deref())
-            })
-            .collect();
-        let returns = language.map_or_else(String::new, |_| types(&signature.returns));
-        (
-            if english {
-                method.en.clone()
-            } else {
-                method.ru.clone()
-            },
-            parameters,
-            returns,
-        )
-    } else if let Some(qualifier) = call.qualifier {
+        return render_platform_signatures(
+            sources,
+            &call,
+            catalog,
+            typed,
+            (&method.ru, &method.en),
+            &method.variants,
+        );
+    }
+    let (name, parameters, returns) = if let Some(qualifier) = call.qualifier {
         if typed.is_some() || has_variable_binding(&parsed, offset, &qualifier) {
             return None;
         }
@@ -554,18 +542,83 @@ pub fn signature_help(
     if sources.cancelled() {
         return None;
     }
-    let active_parameter = call
-        .active_parameter
-        .min(parameters.len().saturating_sub(1));
+
+    select_signature(
+        vec![render_signature(&name, parameters, &returns)],
+        call.active_parameter,
+    )
+}
+
+fn render_platform_signatures(
+    sources: &dyn CompletionSources,
+    call: &unica_bsl_parser::CallSite,
+    catalog: &PlatformCatalog,
+    typed: &completion_metadata::TypedReceiver<'_>,
+    names: (&str, &str),
+    variants: &[unica_bsl_types::Signature],
+) -> Option<CallSignatures> {
+    let english = unica_bsl_parser::symbols::same_name(&call.name, names.1);
+    let name = if english { names.1 } else { names.0 };
+    let language = sources.display_language();
+    let types = |refs: &[unica_bsl_types::TypeRef]| {
+        language.map_or_else(String::new, |_| {
+            platform_types(
+                catalog,
+                typed.ty,
+                refs,
+                typed.owner.as_ref().map(|(_, name)| name.as_str()),
+                english,
+                language,
+            )
+        })
+    };
+    let mut signatures = Vec::with_capacity(variants.len());
+    for variant in variants {
+        if sources.cancelled() {
+            return None;
+        }
+        let parameters = variant
+            .params
+            .iter()
+            .map(|param| {
+                let name = if english && !param.en.is_empty() {
+                    &param.en
+                } else {
+                    &param.ru
+                };
+                typed_parameter_label(name, &types(&param.types), param.default.as_deref())
+            })
+            .collect();
+        signatures.push(render_signature(name, parameters, &types(&variant.returns)));
+    }
+    select_signature(signatures, call.active_parameter)
+}
+
+fn select_signature(signatures: Vec<CallSignature>, argument: usize) -> Option<CallSignatures> {
+    let active_signature = signatures
+        .iter()
+        .position(|signature| signature.parameters.len() > argument)
+        .unwrap_or(0);
+    let active_parameter = argument.min(
+        signatures
+            .get(active_signature)?
+            .parameters
+            .len()
+            .saturating_sub(1),
+    );
+    Some(CallSignatures {
+        signatures,
+        active_signature,
+        active_parameter,
+    })
+}
+
+fn render_signature(name: &str, parameters: Vec<String>, returns: &str) -> CallSignature {
     let mut label = format!("{name}({})", parameters.join(", "));
     if !returns.is_empty() {
         label.push_str(&format!(" → {returns}"));
     }
-    Some(CallSignature {
-        label,
-        parameters,
-        active_parameter,
-    })
+    CallSignature { label, parameters }
 }
 
 fn documented_signature_parts(
@@ -630,6 +683,7 @@ fn display_type_text(text: &str, language: Option<ScriptVariant>) -> String {
         "number" | "число" => Some(("Число", "Number")),
         "boolean" | "булево" => Some(("Булево", "Boolean")),
         "date" | "дата" => Some(("Дата", "Date")),
+        "undefined" | "неопределено" => Some(("Неопределено", "Undefined")),
         _ => None,
     };
     let Some(language) = language else {
@@ -693,6 +747,16 @@ fn platform_types(
                     }
                 }
                 Some(display_type_text(name, language))
+            }
+            TypeName::Unresolved(name) if matches!(name.as_str(), "Произвольный" | "Arbitrary") => {
+                Some(
+                    match language {
+                        Some(ScriptVariant::Russian) => "Произвольный",
+                        Some(ScriptVariant::English) => "Arbitrary",
+                        None => name,
+                    }
+                    .to_owned(),
+                )
             }
             TypeName::Primitive(name) | TypeName::Unresolved(name) => {
                 Some(display_type_text(name, language))
