@@ -1379,7 +1379,8 @@ fn documented_structure_return_keeps_nested_field_identity_after_assignment() {
     Сообщить(Другая.Код);
 КонецПроцедуры"#;
     let src = sources();
-    for prefix in ["Сообщить(Получатель.", "Сообщить(Карточка().Клиент."] {
+    for prefix in ["Сообщить(Получатель.", "Сообщить(Карточка().Клиент."]
+    {
         let at = after(text, prefix);
         let completion = completion(text, at, &src).unwrap();
         assert_eq!(labels(&completion), ["Код"]);
@@ -1450,7 +1451,10 @@ fn structure_mixed_with_array_marks_the_field_with_its_receiver_type() {
     let price = result.items.iter().find(|i| i.label == "Цена").unwrap();
     assert_eq!(price.detail.as_deref(), Some("Число · Структура"));
     assert_eq!(price.rank, 8);
-    assert_eq!(hover_candidate(text, at, &sources()).unwrap().0.detail, price.detail);
+    assert_eq!(
+        hover_candidate(text, at, &sources()).unwrap().0.detail,
+        price.detail
+    );
 }
 
 #[test]
@@ -1462,7 +1466,10 @@ Second.Insert("Value", "other");
 Second.Insert("Extra", True);
 Print(First.Value);
 Print(Second.Value);"#;
-    for (prefix, value, extra) in [("Print(First.", "Число", false), ("Print(Second.", "Строка", true)] {
+    for (prefix, value, extra) in [
+        ("Print(First.", "Число", false),
+        ("Print(Second.", "Строка", true),
+    ] {
         let at = after(text, prefix);
         let answer = completion(text, at, &sources()).unwrap();
         assert_eq!(labels(&answer).contains(&"Extra"), extra);
