@@ -193,6 +193,142 @@ fn unica_lsp_opens_a_module_by_the_address_of_its_body() {
 }
 
 #[test]
+fn completion_inside_comments_and_string_literals_has_no_candidates() {
+    let workspace = catalog_workspace();
+    let (_teardown, mut lsp, uri) = open_catalog_module(
+        workspace.path(),
+        concat!(
+            "Procedure Control()\nEndProcedure\n",
+            "Procedure Example()\n    // Con\n    Text = \"Con\";\n    Text = \"\n    |Con\";\n",
+            "    Con\nEndProcedure",
+        ),
+    );
+
+    for (id, line, character) in [(2, 3, 10), (3, 4, 15), (4, 6, 8)] {
+        let answer = lsp.lsp_request(
+            id,
+            "textDocument/completion",
+            json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": character}}),
+        );
+        assert_eq!(answer["result"]["items"], json!([]), "{answer}");
+    }
+    let control = lsp.lsp_request(
+        5,
+        "textDocument/completion",
+        json!({"textDocument": {"uri": uri}, "position": {"line": 7, "character": 7}}),
+    );
+    assert!(
+        control["result"]["items"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item["label"] == "Control")),
+        "{control}"
+    );
+    lsp.lsp_request(6, "shutdown", Value::Null);
+    lsp.lsp_send(json!({"jsonrpc": "2.0", "method": "exit"}));
+    assert_eq!(lsp.wait(), Some(0));
+}
+
+#[test]
+fn completion_inserts_the_metadata_name_through_either_catalog_alias() {
+    let workspace = catalog_workspace();
+    let (_teardown, mut lsp, uri) = open_catalog_module(
+        workspace.path(),
+        "Procedure Example()\n    Справочники.\n    Catalogs.\nEndProcedure",
+    );
+
+    for (line, prefix) in [(1, "    Справочники."), (2, "    Catalogs.")] {
+        let character = prefix.encode_utf16().count();
+        let answer = lsp.lsp_request(
+            line + 1,
+            "textDocument/completion",
+            json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": character}}),
+        );
+        let item = answer["result"]["items"]
+            .as_array()
+            .and_then(|items| items.iter().find(|item| item["label"] == "Items"))
+            .unwrap_or_else(|| panic!("missing catalog after {prefix}: {answer}"));
+        assert_eq!(item["kind"], 7, "{item}"); // CompletionItemKind::Class
+        let edit = &item["textEdit"];
+        assert_eq!(
+            edit["range"],
+            json!({"start": {"line": line, "character": character}, "end": {"line": line, "character": character}}),
+            "{item}"
+        );
+        let text = edit["newText"].as_str().unwrap();
+        assert_eq!(format!("{prefix}{text}"), format!("{prefix}Items"));
+    }
+    lsp.lsp_request(4, "shutdown", Value::Null);
+    lsp.lsp_send(json!({"jsonrpc": "2.0", "method": "exit"}));
+    assert_eq!(lsp.wait(), Some(0));
+}
+
+#[test]
+fn hover_on_literals_is_empty_and_local_call_keeps_its_documentation() {
+    let workspace = catalog_workspace();
+    let (_teardown, mut lsp, uri) = open_catalog_module(
+        workspace.path(),
+        concat!(
+            "// Возвращает цену позиции.\n//\n",
+            "Функция ЦенаПозиции(Знач Количество) Экспорт\n",
+            "    Возврат Количество;\nКонецФункции\n",
+            "Процедура Проверить()\n",
+            "    Число = 12345;\n",
+            "    Текст = \"строка\";\n",
+            "    Дата = '20200101';\n",
+            "    Цена = ЦенаПозиции(2);\nКонецПроцедуры",
+        ),
+    );
+
+    for (id, line, character) in [(2, 6, 14), (3, 7, 15), (4, 8, 14)] {
+        let answer = lsp.lsp_request(
+            id,
+            "textDocument/hover",
+            json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": character}}),
+        );
+        assert_eq!(answer.get("result"), Some(&Value::Null), "{answer}");
+    }
+    let answer = lsp.lsp_request(
+        5,
+        "textDocument/hover",
+        json!({"textDocument": {"uri": uri}, "position": {"line": 9, "character": 13}}),
+    );
+    let hover = &answer["result"];
+    assert_eq!(
+        hover["range"],
+        json!({"start": {"line": 9, "character": 11}, "end": {"line": 9, "character": 22}}),
+        "{answer}"
+    );
+    let contents = hover["contents"]["value"].as_str().unwrap();
+    assert!(
+        contents.contains("ЦенаПозиции(Знач Количество)"),
+        "{contents}"
+    );
+    assert!(contents.contains("Возвращает цену позиции."), "{contents}");
+    lsp.lsp_request(6, "shutdown", Value::Null);
+    lsp.lsp_send(json!({"jsonrpc": "2.0", "method": "exit"}));
+    assert_eq!(lsp.wait(), Some(0));
+}
+
+fn open_catalog_module(workspace: &Path, source: &str) -> (Teardown, Frontend, &'static str) {
+    let module = workspace.join("src/Catalogs/Items/Ext/ObjectModule.bsl");
+    std::fs::create_dir_all(module.parent().unwrap()).unwrap();
+    std::fs::write(module, "").unwrap();
+    let state = workspace.join(".unica-test-state");
+    std::fs::create_dir_all(&state).unwrap();
+    let teardown = Teardown(state.clone());
+    let mut lsp = Frontend::start(workspace, &state, &["lsp"]);
+    let response = lsp.lsp_request(1, "initialize", initialize_params(workspace));
+    assert!(response["result"]["capabilities"].is_object(), "{response}");
+    lsp.lsp_send(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
+    let uri = "unica://work/main/Catalog.Items.Module.Object.Body";
+    lsp.lsp_send(json!({
+        "jsonrpc": "2.0", "method": "textDocument/didOpen",
+        "params": {"textDocument": {"uri": uri, "languageId": "bsl", "version": 1, "text": source}}
+    }));
+    (teardown, lsp, uri)
+}
+
+#[test]
 fn an_unknown_subcommand_fails_at_once_instead_of_starting_mcp() {
     let workspace = catalog_workspace();
     let state = workspace.path().join(".unica-test-state");
