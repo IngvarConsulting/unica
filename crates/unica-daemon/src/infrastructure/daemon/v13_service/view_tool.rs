@@ -158,6 +158,7 @@ impl CanonicalV13ReadService {
                 )
             }
         };
+        invocation.open_reference_index(&address);
         let sources = match invocation.read_sources() {
             Ok(sources) => sources,
             Err(error) => {

@@ -56,6 +56,16 @@ pub(super) fn admit_search_call(
     cursors: &SearchCursorStore,
 ) -> Result<(), Box<DomainResult>> {
     let arguments = invocation.arguments();
+    if super::v13_service::reference_search::is_reference_search(arguments) {
+        return super::v13_service::reference_search::ReferenceQuestion::parse(arguments)
+            .map(drop)
+            .map_err(refusal);
+    }
+    if arguments.contains_key("at") {
+        return Err(refusal(
+            "search at is only accepted for the references corpus",
+        ));
+    }
     let question = search_question(
         arguments,
         invocation.workspace_identity_hash().as_str(),
@@ -254,7 +264,9 @@ pub(super) fn search_provider_role(
             "search role `lexical` is the literal search without a role; omit `role`, or use one of {names}"
         )
     } else {
-        format!("search role `{role}` is unknown; omit `role` for the literal search, or use one of {names}")
+        format!(
+            "search role `{role}` is unknown; omit `role` for the literal search, or use one of {names}"
+        )
     });
     // The same question without the role: its scope, pattern and case
     // flags stay, the cursor of another mode does not.

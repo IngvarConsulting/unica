@@ -1,5 +1,6 @@
 //! Bounded metadata reference/subsystem removal planning over issued read observations.
 mod owned_references;
+pub mod reference_query;
 use memchr::memmem;
 pub use owned_references::OwnedRemovalReferences;
 use roxmltree::{Document, Node};

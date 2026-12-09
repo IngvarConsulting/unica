@@ -135,6 +135,66 @@ pub struct ParsedModule<'a> {
     diagnostics: Vec<ParseDiagnostic>,
 }
 
+impl ParsedModule<'_> {
+    /// Byte ranges of line comments in source order.
+    pub fn comment_ranges(&self) -> impl Iterator<Item = Range<usize>> {
+        self.parsed
+            .syntax_node()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| token.kind() == SyntaxKind::COMMENT)
+            .map(|token| byte_range(token.text_range()))
+    }
+
+    /// Adjacent single-line string literals joined by the BSL addition operator.
+    /// Each result carries the byte offset of the first literal.
+    pub fn string_literal_concatenations(&self) -> Vec<(usize, String)> {
+        let mut tokens = self
+            .parsed
+            .syntax_node()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| {
+                !matches!(
+                    token.kind(),
+                    SyntaxKind::WHITESPACE | SyntaxKind::NEWLINE | SyntaxKind::COMMENT
+                )
+            })
+            .peekable();
+        let mut results = Vec::new();
+        while let Some(first) = tokens.next() {
+            if first.kind() != SyntaxKind::STRING {
+                continue;
+            }
+            let offset = byte_range(first.text_range()).start;
+            let raw = first.text();
+            let Some(value) = raw.strip_prefix('"').and_then(|raw| raw.strip_suffix('"')) else {
+                continue;
+            };
+            let mut value = value.to_owned();
+            let mut joined = false;
+            while tokens.next_if(|token| token.text() == "+").is_some() {
+                let Some(next) = tokens.next_if(|token| token.kind() == SyntaxKind::STRING) else {
+                    break;
+                };
+                joined = true;
+                let Some(part) = next
+                    .text()
+                    .strip_prefix('"')
+                    .and_then(|raw| raw.strip_suffix('"'))
+                else {
+                    break;
+                };
+                value.push_str(part);
+            }
+            if joined {
+                results.push((offset, value.replace("\"\"", "\"")));
+            }
+        }
+        results
+    }
+}
+
 pub fn parse(text: &str) -> ParsedModule<'_> {
     let parsed = bsl_parser::parse(text);
     let diagnostics = parsed

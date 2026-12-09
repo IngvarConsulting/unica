@@ -930,6 +930,65 @@ impl ActorBoundExecution {
         Ok(published)
     }
 
+    fn reference_source(
+        &self,
+        name: &str,
+    ) -> Option<(&ActorLogicalReadSourceLease, ProviderDeadline)> {
+        let ActorExecutionRevision::LogicalRead(lease) = &self.revision else {
+            return None;
+        };
+        lease
+            .sources
+            .iter()
+            .find(|source| source.binding.source_set_name() == name)
+            .map(|source| (source, lease.deadline))
+    }
+
+    pub(in crate::infrastructure::daemon) fn open_reference_index(&self, at: &QualifiedAddress) {
+        if !self.source_is_declared(at.source_set()) {
+            return;
+        }
+        if let Some((source, _)) = self.reference_source(at.source_set()) {
+            if self
+                .invocation
+                .actor
+                .validate_binding(&source.binding)
+                .is_ok()
+            {
+                source
+                    .registration_cache
+                    .open_reference_index(&source.binding);
+            }
+        }
+    }
+
+    pub(in crate::infrastructure::daemon) fn search_object_references(
+        &self,
+        at: &QualifiedAddress,
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<serde_json::Value>, unica_source_contract::proposal::ApplyPlanError> {
+        use unica_source_contract::proposal::{ApplyPlanError, ApplyPlanErrorKind};
+        let (source, deadline) = self.reference_source(at.source_set()).ok_or_else(|| {
+            ApplyPlanError::new(
+                ApplyPlanErrorKind::NotFound,
+                "reference source set was not admitted",
+            )
+        })?;
+        self.invocation
+            .actor
+            .validate_binding(&source.binding)
+            .map_err(|message| {
+                ApplyPlanError::new(ApplyPlanErrorKind::ProviderUnavailable, message)
+            })?;
+        unica_coder::infrastructure::reference_search::search(
+            &source.binding,
+            &source.registration_cache,
+            at,
+            cancellation,
+            deadline,
+        )
+    }
+
     #[allow(dead_code)]
     pub(in crate::infrastructure::daemon) fn read_sources(
         &self,
