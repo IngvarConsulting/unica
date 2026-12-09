@@ -1,6 +1,6 @@
 //! Observed candidates shared by metadata search and removal planning.
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fmt;
 use std::io::{self, Write};
@@ -381,6 +381,7 @@ struct RemovalTarget {
 
 struct Selection {
     paths: BTreeSet<PathBuf>,
+    digests: BTreeMap<PathBuf, Option<[u8; 32]>>,
     unobserved: Vec<UnobservedInput>,
 }
 
@@ -404,6 +405,7 @@ impl SourceReferenceIndex {
         target: &RemovalTarget,
         checkpoint: &mut dyn FnMut() -> Result<(), ApplyStagingError>,
         phase: ReferenceProjectionPhase<'_>,
+        expected: Option<&Selection>,
         progress: Option<&dyn Fn(usize, usize)>,
     ) -> Result<Option<Selection>, ApplyStagingError> {
         self.with_current(binding, checkpoint, progress, |cache, unobserved| {
@@ -415,6 +417,25 @@ impl SourceReferenceIndex {
             let Some(candidates) = candidates else {
                 return Ok(None);
             };
+            if let Some(expected) = expected {
+                let changed_by_transaction = |path: &Path| match phase {
+                    ReferenceProjectionPhase::BeforePublication => false,
+                    ReferenceProjectionPhase::AfterPublication { changes, .. } => {
+                        changes.iter().any(|change| {
+                            change.path == path
+                                || change.after.is_none() && path.starts_with(&change.path)
+                        })
+                    }
+                };
+                if expected.digests.iter().any(|(path, digest)| {
+                    !changed_by_transaction(path) && cache.index.0.observed_digest(path) != *digest
+                }) {
+                    return Err(ApplyStagingError::new(
+                        ApplyStagingErrorKind::ConcurrentRevision,
+                        "metadata reference input contents changed",
+                    ));
+                }
+            }
             let mut recoveries = Vec::new();
             if let ReferenceProjectionPhase::AfterPublication {
                 recoveries: published,
@@ -443,12 +464,18 @@ impl SourceReferenceIndex {
                     && !path.starts_with(&payload)
                     && !recoveries.iter().any(|p| path.starts_with(p))
             };
+            let paths = candidates
+                .into_iter()
+                .filter(|p| outside_owner(p))
+                .map(Path::to_owned)
+                .collect::<BTreeSet<_>>();
+            let digests = paths
+                .iter()
+                .map(|path| (path.clone(), cache.index.0.observed_digest(path)))
+                .collect();
             Ok(Some(Selection {
-                paths: candidates
-                    .into_iter()
-                    .filter(|p| outside_owner(p))
-                    .map(Path::to_owned)
-                    .collect(),
+                paths,
+                digests,
                 unobserved: unobserved
                     .into_iter()
                     .filter(|entry| match entry {
@@ -498,6 +525,7 @@ impl SourceReferenceIndex {
                 &target,
                 &mut || SourceProposal::checkpoint(staged, "metadata references"),
                 ReferenceProjectionPhase::BeforePublication,
+                None,
                 progress,
             )
         };
@@ -583,7 +611,14 @@ impl ReferenceProjection for RemovalProjection {
         };
         let current = self
             .index
-            .removal_selection(&self.binding, &self.target, checkpoint, phase, None)?
+            .removal_selection(
+                &self.binding,
+                &self.target,
+                checkpoint,
+                phase,
+                Some(&self.selection),
+                None,
+            )?
             .ok_or_else(stale)?;
         if current
             .paths

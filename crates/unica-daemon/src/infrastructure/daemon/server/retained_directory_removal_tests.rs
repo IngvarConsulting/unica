@@ -1117,6 +1117,9 @@ fn first_removal_reuses_reference_search_observations() {
     let module = source.join(relative);
     std::fs::create_dir_all(module.parent().unwrap()).unwrap();
     std::fs::write(&module, "Procedure Unrelated() Export\nEndProcedure\n").unwrap();
+    let reader = source.join("CommonModules/Reader/Ext/Module.bsl");
+    std::fs::create_dir_all(reader.parent().unwrap()).unwrap();
+    std::fs::write(&reader, "Procedure Reader() Export\nEndProcedure\n").unwrap();
     let runtime = runtime();
     let request = InvocationRequest::new(
         ToolIdentity::Search,
@@ -1136,8 +1139,27 @@ fn first_removal_reuses_reference_search_observations() {
         .unwrap();
     assert!(search.ok, "{search:?}");
 
+    std::fs::write(
+        &reader,
+        r#"Function QueryText() Export
+    Return "SELECT * FROM Catalog." + "Order";
+EndFunction
+"#,
+    )
+    .unwrap();
     let probe = RetainedReadProbe::watch(&source);
-    let token = preview_catalog(&runtime, workspace.path());
+    let preview = invoke_apply(&runtime, workspace.path(), catalog_removal());
+    assert!(preview.ok, "{preview:?}");
+    let refs = preview
+        .warnings
+        .iter()
+        .find(|row| row["code"] == "code_references")
+        .unwrap();
+    assert_eq!(
+        refs["references"],
+        serde_json::json!([{"at":"main:CommonModule.Reader","line":2}])
+    );
+    let token = preview.data.unwrap()["executionToken"].clone();
     let applied = invoke_apply(
         &runtime,
         workspace.path(),
@@ -1148,10 +1170,6 @@ fn first_removal_reuses_reference_search_observations() {
     assert!(module.is_file());
     let reads = probe.take();
     assert!(
-        !reads.contains(&RetainedRead::Listed(Path::new("").to_owned())),
-        "{reads:?}"
-    );
-    assert!(
         !reads.contains(&RetainedRead::Listed(relative.parent().unwrap().to_owned())),
         "{reads:?}"
     );
@@ -1159,4 +1177,33 @@ fn first_removal_reuses_reference_search_observations() {
         !reads.contains(&RetainedRead::Opened(relative.to_owned())),
         "{reads:?}"
     );
+}
+
+/// rule: INV.SOURCE.REVISION-PROJECTION-CAPTURE-EQUALITY
+#[cfg(windows)]
+#[test]
+fn adding_a_subsystem_parent_invalidates_removal_with_a_preexisting_nested_reference() {
+    let (workspace, source) = catalog_fixture();
+    let nested = source.join("Subsystems/Root/Subsystems/Nested.xml");
+    std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+    std::fs::write(
+        nested,
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"><Subsystem><Properties><Name>Nested</Name><Content><Item>Catalog.Order</Item></Content></Properties></Subsystem></MetaDataObject>"#,
+    )
+    .unwrap();
+    let runtime = runtime();
+    let token = preview_catalog(&runtime, workspace.path());
+    std::fs::write(
+        source.join("Subsystems/Root.xml"),
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"><Subsystem><Properties><Name>Root</Name><Content/></Properties></Subsystem></MetaDataObject>"#,
+    )
+    .unwrap();
+    let result = invoke_apply(
+        &runtime,
+        workspace.path(),
+        serde_json::json!({"executionToken":token}),
+    );
+    assert!(!result.ok, "{result:?}");
+    assert_eq!(result.diagnostics[0]["code"], "stale_revision");
+    assert!(source.join("Catalogs/Order.xml").is_file());
 }

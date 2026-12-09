@@ -1459,6 +1459,35 @@ impl CompileTransaction {
                 &removed_directories,
             )
             .map_err(retained_apply_validation_publication_error)?;
+            if self.reference_projections.is_some() {
+                for change in published.iter().filter(|change| change.source_participant) {
+                    if let Some(file) = &change.published {
+                        file.validate_named_identity().map_err(|error| {
+                            retained_apply_validation_publication_error(
+                                RetainedApplyValidationError::new(
+                                    RetainedApplyValidationErrorKind::ContainmentIdentity,
+                                    format!("a published source file changed identity: {error}"),
+                                ),
+                            )
+                        })?;
+                        let observed = file.sha256_checked(|| {
+                            final_gate.checkpoint("reference postimage validation")
+                        });
+                        match observed {
+                            Ok(actual)
+                                if Some(actual) == change.expected_postimage
+                                    && file.validate_named_identity().is_ok() => {}
+                            Err(CheckedReadError::Stopped(error)) => return Err(error),
+                            _ => return Err(retained_apply_validation_publication_error(
+                                RetainedApplyValidationError::new(
+                                    RetainedApplyValidationErrorKind::ConcurrentRevision,
+                                    "a published source file changed during reference validation",
+                                ),
+                            )),
+                        }
+                    }
+                }
+            }
             let mut report = CommitReport::default();
             finalize_retained_apply_recovery(&mut published, &mut report);
             Self::finalize_removed_directories(&removed_directories, &mut report);
@@ -3490,6 +3519,7 @@ struct PublishedRetainedApplyChange {
     name: OsString,
     recovery_name: Option<OsString>,
     kind: PlannedChangeKind,
+    expected_postimage: Option<(usize, [u8; 32])>,
     published: Option<crate::platform::filesystem::RetainedRegularFileCapability>,
     displaced: Option<crate::platform::filesystem::RetainedRegularFileCapability>,
 }
@@ -3851,6 +3881,7 @@ fn publish_retained_apply_change_inner(
                     name,
                     recovery_name: None,
                     kind: PlannedChangeKind::Create,
+                    expected_postimage: Some((bytes.len(), Sha256::digest(bytes).into())),
                     published: Some(published),
                     displaced: None,
                 }),
@@ -3864,6 +3895,7 @@ fn publish_retained_apply_change_inner(
                             name,
                             recovery_name: None,
                             kind: PlannedChangeKind::Create,
+                            expected_postimage: Some((bytes.len(), Sha256::digest(bytes).into())),
                             published: Some(published),
                             displaced: None,
                         });
@@ -3910,6 +3942,9 @@ fn publish_retained_apply_change_inner(
                 name,
                 recovery_name: Some(recovery_name),
                 kind,
+                expected_postimage: current
+                    .as_ref()
+                    .map(|bytes| (bytes.len(), Sha256::digest(bytes).into())),
                 published: None,
                 displaced: Some(displaced),
             });
@@ -4006,6 +4041,14 @@ fn rollback_retained_apply(
                 ));
         });
         if let Some(file) = change.published.take() {
+            let observed = file.sha256_checked(|| Ok::<(), std::convert::Infallible>(()));
+            if !matches!(observed, Ok(actual) if Some(actual) == change.expected_postimage) {
+                errors.push(
+                    "published apply child changed; its contents and recovery were preserved"
+                        .to_string(),
+                );
+                continue;
+            }
             let removal = file
                 .remove_named_identity_relative_for_retained_apply(&retained_apply_stage_name());
             // Retained-apply cleanup unlinks the name at once on Windows (POSIX
