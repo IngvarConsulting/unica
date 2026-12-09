@@ -1166,10 +1166,9 @@ mod tests {
         );
         assert_eq!(input_field(&catalog.tools, "docs", "limit")["default"], 20);
         assert_eq!(input_field(&catalog.tools, "docs", "limit")["maximum"], 50);
-        assert_eq!(
-            input_field(&catalog.tools, "search", "limit")["default"],
-            20
-        );
+        assert!(input_field(&catalog.tools, "search", "limit")
+            .get("default")
+            .is_none());
         assert_eq!(
             input_field(&catalog.tools, "search", "limit")["maximum"],
             50
@@ -1184,10 +1183,9 @@ mod tests {
             input_field(&catalog.tools, "search", "regex")["type"],
             "boolean"
         );
-        assert_eq!(
-            input_field(&catalog.tools, "search", "regex")["default"],
-            false
-        );
+        assert!(input_field(&catalog.tools, "search", "regex")
+            .get("default")
+            .is_none());
 
         let apply = contract(&catalog.tools, "apply");
         assert_eq!(apply.input_schema["properties"]["ops"]["type"], "array");
