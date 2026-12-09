@@ -289,6 +289,48 @@ impl ProductSpace {
         )
     }
 
+    fn metadata_in_levels(
+        &self,
+        levels: &[Vec<String>],
+        kind: &str,
+        name: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<(String, MetadataAddress)>, ViewError> {
+        let wanted = name.to_lowercase();
+        let checkpoint = || completion_dependency_checkpoint(cancellation);
+        for level in levels {
+            let mut found = None;
+            for dependency in level {
+                checkpoint()?;
+                let (_, binding, artifacts) = self
+                    .bound(dependency)
+                    .map_err(|_| completion_dependency_unavailable())?;
+                let source = self.saved_read(binding).with_artifacts(artifacts);
+                let index = source
+                    .artifacts()
+                    .registrations(source.retained_root(), &checkpoint)?;
+                for declared in index.names_for_kind(kind, &checkpoint)? {
+                    if declared.to_lowercase() != wanted {
+                        continue;
+                    }
+                    if found.is_some() {
+                        return Err(ViewError::new(
+                            RefusalCode::InvalidState,
+                            "ambiguous metadata object in dependencies",
+                        ));
+                    }
+                    let target = MetadataAddress::parse_logical(&format!("{kind}.{declared}"))
+                        .map_err(|_| completion_dependency_unavailable())?;
+                    found = Some((dependency.clone(), target));
+                }
+            }
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+        Ok(None)
+    }
+
     fn dependency_levels(&self, source_set: &str) -> Result<Vec<Vec<String>>, ViewError> {
         let actor = self
             .actor
@@ -733,40 +775,18 @@ impl ProductCompletion {
         name: &str,
         cancellation: &CancellationToken,
     ) -> Result<Option<Vec<u8>>, ViewError> {
-        let wanted = name.to_lowercase();
-        let checkpoint = || completion_dependency_checkpoint(cancellation);
-        for level in levels {
-            let mut found = None;
-            for dependency in level {
-                checkpoint()?;
-                let (_, binding, artifacts) = self
-                    .space
-                    .bound(dependency)
-                    .map_err(|_| completion_dependency_unavailable())?;
-                let source = self.space.saved_read(binding).with_artifacts(artifacts);
-                let index = source
-                    .artifacts()
-                    .registrations(source.retained_root(), &checkpoint)?;
-                for declared in index.names_for_kind(kind, &checkpoint)? {
-                    if declared.to_lowercase() != wanted {
-                        continue;
-                    }
-                    if found.is_some() {
-                        return Err(ViewError::new(
-                            RefusalCode::InvalidState,
-                            "ambiguous metadata object in dependencies",
-                        ));
-                    }
-                    let target = MetadataAddress::parse_logical(&format!("{kind}.{declared}"))
-                        .map_err(|_| completion_dependency_unavailable())?;
-                    found = Some(source.metadata_descriptor(&target)?);
-                }
-            }
-            if found.is_some() {
-                return Ok(found);
-            }
-        }
-        Ok(None)
+        let Some((source_set, target)) =
+            self.space
+                .metadata_in_levels(levels, kind, name, cancellation)?
+        else {
+            return Ok(None);
+        };
+        let (_, binding, artifacts) = self
+            .space
+            .bound(&source_set)
+            .map_err(|_| completion_dependency_unavailable())?;
+        let source = self.space.saved_read(binding).with_artifacts(artifacts);
+        Ok(Some(source.metadata_descriptor(&target)?))
     }
 
     fn sources<'a>(
@@ -1383,6 +1403,29 @@ impl LspSymbols for ProductSymbols {
                 .map(|module| module.map(|(at, text)| (at.to_string(), text)))
                 .map_err(|_| Incompleteness::OtherModules)
         };
+        let find_metadata = |kind: &str, name: &str| {
+            let find = || {
+                let local = [vec![request.source_set.to_owned()]];
+                let target =
+                    match self
+                        .space
+                        .metadata_in_levels(&local, kind, name, context.cancellation)?
+                    {
+                        Some(target) => Some(target),
+                        None => self.space.metadata_in_levels(
+                            &self.space.dependency_levels(request.source_set)?,
+                            kind,
+                            name,
+                            context.cancellation,
+                        )?,
+                    };
+                Ok::<_, ViewError>(
+                    target
+                        .map(|(source_set, address)| format!("{source_set}:{}", address.as_str())),
+                )
+            };
+            find().map_err(|_| unica_code_intelligence::symbols::Incompleteness::OtherModules)
+        };
         let (_, outcome) = self
             .service
             .symbols_with(
@@ -1394,6 +1437,7 @@ impl LspSymbols for ProductSymbols {
                     position: request.position,
                     operation,
                     read_module: Some(&read_module),
+                    find_metadata: Some(&find_metadata),
                 },
                 context,
                 true,

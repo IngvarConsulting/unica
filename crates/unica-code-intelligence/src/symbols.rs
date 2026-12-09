@@ -125,6 +125,10 @@ pub trait SymbolProvider: Send + Sync {
     ) -> Result<ProviderPlaces, ProviderFailure>;
 }
 
+/// Find the qualified address of a visible metadata object by kind and name.
+pub type MetadataDefinitionLookup<'a> =
+    dyn Fn(&str, &str) -> Result<Option<String>, Incompleteness> + 'a;
+
 /// What the service needs from the source set: module addresses and texts,
 /// and proof that a metadata node exists.
 pub trait SymbolEnvironment {
@@ -832,6 +836,47 @@ impl<'a> SymbolService<'a> {
             context,
             DefinitionSources::Editor(read_module),
         )
+    }
+
+    /// Resolves a metadata object under the cursor in BSL or in a query table source.
+    pub fn metadata_definition(
+        &self,
+        document: &SymbolDocument<'_>,
+        position: SymbolPosition,
+        find: &MetadataDefinitionLookup<'_>,
+    ) -> Option<SymbolAnswer<Vec<SymbolLocation>>> {
+        let request = Request::new(document, position);
+        let (kind, name) = match request.module.name_path_at(request.offset) {
+            Some(path) => {
+                let head = &path.segments.first()?.0;
+                if !path.plain
+                    || path.cursor != 1
+                    || crate::completion::has_variable_binding(
+                        &request.module,
+                        request.offset,
+                        head,
+                    )
+                {
+                    return None;
+                }
+                let kind = unica_address::source_target::metadata_collection_kind(head)?;
+                (kind.to_owned(), path.segments[1].0.clone())
+            }
+            None => {
+                let (spelling, name) = request.module.query_table_at(request.offset)?;
+                let kind = unica_address::source_target::metadata_manager_kinds().find(|kind| {
+                    unica_address::source_target::metadata_address_kind_spellings(kind).is_some_and(
+                        |spellings| spellings.iter().any(|alias| same_name(alias, &spelling)),
+                    )
+                })?;
+                (kind.to_owned(), name)
+            }
+        };
+        Some(match find(&kind, &name) {
+            Ok(Some(at)) => SymbolAnswer::complete(vec![SymbolLocation { at, range: None }]),
+            Ok(None) => return None,
+            Err(reason) => SymbolAnswer::partial(Vec::new(), vec![reason]),
+        })
     }
 
     fn definition_from(

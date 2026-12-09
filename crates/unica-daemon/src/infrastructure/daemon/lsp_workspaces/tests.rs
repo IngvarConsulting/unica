@@ -1483,7 +1483,7 @@ fn definition_opens_exported_methods_in_source_set_dependencies() {
         }
         let config = config.replace(
             "<CommonModule>Main</CommonModule>",
-            "<CommonModule>Service</CommonModule><CommonModule>Main</CommonModule>",
+            "<CommonModule>Service</CommonModule><CommonModule>Main</CommonModule><Catalog>Номенклатура</Catalog>",
         );
         fs::write(root.join("src/Configuration.xml"), config).unwrap();
         let descriptor = fs::read_to_string(root.join("src/CommonModules/Main.xml")).unwrap();
@@ -1503,7 +1503,22 @@ fn definition_opens_exported_methods_in_source_set_dependencies() {
             "// Returns the value.\nFunction GetValue() Export\n    Return 1;\nEndFunction\n",
         )
         .unwrap();
-        let caller = "Procedure Check() Export\n    Value = Service.GetValue();\n    Check();\n    Value = service.GETVALUE();\n    mAiN.Check();\nEndProcedure\n";
+        fs::create_dir_all(root.join("src/Catalogs")).unwrap();
+        fs::write(
+            root.join("src/Catalogs/Номенклатура.xml"),
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Catalog uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Номенклатура</Name></Properties></Catalog></MetaDataObject>"#,
+        )
+        .unwrap();
+        let caller = r#"Procedure Check() Export
+    Value = Service.GetValue();
+    Check();
+    Value = service.GETVALUE();
+    mAiN.Check();
+    Value = Справочники.Номенклатура.Проверить();
+    Query = Новый Запрос("ВЫБРАТЬ Ссылка
+        |ИЗ Справочник.номенклатура");
+EndProcedure
+"#;
         fs::write(
             root.join("checks/CommonModules/Main/Ext/Module.bsl"),
             caller,
@@ -1561,6 +1576,13 @@ fn definition_opens_exported_methods_in_source_set_dependencies() {
             "{dependencies}, mixed case"
         );
         assert_eq!(definition(at(4, 10)), location(uri, at(0, 10), at(0, 15)));
+        let catalog = location(
+            "unica://work/main/Catalog.%D0%9D%D0%BE%D0%BC%D0%B5%D0%BD%D0%BA%D0%BB%D0%B0%D1%82%D1%83%D1%80%D0%B0",
+            at(0, 0),
+            at(0, 0),
+        );
+        assert_eq!(definition(at(5, 25)), catalog, "{dependencies}");
+        assert_eq!(definition(at(7, 27)), catalog, "{dependencies}");
 
         let references = |uri: &str, position, include_declaration| {
             ask(
@@ -1583,7 +1605,7 @@ fn definition_opens_exported_methods_in_source_set_dependencies() {
             panic!("expected calls from the dependent source set");
         };
         assert_eq!(locations.len(), 3, "{dependencies}");
-        for (line, start, end) in [(1, 20, 28), (3, 20, 28), (5, 12, 20)] {
+        for (line, start, end) in [(1, 20, 28), (3, 20, 28), (8, 12, 20)] {
             assert!(locations.contains(&symbol_location(uri, line, start, end)));
         }
 

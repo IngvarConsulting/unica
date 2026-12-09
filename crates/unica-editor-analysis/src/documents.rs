@@ -303,7 +303,11 @@ impl LspDocuments {
             .collect()
     }
 
-    fn source_set(&self, space: &str, name: &str) -> Result<&SourceSetLayout, LspDocumentError> {
+    pub(crate) fn source_set(
+        &self,
+        space: &str,
+        name: &str,
+    ) -> Result<&SourceSetLayout, LspDocumentError> {
         self.source_sets
             .get(space)
             .and_then(|sets| sets.iter().find(|set| set.name == name))
