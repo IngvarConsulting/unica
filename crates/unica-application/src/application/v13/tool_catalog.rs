@@ -1060,6 +1060,7 @@ mod tests {
             json!(["query"]),
             &[
                 "query",
+                "match",
                 "corpus",
                 "kind",
                 "role",
