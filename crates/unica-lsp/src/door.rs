@@ -314,6 +314,16 @@ impl Frontend {
                     )),
                 }
             }
+            (Phase::Running(_), "unica/expressionCompletion" | "unica/expressionHover") => {
+                match position_call(method, &params).filter(call_is_valid) {
+                    Some(call) => self.dispatch(id, call),
+                    None => self.send(error_response(
+                        id,
+                        INVALID_PARAMS,
+                        "invalid expression params",
+                    )),
+                }
+            }
             (Phase::Running(_), "completionItem/resolve") => {
                 match completion_item(&params).map(|item| V5LspCall::CompletionResolve {
                     item: Box::new(item),
@@ -768,6 +778,9 @@ pub fn call_daemon(
         Ok(V5LspOutcome::Failed {
             failure: V5LspFailure::NotSupported,
         }) => error_response(id, METHOD_NOT_FOUND, "method is not supported"),
+        Ok(V5LspOutcome::Failed {
+            failure: V5LspFailure::InvalidPosition,
+        }) => error_response(id, INVALID_PARAMS, "invalid expression or context position"),
         Ok(V5LspOutcome::Failed { failure }) => {
             error_response(id, REQUEST_FAILED, &failure_message(failure))
         }
@@ -877,6 +890,7 @@ pub fn failure_code(failure: V5LspFailure) -> &'static str {
         V5LspFailure::DeadlineExceeded => "lsp_deadline_exceeded",
         V5LspFailure::Unavailable => "lsp_unavailable",
         V5LspFailure::WorkspaceUnavailable => "lsp_workspace_unavailable",
+        V5LspFailure::InvalidPosition => "lsp_invalid_position",
         V5LspFailure::DocumentUnknown => "lsp_document_unknown",
         V5LspFailure::Incomplete => "lsp_answer_incomplete",
     }
@@ -1210,6 +1224,25 @@ pub fn position_call(method: &str, params: &Value) -> Option<V5LspCall> {
             position,
             locale: None,
         }),
+        "unica/expressionCompletion" | "unica/expressionHover" => {
+            let context_line = u32::try_from(params.get("contextLine")?.as_u64()?).ok()?;
+            let expression = params.get("expression")?.as_str()?.to_owned();
+            if method == "unica/expressionCompletion" {
+                Some(V5LspCall::ExpressionCompletion {
+                    uri,
+                    context_line,
+                    expression,
+                    position,
+                })
+            } else {
+                Some(V5LspCall::ExpressionHover {
+                    uri,
+                    context_line,
+                    expression,
+                    position,
+                })
+            }
+        }
         _ => None,
     }
 }

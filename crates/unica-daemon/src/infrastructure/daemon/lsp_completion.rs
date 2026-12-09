@@ -88,14 +88,8 @@ impl PlatformContexts {
     }
 
     #[cfg(test)]
-    pub(super) fn ready_for_test(&self, root: PathBuf, members: Vec<PlatformMember>) {
-        lock(&self.loaded).insert(
-            root,
-            PlatformContext::Ready(Arc::new(PlatformCompletion {
-                globals: members,
-                catalog: None,
-            })),
-        );
+    pub(super) fn ready_for_test(&self, root: PathBuf, platform: PlatformCompletion) {
+        lock(&self.loaded).insert(root, PlatformContext::Ready(Arc::new(platform)));
     }
 
     #[cfg(test)]

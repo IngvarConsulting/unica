@@ -493,6 +493,64 @@ fn is_name_char(character: char) -> bool {
 }
 
 impl ParsedModule<'_> {
+    /// Find a statement boundary for analyzing an expression at a source line.
+    /// In a continued statement, use its entry scope. Keep contiguous
+    /// documentation comments attached to the original declaration.
+    pub fn expression_anchor(&self, line_start: usize) -> usize {
+        use SyntaxKind as K;
+
+        let root = self.parsed.syntax_node();
+        let mut node = root;
+        let mut continuation = None;
+        while let Some(child) = node.children().find(|child| {
+            let range = byte_range(child.text_range());
+            range.start < line_start && line_start < range.end
+        }) {
+            if matches!(
+                child.kind(),
+                K::ASSIGN_STMT
+                    | K::CALL_STMT
+                    | K::RETURN_STMT
+                    | K::RAISE_STMT
+                    | K::EXECUTE_STMT
+                    | K::ADD_HANDLER_STMT
+                    | K::REMOVE_HANDLER_STMT
+                    | K::EXPR
+                    | K::PARAM_LIST
+                    | K::ANNOTATION
+                    | K::PRE_EXPR
+            ) {
+                // Expressions and multiline headers belong to the nearest
+                // statement or method, not to the surrounding block.
+                continuation = child
+                    .ancestors()
+                    .find(|ancestor| {
+                        matches!(ancestor.kind(), K::FUNCTION_DEF | K::PROCEDURE_DEF)
+                            || ancestor
+                                .parent()
+                                .is_some_and(|parent| parent.kind() == K::STMT_LIST)
+                    })
+                    .map(|anchor| byte_range(anchor.text_range()).start);
+                break;
+            }
+            node = child;
+        }
+        let mut start = continuation.map_or(line_start, |offset| {
+            self.source[..offset]
+                .rfind(['\r', '\n'])
+                .map_or(0, |at| at + 1)
+        });
+        while let Some(prefix) = self.source.get(..start).filter(|prefix| !prefix.is_empty()) {
+            let previous = prefix.trim_end_matches(['\r', '\n']);
+            let previous_start = previous.rfind(['\r', '\n']).map_or(0, |at| at + 1);
+            if !previous[previous_start..].trim_start().starts_with("//") {
+                break;
+            }
+            start = previous_start;
+        }
+        start
+    }
+
     /// The completion site at `offset`; `None` inside a comment or a
     /// string, where code is not completed.
     pub fn completion_site(&self, offset: usize) -> Option<CompletionSite> {

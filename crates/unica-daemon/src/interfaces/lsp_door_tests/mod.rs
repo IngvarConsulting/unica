@@ -1367,6 +1367,11 @@ impl LspHost for HeldHost {
             V5LspCall::SemanticTokens { .. } => {
                 return V5LspOutcome::SemanticTokens { data: vec![] }
             }
+            V5LspCall::ExpressionCompletion { .. } | V5LspCall::ExpressionHover { .. } => {
+                return V5LspOutcome::Failed {
+                    failure: V5LspFailure::NotSupported,
+                };
+            }
             V5LspCall::Hover { .. } => {}
         }
         self.started.fetch_add(1, Ordering::AcqRel);
