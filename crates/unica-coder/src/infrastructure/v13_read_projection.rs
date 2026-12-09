@@ -1062,6 +1062,7 @@ fn validate_reader_payload(reader: LogicalReader, payload: &Value) -> Result<(),
         LogicalReader::Metadata => metadata::PAYLOAD_KEYS,
         LogicalReader::Form => form::PAYLOAD_KEYS,
         LogicalReader::Role => &[
+            "rightsAbsent",
             "name",
             "synonym",
             "synonymError",

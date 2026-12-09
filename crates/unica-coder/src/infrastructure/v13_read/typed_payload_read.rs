@@ -303,7 +303,7 @@ impl<'a> LogicalViewReadAuthority<'a> {
                         "role route has no typed target",
                     )
                 })?,
-                &mut || self.read_checkpoint(),
+                &|| self.read_checkpoint(),
             );
         }
         if matches!(

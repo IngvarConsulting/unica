@@ -35,6 +35,65 @@ pub fn validate_role_edit_descriptor(raw: &[u8], role_name: &str) -> Result<(), 
     Ok(())
 }
 
+/// The platform can omit Rights.xml for an unborrowed extension role. This
+/// layout is confirmed by the native 8.5.1 export in #2908.
+pub fn own_role_without_rights_format(
+    source_kind: unica_source_contract::SourceSetKind,
+    raw: &[u8],
+    role_name: &str,
+) -> Option<&'static str> {
+    use unica_source_contract::format_identity::PlatformLine;
+    use unica_source_designer::format_profile::writable_platform_xml_version_of_line;
+
+    if source_kind != unica_source_contract::SourceSetKind::Extension {
+        return None;
+    }
+    let version = writable_platform_xml_version_of_line(PlatformLine::new(8, 5, 1))?;
+    let (source, document) = unica_xml_format::read::parse_metadata_image(raw).ok()?;
+    let root = document.root_element();
+    if !root.has_tag_name((ROLE_METADATA_NAMESPACE, "MetaDataObject"))
+        || unica_source_designer::roots::root_version_literal(source, root).as_deref()
+            != Some(version)
+    {
+        return None;
+    }
+    let mut artifacts = root.children().filter(roxmltree::Node::is_element);
+    let role = artifacts.next()?;
+    if !role.has_tag_name((ROLE_METADATA_NAMESPACE, "Role")) || artifacts.next().is_some() {
+        return None;
+    }
+    let properties = unica_xml_format::read::child_elements(role, "Properties");
+    let [properties] = properties.as_slice() else {
+        return None;
+    };
+    let names = unica_xml_format::read::child_elements(*properties, "Name");
+    let [name] = names.as_slice() else {
+        return None;
+    };
+    if !properties.has_tag_name((ROLE_METADATA_NAMESPACE, "Properties"))
+        || !name.has_tag_name((ROLE_METADATA_NAMESPACE, "Name"))
+        || name.children().any(|child| child.is_element())
+        || role_text_content(*name) != role_name
+    {
+        return None;
+    }
+    let mut belonging = properties
+        .children()
+        .filter(|child| child.has_tag_name("ObjectBelonging"));
+    if belonging.next().is_some_and(|node| {
+        !node.has_tag_name((ROLE_METADATA_NAMESPACE, "ObjectBelonging"))
+            || node.children().any(|child| child.is_element())
+            || role_text_content(node) != "Own"
+    }) || belonging.next().is_some()
+        || properties
+            .children()
+            .any(|child| child.has_tag_name("ExtendedConfigurationObject"))
+    {
+        return None;
+    }
+    Some(version)
+}
+
 /// `lang` is the `LanguageCode` the synonym is written in.
 pub fn role_metadata_xml(
     role_name: &str,
@@ -140,6 +199,53 @@ mod format_tests {
             ),
         ] {
             assert_eq!(declarations(&role(version)), declarations(corpus), "{version}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use unica_source_contract::SourceSetKind;
+
+    /// rule: INV.SOURCE.ROLE-RIGHT-LOCAL-CHANGE
+    #[test]
+    fn absent_rights_requires_native_version_exact_own_role() {
+        let source = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/formats/platform_xml/2.21/all_kinds/src/Roles/SalesReader.xml",
+        ));
+        let observed = |text: &str| {
+            own_role_without_rights_format(SourceSetKind::Extension, text.as_bytes(), "SalesReader")
+        };
+        assert_eq!(observed(source), Some("2.21"));
+        assert_eq!(
+            own_role_without_rights_format(
+                SourceSetKind::Configuration,
+                source.as_bytes(),
+                "SalesReader",
+            ),
+            None
+        );
+        assert_eq!(
+            observed(&source.replace("version=\"2.21\"", "version=\"2.22\"")),
+            None
+        );
+        assert_eq!(
+            observed(&source.replace("<Name>SalesReader", "<Name>OtherReader")),
+            None
+        );
+        for marker in [
+            "<ExtendedConfigurationObject/>",
+            "<ExtendedConfigurationObject>not-a-uuid</ExtendedConfigurationObject>",
+            "<ObjectBelonging>Adopted</ObjectBelonging>",
+            "<x:ExtendedConfigurationObject xmlns:x=\"urn:foreign\"/>",
+        ] {
+            assert_eq!(
+                observed(&source.replace("<Properties>", &format!("<Properties>{marker}"))),
+                None,
+                "{marker}"
+            );
         }
     }
 }

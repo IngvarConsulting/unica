@@ -491,6 +491,8 @@ pub struct NodeFacts {
     /// `Form.xml`, `Template.xml`): its content is the parent's, and there is
     /// nothing in this source set for the companion validator to read.
     pub inherited: bool,
+    /// A native extension role legitimately carries no local rights document.
+    pub role_rights_absent: bool,
     /// The node's owners are subsystems only (`main:Subsystem.A.Interface`):
     /// only there `Interface` is a command interface. The same kind under a
     /// module (`main:CommonModule.X.Interface`) is a slice of its methods
@@ -570,6 +572,7 @@ pub fn plan_for_node(kind: &str, facts: NodeFacts) -> Vec<CheckStep> {
         // The typed metadata validator reads object descriptors only; roles
         // and subsystems keep their own validators.
         "XDTOPackage" if facts.named => vec![CheckStep::Native(CheckValidator::Xdto)],
+        "Role" if facts.role_rights_absent => Vec::new(),
         "Role" => vec![CheckStep::Native(CheckValidator::Role)],
         "Subsystem" if facts.named => vec![CheckStep::Native(CheckValidator::Subsystem)],
         "Interface" | "CommandInterface" => vec![CheckStep::Native(CheckValidator::Interface)],
