@@ -35,6 +35,14 @@ impl CompletionSite {
         }
     }
 
+    pub fn may_reach_contexts(
+        &self,
+        matches: impl Fn(&str) -> bool,
+        allow_client_to_server: bool,
+    ) -> bool {
+        self.may_call(&Self(mask(matches)), allow_client_to_server)
+    }
+
     pub fn may_call(&self, declaration: &Self, allow_client_to_server: bool) -> bool {
         self.0 & declaration.0 != 0
             || (allow_client_to_server

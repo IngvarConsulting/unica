@@ -23,6 +23,8 @@ pub struct PlatformType {
     pub ru: String,
     pub en: String,
     pub properties: Vec<Property>,
+    /// Names of properties listed as enumeration values in the help.
+    pub enum_values: Vec<String>,
     pub methods: Vec<Method>,
     pub events: Vec<Method>,
     pub constructors: Vec<Signature>,

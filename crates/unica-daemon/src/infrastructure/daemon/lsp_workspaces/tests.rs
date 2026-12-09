@@ -1214,7 +1214,7 @@ fn semantic_tokens_and_hover_read_the_open_buffer() {
     );
     assert!(
         matches!(&signature, V5LspOutcome::SignatureHelp { signature: Some(signature) }
-        if signature.label == "СтрДлина(Строка)"),
+        if signature.signatures.len() == 1 && signature.signatures[0].label == "СтрДлина(Строка)"),
         "{signature:?}"
     );
 
@@ -1262,7 +1262,7 @@ fn semantic_tokens_and_hover_read_the_open_buffer() {
     );
     assert!(
         matches!(&signature, V5LspOutcome::SignatureHelp { signature: Some(signature) }
-        if signature.label == "Посчитать(Значение)"),
+        if signature.signatures.len() == 1 && signature.signatures[0].label == "Посчитать(Значение)"),
         "{signature:?}"
     );
 

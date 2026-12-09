@@ -412,11 +412,14 @@ fn capabilities_follow_what_the_lsp_service_declares() {
     assert_eq!(
         signature["result"],
         json!({
-            "signatures": [{
-                "label": "Method(First, Second)",
-                "parameters": [{"label": "First"}, {"label": "Second"}]
-            }],
-            "activeSignature": 0,
+            "signatures": [
+                {"label": "Method(First)", "parameters": [{"label": "First"}]},
+                {
+                    "label": "Method(First, Second)",
+                    "parameters": [{"label": "First"}, {"label": "Second"}]
+                }
+            ],
+            "activeSignature": 1,
             "activeParameter": 1
         })
     );
@@ -1332,8 +1335,17 @@ impl LspHost for HeldHost {
             V5LspCall::SignatureHelp { .. } => {
                 return V5LspOutcome::SignatureHelp {
                     signature: Some(unica_lsp_contract::protocol::V5LspSignature {
-                        label: "Method(First, Second)".into(),
-                        parameters: vec!["First".into(), "Second".into()],
+                        signatures: vec![
+                            unica_lsp_contract::protocol::V5LspSignatureInformation {
+                                label: "Method(First)".into(),
+                                parameters: vec!["First".into()],
+                            },
+                            unica_lsp_contract::protocol::V5LspSignatureInformation {
+                                label: "Method(First, Second)".into(),
+                                parameters: vec!["First".into(), "Second".into()],
+                            },
+                        ],
+                        active_signature: 1,
                         active_parameter: 1,
                     }),
                 };
