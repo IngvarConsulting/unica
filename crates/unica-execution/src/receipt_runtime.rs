@@ -6504,6 +6504,15 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
         let Some(key) = self.receipt_handles.get(task_id) else {
             return Err(ReceiptLedgerError::ReceiptNotFound);
         };
+        self.resolve_handle_for_key(key, deadline)
+    }
+
+    fn resolve_handle_for_key(
+        &self,
+        key: ReceiptKey,
+        deadline: Instant,
+    ) -> Result<response::V5DaemonTaskSnapshot, ReceiptLedgerError> {
+        let task_id = key.reserved_task_id();
         let digest = crate::receipt_ledger::receipt_key_digest(&key);
         let queued = |created_at_epoch_ms: u64, cancel_requested: bool| {
             response::V5DaemonTaskSnapshot::Queued {
@@ -6518,7 +6527,10 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                 cancel_requested,
             }
         };
-        match self.receipt_ledger.recover(key.clone(), deadline) {
+        match self
+            .receipt_ledger
+            .recover_at(key.clone(), self.epoch_ms(), deadline)
+        {
             Ok(ReceiptState::Reserved(reserved)) => Ok(queued(
                 reserved.original_cutoff().accepted_epoch_ms(),
                 reserved.cancel_requested(),
@@ -6593,6 +6605,9 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
             other => other?,
         };
         let receipt = match state {
+            ReceiptState::DirectTerminalUnacked(receipt) => {
+                return self.resolve_handle_for_key(receipt.key().clone(), deadline);
+            }
             ReceiptState::TaskPromisedUnbound(receipt) => {
                 return Ok(queued_receipt_task_snapshot(
                     receipt.task(),
@@ -6797,6 +6812,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
             return Ok(Some(digest));
         }
         let key = match self.receipt_ledger.resolve_task(task_id, deadline) {
+            Ok(ReceiptState::DirectTerminalUnacked(receipt)) => receipt.key().clone(),
             Ok(ReceiptState::TaskPromisedUnbound(receipt)) => receipt.key().clone(),
             Ok(ReceiptState::TaskPromisedActorBound(receipt)) => receipt.key().clone(),
             Ok(ReceiptState::TaskHandoffActorBound(receipt)) => receipt.key().clone(),
@@ -6907,6 +6923,9 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
         }
         let state = self.receipt_ledger.resolve_task(task_id, deadline)?;
         let (expected, terminalize_without_started_attempt) = match state {
+            ReceiptState::DirectTerminalUnacked(receipt) => {
+                return self.resolve_handle_for_key(receipt.key().clone(), deadline);
+            }
             ReceiptState::TaskPromisedUnbound(receipt) => {
                 (TaskCancellationReceipt::PromisedUnbound(receipt), true)
             }
