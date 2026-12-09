@@ -216,6 +216,7 @@ fn nothing_found_while_a_source_is_not_ready_is_refused_and_a_partial_list_is_an
     )
     .unwrap();
     let references = V5LspCall::References {
+        include_declaration: false,
         uri: BODY_URI.into(),
         position: V5LspPosition {
             line: 0,

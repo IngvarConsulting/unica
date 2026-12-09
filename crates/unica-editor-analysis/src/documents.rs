@@ -217,6 +217,24 @@ impl LspDocuments {
         Ok(location)
     }
 
+    pub(crate) fn other_module_buffers(
+        &self,
+        location: &DocumentLocation,
+    ) -> Vec<(String, String)> {
+        self.open
+            .iter()
+            .filter(|(document, _)| {
+                **document != location.document && document.space == location.document.space
+            })
+            .filter_map(|(document, buffer)| {
+                Some((
+                    document.module()?.module().to_owned(),
+                    buffer.document.text().to_owned(),
+                ))
+            })
+            .collect()
+    }
+
     pub(crate) fn open_document(&self, document: &DocumentUri) -> Option<&OpenDocument> {
         self.open.get(document).map(|buffer| &buffer.document)
     }

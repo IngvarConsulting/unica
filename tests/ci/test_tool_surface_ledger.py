@@ -69,6 +69,24 @@ def resolve_schema_base(root, schema):
     )
 
 
+def schema_property_names(schema):
+    """Yield each property name and the schema object that declares it."""
+    if not isinstance(schema, dict):
+        return
+    for name, child in schema.get("properties", {}).items():
+        yield schema, name
+        yield from schema_property_names(child)
+    for keyword in ("$defs", "definitions", "patternProperties", "dependentSchemas"):
+        for child in schema.get(keyword, {}).values():
+            yield from schema_property_names(child)
+    for keyword in ("allOf", "anyOf", "oneOf", "prefixItems"):
+        for child in schema.get(keyword, []):
+            yield from schema_property_names(child)
+    for keyword in ("additionalProperties", "items", "contains", "not", "if", "then", "else",
+                    "unevaluatedProperties", "unevaluatedItems", "propertyNames"):
+        yield from schema_property_names(schema.get(keyword))
+
+
 class ToolSurfaceLedgerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -227,6 +245,7 @@ class ToolSurfaceLedgerTests(unittest.TestCase):
         )
 
     def test_canonical_subject_schemas_have_only_logical_inputs(self) -> None:
+        """rule: CTR.WIRE.PROVIDER-INDEPENDENT-SURFACE"""
         tools = {tool["name"]: tool for tool in self.tools}
         expected_properties = {
             "unica.view": {"at", "limit", "cursor", "offset", "from"},
@@ -253,15 +272,16 @@ class ToolSurfaceLedgerTests(unittest.TestCase):
                 self.assertEqual(schema["type"], "object")
                 self.assertFalse(schema["additionalProperties"])
                 self.assertEqual(set(schema["properties"]), properties)
-                encoded = json.dumps(schema, ensure_ascii=False)
-                # Аварийный мост — единственное место, где путь законен на
-                # входе: он затем и заведён, чтобы путь не просачивался в
-                # частые ответы (DEC.2026-09-08.RESOLVE-REPLACES-FIND).
-                physical_inputs = ("cwd", "sourceDir", "workdir")
-                if name != "unica.resolve":
-                    physical_inputs += ("path", "paths")
-                for physical in physical_inputs:
-                    self.assertNotIn(f'"{physical}"', encoded)
+        # Check every registered tool, including future tools and nested
+        # properties declared by the schema. Free-form operation arguments
+        # and the meaning of their values require operation-specific checks.
+        for name, tool in tools.items():
+            with self.subTest(tool=name):
+                root = tool["inputSchema"]
+                for owner, field in schema_property_names(root):
+                    self.assertNotIn(field, {"cwd", "sourceDir", "workdir"})
+                    if name != "unica.resolve" or owner is not root:
+                        self.assertNotIn(field, {"path", "paths"})
 
     def test_every_published_tool_has_exactly_one_review_entry(self) -> None:
         names = [tool["name"] for tool in self.tools]

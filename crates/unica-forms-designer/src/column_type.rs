@@ -164,11 +164,7 @@ fn canonical_type(node: Node<'_, '_>) -> Result<(String, Vec<String>), ColumnTyp
     {
         return Err(invalid("existing column Type has an invalid shape"));
     }
-    let (normalized, children) = canonical_type_contents(node)?;
-    if children.is_empty() {
-        return Err(invalid("existing column type is empty"));
-    }
-    Ok((normalized, children))
+    canonical_type_contents(node)
 }
 
 fn canonical_type_contents(node: Node<'_, '_>) -> Result<(String, Vec<String>), ColumnTypeError> {
@@ -216,21 +212,23 @@ fn supported_shape(node: Node<'_, '_>) -> Result<Vec<String>, ColumnTypeError> {
     Ok(shape)
 }
 
-/// Read a TypeDescription from a checked container of form type information.
+/// Read a TypeDescription from a checked container (including ValueList Settings).
+/// Unlike the column writer, reading accepts an explicit empty description.
 pub(crate) fn read_type_description(node: Node<'_, '_>) -> Result<Option<String>, ColumnTypeError> {
     if !unica_xml_format::read::direct_text(node).trim().is_empty() {
         return Err(invalid("TypeDescription has mixed content"));
     }
-    let (normalized, shape) = canonical_type_contents(node)?;
-    if shape.is_empty() {
+    if !node.children().any(|child| child.is_element()) {
         return Ok(None);
     }
+    let (normalized, shape) = canonical_type_contents(node)?;
     let document = Document::parse(&normalized).map_err(|error| invalid(error.to_string()))?;
     let type_name = crate::codec::form_format_type(document.root_element());
     let emitted = emit(&type_name)?;
     let emitted = Document::parse(&emitted).map_err(|error| invalid(error.to_string()))?;
     let (_, mut emitted_shape) = canonical_type(emitted.root_element())?;
-    // Qualifiers may be absent in a read source even when the writer emits defaults.
+    // TypeDescription permits omitted qualifiers. The writer's defaults do
+    // not make a source description malformed when its qualifier is implicit.
     for qualifier in [
         "<v8:NumberQualifiers>",
         "<v8:StringQualifiers>",
@@ -377,11 +375,14 @@ mod tests {
                 assert!(attributes[0].columns.is_empty());
             }
         }
+        let ambiguous = form(OLD).replace("</Attributes>", "</Attributes><Attributes/>");
+        assert!(crate::codec::parse_form_attributes_xml(&ambiguous)
+            .unwrap()
+            .is_empty());
         for xml in [
             form(OLD).replace(CORE, "urn:foreign"),
             form(OLD).replace("<Columns>", "<Columns xmlns=\"urn:foreign\">"),
             form(OLD).replace("</Columns>", "</Columns><Columns/>"),
-            form(OLD).replace("</Attributes>", "</Attributes><Attributes/>"),
             form(OLD).replacen(
                 "<v8:Type>v8:ValueTable</v8:Type>",
                 "<v8:Type>v8:ValueTable</v8:Type><v8:Unknown/>",

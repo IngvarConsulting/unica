@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 use unica_address::address::{AddressSegment, NodeKind, QualifiedAddress};
 use unica_refusal::RefusalCode;
 
+mod data_properties;
 mod item_properties;
 
 /// Скаляры корня формы в его `props`.
@@ -31,11 +32,13 @@ pub(super) const PAYLOAD_KEYS: &[&str] = &[
     "autoCommandBar",
     "commandBarLocation",
     "conditionalAppearance",
+    "commandComposition",
     "limits",
     "localizedProperties",
     "localizedLimits",
     "elements",
     "attributes",
+    "attributeLimits",
     "parameters",
     "commands",
 ];
@@ -127,7 +130,7 @@ pub(super) fn project_form(
         .first()
         .is_some_and(|part| part.kind() == NodeKind::Setting)
     {
-        return super::form_appearance::project(address, payload, suffix);
+        return super::form_settings::project(address, payload, suffix);
     }
     if let Some(events) = semantic_events.filter(|_| {
         suffix
@@ -141,8 +144,15 @@ pub(super) fn project_form(
         let mut limits = dropped_by_size(payload, &props, address, |probe| {
             selected_scalar_props(probe, FORM_ROOT_SCALAR_KEYS)
         });
-        limits.extend(super::form_appearance::limits(payload));
+        limits.extend(super::form_settings::read_limits(
+            &payload["commandComposition"],
+        ));
+        limits.extend(super::form_settings::read_limits(payload));
         localized_properties(address, payload, &mut props, &mut limits);
+        limits.extend(data_properties::collection_limits(
+            NodeKind::Attribute,
+            Some(payload),
+        ));
         limits.extend(
             payload["runtimeProperties"]["limits"]
                 .as_array()
@@ -183,12 +193,13 @@ pub(super) fn project_form(
                 (count > 0).then(|| BranchRef::new(format!("{}.{}", address, kind.as_str()), count))
             })
             .collect::<Vec<_>>();
-        if payload
-            .get("conditionalAppearance")
-            .is_some_and(Value::is_object)
-        {
-            branches.push(BranchRef::new(format!("{address}.Setting"), 1));
+        let settings = super::form_settings::setting_count(payload);
+        if settings > 0 {
+            branches.push(BranchRef::new(format!("{address}.Setting"), settings));
         }
+        branches.extend(super::form_settings::command_interface_branch(
+            address, payload,
+        ));
         return Ok(NodeViewData::Node(
             NodeView::new(
                 address.to_string(),
@@ -218,7 +229,13 @@ pub(super) fn project_form(
                 "form collection did not consume the complete suffix",
             ));
         }
-        return form_collection(address, first.kind(), values, semantic_events, None);
+        return form_collection(
+            address,
+            first.kind(),
+            values,
+            semantic_events,
+            Some(payload),
+        );
     }
     let mut kind = first.kind();
     let mut item = select_named(values, first.name().unwrap()).ok_or_else(|| {
@@ -248,10 +265,7 @@ pub(super) fn project_form(
                     "form collection did not consume the complete suffix",
                 ));
             }
-            let issue = (kind == NodeKind::Column)
-                .then(|| columns_issue(item))
-                .flatten();
-            return form_collection(address, kind, values, semantic_events, issue);
+            return form_collection(address, kind, values, semantic_events, Some(item));
         };
         item = select_named(values, name).ok_or_else(|| {
             missing_form_child(
@@ -344,6 +358,7 @@ fn form_nested_values(item: &Value, kind: NodeKind) -> Option<&Value> {
     match kind {
         NodeKind::Item => item.get("children"),
         NodeKind::Column => item.get("columns"),
+        NodeKind::AdditionalColumns => item.get("additionalColumns"),
         NodeKind::Event => item.get("events").or_else(|| item.get("actions")),
         _ => None,
     }
@@ -354,7 +369,7 @@ fn form_collection(
     kind: NodeKind,
     values: &Value,
     semantic_events: Option<&[EventProjection]>,
-    issue: Option<unica_forms::FormColumnsIssue>,
+    owner: Option<&Value>,
 ) -> Result<NodeViewData, ViewError> {
     let items = values
         .as_array()
@@ -366,6 +381,12 @@ fn form_collection(
             serde_json::to_value(form_node(&child, kind, item, semantic_events)).ok()
         })
         .collect();
+    let mut limits = data_properties::collection_limits(kind, owner);
+    if kind == NodeKind::Column {
+        if let Some(issue) = owner.and_then(columns_issue) {
+            limits.push(issue.reason().to_owned());
+        }
+    }
     Ok(NodeViewData::Collection(CollectionView::new(
         NodeView::new(
             address.to_string(),
@@ -373,12 +394,7 @@ fn form_collection(
             kind.as_str(),
             Map::new(),
         )
-        .with_additional_limits(
-            issue
-                .into_iter()
-                .map(|issue| issue.reason().to_owned())
-                .collect(),
-        ),
+        .with_additional_limits(limits),
         items,
     )))
 }
@@ -430,6 +446,7 @@ fn form_node(
         }
     }
     localized_properties(address, item, &mut props, &mut limits);
+    data_properties::project(kind, address, item, &mut props, &mut limits);
     if kind == NodeKind::Item {
         item_properties::project(address, item, &mut props, &mut limits);
         for (source, property) in [("dataPath", "DataPath"), ("commandName", "CommandName")] {
@@ -490,7 +507,8 @@ fn form_node(
     .with_additional_limits(limits);
     let branch_kinds: &[NodeKind] = match kind {
         NodeKind::Item => &[NodeKind::Item, NodeKind::Event],
-        NodeKind::Attribute => &[NodeKind::Column],
+        NodeKind::Attribute => &[NodeKind::Column, NodeKind::AdditionalColumns],
+        NodeKind::AdditionalColumns => &[NodeKind::Column],
         NodeKind::Command => &[NodeKind::Event],
         _ => &[],
     };
@@ -508,7 +526,11 @@ fn form_node(
                 }
                 let values = form_nested_values(item, *child_kind)?;
                 let count = values.as_array().map_or(0, Vec::len);
-                (count > 0)
+                let known_empty = || {
+                    kind == NodeKind::AdditionalColumns
+                        && data_properties::collection_limits(*child_kind, Some(item)).is_empty()
+                };
+                (count > 0 || known_empty())
                     .then(|| BranchRef::new(format!("{}.{}", address, child_kind.as_str()), count))
             })
             .collect(),

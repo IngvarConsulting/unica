@@ -1158,7 +1158,13 @@ pub fn position_call(method: &str, params: &Value) -> Option<V5LspCall> {
     match method {
         "textDocument/hover" => Some(V5LspCall::Hover { uri, position }),
         "textDocument/definition" => Some(V5LspCall::Definition { uri, position }),
-        "textDocument/references" => Some(V5LspCall::References { uri, position }),
+        "textDocument/references" => Some(V5LspCall::References {
+            uri,
+            position,
+            include_declaration: params
+                .pointer("/context/includeDeclaration")
+                .map_or(Some(true), Value::as_bool)?,
+        }),
         "textDocument/signatureHelp" => Some(V5LspCall::SignatureHelp { uri, position }),
         "textDocument/completion" => Some(V5LspCall::Completion {
             uri,

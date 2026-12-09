@@ -174,6 +174,8 @@ pub enum V5LspCall {
     References {
         uri: String,
         position: V5LspPosition,
+        #[serde(default = "include_declaration_by_default")]
+        include_declaration: bool,
     },
     /// Находки документа по запросу редактора.
     #[serde(rename = "textDocument/diagnostic")]
@@ -199,6 +201,10 @@ pub enum V5LspCall {
     /// без файла на диске.
     #[serde(rename = "workspace/textDocumentContent")]
     TextDocumentContent { uri: String },
+}
+
+fn include_declaration_by_default() -> bool {
+    true
 }
 
 impl V5LspCall {
