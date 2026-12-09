@@ -1249,7 +1249,11 @@ fn predefined_items_common_attributes_and_added_rows_stay_with_their_owner() {
         for (receiver, (own, _)) in receivers.iter().zip(names) {
             buffer.push_str(&format!("    Сообщить({receiver}{own});\n"));
         }
-        buffer.push_str("КонецПроцедуры");
+        buffer.push_str("    Если Условие Тогда\n        CreatedRow = 1;\n    Иначе\n        CreatedRow = 2;\n    КонецЕсли;\n");
+        let overwritten_line = buffer.lines().count();
+        buffer.push_str(&format!(
+            "    Сообщить(CreatedRow.{column});\nКонецПроцедуры"
+        ));
         std::fs::write(
             src.join(format!("Catalogs/{owner}/Ext/ObjectModule.bsl")),
             &buffer,
@@ -1280,6 +1284,246 @@ fn predefined_items_common_attributes_and_added_rows_stay_with_their_owner() {
                 "{receiver}: {foreign}"
             );
         }
+        let character = "    Сообщить(CreatedRow.".encode_utf16().count();
+        let reply = editor.lsp_request(request_id,"textDocument/completion",json!({"textDocument":{"uri":uri},"position":{"line":overwritten_line,"character":character}}));
+        request_id += 1;
+        let items = reply["result"]["items"]
+            .as_array()
+            .expect("completion list");
+        assert!(
+            !items.iter().any(|i| i["label"] == *column),
+            "stale {column} after both assignments"
+        );
+    }
+    editor.lsp_request(request_id, "shutdown", Value::Null);
+    editor.lsp_send(json!({"jsonrpc":"2.0","method":"exit"}));
+    assert_eq!(editor.wait(), Some(0));
+}
+
+const INFERRED_TYPES_SOURCE: &str = r#"// Возвращаемое значение:
+//  Структура:
+//    * Итоги - Структура:
+//      ** Сумма - Число - сумма заказа
+Функция Сводка()
+    Возврат Новый Структура;
+КонецФункции
+
+Функция РазныеТипы(Условие)
+    Если Условие Тогда
+        Возврат 1;
+    Иначе
+        Возврат "пример";
+    КонецЕсли;
+КонецФункции
+
+Функция Посчитать()
+    Возврат 42;
+КонецФункции
+
+// Параметры:
+//  Описание - Строка - начальное описание
+Процедура Проверка(Условие, НеизвестноеЗначение, Описание)
+    Если Условие Тогда
+        Описание = 42;
+    КонецЕсли;
+    Сообщить(Описание);
+    Результат = РазныеТипы(Условие);
+    ИзВызова = Посчитать();
+    Сообщить(ИзВызова);
+    Стоимость = 12;
+    Текст = "пример";
+    Действует = Истина;
+    Начало = '20250101';
+    Сообщить(Стоимость);
+    Сообщить(Текст);
+    Сообщить(Действует);
+    Сообщить(Начало);
+
+    Если Условие Тогда
+        Смешанное = Новый Массив;
+    Иначе
+        Смешанное = Новый Структура;
+    КонецЕсли;
+    Смешанное.Количество();
+
+    Если Условие Тогда
+        Частичное = Новый Массив;
+    Иначе
+        Частичное = НеизвестноеЗначение;
+    КонецЕсли;
+    Частичное.Количество();
+    Сообщить(НеизвестноеЗначение);
+
+    Левая = Новый Структура("Цена", 1);
+    Правая = Новый Структура("Текст", "abc");
+    Сообщить(Левая.Цена);
+    Сообщить(Правая.Текст);
+
+    Отчёт = Сводка();
+    Сообщить(Отчёт.Итоги.Сумма);
+    Сообщить(Сводка().Итоги.Сумма);
+
+    Таблица = Новый ТаблицаЗначений;
+    Таблица.Колонки.Добавить("Цена");
+    Для Каждого СтрокаОбхода Из Таблица Цикл
+        Сообщить(СтрокаОбхода.Цена);
+        Если Условие Тогда
+            СтрокаОбхода = 42;
+        КонецЕсли;
+        Сообщить(СтрокаОбхода);
+    КонецЦикла;
+КонецПроцедуры"#;
+
+#[test]
+fn inferred_types_follow_assignments_branches_and_documented_rows() {
+    let workspace = catalog_workspace();
+    let file = workspace
+        .path()
+        .join("src/Catalogs/Items/Ext/ObjectModule.bsl");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, INFERRED_TYPES_SOURCE).unwrap();
+    let state = workspace.path().join(".unica-test-state");
+    std::fs::create_dir_all(&state).unwrap();
+    let _teardown = Teardown(state.clone());
+    let mut editor = Frontend::start(workspace.path(), &state, &["lsp"]);
+    let mut initialize = initialize_params(workspace.path());
+    initialize["locale"] = json!("ru");
+    editor.lsp_request(1, "initialize", initialize);
+    editor.lsp_send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}));
+    let uri = "unica://work/main/Catalog.Items.Module.Object.Body";
+    editor.lsp_send(json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"languageId":"bsl","version":1,"text":INFERRED_TYPES_SOURCE}}}));
+    let mut request_id = 2;
+    let mut ask = |method: &str, statement: &str, prefix: &str| {
+        let (line, source) = INFERRED_TYPES_SOURCE
+            .lines()
+            .enumerate()
+            .find(|(_, s)| s.trim() == statement)
+            .unwrap();
+        let offset = source.find(prefix).unwrap() + prefix.len();
+        let character = source[..offset].encode_utf16().count();
+        let reply = editor.lsp_request(
+            request_id,
+            method,
+            json!({"textDocument":{"uri":uri},"position":{"line":line,"character":character}}),
+        );
+        request_id += 1;
+        assert!(reply.get("error").is_none(), "{reply}");
+        reply
+    };
+    for (statement, prefix, types) in [
+        ("Сообщить(Стоимость);", "Стои", &["Число"][..]),
+        ("Сообщить(Текст);", "Тек", &["Строка"]),
+        ("Сообщить(Действует);", "Дейс", &["Булево"]),
+        ("Сообщить(Начало);", "Нач", &["Дата"]),
+        ("Смешанное.Количество();", "Смеш", &["Массив", "Структура"]),
+        ("Сообщить(Левая.Цена);", "Левая.Це", &["Число"]),
+        ("Сообщить(Правая.Текст);", "Правая.Те", &["Строка"]),
+        ("Сообщить(Отчёт.Итоги.Сумма);", "Итоги.Су", &["Число"]),
+        ("Сообщить(Сводка().Итоги.Сумма);", "Итоги.Су", &["Число"]),
+    ] {
+        let reply = ask("textDocument/hover", statement, prefix);
+        let text = reply["result"]["contents"]["value"].as_str().unwrap_or("");
+        for ty in types {
+            assert!(text.contains(ty), "{statement}: missing {ty}: {text}");
+        }
+    }
+    for (name, ty) in [
+        ("Стоимость", "Число"),
+        ("Текст", "Строка"),
+        ("Действует", "Булево"),
+        ("Начало", "Дата"),
+        ("ИзВызова", "Число"),
+    ] {
+        let statement = format!("Сообщить({name});");
+        let prefix = &name[..name.char_indices().nth(2).unwrap().0];
+        let reply = ask("textDocument/completion", &statement, prefix);
+        let found = reply["result"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["label"] == name)
+            .expect("variable");
+        let detail = found["detail"].as_str().unwrap_or("");
+        assert!(detail.contains(ty), "{name}: {detail}");
+    }
+    for statement in [
+        "Функция РазныеТипы(Условие)",
+        "Результат = РазныеТипы(Условие);",
+    ] {
+        let reply = ask("textDocument/hover", statement, "РазныеТ");
+        let text = reply["result"]["contents"]["value"].as_str().unwrap_or("");
+        assert!(
+            text.contains("РазныеТипы") && text.contains("Число") && text.contains("Строка"),
+            "{statement}: {text}"
+        );
+    }
+    let rebound = ask("textDocument/hover", "Сообщить(Описание);", "Опис");
+    let text = rebound["result"]["contents"]["value"]
+        .as_str()
+        .unwrap_or("");
+    assert!(text.contains("Строка") && text.contains("Число"), "{text}");
+    let partial = ask("textDocument/hover", "Частичное.Количество();", "Части");
+    let text = partial["result"]["contents"]["value"]
+        .as_str()
+        .unwrap_or("")
+        .to_lowercase();
+    assert!(
+        text.contains("массив") && text.contains("тип неизвестен"),
+        "{text}"
+    );
+    let unknown = ask(
+        "textDocument/hover",
+        "Сообщить(НеизвестноеЗначение);",
+        "Неиз",
+    );
+    let text = unknown["result"]["contents"]["value"]
+        .as_str()
+        .unwrap_or("");
+    assert!(
+        text.contains("НеизвестноеЗначение")
+            && !text.contains("Массив")
+            && !text.contains("Строка"),
+        "{text}"
+    );
+    let local_return = ask("textDocument/hover", "Сообщить(ИзВызова);", "ИзВы");
+    let text = local_return["result"]["contents"]["value"]
+        .as_str()
+        .unwrap_or("");
+    assert!(text.contains("Число"), "{text}");
+    for (statement, prefix, field, foreign) in [
+        ("Сообщить(Левая.Цена);", "Левая.", "Цена", "Текст"),
+        ("Сообщить(Правая.Текст);", "Правая.", "Текст", "Цена"),
+        (
+            "Сообщить(Отчёт.Итоги.Сумма);",
+            "Отчёт.Итоги.",
+            "Сумма",
+            "Итоги",
+        ),
+        (
+            "Сообщить(Сводка().Итоги.Сумма);",
+            "Сводка().Итоги.",
+            "Сумма",
+            "Итоги",
+        ),
+        (
+            "Сообщить(СтрокаОбхода.Цена);",
+            "СтрокаОбхода.",
+            "Цена",
+            "Колонки",
+        ),
+    ] {
+        let reply = ask("textDocument/completion", statement, prefix);
+        let items = reply["result"]["items"]
+            .as_array()
+            .expect("completion list");
+        assert!(
+            items.iter().any(|i| i["label"] == field),
+            "{statement}: missing {field}"
+        );
+        assert!(
+            !items.iter().any(|i| i["label"] == foreign),
+            "{statement}: unexpected {foreign}"
+        );
     }
     editor.lsp_request(request_id, "shutdown", Value::Null);
     editor.lsp_send(json!({"jsonrpc":"2.0","method":"exit"}));

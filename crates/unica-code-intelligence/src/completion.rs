@@ -380,8 +380,10 @@ fn completion_in(
     } else if let Some(chain) = &site.call_receiver {
         completion_indexed_rows::add(parsed, offset, chain, sources, &mut items);
         completion_records::called_row_items(parsed, offset, chain, &mut items);
-        if let Some(receiver) = typed_chain(parsed, offset, chain, sources, MAX_INFERENCE_DEPTH) {
-            receiver.items(parsed, offset, sources, &mut items);
+        completion_records::documented_items(parsed, offset, chain, sources, &mut items);
+        let types = completion_types::at(parsed, offset, chain, sources);
+        if types.has_members() {
+            types.items(parsed, offset, sources, &mut items);
         } else if !chain
             .first()
             .is_some_and(|root| !root.call && manager_kind(&root.name).is_some())
@@ -842,7 +844,7 @@ fn manager_hover(
 }
 /// Documentation found in the declaring module or a candidate with its normal resolver.
 pub enum HoverSubject {
-    ManagerMethod(MemberDocumentation),
+    Method(MemberDocumentation),
     Candidate(Box<CompletionItem>),
 }
 
@@ -853,10 +855,46 @@ pub fn hover_subject(
 ) -> Option<(HoverSubject, std::ops::Range<usize>)> {
     let parsed = parse(text);
     if let Some((method, range)) = manager_hover(&parsed, offset, sources) {
-        return Some((HoverSubject::ManagerMethod(method), range));
+        return Some((HoverSubject::Method(method), range));
     }
     let (item, range) = parsed_hover_candidate(&parsed, offset, sources)?;
+    if let Some(doc) = item
+        .method
+        .as_ref()
+        .and_then(|method| local_return_documentation(&parsed, method, sources))
+    {
+        return Some((HoverSubject::Method(doc), range));
+    }
     Some((HoverSubject::Candidate(Box::new(item)), range))
+}
+
+fn local_return_documentation(
+    parsed: &ParsedModule<'_>,
+    method: &CompletionMethod,
+    sources: &dyn CompletionSources,
+) -> Option<MemberDocumentation> {
+    if method.common_module.is_some() || method.platform_owner.is_some() {
+        return None;
+    }
+    let declaration = find_method(&parsed.editor_symbols(), &method.name, false)?;
+    if declaration.kind != EditorSymbolKind::Function {
+        return None;
+    }
+    let documented = declaration.description.as_deref().is_some_and(|doc| {
+        unica_bsl_types::doc_comment::parse(doc)
+            .returns
+            .parsed()
+            .is_some_and(|r| !r.types.is_empty())
+    });
+    if documented {
+        return None;
+    }
+    let result = completion_types::returns(parsed, &declaration, sources)?;
+    let mut doc = documented_method(declaration, sources.display_language());
+    let heading = doc.detail.as_mut()?;
+    heading.push_str(" → ");
+    heading.push_str(&result);
+    Some(doc)
 }
 
 /// The same scoped candidate that completion offers, with the selected token range.
@@ -891,7 +929,13 @@ fn parsed_hover_candidate(
         let is_parameter = parsed
             .local_definition(name, range.start, false)
             .is_some_and(|symbol| symbol.kind == LocalSymbolKind::Parameter);
-        if is_parameter {
+        if is_parameter
+            && !parsed
+                .reaching_values(range.start, name)
+                .iter()
+                .any(Option::is_some)
+            && parsed.assignment_target_end(range.start).is_none()
+        {
             if let Some(parameter) = completion_records::parameter(parsed, range.start, name) {
                 let mut detail = "Параметр".to_owned();
                 if !parameter.type_text.is_empty() {
@@ -917,18 +961,10 @@ fn parsed_hover_candidate(
         let type_offset = parsed
             .assignment_target_end(range.start)
             .unwrap_or(range.start);
-        let inferred = typed_chain(parsed, type_offset, &[root], sources, MAX_INFERENCE_DEPTH)
-            .map(|receiver| receiver.type_name())
-            .filter(|name| !name.is_empty())
-            .or_else(|| {
-                let (_, constructor) = parsed.visible_assignment(type_offset, name)?;
-                constructor.or_else(|| {
-                    let (assignment, call) = parsed.visible_assigned_receiver(type_offset, name)?;
-                    documented_call_type(parsed, assignment, &call, sources)
-                })
-            });
-        if inferred.is_some() {
-            item.detail = inferred.map(|name| display_type_text(&name, sources.display_language()));
+        if let Some(detail) = completion_types::at(parsed, type_offset, &[root], sources)
+            .label(sources.display_language())
+        {
+            item.detail = Some(detail);
         }
     }
     if item.kind == CompletionKind::Field {
@@ -1012,32 +1048,34 @@ fn names_in_scope(
     items: &mut Items,
 ) {
     let visible = parsed.visible_names(offset);
-    for name in &visible.parameters {
-        items.push(
-            name,
-            CompletionKind::Variable,
-            0,
-            Some("Параметр".to_owned()),
-            None,
-        );
-    }
-    for name in &visible.locals {
-        items.push(
-            name,
-            CompletionKind::Variable,
-            0,
-            Some("Локальная переменная".to_owned()),
-            None,
-        );
-    }
-    for name in &visible.module_variables {
-        items.push(
-            name,
-            CompletionKind::Variable,
-            1,
-            Some("Переменная модуля".to_owned()),
-            None,
-        );
+    for (names, rank, fallback) in [
+        (&visible.parameters, 0, "Параметр"),
+        (&visible.locals, 0, "Локальная переменная"),
+        (&visible.module_variables, 1, "Переменная модуля"),
+    ] {
+        for name in names {
+            if !items.accepts(name) {
+                continue;
+            }
+            let detail = if items.exact_name.is_none() {
+                let root = ReceiverSegment {
+                    name: name.clone(),
+                    call: false,
+                    indices: 0,
+                };
+                completion_types::at(parsed, offset, &[root], sources)
+                    .label(sources.display_language())
+            } else {
+                None
+            };
+            items.push(
+                name,
+                CompletionKind::Variable,
+                rank,
+                Some(detail.unwrap_or_else(|| fallback.to_owned())),
+                None,
+            );
+        }
     }
     let visibility = items.exact_name.is_none().then(|| {
         let contexts = CompletionContexts::new(parsed);
@@ -1257,7 +1295,7 @@ fn members_of(
     let local_record = completion_records::record_items(parsed, offset, path, items);
     // `Объект.Товары.` gives no columns: a tabular section is a collection.
     // A loop variable over it does (see `object_of`).
-    let chain = || {
+    let chain = {
         path.iter()
             .map(|name| ReceiverSegment {
                 name: name.clone(),
@@ -1266,10 +1304,12 @@ fn members_of(
             })
             .collect::<Vec<_>>()
     };
+    let local_record = completion_records::documented_items(parsed, offset, &chain, sources, items)
+        || local_record;
+    let types = completion_types::at(parsed, offset, &chain, sources);
     let [single] = path else {
-        if let Some(receiver) = typed_chain(parsed, offset, &chain(), sources, MAX_INFERENCE_DEPTH)
-        {
-            receiver.items(parsed, offset, sources, items);
+        if types.has_members() {
+            types.items(parsed, offset, sources, items);
             return;
         }
         if let [root, _, ..] = path {
@@ -1281,8 +1321,10 @@ fn members_of(
         }
         return;
     };
-    if let Some((at, chain)) = parsed.visible_assigned_receiver(offset, single) {
-        completion_indexed_rows::add(parsed, at, &chain, sources, items);
+    for fact in parsed.reaching_values(offset, single).into_iter().flatten() {
+        if let unica_bsl_parser::ExpressionValue::Receiver(chain) = fact.value {
+            completion_indexed_rows::add(parsed, fact.offset, &chain, sources, items);
+        }
     }
     let assigned = parsed.visible_assignment(offset, single).is_some();
     let variable = assigned || has_variable_binding(parsed, offset, single);
@@ -1293,8 +1335,8 @@ fn members_of(
         completion_metadata::collection_items(single, sources, items);
         return;
     }
-    if let Some(receiver) = typed_chain(parsed, offset, &chain(), sources, MAX_INFERENCE_DEPTH) {
-        receiver.items(parsed, offset, sources, items);
+    if types.has_members() {
+        types.items(parsed, offset, sources, items);
         return;
     }
     if local_record {
@@ -1367,12 +1409,12 @@ fn documented_function_type(method: &EditorSymbol) -> Option<String> {
     Some(name.clone())
 }
 
-fn documented_call_type(
+fn documented_call_method(
     parsed: &ParsedModule<'_>,
     offset: usize,
     chain: &[ReceiverSegment],
     sources: &dyn CompletionSources,
-) -> Option<String> {
+) -> Option<EditorSymbol> {
     let method = match chain {
         [call] if call.call => find_method(&parsed.editor_symbols(), &call.name, false)?,
         [module, call]
@@ -1387,8 +1429,20 @@ fn documented_call_type(
         }
         _ => return None,
     };
-    documented_function_type(&method)
+    Some(method)
 }
+
+fn documented_call_type(
+    parsed: &ParsedModule<'_>,
+    offset: usize,
+    chain: &[ReceiverSegment],
+    sources: &dyn CompletionSources,
+) -> Option<String> {
+    documented_function_type(&documented_call_method(parsed, offset, chain, sources)?)
+}
+
+#[path = "completion_types.rs"]
+mod completion_types;
 
 fn typed_chain<'a>(
     parsed: &ParsedModule<'_>,

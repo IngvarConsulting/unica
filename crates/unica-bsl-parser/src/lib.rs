@@ -3,6 +3,8 @@
 mod constructs;
 pub use constructs::ConstructPosition;
 mod editor;
+mod expression_facts;
+pub use expression_facts::{ExpressionFact, ExpressionValue};
 mod notify;
 mod outline;
 pub mod symbols;

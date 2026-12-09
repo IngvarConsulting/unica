@@ -2,7 +2,7 @@
 
 use super::{CompletionKind, Items};
 use std::collections::BTreeMap;
-use unica_bsl_parser::{symbols::same_name, LiteralKind, ParsedModule, ReceiverSegment};
+use unica_bsl_parser::{symbols::same_name, ParsedModule, ReceiverSegment};
 use unica_bsl_types::{doc_comment, DocParameter, Field};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -11,6 +11,10 @@ enum RecordKind {
     ValueTable,
     ValueTree,
 }
+
+#[path = "completion_records/structure_value.rs"]
+mod structure_value;
+pub(super) use structure_value::{documented_items, field_types};
 
 fn record_kind(name: &str) -> Option<RecordKind> {
     match name.to_lowercase().as_str() {
@@ -192,97 +196,37 @@ fn record_fields(
         return false;
     }
 
-    let collection = matches!(kind, RecordKind::ValueTable | RecordKind::ValueTree);
-    let columns = collection && matches!(tail, [name] if column_collection(name));
-    if collection && row.is_none() && !columns {
+    if kind == RecordKind::Structure {
+        return false;
+    }
+    if row.is_none() && !matches!(tail, [name] if column_collection(name)) {
         return tail.is_empty();
     }
-    if kind == RecordKind::Structure && !tail.is_empty() {
-        let Some(nested) = documented.as_ref().and_then(|root| {
-            tail.iter().try_fold(root, |parent, part| {
-                parent
-                    .keys
-                    .iter()
-                    .find(|child| same_name(&child.name, part))
-            })
-        }) else {
-            return false;
-        };
-        for (_, (label, detail)) in declared_fields(nested) {
-            items.push(&label, CompletionKind::Field, 0, detail, None);
-        }
-        return true;
-    }
-
     let mut fields = documented.as_ref().map(declared_fields).unwrap_or_default();
-    if let Some((start, (names, types))) = assignment
-        .as_ref()
-        .filter(|_| kind == RecordKind::Structure)
-        .and_then(|(at, _)| Some((*at, parsed.constructor_field_arguments(*at)?)))
-    {
-        for (index, label) in names.split(',').map(str::trim).enumerate() {
-            if !identifier(label) {
-                continue;
-            }
-            let detail = types.get(index).copied().flatten().map(|kind| match kind {
-                LiteralKind::Number => "Число",
-                LiteralKind::String => "Строка",
-                LiteralKind::Date => "Дата",
-                LiteralKind::Boolean => "Булево",
-            });
-            fields.insert(
-                label.to_lowercase(),
-                (label.to_owned(), detail.map(str::to_owned)),
-            );
-        }
-        for name in parsed.written_fields(offset, start, name) {
-            if let Some((_, detail)) = fields.get_mut(&name.to_lowercase()) {
-                *detail = None;
-            }
-        }
-    }
     let changes_until = parsed
         .visible_rebinding_after(offset, name, lookup_at)
         .unwrap_or(offset);
     for call in parsed.preceding_calls(changes_until, assignment.map_or(0, |(at, _)| at)) {
-        let method = match (kind, call.path.as_slice()) {
-            (RecordKind::Structure, [receiver, method]) if same_name(receiver, name) => method,
-            (RecordKind::ValueTable | RecordKind::ValueTree, [receiver, columns, method])
-                if same_name(receiver, name) && column_collection(columns) =>
-            {
-                method
-            }
-            _ => continue,
+        let [receiver, columns, method] = call.path.as_slice() else {
+            continue;
         };
+        if !same_name(receiver, name) || !column_collection(columns) {
+            continue;
+        }
         let method = method.to_lowercase();
         if matches!(method.as_str(), "очистить" | "clear") {
             fields.clear();
             continue;
         }
-        if kind == RecordKind::Structure
-            && documented.is_none()
-            && matches!(method.as_str(), "вставить" | "insert")
-            && call.first_string_argument.is_none()
-        {
-            // Any of the existing keys might be assigned the new value.
-            for (_, detail) in fields.values_mut() {
-                *detail = None;
-            }
-        }
         let Some(label) = call.first_string_argument.filter(|label| identifier(label)) else {
             continue;
         };
         let key = label.to_lowercase();
-        match (kind, method.as_str()) {
-            (RecordKind::Structure, "вставить" | "insert")
-            | (RecordKind::ValueTable | RecordKind::ValueTree, "добавить" | "add") => {
-                let field = fields.entry(key).or_insert((label, None));
-                if documented.is_none() {
-                    // A new value supersedes the type inherited from the constructor.
-                    field.1 = None;
-                }
+        match method.as_str() {
+            "добавить" | "add" => {
+                fields.entry(key).or_insert((label, None));
             }
-            (_, "удалить" | "delete") => {
+            "удалить" | "delete" => {
                 fields.remove(&key);
             }
             _ => {}

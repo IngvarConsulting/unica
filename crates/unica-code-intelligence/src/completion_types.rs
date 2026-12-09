@@ -1,0 +1,296 @@
+//! Expression types at a position in the current editor buffer.
+use super::*;
+use completion_metadata::TypedReceiver;
+use unica_bsl_parser::{ExpressionFact, ExpressionValue, LiteralKind};
+
+#[derive(Default)]
+pub(super) struct Types<'a> {
+    values: BTreeMap<String, Option<TypedReceiver<'a>>>,
+    unknown: bool,
+}
+
+impl<'a> Types<'a> {
+    pub(super) fn has_members(&self) -> bool {
+        self.values.values().any(Option::is_some)
+    }
+
+    fn unknown() -> Self {
+        Self {
+            unknown: true,
+            ..Self::default()
+        }
+    }
+
+    fn receiver(receiver: TypedReceiver<'a>) -> Self {
+        Self {
+            values: BTreeMap::from([(receiver.type_name(), Some(receiver))]),
+            unknown: false,
+        }
+    }
+
+    fn named(name: &str, sources: &'a dyn CompletionSources) -> Self {
+        match sources
+            .platform_catalog()
+            .and_then(|catalog| catalog.type_by_name(name))
+        {
+            Some(ty) => Self::receiver(TypedReceiver { ty, owner: None }),
+            None => Self {
+                values: BTreeMap::from([(name.to_owned(), None)]),
+                unknown: false,
+            },
+        }
+    }
+
+    fn extend(&mut self, other: Self) {
+        self.values.extend(other.values);
+        self.unknown |= other.unknown;
+    }
+
+    pub(super) fn label(&self, language: Option<ScriptVariant>) -> Option<String> {
+        if self.values.is_empty() {
+            return None;
+        }
+        let mut names: Vec<_> = self
+            .values
+            .keys()
+            .map(|name| display_type_text(name, language))
+            .collect();
+        if self.unknown {
+            names.push(
+                if language == Some(ScriptVariant::English) {
+                    "unknown type"
+                } else {
+                    "тип неизвестен"
+                }
+                .into(),
+            );
+        }
+        Some(names.join(" | "))
+    }
+
+    pub(super) fn items(
+        self,
+        parsed: &ParsedModule<'_>,
+        offset: usize,
+        sources: &dyn CompletionSources,
+        items: &mut Items,
+    ) {
+        let count = self.values.len();
+        if count == 1 && !self.unknown {
+            if let Some(receiver) = self.values.into_values().flatten().next() {
+                receiver.items(parsed, offset, sources, items);
+            }
+            return;
+        }
+        let mut candidates: BTreeMap<String, (CompletionItem, Vec<String>)> = BTreeMap::new();
+        for (name, receiver) in self.values {
+            let Some(receiver) = receiver else { continue };
+            let mut members = Items {
+                exact_name: items.exact_name.clone(),
+                ..Items::default()
+            };
+            receiver.items(parsed, offset, sources, &mut members);
+            for item in members.items {
+                candidates
+                    .entry(item.label.to_lowercase())
+                    .or_insert_with(|| (item, Vec::new()))
+                    .1
+                    .push(name.clone());
+            }
+        }
+        for (_, (mut item, owners)) in candidates {
+            if owners.len() < count || self.unknown {
+                item.rank = 8;
+                let owners = owners.join(" | ");
+                item.detail = Some(match item.detail {
+                    Some(detail) => format!("{detail} · {owners}"),
+                    None => owners,
+                });
+            }
+            items.add(item);
+        }
+    }
+}
+
+struct Inference<'m, 'text, 'a> {
+    parsed: &'m ParsedModule<'text>,
+    sources: &'a dyn CompletionSources,
+}
+
+impl<'a> Inference<'_, '_, 'a> {
+    fn facts(&self, facts: Vec<Option<ExpressionFact>>, depth: usize) -> Types<'a> {
+        let mut result = Types::default();
+        for fact in facts {
+            result.extend(fact.map_or_else(Types::unknown, |fact| self.expression(fact, depth)));
+        }
+        result
+    }
+
+    fn expression(&self, fact: ExpressionFact, depth: usize) -> Types<'a> {
+        if depth == 0 || self.sources.cancelled() {
+            return Types::unknown();
+        }
+        match fact.value {
+            ExpressionValue::Literal(kind) => Types::named(
+                match kind {
+                    LiteralKind::Number => "Число",
+                    LiteralKind::String => "Строка",
+                    LiteralKind::Boolean => "Булево",
+                    LiteralKind::Date => "Дата",
+                },
+                self.sources,
+            ),
+            ExpressionValue::Undefined => Types::named("Неопределено", self.sources),
+            ExpressionValue::Null => Types::named("Null", self.sources),
+            ExpressionValue::Constructor(name) => Types::named(&name, self.sources),
+            ExpressionValue::Receiver(chain) => self.chain(fact.offset, &chain, depth),
+            ExpressionValue::Alternatives(facts) => {
+                self.facts(facts.into_iter().map(Some).collect(), depth - 1)
+            }
+            ExpressionValue::Unknown => Types::unknown(),
+        }
+    }
+
+    fn function(&self, method: &EditorSymbol, depth: usize) -> Types<'a> {
+        if let Some(doc) = method.description.as_deref() {
+            if let Some(result) = unica_bsl_types::doc_comment::parse(doc).returns.parsed() {
+                if !result.types.is_empty() {
+                    return self.names(&result.types);
+                }
+            }
+        }
+        self.facts(self.parsed.return_values(method), depth)
+    }
+
+    fn names(&self, names: &[String]) -> Types<'a> {
+        let mut result = Types::default();
+        for name in names {
+            result.extend(Types::named(name, self.sources));
+        }
+        result
+    }
+
+    fn elements(&self, collection: ExpressionFact, depth: usize) -> Types<'a> {
+        let mut result = Types::default();
+        let collections = self.expression(collection, depth);
+        result.unknown = collections.unknown;
+        for receiver in collections.values.into_values() {
+            let Some(receiver) = receiver else {
+                result.unknown = true;
+                continue;
+            };
+            result.unknown |= receiver.ty.collection_element.is_empty();
+            for element in &receiver.ty.collection_element {
+                match &element.ty {
+                    TypeName::Context(id) => {
+                        if let Some(ty) = self
+                            .sources
+                            .platform_catalog()
+                            .and_then(|catalog| catalog.type_by_id(id))
+                        {
+                            result.extend(Types::receiver(TypedReceiver { ty, owner: None }));
+                        } else {
+                            result.unknown = true;
+                        }
+                    }
+                    TypeName::Primitive(name) => result.extend(Types::named(name, self.sources)),
+                    _ => result.unknown = true,
+                }
+            }
+        }
+        result
+    }
+    fn chain(&self, offset: usize, chain: &[ReceiverSegment], depth: usize) -> Types<'a> {
+        if depth == 0 || self.sources.cancelled() {
+            return Types::unknown();
+        }
+        let Some((root, tail)) = chain.split_first() else {
+            return Types::unknown();
+        };
+        let base = if root.call {
+            find_method(&self.parsed.editor_symbols(), &root.name, false)
+                .filter(|m| m.kind == EditorSymbolKind::Function)
+                .map(|m| self.function(&m, depth - 1))
+        } else {
+            let values = self.parsed.reaching_values(offset, &root.name);
+            let collection = self.parsed.loop_value(offset, &root.name);
+            let parameter = completion_records::parameter(self.parsed, offset, &root.name)
+                .filter(|p| !p.types.is_empty());
+            if values.iter().any(Option::is_some) || collection.is_some() || parameter.is_some() {
+                let mut types = Types::default();
+                let mut incoming = false;
+                for value in values {
+                    if let Some(value) = value
+                        .filter(|fact| collection.as_ref().is_none_or(|c| fact.offset > c.offset))
+                    {
+                        types.extend(self.expression(value, depth - 1));
+                    } else {
+                        incoming = true;
+                    }
+                }
+                if incoming {
+                    types.extend(match (collection, parameter) {
+                        (Some(collection), _) => self.elements(collection, depth - 1),
+                        (_, Some(parameter)) => self.names(&parameter.types),
+                        _ => Types::unknown(),
+                    });
+                }
+                Some(types)
+            } else {
+                None
+            }
+        };
+        let mut result = Types::default();
+        if let Some(base) = base {
+            if tail.is_empty() && root.indices == 0 {
+                return base;
+            }
+            result.unknown = base.unknown;
+            for member in base.values.into_values() {
+                let receiver = self.sources.platform_catalog().and_then(|catalog| {
+                    let mut receiver = member?.indexed(catalog, root.indices)?;
+                    for part in tail {
+                        receiver = receiver
+                            .follow(catalog, &part.name, part.call, self.sources)?
+                            .indexed(catalog, part.indices)?;
+                    }
+                    Some(receiver)
+                });
+                result.extend(receiver.map_or_else(Types::unknown, Types::receiver));
+            }
+        } else if let Some(receiver) = typed_chain(self.parsed, offset, chain, self.sources, depth)
+        {
+            return Types::receiver(receiver);
+        } else if let Some(name) = documented_call_type(self.parsed, offset, chain, self.sources) {
+            return Types::named(&name, self.sources);
+        }
+        if result.values.is_empty() {
+            result.unknown = true;
+            if let Some(types) =
+                completion_records::field_types(self.parsed, offset, chain, self.sources)
+            {
+                return self.names(&types);
+            }
+        }
+        result
+    }
+}
+
+pub(super) fn at<'a>(
+    parsed: &ParsedModule<'_>,
+    offset: usize,
+    chain: &[ReceiverSegment],
+    sources: &'a dyn CompletionSources,
+) -> Types<'a> {
+    Inference { parsed, sources }.chain(offset, chain, MAX_INFERENCE_DEPTH)
+}
+
+pub(super) fn returns(
+    parsed: &ParsedModule<'_>,
+    method: &EditorSymbol,
+    sources: &dyn CompletionSources,
+) -> Option<String> {
+    Inference { parsed, sources }
+        .function(method, MAX_INFERENCE_DEPTH)
+        .label(sources.display_language())
+}
