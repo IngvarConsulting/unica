@@ -1939,6 +1939,45 @@ impl WorkspaceFindDirectoryBuilder {
                             stem.to_string(),
                             (build.documents.len() > document_index).then_some(document_index),
                         );
+                        if build.ranker.is_some() {
+                            let full;
+                            let xml = if head.len() < DESCRIPTOR_HEAD_BYTES {
+                                &head
+                            } else {
+                                match file.read_bounded(super::debug_sources::MAX_DESCRIPTOR_BYTES)
+                                {
+                                    Ok(bytes) => full = bytes,
+                                    Err(_) => {
+                                        build.record_omission(source.name, "descriptor_unreadable");
+                                        continue;
+                                    }
+                                }
+                                &full
+                            };
+                            file.validate_named_identity()
+                                .map_err(|_| unsafe_layout_entry())?;
+                            let owner_at = format!("{}:{}.{stem}", source.name, layout.tag);
+                            match unica_source_designer::owner::parse_platform_xml_document(
+                                &relative, xml,
+                            ) {
+                                Ok((_, doc)) => {
+                                    use unica_source_designer::owner::MD_CLASSES_NS;
+                                    if let Some(owner) = doc
+                                        .root_element()
+                                        .children()
+                                        .find(|n| n.has_tag_name((MD_CLASSES_NS, layout.tag)))
+                                    {
+                                        self.offer_nested_fields(
+                                            build, source, &owner_at, owner, &relative, true,
+                                        )?;
+                                    }
+                                }
+                                Err(_) => {
+                                    build.record_omission(source.name, "descriptor_unreadable")
+                                }
+                            }
+                        }
+
                     }
                     SourceEntry::Directory(owner_root) => {
                         if owner_name.ends_with(".xml") {
@@ -2240,6 +2279,40 @@ impl WorkspaceFindDirectoryBuilder {
                     synonym.as_deref(),
                     &relative,
                 )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn offer_nested_fields(
+        &self,
+        build: &mut DirectoryBuild,
+        source: &LayoutFindSource<'_>,
+        owner_at: &str,
+        owner: roxmltree::Node<'_, '_>,
+        relative: &Path,
+        include_sections: bool,
+    ) -> Result<(), FindBuildError> {
+        use unica_source_designer::owner::{metadata_artifact_property, MD_CLASSES_NS};
+        let children = owner
+            .children()
+            .filter(|n| n.has_tag_name((MD_CLASSES_NS, "ChildObjects")))
+            .flat_map(|n| n.children())
+            .filter(|n| n.is_element() && n.tag_name().namespace() == Some(MD_CLASSES_NS));
+        for child in children {
+            let kind = child.tag_name().name();
+            if !matches!(kind, "Attribute" | "Dimension")
+                && !(include_sections && kind == "TabularSection")
+            {
+                continue;
+            }
+            let Some(name) = metadata_artifact_property(child, "Name") else {
+                continue;
+            };
+            let at = format!("{owner_at}.{kind}.{name}");
+            self.push(build, source, &at, kind, &name, None, relative)?;
+            if kind == "TabularSection" {
+                self.offer_nested_fields(build, source, &at, child, relative, false)?;
             }
         }
         Ok(())

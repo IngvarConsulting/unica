@@ -1059,7 +1059,12 @@ impl CanonicalV13ReadService {
             workspace_identity: invocation.workspace_identity_hash().as_str().to_owned(),
             query: query.to_owned(),
             scope: scope_binding.clone(),
-            mode: "names".to_owned(),
+            mode: if arguments.contains_key("match") {
+                "names.contains"
+            } else {
+                "names"
+            }
+            .to_owned(),
             kind: arguments
                 .get("kind")
                 .and_then(Value::as_str)
@@ -1106,7 +1111,8 @@ impl CanonicalV13ReadService {
         let watched = scope.as_ref().map(name_scope_witnesses).unwrap_or_default();
         let built = match self.find_builder.search_names(
             &layout,
-            NameRanker::new(ranked_request, watched, limit.saturating_add(1), after),
+            NameRanker::new(ranked_request, watched, limit.saturating_add(1), after)
+                .with_name_contains(arguments.contains_key("match")),
             deadline,
             cancellation,
         ) {
