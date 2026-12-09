@@ -605,7 +605,7 @@ pub fn actor_admission_rejects_a_probe_interrupted_after_real_descriptor_read(
 ) {
     use unica_source_contract::read::{
         SelectionDirectoryObservation, SelectionMembershipEntry, SelectionRegularObservation,
-        SourceDirectory, SourceMapDiscovery, SourceSelectionReadPass,
+        SourceDirectory, SourceMapDiscovery, SourceMapDiscoveryError, SourceSelectionReadPass,
     };
     struct InterruptedDiscovery {
         real: Arc<dyn SourceMapDiscovery>,
@@ -682,7 +682,7 @@ pub fn actor_admission_rejects_a_probe_interrupted_after_real_descriptor_read(
             &self,
             pass: &mut dyn SourceSelectionReadPass,
             checkpoint: &mut dyn FnMut() -> Result<(), String>,
-        ) -> Result<unica_source_contract::ProjectSourceMap, String> {
+        ) -> Result<unica_source_contract::ProjectSourceMap, SourceMapDiscoveryError> {
             self.real.discover(
                 &mut InterruptedPass {
                     real: pass,

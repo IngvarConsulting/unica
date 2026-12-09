@@ -346,6 +346,7 @@ pub struct RunnerContract {
 
 pub const DEBUG_SERVER_START_CONTRACT_VERSION: u8 = 2;
 pub const YAXUNIT_RUNNER_VERSION: &str = PINNED_RUNNER.version;
+pub const LAUNCH_CLIENT_MODES: &[&str] = &["designer", "thin", "thick", "ordinary", "web"];
 
 pub const PINNED_RUNNER: RunnerContract = RunnerContract {
     version: "0.19.14",
@@ -360,7 +361,7 @@ fn client_run_args_schema(supports_interactive_login: bool) -> Value {
         "type": "object",
         "additionalProperties": false,
         "properties": {
-            "clientMode": {"type": "string", "enum": ["designer", "thin", "thick", "ordinary", "web"], "description": "1C client to launch."},
+            "clientMode": {"type": "string", "enum": LAUNCH_CLIENT_MODES, "description": "1C client to launch."},
             "webDebugUrl": {"type":"string","description":"HTTP debugger address confirmed for the web client by web.publish."},
             "debugUrl": {"type": "string", "format": "uri", "pattern": r"^http://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:[.][a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*|\[[0-9a-f:.]+\]):(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])(?![\s\S])", "description": "Exact HTTP address of the running dbgs chosen for DAP attach. Supply a canonical DNS name, IPv4 or bracketed IPv6 and an explicit port. Thin clients only."},
             "execute": {"type": "string", "description": "Workspace-relative .epf or .erf external processor to run with /Execute; enterprise clients only."},

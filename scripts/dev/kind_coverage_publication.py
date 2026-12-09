@@ -121,16 +121,8 @@ def published_creations(load_scenario, selections=FILE_CREATIONS) -> dict:
     return result
 
 
-# The issues enumerate these exact cells. Adding a new root must leave a visible
-# discrepancy until its evidence or follow-up is recorded.
-GAPS = {
-    ("check", 3387): """AccountingRegister BusinessProcess CalculationRegister ChartOfAccounts ChartOfCalculationTypes
-        ChartOfCharacteristicTypes DataProcessor DocumentNumerator ExchangePlan ExternalDataSource FilterCriterion
-        Sequence Task""".split(),
-    ("check", 3388): """Bot CommandGroup CommonAttribute CommonCommand CommonForm CommonPicture CommonTemplate
-        DefinedType FunctionalOption FunctionalOptionsParameter HTTPService IntegrationService Language PaletteColor
-        Queue ScheduledJob SessionParameter SettingsStorage Style StyleItem WSReference WebService WebSocketClient""".split(),
-}
+# Each missing cell has a follow-up until there is evidence.
+GAPS: dict[tuple[str, int], list[str]] = {}
 
 
 def assign_gaps(rows: list[dict], *, complete: bool, groups=GAPS) -> None:
@@ -191,10 +183,17 @@ def row_cells(row: dict, lines, named_lines, link) -> dict:
             url = cell["issue"]
             return f"[Пробел #{url.rsplit('/', 1)[-1]}]({url})"
         item = cell["evidence"][0]
+        if axis == "check":
+            item = next((proof for proof in cell["evidence"] if proof["outcome"] != "readable"), item)
+            label = link(item, item["check_step"])
+            if formats := item["declared_formats"]:
+                label += f" · XML {', '.join(formats)}"
+            if item["outcome"] == "readable":
+                label += " · `readable`, валидаторов нет"
+            return label
         if "test" in item:
             return f"[Проверка Rust](../{item['test_file']}#L{item['line']})"
-        step = item["check_step"] if axis == "check" else (
-            item.get("file_step") or item.get("view_step") or item["execute_step"])
+        step = item.get("file_step") or item.get("view_step") or item["execute_step"]
         return link(item, step)
 
     return {axis: cell_label(axis) for axis in ("read", "write", "address", "check")}
@@ -234,6 +233,11 @@ def markdown(repo: Path, report: dict) -> str:
     link = step_linker(repo)
     counts = {axis: sum(row[axis]["status"] == "evidenced" for row in report["rows"])
               for axis in ("read", "write", "address", "check")}
+    reads_without_validators = sum(
+        row["check"]["status"] == "evidenced"
+        and all(item["outcome"] == "readable" for item in row["check"]["evidence"])
+        for row in report["rows"]
+    )
     absences = {}
     for row in report["rows"]:
         for item in row["address"]["absence_observations"]:
@@ -244,7 +248,9 @@ def markdown(repo: Path, report: dict) -> str:
         "# Покрытие корневых видов основной конфигурации",
         "",
         f"В реестре {len(report['rows'])} видов. Чтение по имени подтверждено для {counts['read']}, "
-        f"создание — для {counts['write']}, адрес — для {counts['address']}, адресная проверка — для {counts['check']}.",
+        f"создание — для {counts['write']}, адрес — для {counts['address']}. "
+        f"Ответ адресного `unica.check` подтверждён для {counts['check']} видов, "
+        f"из них {reads_without_validators} возвращают `readable` с пустым набором валидаторов.",
         "",
         "- **Чтение** подтверждает адрес и вид в ответе на запрос именованного объекта. Дополнительная ссылка "
         "показывает конкретные поля, проверяемые через MCP. Для общей формы публичный вид объекта — `Form`, "
@@ -255,7 +261,8 @@ def markdown(repo: Path, report: dict) -> str:
         "- **Адрес** перечисляет линии 1С, в которых нативная проверка сверила регистрацию, прямой путь и обратное "
         f"разрешение именованного объекта. {limitations}".rstrip(),
         "- **Проверка** ссылается на шаг `unica.check` по адресу именованного объекта с проверяемым исходом "
-        "и набором валидаторов.",
+        "и набором валидаторов. Отметка `XML` перечисляет форматы, явно указанные для этой проверки. "
+        "В остальных строках форматы заданы фикстурой сценария.",
         "",
         "«Пробел» означает, что для ячейки предстоит найти или добавить проверяемый пример. Ссылка ведёт в задачу "
         "с перечнем видов. Подтверждённые ограничения платформы перечислены по версиям в описании адресов.",

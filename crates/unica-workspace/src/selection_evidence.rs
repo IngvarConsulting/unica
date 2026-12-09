@@ -1,4 +1,5 @@
 use unica_source_contract::portable_path::PortablePathExt;
+use unica_source_contract::read::SourceMapDiscoveryError;
 use unica_source_contract::{ProjectSourceMap, SourceFormat, SourceSetKind, SourceSetState};
 use unica_work_control::cancellation::CancellationToken;
 use unica_work_control::provider_deadline::ProviderDeadline;
@@ -544,6 +545,7 @@ use unica_source_contract::read::SelectionRegularObservation;
 pub(crate) enum RetainedDirectoryObservation {
     Present(RetainedDirectoryCapability),
     AbsentOrWrongKind,
+    PermissionDenied(String),
 }
 
 pub(crate) struct RetainedMembershipEntry {
@@ -624,6 +626,15 @@ pub fn discover_project_source_admission(
     discovery: Arc<dyn unica_source_contract::read::SourceMapDiscovery>,
     checkpoint: &mut dyn FnMut() -> Result<(), String>,
 ) -> Result<ResolvedProjectSourceAdmission, String> {
+    discover_project_source_admission_detailed(workspace_root, discovery, checkpoint)
+        .map_err(Into::into)
+}
+
+pub fn discover_project_source_admission_detailed(
+    workspace_root: &Path,
+    discovery: Arc<dyn unica_source_contract::read::SourceMapDiscovery>,
+    checkpoint: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<ResolvedProjectSourceAdmission, SourceMapDiscoveryError> {
     checkpoint()?;
     let workspace = retain_source_selection_workspace(workspace_root)?;
     let (first_map, first_pass) =
@@ -645,7 +656,9 @@ pub fn discover_project_source_admission(
     if !first_semantic.matches_checkpointed(&second_semantic, checkpoint)?
         || !first_snapshot.matches_pass_checkpointed(&second_pass, checkpoint)?
     {
-        return Err("project source-map changed during retained actor admission".to_string());
+        return Err(SourceMapDiscoveryError::Discovery(
+            "project source-map changed during retained actor admission".to_string(),
+        ));
     }
     checkpoint()?;
     Ok(ResolvedProjectSourceAdmission {
@@ -666,7 +679,7 @@ fn discover_source_map_pass(
     workspace: RetainedDirectoryCapability,
     discovery: &dyn unica_source_contract::read::SourceMapDiscovery,
     checkpoint: &mut dyn FnMut() -> Result<(), String>,
-) -> Result<(ProjectSourceMap, RetainedSelectionPass), String> {
+) -> Result<(ProjectSourceMap, RetainedSelectionPass), SourceMapDiscoveryError> {
     let mut pass = RetainedSelectionPass::new(workspace)?;
     let map = discovery.discover(&mut pass, checkpoint)?;
     Ok((map, pass))
@@ -715,6 +728,11 @@ impl unica_source_contract::read::SourceSelectionReadPass for RetainedSelectionP
                 }
                 RetainedDirectoryObservation::AbsentOrWrongKind => {
                     unica_source_contract::read::SelectionDirectoryObservation::AbsentOrWrongKind
+                }
+                RetainedDirectoryObservation::PermissionDenied(reason) => {
+                    unica_source_contract::read::SelectionDirectoryObservation::PermissionDenied(
+                        reason,
+                    )
                 }
             })
     }
@@ -1077,10 +1095,14 @@ impl RetainedSelectionPass {
                     return Ok(RetainedDirectoryObservation::AbsentOrWrongKind);
                 }
                 Err(error) => {
-                    return Err(format!(
+                    let reason = format!(
                         "project source-map directory {} cannot be inspected: {error}",
                         relative.portable()
-                    ));
+                    );
+                    if error.kind() == ErrorKind::PermissionDenied {
+                        return Ok(RetainedDirectoryObservation::PermissionDenied(reason));
+                    }
+                    return Err(reason);
                 }
             }
         }
@@ -2930,6 +2952,7 @@ pub(crate) mod tests {
         {
             RetainedDirectoryObservation::Present(directory) => directory,
             RetainedDirectoryObservation::AbsentOrWrongKind => panic!("source directory absent"),
+            RetainedDirectoryObservation::PermissionDenied(reason) => panic!("{reason}"),
         };
         pass.observe_regular(Path::new("source/marker.xml"), 32, &mut checkpoint)
             .unwrap();
@@ -2943,6 +2966,7 @@ pub(crate) mod tests {
         {
             RetainedDirectoryObservation::Present(directory) => directory,
             RetainedDirectoryObservation::AbsentOrWrongKind => panic!("source directory absent"),
+            RetainedDirectoryObservation::PermissionDenied(reason) => panic!("{reason}"),
         };
         pass.observe_regular(Path::new("source/marker.xml"), 32, &mut checkpoint)
             .unwrap();
@@ -3000,6 +3024,7 @@ pub(crate) mod tests {
         {
             RetainedDirectoryObservation::Present(directory) => directory,
             RetainedDirectoryObservation::AbsentOrWrongKind => panic!("source directory absent"),
+            RetainedDirectoryObservation::PermissionDenied(reason) => panic!("{reason}"),
         };
         pass.observe_membership(Path::new("source"), &retained, 8, &mut checkpoint)
             .unwrap();

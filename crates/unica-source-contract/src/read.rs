@@ -424,6 +424,7 @@ pub enum SelectionRegularObservation {
 pub enum SelectionDirectoryObservation {
     Present(SourceDirectory),
     AbsentOrWrongKind,
+    PermissionDenied(String),
 }
 
 pub struct SelectionMembershipEntry {
@@ -464,6 +465,47 @@ pub trait SourceSelectionReadPass {
     ) -> Result<Vec<SelectionMembershipEntry>, String>;
 }
 
+/// The stage that refused a source-map read, captured before returning to the caller.
+#[derive(Debug)]
+pub enum SourceMapDiscoveryError {
+    InvalidProjectConfig(String),
+    DeclaredSourceRootUnreadable {
+        source_set: String,
+        path: String,
+        reason: String,
+    },
+    Discovery(String),
+}
+
+impl std::fmt::Display for SourceMapDiscoveryError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidProjectConfig(message) | Self::Discovery(message) => {
+                formatter.write_str(message)
+            }
+            Self::DeclaredSourceRootUnreadable { reason, .. } => formatter.write_str(reason),
+        }
+    }
+}
+
+impl std::error::Error for SourceMapDiscoveryError {}
+
+impl From<String> for SourceMapDiscoveryError {
+    fn from(message: String) -> Self {
+        Self::Discovery(message)
+    }
+}
+
+impl From<SourceMapDiscoveryError> for String {
+    fn from(error: SourceMapDiscoveryError) -> Self {
+        match error {
+            SourceMapDiscoveryError::InvalidProjectConfig(message)
+            | SourceMapDiscoveryError::Discovery(message) => message,
+            SourceMapDiscoveryError::DeclaredSourceRootUnreadable { reason, .. } => reason,
+        }
+    }
+}
+
 /// The same backend is reinvoked over fresh owner-captured evidence at both
 /// admission passes and the final post-publication semantic recheck.
 pub trait SourceMapDiscovery: Send + Sync {
@@ -471,7 +513,7 @@ pub trait SourceMapDiscovery: Send + Sync {
         &self,
         pass: &mut dyn SourceSelectionReadPass,
         checkpoint: &mut dyn FnMut() -> Result<(), String>,
-    ) -> Result<crate::ProjectSourceMap, String>;
+    ) -> Result<crate::ProjectSourceMap, SourceMapDiscoveryError>;
 }
 
 /// Reads registered files through one retained owner-issued session and then

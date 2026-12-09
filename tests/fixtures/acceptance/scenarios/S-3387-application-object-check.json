@@ -1,0 +1,540 @@
+{
+  "id": "S-3387-application-object-check",
+  "issue": 3387,
+  "area": "Проверка исходников",
+  "task": "Получить отдельный вердикт для 13 именованных прикладных объектов. Проверить адрес, назначенные валидаторы и принадлежность предупреждений целевому объекту.",
+  "workspace": "tests/fixtures/acceptance/workspace-all-kinds",
+  "formats": [
+    "2.20"
+  ],
+  "wire": [
+    {
+      "tool": "unica.check",
+      "args": {
+        "at": "main:AccountingRegister.Бухгалтерский"
+      },
+      "expect": [
+        "ok"
+      ],
+      "status": "passed",
+      "validators": [
+        "meta"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:AccountingRegister.Бухгалтерский"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "AccountingRegister"
+        },
+        {
+          "pointer": "/data/status",
+          "eq": "passed"
+        },
+        {
+          "pointer": "/data/validators",
+          "eq": [
+            "meta"
+          ]
+        },
+        {
+          "pointer": "/data/diagnosticCount",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/diagnostics/0/metadataPath",
+          "eq": "AccountingRegister.Бухгалтерский"
+        },
+        {
+          "pointer": "/data/diagnostics/0/validator",
+          "eq": "meta"
+        },
+        {
+          "pointer": "/data/diagnostics/0/code",
+          "eq": "validation_warning"
+        },
+        {
+          "pointer": "/data/diagnostics/0/severity",
+          "eq": "warning"
+        },
+        {
+          "pointer": "/data/diagnostics/0/field",
+          "eq": "properties"
+        }
+      ],
+      "diagnostic": "validation_warning"
+    },
+    {
+      "tool": "unica.check",
+      "args": {
+        "at": "main:BusinessProcess.Approval"
+      },
+      "expect": [
+        "ok"
+      ],
+      "status": "passed",
+      "validators": [
+        "meta"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:BusinessProcess.Approval"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "BusinessProcess"
+        },
+        {
+          "pointer": "/data/status",
+          "eq": "passed"
+        },
+        {
+          "pointer": "/data/validators",
+          "eq": [
+            "meta"
+          ]
+        },
+        {
+          "pointer": "/data/diagnosticCount",
+          "eq": 0
+        }
+      ]
+    },
+    {
+      "tool": "unica.check",
+      "args": {
+        "at": "main:CalculationRegister.Начисления"
+      },
+      "expect": [
+        "ok"
+      ],
+      "status": "passed",
+      "validators": [
+        "meta"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:CalculationRegister.Начисления"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "CalculationRegister"
+        },
+        {
+          "pointer": "/data/status",
+          "eq": "passed"
+        },
+        {
+          "pointer": "/data/validators",
+          "eq": [
+            "meta"
+          ]
+        },
+        {
+          "pointer": "/data/diagnosticCount",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/diagnostics/0/metadataPath",
+          "eq": "CalculationRegister.Начисления"
+        },
+        {
+          "pointer": "/data/diagnostics/0/validator",
+          "eq": "meta"
+        },
+        {
+          "pointer": "/data/diagnostics/0/code",
+          "eq": "validation_warning"
+        },
+        {
+          "pointer": "/data/diagnostics/0/severity",
+          "eq": "warning"
+        },
+        {
+          "pointer": "/data/diagnostics/0/field",
+          "eq": "properties"
+        }
+      ],
+      "diagnostic": "validation_warning"
+    },
+    {
+      "tool": "unica.check",
+      "args": {
+        "at": "main:ChartOfAccounts.Хозрасчетный"
+      },
+      "expect": [
+        "ok"
+      ],
+      "status": "passed",
+      "validators": [
+        "meta"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:ChartOfAccounts.Хозрасчетный"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "ChartOfAccounts"
+        },
+        {
+          "pointer": "/data/status",
+          "eq": "passed"
+        },
+        {
+          "pointer": "/data/validators",
+          "eq": [
+            "meta"
+          ]
+        },
+        {
+          "pointer": "/data/diagnosticCount",
+          "eq": 0
+        }
+      ]
+    },
+    {
+      "tool": "unica.check",
+      "args": {
+        "at": "main:ChartOfCalculationTypes.ВидыРасчета"
+      },
+      "expect": [
+        "ok"
+      ],
+      "status": "passed",
+      "validators": [
+        "meta"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:ChartOfCalculationTypes.ВидыРасчета"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "ChartOfCalculationTypes"
+        },
+        {
+          "pointer": "/data/status",
+          "eq": "passed"
+        },
+        {
+          "pointer": "/data/validators",
+          "eq": [
+            "meta"
+          ]
+        },
+        {
+          "pointer": "/data/diagnosticCount",
+          "eq": 0
+        }
+      ]
+    },
+    {
+      "tool": "unica.check",
+      "args": {
+        "at": "main:ChartOfCharacteristicTypes.Codes"
+      },
+      "expect": [
+        "ok"
+      ],
+      "status": "passed",
+      "validators": [
+        "meta"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:ChartOfCharacteristicTypes.Codes"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "ChartOfCharacteristicTypes"
+        },
+        {
+          "pointer": "/data/status",
+          "eq": "passed"
+        },
+        {
+          "pointer": "/data/validators",
+          "eq": [
+            "meta"
+          ]
+        },
+        {
+          "pointer": "/data/diagnosticCount",
+          "eq": 0
+        }
+      ]
+    },
+    {
+      "tool": "unica.check",
+      "args": {
+        "at": "main:DataProcessor.Обработка"
+      },
+      "expect": [
+        "ok"
+      ],
+      "status": "passed",
+      "validators": [
+        "meta"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:DataProcessor.Обработка"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "DataProcessor"
+        },
+        {
+          "pointer": "/data/status",
+          "eq": "passed"
+        },
+        {
+          "pointer": "/data/validators",
+          "eq": [
+            "meta"
+          ]
+        },
+        {
+          "pointer": "/data/diagnosticCount",
+          "eq": 0
+        }
+      ]
+    },
+    {
+      "tool": "unica.check",
+      "args": {
+        "at": "main:DocumentNumerator.Sales"
+      },
+      "expect": [
+        "ok"
+      ],
+      "status": "readable",
+      "validators": [],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:DocumentNumerator.Sales"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "DocumentNumerator"
+        },
+        {
+          "pointer": "/data/status",
+          "eq": "readable"
+        },
+        {
+          "pointer": "/data/validators",
+          "eq": []
+        },
+        {
+          "pointer": "/data/diagnosticCount",
+          "eq": 0
+        }
+      ]
+    },
+    {
+      "tool": "unica.check",
+      "args": {
+        "at": "main:ExchangePlan.Codes"
+      },
+      "expect": [
+        "ok"
+      ],
+      "status": "passed",
+      "validators": [
+        "meta"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:ExchangePlan.Codes"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "ExchangePlan"
+        },
+        {
+          "pointer": "/data/status",
+          "eq": "passed"
+        },
+        {
+          "pointer": "/data/validators",
+          "eq": [
+            "meta"
+          ]
+        },
+        {
+          "pointer": "/data/diagnosticCount",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/diagnostics/0/metadataPath",
+          "eq": "ExchangePlan.Codes"
+        },
+        {
+          "pointer": "/data/diagnostics/0/validator",
+          "eq": "meta"
+        },
+        {
+          "pointer": "/data/diagnostics/0/code",
+          "eq": "validation_warning"
+        },
+        {
+          "pointer": "/data/diagnostics/0/severity",
+          "eq": "warning"
+        },
+        {
+          "pointer": "/data/diagnostics/0/field",
+          "eq": "standardAttributes"
+        }
+      ],
+      "diagnostic": "validation_warning"
+    },
+    {
+      "tool": "unica.check",
+      "args": {
+        "at": "main:ExternalDataSource.AllKindsExternalSource"
+      },
+      "expect": [
+        "ok"
+      ],
+      "status": "readable",
+      "validators": [],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:ExternalDataSource.AllKindsExternalSource"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "ExternalDataSource"
+        },
+        {
+          "pointer": "/data/status",
+          "eq": "readable"
+        },
+        {
+          "pointer": "/data/validators",
+          "eq": []
+        },
+        {
+          "pointer": "/data/diagnosticCount",
+          "eq": 0
+        }
+      ]
+    },
+    {
+      "tool": "unica.check",
+      "args": {
+        "at": "main:FilterCriterion.Probe"
+      },
+      "expect": [
+        "ok"
+      ],
+      "status": "readable",
+      "validators": [],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:FilterCriterion.Probe"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "FilterCriterion"
+        },
+        {
+          "pointer": "/data/status",
+          "eq": "readable"
+        },
+        {
+          "pointer": "/data/validators",
+          "eq": []
+        },
+        {
+          "pointer": "/data/diagnosticCount",
+          "eq": 0
+        }
+      ]
+    },
+    {
+      "tool": "unica.check",
+      "args": {
+        "at": "main:Sequence.Probe"
+      },
+      "expect": [
+        "ok"
+      ],
+      "status": "readable",
+      "validators": [],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Sequence.Probe"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Sequence"
+        },
+        {
+          "pointer": "/data/status",
+          "eq": "readable"
+        },
+        {
+          "pointer": "/data/validators",
+          "eq": []
+        },
+        {
+          "pointer": "/data/diagnosticCount",
+          "eq": 0
+        }
+      ]
+    },
+    {
+      "tool": "unica.check",
+      "args": {
+        "at": "main:Task.Work"
+      },
+      "expect": [
+        "ok"
+      ],
+      "status": "passed",
+      "validators": [
+        "meta"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Task.Work"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Task"
+        },
+        {
+          "pointer": "/data/status",
+          "eq": "passed"
+        },
+        {
+          "pointer": "/data/validators",
+          "eq": [
+            "meta"
+          ]
+        },
+        {
+          "pointer": "/data/diagnosticCount",
+          "eq": 0
+        }
+      ]
+    }
+  ]
+}

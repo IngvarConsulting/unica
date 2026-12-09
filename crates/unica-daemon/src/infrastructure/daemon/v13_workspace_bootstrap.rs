@@ -23,6 +23,7 @@ use unica_project_health::inspection::{
     resources::{ResourceContinuation, RootCheckContinuationStore},
 };
 use unica_refusal::RefusalCode;
+use unica_source_contract::read::SourceMapDiscoveryError;
 use unica_source_contract::workspace::WorkspaceContext;
 use unica_work_control::cancellation::{cancelled_error, CancellationToken};
 use unica_work_control::provider_deadline::ProviderDeadline;
@@ -336,7 +337,6 @@ impl RootWorkspaceInspection {
     fn inspect(&self, cancellation: CancellationToken) -> Result<DomainResult, InvocationFailure> {
         check_cancellation(&cancellation)?;
         let context = &self.context;
-        let config_present = project_config_present(&context.workspace_root);
         let mut checkpoint = || {
             if cancellation.is_cancelled() {
                 Err(cancelled_error("workspace inspection cancelled"))
@@ -349,7 +349,7 @@ impl RootWorkspaceInspection {
         check_cancellation(&cancellation)?;
         let source_map = match discovery {
             Ok(source_map) => source_map,
-            Err(error) if config_present => {
+            Err(SourceMapDiscoveryError::InvalidProjectConfig(error)) => {
                 let mut result = DomainResult::canonical_rejection(
                     None,
                     RefusalCode::InvalidState,
@@ -375,6 +375,7 @@ impl RootWorkspaceInspection {
                 ))
             }
         };
+        let config_present = source_map.config_path.is_some();
         let inspected_infobase = inspect_infobase_target(&context.workspace_root, config_present);
         check_cancellation(&cancellation)?;
         let infobase = match inspected_infobase {
@@ -1127,19 +1128,6 @@ fn object<const N: usize>(entries: [(&str, Value); N]) -> Value {
 
 fn value<T: Serialize>(value: T) -> Value {
     serde_json::to_value(value).expect("workspace bootstrap value serializes")
-}
-
-/// Лежит ли `v8project.yaml` в корне.
-///
-/// Существующий, но нечитаемый файл — тоже «лежит»: иначе битую настройку
-/// объявили бы отсутствующей и предложили завести пространство заново.
-/// Предикат один на корень и на допуск: разойдясь, они назвали бы одному
-/// каталогу две разные причины.
-pub(super) fn project_config_present(workspace_root: &std::path::Path) -> bool {
-    match std::fs::symlink_metadata(workspace_root.join("v8project.yaml")) {
-        Ok(_) => true,
-        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
-    }
 }
 
 pub(super) fn next_action(tool: &str, args: Value, reason: &str) -> Value {
