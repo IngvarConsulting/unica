@@ -158,6 +158,7 @@ pub struct Frontend {
     session_lost: SessionLost,
     output: Output,
     phase: Phase,
+    snippet_support: bool,
     in_flight: InFlight,
     next_request: u64,
     /// Documents whose text the daemon lost track of. Requests about them
@@ -226,6 +227,7 @@ impl Frontend {
             next_request: 0,
             unsynced: std::collections::HashSet::new(),
             progress: Arc::new(WorkDoneProgress::new(false)),
+            snippet_support: false,
             #[cfg(any(test, feature = "test-support"))]
             worker_hook: None,
         }
@@ -432,6 +434,10 @@ impl Frontend {
             .pointer("/capabilities/workspace/diagnostics/refreshSupport")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        self.snippet_support = params
+            .pointer("/capabilities/textDocument/completion/completionItem/snippetSupport")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         self.progress = Arc::new(WorkDoneProgress::new(
             params
                 .pointer("/capabilities/window/workDoneProgress")
@@ -532,12 +538,13 @@ impl Frontend {
         let in_flight = Arc::clone(&self.in_flight);
         let output = Arc::clone(&self.output);
         let worker_key = key.clone();
+        let snippet_support = self.snippet_support;
         #[cfg(any(test, feature = "test-support"))]
         let worker_hook = self.worker_hook.clone();
         let spawned = thread::Builder::new()
             .name("unica-lsp-request".into())
             .spawn(move || {
-                let answer = call_daemon(&client, &session, request, call);
+                let answer = call_daemon(&client, &session, request, call, snippet_support);
                 #[cfg(any(test, feature = "test-support"))]
                 if let Some(hook) = &worker_hook {
                     hook(request, WorkerStage::BeforePendingRemoval);
@@ -681,6 +688,7 @@ pub fn call_daemon(
     session: &V5LspSessionId,
     request: u64,
     call: V5LspCall,
+    snippet_support: bool,
 ) -> impl FnOnce(Value) -> Value {
     let deadline = Instant::now() + LSP_CALL_BUDGET + LSP_EXCHANGE_MARGIN;
     let outcome = client
@@ -723,7 +731,7 @@ pub fn call_daemon(
             "id": id,
             "result": {
                 "isIncomplete": incomplete,
-                "items": items.iter().map(completion_item_json).collect::<Vec<_>>(),
+                "items": items.iter().filter(|item| snippet_support || item.kind != V5LspCompletionKind::Snippet).map(completion_item_json).collect::<Vec<_>>(),
             },
         }),
         Ok(V5LspOutcome::SignatureHelp { signature }) => {
@@ -928,7 +936,7 @@ pub fn capabilities_json(opening: V5LspOpening) -> Value {
     if capabilities.completion {
         result.insert(
             "completionProvider".into(),
-            json!({"triggerCharacters": ["."], "resolveProvider": true}),
+            json!({"triggerCharacters": [".", " ", "#"], "resolveProvider": true}),
         );
     }
     if capabilities.diagnostics {
@@ -963,7 +971,7 @@ pub fn capabilities_json(opening: V5LspOpening) -> Value {
 }
 
 /// LSP `CompletionItemKind` of each kind.
-pub const COMPLETION_KINDS: [(V5LspCompletionKind, u64); 9] = [
+pub const COMPLETION_KINDS: [(V5LspCompletionKind, u64); 10] = [
     (V5LspCompletionKind::Method, 2),
     (V5LspCompletionKind::Function, 3),
     (V5LspCompletionKind::Field, 5),
@@ -972,6 +980,7 @@ pub const COMPLETION_KINDS: [(V5LspCompletionKind, u64); 9] = [
     (V5LspCompletionKind::Module, 9),
     (V5LspCompletionKind::Property, 10),
     (V5LspCompletionKind::Keyword, 14),
+    (V5LspCompletionKind::Snippet, 15),
     (V5LspCompletionKind::Struct, 22),
 ];
 
@@ -983,6 +992,11 @@ pub fn completion_item_json(item: &V5LspCompletionItem) -> Value {
         .find(|(kind, _)| *kind == item.kind)
         .map_or(1, |(_, number)| *number);
     let mut json = json!({"label": item.label, "kind": kind, "sortText": item.sort_text});
+    if item.kind == V5LspCompletionKind::Snippet {
+        json["insertTextFormat"] = json!(2);
+        // The generated edit already contains document indentation.
+        json["insertTextMode"] = json!(1);
+    }
     if let Some(filter) = &item.filter_text {
         json["filterText"] = json!(filter);
     }

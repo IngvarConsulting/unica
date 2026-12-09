@@ -1,5 +1,7 @@
 //! Owned syntax facts for the existing BSL readers and planners.
 
+mod constructs;
+pub use constructs::ConstructPosition;
 mod editor;
 mod notify;
 mod outline;
