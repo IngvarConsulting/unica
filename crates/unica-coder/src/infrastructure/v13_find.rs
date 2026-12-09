@@ -297,7 +297,11 @@ impl Default for WorkspaceFindDirectoryBuilder {
     }
 }
 
+mod live_names;
+use live_names::LiveNames;
+
 struct DirectoryBuild {
+    live: Option<LiveNames>,
     documents: Vec<FindDocument>,
     fact_bytes: usize,
     attempted_entries: usize,
@@ -471,10 +475,7 @@ impl WorkspaceFindDirectoryBuilder {
     /// A name search lists a collection whole; the layout directory that
     /// address resolution and call-graph neighbours hold keeps its limit.
     fn collection_limit(&self, build: &DirectoryBuild) -> Option<usize> {
-        build
-            .ranker
-            .is_none()
-            .then_some(self.max_collection_entries)
+        (build.ranker.is_none() && build.live.is_none()).then_some(self.max_collection_entries)
     }
 
     fn build_internal(
@@ -498,6 +499,7 @@ impl WorkspaceFindDirectoryBuilder {
             attempted_fact_bytes: 0,
             omissions: FindOmissions::default(),
             include_module_aliases,
+            live: None,
             ranker,
             repeated_kind: None,
         };
@@ -1762,6 +1764,7 @@ impl WorkspaceFindDirectoryBuilder {
             attempted_fact_bytes: 0,
             omissions: FindOmissions::default(),
             include_module_aliases: false,
+            live: None,
             ranker: None,
             repeated_kind: None,
         };
@@ -1806,20 +1809,25 @@ impl WorkspaceFindDirectoryBuilder {
             return self.add_external_source(source, build, deadline, cancellation);
         }
         let configuration = Path::new("Configuration.xml");
-        let configuration_file = match retain_optional_child(
-            source.root,
-            OsStr::new("Configuration.xml"),
-            deadline,
-            cancellation,
-        ) {
-            Ok(Some(SourceEntry::RegularFile(file))) => Some(file),
-            Ok(Some(_)) => return Err(unsafe_layout_entry()),
-            Ok(None) => None,
-            Err(error) if error.is_local_unreadable() => {
-                build.record_omission(source.name, "descriptor_unreadable");
-                None
+        let visit_configuration = build.enter_live_unit(source.name, "", "");
+        let configuration_file = if !visit_configuration {
+            None
+        } else {
+            match retain_optional_child(
+                source.root,
+                OsStr::new("Configuration.xml"),
+                deadline,
+                cancellation,
+            ) {
+                Ok(Some(SourceEntry::RegularFile(file))) => Some(file),
+                Ok(Some(_)) => return Err(unsafe_layout_entry()),
+                Ok(None) => None,
+                Err(error) if error.is_local_unreadable() => {
+                    build.record_omission(source.name, "descriptor_unreadable");
+                    None
+                }
+                Err(error) => return Err(error),
             }
-            Err(error) => return Err(error),
         };
         if let Some(head) = configuration_file
             .as_ref()
@@ -1866,6 +1874,16 @@ impl WorkspaceFindDirectoryBuilder {
             let Some(directory) = entry.to_str() else {
                 continue;
             };
+            if build.live.as_ref().is_some_and(|live| live.full()) {
+                return Ok(());
+            }
+            if build
+                .live
+                .as_ref()
+                .is_some_and(|live| live.before_directory(source.name, directory))
+            {
+                continue;
+            }
             let Some(layout) = metadata_kind_by_directory(directory) else {
                 continue;
             };
@@ -1890,6 +1908,16 @@ impl WorkspaceFindDirectoryBuilder {
                 let Some(owner_name) = owner.to_str() else {
                     continue;
                 };
+                if build.live.is_some() {
+                    if build.live.as_ref().is_some_and(|live| live.full()) {
+                        return Ok(());
+                    }
+                    if !owner_name.ends_with(".xml")
+                        || !build.enter_live_unit(source.name, directory, owner_name)
+                    {
+                        continue;
+                    }
+                }
                 let owner_child =
                     match retain_enumerated_child(&collection, &owner, deadline, cancellation) {
                         Ok(child) => child,
@@ -1939,7 +1967,7 @@ impl WorkspaceFindDirectoryBuilder {
                             stem.to_string(),
                             (build.documents.len() > document_index).then_some(document_index),
                         );
-                        if build.ranker.is_some() {
+                        if build.ranker.is_some() || build.live.is_some() {
                             let full;
                             let xml = if head.len() < DESCRIPTOR_HEAD_BYTES {
                                 &head
@@ -1978,6 +2006,27 @@ impl WorkspaceFindDirectoryBuilder {
                             }
                         }
 
+                        if build.live.is_some() {
+                            match retain_optional_child(
+                                &collection,
+                                OsStr::new(stem),
+                                deadline,
+                                cancellation,
+                            )? {
+                                Some(SourceEntry::Directory(root)) => self.add_nested_families(
+                                    source,
+                                    build,
+                                    &root,
+                                    layout.tag,
+                                    stem,
+                                    &PathBuf::from(directory).join(stem),
+                                    deadline,
+                                    cancellation,
+                                )?,
+                                None => {}
+                                Some(_) => return Err(unsafe_layout_entry()),
+                            }
+                        }
                     }
                     SourceEntry::Directory(owner_root) => {
                         if owner_name.ends_with(".xml") {
@@ -2338,6 +2387,10 @@ impl WorkspaceFindDirectoryBuilder {
             if !seen.insert(at.to_string()) {
                 return Ok(());
             }
+        }
+        if let Some(live) = build.live.as_mut() {
+            live.offer(at, kind, name, synonym);
+            return Ok(());
         }
         let _ = source;
         let path = path_text(relative);
@@ -5139,6 +5192,7 @@ mod tests {
             attempted_fact_bytes: 0,
             omissions: super::FindOmissions::default(),
             include_module_aliases: false,
+            live: None,
             ranker: None,
             repeated_kind: None,
         };

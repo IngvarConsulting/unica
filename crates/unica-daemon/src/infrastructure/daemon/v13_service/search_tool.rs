@@ -614,8 +614,16 @@ impl CanonicalV13ReadService {
         use crate::application::v13::view::PREFERRED_PAGE_BYTES;
         use unica_execution_contract::result_size::MAX_CANONICAL_RESULT_BYTES;
 
-        let mode = binding.mode.as_str();
-        let limit = binding.page_limit;
+        let mode = if binding.mode == "names.contains" {
+            "names"
+        } else {
+            binding.mode.as_str()
+        };
+        let limit = if binding.mode == "names.contains" && cursor.is_none() {
+            1
+        } else {
+            binding.page_limit
+        };
         let offset = cursor.as_ref().map_or(0, |(_, cursor)| cursor.offset);
         let revision: Option<String> = None;
         let mut page_matches = Vec::new();
@@ -1076,6 +1084,81 @@ impl CanonicalV13ReadService {
             result_fingerprint,
             page_limit: limit,
         };
+        if arguments.contains_key("match") {
+            let binding = binding_for(None);
+            let cursor = match arguments.get("cursor").and_then(Value::as_str) {
+                Some(token) => match self.search_cursors.read(token, &binding) {
+                    Ok(position) => Some((token, position)),
+                    Err(error) => return error.into_result(None),
+                },
+                None => None,
+            };
+            let after = cursor
+                .as_ref()
+                .and_then(|(_, stored)| stored.after.as_ref())
+                .map(|key| key.at.as_str());
+            let page_limit = if cursor.is_none() { 1 } else { limit };
+            let watched = scope.as_ref().map(name_scope_witnesses).unwrap_or_default();
+            let request = if let Some(scope) = &scope {
+                request.with_scope(scope.clone())
+            } else {
+                request
+            };
+            let page = match self.find_builder.live_name_page(
+                &layout,
+                request,
+                query,
+                after,
+                page_limit + 1,
+                watched,
+                deadline,
+                cancellation,
+            ) {
+                Ok(page) => page,
+                Err(error) => return find_build_error_result(None, error),
+            };
+            if let Some(scope) = scope.as_ref().filter(|_| cursor.is_none()) {
+                if let Err((code, message)) =
+                    validate_name_scope(&|at| page.present.contains(at), scope, first.kind())
+                {
+                    if page.omissions.total != 0
+                        && matches!(code, RefusalCode::NotFound | RefusalCode::InvalidState)
+                    {
+                        return error_result_detailed(
+                            Some(scope.to_string()),
+                            RefusalDetail::SourceUnreadable,
+                            "cannot prove name scope in an incomplete source layout",
+                        );
+                    }
+                    return error_result(Some(scope.to_string()), code, message);
+                }
+            }
+            let (keys, matches): (Vec<_>, Vec<_>) = page
+                .items
+                .into_iter()
+                .map(|(at, item)| (SearchAfter { score: 0, at }, item))
+                .unzip();
+            let probe = SearchCursorStore::keyed_token_probe(
+                keys.iter().map(|key| key.at.len()).max().unwrap_or(1),
+            );
+            let extra = Map::from_iter([
+                ("pageConsistency".into(), json!("live")),
+                (
+                    "sourceCoverage".into(),
+                    json!({"complete":page.omissions.total == 0,"omitted":page.omissions.total,"detailsTruncated": page.omissions.total > page.omissions.details.len(),"details":page.omissions.details.iter().map(|item|json!({"sourceSet":item.source_set,"reason":item.reason})).collect::<Vec<_>>()}),
+                ),
+                ("approximate".into(), json!(false)),
+            ]);
+            return self.search_page_keyed(
+                matches,
+                Some(&keys),
+                &probe,
+                cursor,
+                binding,
+                "name search".into(),
+                extra,
+            );
+        }
         // The question half of a continuation is checked before the walk:
         // the rank it resumes after decides which names the page keeps.
         let after = match arguments.get("cursor") {
@@ -1111,8 +1194,7 @@ impl CanonicalV13ReadService {
         let watched = scope.as_ref().map(name_scope_witnesses).unwrap_or_default();
         let built = match self.find_builder.search_names(
             &layout,
-            NameRanker::new(ranked_request, watched, limit.saturating_add(1), after)
-                .with_name_contains(arguments.contains_key("match")),
+            NameRanker::new(ranked_request, watched, limit.saturating_add(1), after),
             deadline,
             cancellation,
         ) {

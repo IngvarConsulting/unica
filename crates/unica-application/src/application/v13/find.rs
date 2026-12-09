@@ -86,6 +86,10 @@ impl FindRequest {
         self
     }
 
+    pub fn accepts_name_kind(&self, kind: &str, at: &str) -> bool {
+        self.kind.as_deref().is_none_or(|filter| filter == kind) && self.contains_address(at)
+    }
+
     fn contains_address(&self, at: &str) -> bool {
         let Some(scope) = &self.scope else {
             return true;
@@ -559,7 +563,6 @@ impl FindIndex {
 /// Nearest names are scored on a second walk, only when nothing matched
 /// directly.
 pub struct NameRanker {
-    name_contains: bool,
     request: FindRequest,
     query: String,
     watched: HashMap<String, bool>,
@@ -643,7 +646,6 @@ impl NameRanker {
         after: Option<(usize, String)>,
     ) -> Self {
         Self {
-            name_contains: false,
             query: normalize(&request.query),
             request,
             watched: watched.into_iter().map(|at| (at, false)).collect(),
@@ -656,11 +658,6 @@ impl NameRanker {
             largest_item_bytes: 0,
             largest_address_bytes: 0,
         }
-    }
-
-    pub fn with_name_contains(mut self, enabled: bool) -> Self {
-        self.name_contains = enabled;
-        self
     }
 
     pub fn offer(&mut self, document: FindDocument) {
@@ -678,19 +675,7 @@ impl NameRanker {
         if !eligible {
             return;
         }
-        let found = if self.name_contains {
-            document
-                .facts
-                .iter()
-                .find(|fact| {
-                    fact.kind == FindFactKind::Name && normalize(&fact.value).contains(&self.query)
-                })
-                .map(|_| ScoredCandidate {
-                    document: &document,
-                    score: 0,
-                    reason: "name".into(),
-                })
-        } else if self.nearest_pass {
+        let found = if self.nearest_pass {
             nearest_match(&document, &self.query)
         } else {
             best_direct_match(&document, &self.query)
@@ -736,7 +721,7 @@ impl NameRanker {
 
     /// Whether a second walk for nearest names is the answer.
     pub fn needs_nearest_pass(&self) -> bool {
-        !self.name_contains && !self.nearest_pass && self.matched == 0
+        !self.nearest_pass && self.matched == 0
     }
 
     /// The same question for the second walk; watched addresses keep what

@@ -3053,3 +3053,53 @@ fn external_scoped_search_never_follows_linked_descriptors_modules_or_subtrees()
         mcp.finish();
     }
 }
+
+/// rule: INV.WIRE.SEARCH-CORPUS
+/// rule: INV.APP.SEARCH-CURSOR-OWNER
+#[test]
+fn live_name_search_continues_past_a_removed_owner() {
+    let root = tempfile::tempdir().expect("name search fixture");
+    let workspace = root.path();
+    std::fs::write(
+        workspace.join("v8project.yaml"),
+        "format: DESIGNER\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: .\n",
+    )
+    .unwrap();
+    let write = |file: &str, element: &str| {
+        std::fs::write(workspace.join(file), format!(r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">{element}</MetaDataObject>"#)).unwrap();
+    };
+    std::fs::create_dir(workspace.join("Documents")).unwrap();
+    write("Configuration.xml", "<Configuration><Properties><Name>Root</Name></Properties><ChildObjects><Document>Alpha</Document><Document>Beta</Document><Document>Gamma</Document></ChildObjects></Configuration>");
+    for name in ["Alpha", "Beta", "Gamma"] {
+        write(&format!("Documents/{name}.xml"), &format!("<Document><Properties><Name>{name}</Name></Properties><ChildObjects><Attribute><Properties><Name>Маршрут</Name></Properties></Attribute></ChildObjects></Document>"));
+    }
+    let mut mcp = McpProcess::start(workspace);
+    initialize_body_mcp_as(&mut mcp, "live-name-search");
+    let mut args = json!({"corpus":"names","match":"nameContains","query":"АРШР","limit":50});
+    let first = mcp.completed_tool_call(call_tool(2, "unica.search", args.clone()));
+    assert_eq!(first["data"]["pageConsistency"], "live");
+    assert_eq!(
+        first["data"]["matches"][0]["at"],
+        "main:Document.Alpha.Attribute.Маршрут"
+    );
+    args["cursor"] = first["cursor"].clone();
+    assert!(args["cursor"].is_string());
+    std::fs::remove_file(workspace.join("Documents/Alpha.xml")).unwrap();
+    let second = mcp.completed_tool_call(call_tool(3, "unica.search", args.clone()));
+    let hits = second["data"]["matches"]
+        .as_array()
+        .expect("live continuation");
+    assert_eq!(
+        hits.iter()
+            .map(|hit| hit["at"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "main:Document.Beta.Attribute.Маршрут",
+            "main:Document.Gamma.Attribute.Маршрут"
+        ]
+    );
+    assert!(second["cursor"].is_null());
+    let replay = mcp.completed_tool_call(call_tool(4, "unica.search", args));
+    assert_eq!(second["data"], replay["data"]);
+    mcp.finish();
+}
