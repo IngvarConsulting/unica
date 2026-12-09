@@ -1285,3 +1285,99 @@ fn git_removal_refuses_dirty_targets_and_stage_changes() {
         assert_eq!(&std::fs::read_to_string(&descriptor).unwrap(), expected);
     }
 }
+
+/// rule: INV.SOURCE.STAGED-REFERENCE-SNAPSHOT
+#[test]
+fn git_removal_in_metadata_batch_uses_the_same_snapshot_and_fence() {
+    use unica_workspace::test_support::retained_read_probe::{RetainedRead, RetainedReadProbe};
+
+    let (workspace, source) = object_fixture(false);
+    let descriptor = source.join("Documents/Order.xml");
+    let configuration = source.join("Configuration.xml");
+    let original = std::fs::read_to_string(&descriptor)
+        .unwrap()
+        .replace("<Comment/>", "<Comment>Original comment</Comment>");
+    std::fs::write(&descriptor, &original).unwrap();
+    let relative = Path::new("CommonModules/Reader/Ext/Module.bsl");
+    let module = source.join(relative);
+    std::fs::create_dir_all(module.parent().unwrap()).unwrap();
+    std::fs::write(
+        &module,
+        "Procedure ReadOrder() Export\n    Documents.Order.EmptyRef();\nEndProcedure\n",
+    )
+    .unwrap();
+    git_fixture(workspace.path(), &["init", "--quiet"]);
+    git_fixture(workspace.path(), &["add", "--", "src"]);
+    let runtime = runtime();
+    let search = direct_v5(
+        &runtime,
+        InvocationRequest::new(
+            ToolIdentity::Search,
+            serde_json::json!({"corpus":"references","at":"main:Document.Order"}),
+            std::fs::canonicalize(workspace.path())
+                .unwrap()
+                .to_string_lossy(),
+            7_000,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(search.ok, "{search:?}");
+    let unstaged = b"Procedure ReadOrder() Export\nEndProcedure\n";
+    std::fs::write(&module, unstaged).unwrap();
+
+    let request = serde_json::json!({
+        "at":"main:Document.Order",
+        "ops":[
+            {"op":"props.set","args":{"values":{"Comment":"Original comment"}}},
+            {"op":"object.remove"}
+        ]
+    });
+    let mut changed_first = request.clone();
+    changed_first["ops"][0]["args"]["values"]["Comment"] = serde_json::json!("Changed comment");
+    let blocked = invoke_apply(&runtime, workspace.path(), changed_first);
+    assert!(!blocked.ok, "{blocked:?}");
+    assert_eq!(blocked.at.as_deref(), Some("ops[1].args.at"));
+    assert!(blocked.summary.contains("own apply call"), "{blocked:?}");
+    assert_eq!(std::fs::read_to_string(&descriptor).unwrap(), original);
+    let probe = RetainedReadProbe::watch(&source);
+    let preview = invoke_apply(&runtime, workspace.path(), request.clone());
+    assert!(preview.ok, "{preview:?}");
+    let code = preview
+        .warnings
+        .iter()
+        .find(|warning| warning["code"] == "code_references")
+        .expect("the mixed preview must report the staged BSL reference");
+    assert_eq!(
+        code["references"],
+        serde_json::json!([{"at":"main:CommonModule.Reader","line":2}])
+    );
+    let reads = probe.take();
+    assert!(!reads.contains(&RetainedRead::Opened(relative.to_owned())));
+    assert!(!reads.contains(&RetainedRead::Listed(relative.parent().unwrap().to_owned())));
+    assert_eq!(std::fs::read_to_string(&descriptor).unwrap(), original);
+
+    std::fs::write(source.join("Unrelated.txt"), "new staged file").unwrap();
+    git_fixture(workspace.path(), &["add", "--", "src/Unrelated.txt"]);
+    let stale = invoke_apply(
+        &runtime,
+        workspace.path(),
+        serde_json::json!({"executionToken":preview.data.unwrap()["executionToken"]}),
+    );
+    assert!(!stale.ok, "{stale:?}");
+    assert_eq!(stale.diagnostics[0]["code"], "stale_revision");
+    assert_eq!(std::fs::read_to_string(&descriptor).unwrap(), original);
+
+    let preview = invoke_apply(&runtime, workspace.path(), request);
+    assert!(preview.ok, "{preview:?}");
+    let applied = invoke_apply(
+        &runtime,
+        workspace.path(),
+        serde_json::json!({"executionToken":preview.data.unwrap()["executionToken"]}),
+    );
+    assert!(applied.ok, "{applied:?}");
+    assert!(!descriptor.exists());
+    let config = std::fs::read_to_string(configuration).unwrap();
+    assert!(!config.contains("<Document>Order</Document>"));
+    assert_eq!(std::fs::read(module).unwrap(), unstaged);
+}
