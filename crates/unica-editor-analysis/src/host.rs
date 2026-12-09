@@ -1187,9 +1187,13 @@ fn completion_answer(
         start: point(completion.replaces.start),
         end: point(completion.replaces.end),
     };
-    let has_arguments = asked.text[completion.replaces.end..]
-        .trim_start()
-        .starts_with('(');
+    let mut following = asked.text[completion.replaces.end..].trim_start();
+    while let Some(comment) = following.strip_prefix("//") {
+        following = comment
+            .split_once(['\r', '\n'])
+            .map_or("", |(_, rest)| rest.trim_start());
+    }
+    let has_arguments = following.starts_with('(');
     let mut items = completion
         .items
         .into_iter()

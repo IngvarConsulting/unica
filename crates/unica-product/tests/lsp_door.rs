@@ -153,6 +153,16 @@ fn completing_the_middle_of_a_method_name_preserves_its_argument() {
     for (id, character) in [(6, end + 8), (7, "    Текст = \"".encode_utf16().count())] {
         assert!(request(&mut lsp, id, character).is_empty());
     }
+    let commented_call = format!("{prefix}ценаПозиции // пояснение\n        (1));");
+    let updated = source.replace(&line, &commented_call);
+    lsp.lsp_send(json!({
+        "jsonrpc":"2.0", "method":"textDocument/didChange",
+        "params":{"textDocument":{"uri":uri,"version":3},"contentChanges":[{"text":updated}]}
+    }));
+    assert_eq!(
+        apply(&request(&mut lsp, 10, end), &commented_call),
+        format!("{prefix}ЦенаПозиции // пояснение\n        (1));")
+    );
     assert_eq!(
         lsp.lsp_request(8, "shutdown", Value::Null)["result"],
         Value::Null
