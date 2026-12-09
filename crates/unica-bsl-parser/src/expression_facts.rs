@@ -383,8 +383,8 @@ mod tests {
             };
             let number = ExpressionValue::Literal(LiteralKind::Number);
             let string = ExpressionValue::Literal(LiteralKind::String);
-            assert_eq!(values("First("), [number.clone()]);
-            assert_eq!(values("Second("), [string.clone()]);
+            assert_eq!(values("First(").as_slice(), std::slice::from_ref(&number));
+            assert_eq!(values("Second(").as_slice(), std::slice::from_ref(&string));
             assert_eq!(values("Both("), [number, string]);
         }
     }
