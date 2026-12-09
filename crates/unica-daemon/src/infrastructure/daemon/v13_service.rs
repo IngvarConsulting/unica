@@ -1549,6 +1549,8 @@ pub(crate) struct SymbolRequest<'a> {
     pub(crate) position: unica_code_intelligence::symbols::SymbolPosition,
     pub(crate) operation: SymbolOperation<'a>,
     pub(crate) read_module: Option<&'a unica_code_intelligence::symbols::ReferenceModuleRead<'a>>,
+    pub(crate) find_metadata:
+        Option<&'a unica_code_intelligence::symbols::MetadataDefinitionLookup<'a>>,
 }
 
 /// Ответ службы символов в модели Unica: места или сведения об имени.
@@ -1662,6 +1664,12 @@ impl CanonicalV13ReadService {
         let outcome = match request.operation {
             SymbolOperation::Definition => SymbolOutcome::Places(match request.read_module {
                 Some(read_module) => {
+                    if let Some(answer) = request
+                        .find_metadata
+                        .and_then(|find| service.metadata_definition(&document, position, find))
+                    {
+                        return Ok((at, SymbolOutcome::Places(answer)));
+                    }
                     service.definition_with_modules(&document, position, context, &|module| {
                         read_module(document.at, module)
                     })

@@ -721,11 +721,14 @@ fn symbol_answer(
             {
                 let session = read(session);
                 for place in &places.value {
-                    // A metadata node has no range: no document opens it.
-                    if place.range.is_none() {
-                        continue;
-                    }
-                    match lsp_location(&session, &asked.space, place) {
+                    let location = match place.range {
+                        Some(_) => lsp_location(&session, &asked.space, place),
+                        None if operation == LspSymbolOperation::Definition => {
+                            lsp_metadata_location(&session, &asked.space, &place.at)
+                        }
+                        None => continue,
+                    };
+                    match location {
                         Some(location) => locations.push(location),
                         None => unaddressable += 1,
                     }
@@ -1345,6 +1348,31 @@ fn lsp_location(session: &Session, space: &str, place: &SymbolLocation) -> Optio
         range: V5LspRange {
             start: point(range.start)?,
             end: point(range.end)?,
+        },
+    })
+}
+
+/// Metadata definitions point to a tree node and carry no text coordinates.
+fn lsp_metadata_location(session: &Session, space: &str, at: &str) -> Option<V5LspLocation> {
+    let (source_set, _) = at.split_once(':')?;
+    session.documents.source_set(space, source_set).ok()?;
+    let uri = session
+        .documents
+        .spaces()
+        .format(&DocumentUri {
+            space: space.to_owned(),
+            address: at.to_owned(),
+        })
+        .ok()?;
+    let zero = V5LspPosition {
+        line: 0,
+        character: 0,
+    };
+    Some(V5LspLocation {
+        uri,
+        range: V5LspRange {
+            start: zero,
+            end: zero,
         },
     })
 }

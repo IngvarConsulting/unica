@@ -12532,6 +12532,7 @@ fn symbol_port_answers_in_unica_places_with_a_substituted_provider() {
                     position: position(buffer.unwrap_or(MODULE), needle),
                     operation,
                     read_module: None,
+                    find_metadata: None,
                 },
                 &cancellation,
             );

@@ -304,6 +304,51 @@ impl ParsedModule<'_> {
         })
     }
 
+    /// The metadata table name under the cursor inside a query literal.
+    pub fn query_table_at(&self, offset: usize) -> Option<(String, String)> {
+        use bsl_syntax::sdbl_query::{extract_concatenated_text, ConcatPiece};
+
+        let token = self
+            .parsed
+            .syntax_node()
+            .token_at_offset(TextSize::try_from(offset).ok()?)
+            .right_biased()?;
+        if !matches!(
+            token.kind(),
+            SyntaxKind::STRING
+                | SyntaxKind::STRING_START
+                | SyntaxKind::STRING_PART
+                | SyntaxKind::STRING_TAIL
+        ) {
+            return None;
+        }
+        let literal = token
+            .parent_ancestors()
+            .find(|node| node.kind() == SyntaxKind::LITERAL)?;
+        let literal_bytes = byte_range(literal.text_range());
+        let literal_offset = TextSize::try_from(offset.checked_sub(literal_bytes.start)?).ok()?;
+        let (text, map) = extract_concatenated_text(&[ConcatPiece::Literal(literal)])?;
+        let query_offset = map.map_offset_to_text(literal_offset)?;
+        let query = bsl_parser::parse_sdbl(&text).syntax_node();
+        for table in query
+            .descendants()
+            .filter(|node| node.kind() == SyntaxKind::SDBL_TABLE_REF)
+        {
+            let mut tokens = table
+                .children_with_tokens()
+                .filter_map(|element| element.into_token())
+                .filter(|token| !token.kind().is_trivia());
+            let (Some(kind), Some(dot), Some(name)) = (tokens.next(), tokens.next(), tokens.next())
+            else {
+                continue;
+            };
+            if dot.kind() == SyntaxKind::DOT && name.text_range().contains(query_offset) {
+                return Some((kind.text().to_owned(), name.text().to_owned()));
+            }
+        }
+        None
+    }
+
     fn ident_at(&self, offset: usize) -> Option<SyntaxToken> {
         let offset = TextSize::try_from(offset).ok()?;
         let root = self.parsed.syntax_node();
@@ -782,6 +827,23 @@ mod tests {
             .unwrap();
         assert_eq!(variable.kind, LocalSymbolKind::ModuleVariable);
         assert_eq!(module.local_references(&variable).len(), 2);
+    }
+
+    #[test]
+    fn query_table_names_use_bsl_literal_offsets() {
+        let text = r#"Запрос = "ВЫБРАТЬ ""Справочник.Текст""
+            // Продолжение запроса
+            |ИЗ Справочник.Номенклатура КАК Н
+            |ЛЕВОЕ СОЕДИНЕНИЕ Справочник.Валюты КАК В ПО Н.Валюта = В.Ссылка";"#;
+        let module = crate::parse(text);
+        let at = |name| module.query_table_at(text.find(name).unwrap());
+        assert_eq!(
+            at("Номенклатура"),
+            Some(("Справочник".into(), "Номенклатура".into()))
+        );
+        assert_eq!(at("Валюты"), Some(("Справочник".into(), "Валюты".into())));
+        assert_eq!(at("Текст"), None);
+        assert_eq!(at("Валюта"), None);
     }
 
     #[test]
