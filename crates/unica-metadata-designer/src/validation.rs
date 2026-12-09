@@ -1,6 +1,6 @@
 use super::xml_model::MD_CLASSES_NS;
 use crate::dialect::root_version::{self, RootVersionReport};
-use roxmltree::Document;
+use roxmltree::{Document, Node};
 use std::collections::HashSet;
 use unica_address::source_target::MetadataAddress;
 use unica_metadata::validation_subject::MetadataTemplateType;
@@ -2017,11 +2017,9 @@ pub fn parse_final_owner_children(
     let (_, document) = unica_xml_format::read::parse_metadata_image(bytes)?;
     let artifact = exact_metadata_artifact(&document, admission)?;
     validate_exact_owner_identity(artifact, owner)?;
-    let child_objects = exact_mdclasses_children(artifact, "ChildObjects", "owner descriptor")?;
-    let children = match child_objects.as_slice() {
-        [] => return Ok(Vec::new()),
-        [children] => *children,
-        _ => return Err("owner descriptor must contain at most one ChildObjects".into()),
+    let Some(children) = optional_mdclasses_child(artifact, "ChildObjects", "owner descriptor")?
+    else {
+        return Ok(Vec::new());
     };
     children
         .children()
@@ -2029,6 +2027,19 @@ pub fn parse_final_owner_children(
         .filter(|child| matches!(child.tag_name().name(), "Form" | "Template" | "Command"))
         .map(|child| parse_owner_child_artifact(child, owner))
         .collect()
+}
+
+pub(crate) fn optional_mdclasses_child<'a, 'input>(
+    parent: Node<'a, 'input>,
+    name: &str,
+    role: &str,
+) -> Result<Option<Node<'a, 'input>>, String> {
+    let children = exact_mdclasses_children(parent, name, role)?;
+    match children.as_slice() {
+        [] => Ok(None),
+        [child] => Ok(Some(*child)),
+        _ => Err(format!("{role} must contain at most one {name}")),
+    }
 }
 
 pub fn parse_child_descriptor(

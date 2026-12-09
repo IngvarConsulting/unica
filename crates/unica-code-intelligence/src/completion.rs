@@ -200,6 +200,10 @@ pub trait CompletionSources {
     fn common_module_api(&self, _name: &str) -> Option<CommonModuleApi> {
         None
     }
+    fn dynamic_list_row_fields(&self, _table: &str) -> Vec<(String, Option<String>)> {
+        Vec::new()
+    }
+
     fn object_members(&self, kind: &str, name: &str) -> Option<ObjectMembers>;
     /// The object whose object module or form module is being edited.
     fn module_owner(&self) -> Option<ModuleOwner>;
@@ -1091,6 +1095,33 @@ fn members_of(
     sources: &dyn CompletionSources,
     items: &mut Items,
 ) {
+    if let [collection, table, current] = path {
+        if matches!(collection.to_lowercase().as_str(), "элементы" | "items")
+            && matches!(
+                current.to_lowercase().as_str(),
+                "текущиеданные" | "currentdata"
+            )
+            && !has_variable_binding(parsed, offset, collection)
+            && parsed.visible_assignment(offset, collection).is_none()
+        {
+            let preference = sources.platform_name_preference();
+            for (name, alias) in sources.dynamic_list_row_fields(table) {
+                if let Some(alias) = alias {
+                    items.platform_pair(
+                        (&name, &alias),
+                        CompletionKind::Field,
+                        0,
+                        |_| None,
+                        preference,
+                        None,
+                    );
+                } else {
+                    items.push(&name, CompletionKind::Field, 0, None, None);
+                }
+            }
+        }
+    }
+
     let local_record = completion_records::record_items(parsed, offset, path, items);
     // `Объект.Товары.` gives no columns: a tabular section is a collection.
     // A loop variable over it does (see `object_of`).

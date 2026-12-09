@@ -107,7 +107,7 @@ pub struct LocalCall {
     pub first_string_argument: Option<String>,
 }
 
-fn first_string_argument(call: &SyntaxNode) -> Option<String> {
+pub(crate) fn first_string_argument(call: &SyntaxNode) -> Option<String> {
     let arguments = call
         .children()
         .find(|node| node.kind() == SyntaxKind::ARG_LIST)?;
@@ -585,6 +585,28 @@ impl ParsedModule<'_> {
                 range.start >= after && range.end <= offset && statement_list_visible(node, offset)
             })
             .filter_map(local_call)
+            .collect()
+    }
+
+    /// Direct writes to a member of this value since its assignment.
+    pub fn written_fields(&self, offset: usize, after: usize, receiver: &str) -> Vec<String> {
+        let Some(method) = self.enclosing_method(offset) else {
+            return Vec::new();
+        };
+        method
+            .descendants()
+            .filter(|node| node.kind() == SyntaxKind::ASSIGN_STMT)
+            .filter(|node| {
+                let range = byte_range(node.text_range());
+                range.start > after && range.end <= offset && statement_list_visible(node, offset)
+            })
+            .filter_map(|node| {
+                let path = flatten(&node.first_child()?)?;
+                let [owner, field] = path.as_slice() else {
+                    return None;
+                };
+                same_name(owner.text(), receiver).then(|| field.text().to_owned())
+            })
             .collect()
     }
 

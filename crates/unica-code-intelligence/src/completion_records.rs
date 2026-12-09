@@ -1,8 +1,8 @@
-//! Fields whose names are given in BSLDoc or added by local collection calls.
+//! Fields declared by BSLDoc, a constructor, or local collection calls.
 
 use super::{CompletionKind, Items};
 use std::collections::BTreeMap;
-use unica_bsl_parser::{symbols::same_name, ParsedModule, ReceiverSegment};
+use unica_bsl_parser::{symbols::same_name, LiteralKind, ParsedModule, ReceiverSegment};
 use unica_bsl_types::{doc_comment, DocParameter, Field};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -156,6 +156,32 @@ fn record_fields(
     }
 
     let mut fields = documented.as_ref().map(declared_fields).unwrap_or_default();
+    if let Some((start, (names, types))) = assignment
+        .as_ref()
+        .filter(|_| kind == RecordKind::Structure)
+        .and_then(|(at, _)| Some((*at, parsed.constructor_field_arguments(*at)?)))
+    {
+        for (index, label) in names.split(',').map(str::trim).enumerate() {
+            if !identifier(label) {
+                continue;
+            }
+            let detail = types.get(index).copied().flatten().map(|kind| match kind {
+                LiteralKind::Number => "Число",
+                LiteralKind::String => "Строка",
+                LiteralKind::Date => "Дата",
+                LiteralKind::Boolean => "Булево",
+            });
+            fields.insert(
+                label.to_lowercase(),
+                (label.to_owned(), detail.map(str::to_owned)),
+            );
+        }
+        for name in parsed.written_fields(offset, start, name) {
+            if let Some((_, detail)) = fields.get_mut(&name.to_lowercase()) {
+                *detail = None;
+            }
+        }
+    }
     let changes_until = parsed
         .visible_rebinding_after(offset, name, lookup_at)
         .unwrap_or(offset);
@@ -174,6 +200,16 @@ fn record_fields(
             fields.clear();
             continue;
         }
+        if kind == RecordKind::Structure
+            && documented.is_none()
+            && matches!(method.as_str(), "вставить" | "insert")
+            && call.first_string_argument.is_none()
+        {
+            // Any of the existing keys might be assigned the new value.
+            for (_, detail) in fields.values_mut() {
+                *detail = None;
+            }
+        }
         let Some(label) = call.first_string_argument.filter(|label| identifier(label)) else {
             continue;
         };
@@ -181,7 +217,11 @@ fn record_fields(
         match (kind, method.as_str()) {
             (RecordKind::Structure, "вставить" | "insert")
             | (RecordKind::ValueTable, "добавить" | "add") => {
-                fields.entry(key).or_insert((label, None));
+                let field = fields.entry(key).or_insert((label, None));
+                if documented.is_none() {
+                    // A new value supersedes the type inherited from the constructor.
+                    field.1 = None;
+                }
             }
             (_, "удалить" | "delete") => {
                 fields.remove(&key);
