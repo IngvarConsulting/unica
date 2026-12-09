@@ -192,6 +192,7 @@ Search one corpus for a query: BSL module text, or the names and synonyms of met
 | `ignoreCase` | boolean | нет | Literal search without a role: ignore letter case. Omit to match case. |
 | `kind` | string | нет | `names` corpus only: narrow the search to one logical node kind. |
 | `limit` | integer | нет | Maximum matches per page, from 1 to 50. `symbol` and `semantic` may stop after their first 200 retrieved matches and mark the search incomplete. |
+| `match` | string | нет | For names: match a case-insensitive substring of the metadata name only. |
 | `query` | string | да | Literal BSL text, symbol, or metadata name to search for. |
 | `regex` | boolean | нет | Literal search without a role: match a regular expression instead of the literal text. |
 | `role` | string | нет | `text` corpus only: which provider answers. `symbol` uses the symbol index, `semantic` matches by meaning. Omit for the literal search, which pages to the last match; its first page adds `data.totals`, the exact matches and files by kind and the leading modules. |

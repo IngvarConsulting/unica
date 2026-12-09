@@ -86,6 +86,10 @@ impl FindRequest {
         self
     }
 
+    pub fn accepts_name_kind(&self, kind: &str, at: &str) -> bool {
+        self.kind.as_deref().is_none_or(|filter| filter == kind) && self.contains_address(at)
+    }
+
     fn contains_address(&self, at: &str) -> bool {
         let Some(scope) = &self.scope else {
             return true;

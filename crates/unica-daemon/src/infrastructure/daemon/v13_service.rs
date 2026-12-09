@@ -1101,6 +1101,47 @@ pub(super) fn text_search_binding_mode(mode: &str, ignore_case: bool) -> String 
 
 fn search_page_data(mode: &str, matches: &[Value], extra: &Map<String, Value>) -> Value {
     let mut data = extra.clone();
+    let mode = if mode == "names.contains" {
+        let mut nodes = Map::new();
+        for item in matches {
+            let Some(at) = item.get("at").and_then(Value::as_str) else {
+                continue;
+            };
+            let Ok(address) = QualifiedAddress::parse(at) else {
+                continue;
+            };
+            let root = format!("{}:Configuration", address.source_set());
+            nodes
+                .entry(root.clone())
+                .or_insert_with(|| json!({"kind":"Configuration","type":"root"}));
+            let mut parent = root;
+            for (index, segment) in address.segments().iter().enumerate() {
+                let kind = segment.kind().as_str();
+                let branch = if index == 0 {
+                    format!("{}:{kind}", address.source_set())
+                } else {
+                    format!("{parent}.{kind}")
+                };
+                if branch != parent {
+                    nodes.entry(branch.clone()).or_insert_with(
+                        || json!({"parent":parent,"kind":kind,"type":"collection"}),
+                    );
+                }
+                parent = branch;
+                if let Some(name) = segment.name() {
+                    let object = address.prefix(index + 1).to_string();
+                    nodes.entry(object.clone()).or_insert_with(
+                        || json!({"parent":parent,"kind":kind,"type":"object","name":name}),
+                    );
+                    parent = object;
+                }
+            }
+        }
+        data.insert("pathNodes".into(), Value::Object(nodes));
+        "names"
+    } else {
+        mode
+    };
     data.insert("mode".to_owned(), Value::String(mode.to_owned()));
     data.insert("matches".to_owned(), Value::Array(matches.to_vec()));
     Value::Object(data)

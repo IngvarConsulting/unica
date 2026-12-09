@@ -97,6 +97,13 @@ fn search_question(
         Some(Value::String(corpus)) => corpus.as_str(),
         Some(_) => return Err(refusal("search corpus must be a string")),
     };
+    if let Some(mode) = arguments.get("match") {
+        if corpus != "names" || mode.as_str() != Some("nameContains") {
+            return Err(refusal(
+                "match requires corpus names and value nameContains",
+            ));
+        }
+    }
     let question = |scope: Option<String>,
                     mode: &str,
                     kind: Option<String>,
@@ -144,7 +151,11 @@ fn search_question(
             let scope = scope(arguments)?;
             Ok(question(
                 scope.as_ref().map(ToString::to_string),
-                "names",
+                if arguments.contains_key("match") {
+                    "names.contains"
+                } else {
+                    "names"
+                },
                 kind,
                 selected(scope.as_ref()),
                 limit,
