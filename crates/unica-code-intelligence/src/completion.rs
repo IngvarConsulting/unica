@@ -449,8 +449,14 @@ fn completion_in(
 #[derive(Debug, PartialEq, Eq)]
 pub struct CallSignature {
     pub label: String,
-    pub parameters: Vec<String>,
+    pub parameters: Vec<CallParameter>,
     pub active_parameter: usize,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct CallParameter {
+    pub label: String,
+    pub documentation: Option<String>,
 }
 
 /// The signature of the innermost call in the current editor buffer.
@@ -510,7 +516,17 @@ pub fn signature_help(
                     &param.ru
                 };
                 let ty = language.map_or_else(String::new, |_| types(&param.types));
-                typed_parameter_label(name, &ty, param.default.as_deref())
+                let description = if language == Some(ScriptVariant::English)
+                    && !param.description_en.is_empty()
+                {
+                    &param.description_en
+                } else {
+                    &param.description_ru
+                };
+                CallParameter {
+                    label: typed_parameter_label(name, &ty, param.default.as_deref()),
+                    documentation: (!description.is_empty()).then(|| description.clone()),
+                }
             })
             .collect();
         let returns = language.map_or_else(String::new, |_| types(&signature.returns));
@@ -549,7 +565,15 @@ pub fn signature_help(
             .as_ref()
             .filter(|name| unica_bsl_parser::symbols::same_name(name, &call.name))
             .unwrap_or(&member.name);
-        (name.clone(), member.parameters.clone(), String::new())
+        let parameters = member
+            .parameters
+            .iter()
+            .map(|label| CallParameter {
+                label: label.clone(),
+                documentation: None,
+            })
+            .collect();
+        (name.clone(), parameters, String::new())
     };
     if sources.cancelled() {
         return None;
@@ -557,7 +581,7 @@ pub fn signature_help(
     let active_parameter = call
         .active_parameter
         .min(parameters.len().saturating_sub(1));
-    let mut label = format!("{name}({})", parameters.join(", "));
+    let mut label = format!("{name}({})", parameter_labels(&parameters));
     if !returns.is_empty() {
         label.push_str(&format!(" → {returns}"));
     }
@@ -571,35 +595,49 @@ pub fn signature_help(
 fn documented_signature_parts(
     method: &EditorSymbol,
     language: Option<ScriptVariant>,
-) -> (Vec<String>, String) {
-    let doc = language
-        .and(method.description.as_deref())
+) -> (Vec<CallParameter>, String) {
+    let doc = method
+        .description
+        .as_deref()
         .map(unica_bsl_types::doc_comment::parse);
     let parameters = method
         .parameters
         .iter()
         .map(|parameter| {
-            let ty = doc
+            let documented = doc
                 .as_ref()
                 .and_then(|doc| doc.parameters.parsed())
                 .and_then(|params| {
                     params.iter().find(|param| {
                         unica_bsl_parser::symbols::same_name(&param.name, &parameter.name)
                     })
-                })
-                .map_or_else(String::new, |param| {
-                    display_type_text(&param.type_text, language)
                 });
-            editor_parameter_label(parameter, &ty)
+            let ty = language.and(documented).map_or_else(String::new, |param| {
+                display_type_text(&param.type_text, language)
+            });
+            CallParameter {
+                label: editor_parameter_label(parameter, &ty),
+                documentation: documented
+                    .filter(|param| !param.description.is_empty())
+                    .map(|param| param.description.clone()),
+            }
         })
         .collect();
-    let returns = doc
-        .as_ref()
+    let returns = language
+        .and(doc.as_ref())
         .and_then(|doc| doc.returns.parsed())
         .map_or_else(String::new, |result| {
             display_type_text(&result.type_text, language)
         });
     (parameters, returns)
+}
+
+fn parameter_labels(parameters: &[CallParameter]) -> String {
+    parameters
+        .iter()
+        .map(|param| param.label.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn parameter_label(name: &str, default: Option<&str>) -> String {
@@ -971,7 +1009,11 @@ fn documented_method(
         } else {
             ""
         };
-        format!("{}({}){suffix}", candidate.name, parameters.join(", "))
+        format!(
+            "{}({}){suffix}",
+            candidate.name,
+            parameter_labels(&parameters)
+        )
     } else {
         candidate.signature_label()
     };

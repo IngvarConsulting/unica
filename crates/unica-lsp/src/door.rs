@@ -739,7 +739,7 @@ pub fn call_daemon(
                 let parameters: Vec<_> = signature
                     .parameters
                     .into_iter()
-                    .map(|label| json!({"label": label}))
+                    .map(|parameter| json!(parameter))
                     .collect();
                 json!({
                     "signatures": [{"label": signature.label, "parameters": parameters}],

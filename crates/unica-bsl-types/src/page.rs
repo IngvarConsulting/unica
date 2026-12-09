@@ -53,6 +53,7 @@ pub(crate) struct RawParam {
     pub(crate) optional: bool,
     pub(crate) types: Vec<TypeRef>,
     pub(crate) default: Option<String>,
+    pub(crate) description: String,
 }
 
 #[cfg(test)]
@@ -99,6 +100,7 @@ fn from_article(article: Article, kind: PageKind) -> Page {
                                 optional: param.optional,
                                 types: param.types.clone(),
                                 default: param.default.clone(),
+                                description: param.description.clone(),
                             })
                             .collect()
                     })

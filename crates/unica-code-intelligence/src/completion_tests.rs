@@ -875,8 +875,57 @@ fn signature_help_uses_the_live_argument_and_the_resolved_common_module() {
     let second = signature_help(text, after(text, "Число(\"1,2\"),"), &sources).unwrap();
     assert_eq!(first.active_parameter, 0);
     assert_eq!(second.active_parameter, 1);
-    assert_eq!(second.parameters, ["Первый", "Второй = 2"]);
+    assert_eq!(parameter_labels(&second.parameters), "Первый, Второй = 2");
     assert!(signature_help(common_text, after(common_text, "ОбщМод.Метод()"), &sources).is_none());
+}
+
+#[test]
+fn signature_help_uses_the_active_platform_parameter_description_in_each_language() {
+    let mut sources = sources();
+    let global = (
+        "objects/Global context.html".into(),
+        r#"<p class="V8SH_title">Глобальный контекст (Global context)</p>"#.into(),
+    );
+    let path = "objects/Global context/methods/Repeat.html";
+    let russian = r#"<p class="V8SH_heading">Повторить (Repeat)</p>
+<p class="V8SH_chapter">Синтаксис:</p>Повторить(&lt;Текст&gt;, &lt;Число&gt;)
+<p class="V8SH_chapter">Параметры:</p>
+<div class="V8SH_rubric">&lt;Текст&gt; (обязательный)</div><p>Исходный текст.</p>
+<div class="V8SH_rubric">&lt;Число&gt; (обязательный)</div><p>Число повторов.</p>"#;
+    let english = r#"<p class="V8SH_heading">Repeat</p>
+<p class="V8SH_chapter">Syntax:</p>Repeat(&lt;Text&gt;, &lt;Count&gt;)
+<p class="V8SH_chapter">Parameters:</p>
+<div class="V8SH_rubric">&lt;Text&gt; (required)</div><p>Source text.</p>
+<div class="V8SH_rubric">&lt;Count&gt; (required)</div><p>Number of repetitions.</p>"#;
+    sources.catalog = Some(unica_bsl_types::build_catalog(
+        "8.3.27.0",
+        &[global, (path.into(), russian.into())],
+        &[(path.into(), english.into())],
+    ));
+    for (language, call, expected) in [
+        (
+            ScriptVariant::Russian,
+            "Повторить",
+            ["Исходный текст.", "Число повторов."],
+        ),
+        (
+            ScriptVariant::English,
+            "Repeat",
+            ["Source text.", "Number of repetitions."],
+        ),
+    ] {
+        sources.language = Some(language);
+        let text = format!("Procedure Test()\n    {call}(\"x\", 2);\nEndProcedure");
+        let before = after(&text, "(\"x\"");
+        for (active, description) in expected.into_iter().enumerate() {
+            let signature = signature_help(&text, before + active, &sources).unwrap();
+            assert_eq!(signature.active_parameter, active);
+            assert_eq!(
+                signature.parameters[active].documentation.as_deref(),
+                Some(description)
+            );
+        }
+    }
 }
 
 #[test]
