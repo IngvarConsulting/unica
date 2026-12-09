@@ -14,6 +14,7 @@ pub enum CompletionKind {
     Module,
     Property,
     Keyword,
+    Snippet,
     Struct,
 }
 

@@ -316,7 +316,7 @@ fn capabilities_follow_what_the_lsp_service_declares() {
             "definitionProvider": true,
             "referencesProvider": true,
             "signatureHelpProvider": {"triggerCharacters": ["(", ","], "retriggerCharacters": [")"]},
-            "completionProvider": {"triggerCharacters": ["."], "resolveProvider": true},
+            "completionProvider": {"triggerCharacters": [".", " ", "#"], "resolveProvider": true},
             "diagnosticProvider": {"interFileDependencies": true, "workspaceDiagnostics": false},
             "workspace": {"textDocumentContent": {"schemes": ["unica"]}},
             "experimental": {"unica": {"workspaces": [{"folder": "file:///work", "space": "w0"}]}},
@@ -435,6 +435,46 @@ fn capabilities_follow_what_the_lsp_service_declares() {
         references["error"]["message"],
         "unica: lsp_answer_incomplete"
     );
+}
+
+#[test]
+fn completion_snippets_follow_the_editor_capability_and_preserve_exact_edits() {
+    let daemon =
+        LiveV5Daemon::start_with_lsp_host(canonical_v13_service(), Arc::new(HeldHost::default()));
+    for support in [Some(true), Some(false), None] {
+        let mut editor = Editor::start(&daemon);
+        let capabilities = support.map_or_else(|| json!({}), |value| json!({
+            "textDocument": { "completion": { "completionItem": { "snippetSupport": value } } }
+        }));
+        let initialized = editor.request("initialize", json!({
+            "capabilities": capabilities, "workspaceFolders": [{"uri": "file:///work", "name": "work"}]
+        }));
+        assert!(initialized.get("result").is_some());
+        editor.notify("initialized", json!({}));
+        let response = editor.request(
+            "textDocument/completion",
+            hover_params("file:///work/a.bsl"),
+        );
+        let items = response["result"]["items"].as_array().unwrap();
+        assert!(items
+            .iter()
+            .any(|item| item["kind"] == 2 && item.get("insertTextFormat").is_none()));
+        let snippet = items.iter().find(|item| item["kind"] == 15);
+        if support == Some(true) {
+            let item = snippet.unwrap();
+            assert_eq!(item["insertTextFormat"], 2);
+            assert_eq!(item["insertTextMode"], 1);
+            assert_eq!(
+                item["textEdit"],
+                json!({
+                    "range": {"start": {"line": 2, "character": 4}, "end": {"line": 2, "character": 6}},
+                    "newText": "Если ${1:Условие} Тогда\r\n\t\t$0\r\n\tКонецЕсли;"
+                })
+            );
+        } else {
+            assert!(snippet.is_none());
+        }
+    }
 }
 
 #[test]
@@ -1261,6 +1301,29 @@ impl LspHost for HeldHost {
                         data: None,
                     });
                 }
+                items.push(V5LspCompletionItem {
+                    label: "Если".into(),
+                    kind: V5LspCompletionKind::Snippet,
+                    sort_text: "9если".into(),
+                    filter_text: None,
+                    recommendation: None,
+                    detail: None,
+                    documentation: None,
+                    text_edit: Some(V5LspTextEdit {
+                        range: V5LspRange {
+                            start: V5LspPosition {
+                                line: 2,
+                                character: 4,
+                            },
+                            end: V5LspPosition {
+                                line: 2,
+                                character: 6,
+                            },
+                        },
+                        new_text: "Если ${1:Условие} Тогда\r\n\t\t$0\r\n\tКонецЕсли;".into(),
+                    }),
+                    data: None,
+                });
                 return V5LspOutcome::CompletionList {
                     incomplete: true,
                     items,

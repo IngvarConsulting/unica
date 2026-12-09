@@ -845,6 +845,203 @@ EndProcedure",
     }
 }
 
+#[test]
+fn conditional_construct_completion_applies_localized_snippet_edits() {
+    for (variant, locale, open, then, end, procedure, end_procedure) in [
+        (
+            "Russian",
+            "ru",
+            "Если",
+            "Тогда",
+            "КонецЕсли",
+            "Процедура",
+            "КонецПроцедуры",
+        ),
+        (
+            "English",
+            "en",
+            "If",
+            "Then",
+            "EndIf",
+            "Procedure",
+            "EndProcedure",
+        ),
+    ] {
+        let workspace = catalog_workspace();
+        let src = workspace.path().join("src");
+        let config = src.join("Configuration.xml");
+        let xml = std::fs::read_to_string(&config).unwrap().replace(
+            "</Properties>",
+            &format!("<ScriptVariant>{variant}</ScriptVariant></Properties>"),
+        );
+        std::fs::write(config, xml).unwrap();
+        let module = src.join("Catalogs/Items/Ext");
+        std::fs::create_dir_all(&module).unwrap();
+        let prefix = "\t\tValue = \"🧾\"; ";
+        let suffix = " // keep";
+        let line = format!("{prefix}{open}Suffix{suffix}");
+        let buffer = format!("{procedure} Test()\r\n\t{open} TestOuter {then}\r\n{line}\r\n\t{end};\r\n{end_procedure}\r\n");
+        std::fs::write(module.join("ObjectModule.bsl"), &buffer).unwrap();
+        let state = workspace.path().join(".unica-test-state");
+        std::fs::create_dir_all(&state).unwrap();
+        let _teardown = Teardown(state.clone());
+        let uri = "unica://work/main/Catalog.Items.Module.Object.Body";
+        let label = format!("{open} … {end}");
+        for supports_snippets in [false, true] {
+            let mut editor = Frontend::start(workspace.path(), &state, &["lsp"]);
+            let mut initialize = initialize_params(workspace.path());
+            initialize["locale"] = json!(locale);
+            initialize["capabilities"]["textDocument"]["completion"]["completionItem"]
+                ["snippetSupport"] = json!(supports_snippets);
+            editor.lsp_request(1, "initialize", initialize);
+            editor.lsp_send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}));
+            editor.lsp_send(json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"languageId":"bsl","version":1,"text":buffer}}}));
+            let start = prefix.encode_utf16().count();
+            let keyword_end = start + open.encode_utf16().count();
+            let reply = editor.lsp_request(
+                2,
+                "textDocument/completion",
+                json!({"textDocument":{"uri":uri},"position":{"line":2,"character":keyword_end}}),
+            );
+            let items = reply["result"]["items"]
+                .as_array()
+                .expect("completion list");
+            let matching = |name: &str| {
+                items
+                    .iter()
+                    .filter(|item| item["label"] == name)
+                    .collect::<Vec<_>>()
+            };
+            let ordinary = matching(open);
+            assert_eq!(ordinary.len(), 1, "{variant}: {open}");
+            let constructs = matching(&label);
+            assert_eq!(
+                constructs.len(),
+                usize::from(supports_snippets),
+                "{variant}: {label}"
+            );
+            if let Some(item) = constructs.first() {
+                let keyword_order = ordinary[0]["sortText"].as_str().unwrap();
+                let snippet_order = item["sortText"].as_str().unwrap();
+                assert!(
+                    keyword_order < snippet_order,
+                    "{variant}: {keyword_order}, {snippet_order}"
+                );
+                assert_eq!(item["insertTextFormat"], 2);
+                let edit = &item["textEdit"];
+                let replace_end = keyword_end + "Suffix".len();
+                assert_eq!(
+                    edit["range"],
+                    json!({"start":{"line":2,"character":start},"end":{"line":2,"character":replace_end}})
+                );
+                let mut text = line.encode_utf16().collect::<Vec<_>>();
+                let from = edit["range"]["start"]["character"].as_u64().unwrap() as usize;
+                let to = edit["range"]["end"]["character"].as_u64().unwrap() as usize;
+                text.splice(from..to, edit["newText"].as_str().unwrap().encode_utf16());
+                let applied = String::from_utf16(&text).unwrap();
+                let condition = if let Some(begin) = applied.find("${1:") {
+                    let close = applied[begin..].find('}').expect("condition placeholder");
+                    &applied[begin..=begin + close]
+                } else {
+                    "$1"
+                };
+                assert_eq!(
+                    applied
+                        .replace(condition, "TestCondition")
+                        .replace("$0", "TestBody"),
+                    format!(
+                        "{prefix}{open} TestCondition {then}\r\n\t\t\tTestBody\r\n\t\t{end};{suffix}"
+                    )
+                );
+            } else {
+                assert!(items.iter().all(|item| item["insertTextFormat"] != 2));
+            }
+            if supports_snippets {
+                let alternatives: Vec<_> = items
+                    .iter()
+                    .filter(|candidate| {
+                        candidate["kind"] == 15
+                            && candidate["textEdit"]["newText"]
+                                .as_str()
+                                .is_some_and(|text| {
+                                    text.contains(if locale == "ru" {
+                                        "Иначе"
+                                    } else {
+                                        "Else"
+                                    })
+                                })
+                    })
+                    .collect();
+                assert_eq!(alternatives.len(), 1, "{variant}: alternative conditional");
+                let headers = if locale == "ru" {
+                    [
+                        ("Если Условие ¦Тогда\nКонецЕсли;", "Тогда"),
+                        ("Пока Условие ¦Цикл\nКонецЦикла;", "Цикл"),
+                        (
+                            "Для ¦Каждого Элемент Из Коллекция Цикл\nКонецЦикла;",
+                            "Каждого",
+                        ),
+                        ("Для Каждого Элемент ¦Из Коллекция Цикл\nКонецЦикла;", "Из"),
+                        ("Для Счетчик = 1 ¦По 10 Цикл\nКонецЦикла;", "По"),
+                    ]
+                } else {
+                    [
+                        ("If Condition ¦Then\nEndIf;", "Then"),
+                        ("While Condition ¦Do\nEndDo;", "Do"),
+                        ("For ¦Each Item In Collection Do\nEndDo;", "Each"),
+                        ("For Each Item ¦In Collection Do\nEndDo;", "In"),
+                        ("For Counter = 1 ¦To 10 Do\nEndDo;", "To"),
+                    ]
+                };
+                for (index, (header, expected)) in headers.into_iter().enumerate() {
+                    let updated = format!(
+                        "{procedure} Test()\n{}\n{end_procedure}",
+                        header.replace('¦', "")
+                    );
+                    editor.lsp_send(json!({"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":uri,"version":index+2},"contentChanges":[{"text":updated}]}}));
+                    let col = header.split_once('¦').unwrap().0.encode_utf16().count();
+                    let reply = editor.lsp_request(
+                        index as u64 + 4,
+                        "textDocument/completion",
+                        json!({"textDocument":{"uri":uri},"position":{"line":1,"character":col}}),
+                    );
+                    let choices = reply["result"]["items"]
+                        .as_array()
+                        .expect("completion list");
+                    let exact: Vec<_> = choices.iter().filter(|c| c["label"] == expected).collect();
+                    assert_eq!(exact.len(), 1, "{variant}: {expected}");
+                    assert_eq!(exact[0]["kind"], 14);
+                    let rank = exact[0]["sortText"].as_str().unwrap();
+                    let first_choice = choices.iter().filter_map(|c| c["sortText"].as_str()).min();
+                    assert_eq!(Some(rank), first_choice, "{variant}: {header}");
+                }
+            }
+            if supports_snippets {
+                // The closing line is already present at the insertion indentation.
+                let existing =
+                    format!("{procedure} Test()\r\n\t{open}\r\n\t{end};\r\n{end_procedure}");
+                editor.lsp_send(json!({"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":uri,"version":20},"contentChanges":[{"text":existing}]}}));
+                let reply = editor.lsp_request(10, "textDocument/completion", json!({"textDocument":{"uri":uri},"position":{"line":1,"character":1+open.encode_utf16().count()}}));
+                let item = reply["result"]["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|item| item["label"] == label)
+                    .expect("simple conditional snippet");
+                let insert = item["textEdit"]["newText"].as_str().unwrap();
+                assert!(
+                    !insert.contains(end),
+                    "{variant}: repeated closing line in {insert}"
+                );
+                assert!(insert.contains("$0"), "{variant}: missing body stop");
+            }
+            editor.lsp_request(11, "shutdown", Value::Null);
+            editor.lsp_send(json!({"jsonrpc":"2.0","method":"exit"}));
+            assert_eq!(editor.wait(), Some(0));
+        }
+    }
+}
+
 struct Teardown(PathBuf);
 
 impl Drop for Teardown {

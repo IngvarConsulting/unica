@@ -521,6 +521,7 @@ pub enum V5LspCompletionKind {
     Module,
     Property,
     Keyword,
+    Snippet,
     Struct,
 }
 

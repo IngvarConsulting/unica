@@ -413,6 +413,13 @@ fn completion_in(
                     });
                 }
                 names_in_scope(parsed, offset, sources, &mut items);
+                construct_completion::add(
+                    parsed,
+                    site.prefix_range.clone(),
+                    offset,
+                    sources,
+                    &mut items,
+                );
             }
             Some(path) => members_of(parsed, offset, path, sources, &mut items),
         }
@@ -1255,6 +1262,9 @@ fn members_of(
         object_items(&members, 0, items);
     }
 }
+
+#[path = "construct_completion.rs"]
+mod construct_completion;
 
 #[path = "completion_records.rs"]
 mod completion_records;

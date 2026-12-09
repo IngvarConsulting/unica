@@ -1211,6 +1211,7 @@ fn completion_answer(
                 CompletionKind::Module => V5LspCompletionKind::Module,
                 CompletionKind::Property => V5LspCompletionKind::Property,
                 CompletionKind::Keyword => V5LspCompletionKind::Keyword,
+                CompletionKind::Snippet => V5LspCompletionKind::Snippet,
                 CompletionKind::Struct => V5LspCompletionKind::Struct,
             },
             text_edit: Some(match item.edit {

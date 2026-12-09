@@ -1,0 +1,383 @@
+use crate::ParsedModule;
+use bsl_syntax::{SyntaxKind as K, SyntaxNode, SyntaxToken};
+use std::ops::Range;
+
+#[derive(Default)]
+pub struct ConstructPosition {
+    pub expected: Vec<&'static str>,
+    pub blocks: Vec<(&'static str, String)>,
+    pub directive: bool,
+    pub labels: Vec<String>,
+    pub expression: bool,
+}
+
+fn ends_expression(kind: K) -> bool {
+    matches!(
+        kind,
+        K::IDENT
+            | K::FLOAT
+            | K::DECIMAL
+            | K::STRING
+            | K::STRING_TAIL
+            | K::DATE
+            | K::KW_TRUE
+            | K::KW_FALSE
+            | K::KW_NULL
+            | K::KW_UNDEFINED
+            | K::R_PAREN
+            | K::R_BRACKET
+    )
+}
+
+fn opener_indent<'a>(source: &'a str, node: &SyntaxNode) -> &'a str {
+    let line = source[..usize::from(node.text_range().start())]
+        .rsplit('\n')
+        .next()
+        .unwrap_or("");
+    &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
+}
+
+impl ParsedModule<'_> {
+    /// Grammar continuations before the identifier being replaced. Uses the original
+    /// tokens so an incomplete identifier need not parse as its intended keyword.
+    pub fn construct_position(&self, prefix: Range<usize>) -> ConstructPosition {
+        let mut result = ConstructPosition::default();
+        let before = &self.source[..prefix.start];
+        let line = before.rsplit('\n').next().unwrap_or("");
+        if line.trim() == "#" {
+            result.directive = true;
+            result.expected.extend(["#If", "#Region"]);
+            return result;
+        }
+        let root = self.parsed.syntax_node();
+        let Ok(at) = u32::try_from(prefix.start) else {
+            return result;
+        };
+        // A recovered expression can contain an empty error node. Walking by byte
+        // boundary crosses it even when the tree has no previous token there.
+        let token_before = |end: u32| {
+            end.checked_sub(1).and_then(|byte| {
+                root.token_at_offset(byte.into())
+                    .find(|t| t.text_range().end() > byte.into())
+            })
+        };
+        let mut backwards = std::iter::successors(token_before(at), |token| {
+            token_before(u32::from(token.text_range().start()))
+        })
+        .filter(|token| !token.kind().is_trivia() && token.text_range().end() <= at.into());
+        let previous = backwards.next();
+        let prev = previous.as_ref().map(SyntaxToken::kind);
+        let method = self.enclosing_method(prefix.start).filter(|m| {
+            m.children_with_tokens().any(|t| {
+                matches!(t.kind(), K::KW_PROCEDURE | K::KW_FUNCTION)
+                    && usize::from(t.text_range().start()) < prefix.start
+            })
+        });
+        let asynchronous = method
+            .as_ref()
+            .is_some_and(|m| m.children_with_tokens().any(|t| t.kind() == K::KW_ASYNC));
+        if prev == Some(K::KW_GOTO)
+            || (prev == Some(K::TILDE)
+                && backwards
+                    .clone()
+                    .next()
+                    .is_some_and(|t| t.kind() == K::KW_GOTO))
+        {
+            if let Some(method) = method {
+                for label in method.descendants().filter(|n| n.kind() == K::LABEL_STMT) {
+                    if let Some(name) = label
+                        .children_with_tokens()
+                        .filter_map(|n| n.into_token())
+                        .find(|t| !t.kind().is_trivia() && !matches!(t.kind(), K::TILDE | K::COLON))
+                    {
+                        result.labels.push(name.text().to_owned());
+                    }
+                }
+            }
+            return result;
+        }
+        let body = method.is_some();
+        // Delimit the unfinished header, including expressions split across lines.
+        let mut header = Vec::new();
+        let mut nesting = 0i32;
+        for token in previous.clone().into_iter().chain(backwards) {
+            let k = token.kind();
+            if matches!(
+                k,
+                K::SEMICOLON
+                    | K::KW_DO
+                    | K::KW_THEN
+                    | K::KW_ELSE
+                    | K::KW_TRY
+                    | K::KW_EXCEPT
+                    | K::KW_END_DO
+                    | K::KW_END_IF
+                    | K::KW_END_TRY
+                    | K::KW_END_PROCEDURE
+                    | K::KW_END_FUNCTION
+            ) {
+                break;
+            }
+            if matches!(k, K::R_PAREN | K::R_BRACKET) {
+                nesting += 1;
+            }
+            if matches!(k, K::L_PAREN | K::L_BRACKET) {
+                nesting -= 1;
+            }
+            header.push(k);
+            if matches!(
+                k,
+                K::KW_IF
+                    | K::KW_ELSIF
+                    | K::KW_WHILE
+                    | K::KW_FOR
+                    | K::KW_PROCEDURE
+                    | K::KW_FUNCTION
+                    | K::KW_VAR
+            ) {
+                break;
+            }
+        }
+        let first = header.last().copied();
+        let end = prev.is_some_and(ends_expression) && nesting == 0;
+        let mut operand = false;
+        match first {
+            Some(K::KW_IF | K::KW_ELSIF | K::KW_WHILE) => {
+                if end {
+                    result.expected.extend([
+                        if first == Some(K::KW_WHILE) {
+                            "Do"
+                        } else {
+                            "Then"
+                        },
+                        "And",
+                        "Or",
+                    ]);
+                } else if prev.is_some_and(ends_expression) {
+                    result.expected.extend(["And", "Or"]);
+                } else {
+                    operand = true;
+                }
+            }
+            Some(K::KW_FOR) => {
+                if prev == Some(K::KW_FOR) {
+                    result.expected.push("Each");
+                } else if header.contains(&K::KW_EACH) && !header.contains(&K::KW_IN) {
+                    if prev == Some(K::IDENT) {
+                        result.expected.push("In");
+                    }
+                } else if header.contains(&K::KW_IN) || header.contains(&K::KW_TO) {
+                    if end {
+                        result.expected.push("Do");
+                    } else {
+                        operand = true;
+                    }
+                } else if header.contains(&K::EQ) {
+                    if end {
+                        result.expected.push("To");
+                    } else {
+                        operand = true;
+                    }
+                }
+            }
+            Some(K::KW_FUNCTION | K::KW_PROCEDURE) if nesting < 0 => {
+                if matches!(prev, Some(K::L_PAREN | K::COMMA)) {
+                    result.expected.push("Val");
+                } else if prev == Some(K::EQ) {
+                    operand = true;
+                }
+            }
+            _ if prev == Some(K::KW_ASYNC) => result.expected.extend(["Procedure", "Function"]),
+            _ if prev == Some(K::R_PAREN)
+                && !line.trim().is_empty()
+                && matches!(first, Some(K::KW_FUNCTION | K::KW_PROCEDURE))
+                && previous
+                    .as_ref()
+                    .and_then(|t| t.parent())
+                    .is_some_and(|n| n.kind() == K::PARAM_LIST) =>
+            {
+                result.expected.push("Export")
+            }
+            _ if first == Some(K::KW_VAR) && prev == Some(K::IDENT) && !body => {
+                result.expected.push("Export")
+            }
+            _ if matches!(
+                prev,
+                Some(
+                    K::EQ
+                        | K::PLUS
+                        | K::MINUS
+                        | K::STAR
+                        | K::SLASH
+                        | K::PERCENT
+                        | K::LT
+                        | K::GT
+                        | K::LE
+                        | K::GE
+                        | K::NEQ
+                        | K::KW_AND
+                        | K::KW_OR
+                        | K::KW_NOT
+                        | K::L_PAREN
+                        | K::L_BRACKET
+                        | K::COMMA
+                        | K::KW_RETURN
+                        | K::KW_RAISE
+                        | K::KW_AWAIT
+                )
+            ) =>
+            {
+                operand = true
+            }
+            _ if line.trim().is_empty()
+                || matches!(
+                    prev,
+                    Some(
+                        K::SEMICOLON
+                            | K::KW_THEN
+                            | K::KW_DO
+                            | K::KW_ELSE
+                            | K::KW_TRY
+                            | K::KW_EXCEPT
+                            | K::COLON
+                    )
+                ) =>
+            {
+                if !body {
+                    result.expected.extend(["Procedure", "Function", "Async"]);
+                }
+                result.expected.extend([
+                    "If",
+                    "For",
+                    "While",
+                    "Try",
+                    "Raise",
+                    "Execute",
+                    "AddHandler",
+                    "RemoveHandler",
+                    "Goto",
+                ]);
+                if crate::outline::variable_declaration_allowed(&root, prefix.start, method.clone())
+                {
+                    result.expected.push("Var");
+                }
+                if body {
+                    result.expected.push("Return");
+                }
+                if asynchronous {
+                    result.expected.push("Await");
+                }
+                let mut in_loop = false;
+                if let Some(token) = previous {
+                    for node in token.parent().into_iter().flat_map(|n| n.ancestors()) {
+                        let (close, end_kind) = match node.kind() {
+                            K::IF_STMT => ("EndIf", K::KW_END_IF),
+                            K::FOR_STMT | K::FOR_EACH_STMT | K::WHILE_STMT => {
+                                ("EndDo", K::KW_END_DO)
+                            }
+                            K::TRY_STMT => ("EndTry", K::KW_END_TRY),
+                            K::FUNCTION_DEF => ("EndFunction", K::KW_END_FUNCTION),
+                            K::PROCEDURE_DEF => ("EndProcedure", K::KW_END_PROCEDURE),
+                            _ => continue,
+                        };
+                        let started = |kind| {
+                            node.children_with_tokens().any(|t| {
+                                t.kind() == kind
+                                    && usize::from(t.text_range().start()) < prefix.start
+                            })
+                        };
+                        if started(end_kind) {
+                            continue;
+                        }
+                        in_loop |= close == "EndDo";
+                        if !result.blocks.is_empty() {
+                            continue;
+                        }
+                        let indent = opener_indent(self.source, &node);
+                        if close == "EndIf" && !started(K::ELSE_CLAUSE) {
+                            result.blocks.extend([
+                                ("ElsIf", indent.to_owned()),
+                                ("Else", indent.to_owned()),
+                            ]);
+                        }
+                        if close == "EndTry" && !started(K::EXCEPT_CLAUSE) {
+                            result.blocks.push(("Except", indent.to_owned()));
+                        } else {
+                            result.blocks.push((close, indent.to_owned()));
+                        }
+                    }
+                }
+                if in_loop {
+                    result.expected.extend(["Continue", "Break"]);
+                }
+            }
+            _ if end => result.expected.extend(["And", "Or"]),
+            _ => {}
+        }
+        if operand {
+            result.expression = true;
+            result
+                .expected
+                .extend(["Not", "New", "True", "False", "Undefined", "Null"]);
+            if asynchronous {
+                result.expected.push("Await");
+            }
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::parse;
+
+    #[test]
+    fn keywords_depend_on_the_slot_being_edited() {
+        for (source, expected, unwanted) in [
+            ("Procedure P(Val X = 1) ¦\nEndProcedure", "Export", "Return"),
+            ("Функция Ф(¦)\nКонецФункции", "Val", "Export"),
+            (
+                "Async Procedure P()\n A = ¦;\nEndProcedure",
+                "Await",
+                "Then",
+            ),
+            ("Procedure P()\n A = ¦;\nEndProcedure", "Not", "Await"),
+            (
+                "Процедура П()\n Если А И ¦ Тогда\n КонецЕсли;\nКонецПроцедуры",
+                "Not",
+                "Then",
+            ),
+            (
+                "Procedure P()\n For Index = 1 ¦\nEndProcedure",
+                "To",
+                "Each",
+            ),
+            ("Procedure P()\n For Each Item ¦\nEndProcedure", "In", "Do"),
+            (
+                "Procedure P()\n While F(\n X) ¦\nEndProcedure",
+                "Do",
+                "Then",
+            ),
+            (
+                "Procedure P()\n If True Then\n Else\n ¦\n EndIf;\nEndProcedure",
+                "EndIf",
+                "Else",
+            ),
+            (
+                "Процедура П()\n Попытка\n ¦\n Исключение\n КонецПопытки;\nКонецПроцедуры",
+                "Except",
+                "EndTry",
+            ),
+        ] {
+            let offset = source.find('¦').unwrap();
+            let text = source.replace('¦', "");
+            let site = parse(&text).construct_position(offset..offset);
+            let mut words = site.expected;
+            words.extend(site.blocks.iter().map(|(word, _)| *word));
+            assert!(
+                words.contains(&expected) && !words.contains(&unwanted),
+                "{source}: {words:?}"
+            );
+        }
+    }
+}
