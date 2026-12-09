@@ -705,7 +705,15 @@ pub struct V5LspSignature {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct V5LspSignatureInformation {
     pub label: String,
-    pub parameters: Vec<String>,
+    pub parameters: Vec<V5LspSignatureParameter>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct V5LspSignatureParameter {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documentation: Option<String>,
 }
 
 /// Уведомление демона редактору.

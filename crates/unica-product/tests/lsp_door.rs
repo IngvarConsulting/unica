@@ -11,6 +11,47 @@ mod daemon_teardown;
 const RESPONSE_DEADLINE: Duration = Duration::from_secs(20);
 
 #[test]
+fn signature_help_shows_the_next_parameter_description() {
+    let workspace = catalog_workspace();
+    let module = workspace
+        .path()
+        .join("src/Catalogs/Items/Ext/ObjectModule.bsl");
+    std::fs::create_dir_all(module.parent().unwrap()).unwrap();
+    let source = "// Параметры:\n// Первый - Строка - Исходное значение.\n// Второй - Число - Число повторов.\nПроцедура Обработать(Первый, Второй)\nКонецПроцедуры\nПроцедура Проверить()\n    Обработать(\"x\", 2);\nКонецПроцедуры";
+    std::fs::write(&module, source).unwrap();
+    let state = workspace.path().join(".unica-test-state");
+    std::fs::create_dir_all(&state).unwrap();
+    let _teardown = Teardown(state.clone());
+    let mut lsp = Frontend::start(workspace.path(), &state, &["lsp"]);
+    lsp.lsp_request(1, "initialize", initialize_params(workspace.path()));
+    lsp.lsp_send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}));
+    let uri = "unica://work/main/Catalog.Items.Module.Object.Body";
+    lsp.lsp_send(json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"languageId":"bsl","version":1,"text":source}}}));
+    let before = "    Обработать(\"x\"".encode_utf16().count();
+    for (active, documentation) in ["Исходное значение.", "Число повторов."]
+        .into_iter()
+        .enumerate()
+    {
+        let reply = lsp.lsp_request(
+            2 + active as u64,
+            "textDocument/signatureHelp",
+            json!({
+                "textDocument":{"uri":uri},"position":{"line":6,"character":before+active}
+            }),
+        );
+        let result = &reply["result"];
+        assert_eq!(result["activeParameter"], active);
+        assert_eq!(
+            result["signatures"][0]["parameters"][active]["documentation"],
+            documentation
+        );
+    }
+    lsp.lsp_request(4, "shutdown", Value::Null);
+    lsp.lsp_send(json!({"jsonrpc":"2.0","method":"exit"}));
+    assert_eq!(lsp.wait(), Some(0));
+}
+
+#[test]
 fn a_killed_lsp_client_leaves_the_same_daemon_serving_mcp_and_a_new_editor() {
     let workspace = catalog_workspace();
     let state = workspace.path().join(".unica-test-state");

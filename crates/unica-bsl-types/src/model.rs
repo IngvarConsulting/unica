@@ -79,6 +79,10 @@ pub struct Param {
     pub types: Vec<TypeRef>,
     /// The default the help states, as text.
     pub default: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description_ru: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description_en: String,
 }
 
 /// A type the help names, by its page.

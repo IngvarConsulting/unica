@@ -35,7 +35,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the rules a catalog is built by. A change of what the
 /// catalog holds or how pages are read raises it, so no old catalog is
 /// served by new rules.
-pub const GENERATOR: u32 = 4;
+pub const GENERATOR: u32 = 5;
 
 /// The catalog of one installation from its help pages: Russian pages and
 /// English pages as `(path, html)`.
@@ -185,6 +185,11 @@ fn signatures(russian: &[RawSignature], english: Option<&Page>) -> Vec<Signature
                         optional: param.optional,
                         types: param.types.clone(),
                         default: param.default.clone(),
+                        description_ru: param.description.clone(),
+                        description_en: english
+                            .and_then(|variant| variant.params.get(position))
+                            .map(|param| param.description.clone())
+                            .unwrap_or_default(),
                     })
                     .collect(),
                 returns: variant.returns.clone(),
