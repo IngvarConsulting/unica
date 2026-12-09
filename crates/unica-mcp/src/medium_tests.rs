@@ -277,13 +277,9 @@ fn published_tool_schemas_declare_one_type_per_node() {
 /// each such default is named here with that justification.
 #[test]
 fn published_defaults_never_turn_a_form_call_invalid() {
-    // search: `query` alone plus corpus `text`, regex `false` and limit 20
-    // is the documented literal text search. docs: `query` plus limit 20.
+    // docs: `query` plus limit 20.
     // task.result: `taskId` plus the 7000 ms wait.
     const JUSTIFIED: &[(&str, &str)] = &[
-        ("unica.search", "/inputSchema/properties/corpus"),
-        ("unica.search", "/inputSchema/properties/regex"),
-        ("unica.search", "/inputSchema/properties/limit"),
         ("unica.docs", "/inputSchema/properties/limit"),
         ("unica.task.result", "/inputSchema/properties/waitMs"),
     ];

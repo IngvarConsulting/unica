@@ -3116,6 +3116,7 @@ fn live_name_search_continues_past_a_removed_owner() {
     mcp.finish();
 }
 
+/// rule: INV.WIRE.SEARCH-CORPUS
 #[test]
 fn references_search_uses_at_and_pages_classified_matches() {
     let root = tempfile::tempdir().unwrap();
