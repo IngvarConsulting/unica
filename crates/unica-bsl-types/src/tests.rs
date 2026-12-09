@@ -7,6 +7,25 @@ fn page(body: String) -> String {
 const QUERY_RESULT: &str =
     "<a href=\"v8help://SyntaxHelperContext/objects/c/Result.html\">Результат</a>";
 
+#[test]
+fn enum_values_use_the_member_links_from_the_help() {
+    let root = "objects/c/SortDirection";
+    let member = |id: &str| format!("{root}/properties/{id}.html");
+    let russian = vec![
+        (
+            format!("{root}.html"),
+            page(r#"<p class="V8SH_title">НаправлениеСортировки (SortDirection)</p><p class="V8SH_chapter">Значения</p><a href="SortDirection/properties/Asc1.html">Возр</a>"#.into()),
+        ),
+        (member("Asc1"), page(r#"<p class="V8SH_heading">Возр (Asc)</p>"#.into())),
+        (member("Other2"), page(r#"<p class="V8SH_heading">Свойство (Other)</p>"#.into())),
+    ];
+    let catalog = build_catalog("8.5.4.2028", &russian, &[]);
+    let direction = catalog.type_by_name("SortDirection").unwrap();
+    assert_eq!(direction.enum_values, ["Возр"]);
+    assert_eq!(direction.properties.len(), 2);
+    assert!(direction.property("Asc").unwrap().types.is_empty());
+}
+
 fn russian() -> Vec<(String, String)> {
     vec![
         ("objects/c/Sample.html".into(), page("<p class=\"V8SH_title\">Пример (Sample)</p><p class=\"V8SH_chapter\">Доступность:</p><p>Сервер.</p>".into())),

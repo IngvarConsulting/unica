@@ -263,6 +263,7 @@ struct Items {
     items: Vec<CompletionItem>,
     seen: BTreeSet<String>,
     exact_name: Option<String>,
+    platform_site: Option<CompletionSite>,
 }
 
 impl Items {
@@ -366,18 +367,37 @@ fn completion_in(
     mut items: Items,
 ) -> Option<Completion> {
     let site = parsed.completion_site(offset)?;
+    if items.exact_name.is_none() && sources.platform_catalog().is_some() {
+        items.platform_site = Some(platform_site(parsed, offset, sources));
+    }
     if site.receiver.is_none() && parsed.follows_new_keyword(site.prefix_range.start) {
         if let Some(catalog) = sources.platform_catalog() {
-            for ty in catalog
-                .types
-                .iter()
-                .filter(|ty| !ty.constructors.is_empty())
-            {
+            let platform_site = items.platform_site;
+            for ty in catalog.types.iter().filter(|ty| {
+                !ty.constructors.is_empty()
+                    && platform_available(platform_site, &ty.contexts, false)
+            }) {
                 items.push(&ty.ru, CompletionKind::Class, 0, None, None);
                 items.push(&ty.en, CompletionKind::Class, 0, None, None);
             }
         }
     } else if let Some(chain) = &site.call_receiver {
+        if let Some(root) = chain.first() {
+            if !root.call
+                && !platform_root_available(
+                    parsed,
+                    offset,
+                    &root.name,
+                    sources,
+                    items.platform_site,
+                )
+            {
+                return Some(Completion {
+                    items: Vec::new(),
+                    replaces: site.prefix_range,
+                });
+            }
+        }
         completion_indexed_rows::add(parsed, offset, chain, sources, &mut items);
         completion_records::called_row_items(parsed, offset, chain, &mut items);
         if let Some(receiver) = typed_chain(parsed, offset, chain, sources, MAX_INFERENCE_DEPTH) {
@@ -469,9 +489,13 @@ pub fn signature_help(
     let call = parsed.call_at(offset)?;
     let language = sources.display_language();
     let catalog = sources.platform_catalog();
+    let site = Some(platform_site(&parsed, offset, sources));
     if call.is_constructor {
         let catalog = catalog?;
         let ty = catalog.type_by_name(&call.name)?;
+        if !platform_available(site, &ty.contexts, false) {
+            return None;
+        }
         return render_platform_signatures(
             sources,
             &call,
@@ -482,17 +506,22 @@ pub fn signature_help(
         );
     }
     let typed = match &call.qualifier {
-        Some(qualifier) => typed_chain(
-            &parsed,
-            offset,
-            &[ReceiverSegment {
-                name: qualifier.clone(),
-                call: false,
-                indices: 0,
-            }],
-            sources,
-            MAX_INFERENCE_DEPTH,
-        ),
+        Some(qualifier) => {
+            if !platform_root_available(&parsed, offset, qualifier, sources, site) {
+                return None;
+            }
+            typed_chain(
+                &parsed,
+                offset,
+                &[ReceiverSegment {
+                    name: qualifier.clone(),
+                    call: false,
+                    indices: 0,
+                }],
+                sources,
+                MAX_INFERENCE_DEPTH,
+            )
+        }
         None if find_method(&parsed.editor_symbols(), &call.name, false).is_none() => catalog
             .and_then(|catalog| catalog.type_by_id("objects/Global context"))
             .map(|ty| completion_metadata::TypedReceiver { ty, owner: None }),
@@ -502,6 +531,9 @@ pub fn signature_help(
         .zip(typed.as_ref())
         .and_then(|(catalog, typed)| Some((catalog, typed, typed.ty.method(&call.name)?)))
     {
+        if !platform_available(site, &method.contexts, method.server_call) {
+            return None;
+        }
         return render_platform_signatures(
             sources,
             &call,
@@ -1212,13 +1244,22 @@ fn names_in_scope(
             );
         }
     }
-    if let Some(global) = sources
+    let global = sources
         .platform_catalog()
-        .and_then(|catalog| catalog.type_by_id("objects/Global context"))
-    {
+        .and_then(|catalog| catalog.type_by_id("objects/Global context"));
+    if let Some(global) = global {
         platform_items(global, None, sources, items);
     }
     for member in sources.platform_members() {
+        if global.is_some_and(|global| {
+            if member.method {
+                global.method(&member.name).is_some()
+            } else {
+                global.property(&member.name).is_some()
+            }
+        }) {
+            continue;
+        }
         let kind = if member.method {
             CompletionKind::Function
         } else {
@@ -1282,6 +1323,11 @@ fn members_of(
     sources: &dyn CompletionSources,
     items: &mut Items,
 ) {
+    if let Some(root) = path.first() {
+        if !platform_root_available(parsed, offset, root, sources, items.platform_site) {
+            return;
+        }
+    }
     if let [collection, table, current] = path {
         if matches!(collection.to_lowercase().as_str(), "элементы" | "items")
             && matches!(
@@ -1360,6 +1406,20 @@ fn members_of(
     if let Some(receiver) = typed_chain(parsed, offset, &chain(), sources, MAX_INFERENCE_DEPTH) {
         receiver.items(parsed, offset, sources, items);
         return;
+    }
+    if !variable && !local_record {
+        if let Some(ty) = sources
+            .platform_catalog()
+            .and_then(|catalog| catalog.type_by_name(single))
+        {
+            if !ty.enum_values.is_empty()
+                && !has_user_member(sources, single)
+                && platform_available(items.platform_site, &ty.contexts, false)
+            {
+                platform_items_for(ty, None, sources, items, true);
+                return;
+            }
+        }
     }
     if local_record {
         return;
@@ -1544,6 +1604,18 @@ fn typed_chain<'a>(
                     ty: catalog.type_by_name(&documented_type)?,
                     owner: None,
                 })
+            })
+            .or_else(|| {
+                let global = catalog.type_by_id("objects/Global context")?;
+                let ty = platform_member_type(catalog, global, &root.name, false)?;
+                if has_user_member(sources, &root.name) {
+                    return None;
+                }
+                let mut receiver = TypedReceiver { ty, owner: None };
+                for step in steps {
+                    receiver = receiver.follow(catalog, &step.name, step.call, sources)?;
+                }
+                Some(receiver)
             });
         }
     };
@@ -1581,11 +1653,107 @@ fn platform_member_type<'a>(
     catalog.type_by_id(id)
 }
 
+fn has_user_member(sources: &dyn CompletionSources, name: &str) -> bool {
+    let same = |candidate: &str| unica_bsl_parser::symbols::same_name(candidate, name);
+    sources
+        .metadata_names("CommonModule")
+        .iter()
+        .any(|candidate| same(candidate))
+        || sources
+            .form_attributes()
+            .is_some_and(|form| form.attributes.iter().any(|(candidate, _)| same(candidate)))
+        || sources
+            .module_owner()
+            .filter(|owner| !owner.form)
+            .and_then(|owner| owner_fields(sources, &owner.kind, &owner.name))
+            .is_some_and(|owner| {
+                owner.attributes.iter().any(|candidate| same(candidate))
+                    || owner
+                        .tabular_sections
+                        .iter()
+                        .any(|(candidate, _)| same(candidate))
+            })
+}
+
+fn platform_site(
+    parsed: &ParsedModule<'_>,
+    offset: usize,
+    sources: &dyn CompletionSources,
+) -> CompletionSite {
+    CallerScope::new(sources).caller(&CompletionContexts::new(parsed), offset)
+}
+
+fn platform_root_available(
+    parsed: &ParsedModule<'_>,
+    offset: usize,
+    root: &str,
+    sources: &dyn CompletionSources,
+    site: Option<CompletionSite>,
+) -> bool {
+    if site.is_none() || manager_kind(root).is_some() {
+        return true;
+    }
+    let property = sources
+        .platform_catalog()
+        .and_then(|catalog| catalog.type_by_id("objects/Global context"))
+        .and_then(|global| global.property(root));
+    property.is_none_or(|property| {
+        platform_available(site, &property.contexts, false)
+            || parsed.visible_assignment(offset, root).is_some()
+            || has_variable_binding(parsed, offset, root)
+            || has_user_member(sources, root)
+    })
+}
+
+fn platform_available(
+    site: Option<CompletionSite>,
+    contexts: &[unica_bsl_types::Context],
+    server_call: bool,
+) -> bool {
+    use unica_bsl_types::Context;
+    site.is_none_or(|site| {
+        site.is_empty()
+            || contexts.is_empty()
+            || contexts
+                .iter()
+                .any(|context| matches!(context, Context::Other(_) | Context::Integration))
+            || site.may_reach_contexts(
+                |platform| {
+                    contexts.iter().any(|context| match context {
+                        Context::ThinClient => platform == "thinClient",
+                        Context::WebClient => platform == "webClient",
+                        Context::MobileClient => platform == "mobileClient",
+                        Context::Server => platform == "server",
+                        Context::ThickClient => {
+                            matches!(platform, "thickClientManaged" | "thickClientOrdinary")
+                        }
+                        Context::ExternalConnection => platform == "externalConnection",
+                        Context::MobileAppClient => platform == "mobileAppClient",
+                        Context::MobileAppServer => platform == "mobileAppServer",
+                        Context::MobileStandaloneServer => platform == "mobileStandaloneServer",
+                        Context::Other(_) | Context::Integration => false,
+                    })
+                },
+                server_call,
+            )
+    })
+}
+
 fn platform_items(
     ty: &PlatformType,
     applied_owner: Option<&str>,
     sources: &dyn CompletionSources,
     items: &mut Items,
+) {
+    platform_items_for(ty, applied_owner, sources, items, false);
+}
+
+fn platform_items_for(
+    ty: &PlatformType,
+    applied_owner: Option<&str>,
+    sources: &dyn CompletionSources,
+    items: &mut Items,
+    enum_only: bool,
 ) {
     let exact = items.exact_name.is_some();
     let preference = if exact {
@@ -1602,7 +1770,10 @@ fn platform_items(
             language: sources.display_language(),
         });
     let global = ty.id == "objects/Global context";
-    for method in &ty.methods {
+    for method in ty.methods.iter().filter(|_| !enum_only) {
+        if !platform_available(items.platform_site, &method.contexts, method.server_call) {
+            continue;
+        }
         if sources.cancelled() {
             return;
         }
@@ -1628,7 +1799,9 @@ fn platform_items(
         if sources.cancelled() {
             return;
         }
-        if completion_metadata::placeholder(&property.ru)
+        if (enum_only && !ty.enum_values.contains(&property.ru))
+            || !platform_available(items.platform_site, &property.contexts, false)
+            || completion_metadata::placeholder(&property.ru)
             || completion_metadata::placeholder(&property.en)
         {
             continue;

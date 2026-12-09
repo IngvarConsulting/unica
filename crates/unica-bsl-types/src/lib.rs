@@ -35,7 +35,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the rules a catalog is built by. A change of what the
 /// catalog holds or how pages are read raises it, so no old catalog is
 /// served by new rules.
-pub const GENERATOR: u32 = 3;
+pub const GENERATOR: u32 = 4;
 
 /// The catalog of one installation from its help pages: Russian pages and
 /// English pages as `(path, html)`.
@@ -55,8 +55,18 @@ pub fn build_catalog(
         .collect::<Vec<_>>();
 
     let mut types = BTreeMap::<String, PlatformType>::new();
+    let mut enum_value_ids = BTreeMap::<&str, BTreeSet<&str>>::new();
     for page in pages.iter().filter(|page| page.kind == PageKind::Type) {
-        let en = english_name(page, english.get(&page.id));
+        let english_page = english.get(&page.id);
+        let en = english_name(page, english_page);
+        let values = page.enum_value_ids.iter().chain(
+            english_page
+                .into_iter()
+                .flat_map(|page| &page.enum_value_ids),
+        );
+        for value in values {
+            enum_value_ids.entry(&page.id).or_default().insert(value);
+        }
         types.insert(
             page.id.clone(),
             PlatformType {
@@ -64,6 +74,7 @@ pub fn build_catalog(
                 ru: page.name.clone(),
                 en,
                 properties: Vec::new(),
+                enum_values: Vec::new(),
                 methods: Vec::new(),
                 events: Vec::new(),
                 constructors: Vec::new(),
@@ -93,14 +104,22 @@ pub fn build_catalog(
                     ty.events.push(member);
                 }
             }
-            PageKind::Property => ty.properties.push(Property {
-                ru: page.name.clone(),
-                en: english_name(page, english_page),
-                description: page.description.clone(),
-                types: page.types.clone(),
-                read_only: page.read_only,
-                contexts: page.contexts.clone(),
-            }),
+            PageKind::Property => {
+                if enum_value_ids
+                    .get(ty.id.as_str())
+                    .is_some_and(|values| values.contains(page.id.as_str()))
+                {
+                    ty.enum_values.push(page.name.clone());
+                }
+                ty.properties.push(Property {
+                    ru: page.name.clone(),
+                    en: english_name(page, english_page),
+                    description: page.description.clone(),
+                    types: page.types.clone(),
+                    read_only: page.read_only,
+                    contexts: page.contexts.clone(),
+                });
+            }
             PageKind::Constructor => {
                 // A constructor page names its variant, not a member.
                 for mut signature in signatures(&page.variants, english_page) {
@@ -117,6 +136,7 @@ pub fn build_catalog(
     let known = types.keys().cloned().collect::<BTreeSet<_>>();
     let mut types = types.into_values().collect::<Vec<_>>();
     for ty in &mut types {
+        ty.enum_values.sort();
         ty.properties.sort_by(|a, b| a.ru.cmp(&b.ru));
         ty.methods.sort_by(|a, b| a.ru.cmp(&b.ru));
         ty.events.sort_by(|a, b| a.ru.cmp(&b.ru));

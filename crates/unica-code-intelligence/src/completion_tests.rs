@@ -502,6 +502,7 @@ fn platform_constructor_and_call_chains_use_catalog_types() {
         ru: name.into(),
         en: String::new(),
         constructors: vec![signature(Vec::new())],
+        enum_values: Vec::new(),
         properties: Vec::new(),
         methods,
         events: Vec::new(),
@@ -918,6 +919,7 @@ fn constructor_signature_help_preserves_bilingual_overloads_and_selects_by_argum
             ru: "Структура".into(),
             en: "Structure".into(),
             constructors: vec![short, long],
+            enum_values: Vec::new(),
             properties: Vec::new(),
             methods: Vec::new(),
             events: Vec::new(),
@@ -954,6 +956,45 @@ fn constructor_signature_help_preserves_bilingual_overloads_and_selects_by_argum
         assert_eq!(help.active_signature, 1);
         assert_eq!(help.active_parameter, 1);
     }
+}
+
+#[test]
+fn constructor_completion_filters_known_contexts_and_keeps_unknown_ones() {
+    use unica_bsl_types::{Context, Signature};
+    let constructor = |id: &str, ru: &str, en: &str, contexts| PlatformType {
+        id: id.into(),
+        ru: ru.into(),
+        en: en.into(),
+        properties: Vec::new(),
+        enum_values: Vec::new(),
+        methods: Vec::new(),
+        events: Vec::new(),
+        constructors: vec![Signature {
+            name: String::new(),
+            params: Vec::new(),
+            returns: Vec::new(),
+        }],
+        collection_element: Vec::new(),
+        contexts,
+    };
+    let mut sources = sources();
+    sources.catalog = Some(PlatformCatalog {
+        platform: "fixture".into(),
+        generator: 0,
+        types: vec![
+            constructor("a", "Запрос", "Query", vec![Context::Server]),
+            constructor("b", "Неизвестный", "Unknown", vec![]),
+        ],
+    });
+    let text = "Procedure Check()\n#If ThinClient Then\nX = New Que\n#EndIf\nEndProcedure";
+    let thin = completion(text, after(text, "New Que"), &sources).unwrap();
+    assert!(!labels(&thin).contains(&"Query"));
+    assert!(labels(&thin).contains(&"Unknown"));
+
+    let text =
+        "Процедура Проверить()\n#Если Сервер Тогда\nX = Новый Зап\n#КонецЕсли\nКонецПроцедуры";
+    let server = completion(text, after(text, "Новый Зап"), &sources).unwrap();
+    assert!(labels(&server).contains(&"Запрос"));
 }
 
 #[test]
@@ -1008,6 +1049,7 @@ fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
         properties,
         methods,
         constructors: vec![],
+        enum_values: Vec::new(),
         events: vec![],
         collection_element: vec![],
         contexts: vec![],
