@@ -1560,6 +1560,11 @@ fn form_info_attributes(
             FormInfoAttribute {
                 localized: form_localized_properties(attr, &[("Title", "title")]),
                 name: attr.attribute("name").unwrap_or("").to_string(),
+                completion_type: if dynamic_list.is_some() || is_value_list {
+                    type_name.clone()
+                } else {
+                    crate::column_type::completion_attribute_type(attr)
+                },
                 type_name,
                 is_main,
                 main_table,
@@ -2289,6 +2294,25 @@ pub fn form_command_lines(commands: roxmltree::Node<'_, '_>) -> Vec<String> {
         .collect()
 }
 
+pub(crate) fn form_type_display_name(qname: &str) -> &str {
+    match qname {
+        "xs:binary" | "xs:base64Binary" => "binary",
+        "v8:ValueTable" => "ValueTable",
+        "v8:ValueTree" => "ValueTree",
+        "v8:ValueListType" => "ValueList",
+        "v8:TypeDescription" => "TypeDescription",
+        "v8:Universal" => "Universal",
+        "v8:FixedArray" => "FixedArray",
+        "v8:FixedStructure" => "FixedStructure",
+        "v8ui:FormattedString" => "FormattedString",
+        "v8ui:Picture" => "Picture",
+        "v8ui:Color" => "Color",
+        "v8ui:Font" => "Font",
+        other if other.starts_with("cfg:") => &other[4..],
+        other => other,
+    }
+}
+
 pub fn form_format_type(type_node: roxmltree::Node<'_, '_>) -> String {
     let mut parts = Vec::new();
     for type_item in form_children(type_node, "Type") {
@@ -2339,20 +2363,7 @@ pub fn form_format_type(type_node: roxmltree::Node<'_, '_>) -> String {
                 Some("Time") => "time".to_string(),
                 _ => "dateTime".to_string(),
             },
-            "xs:binary" | "xs:base64Binary" => "binary".to_string(),
-            "v8:ValueTable" => "ValueTable".to_string(),
-            "v8:ValueTree" => "ValueTree".to_string(),
-            "v8:ValueListType" => "ValueList".to_string(),
-            "v8:TypeDescription" => "TypeDescription".to_string(),
-            "v8:Universal" => "Universal".to_string(),
-            "v8:FixedArray" => "FixedArray".to_string(),
-            "v8:FixedStructure" => "FixedStructure".to_string(),
-            "v8ui:FormattedString" => "FormattedString".to_string(),
-            "v8ui:Picture" => "Picture".to_string(),
-            "v8ui:Color" => "Color".to_string(),
-            "v8ui:Font" => "Font".to_string(),
-            other if other.starts_with("cfg:") => other[4..].to_string(),
-            other => other.to_string(),
+            other => form_type_display_name(other).to_owned(),
         };
         parts.push(part);
     }

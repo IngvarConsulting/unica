@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use unica_address::address::QualifiedAddress;
 use unica_address::source_target::MetadataAddress;
 use unica_code_intelligence::completion::{
-    CompletionSources, ModuleOwner, ObjectMembers, PlatformCompletion, PlatformMember,
+    CompletionSources, FormTableRow, ModuleOwner, ObjectMembers, PlatformCompletion, PlatformMember,
 };
 use unica_execution_contract::view_error::ViewError;
 use unica_work_control::cancellation::CancellationToken;
@@ -411,42 +411,74 @@ impl CompletionSources for SessionSources<'_> {
             .collect()
     }
 
-    fn dynamic_list_row_fields(&self, table: &str) -> Vec<(String, Option<String>)> {
+    fn form_table_row(&self, table: &str) -> Option<FormTableRow> {
+        use unica_coder::infrastructure::v13_read::FormRowSource;
         if !self.module.ends_with(".Module.Form") {
-            return Vec::new();
+            return None;
         }
-        let Ok(module) = QualifiedAddress::parse(self.module) else {
-            return Vec::new();
+        let module = QualifiedAddress::parse(self.module).ok()?;
+        let read = || -> Result<Option<FormTableRow>, ViewError> {
+            let Some(source) = self.view.completion_row_source(&module, table)? else {
+                return Ok(None);
+            };
+            let named = |names: Vec<String>| names.into_iter().map(|name| (name, None)).collect();
+            let type_name = match &source {
+                FormRowSource::DynamicList(_) => "FormDataStructure",
+                FormRowSource::Tree(_) => "FormDataTreeItem",
+                FormRowSource::Collection(_)
+                | FormRowSource::RecordSet(_)
+                | FormRowSource::TabularSection { .. } => "FormDataCollectionItem",
+            };
+            let fields = match source {
+                FormRowSource::Tree(names) | FormRowSource::Collection(names) => named(names),
+                FormRowSource::TabularSection { owner, name } => {
+                    let Some((kind, object)) = owner.as_str().split_once('.') else {
+                        return Ok(None);
+                    };
+                    let Some(members) = self.object_members(kind, object) else {
+                        return Ok(None);
+                    };
+                    let mut matching = members
+                        .tabular_sections
+                        .into_iter()
+                        .filter(|(section, _)| section.to_lowercase() == name.to_lowercase());
+                    let Some((_, fields)) = matching.next() else {
+                        return Ok(None);
+                    };
+                    if matching.next().is_some() {
+                        return Ok(None);
+                    }
+                    named(fields)
+                }
+                FormRowSource::DynamicList(target) | FormRowSource::RecordSet(target) => {
+                    let Some((kind, name)) = target.as_str().split_once('.') else {
+                        return Ok(None);
+                    };
+                    let Some(index) = self.registrations() else {
+                        return Ok(None);
+                    };
+                    let descriptor = if index.contains(kind, name, &|| self.checkpoint())? {
+                        self.descriptors.metadata_descriptor(&target)?
+                    } else if let Some(bytes) = (self.dependencies.descriptor)(kind, name)? {
+                        bytes
+                    } else {
+                        return Ok(None);
+                    };
+                    crate::infrastructure::family_codecs::metadata_read_codec()
+                        .dynamic_list_fields(&descriptor, &target)
+                        .map_err(|message| {
+                            ViewError::detailed(
+                                unica_refusal::RefusalDetail::SourceUnreadable,
+                                message,
+                            )
+                        })?
+                }
+            };
+            Ok(Some(FormTableRow { type_name, fields }))
         };
-        let fields = (|| {
-            let Some(target) = self.view.completion_list_source(&module, table)? else {
-                return Ok(Vec::new());
-            };
-            let Some((kind, name)) = target.as_str().split_once('.') else {
-                return Ok(Vec::new());
-            };
-            if name.contains('.') {
-                return Ok(Vec::new());
-            }
-            let Some(index) = self.registrations() else {
-                return Ok(Vec::new());
-            };
-            let descriptor = if index.contains(kind, name, &|| self.checkpoint())? {
-                self.descriptors.metadata_descriptor(&target)?
-            } else if let Some(bytes) = (self.dependencies.descriptor)(kind, name)? {
-                bytes
-            } else {
-                return Ok(Vec::new());
-            };
-            crate::infrastructure::family_codecs::metadata_read_codec()
-                .dynamic_list_fields(&descriptor, &target)
-                .map_err(|message| {
-                    ViewError::detailed(unica_refusal::RefusalDetail::SourceUnreadable, message)
-                })
-        })();
-        fields.unwrap_or_else(|_| {
+        read().unwrap_or_else(|_| {
             self.missed.set(true);
-            Vec::new()
+            None
         })
     }
 

@@ -58,6 +58,39 @@ pub struct FormInfoData {
     pub event_context: FormEventContext,
 }
 
+impl FormInfoData {
+    /// Unique table binding to a form attribute or its direct tabular section.
+    pub fn bound_table_attribute(&self, table: &str) -> Option<(&FormInfoAttribute, Option<&str>)> {
+        let table = table.to_lowercase();
+        let mut found = None;
+        let mut pending: Vec<_> = self.elements.iter().collect();
+        while let Some(item) = pending.pop() {
+            if item.name.to_lowercase() == table && found.replace(item).is_some() {
+                return None;
+            }
+            pending.extend(&item.children);
+        }
+        let item = found?;
+        if item.event_kind != Some(FormElementKind::Table) {
+            return None;
+        }
+        let mut path = item.data_path.as_deref()?.split('.');
+        let name = path.next()?.to_lowercase();
+        let section = path.next();
+        if path.next().is_some()
+            || section.is_some_and(|s| !unica_metadata::identifier::is_1c_identifier(s))
+        {
+            return None;
+        }
+        let mut attributes = self
+            .attributes
+            .iter()
+            .filter(|a| a.name.to_lowercase() == name);
+        let attribute = attributes.next()?;
+        attributes.next().is_none().then_some((attribute, section))
+    }
+}
+
 /// `Attributes/ConditionalAppearance` of a managed form: rules in XML order
 /// with bounded typed facts and the limits that withheld the rest.
 #[derive(Debug, Serialize)]
@@ -186,6 +219,9 @@ pub struct FormInfoAttribute {
     pub name: String,
     #[serde(rename = "type")]
     pub type_name: Option<String>,
+    /// Type identities resolved against the XML namespace bindings for completion.
+    #[serde(skip)]
+    pub completion_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_main: Option<bool>,
     /// `MainTable` of a dynamic list; `null` for every other type.

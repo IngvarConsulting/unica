@@ -449,6 +449,8 @@ impl ParsedModule<'_> {
 pub struct ReceiverSegment {
     pub name: String,
     pub call: bool,
+    /// Number of successive index operations on this segment.
+    pub indices: usize,
 }
 
 /// Where a completion is asked: the word being typed and what it follows.
@@ -516,7 +518,11 @@ impl ParsedModule<'_> {
                 .and_then(previous_code)
                 .and_then(chain_ending_at)
                 .map(|(_, segments)| segments)
-                .filter(|segments| segments.iter().any(|segment| segment.call))
+                .filter(|segments| {
+                    segments
+                        .iter()
+                        .any(|segment| segment.call || segment.indices != 0)
+                })
         } else {
             None
         };
@@ -972,6 +978,18 @@ fn previous_code(token: SyntaxToken) -> Option<SyntaxToken> {
 fn chain_ending_at(mut token: SyntaxToken) -> Option<(usize, Vec<ReceiverSegment>)> {
     let mut segments = Vec::new();
     loop {
+        let mut indices = 0;
+        while token.kind() == SyntaxKind::R_BRACKET {
+            let index = token
+                .parent()
+                .filter(|node| node.kind() == SyntaxKind::INDEX_EXPR)?;
+            let open = direct_token(&index, SyntaxKind::L_BRACKET)?;
+            if previous_code(token)?.text_range().start() <= open.text_range().start() {
+                return None;
+            }
+            token = previous_code(open)?;
+            indices += 1;
+        }
         let call = token.kind() == SyntaxKind::R_PAREN;
         if call {
             let mut depth = 1;
@@ -991,6 +1009,7 @@ fn chain_ending_at(mut token: SyntaxToken) -> Option<(usize, Vec<ReceiverSegment
         segments.push(ReceiverSegment {
             name: token.text().to_owned(),
             call,
+            indices,
         });
         let start = usize::from(token.text_range().start());
         match previous_code(token) {
@@ -1316,6 +1335,19 @@ mod tests {
 
     fn at(text: &str) -> usize {
         MODULE.find(text).unwrap()
+    }
+
+    #[test]
+    fn receiver_preserves_indices_on_the_segment_they_follow() {
+        let source = "Procedure P()\n X = Factory()[I[J]].Rows[0][1].Field;\nEndProcedure";
+        let at = source.find("Field").unwrap();
+        let parsed = crate::parse(source);
+        let chain = parsed.completion_site(at).unwrap().call_receiver.unwrap();
+        let parts: Vec<_> = chain
+            .iter()
+            .map(|s| (s.name.as_str(), s.call, s.indices))
+            .collect();
+        assert_eq!(parts, [("Factory", true, 1), ("Rows", false, 2)]);
     }
 
     #[test]

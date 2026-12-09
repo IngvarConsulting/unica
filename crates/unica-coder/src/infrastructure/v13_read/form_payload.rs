@@ -3,20 +3,71 @@
 use super::*;
 use unica_bsl::projection::EventState;
 
-/// The form reader includes storage qualifiers in its type names. In BSL the
-/// value has the same scalar type regardless of its length or precision.
-fn completion_form_type(display: &str) -> String {
-    display
-        .split(" | ")
-        .map(|member| match member.split('(').next().unwrap_or(member) {
-            "string" => "String",
-            "decimal" => "Number",
-            "boolean" => "Boolean",
-            "date" | "time" | "dateTime" => "Date",
-            _ => member,
-        })
-        .collect::<Vec<_>>()
-        .join(" | ")
+/// Declared source of a managed form table row.
+#[derive(Debug, PartialEq, Eq)]
+pub enum FormRowSource {
+    DynamicList(MetadataAddress),
+    Tree(Vec<String>),
+    Collection(Vec<String>),
+    TabularSection {
+        owner: MetadataAddress,
+        name: String,
+    },
+    RecordSet(MetadataAddress),
+}
+
+fn form_row_source(
+    attribute: &unica_forms::facts::FormInfoAttribute,
+    section: Option<&str>,
+) -> Option<FormRowSource> {
+    if let Some(settings) = &attribute.dynamic_list {
+        if section.is_some() || settings.manual_query == Some(true) || !settings.limits.is_empty() {
+            return None;
+        }
+        return MetadataAddress::parse_logical(settings.main_table.as_deref()?)
+            .ok()
+            .map(FormRowSource::DynamicList);
+    }
+    let ty = attribute.completion_type.as_deref()?;
+    if matches!(ty, "ValueTree" | "ValueTable") && section.is_none() {
+        let fields = attribute
+            .columns
+            .iter()
+            .map(|c| &c.name)
+            .filter(|name| unica_metadata::identifier::is_1c_identifier(name))
+            .cloned()
+            .collect();
+        return Some(if ty == "ValueTree" {
+            FormRowSource::Tree(fields)
+        } else {
+            FormRowSource::Collection(fields)
+        });
+    }
+    let (family, object) = ty.split_once('.')?;
+    if !unica_metadata::identifier::is_1c_identifier(object) {
+        return None;
+    }
+    if let Some(section) = section {
+        let kind = family.strip_suffix("Object")?;
+        let (_, declaration) = unica_address::kinds::declared(kind)?;
+        if !declaration.child_order?.contains(&"TabularSection") {
+            return None;
+        }
+        let owner = MetadataAddress::parse_logical(&format!("{kind}.{object}")).ok()?;
+        return Some(FormRowSource::TabularSection {
+            owner,
+            name: section.to_owned(),
+        });
+    }
+    let kind = family.strip_suffix("RecordSet")?;
+    if unica_forms::events::MainAttributeKind::from_type_name(ty)
+        != unica_forms::events::MainAttributeKind::PersistentRecord
+    {
+        return None;
+    }
+    MetadataAddress::parse_logical(&format!("{kind}.{object}"))
+        .ok()
+        .map(FormRowSource::RecordSet)
 }
 
 fn form_event_projections(
@@ -54,61 +105,44 @@ impl<'a> LogicalViewReadAuthority<'a> {
         Ok(data
             .attributes
             .iter()
-            .map(|attribute| {
-                (
-                    attribute.name.clone(),
-                    attribute.type_name.as_deref().map(completion_form_type),
-                )
-            })
+            .map(|attribute| (attribute.name.clone(), attribute.completion_type.clone()))
             .collect())
     }
 
-    /// Metadata source of the automatic dynamic list displayed by the table.
+    /// Source of the current row of the named managed form table.
+    pub fn completion_row_source(
+        &self,
+        module: &QualifiedAddress,
+        table: &str,
+    ) -> Result<Option<FormRowSource>, ViewError> {
+        let data = self.completion_form_data(module)?;
+        let Some((attribute, section)) = data.bound_table_attribute(table) else {
+            return Ok(None);
+        };
+        if matches!(
+            attribute.completion_type.as_deref(),
+            Some("ValueTree" | "ValueTable")
+        ) && section.is_none()
+        {
+            if let Some(issue) = attribute.columns_issue {
+                return Err(ViewError::detailed(
+                    RefusalDetail::SourceUnreadable,
+                    issue.reason(),
+                ));
+            }
+        }
+        Ok(form_row_source(attribute, section))
+    }
+
     pub fn completion_list_source(
         &self,
         module: &QualifiedAddress,
         table: &str,
     ) -> Result<Option<MetadataAddress>, ViewError> {
-        let data = self.completion_form_data(module)?;
-        let table = table.to_lowercase();
-        let mut pending: Vec<_> = data.elements.iter().collect();
-        let mut matches = Vec::new();
-        while let Some(item) = pending.pop() {
-            if item.name.to_lowercase() == table {
-                matches.push(item);
-            }
-            pending.extend(&item.children);
-        }
-        let [item] = matches.as_slice() else {
-            return Ok(None);
-        };
-        if item.event_kind != Some(unica_forms::events::FormElementKind::Table) {
-            return Ok(None);
-        }
-        let Some(path) = &item.data_path else {
-            return Ok(None);
-        };
-        let path = path.to_lowercase();
-        let mut attributes = data
-            .attributes
-            .iter()
-            .filter(|attr| attr.name.to_lowercase() == path);
-        let Some(attribute) = attributes.next() else {
-            return Ok(None);
-        };
-        if attributes.next().is_some() {
-            return Ok(None);
-        }
-        let Some(settings) = &attribute.dynamic_list else {
-            return Ok(None);
-        };
-        if settings.manual_query == Some(true) || !settings.limits.is_empty() {
-            return Ok(None);
-        }
-        Ok(settings
-            .main_table
-            .as_deref()
-            .and_then(|table| MetadataAddress::parse_logical(table).ok()))
+        Ok(match self.completion_row_source(module, table)? {
+            Some(FormRowSource::DynamicList(target)) => Some(target),
+            _ => None,
+        })
     }
 
     pub(super) fn form_method_bindings(

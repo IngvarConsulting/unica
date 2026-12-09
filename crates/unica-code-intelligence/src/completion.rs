@@ -58,6 +58,12 @@ pub struct ObjectMembers {
     pub tabular_sections: Vec<(String, Vec<String>)>,
 }
 
+pub struct FormTableRow {
+    pub type_name: &'static str,
+    /// Field names with an optional second spelling for a platform field.
+    pub fields: Vec<(String, Option<String>)>,
+}
+
 pub struct FormAttributes {
     pub owner: String,
     pub attributes: Vec<(String, Option<String>)>,
@@ -218,8 +224,8 @@ pub trait CompletionSources {
     fn common_module_api(&self, _name: &str) -> Option<CommonModuleApi> {
         None
     }
-    fn dynamic_list_row_fields(&self, _table: &str) -> Vec<(String, Option<String>)> {
-        Vec::new()
+    fn form_table_row(&self, _table: &str) -> Option<FormTableRow> {
+        None
     }
 
     fn form_attributes(&self) -> Option<FormAttributes> {
@@ -366,6 +372,7 @@ fn completion_in(
             }
         }
     } else if let Some(chain) = &site.call_receiver {
+        completion_indexed_rows::add(parsed, offset, chain, sources, &mut items);
         completion_records::called_row_items(parsed, offset, chain, &mut items);
         if let Some(receiver) = typed_chain(parsed, offset, chain, sources, MAX_INFERENCE_DEPTH) {
             receiver.items(parsed, offset, sources, &mut items);
@@ -457,6 +464,7 @@ pub fn signature_help(
             &[ReceiverSegment {
                 name: qualifier.clone(),
                 call: false,
+                indices: 0,
             }],
             sources,
             MAX_INFERENCE_DEPTH,
@@ -898,6 +906,7 @@ fn parsed_hover_candidate(
         let root = ReceiverSegment {
             name: name.clone(),
             call: false,
+            indices: 0,
         };
         let type_offset = parsed
             .assignment_target_end(range.start)
@@ -1180,7 +1189,16 @@ fn members_of(
             && parsed.visible_assignment(offset, collection).is_none()
         {
             let preference = sources.platform_name_preference();
-            for (name, alias) in sources.dynamic_list_row_fields(table) {
+            let Some(row) = sources.form_table_row(table) else {
+                return;
+            };
+            if let Some(ty) = sources
+                .platform_catalog()
+                .and_then(|catalog| catalog.type_by_name(row.type_name))
+            {
+                platform_items(ty, None, sources, items);
+            }
+            for (name, alias) in row.fields {
                 if let Some(alias) = alias {
                     items.platform_pair(
                         (&name, &alias),
@@ -1205,6 +1223,7 @@ fn members_of(
             .map(|name| ReceiverSegment {
                 name: name.clone(),
                 call: false,
+                indices: 0,
             })
             .collect::<Vec<_>>()
     };
@@ -1215,6 +1234,11 @@ fn members_of(
         }
         return;
     };
+    if let Some((at, chain)) = parsed.visible_assigned_receiver(offset, single) {
+        if chain.iter().any(|segment| segment.indices != 0) {
+            completion_indexed_rows::add(parsed, at, &chain, sources, items);
+        }
+    }
     let assigned = parsed.visible_assignment(offset, single).is_some();
     let variable = assigned || has_variable_binding(parsed, offset, single);
     if let Some(kind) = manager_kind(single).filter(|_| !variable && !local_record) {
@@ -1265,6 +1289,9 @@ fn members_of(
 
 #[path = "construct_completion.rs"]
 mod construct_completion;
+
+#[path = "completion_indexed_rows.rs"]
+mod completion_indexed_rows;
 
 #[path = "completion_records.rs"]
 mod completion_records;
@@ -1331,6 +1358,18 @@ fn typed_chain<'a>(
         return None;
     }
     let catalog = sources.platform_catalog()?;
+    if let Some(index) = chain.iter().position(|part| part.indices > 0) {
+        let mut prefix = chain[..=index].to_vec();
+        let indices = std::mem::take(&mut prefix[index].indices);
+        let mut receiver = typed_chain(parsed, offset, &prefix, sources, depth)?;
+        receiver = receiver.indexed(catalog, indices)?;
+        for part in &chain[index + 1..] {
+            receiver = receiver
+                .follow(catalog, &part.name, part.call)?
+                .indexed(catalog, part.indices)?;
+        }
+        return Some(receiver);
+    }
     let (root, steps) = chain.split_first()?;
     let mut receiver = if root.call {
         if let Some(method) = find_method(&parsed.editor_symbols(), &root.name, false) {
@@ -1359,6 +1398,7 @@ fn typed_chain<'a>(
             let table = ReceiverSegment {
                 name: table.clone(),
                 call: false,
+                indices: 0,
             };
             let receiver = typed_chain(parsed, start, &[table], sources, depth)?;
             let [element] = receiver.ty.collection_element.as_slice() else {
@@ -1621,6 +1661,9 @@ impl ModuleReturnResolver<'_> {
         depth: usize,
     ) -> Option<String> {
         let depth = depth.checked_sub(1)?;
+        if chain.iter().any(|part| part.indices > 0) {
+            return None;
+        }
         let (first, rest) = chain.split_first()?;
         let mut module = if first.call {
             self.result(current, &first.name, false, depth)?

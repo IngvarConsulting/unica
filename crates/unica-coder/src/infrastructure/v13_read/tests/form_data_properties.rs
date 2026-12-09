@@ -45,6 +45,64 @@ fn completion_reads_main_composite_and_untyped_form_attributes() {
     );
 }
 
+#[test]
+fn completion_rows_use_the_attribute_bound_to_each_table() {
+    use crate::infrastructure::v13_read::FormRowSource;
+
+    let fixture = fixture(
+        r#"<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core"
+        xmlns:md="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:cfg="urn:foreign" xmlns:core="http://v8.1c.ru/8.1/data/core" version="2.20">
+      <ChildItems>
+        <Table name="Hierarchy" id="1"><DataPath>Tree</DataPath></Table>
+        <Table name="Grid" id="2"><DataPath>Doc.Lines</DataPath></Table>
+        <Table name="Prices" id="3"><DataPath>Records</DataPath></Table>
+        <Table name="Nested" id="4"><DataPath>Doc.Lines.Other</DataPath></Table>
+        <Table name="Untyped" id="5"><DataPath>Missing</DataPath></Table>
+        <Table name="Invalid" id="6"><DataPath>Records.Lines</DataPath></Table>
+        <Table name="Forged" id="7"><DataPath>Other.Lines</DataPath></Table>
+        <Table name="ForeignTree" id="9"><DataPath>ForeignTreeData</DataPath></Table>
+        <Table name="ForeignSet" id="10"><DataPath>ForeignSetData</DataPath></Table>
+        <Table name="Damaged" id="8"><DataPath>DamagedTree</DataPath></Table>
+      </ChildItems>
+      <Attributes>
+        <Attribute name="Tree" id="1"><Type><v8:Type>core:ValueTree</v8:Type></Type><Columns><Column name="Depth" id="1"/></Columns></Attribute>
+        <Attribute name="Doc" id="2"><Type><v8:Type>md:DocumentObject.Orders</v8:Type></Type></Attribute>
+        <Attribute name="Records" id="3"><Type><v8:Type>md:InformationRegisterRecordSet.Prices</v8:Type></Type></Attribute>
+        <Attribute name="Other" id="4"><Type><v8:Type>cfg:DocumentObject.Orders</v8:Type></Type></Attribute>
+        <Attribute name="ForeignTreeData" id="6"><Type><v8:Type>cfg:ValueTree</v8:Type></Type></Attribute>
+        <Attribute name="ForeignSetData" id="7"><Type><v8:Type>cfg:InformationRegisterRecordSet.Prices</v8:Type></Type></Attribute>
+        <Attribute name="DamagedTree" id="5"><Type><v8:Type>core:ValueTree</v8:Type></Type><Columns/><Columns/></Attribute>
+      </Attributes></Form>"#,
+    );
+    let module = super::QualifiedAddress::parse(&format!("{FORM}.Module.Form")).unwrap();
+    let authority = fixture.read_authority();
+    let attrs = authority.completion_form_attributes(&module).unwrap();
+    assert!(attrs.contains(&("Doc".into(), Some("DocumentObject.Orders".into()))));
+    assert!(attrs.contains(&("Other".into(), None)));
+    assert!(authority.completion_row_source(&module, "Damaged").is_err());
+    let row = |name| authority.completion_row_source(&module, name).unwrap();
+    assert_eq!(
+        row("hierarchy"),
+        Some(FormRowSource::Tree(vec!["Depth".to_owned()]))
+    );
+    assert!(
+        matches!(row("Grid"), Some(FormRowSource::TabularSection { owner, name }) if owner.as_str() == "Document.Orders" && name == "Lines")
+    );
+    assert!(
+        matches!(row("Prices"), Some(FormRowSource::RecordSet(owner)) if owner.as_str() == "InformationRegister.Prices")
+    );
+    for name in [
+        "Nested",
+        "Untyped",
+        "Invalid",
+        "Forged",
+        "ForeignTree",
+        "ForeignSet",
+    ] {
+        assert_eq!(row(name), None, "{name}");
+    }
+}
+
 fn detail(fixture: &RealReaderFixture, at: &str) -> Value {
     let reply = fixture.view_service().view(ViewRequest::new(at).unwrap());
     assert!(reply.ok, "{at}: {reply:?}");
