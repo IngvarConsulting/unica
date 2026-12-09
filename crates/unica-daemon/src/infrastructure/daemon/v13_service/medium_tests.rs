@@ -1816,7 +1816,7 @@ fn resolve_exact_tree_children_use_their_containing_xml() {
         "Catalog.Items.Attribute.Missing",
         "Catalog.Items.TabularSection.Missing.Attribute.Amount",
         "Catalog.Items.Form.Main.Item.Missing",
-        "Catalog.Items.Form.Main.Item.Value",
+        "Catalog.Items.Form.Main.Item.Value.Item.Inside",
         "Catalog.Items.Form.Main.Attribute.Missing",
         "CommonForm.Main.Item.Missing",
         "Catalog.Missing.Attribute.Value",

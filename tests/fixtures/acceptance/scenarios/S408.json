@@ -43,7 +43,7 @@
       "expect": [
         "refused"
       ],
-      "refusal": "bad_value: [ERROR] Target element 'Панель' is ambiguous",
+      "refusal": "conflict: form item \"Панель\" is ambiguous",
       "fileAssertions": [
         {
           "kind": "sha256",
