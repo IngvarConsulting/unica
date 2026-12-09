@@ -770,9 +770,9 @@ impl CompileTransaction {
         created: &[CreatedRetainedApplyDirectory],
         removed: &[super::retained_directory::PublishedDirectoryRemoval],
     ) -> Result<(), RetainedApplyValidationError> {
-        if self.reference_projections.is_none() {
+        let Some(bound) = &self.reference_projections else {
             return Ok(());
-        }
+        };
         let mut changes = Vec::new();
         let mut recoveries = Vec::new();
         for file in published.iter().filter(|file| file.source_participant) {
@@ -823,7 +823,45 @@ impl CompileTransaction {
         self.validate_reference_projections(ReferenceProjectionPhase::AfterPublication {
             changes: &changes,
             recoveries: &recoveries,
-        })
+        })?;
+        for change in published.iter().filter(|change| change.source_participant) {
+            let Some(file) = &change.published else {
+                continue;
+            };
+            let identity_error = |error| {
+                RetainedApplyValidationError::new(
+                    RetainedApplyValidationErrorKind::ContainmentIdentity,
+                    format!("a published source file changed identity: {error}"),
+                )
+            };
+            file.validate_named_identity().map_err(identity_error)?;
+            let observed = file.sha256_checked(|| {
+                staging_checkpoint(
+                    bound.deadline,
+                    &bound.cancellation,
+                    "reference postimage validation",
+                )
+            });
+            match observed {
+                Ok(actual) if Some(actual) == change.expected_postimage => {
+                    file.validate_named_identity().map_err(identity_error)?;
+                }
+                Err(CheckedReadError::Stopped(error)) => {
+                    return Err(retained_guard_validation_error(
+                        error,
+                        &change.relative_path,
+                        ApplyInputRole::ReferenceProjection,
+                    ));
+                }
+                _ => {
+                    return Err(RetainedApplyValidationError::new(
+                        RetainedApplyValidationErrorKind::ConcurrentRevision,
+                        "a published source file changed during reference validation",
+                    ))
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn bind_retained_namespaces(
@@ -1459,35 +1497,6 @@ impl CompileTransaction {
                 &removed_directories,
             )
             .map_err(retained_apply_validation_publication_error)?;
-            if self.reference_projections.is_some() {
-                for change in published.iter().filter(|change| change.source_participant) {
-                    if let Some(file) = &change.published {
-                        file.validate_named_identity().map_err(|error| {
-                            retained_apply_validation_publication_error(
-                                RetainedApplyValidationError::new(
-                                    RetainedApplyValidationErrorKind::ContainmentIdentity,
-                                    format!("a published source file changed identity: {error}"),
-                                ),
-                            )
-                        })?;
-                        let observed = file.sha256_checked(|| {
-                            final_gate.checkpoint("reference postimage validation")
-                        });
-                        match observed {
-                            Ok(actual)
-                                if Some(actual) == change.expected_postimage
-                                    && file.validate_named_identity().is_ok() => {}
-                            Err(CheckedReadError::Stopped(error)) => return Err(error),
-                            _ => return Err(retained_apply_validation_publication_error(
-                                RetainedApplyValidationError::new(
-                                    RetainedApplyValidationErrorKind::ConcurrentRevision,
-                                    "a published source file changed during reference validation",
-                                ),
-                            )),
-                        }
-                    }
-                }
-            }
             let mut report = CommitReport::default();
             finalize_retained_apply_recovery(&mut published, &mut report);
             Self::finalize_removed_directories(&removed_directories, &mut report);
