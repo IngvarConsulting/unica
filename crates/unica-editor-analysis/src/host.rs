@@ -252,6 +252,7 @@ impl LspHost for UnicaLspHost {
                 diagnostics: true,
                 completion: true,
                 signature_help: true,
+                document_symbol: true,
                 semantic_tokens: true,
                 text_document_content: true,
             },
@@ -422,6 +423,13 @@ impl LspHost for UnicaLspHost {
             V5LspCall::SignatureHelp { uri, position } => {
                 signature_answer(&session, &uri, position, context).unwrap_or_else(failed)
             }
+            V5LspCall::DocumentSymbol { uri } => {
+                let text = document_text(&read(&session), &uri, context);
+                match text {
+                    Ok(text) => crate::document_symbols::answer(&text, context),
+                    Err(error) => failed(error),
+                }
+            }
             V5LspCall::SemanticTokens { uri } => {
                 semantic_tokens_answer(&session, &uri, context).unwrap_or_else(failed)
             }
@@ -572,6 +580,7 @@ fn answer(
         | V5LspCall::Definition { .. }
         | V5LspCall::References { .. }
         | V5LspCall::Diagnostic { .. }
+        | V5LspCall::DocumentSymbol { .. }
         | V5LspCall::SemanticTokens { .. }
         | V5LspCall::SignatureHelp { .. }
         | V5LspCall::Completion { .. }
@@ -586,6 +595,7 @@ fn symbol_operation(call: &V5LspCall) -> Option<LspSymbolOperation> {
         V5LspCall::References { .. } => Some(LspSymbolOperation::References),
         V5LspCall::TextDocumentContent { .. }
         | V5LspCall::Diagnostic { .. }
+        | V5LspCall::DocumentSymbol { .. }
         | V5LspCall::SemanticTokens { .. }
         | V5LspCall::SignatureHelp { .. }
         | V5LspCall::Completion { .. }
@@ -663,6 +673,7 @@ fn symbol_answer(
         } => (uri, *position, *include_declaration),
         V5LspCall::TextDocumentContent { .. }
         | V5LspCall::Diagnostic { .. }
+        | V5LspCall::DocumentSymbol { .. }
         | V5LspCall::SemanticTokens { .. }
         | V5LspCall::SignatureHelp { .. }
         | V5LspCall::Completion { .. }

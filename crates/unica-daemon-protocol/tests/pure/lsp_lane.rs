@@ -33,6 +33,7 @@ impl LspHost for HeldHost {
             capabilities: V5LspCapabilities {
                 text_document_sync: crate::protocol_v5::lsp::V5LspTextSync::Full,
                 hover: true,
+                document_symbol: false,
                 semantic_tokens: false,
                 definition: false,
                 references: false,

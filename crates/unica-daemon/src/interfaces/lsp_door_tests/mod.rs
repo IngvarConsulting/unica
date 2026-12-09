@@ -628,6 +628,19 @@ fn the_product_service_serves_an_editor_folder_over_the_mcp_workspace_actor() {
     );
     let open = content(&mut editor);
     assert_eq!(open["text"], "Procedure Buffer() EndProcedure\n");
+    assert_eq!(capabilities["documentSymbolProvider"], true);
+    let symbols = editor.request(
+        "textDocument/documentSymbol",
+        json!({"textDocument":{"uri":module_uri}}),
+    );
+    assert_eq!(
+        symbols["result"],
+        json!([{
+            "name":"Buffer", "kind":6,
+            "selectionRange":{"start":{"line":0,"character":10},"end":{"line":0,"character":16}},
+            "range":{"start":{"line":0,"character":0},"end":{"line":0,"character":31}}
+        }])
+    );
     let semantic = editor.request(
         "textDocument/semanticTokens/full",
         json!({
@@ -682,6 +695,18 @@ fn the_product_service_serves_an_editor_folder_over_the_mcp_workspace_actor() {
         content(&mut editor)["text"],
         "Procedure Reopened() EndProcedure\n"
     );
+    editor.notify("textDocument/didChange", json!({
+        "textDocument":{"uri":module_uri,"version":4},
+        "contentChanges":[{"text":"#Region Api\nProcedure Run(Arg) Export\nEndProcedure\n#EndRegion"}]
+    }));
+    let outline = editor.request(
+        "textDocument/documentSymbol",
+        json!({"textDocument":{"uri":module_uri}}),
+    );
+    let method = &outline["result"][0]["children"][0];
+    assert_eq!(method["name"], "Run");
+    assert_eq!(method["detail"], "Экспорт");
+    assert_eq!(method["children"][0]["name"], "Arg");
     assert!(!editor.lost.load(Ordering::Acquire));
 }
 
@@ -1114,6 +1139,7 @@ impl LspHost for HeldHost {
                 diagnostics: true,
                 completion: true,
                 signature_help: true,
+                document_symbol: false,
                 semantic_tokens: false,
                 text_document_content: true,
             },
@@ -1252,6 +1278,9 @@ impl LspHost for HeldHost {
             V5LspCall::CompletionResolve { mut item } => {
                 item.documentation = Some("Описание.".into());
                 return V5LspOutcome::CompletionItem { item };
+            }
+            V5LspCall::DocumentSymbol { .. } => {
+                return V5LspOutcome::DocumentSymbols { symbols: vec![] }
             }
             V5LspCall::SemanticTokens { .. } => {
                 return V5LspOutcome::SemanticTokens { data: vec![] }

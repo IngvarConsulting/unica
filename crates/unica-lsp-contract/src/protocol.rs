@@ -156,6 +156,19 @@ pub struct V5LspRange {
     pub end: V5LspPosition,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct V5DocumentSymbol {
+    pub name: String,
+    pub kind: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub range: V5LspRange,
+    pub selection_range: V5LspRange,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<Self>,
+}
+
 /// Запрос редактора, на который ждут ответа.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "method", rename_all_fields = "camelCase", deny_unknown_fields)]
@@ -192,6 +205,8 @@ pub enum V5LspCall {
         uri: String,
         position: V5LspPosition,
     },
+    #[serde(rename = "textDocument/documentSymbol")]
+    DocumentSymbol { uri: String },
     #[serde(rename = "textDocument/semanticTokens/full")]
     SemanticTokens { uri: String },
     /// Описание элемента, который служба выдала в `Completion`.
@@ -217,6 +232,7 @@ impl V5LspCall {
             | Self::Diagnostic { uri }
             | Self::Completion { uri, .. }
             | Self::SignatureHelp { uri, .. }
+            | Self::DocumentSymbol { uri }
             | Self::SemanticTokens { uri }
             | Self::TextDocumentContent { uri } => Some(uri),
             Self::CompletionResolve { item } => item.data.as_ref().map(|data| data.uri.as_str()),
@@ -354,6 +370,8 @@ pub struct V5LspCapabilities {
     pub signature_help: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub semantic_tokens: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub document_symbol: bool,
     /// `workspace/textDocumentContent` для адресов `unica://`.
     pub text_document_content: bool,
 }
@@ -371,6 +389,7 @@ impl V5LspCapabilities {
         diagnostics: false,
         completion: false,
         signature_help: false,
+        document_symbol: false,
         semantic_tokens: false,
         text_document_content: false,
     };
@@ -641,6 +660,9 @@ pub enum V5LspOutcome {
     /// Сигнатура вызова у курсора; None означает, что вызов не разрешён.
     SignatureHelp {
         signature: Option<V5LspSignature>,
+    },
+    DocumentSymbols {
+        symbols: Vec<V5DocumentSymbol>,
     },
     /// Full semantic token list in LSP relative encoding.
     SemanticTokens {
