@@ -663,7 +663,8 @@ impl CanonicalV13ReadService {
             page_matches.push(item.clone());
         }
         let consumed = page_matches.len();
-        let more = matches.len() > consumed || (binding.mode == "names.contains" && consumed == limit);
+        let more =
+            matches.len() > consumed || (binding.mode == "names.contains" && consumed == limit);
         let stopped_by = if !more {
             "complete"
         } else if byte_stop {
