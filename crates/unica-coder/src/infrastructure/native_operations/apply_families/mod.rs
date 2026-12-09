@@ -1766,7 +1766,7 @@ pub(crate) fn staged_form_item_role(
 ) -> Option<unica_forms::FormItemRole> {
     use unica_address::address::NodeKind;
     let segments = item.segments();
-    if segments.len() < 3
+    if segments.len() != 3
         || segments[1].kind() != NodeKind::Form
         || !segments[2..]
             .iter()
@@ -1784,8 +1784,10 @@ pub(crate) fn staged_form_item_role(
         .iter()
         .filter_map(|segment| segment.name().map(str::to_string))
         .collect::<Vec<_>>();
-    unica_forms_designer::planner::form_item_at(&items, &chain)
-        .map(|element| unica_forms::FormItemRole::from_tag(&element.tag))
+    unica_forms::facts::find_form_item(&items, chain.first()?)
+        .ok()
+        .flatten()
+        .map(|(element, _)| unica_forms::FormItemRole::from_tag(&element.tag))
 }
 
 /// Form facts for the same admission predicate used by the published dictionary.
@@ -2009,7 +2011,12 @@ pub fn staged_node_existence(
                 .iter()
                 .filter_map(|segment| segment.name().map(str::to_string))
                 .collect::<Vec<_>>();
-            Some(unica_forms_designer::planner::form_item_at(&items, &chain).is_some())
+            if chain.len() != 1 {
+                return None;
+            }
+            unica_forms::facts::find_form_item(&items, &chain[0])
+                .ok()
+                .map(|item| item.is_some())
         }
         _ => None,
     }

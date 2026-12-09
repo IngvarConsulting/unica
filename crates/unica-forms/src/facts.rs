@@ -632,3 +632,36 @@ impl FormTypeNodeKind {
         }
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AmbiguousFormItem;
+
+/// Find a form member by its case-insensitive name, retaining its source path.
+/// An ambiguous name is never resolved to the first match.
+pub fn find_form_item<'a>(
+    elements: &'a [FormInfoElement],
+    name: &str,
+) -> Result<Option<(&'a FormInfoElement, Vec<String>)>, AmbiguousFormItem> {
+    fn find<'a>(
+        elements: &'a [FormInfoElement],
+        key: &str,
+        path: &mut Vec<String>,
+        found: &mut Option<(&'a FormInfoElement, Vec<String>)>,
+    ) -> Result<(), AmbiguousFormItem> {
+        for element in elements {
+            path.push(element.name.clone());
+            if element.name.to_lowercase() == key {
+                if found.is_some() {
+                    return Err(AmbiguousFormItem);
+                }
+                *found = Some((element, path.clone()));
+            }
+            find(&element.children, key, path, found)?;
+            path.pop();
+        }
+        Ok(())
+    }
+    let mut found = None;
+    find(elements, &name.to_lowercase(), &mut Vec::new(), &mut found)?;
+    Ok(found)
+}

@@ -10966,7 +10966,7 @@ fn canonical_html_field_creation_binding_and_neighbor_edit_preserve_form_contrac
         assert_eq!(plan_hash, &published.data.as_ref().unwrap()["planHash"]);
     };
     let at = "main:Document.Order.Form.Main";
-    let item_at = "main:Document.Order.Form.Main.Item.Content.Item.Html";
+    let item_at = "main:Document.Order.Form.Main.Item.Html";
     apply_pair(
         "main:Document.Order",
         serde_json::json!([{"op": "form.add", "args": {

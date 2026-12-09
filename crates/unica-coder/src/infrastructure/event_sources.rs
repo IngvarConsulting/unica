@@ -33,6 +33,7 @@ pub(crate) struct PropertyEventSource {
     pub(crate) module_relative: PathBuf,
     pub(crate) module_at: QualifiedAddress,
     pub(crate) owner_chain: Vec<PropertyEventOwner>,
+    pub(crate) item_path: Vec<String>,
     pub(crate) descriptor_requirements: Vec<PathBuf>,
     pub(crate) owner_evidence: EventOwnerEvidencePlan,
     /// Профиль линии набора, в котором найден источник события: по нему
@@ -195,11 +196,7 @@ fn resolve_property_event_source(
     }];
     match tail {
         [] => {}
-        items
-            if items
-                .iter()
-                .all(|item| item.kind() == NodeKind::Item && item.name().is_some()) =>
-        {
+        items @ [item] if item.kind() == NodeKind::Item && item.name().is_some() => {
             for index in 0..items.len() {
                 owner_chain.push(PropertyEventOwner {
                     kind: PropertyEventOwnerKind::UnresolvedItem,
@@ -241,6 +238,7 @@ fn resolve_property_event_source(
         module_relative,
         module_at,
         owner_chain,
+        item_path: Vec::new(),
         descriptor_requirements,
         owner_evidence,
         platform: profile,

@@ -108,7 +108,7 @@
     {
       "tool": "unica.resolve",
       "args": {
-        "at": "main:Catalog.Items.Form.Main.Item.Group.Item.Inside"
+        "at": "main:Catalog.Items.Form.Main.Item.Inside"
       },
       "expect": [
         "ok"
@@ -116,7 +116,7 @@
       "assertions": [
         {
           "pointer": "/data/at",
-          "eq": "main:Catalog.Items.Form.Main.Item.Group.Item.Inside"
+          "eq": "main:Catalog.Items.Form.Main.Item.Inside"
         },
         {
           "pointer": "/data/kind",
@@ -284,7 +284,7 @@
       "expect": [
         "refused"
       ],
-      "refusal": "not_found: form Item `Missing` was not found",
+      "refusal": "not_found: read the form element directly under Form.Item by name",
       "assertions": [
         {
           "pointer": "/diagnostics/0/code",

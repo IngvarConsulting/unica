@@ -808,7 +808,7 @@ mod tests {
 
         let column = FormEventBindingInput::property(
             FormBindingOwner::Column(FormElementKind::CheckBoxField),
-            "main:CommonForm.Тест.Item.Таблица.Item.Пометка.Event.OnChange",
+            "main:CommonForm.Тест.Item.Пометка.Event.OnChange",
             "OnChange",
             "ПометкаПриИзменении",
             None,
@@ -1615,7 +1615,7 @@ mod tests {
             ),
             FormEventBindingInput::property(
                 FormBindingOwner::Column(FormElementKind::InputField),
-                "main:Document.Заказ.Form.ФормаДокумента.Item.Товары.Item.Количество.Event.OnChange",
+                "main:Document.Заказ.Form.ФормаДокумента.Item.Количество.Event.OnChange",
                 "OnChange",
                 "ОбщийОбработчик",
                 Some("After"),

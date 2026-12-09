@@ -8,6 +8,7 @@ use unica_address::address::{AddressSegment, NodeKind, QualifiedAddress};
 use unica_refusal::RefusalCode;
 
 mod data_properties;
+mod flat_items;
 mod item_properties;
 
 /// Скаляры корня формы в его `props`.
@@ -132,6 +133,12 @@ pub(super) fn project_form(
     {
         return super::form_settings::project(address, payload, suffix);
     }
+    if suffix
+        .first()
+        .is_some_and(|part| part.kind() == NodeKind::Item)
+    {
+        return flat_items::project(address, payload, suffix, semantic_events);
+    }
     if let Some(events) = semantic_events.filter(|_| {
         suffix
             .last()
@@ -187,6 +194,10 @@ pub(super) fn project_form(
                             BranchRef::new(format!("{}.{}", address, kind.as_str()), count)
                         });
                     }
+                }
+                if kind == NodeKind::Item {
+                    let count = flat_items::count(payload);
+                    return (count > 0).then(|| BranchRef::new(format!("{address}.Item"), count));
                 }
                 let values = form_child_values(payload, kind)?;
                 let count = values.as_array().map_or(0, Vec::len);
@@ -405,7 +416,21 @@ fn form_node(
     item: &Value,
     semantic_events: Option<&[EventProjection]>,
 ) -> NodeView {
+    form_node_with_layout(address, kind, item, semantic_events, None)
+}
+
+fn form_node_with_layout(
+    address: &QualifiedAddress,
+    kind: NodeKind,
+    item: &Value,
+    semantic_events: Option<&[EventProjection]>,
+    layout: Option<(&str, usize)>,
+) -> NodeView {
     let mut props = node_props(kind, item);
+    if let Some((parent_at, order)) = layout {
+        props.insert("parentAt".to_owned(), Value::from(parent_at));
+        props.insert("order".to_owned(), Value::from(order));
+    }
     let mut limits = dropped_by_size(item, &props, address, |probe| node_props(kind, probe));
     if let Some(issue) = columns_issue(item) {
         limits.push(issue.reason().to_owned());
@@ -506,6 +531,7 @@ fn form_node(
     )
     .with_additional_limits(limits);
     let branch_kinds: &[NodeKind] = match kind {
+        NodeKind::Item if layout.is_some() => &[NodeKind::Event],
         NodeKind::Item => &[NodeKind::Item, NodeKind::Event],
         NodeKind::Attribute => &[NodeKind::Column, NodeKind::AdditionalColumns],
         NodeKind::AdditionalColumns => &[NodeKind::Column],

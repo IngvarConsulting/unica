@@ -876,7 +876,7 @@ fn find_walks_every_real_addressable_reader_family_without_parallel_xml_semantic
         "main:Catalog.Items.TabularSection.Lines.Attribute.Quantity",
         "main:Report.ParityReport.Form.MainForm",
         "main:Report.ParityReport.Template.MainSchema",
-        "main:Report.ParityReport.Form.MainForm.Item.Goods.Item.Quantity.Event.OnChange",
+        "main:Report.ParityReport.Form.MainForm.Item.Quantity.Event.OnChange",
         "main:Report.ParityReport.Form.MainForm.Event.OnOpen",
         "main:Role.SalesReader.Right.Catalog_Products.RLS.View",
         "main:Subsystem.Sales.Interface",

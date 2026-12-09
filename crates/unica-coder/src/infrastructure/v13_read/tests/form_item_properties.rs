@@ -5,7 +5,7 @@ use unica_workspace::test_support::tree_snapshot;
 const XML: &str = include_str!("../../../../../../tests/fixtures/acceptance/workspace-form-item-observed-properties/src/Catalogs/Items/Forms/Main/Ext/Form.xml");
 const FORM: &str = "main:Report.ParityReport.Form.MainForm";
 const FORM_PATH: &str = "Reports/ParityReport/Forms/MainForm/Ext/Form.xml";
-const PRICE: &str = "main:Report.ParityReport.Form.MainForm.Item.Layout.Item.Price";
+const PRICE: &str = "main:Report.ParityReport.Form.MainForm.Item.Price";
 
 fn fixture(xml: &str) -> RealReaderFixture {
     let fixture = RealReaderFixture::new();
@@ -34,11 +34,11 @@ fn form_item_properties_follow_declared_kinds_and_remain_consistent_across_pages
         let result = service.view(page);
         assert!(result.ok, "{result:?}");
         let data = result.data.unwrap();
-        assert_eq!(data["total"], 11);
+        assert_eq!(data["total"], 16);
         collected.extend(data["items"].as_array().unwrap().iter().cloned());
         next = result.cursor.map(|cursor| request().with_cursor(cursor));
     }
-    assert_eq!(collected.len(), 11);
+    assert_eq!(collected.len(), 16);
     for item in collected {
         let node = read(&fixture, item["at"].as_str().unwrap());
         assert_eq!(node["props"], item["props"]);
@@ -98,7 +98,7 @@ fn form_item_properties_confirm_namespaces_and_keep_damage_local() {
     assert!(node["limits"]
         .to_string()
         .contains("DropListWidth is unreadable"));
-    let damaged = read(&fixture, &format!("{FORM}.Item.Layout.Item.Damaged"));
+    let damaged = read(&fixture, &format!("{FORM}.Item.Damaged"));
     assert!(damaged["props"].get("MinValue").is_none());
     assert!(damaged["props"].get("ChoiceHistoryOnInput").is_none());
     assert_eq!(
@@ -127,10 +127,10 @@ fn form_item_properties_do_not_read_foreign_or_nilled_element_owners() {
              </InputField>
            </alien:ChildItems></UsualGroup>
            <UsualGroup name="Mixed" id="104"><ChildItems>text
-             <InputField name="Child" id="105"><SpinButton>true</SpinButton></InputField>
+             <InputField name="MixedChild" id="105"><SpinButton>true</SpinButton></InputField>
            </ChildItems></UsualGroup>
            <UsualGroup name="Duplicate" id="106"><ChildItems>
-             <InputField name="Child" id="107"><SpinButton>true</SpinButton></InputField>
+             <InputField name="DuplicateChild" id="107"><SpinButton>true</SpinButton></InputField>
            </ChildItems><ChildItems/></UsualGroup>
            <InputField name="NilFlag" id="108"><SpinButton xsi:nil="true"/><Width>0</Width></InputField>
            <InputField name="ExplicitStretch" id="109"><VerticalStretch>false</VerticalStretch></InputField>
@@ -150,14 +150,14 @@ fn form_item_properties_do_not_read_foreign_or_nilled_element_owners() {
     assert!(nilled["limits"]
         .to_string()
         .contains("nil or malformed owner"));
-    let foreign = read(&fixture, &format!("{FORM}.Item.Foreign.Item.Intruder"));
+    let foreign = read(&fixture, &format!("{FORM}.Item.Intruder"));
     assert!(foreign["props"].get("SpinButton").is_none());
     assert!(foreign["props"].get("tooltip").is_none());
     for (owner, reason) in [
-        ("Mixed", "mixed text in ChildItems"),
-        ("Duplicate", "duplicate ChildItems"),
+        ("MixedChild", "mixed text in ChildItems"),
+        ("DuplicateChild", "duplicate ChildItems"),
     ] {
-        let child = read(&fixture, &format!("{FORM}.Item.{owner}.Item.Child"));
+        let child = read(&fixture, &format!("{FORM}.Item.{owner}"));
         assert!(child["props"].get("SpinButton").is_none());
         assert!(child["limits"].to_string().contains(reason));
     }
