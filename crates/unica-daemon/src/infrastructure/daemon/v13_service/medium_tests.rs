@@ -17,6 +17,9 @@ use unica_code_intelligence::model::ProviderSearchSection;
 use unica_code_intelligence::model::SearchOrdering;
 use unica_code_intelligence::model::SearchRanking;
 use unica_code_intelligence::model::SearchRequest;
+use unica_diagnostics::bsl_check::{
+    bsl_check_verdict, has_complete_check_evidence, BslCheckVerdict,
+};
 use unica_navigation::result_store::SearchCursorBinding;
 use unica_source_contract::workspace::ResolvedSourceRoot;
 use unica_source_contract::workspace::WorkspaceContext;
@@ -455,11 +458,11 @@ fn bsl_check_never_calls_a_truncated_analyzer_result_complete() {
         truncated: Some(true),
         items: Vec::new(),
     };
-    assert!(!super::bsl_result_proves_full_verdict(&result));
+    assert!(!has_complete_check_evidence(&result));
     result.truncated = Some(false);
     result.items_total = Some(0);
     result.items_returned = Some(0);
-    assert!(super::bsl_result_proves_full_verdict(&result));
+    assert!(has_complete_check_evidence(&result));
 }
 
 /// `check` модуля под базовой линией: доказанный фильтр — полный
@@ -518,8 +521,8 @@ fn bsl_check_passes_under_a_proven_baseline_and_names_a_broken_one() {
     };
 
     let filtered = result(true, None);
-    assert!(super::bsl_result_proves_full_verdict(&filtered));
-    assert!(super::bsl_findings_passed(&filtered.items));
+    assert!(has_complete_check_evidence(&filtered));
+    assert_eq!(bsl_check_verdict(&filtered, &[]), BslCheckVerdict::Passed);
     assert_eq!(
         super::bsl_suppression_facts(&filtered),
         vec![serde_json::json!({
@@ -533,7 +536,7 @@ fn bsl_check_passes_under_a_proven_baseline_and_names_a_broken_one() {
         .push(DiagnosticSuppression::Authors {
             count: std::num::NonZeroUsize::new(3).unwrap(),
         });
-    assert!(super::bsl_result_proves_full_verdict(&combined));
+    assert!(has_complete_check_evidence(&combined));
     assert_eq!(
         super::bsl_suppression_facts(&combined),
         vec![
@@ -555,7 +558,7 @@ fn bsl_check_passes_under_a_proven_baseline_and_names_a_broken_one() {
                 message:"CLI author filtering is configured; this analyzer does not report which findings it hid".to_string(),retryable:false,
             },
         });
-    assert!(!super::bsl_result_proves_full_verdict(&combined));
+    assert!(!has_complete_check_evidence(&combined));
     assert_eq!(super::bsl_incomplete_message(&combined),
             "BSL analysis did not complete, so the module is unproven: CLI author filtering is configured; this analyzer does not report which findings it hid");
 
@@ -566,7 +569,7 @@ fn bsl_check_passes_under_a_proven_baseline_and_names_a_broken_one() {
             detail: Some("baseline schema 7 is newer".to_string()),
         }),
     );
-    assert!(!super::bsl_result_proves_full_verdict(&broken));
+    assert!(!has_complete_check_evidence(&broken));
     assert_eq!(
         super::bsl_incomplete_message(&broken),
         "BSL analysis did not complete, so the module is unproven: \
@@ -640,7 +643,7 @@ fn bsl_check_preserves_only_canonical_jsonl_failure_recovery() {
         MISSING_START_MESSAGE.to_string(),
     ] {
         let failed = result("diagnostics_invalid", safe.clone());
-        assert!(!super::bsl_result_proves_full_verdict(&failed));
+        assert!(!has_complete_check_evidence(&failed));
         assert_eq!(
             super::bsl_incomplete_message(&failed),
             format!("{}: {safe}", super::BSL_INCOMPLETE_MESSAGE)
@@ -760,7 +763,7 @@ fn bsl_check_names_why_the_engine_gave_no_result_and_how_to_recover() {
         ),
     ] {
         let result = failed(code);
-        assert!(!super::bsl_result_proves_full_verdict(&result));
+        assert!(!has_complete_check_evidence(&result));
         let message = super::bsl_incomplete_message(&result);
         assert!(
             message.starts_with(&format!(
@@ -826,10 +829,34 @@ fn bsl_check_sees_an_error_after_two_hundred_warnings() {
         message: "finding".to_string(),
         tags: Vec::new(),
     };
-    let mut items = vec![finding(DiagnosticSeverity::Warning); 200];
-    assert!(super::bsl_findings_passed(&items));
-    items.push(finding(DiagnosticSeverity::Error));
-    assert!(!super::bsl_findings_passed(&items));
+
+    use unica_diagnostics::model::{
+        DiagnosticAction, DiagnosticResult, DiagnosticResultState, DiagnosticSelection,
+    };
+    let mut result = DiagnosticResult {
+        ok: true,
+        action: DiagnosticAction::Analyze,
+        selection: DiagnosticSelection {
+            source_set: "main".into(),
+            metadata_path: None,
+            target_kind: Some(TargetKind::Module),
+            providers: vec!["bsl-language-server"],
+            filter: None,
+            limit: None,
+        },
+        state: DiagnosticResultState::Completed,
+        complete: true,
+        providers: vec![],
+        items_total: Some(200),
+        items_returned: Some(200),
+        truncated: Some(false),
+        items: vec![finding(DiagnosticSeverity::Warning); 200],
+    };
+    assert_eq!(bsl_check_verdict(&result, &[]), BslCheckVerdict::Passed);
+    result.items.push(finding(DiagnosticSeverity::Error));
+    result.items_total = Some(201);
+    result.items_returned = Some(201);
+    assert_eq!(bsl_check_verdict(&result, &[]), BslCheckVerdict::Failed);
 }
 
 struct SectionSearchProvider {

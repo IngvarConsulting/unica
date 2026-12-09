@@ -1406,53 +1406,56 @@ fn run_bsl_diagnostics(
             .map(|scope| (scope, source.deadline())),
     ) {
         Ok(result) => {
-            // Провайдер, который не отработал, не доказывает чистоту кода.
-            // Пустой список находок при незавершённом прогоне выглядел бы как
-            // «проверено и чисто» — худшее направление ошибки для инструмента
-            // проверки.
-            if !bsl_result_proves_full_verdict(&result) {
-                // Движок не доставлен, не прошёл проверку поставки или не
-                // запустился — поставщика нет, и отказ тот же, что на всех
-                // маршрутах: поля движка в `data` (#549). Решает тип
-                // резолвера, а не текст поставщика.
-                if analyzer_engine && bsl_provider_absent(&result) {
-                    if let Some(refusal) = bsl_engine_refusal(
-                        &context.cwd,
-                        &result,
-                        Some(address.to_string()),
-                        cancellation,
-                    ) {
-                        return Err(Box::new(refusal));
+            use unica_diagnostics::bsl_check::{
+                bsl_check_verdict, has_complete_check_evidence, BslCheckVerdict,
+            };
+            let structure = if has_complete_check_evidence(&result) {
+                bsl_structure_findings(&mapping, address, cancellation)?
+            } else {
+                Vec::new()
+            };
+            let passed = match bsl_check_verdict(&result, &structure) {
+                BslCheckVerdict::Passed => true,
+                BslCheckVerdict::Failed => false,
+                BslCheckVerdict::Incomplete => {
+                    // Движок не доставлен, не прошёл проверку поставки или не
+                    // запустился — поставщика нет, и отказ тот же, что на всех
+                    // маршрутах: поля движка в `data` (#549). Решает тип
+                    // резолвера, а не текст поставщика.
+                    if analyzer_engine && bsl_provider_absent(&result) {
+                        if let Some(refusal) = bsl_engine_refusal(
+                            &context.cwd,
+                            &result,
+                            Some(address.to_string()),
+                            cancellation,
+                        ) {
+                            return Err(Box::new(refusal));
+                        }
                     }
-                }
-                // Прогон, который начался и не завершился, отвечает
-                // умолчанием кода. В обоих случаях сообщение называет
-                // причину и действие восстановления (#1338).
-                let message = bsl_incomplete_message(&result);
-                if bsl_provider_absent(&result) {
-                    return Err(Box::new(error_result_detailed(
+                    // Прогон, который начался и не завершился, отвечает
+                    // умолчанием кода. В обоих случаях сообщение называет
+                    // причину и действие восстановления (#1338).
+                    let message = bsl_incomplete_message(&result);
+                    if bsl_provider_absent(&result) {
+                        return Err(Box::new(error_result_detailed(
+                            Some(address.to_string()),
+                            RefusalDetail::ProviderAbsent,
+                            message,
+                        )));
+                    }
+                    return Err(Box::new(error_result(
                         Some(address.to_string()),
-                        RefusalDetail::ProviderAbsent,
+                        RefusalCode::ProviderUnavailable,
                         message,
                     )));
                 }
-                return Err(Box::new(error_result(
-                    Some(address.to_string()),
-                    RefusalCode::ProviderUnavailable,
-                    message,
-                )));
-            }
-            let structure = bsl_structure_findings(&mapping, address, cancellation)?;
+            };
             let findings: Vec<Value> = result
                 .items
                 .iter()
                 .chain(&structure)
                 .map(|item| serde_json::to_value(item).expect("diagnostic items serialize"))
                 .collect();
-            // Провалом считается ошибка, а не всякая пометка: подсказка по
-            // стилю не ломает модуль, и остальные валидаторы поверхности
-            // судят так же.
-            let passed = bsl_findings_passed(&result.items) && bsl_findings_passed(&structure);
             Ok(Some(CheckStepVerdict {
                 passed,
                 diagnostics: findings,
@@ -1800,16 +1803,6 @@ fn bsl_structure_findings(
         .collect())
 }
 
-fn bsl_result_proves_full_verdict(result: &unica_diagnostics::model::DiagnosticResult) -> bool {
-    use unica_diagnostics::model::DiagnosticResultState;
-    result.ok
-        && result.state == DiagnosticResultState::Completed
-        && result.complete
-        && result.truncated == Some(false)
-        && result.items_total == Some(result.items.len())
-        && result.items_returned == Some(result.items.len())
-}
-
 /// Итог одного валидатора `check`: вердикт, находки и фильтры, которые
 /// пользователь настроил и поставщик применил до ответа.
 struct CheckStepVerdict {
@@ -1968,20 +1961,6 @@ fn bsl_suppression_facts(result: &unica_diagnostics::model::DiagnosticResult) ->
             })
         })
         .collect()
-}
-
-fn bsl_findings_passed(items: &[unica_diagnostics::model::DiagnosticItem]) -> bool {
-    use unica_diagnostics::model::DiagnosticItem;
-    use unica_diagnostics::model::DiagnosticSeverity;
-    !items.iter().any(|item| {
-        matches!(
-            item,
-            DiagnosticItem::Diagnostic {
-                severity: DiagnosticSeverity::Error,
-                ..
-            } | DiagnosticItem::ResourceFailure { .. }
-        )
-    })
 }
 
 /// Internal check evidence only: it never becomes a public `view` response.
