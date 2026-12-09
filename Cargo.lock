@@ -3723,6 +3723,7 @@ dependencies = [
  "unica-xml-format",
  "unsafe-libyaml",
  "uuid",
+ "xml",
 ]
 
 [[package]]
