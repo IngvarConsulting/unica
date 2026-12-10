@@ -895,6 +895,72 @@ fn form_client_method_completion_includes_callable_server_method() {
 }
 
 #[test]
+fn hover_distinguishes_form_compilation_directives_and_excluded_declarations() {
+    let workspace = catalog_workspace();
+    let forms = completion_form(&workspace);
+    let source = concat!(
+        "// Разрешённый вызов.\n",
+        "&НаСервере\nПроцедура СКонтекстом()\nКонецПроцедуры\n",
+        "&НаСервереБезКонтекста\nПроцедура БезКонтекста()\nКонецПроцедуры\n",
+        "#Если Сервер И Не Сервер Тогда\nПроцедура Исключена()\nКонецПроцедуры\n#КонецЕсли\n",
+        "Процедура Неизвестно()\nКонецПроцедуры\n",
+        "&НаКлиенте\nПроцедура Проверить()\n    СКонтекстом();\n    БезКонтекста();\nКонецПроцедуры\n",
+        "#Если Клиент Тогда\n// Клиентская ветка.\nПроцедура Ветка(Первый)\nКонецПроцедуры\n",
+        "#Иначе\n// Серверная ветка.\nПроцедура Ветка(Второй)\nКонецПроцедуры\n#КонецЕсли\n",
+        "&НаСервере\nПроцедура ВызовИзВетки()\n    Ветка(1);\nКонецПроцедуры\n",
+    );
+    std::fs::write(forms.join("Card/Ext/Form/Module.bsl"), source).unwrap();
+    let uri = "unica://work/main/Catalog.Items.Form.Card.Module.Form.Body";
+    let state = workspace.path().join(".unica-test-state");
+    std::fs::create_dir_all(&state).unwrap();
+    let _teardown = Teardown(state.clone());
+    let mut editor = Frontend::start(workspace.path(), &state, &["lsp"]);
+    editor.lsp_request(1, "initialize", initialize_params(workspace.path()));
+    editor.lsp_send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}));
+    editor.lsp_send(json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"languageId":"bsl","version":1,"text":source}}}));
+    for (line, character, expected) in [
+        (
+            15,
+            6,
+            vec![
+                "`&НаСервере`",
+                "Разрешённый вызов.",
+                "Серверный вызов: доступен",
+            ],
+        ),
+        (
+            16,
+            6,
+            vec!["`&НаСервереБезКонтекста`", "Серверный вызов: доступен"],
+        ),
+        (8, 12, vec!["Исключена()", "объявление исключено"]),
+        (
+            11,
+            12,
+            vec!["Неизвестно()", "Контексты компиляции: неизвестны"],
+        ),
+        (20, 12, vec!["Ветка(Первый)", "Клиентская ветка."]),
+        (24, 12, vec!["Ветка(Второй)", "Серверная ветка."]),
+        (29, 6, vec!["Ветка(Второй)", "Серверная ветка."]),
+    ] {
+        let reply = editor.lsp_request(
+            2 + line as u64,
+            "textDocument/hover",
+            json!({"textDocument":{"uri":uri},"position":{"line":line,"character":character}}),
+        );
+        let hover = reply["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or_default();
+        for expected in expected {
+            assert!(hover.contains(expected), "{reply}");
+        }
+    }
+    editor.lsp_request(40, "shutdown", Value::Null);
+    editor.lsp_send(json!({"jsonrpc":"2.0","method":"exit"}));
+    assert_eq!(editor.wait(), Some(0));
+}
+
+#[test]
 fn completion_keeps_methods_in_both_branches_of_unknown_flag() {
     assert_form_method_completion(
         "#Если ФлагРасширения Тогда
@@ -1011,7 +1077,35 @@ fn common_module_export_from_client_form_respects_server_call_when_known() {
             "{statement}: {items:?}"
         );
     }
-    editor.lsp_request(11, "shutdown", Value::Null);
+    for (line, context, status) in [
+        (2, "Сервер", "доступен из текущего контекста"),
+        (3, "Сервер", "запрещён настройками общего модуля"),
+        (4, "неизвестны", "настройка общего модуля неизвестна"),
+        (
+            9,
+            "Сервер",
+            "запрещён настройками общего модуля. Прямой вызов доступен",
+        ),
+    ] {
+        let statement = marked.lines().nth(line).unwrap();
+        let character = statement.split_once('¦').unwrap().0.encode_utf16().count();
+        let reply = editor.lsp_request(
+            20 + line as u64,
+            "textDocument/hover",
+            json!({"textDocument":{"uri":uri},"position":{"line":line,"character":character}}),
+        );
+        let hover = reply["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or_default();
+        for expected in [
+            "FindPublic() Экспорт",
+            &format!("Контексты компиляции: {context}"),
+            &format!("Серверный вызов: {status}"),
+        ] {
+            assert!(hover.contains(expected), "{reply}");
+        }
+    }
+    editor.lsp_request(30, "shutdown", Value::Null);
     editor.lsp_send(json!({"jsonrpc":"2.0","method":"exit"}));
     assert_eq!(editor.wait(), Some(0));
 }

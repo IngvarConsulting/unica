@@ -1024,8 +1024,12 @@ fn constructor_signature_help_preserves_bilingual_overloads_and_selects_by_argum
             ScriptVariant::English => ("Structure", "Fill"),
         };
         let offset = source.find(owner).unwrap() + 1;
-        let (HoverSubject::Method { doc, owner: found }, _) =
-            hover_subject(source, offset, &sources).unwrap()
+        let (
+            HoverSubject::Method {
+                doc, owner: found, ..
+            },
+            _,
+        ) = hover_subject(source, offset, &sources).unwrap()
         else {
             panic!("expected the platform constructor");
         };

@@ -1076,6 +1076,7 @@ fn manager_hover(
         HoverSubject::Method {
             doc: documented_method(exported, sources.display_language()),
             owner: Some(format!("{kind}.{declared}.Module.Manager")),
+            compilation: None,
         },
         range.clone(),
     ))
@@ -1085,6 +1086,7 @@ pub enum HoverSubject {
     Method {
         doc: MemberDocumentation,
         owner: Option<String>,
+        compilation: Option<String>,
     },
     Keyword {
         syntax: &'static str,
@@ -1138,31 +1140,40 @@ pub fn hover_subject(
                             description: None,
                         },
                         owner: Some(item.label),
+                        compilation: None,
                     },
                     range,
                 ));
             }
         }
     }
-    if let Some(doc) = item
-        .method
-        .as_ref()
-        .and_then(|method| local_return_documentation(&parsed, method, sources))
-    {
-        return Some((HoverSubject::Method { doc, owner: None }, range));
+    if let Some(method) = item.method.as_ref() {
+        if let Some((doc, compilation)) =
+            local_return_documentation(&parsed, offset, method, sources)
+        {
+            return Some((
+                HoverSubject::Method {
+                    doc,
+                    owner: None,
+                    compilation: Some(compilation),
+                },
+                range,
+            ));
+        }
     }
     Some((HoverSubject::Candidate(Box::new(item)), range))
 }
 
 fn local_return_documentation(
     parsed: &ParsedModule<'_>,
+    offset: usize,
     method: &CompletionMethod,
     sources: &dyn CompletionSources,
-) -> Option<MemberDocumentation> {
+) -> Option<(MemberDocumentation, String)> {
     if method.common_module.is_some() || method.platform_owner.is_some() {
         return None;
     }
-    let declaration = find_method(&parsed.editor_symbols(), &method.name, false)?;
+    let declaration = hover_declaration(parsed, offset, parsed, method, sources)?;
     if declaration.kind != EditorSymbolKind::Function {
         return None;
     }
@@ -1176,11 +1187,12 @@ fn local_return_documentation(
         return None;
     }
     let result = completion_types::returns(parsed, &declaration, sources)?;
+    let compilation = method_compilation(parsed, offset, parsed, &declaration, None, sources);
     let mut doc = documented_method(declaration, sources.display_language());
     let heading = doc.detail.as_mut()?;
     heading.push_str(" → ");
     heading.push_str(&result);
-    Some(doc)
+    Some((doc, compilation))
 }
 
 /// The same scoped candidate that completion offers, with the selected token range.
@@ -1266,6 +1278,189 @@ fn parsed_hover_candidate(
         }
     }
     Some((item, range.clone()))
+}
+
+/// Signature, BSLDoc and compilation context for a method shown in hover.
+pub fn method_hover_documentation(
+    caller_text: &str,
+    offset: usize,
+    common_text: Option<&str>,
+    method: &CompletionMethod,
+    sources: &dyn CompletionSources,
+) -> Option<(MemberDocumentation, String)> {
+    let caller = parse(caller_text);
+    let common = common_text.map(parse);
+    let target = if method.common_module.is_some() {
+        common.as_ref()?
+    } else {
+        &caller
+    };
+    let declaration = hover_declaration(&caller, offset, target, method, sources)?;
+    let compilation = method_compilation(
+        &caller,
+        offset,
+        target,
+        &declaration,
+        method.common_module.as_deref(),
+        sources,
+    );
+    Some((
+        documented_method(declaration, sources.display_language()),
+        compilation,
+    ))
+}
+
+fn hover_declaration(
+    caller: &ParsedModule<'_>,
+    offset: usize,
+    target: &ParsedModule<'_>,
+    method: &CompletionMethod,
+    sources: &dyn CompletionSources,
+) -> Option<EditorSymbol> {
+    let mut candidates = methods(&target.editor_symbols())
+        .into_iter()
+        .filter(|candidate| {
+            unica_bsl_parser::symbols::same_name(&candidate.name, &method.name)
+                && (method.common_module.is_none() || candidate.is_export)
+        });
+    let first = candidates.next()?;
+    let Some(second) = candidates.next() else {
+        return Some(first);
+    };
+    let candidates = std::iter::once(second)
+        .chain(candidates)
+        .collect::<Vec<_>>();
+    if method.common_module.is_none() {
+        if first.selection_range.contains(&offset) {
+            return Some(first);
+        }
+        if let Some(declaration) = candidates
+            .iter()
+            .find(|symbol| symbol.selection_range.contains(&offset))
+        {
+            return Some(declaration.clone());
+        }
+    }
+    let scope = CallerScope::new(sources);
+    let common = method.common_module.as_ref().map(|name| CallerScope {
+        role: Some(ModuleRole::Common),
+        common: sources.common_module_properties(name),
+    });
+    let target_scope = common.as_ref().unwrap_or(&scope);
+    let bridge = if common.is_some() {
+        target_scope
+            .common
+            .as_ref()
+            .and_then(|props| props.server_call)
+            != Some(false)
+    } else {
+        scope.role.is_none_or(|role| role == ModuleRole::Form)
+    };
+    let caller = scope.caller(&CompletionContexts::new(caller), offset);
+    let contexts = CompletionContexts::new(target);
+    let reachable = |symbol: &EditorSymbol| {
+        let site = target_scope.site(contexts.at_offset(symbol.selection_range.start));
+        caller.may_call(&site, bridge)
+    };
+    if reachable(&first) {
+        return Some(first);
+    }
+    candidates.into_iter().find(reachable).or(Some(first))
+}
+
+fn method_compilation(
+    caller: &ParsedModule<'_>,
+    offset: usize,
+    target: &ParsedModule<'_>,
+    symbol: &EditorSymbol,
+    common_module: Option<&str>,
+    sources: &dyn CompletionSources,
+) -> String {
+    let scope = CallerScope::new(sources);
+    let common_scope = common_module.map(|name| CallerScope {
+        role: Some(ModuleRole::Common),
+        common: sources.common_module_properties(name),
+    });
+    let declaration_scope = common_scope.as_ref().unwrap_or(&scope);
+    let declaration = declaration_scope
+        .site(CompletionContexts::new(target).at_offset(symbol.selection_range.start));
+    if declaration.is_empty() {
+        return "Контексты компиляции: объявление исключено.".to_owned();
+    }
+    let unknown_common_contexts = declaration_scope.role == Some(ModuleRole::Common)
+        && declaration_scope
+            .common
+            .as_ref()
+            .is_none_or(|props| !props.execution_environment_known());
+    let contexts = if unknown_common_contexts
+        || (declaration_scope.role != Some(ModuleRole::Common)
+            && declaration == CompletionSite::unrestricted())
+    {
+        "неизвестны".to_owned()
+    } else {
+        declaration
+            .platforms()
+            .map(|platform| match platform {
+                "server" => "Сервер",
+                "externalConnection" => "Внешнее соединение",
+                "thinClient" => "Тонкий клиент",
+                "webClient" => "Веб-клиент",
+                "thickClientManaged" => "Толстый клиент (управляемое приложение)",
+                "thickClientOrdinary" => "Толстый клиент (обычное приложение)",
+                "mobileClient" => "Мобильный клиент",
+                "mobileAppClient" => "Мобильное приложение (клиент)",
+                "mobileAppServer" => "Мобильное приложение (сервер)",
+                "mobileStandaloneServer" => "Автономный мобильный сервер",
+                _ => platform,
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut description = format!("Контексты компиляции: {contexts}.");
+    if let Some(directive) = target
+        .methods()
+        .into_iter()
+        .find(|method| method.range.contains(&symbol.selection_range.start))
+        .and_then(|method| {
+            method
+                .annotations
+                .into_iter()
+                .find(|annotation| annotation.is_compiler_directive)
+        })
+    {
+        description.push_str(&format!(" `{}`.", directive.text));
+    }
+    let common = declaration_scope.role == Some(ModuleRole::Common);
+    let form = declaration_scope.role == Some(ModuleRole::Form);
+    if declaration.platforms().any(|platform| platform == "server")
+        && ((common && symbol.is_export) || form)
+    {
+        let bridge = if common {
+            declaration_scope
+                .common
+                .as_ref()
+                .and_then(|props| props.server_call)
+        } else {
+            Some(true)
+        };
+        let caller = scope.caller(&CompletionContexts::new(caller), offset);
+        let direct = caller.may_call(&declaration, false);
+        let status = if bridge == Some(false) && direct {
+            "запрещён настройками общего модуля. Прямой вызов доступен"
+        } else if bridge == Some(false) {
+            "запрещён настройками общего модуля"
+        } else if bridge.is_none() {
+            "настройка общего модуля неизвестна"
+        } else if direct {
+            "разрешён из клиентского контекста"
+        } else if caller.may_call(&declaration, true) {
+            "доступен из текущего контекста"
+        } else {
+            "недоступен из текущего контекста"
+        };
+        description.push_str(&format!("\n\nСерверный вызов: {status}."));
+    }
+    description
 }
 
 /// Signature and BSLDoc of a method in the module that declares it.

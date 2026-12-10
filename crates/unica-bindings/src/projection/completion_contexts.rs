@@ -21,6 +21,14 @@ impl CompletionSite {
     pub fn is_empty(&self) -> bool {
         self.0 == 0
     }
+    pub fn platforms(&self) -> impl Iterator<Item = &'static str> {
+        let allowed = self.0;
+        PLATFORM_CONTEXTS
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, &name)| (allowed & (1 << index) != 0).then_some(name))
+    }
+
     pub fn unrestricted() -> Self {
         Self(ALL)
     }
