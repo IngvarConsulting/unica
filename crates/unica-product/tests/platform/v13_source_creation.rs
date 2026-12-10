@@ -2291,7 +2291,7 @@ fn public_external_form_slots_and_removal_follow_the_registered_alias() {
 fn public_run_checks_an_external_extension_before_attachment() {
     let fixture = tempfile::tempdir().unwrap();
     let workspace = fixture.path().join("project");
-    let import = fixture.path().join("incoming");
+    let import = unica_workspace::test_support::canonical_path(fixture.path()).join("incoming");
     let descriptor = |kind: &str, id: &str, props: &str, children: &str| {
         format!(
             r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><{kind} uuid="{id}"><Properties>{props}</Properties><ChildObjects>{children}</ChildObjects></{kind}></MetaDataObject>"#
