@@ -252,6 +252,92 @@ fn labels(completion: &Completion) -> Vec<&str> {
 }
 
 #[test]
+fn completion_recognizes_the_preprocessor_line_before_offering_code_symbols() {
+    let sources = sources();
+    for (marked, expected, replacement) in [
+        ("\u{feff}\t#Об¦ла\r\n", "#Область", "Обла"),
+        ("  # EndR¦", "#EndRegion", "EndR"),
+        ("#ИначеЕ¦", "#ИначеЕсли", "ИначеЕ"),
+        ("#Если Клиент И Тон¦", "ТонкийКлиент", "Тон"),
+        ("#If (Client)Or Se¦", "Server", "Se"),
+        ("#If (Client Or Server) Th¦", "Then", "Th"),
+        ("#EndIns¦", "#EndInsert", "EndIns"),
+    ] {
+        let offset = marked.find('¦').unwrap();
+        let text = marked.replace('¦', "");
+        let result = completion(&text, offset, &sources).unwrap();
+        assert_eq!(labels(&result), [expected], "{marked}");
+        assert_eq!(&text[result.replaces.clone()], replacement, "{marked}");
+        if let Some(directive) = expected.strip_prefix('#') {
+            let edit = result.items[0].edit.as_ref().unwrap();
+            assert_eq!(edit.replaces, result.replaces);
+            assert_eq!(edit.new_text, directive);
+        }
+    }
+    for marked in ["// #Об¦", "А = \"#Об¦\";", "А = \"Строка\n|#Об¦\";"] {
+        let offset = marked.find('¦').unwrap();
+        assert!(completion(&marked.replace('¦', ""), offset, &sources).is_none());
+    }
+    let after_condition = "#Если Сервер Тогда ";
+    assert!(completion(after_condition, after_condition.len(), &sources)
+        .unwrap()
+        .items
+        .is_empty());
+    assert!(completion("# Вст", "# Вст".len(), &sources)
+        .unwrap()
+        .items
+        .is_empty());
+    let empty = completion("#", 1, &sources).unwrap();
+    assert!(labels(&empty).contains(&"#Область"));
+    assert!(labels(&empty).contains(&"#Region"));
+}
+
+#[test]
+fn region_completion_uses_standard_names_for_the_module_and_directive_language() {
+    let object = FixtureSources {
+        role: Some(ModuleRole::Object),
+        ..sources()
+    };
+    let form = FixtureSources {
+        role: Some(ModuleRole::Form),
+        ..sources()
+    };
+    for (text, sources, expected) in [
+        ("#Область Прог", &object, "ПрограммныйИнтерфейс"),
+        ("#Region Even", &object, "EventHandlers"),
+        (
+            "#Область ОбработчикиСобытийФ",
+            &form,
+            "ОбработчикиСобытийФормы",
+        ),
+        ("#Region FormEvent", &form, "FormEventHandlers"),
+    ] {
+        let result = completion(text, text.len(), sources).unwrap();
+        assert_eq!(labels(&result), [expected], "{text}");
+    }
+    let text = "#Область Пользовательская // Прог";
+    assert!(completion(text, text.len(), &object).is_none());
+
+    let table_region = "#Region FormTable";
+    let result = completion(table_region, table_region.len(), &form).unwrap();
+    assert_eq!(labels(&result), ["FormTableItemsEventHandlers"]);
+    assert_eq!(
+        result.items[0].detail.as_deref(),
+        Some("Append the form table name")
+    );
+
+    let session = FixtureSources {
+        role: Some(ModuleRole::Session),
+        ..sources()
+    };
+    let text = "#Region Var";
+    assert!(completion(text, text.len(), &session)
+        .unwrap()
+        .items
+        .is_empty());
+}
+
+#[test]
 fn completion_offers_function_end_at_the_unfinished_statement() {
     for (text, keyword) in [
         ("Функция Пример() Экспорт\nКонец", "КонецФункции"),

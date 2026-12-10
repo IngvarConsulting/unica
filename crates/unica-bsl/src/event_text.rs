@@ -1,5 +1,6 @@
 //! BSL handler emission from required typed method facts.
 use crate::projection::MethodKind;
+use unica_address::module_routes::ModuleRole;
 use unica_bsl_parser::parse as parse_bsl_syntax;
 use unica_source_contract::proposal::{ApplyPlanError, ApplyPlanErrorKind};
 use unica_source_contract::ScriptVariant;
@@ -89,6 +90,40 @@ const MODULE_REGIONS: [StandardRegion; 6] = [
     region(standard_region::PRIVATE, "Private"),
     region(standard_region::INITIALIZE, "Initialize"),
 ];
+
+/// Bilingual names from standard 455 and whether a form table name follows.
+pub fn standard_region_names(
+    role: Option<ModuleRole>,
+) -> impl Iterator<Item = (&'static str, &'static str, bool)> {
+    let regions = if role == Some(ModuleRole::Form) {
+        &FORM_MODULE_REGIONS[..]
+    } else {
+        &MODULE_REGIONS[..]
+    };
+    regions
+        .iter()
+        .filter(move |region| match role {
+            Some(ModuleRole::Common) => matches!(
+                region.ru,
+                standard_region::PUBLIC | standard_region::INTERNAL | standard_region::PRIVATE
+            ),
+            Some(ModuleRole::Command) => matches!(
+                region.ru,
+                standard_region::EVENT_HANDLERS | standard_region::PRIVATE
+            ),
+            Some(
+                ModuleRole::Manager
+                | ModuleRole::RecordSet
+                | ModuleRole::ValueManager
+                | ModuleRole::Session,
+            ) => !matches!(
+                region.ru,
+                standard_region::VARIABLES | standard_region::INITIALIZE
+            ),
+            _ => true,
+        })
+        .map(|region| (region.ru, region.en, region.prefix))
+}
 
 impl StandardRegion {
     /// Совпадает ли имя области с этой стандартной, на любом из двух языков и
