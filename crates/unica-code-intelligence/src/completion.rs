@@ -215,6 +215,9 @@ pub trait CompletionSources {
     fn caller_role(&self) -> Option<ModuleRole> {
         None
     }
+    fn caller_manager_owner(&self) -> Option<ModuleOwner> {
+        None
+    }
     fn caller_common_module(&self) -> Option<String> {
         None
     }
@@ -1205,8 +1208,19 @@ fn parsed_hover_candidate(
 ) -> Option<(CompletionItem, std::ops::Range<usize>)> {
     let path = parsed.name_path_at(offset)?;
     let (name, range) = path.segments.get(path.cursor)?;
+    // For an unqualified call with an available built-in method, ignore
+    // inactive local declarations just as completion does.
+    let platform_site = (path.is_call && path.segments.len() == 1)
+        .then(|| completion_metadata::current_module_type(sources))
+        .flatten()
+        .and_then(|(ty, _)| ty.method(name))
+        .and_then(|method| {
+            let site = platform_site(parsed, range.start, sources);
+            platform_available(Some(site), &method.contexts, method.server_call).then_some(site)
+        });
     let items = Items {
         exact_name: Some(name.clone()),
+        platform_site,
         ..Items::default()
     };
     let answer = completion_in(parsed, range.end, sources, items)?;
@@ -1398,7 +1412,7 @@ fn names_in_scope(
             );
         }
     }
-    let visibility = items.exact_name.is_none().then(|| {
+    let visibility = (items.exact_name.is_none() || items.platform_site.is_some()).then(|| {
         let contexts = CompletionContexts::new(parsed);
         let scope = CallerScope::new(sources);
         let caller = scope.caller(&contexts, offset);
@@ -1506,6 +1520,9 @@ fn names_in_scope(
                 None,
             );
         }
+    }
+    if let Some((ty, owner)) = completion_metadata::current_module_type(sources) {
+        platform_method_items(ty, Some(&owner), sources, items, preference);
     }
     let global = sources
         .platform_catalog()
@@ -2031,19 +2048,15 @@ fn platform_items(
     platform_items_for(ty, applied_owner, sources, items, false);
 }
 
-fn platform_items_for(
+fn platform_method_items(
     ty: &PlatformType,
     applied_owner: Option<&str>,
     sources: &dyn CompletionSources,
     items: &mut Items,
-    enum_only: bool,
+    preference: Option<PlatformNamePreference>,
 ) {
     let exact = items.exact_name.is_some();
-    let preference = if exact {
-        None
-    } else {
-        sources.platform_name_preference()
-    };
+    let global = ty.id == "objects/Global context";
     let presentation = sources
         .platform_catalog()
         .map(|catalog| PlatformPresentation {
@@ -2052,8 +2065,7 @@ fn platform_items_for(
             applied_owner,
             language: sources.display_language(),
         });
-    let global = ty.id == "objects/Global context";
-    for method in ty.methods.iter().filter(|_| !enum_only) {
+    for method in &ty.methods {
         if !platform_available(items.platform_site, &method.contexts, method.server_call) {
             continue;
         }
@@ -2077,6 +2089,33 @@ fn platform_items_for(
             preference,
             Some((&ty.id, applied_owner)),
         );
+    }
+}
+
+fn platform_items_for(
+    ty: &PlatformType,
+    applied_owner: Option<&str>,
+    sources: &dyn CompletionSources,
+    items: &mut Items,
+    enum_only: bool,
+) {
+    let exact = items.exact_name.is_some();
+    let preference = if exact {
+        None
+    } else {
+        sources.platform_name_preference()
+    };
+    let presentation = sources
+        .platform_catalog()
+        .map(|catalog| PlatformPresentation {
+            catalog,
+            receiver: ty,
+            applied_owner,
+            language: sources.display_language(),
+        });
+    let global = ty.id == "objects/Global context";
+    if !enum_only {
+        platform_method_items(ty, applied_owner, sources, items, preference);
     }
     for property in &ty.properties {
         if sources.cancelled() {
