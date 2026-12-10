@@ -18,7 +18,7 @@ REPO = Path(__file__).resolve().parents[2]
 SYMBOL_WORKSPACE = "tests/fixtures/acceptance/workspace-symbol"
 DIAGNOSTICS_WORKSPACE = "tests/fixtures/acceptance/workspace-diagnostics"
 FAULT_CASES = {"empty", "invalid-event", "unknown-severity", "exit-failure", "missing-engine", "checksum-mismatch"}
-DIAGNOSTIC_CASES = {"plain", "authors-toml", "authors-json", "diff-base", "precedence"}
+DIAGNOSTIC_CASES = {"plain", "authors-toml", "authors-json", "diff-base", "precedence", "source-exclusion"}
 # The fixture names an analyzer without a binary or release manifest.
 DELIVERY_FAILURE_METHOD = "main:CommonModule.Пример.Method.ОбработатьПример"
 DELIVERY_FAILURE_ADDRESSES = (

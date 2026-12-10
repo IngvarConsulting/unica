@@ -1,0 +1,35 @@
+{
+  "id": "S-3363-check-outside-analyzer-scope",
+  "issue": 3363,
+  "area": "Код BSL",
+  "task": "Получить причину отказа проверки модуля, исключённого правилом анализа исходников",
+  "workspace": "tests/fixtures/acceptance/workspace-diagnostics",
+  "profile": "delivery",
+  "driver": "bsl-analyzer-diagnostics",
+  "evaluation": "source-exclusion",
+  "wire": [
+    {
+      "tool": "unica.check",
+      "args": {
+        "at": "main:CommonModule.Пример"
+      },
+      "expect": [
+        "provider"
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "provider_unavailable"
+        },
+        {
+          "pointer": "/diagnostics/0/message",
+          "eq": "selected resource is outside the analyzer's configured analysis scope. Review [source].exclude_globs in bsl-analyzer.toml."
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ]
+    }
+  ]
+}

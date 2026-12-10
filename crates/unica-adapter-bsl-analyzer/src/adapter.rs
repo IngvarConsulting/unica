@@ -459,14 +459,16 @@ impl<'a> BslAnalyzerMcpAdapter<'a> {
                 .diagnostic_model(context, &source_dir, &mut check_cancelled)?
         };
         let filter_limits = || {
-            crate::filters::cli_filter_errors_with_scope(
+            crate::filters::assess_cli_filters(
                 &source_dir,
                 explicit_config.as_deref(),
                 module.is_some(),
                 resolved_model.is_some(),
+                module.map(|path| (context.workspace_root.as_path(), path)),
             )
         };
-        let mut filter_errors = filter_limits();
+        let filters_before = filter_limits();
+        let mut filter_errors = filters_before.errors;
         // A caller's existing whole-root diff or an unknown configuration must
         // not be replaced by a wider scope. Keep its existing incomplete result.
         let model = resolved_model.as_ref().filter(|_| {
@@ -705,10 +707,15 @@ impl<'a> BslAnalyzerMcpAdapter<'a> {
             });
         }
 
-        let mut batch = parser.finish();
         // A removed filter must not hide that it may have applied while the
         // process ran; conversely a newly observed filter is also unproven.
-        for error in filter_limits() {
+        let filters_after = filter_limits();
+        let module_excluded = !output.timed_out
+            && !cancellation.is_cancelled()
+            && filters_before.module_exclusion.is_some()
+            && filters_before.module_exclusion == filters_after.module_exclusion;
+        let mut batch = parser.finish_with_exclusion_proof(module_excluded);
+        for error in filters_after.errors {
             if !filter_errors.iter().any(|before| before.code == error.code) {
                 filter_errors.push(error);
             }

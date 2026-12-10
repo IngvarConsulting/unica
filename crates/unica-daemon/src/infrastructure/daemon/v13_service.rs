@@ -1882,6 +1882,16 @@ const BSL_INCOMPLETE_MESSAGE: &str = "BSL analysis did not complete, so the modu
 /// what to do.
 fn bsl_incomplete_message(result: &unica_diagnostics::model::DiagnosticResult) -> String {
     use unica_diagnostics::coordinator::public_diagnostic_error_message;
+    if let [section] = result.providers.as_slice() {
+        if let Some(error) = &section.error {
+            if error.code == "analysis_out_of_scope" {
+                return format!(
+                    "{}. Review [source].exclude_globs in bsl-analyzer.toml.",
+                    public_diagnostic_error_message(&error.code)
+                );
+            }
+        }
+    }
     let mut reasons: Vec<String> = Vec::new();
     let mut push = |reason: String| {
         if !reasons.contains(&reason) {

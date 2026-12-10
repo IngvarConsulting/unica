@@ -161,13 +161,13 @@ pub(super) fn metadata_relations(address: &QualifiedAddress, payload: &Value) ->
         let Some(target) = item.get("target").and_then(Value::as_str) else {
             continue;
         };
-        let Ok(at) = QualifiedAddress::parse(&format!("{}:{target}", address.source_set())) else {
+        let Some(mut row) = addressed("content", target) else {
             continue;
         };
-        let Some(kind) = at.segments().last().map(AddressSegment::kind) else {
-            continue;
-        };
-        items.push(json!({ "relation": "content", "at": at.to_string(), "kind": kind.as_str(), "autoRecord": item.get("autoRecord") }));
+        if let Some(auto_record) = item.get("autoRecord") {
+            row["autoRecord"] = auto_record.clone();
+        }
+        items.push(row);
     }
     // Источник подписки расширения из основной конфигурации платформа пишет
     // идентификатором типа (`v8:TypeId`, #1361): адреса у него нет, но

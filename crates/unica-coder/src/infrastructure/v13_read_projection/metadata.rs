@@ -221,7 +221,9 @@ fn project_metadata(
         if matches!(address.segments(), [owner] if owner.kind() == NodeKind::ScheduledJob) {
             branches.push(BranchRef::new(format!("{address}.Schedule"), 1));
         }
-        if !relations.is_empty() {
+        if !relations.is_empty()
+            || matches!(address.segments(), [owner] if owner.kind() == NodeKind::FilterCriterion)
+        {
             branches.push(BranchRef::new(
                 format!("{}.{}", address, NodeKind::Relation.as_str()),
                 relations.len(),

@@ -1,0 +1,687 @@
+{
+  "id": "S-1615-filter-criterion-content",
+  "issue": 1615,
+  "area": "Метаданные",
+  "workspace": "tests/fixtures/acceptance/workspace-filter-criterion-content",
+  "task": "В синтетическом наборе с декларациями из issue проверить читаемые флаги, восемь полных путей реквизитов, повтор на границе страниц, переход к локальному реквизиту табличной части, отсутствующий и повреждённый Content, сохранность файлов.",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/effectiveSourceSet",
+          "eq": "main"
+        }
+      ]
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "path": "src/FilterCriteria/ВзаимодействияКонтакта.xml"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:FilterCriterion.ВзаимодействияКонтакта"
+        }
+      ],
+      "captures": {
+        "interaction": {
+          "pointer": "/data/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "path": "src/FilterCriteria/УчастиеВСделках.xml"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:FilterCriterion.УчастиеВСделках"
+        }
+      ],
+      "captures": {
+        "participation": {
+          "pointer": "/data/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.interaction"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Synonym",
+          "eq": "ru = 'Взаимодействия контакта'"
+        },
+        {
+          "pointer": "/data/props/Type/variants/0/kind",
+          "eq": "string"
+        },
+        {
+          "pointer": "/data/props/UseStandardCommands",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/Content",
+          "absent": true
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        },
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "main:FilterCriterion.ВзаимодействияКонтакта.Relation"
+        },
+        {
+          "pointer": "/data/branches/0/count",
+          "eq": 5
+        }
+      ],
+      "captures": {
+        "interactionRelation": {
+          "pointer": "/data/branches/0/at"
+        },
+        "file0": {
+          "file": "src/Configuration.xml",
+          "kind": "sha256"
+        },
+        "file1": {
+          "file": "src/FilterCriteria/ВзаимодействияКонтакта.xml",
+          "kind": "sha256"
+        },
+        "file2": {
+          "file": "src/FilterCriteria/УчастиеВСделках.xml",
+          "kind": "sha256"
+        },
+        "file3": {
+          "file": "src/FilterCriteria/Absent.xml",
+          "kind": "sha256"
+        },
+        "file4": {
+          "file": "src/FilterCriteria/Damaged.xml",
+          "kind": "sha256"
+        },
+        "file5": {
+          "file": "src/FilterCriteria/OnlyDamaged.xml",
+          "kind": "sha256"
+        },
+        "file6": {
+          "file": "src/Catalogs/СделкиСКлиентами.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.interactionRelation",
+        "limit": 2
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:FilterCriterion.ВзаимодействияКонтакта.Relation"
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "content",
+              "at": "main:Document.Встреча.TabularSection.Участники.Attribute.Контакт",
+              "kind": "Attribute"
+            },
+            {
+              "relation": "content",
+              "at": "main:Document.ЗапланированноеВзаимодействие.TabularSection.Участники.Attribute.Контакт",
+              "kind": "Attribute"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 5
+        }
+      ],
+      "captures": {
+        "cursor1": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.interactionRelation",
+        "limit": 2,
+        "cursor": "$capture.cursor1"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "content",
+              "at": "main:Document.ТелефонныйЗвонок.Attribute.АбонентКонтакт",
+              "kind": "Attribute"
+            },
+            {
+              "relation": "content",
+              "at": "main:Document.ЭлектронноеПисьмоВходящее.Attribute.ОтправительКонтакт",
+              "kind": "Attribute"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 5
+        }
+      ],
+      "captures": {
+        "cursor2": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.interactionRelation",
+        "limit": 2,
+        "cursor": "$capture.cursor2"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "content",
+              "at": "main:Document.ЭлектронноеПисьмоИсходящее.TabularSection.ПолучателиПисьма.Attribute.Контакт",
+              "kind": "Attribute"
+            }
+          ]
+        },
+        {
+          "pointer": "/cursor",
+          "absent": true
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 5
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.participation"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/UseStandardCommands",
+          "eq": false
+        },
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "main:FilterCriterion.УчастиеВСделках.Relation"
+        },
+        {
+          "pointer": "/data/branches/0/count",
+          "eq": 3
+        },
+        {
+          "pointer": "/data/can",
+          "eq": [
+            {
+              "op": "props.set",
+              "args": "values"
+            },
+            {
+              "op": "supportRule.set",
+              "args": "values"
+            }
+          ]
+        }
+      ],
+      "captures": {
+        "participationRelation": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:FilterCriterion.УчастиеВСделках.Can.props.set"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/Comment/type",
+          "eq": "string"
+        },
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/UseStandardCommands",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/Content",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.participationRelation"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "content",
+              "at": "main:Catalog.СделкиСКлиентами.Attribute.Партнер",
+              "kind": "Attribute"
+            },
+            {
+              "relation": "content",
+              "at": "main:Catalog.СделкиСКлиентами.TabularSection.ПартнерыИКонтактныеЛица.Attribute.Партнер",
+              "kind": "Attribute"
+            },
+            {
+              "relation": "content",
+              "at": "main:Catalog.СделкиСКлиентами.TabularSection.ПартнерыИКонтактныеЛица.Attribute.КонтактноеЛицо",
+              "kind": "Attribute"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        },
+        {
+          "pointer": "/data/can",
+          "eq": []
+        }
+      ],
+      "captures": {
+        "tabularAttribute": {
+          "pointer": "/data/items/2/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.tabularAttribute"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Catalog.СделкиСКлиентами.TabularSection.ПартнерыИКонтактныеЛица.Attribute.КонтактноеЛицо"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Attribute"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:FilterCriterion.Absent"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/UseStandardCommands",
+          "absent": true
+        },
+        {
+          "pointer": "/data/limits/0",
+          "contains": "relations.content is absent"
+        },
+        {
+          "pointer": "/data/limits/1",
+          "absent": true
+        },
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "main:FilterCriterion.Absent.Relation"
+        },
+        {
+          "pointer": "/data/branches/0/count",
+          "eq": 0
+        }
+      ],
+      "captures": {
+        "Absent": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.Absent"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": []
+        },
+        {
+          "pointer": "/data/limits/0",
+          "contains": "relations.content is absent"
+        },
+        {
+          "pointer": "/data/limits/1",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:FilterCriterion.Damaged"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/UseStandardCommands",
+          "eq": false
+        },
+        {
+          "pointer": "/data/limits/0",
+          "contains": "relations.content[1]"
+        },
+        {
+          "pointer": "/data/limits/1",
+          "contains": "relations.content[2]"
+        },
+        {
+          "pointer": "/data/limits/2",
+          "contains": "relations.content[3]"
+        },
+        {
+          "pointer": "/data/limits/3",
+          "contains": "relations.content[4]"
+        },
+        {
+          "pointer": "/data/limits/4",
+          "contains": "relations.content[5]"
+        },
+        {
+          "pointer": "/data/limits/5",
+          "absent": true
+        },
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "main:FilterCriterion.Damaged.Relation"
+        },
+        {
+          "pointer": "/data/branches/0/count",
+          "eq": 3
+        }
+      ],
+      "captures": {
+        "Damaged": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.Damaged",
+        "limit": 2
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "content",
+              "at": "main:Catalog.СделкиСКлиентами.Attribute.Партнер",
+              "kind": "Attribute"
+            },
+            {
+              "relation": "content",
+              "at": "main:Catalog.СделкиСКлиентами.TabularSection.ПартнерыИКонтактныеЛица.Attribute.КонтактноеЛицо",
+              "kind": "Attribute"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits/0",
+          "contains": "relations.content[1]"
+        },
+        {
+          "pointer": "/data/limits/1",
+          "contains": "relations.content[2]"
+        },
+        {
+          "pointer": "/data/limits/2",
+          "contains": "relations.content[3]"
+        },
+        {
+          "pointer": "/data/limits/3",
+          "contains": "relations.content[4]"
+        },
+        {
+          "pointer": "/data/limits/4",
+          "contains": "relations.content[5]"
+        },
+        {
+          "pointer": "/data/limits/5",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "damagedCursor": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.Damaged",
+        "limit": 2,
+        "cursor": "$capture.damagedCursor"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "content",
+              "at": "main:Catalog.СделкиСКлиентами.TabularSection.ПартнерыИКонтактныеЛица.Attribute.КонтактноеЛицо",
+              "kind": "Attribute"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits/0",
+          "contains": "relations.content[1]"
+        },
+        {
+          "pointer": "/data/limits/1",
+          "contains": "relations.content[2]"
+        },
+        {
+          "pointer": "/data/limits/2",
+          "contains": "relations.content[3]"
+        },
+        {
+          "pointer": "/data/limits/3",
+          "contains": "relations.content[4]"
+        },
+        {
+          "pointer": "/data/limits/4",
+          "contains": "relations.content[5]"
+        },
+        {
+          "pointer": "/data/limits/5",
+          "absent": true
+        },
+        {
+          "pointer": "/cursor",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:FilterCriterion.OnlyDamaged"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/UseStandardCommands",
+          "absent": true
+        },
+        {
+          "pointer": "/data/limits/0",
+          "contains": "properties.UseStandardCommands"
+        },
+        {
+          "pointer": "/data/limits/1",
+          "contains": "relations.content[0]"
+        },
+        {
+          "pointer": "/data/limits/2",
+          "absent": true
+        },
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "main:FilterCriterion.OnlyDamaged.Relation"
+        },
+        {
+          "pointer": "/data/branches/0/count",
+          "eq": 0
+        }
+      ],
+      "captures": {
+        "OnlyDamaged": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.OnlyDamaged"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": []
+        },
+        {
+          "pointer": "/data/limits/0",
+          "contains": "relations.content[0]"
+        },
+        {
+          "pointer": "/data/limits/1",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.file0"
+        },
+        {
+          "path": "src/FilterCriteria/ВзаимодействияКонтакта.xml",
+          "kind": "sha256",
+          "eq": "$capture.file1"
+        },
+        {
+          "path": "src/FilterCriteria/УчастиеВСделках.xml",
+          "kind": "sha256",
+          "eq": "$capture.file2"
+        },
+        {
+          "path": "src/FilterCriteria/Absent.xml",
+          "kind": "sha256",
+          "eq": "$capture.file3"
+        },
+        {
+          "path": "src/FilterCriteria/Damaged.xml",
+          "kind": "sha256",
+          "eq": "$capture.file4"
+        },
+        {
+          "path": "src/FilterCriteria/OnlyDamaged.xml",
+          "kind": "sha256",
+          "eq": "$capture.file5"
+        },
+        {
+          "path": "src/Catalogs/СделкиСКлиентами.xml",
+          "kind": "sha256",
+          "eq": "$capture.file6"
+        }
+      ]
+    }
+  ]
+}

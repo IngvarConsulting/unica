@@ -1,0 +1,434 @@
+{
+  "id": "S-1071-external-report-dcs-read",
+  "issue": 1071,
+  "area": "Чтение внешних отчётов",
+  "task": "Найти внешний XML-отчёт, пройти по адресам отчёта и схемы СКД, прочитать набор данных, его поля и параметры без изменения исходников.",
+  "workspace": "tests/fixtures/acceptance/workspace-external-alias",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/sourceSets/1/name",
+          "eq": "erf"
+        },
+        {
+          "pointer": "/data/sourceSets/1/kind",
+          "eq": "external_report"
+        },
+        {
+          "pointer": "/data/sourceSets/1/sourceFormat",
+          "eq": "platform_xml"
+        },
+        {
+          "pointer": "/data/sourceSets/1/sourceState",
+          "eq": "supported"
+        },
+        {
+          "pointer": "/data/sourceSets/1/formatEvidence",
+          "eq": [
+            "erf/report-source.xml"
+          ]
+        }
+      ],
+      "captures": {
+        "reportDescriptor": {
+          "file": "erf/report-source.xml",
+          "kind": "sha256"
+        },
+        "templateDescriptor": {
+          "file": "erf/report-source/Templates/MainSchema.xml",
+          "kind": "sha256"
+        },
+        "schemaXml": {
+          "file": "erf/report-source/Templates/MainSchema/Ext/Template.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "erf:ExternalReport"
+      },
+      "expect": [
+        "ok"
+      ],
+      "captures": {
+        "report": {
+          "pointer": "/data/items/0/at"
+        }
+      },
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "erf:ExternalReport.SyntheticReport"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.report"
+      },
+      "expect": [
+        "ok"
+      ],
+      "captures": {
+        "templates": {
+          "pointer": "/data/branches/4/at"
+        }
+      },
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "erf:ExternalReport.SyntheticReport"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "ExternalReport"
+        },
+        {
+          "pointer": "/data/branches/4/at",
+          "eq": "erf:ExternalReport.SyntheticReport.Template"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.templates"
+      },
+      "expect": [
+        "ok"
+      ],
+      "captures": {
+        "schema": {
+          "pointer": "/data/items/0/at"
+        }
+      },
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "erf:ExternalReport.SyntheticReport.Template.MainSchema"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.schema"
+      },
+      "expect": [
+        "ok"
+      ],
+      "captures": {
+        "datasets": {
+          "pointer": "/data/branches/1/at"
+        },
+        "parameters": {
+          "pointer": "/data/branches/3/at"
+        }
+      },
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "erf:ExternalReport.SyntheticReport.Template.MainSchema"
+        },
+        {
+          "pointer": "/data/props/format",
+          "eq": "DataCompositionSchema"
+        },
+        {
+          "pointer": "/data/branches/1/at",
+          "eq": "erf:ExternalReport.SyntheticReport.Template.MainSchema.DataSet"
+        },
+        {
+          "pointer": "/data/branches/3/at",
+          "eq": "erf:ExternalReport.SyntheticReport.Template.MainSchema.Parameter"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.datasets"
+      },
+      "expect": [
+        "ok"
+      ],
+      "captures": {
+        "dataset": {
+          "pointer": "/data/items/0/at"
+        }
+      },
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "erf:ExternalReport.SyntheticReport.Template.MainSchema.DataSet.Main"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.dataset"
+      },
+      "expect": [
+        "ok"
+      ],
+      "captures": {
+        "fields": {
+          "pointer": "/data/branches/0/at"
+        },
+        "datasetParameters": {
+          "pointer": "/data/branches/2/at"
+        }
+      },
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "erf:ExternalReport.SyntheticReport.Template.MainSchema.DataSet.Main"
+        },
+        {
+          "pointer": "/data/props/kind",
+          "eq": "Query"
+        },
+        {
+          "pointer": "/data/props/dataSource",
+          "eq": "DataSource1"
+        },
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "erf:ExternalReport.SyntheticReport.Template.MainSchema.DataSet.Main.Field"
+        },
+        {
+          "pointer": "/data/branches/2/at",
+          "eq": "erf:ExternalReport.SyntheticReport.Template.MainSchema.DataSet.Main.Parameter"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.fields"
+      },
+      "expect": [
+        "ok"
+      ],
+      "captures": {
+        "amountField": {
+          "pointer": "/data/items/1/at"
+        }
+      },
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "erf:ExternalReport.SyntheticReport.Template.MainSchema.DataSet.Main.Field.Label"
+        },
+        {
+          "pointer": "/data/items/0/props/field",
+          "eq": "Label"
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "erf:ExternalReport.SyntheticReport.Template.MainSchema.DataSet.Main.Field.Amount"
+        },
+        {
+          "pointer": "/data/items/1/props/field",
+          "eq": "Amount"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.amountField"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "erf:ExternalReport.SyntheticReport.Template.MainSchema.DataSet.Main.Field.Amount"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Field"
+        },
+        {
+          "pointer": "/data/props/field",
+          "eq": "Amount"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.parameters"
+      },
+      "expect": [
+        "ok"
+      ],
+      "captures": {
+        "amountParameter": {
+          "pointer": "/data/items/1/at"
+        }
+      },
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "erf:ExternalReport.SyntheticReport.Template.MainSchema.Parameter"
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "erf:ExternalReport.SyntheticReport.Template.MainSchema.Parameter.Label"
+        },
+        {
+          "pointer": "/data/items/0/props/type",
+          "eq": "String"
+        },
+        {
+          "pointer": "/data/items/0/props/valueType",
+          "eq": "xs:string"
+        },
+        {
+          "pointer": "/data/items/0/props/value",
+          "eq": "Sample"
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "erf:ExternalReport.SyntheticReport.Template.MainSchema.Parameter.Amount"
+        },
+        {
+          "pointer": "/data/items/1/props/type",
+          "eq": "Number"
+        },
+        {
+          "pointer": "/data/items/1/props/value",
+          "eq": "10"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.amountParameter"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "erf:ExternalReport.SyntheticReport.Template.MainSchema.Parameter.Amount"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "Parameter"
+        },
+        {
+          "pointer": "/data/props/title",
+          "eq": "ru = 'Сумма'"
+        },
+        {
+          "pointer": "/data/props/type",
+          "eq": "Number"
+        },
+        {
+          "pointer": "/data/props/value",
+          "eq": "10"
+        },
+        {
+          "pointer": "/data/props/useRestriction",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.datasetParameters"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "erf:ExternalReport.SyntheticReport.Template.MainSchema.DataSet.Main.Parameter"
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "erf:ExternalReport.SyntheticReport.Template.MainSchema.DataSet.Main.Parameter.Label"
+        },
+        {
+          "pointer": "/data/items/0/props/type",
+          "eq": "String"
+        },
+        {
+          "pointer": "/data/items/0/props/valueType",
+          "eq": "xs:string"
+        },
+        {
+          "pointer": "/data/items/0/props/value",
+          "eq": "Sample"
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "erf:ExternalReport.SyntheticReport.Template.MainSchema.DataSet.Main.Parameter.Amount"
+        },
+        {
+          "pointer": "/data/items/1/props/type",
+          "eq": "Number"
+        },
+        {
+          "pointer": "/data/items/1/props/value",
+          "eq": "10"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "erf/report-source.xml",
+          "kind": "sha256",
+          "eq": "$capture.reportDescriptor"
+        },
+        {
+          "path": "erf/report-source/Templates/MainSchema.xml",
+          "kind": "sha256",
+          "eq": "$capture.templateDescriptor"
+        },
+        {
+          "path": "erf/report-source/Templates/MainSchema/Ext/Template.xml",
+          "kind": "sha256",
+          "eq": "$capture.schemaXml"
+        }
+      ]
+    }
+  ]
+}

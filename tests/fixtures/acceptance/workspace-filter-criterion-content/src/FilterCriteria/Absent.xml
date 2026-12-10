@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"
+    xmlns:xr="http://v8.1c.ru/8.3/xcf/readable"
+    xmlns:v8="http://v8.1c.ru/8.1/data/core"
+    xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.20">
+<FilterCriterion uuid="5a2616e7-c800-5b29-9ec9-90a800c69168">
+    <Properties>
+        <Name>Absent</Name>
+        <Type>
+            <v8:Type>xs:string</v8:Type>
+        </Type>
+    </Properties>
+    <ChildObjects/>
+</FilterCriterion>
+</MetaDataObject>
