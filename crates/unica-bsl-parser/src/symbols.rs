@@ -185,7 +185,7 @@ pub fn name_key(name: &str) -> String {
 
 /// A token that names something: an identifier, or a keyword spelled as a
 /// member after a dot (`Запрос.Выполнить`).
-fn is_name(token: &SyntaxToken) -> bool {
+pub(crate) fn is_name(token: &SyntaxToken) -> bool {
     token.kind() == SyntaxKind::IDENT
         || (token.kind().is_keyword()
             && token

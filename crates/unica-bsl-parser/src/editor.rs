@@ -372,9 +372,9 @@ impl ParsedModule<'_> {
                 Some((TokenClass::Directive, false))
             } else if kind.is_annotation() {
                 Some((TokenClass::Annotation, false))
-            } else if kind.is_keyword() {
+            } else if kind.is_keyword() && !crate::symbols::is_name(&token) {
                 Some((TokenClass::Keyword, false))
-            } else if kind == SyntaxKind::IDENT {
+            } else if crate::symbols::is_name(&token) {
                 // Methods do not nest: the last one starting before the
                 // token is the only one that can hold it.
                 let before = scopes.partition_point(|(method, _, _)| method.start <= range.start);
@@ -1087,7 +1087,7 @@ pub(crate) fn chain_ending_at(mut token: SyntaxToken) -> Option<(usize, Vec<Rece
             }
             token = previous_code(token)?;
         }
-        if token.kind() != SyntaxKind::IDENT {
+        if !crate::symbols::is_name(&token) {
             return None;
         }
         indices.reverse();
@@ -1376,7 +1376,10 @@ pub(crate) fn callee(node: &SyntaxNode) -> Option<(Option<String>, SyntaxToken)>
             let qualifier = node
                 .first_child()
                 .filter(|q| q.kind() == SyntaxKind::IDENT)?;
-            let name = direct_token(node, SyntaxKind::IDENT)?;
+            let name = node
+                .children_with_tokens()
+                .filter_map(|element| element.into_token())
+                .find(crate::symbols::is_name)?;
             Some((Some(qualifier.text().to_string()), name))
         }
         _ => None,
@@ -1548,6 +1551,35 @@ mod tests {
         assert!(tokens
             .windows(2)
             .all(|pair| pair[0].range.end <= pair[1].range.start));
+    }
+
+    #[test]
+    fn keyword_tokens_can_name_object_members() {
+        let text = r#"Процедура Тест(Запрос)
+    Выполнить("А = 1");
+    Запрос.Выполнить();
+    Объект.Выполнить = Истина;
+КонецПроцедуры"#;
+        let parsed = parse(text);
+        let classes: Vec<_> = parsed
+            .classified_tokens()
+            .into_iter()
+            .filter(|token| &text[token.range.clone()] == "Выполнить")
+            .map(|token| token.class)
+            .collect();
+        assert_eq!(
+            classes,
+            [
+                TokenClass::Keyword,
+                TokenClass::Method,
+                TokenClass::Property
+            ],
+        );
+
+        let offset = text.find("Запрос.Выполнить(").unwrap() + "Запрос.Выполнить(".len();
+        let call = parsed.call_at(offset).unwrap();
+        assert_eq!(call.name, "Выполнить");
+        assert_eq!(call.qualifier.as_deref(), Some("Запрос"));
     }
 
     #[test]
