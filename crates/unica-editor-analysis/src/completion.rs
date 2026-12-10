@@ -61,6 +61,7 @@ pub trait LspCompletion: Send + Sync {
     fn complete(
         &self,
         request: LspCompletionRequest<'_>,
+        filter_prefix: Option<&str>,
         cancellation: &CancellationToken,
     ) -> Result<LspCompletionAnswer, V5LspFailure>;
 

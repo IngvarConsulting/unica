@@ -417,8 +417,17 @@ impl LspHost for UnicaLspHost {
                 uri,
                 position,
                 locale,
-            } => completion_at(&session, &uri, position, locale, None, context)
-                .unwrap_or_else(failed),
+                filter_prefix,
+            } => completion_at(
+                &session,
+                &uri,
+                position,
+                locale,
+                None,
+                filter_prefix.as_deref(),
+                context,
+            )
+            .unwrap_or_else(failed),
             V5LspCall::ExpressionCompletion {
                 uri,
                 context_line,
@@ -429,8 +438,16 @@ impl LspHost for UnicaLspHost {
                     context_line,
                     text: &expression,
                 };
-                completion_at(&session, &uri, position, None, Some(expression), context)
-                    .unwrap_or_else(failed)
+                completion_at(
+                    &session,
+                    &uri,
+                    position,
+                    None,
+                    Some(expression),
+                    None,
+                    context,
+                )
+                .unwrap_or_else(failed)
             }
             V5LspCall::ExpressionHover {
                 uri,
@@ -1241,6 +1258,7 @@ fn completion_at(
     position: V5LspPosition,
     locale: Option<unica_lsp_contract::protocol::V5LspLocale>,
     expression: Option<ExpressionInput<'_>>,
+    filter_prefix: Option<&str>,
     context: &LspCallContext,
 ) -> Result<V5LspOutcome, V5LspFailure> {
     let mut asked = completion_call(&read(session), uri, context)?;
@@ -1255,6 +1273,7 @@ fn completion_at(
             offset: position.offset,
             locale: locale.or(asked.locale),
         },
+        filter_prefix,
         context.cancellation(),
     )?;
     if cancelled(context) {
@@ -1264,12 +1283,14 @@ fn completion_at(
         return Ok(V5LspOutcome::CompletionList {
             incomplete: false,
             items: Vec::new(),
+            unfiltered_item_count: None,
         });
     };
     let Some(replaces) = position.range(&asked.text, completion.replaces.clone()) else {
         return Ok(V5LspOutcome::CompletionList {
             incomplete: !answer.complete,
             items: Vec::new(),
+            unfiltered_item_count: None,
         });
     };
     let mut following = asked.text[completion.replaces.end..position.view.end].trim_start();
@@ -1354,8 +1375,9 @@ fn completion_at(
         .collect::<Vec<_>>();
     items.sort_by(|left, right| left.sort_text.cmp(&right.sort_text));
     Ok(V5LspOutcome::CompletionList {
-        incomplete: !answer.complete,
+        incomplete: !answer.complete || completion.unfiltered_item_count.is_some(),
         items,
+        unfiltered_item_count: completion.unfiltered_item_count,
     })
 }
 

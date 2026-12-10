@@ -961,6 +961,7 @@ impl RegistrationIndex {
             }
             names.push((position, name));
         }
+        drop(files);
         names.sort_unstable_by_key(|(position, _)| *position);
         Ok(names.into_iter().map(|(_, name)| name).collect())
     }

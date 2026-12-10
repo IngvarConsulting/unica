@@ -2668,3 +2668,117 @@ Result = Collection["Key"]."#
     .unwrap();
     assert_eq!(doc.detail.as_deref(), Some("Name: String"));
 }
+
+#[test]
+fn broad_ranked_scope_computes_recommendations_only_for_possible_matches() {
+    use std::cell::{Cell, RefCell};
+
+    struct BroadScope {
+        count: usize,
+        ranked: bool,
+        recommended: RefCell<Vec<String>>,
+        scope_size: Cell<usize>,
+    }
+
+    impl CompletionSources for BroadScope {
+        fn manager_module_text(&self, _: &str, _: &str) -> Option<String> {
+            None
+        }
+        fn module_owner(&self) -> Option<ModuleOwner> {
+            None
+        }
+        fn cancelled(&self) -> bool {
+            false
+        }
+        fn metadata_names(&self, kind: &str) -> Vec<String> {
+            if kind != "CommonModule" {
+                return Vec::new();
+            }
+            (0..self.count)
+                .map(|index| format!("Unrelated{index}"))
+                .chain(["МодульДанных", "МногоДокументов", "Справочники"].map(str::to_owned))
+                .collect()
+        }
+        fn object_members(&self, _: &str, _: &str) -> Option<ObjectMembers> {
+            None
+        }
+        fn common_module_text(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn platform_members(&self) -> &[PlatformMember] {
+            &[]
+        }
+        fn platform_name_preference(&self) -> Option<PlatformNamePreference> {
+            self.ranked
+                .then_some(PlatformNamePreference::ClientLocale(ScriptVariant::Russian))
+        }
+        fn common_module_recommendations(
+            &self,
+            names: &[String],
+            scope_size: usize,
+        ) -> Vec<Option<CompletionRecommendation>> {
+            self.recommended.replace(names.to_vec());
+            self.scope_size.set(scope_size);
+            vec![None; names.len()]
+        }
+    }
+
+    let text = "Procedure Probe()\n    Unrelated0 = 0;\n    МдSuffix\nEndProcedure";
+    let offset = text.find("Suffix").unwrap();
+    let mut sources = BroadScope {
+        count: 2_010,
+        ranked: true,
+        recommended: RefCell::default(),
+        scope_size: Cell::default(),
+    };
+    let original = completion(text, offset, &sources).unwrap();
+    assert_eq!(
+        sources.recommended.borrow().first().map(String::as_str),
+        Some("Unrelated0")
+    );
+    assert_eq!(
+        original
+            .items
+            .iter()
+            .find(|item| item.label == "Unrelated0")
+            .unwrap()
+            .kind,
+        CompletionKind::Variable
+    );
+    let filtered = completion_with_filter(text, offset, &sources, Some("Мд")).unwrap();
+    assert_eq!(filtered.unfiltered_item_count, Some(original.items.len()));
+    assert_eq!(sources.scope_size.get(), 2_013);
+    assert_eq!(filtered.replaces, original.replaces);
+    assert_eq!(
+        *sources.recommended.borrow(),
+        ["МодульДанных", "МногоДокументов"]
+    );
+    assert_eq!(
+        filtered.items,
+        original
+            .items
+            .iter()
+            .filter(|item| {
+                item.kind != CompletionKind::Module
+                    || ["МодульДанных", "МногоДокументов"].contains(&item.label.as_str())
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        completion_with_filter(text, offset, &sources, Some("М")).unwrap(),
+        original
+    );
+
+    sources.ranked = false;
+    assert_eq!(
+        completion_with_filter(text, offset, &sources, Some("Мд")).unwrap(),
+        completion(text, offset, &sources).unwrap()
+    );
+    sources.ranked = true;
+    sources.count = 20;
+    assert_eq!(
+        completion_with_filter(text, offset, &sources, Some("Мд")).unwrap(),
+        completion(text, offset, &sources).unwrap()
+    );
+}

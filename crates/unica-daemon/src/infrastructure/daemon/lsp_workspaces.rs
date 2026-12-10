@@ -1173,6 +1173,7 @@ impl LspCompletion for ProductCompletion {
     fn complete(
         &self,
         request: LspCompletionRequest<'_>,
+        filter_prefix: Option<&str>,
         cancellation: &CancellationToken,
     ) -> Result<LspCompletionAnswer, V5LspFailure> {
         let platform = self.platform();
@@ -1181,10 +1182,11 @@ impl LspCompletion for ProductCompletion {
             platform.clone().unwrap_or_default(),
             cancellation,
             |sources| {
-                unica_code_intelligence::completion::completion(
+                unica_code_intelligence::completion::completion_with_filter(
                     request.text,
                     request.offset,
                     sources,
+                    filter_prefix,
                 )
             },
         )?;

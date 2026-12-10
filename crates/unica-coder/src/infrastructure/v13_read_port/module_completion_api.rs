@@ -1,6 +1,6 @@
 use super::{MetadataAddress, ProviderReadAuthority, RefusalCode, RefusalDetail, ViewError};
 use crate::infrastructure::v13_large_configuration::{RegistrationIndex, SETTLE_WINDOW};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::SystemTime;
@@ -54,6 +54,7 @@ pub enum CompletionApiLookup {
 pub struct CompletionModuleApiReader<'a> {
     authority: &'a ProviderReadAuthority,
     registrations: Option<Arc<RegistrationIndex>>,
+    registered_common_modules: Option<HashSet<String>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -75,6 +76,7 @@ impl ProviderReadAuthority {
         Ok(CompletionModuleApiReader {
             authority: self,
             registrations,
+            registered_common_modules: None,
         })
     }
 
@@ -91,6 +93,18 @@ impl ProviderReadAuthority {
 }
 
 impl CompletionModuleApiReader<'_> {
+    /// Read the registrations once for a batch over this source-set revision.
+    pub fn prepare_registration_batch(
+        &mut self,
+        checkpoint: &dyn Fn() -> Result<(), ViewError>,
+    ) -> Result<(), ViewError> {
+        if let Some(index) = &self.registrations {
+            let names = index.names_for_kind("CommonModule", checkpoint)?;
+            self.registered_common_modules = Some(names.into_iter().collect());
+        }
+        Ok(())
+    }
+
     /// Looks up a prior observation without parsing a module on a cache miss.
     pub fn cached(
         &self,
@@ -134,7 +148,11 @@ impl CompletionModuleApiReader<'_> {
         let Some(registrations) = &self.registrations else {
             return Ok(CompletionApiLookup::Missing);
         };
-        if !registrations.contains("CommonModule", name, checkpoint)? {
+        let registered = match &self.registered_common_modules {
+            Some(names) => names.contains(name),
+            None => registrations.contains("CommonModule", name, checkpoint)?,
+        };
+        if !registered {
             return Ok(CompletionApiLookup::Missing);
         }
         let authority = self.authority;
@@ -354,7 +372,8 @@ mod tests {
         };
 
         let first = reader("first");
-        let api_reader = first.completion_module_api_reader(&|| Ok(())).unwrap();
+        let mut api_reader = first.completion_module_api_reader(&|| Ok(())).unwrap();
+        api_reader.prepare_registration_batch(&|| Ok(())).unwrap();
         assert!(matches!(
             api_reader.cached(&cache, &orphan, &|| Ok(())).unwrap(),
             CompletionApiLookup::Missing
@@ -387,6 +406,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(api(&disk).methods[0].name, "ИзмененоНаДиске");
+
+        fs::write(
+            root.join("Configuration.xml"),
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration><Properties><Name>Store</Name></Properties><ChildObjects/></Configuration></MetaDataObject>"#,
+        )
+        .unwrap();
+        let mut next_request = first.completion_module_api_reader(&|| Ok(())).unwrap();
+        next_request.prepare_registration_batch(&|| Ok(())).unwrap();
+        assert!(matches!(
+            next_request.cached(&cache, &module, &|| Ok(())).unwrap(),
+            CompletionApiLookup::Missing
+        ));
     }
 
     #[test]
