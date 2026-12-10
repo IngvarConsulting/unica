@@ -111,6 +111,7 @@ struct LocatedSource {
 }
 
 pub(super) mod candidate;
+mod extension_check;
 
 /// Canonical v0.13 service installed by the production v3 daemon composition.
 /// Each public name has a useful closed mode; unfinished variants fail with a

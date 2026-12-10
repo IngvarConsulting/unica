@@ -210,6 +210,10 @@ fn dictionary_for(cwd: &Path, runner: &RunnerContract) -> DomainResult {
                 "previewRequired": false,
                 "dryRunRequired": dry_run_required,
             });
+            if operation.intent == RunIntent::ExtensionCheck {
+                entry["support"]["adapter"] = json!("native");
+                entry["support"]["supportedInfobases"] = json!([]);
+            }
             if operation.intent == RunIntent::Yaxunit {
                 entry["support"]["supportedInfobases"] = json!(["namedFile"]);
             }

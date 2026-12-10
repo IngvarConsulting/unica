@@ -1081,6 +1081,12 @@ impl ActorBoundExecution {
             .collect()
     }
 
+    pub(in crate::infrastructure::daemon) fn source_selection_evidence(
+        &self,
+    ) -> &unica_workspace::selection_evidence::RetainedSourceSelectionEvidence {
+        &self.invocation.parent_source_selection
+    }
+
     /// Admitted roots for the `find` directory: the retained no-follow root of
     /// every admitted source set with its name and kind, without a revision
     /// lease.

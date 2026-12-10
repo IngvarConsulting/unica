@@ -2284,3 +2284,209 @@ fn public_external_form_slots_and_removal_follow_the_registered_alias() {
         mcp.finish();
     }
 }
+
+/// rule: CTR.WIRE.PROVIDER-INDEPENDENT-SURFACE
+/// rule: INV.WIRE.RUN-NAMES-ARE-LAYER-AND-DIRECTION
+#[test]
+fn public_run_checks_an_external_extension_before_attachment() {
+    let fixture = tempfile::tempdir().unwrap();
+    let workspace = fixture.path().join("project");
+    let import = fixture.path().join("incoming");
+    let descriptor = |kind: &str, id: &str, props: &str, children: &str| {
+        format!(
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><{kind} uuid="{id}"><Properties>{props}</Properties><ChildObjects>{children}</ChildObjects></{kind}></MetaDataObject>"#
+        )
+    };
+    let root = |name: &str, properties: &str, children: &str| {
+        descriptor(
+            "Configuration",
+            "10000000-0000-4000-8000-000000000001",
+            &format!("<Name>{name}</Name>{properties}"),
+            children,
+        )
+    };
+    let object_id = "10000000-0000-4000-8000-000000000002";
+    let wrong_id = "10000000-0000-4000-8000-000000000003";
+    let extension_id = "10000000-0000-4000-8000-000000000004";
+    let registration = "<Catalog>Goods</Catalog>";
+    let base_mode = "<CompatibilityMode>Version8_3_27</CompatibilityMode>";
+    for (folder, name, id) in [("src", "Main", object_id), ("other", "Other", wrong_id)] {
+        let directory = workspace.join(folder);
+        std::fs::create_dir_all(directory.join("Catalogs")).unwrap();
+        std::fs::write(
+            directory.join("Configuration.xml"),
+            root(name, base_mode, registration),
+        )
+        .unwrap();
+        std::fs::write(
+            directory.join("Catalogs/Goods.xml"),
+            descriptor("Catalog", id, "<Name>Goods</Name>", ""),
+        )
+        .unwrap();
+    }
+    let declaration = "format: DESIGNER\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src\n  - name: other\n    type: CONFIGURATION\n    path: other\n";
+    std::fs::write(workspace.join("v8project.yaml"), declaration).unwrap();
+    std::fs::create_dir_all(import.join("Catalogs")).unwrap();
+    let extension_props = concat!(
+        "<ConfigurationExtensionPurpose>Customization</ConfigurationExtensionPurpose>",
+        "<KeepMappingToExtendedConfigurationObjectsByIDs>true</KeepMappingToExtendedConfigurationObjectsByIDs>",
+        "<ConfigurationExtensionCompatibilityMode>Version8_3_27</ConfigurationExtensionCompatibilityMode>"
+    );
+    std::fs::write(
+        import.join("Configuration.xml"),
+        root("Addon", extension_props, registration),
+    )
+    .unwrap();
+    let extension_catalog = descriptor(
+        "Catalog",
+        extension_id,
+        &format!("<Name>Goods</Name><ObjectBelonging>Adopted</ObjectBelonging><ExtendedConfigurationObject>{object_id}<!-- annotation --></ExtendedConfigurationObject>"),
+        "",
+    );
+    std::fs::write(import.join("Catalogs/Goods.xml"), &extension_catalog).unwrap();
+    std::fs::create_dir(workspace.join("plain")).unwrap();
+    std::fs::write(
+        workspace.join("plain/Configuration.xml"),
+        root("Plain", base_mode, ""),
+    )
+    .unwrap();
+    std::fs::create_dir(workspace.join("empty")).unwrap();
+    copy_tree(&import, &workspace.join("transfer/AddOn"));
+    copy_tree(&import, &workspace.join("transfer/Mixed"));
+    std::fs::write(workspace.join("transfer/Mixed/.project"), "EDT marker").unwrap();
+    copy_tree(&import, &workspace.join("transfer/Incomplete"));
+    std::fs::write(
+        workspace.join("transfer/Incomplete/Configuration.xml"),
+        root("Addon", extension_props, registration)
+            .replace("<ChildObjects><Catalog>Goods</Catalog></ChildObjects>", ""),
+    )
+    .unwrap();
+    copy_tree(&import, &workspace.join("transfer/Ambiguous"));
+    std::fs::write(
+        workspace.join("transfer/Ambiguous/Catalogs/Goods.xml"),
+        extension_catalog.replace(
+            "</ExtendedConfigurationObject>",
+            "<!-- split text -->invalid</ExtendedConfigurationObject>",
+        ),
+    )
+    .unwrap();
+    let project_inputs = || {
+        (
+            std::fs::read(workspace.join("v8project.yaml")).unwrap(),
+            ["src", "other", "plain", "empty", "transfer"]
+                .map(|folder| files(&workspace.join(folder))),
+        )
+    };
+    let workspace_before = project_inputs();
+    let external_before = files(&import);
+
+    let mut mcp = McpProcess::start(&workspace);
+    initialize_body_mcp(&mut mcp);
+    let dictionary = mcp.completed_tool_call(call_tool(2, "unica.run", json!({})));
+    let operations = dictionary["data"]["operations"].as_array().unwrap();
+    let entry = operations
+        .iter()
+        .find(|op| op["op"] == "extension.check")
+        .unwrap();
+    assert_eq!(entry["support"]["adapter"], "native");
+    assert_eq!(entry["support"]["supportedInfobases"], json!([]));
+    assert_eq!(entry["dryRunRequired"], false);
+    assert_eq!(entry["effects"], json!([]));
+
+    let mut run = |id, input: &Path, base| {
+        mcp.completed_tool_call(call_tool(
+            id,
+            "unica.run",
+            json!({"op":"extension.check","args":{"input":input,"base":base}}),
+        ))
+    };
+    let relative = run(11, Path::new("transfer/AddOn"), "main:Configuration");
+    let compatible = run(3, &import, "main:Configuration");
+    assert_eq!(relative["data"], compatible["data"], "{relative:#}");
+    assert_eq!(
+        compatible["data"],
+        json!({"op":"extension.check","status":"compatible"}),
+        "{compatible:#}"
+    );
+    for (id, path, base, status, field) in [
+        (
+            4,
+            Path::new("plain"),
+            "main:Configuration",
+            "not_extension",
+            "input",
+        ),
+        (
+            5,
+            Path::new("empty"),
+            "main:Configuration",
+            "sources_missing",
+            "input",
+        ),
+        (
+            6,
+            Path::new("missing"),
+            "main:Configuration",
+            "sources_missing",
+            "input",
+        ),
+        (
+            7,
+            import.as_path(),
+            "other:Configuration",
+            "incompatible_base",
+            "base",
+        ),
+        (
+            8,
+            Path::new("src"),
+            "main:Configuration",
+            "input_overlaps_source",
+            "input",
+        ),
+        (
+            9,
+            Path::new("."),
+            "main:Configuration",
+            "input_overlaps_source",
+            "input",
+        ),
+        (
+            10,
+            import.as_path(),
+            "unknown:Configuration",
+            "base_unavailable",
+            "base",
+        ),
+        (
+            12,
+            Path::new("transfer/Mixed"),
+            "main:Configuration",
+            "invalid_sources",
+            "input",
+        ),
+        (
+            13,
+            Path::new("transfer/Incomplete"),
+            "main:Configuration",
+            "invalid_sources",
+            "input",
+        ),
+        (
+            14,
+            Path::new("transfer/Ambiguous"),
+            "main:Configuration",
+            "invalid_sources",
+            "input",
+        ),
+    ] {
+        let result = run(id, path, base);
+        assert_eq!(result["ok"], true, "{result:#}");
+        assert_eq!(result["data"]["status"], status, "{result:#}");
+        assert_eq!(result["data"]["field"], field, "{result:#}");
+        assert!(result["data"].get("input").is_none(), "{result:#}");
+    }
+    mcp.finish();
+    assert_eq!(project_inputs(), workspace_before);
+    assert_eq!(files(&import), external_before);
+}
