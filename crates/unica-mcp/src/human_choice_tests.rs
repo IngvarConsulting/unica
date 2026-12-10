@@ -228,6 +228,17 @@ async fn no_choice_keeps_the_refusal() {
         if reason == "rpc_error" {
             assert_eq!(diagnosis["rpcCode"], -32601, "{response}");
         }
+        let question = diagnosis.get("fallbackQuestion");
+        if reason == "client_cancelled" {
+            assert!(question.is_none(), "{response}");
+        } else {
+            let question = question.and_then(Value::as_str).expect("fallback question");
+            assert!(question.contains("Overwrite the infobase"));
+            assert!(question.contains("infobase changes are lost"));
+            assert!(question.contains("Take the infobase into the set"));
+            assert!(question.contains("Отменить"));
+            assert!(texts(&response).contains(question), "{response}");
+        }
         assert_eq!(calls.lock().unwrap().len(), 1);
         client.shutdown().await;
     }
@@ -312,10 +323,14 @@ async fn a_declined_modern_confirmation_keeps_the_destructive_refusal() {
         response["result"]["structuredContent"]["diagnostics"][0]["outcome"],
         "deadEnd"
     );
-    assert_eq!(
-        response["result"]["_meta"]["unica/humanChoice"],
-        json!({"questionCode":"infobase.push_force","channel":"input_required","reason":"client_declined"}),
-    );
+    let diagnosis = &response["result"]["_meta"]["unica/humanChoice"];
+    assert_eq!(diagnosis["questionCode"], "infobase.push_force");
+    assert_eq!(diagnosis["channel"], "input_required");
+    assert_eq!(diagnosis["reason"], "client_declined");
+    assert!(diagnosis["fallbackQuestion"]
+        .as_str()
+        .unwrap()
+        .contains(CONFIRM_QUESTION));
     assert_eq!(
         calls.lock().unwrap().as_slice(),
         [push_call(true), push_call(true)]
@@ -591,39 +606,6 @@ async fn a_client_that_cannot_ask_runs_a_confirmed_call_as_before() {
         &calls[1]
     ));
     client.shutdown().await;
-}
-
-/// rule: INV.RUNTIME.DESTRUCTIVE-CONFIRMATION
-#[tokio::test]
-async fn requiring_a_form_refuses_a_destructive_call_from_a_client_that_cannot_ask() {
-    for capability in [
-        Some(json!({})),
-        Some(json!({"elicitation": {"url": {}}})),
-        None,
-    ] {
-        let (mut server, calls) = confirming_server();
-        server.require_human_choice = true;
-        let (mut client, _) = spawn_unica_server(server);
-        let mut call = call_force_push(1);
-        if let Some(capability) = capability {
-            initialize_with(&mut client, capability).await;
-        } else {
-            call["params"]["_meta"] = modern_meta();
-        }
-
-        client.send(call).await;
-        let response = client.receive().await;
-        assert_eq!(
-            response["result"]["structuredContent"]["diagnostics"][0]["code"],
-            "cancelled"
-        );
-        assert_eq!(
-            response["result"]["_meta"]["unica/humanChoice"]["reason"],
-            "unsupported"
-        );
-        assert_eq!(calls.lock().unwrap().as_slice(), [push_call(true)]);
-        client.shutdown().await;
-    }
 }
 
 /// A client that can ask runs a destructive call only on the person's

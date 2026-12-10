@@ -161,6 +161,9 @@ impl ChoiceFailure {
             detail["rpcCode"] = json!(code);
         }
         eprintln!("unica MCP human choice: {detail}");
+        if !matches!(self, Self::Cancelled | Self::CallCancelled) {
+            detail["fallbackQuestion"] = json!(fallback_question(choice));
+        }
         (detail, message)
     }
 
@@ -171,14 +174,15 @@ impl ChoiceFailure {
         refusal: CallToolResult,
     ) -> CallToolResult {
         let (detail, message) = self.diagnostic(channel, choice);
+        let text = match detail["fallbackQuestion"].as_str() {
+            Some(question) => format!(
+                "{message} The operation did not receive confirmation.\n\n{question}\n\nIf this call stopped before making changes and you still want to continue, request the operation again in a chat that can display the confirmation form."
+            ),
+            None => message.to_owned(),
+        };
         let mut result = refusal.clone();
         let meta = result.meta.get_or_insert_with(|| MetaObject(Map::new()));
         meta.0.insert(CHOICE_DIAGNOSTIC_META_KEY.to_owned(), detail);
-        let text = if let Self::Unsupported | Self::Declined = self {
-            format!("{message} If the form was unavailable and you still want to continue, start a new call in a client or chat that can show confirmation forms.")
-        } else {
-            message.to_owned()
-        };
         result.content.push(ContentBlock::text(text));
         if crate::task_projection::ensure_projection_bounded(&result).is_ok() {
             result
@@ -272,6 +276,27 @@ pub(crate) fn question_text(choice: &HumanChoice) -> String {
     }
     if let Some(description) = &choice.cancel_description {
         text.push_str(&format!("\n{CANCEL_TITLE}: {description}."));
+    }
+    text
+}
+
+/// The same question as readable result text, including options that
+/// have no description and would only appear in the form's selector.
+fn fallback_question(choice: &HumanChoice) -> String {
+    use std::fmt::Write as _;
+
+    let mut text = choice.question.clone();
+    text.push('\n');
+    for option in &choice.options {
+        if option.description.is_empty() {
+            let _ = write!(text, "\n- {}", option.title);
+        } else {
+            let _ = write!(text, "\n- {}: {}", option.title, option.description);
+        }
+    }
+    let _ = write!(text, "\n- {CANCEL_TITLE}");
+    if let Some(description) = &choice.cancel_description {
+        let _ = write!(text, ": {description}");
     }
     text
 }

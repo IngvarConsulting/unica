@@ -135,8 +135,7 @@ pub fn run_stdio(connect: fn() -> Result<V5DaemonClient, String>) {
     };
     let workspace = unica_bootstrap::capture_host_workspace_context();
     let notice = startup_notice_from(std::env::var(STARTUP_NOTICE_ENV).ok());
-    let mut server = UnicaServer::canonical_v13_daemon(client, workspace, notice);
-    server.require_human_choice = std::env::var_os("UNICA_REQUIRE_HUMAN_CHOICE").is_some();
+    let server = UnicaServer::canonical_v13_daemon(client, workspace, notice);
     let in_flight = server.in_flight();
     let manual_calls = server.manual_calls.clone();
 
@@ -220,7 +219,6 @@ impl UnicaServer {
             router: SurfaceToolRouter::LegacyV12(handler),
             in_flight: Arc::new(InFlightRegistry::default()),
             answered_tasks: Arc::default(),
-            require_human_choice: false,
             manual_calls: Arc::new(ManualCalls::default()),
             structured_tools: crate::application::tools()
                 .into_iter()
@@ -298,7 +296,6 @@ impl UnicaServer {
             }),
             in_flight: Arc::new(InFlightRegistry::default()),
             answered_tasks: Arc::default(),
-            require_human_choice: false,
             manual_calls: Arc::new(ManualCalls::default()),
             structured_tools: HashSet::new(),
             startup_notice: None,
@@ -316,7 +313,6 @@ impl UnicaServer {
             router: SurfaceToolRouter::CanonicalV13(router),
             in_flight: Arc::new(InFlightRegistry::default()),
             answered_tasks: Arc::default(),
-            require_human_choice: false,
             manual_calls: Arc::new(ManualCalls::default()),
             structured_tools: HashSet::new(),
             startup_notice,
@@ -433,7 +429,6 @@ impl UnicaServer {
             router: SurfaceToolRouter::CanonicalV13(router),
             in_flight: Arc::new(InFlightRegistry::default()),
             answered_tasks: Arc::default(),
-            require_human_choice: false,
             manual_calls: Arc::new(ManualCalls::default()),
             structured_tools: HashSet::new(),
             startup_notice: None,
@@ -940,13 +935,10 @@ impl ServerHandler for UnicaServer {
             .with_server_info(Implementation::new("unica", env!("CARGO_PKG_VERSION")));
         // Что осталось от убитого запуска, дополняет стабильный маршрут первого
         // вызова: notice не должен стирать инструкцию дискавери и наоборот.
-        let mut instructions = match &self.startup_notice {
+        let instructions = match &self.startup_notice {
             Some(notice) => format!("{CANONICAL_INSTRUCTIONS}\n\nStartup notice: {notice}"),
             None => CANONICAL_INSTRUCTIONS.to_string(),
         };
-        if self.require_human_choice {
-            instructions.push_str("\n\nUNICA_REQUIRE_HUMAN_CHOICE is active. Operations that require a decision stop if the client cannot show the question.");
-        }
         info.with_instructions(instructions)
     }
 
@@ -1202,9 +1194,7 @@ impl ServerHandler for UnicaServer {
             let answer = match channel {
                 // A confirmation runs for a client that cannot ask, as before
                 // the question existed; a choice keeps its refusal.
-                human_choice::ChoiceChannel::None
-                    if choice.proceeds_unasked && !self.require_human_choice =>
-                {
+                human_choice::ChoiceChannel::None if choice.proceeds_unasked => {
                     Ok(human_choice::unasked_confirmation(&choice))
                 }
                 human_choice::ChoiceChannel::None => Err(ChoiceFailure::Unsupported),
