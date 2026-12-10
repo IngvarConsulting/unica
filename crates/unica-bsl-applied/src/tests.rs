@@ -235,7 +235,10 @@ fn managers_objects_and_references_carry_typed_members_and_their_templates() {
         ]
     );
     assert!(object.properties[2].property.types.is_empty());
-    assert!(!object.properties[0].property.read_only);
+    assert_eq!(
+        object.properties[0].property.access,
+        Some(unica_bsl_types::PropertyAccess::ReadWrite)
+    );
     assert_eq!(
         object.properties[3].property.types[0].ty,
         applied(
@@ -247,7 +250,10 @@ fn managers_objects_and_references_carry_typed_members_and_their_templates() {
     let reference = model
         .members(&applied("Catalog", "Валюты", AppliedFacet::Ref))
         .unwrap();
-    assert!(reference.properties.iter().all(|p| p.property.read_only));
+    assert!(reference
+        .properties
+        .iter()
+        .all(|p| p.property.access == Some(unica_bsl_types::PropertyAccess::ReadOnly)));
     assert!(reference.methods.is_empty());
 
     let row = model

@@ -25,8 +25,8 @@ pub use doc_field::{Field, UnparsedReason};
 
 pub use cache::{catalog_path, load_or_build, CatalogError, Containers, HelpPages};
 pub use model::{
-    Context, Method, Param, PlatformCatalog, PlatformType, Property, Signature, TypeId, TypeName,
-    TypeRef,
+    Context, Method, Param, PlatformCatalog, PlatformType, Property, PropertyAccess, Signature,
+    TypeId, TypeName, TypeRef,
 };
 
 use page::{Page, PageKind, RawSignature};
@@ -35,7 +35,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the rules a catalog is built by. A change of what the
 /// catalog holds or how pages are read raises it, so no old catalog is
 /// served by new rules.
-pub const GENERATOR: u32 = 5;
+pub const GENERATOR: u32 = 6;
 
 /// The catalog of one installation from its help pages: Russian pages and
 /// English pages as `(path, html)`.
@@ -73,6 +73,7 @@ pub fn build_catalog(
                 id: page.id.clone(),
                 ru: page.name.clone(),
                 en,
+                description: page.description.clone(),
                 properties: Vec::new(),
                 enum_values: Vec::new(),
                 methods: Vec::new(),
@@ -116,7 +117,9 @@ pub fn build_catalog(
                     en: english_name(page, english_page),
                     description: page.description.clone(),
                     types: page.types.clone(),
-                    read_only: page.read_only,
+                    access: page
+                        .access
+                        .or_else(|| english_page.and_then(|page| page.access)),
                     contexts: page.contexts.clone(),
                 });
             }
