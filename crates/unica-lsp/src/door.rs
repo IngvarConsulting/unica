@@ -28,7 +28,7 @@ use crate::progress::WorkDoneProgress;
 // status: unproven
 // origin: #2173
 // problem: неизвестно
-// on-reach: редактор получает ошибку RequestFailed с кодом unica: lsp_deadline_exceeded, работа запроса отменяется
+// on-reach: работа запроса отменяется, при окончательном тайм-ауте редактор получает 10007
 // issue: #2173
 pub const LSP_CALL_BUDGET: Duration = Duration::from_secs(5);
 /// Запас на обмен поверх бюджета запроса.
@@ -99,6 +99,8 @@ pub const REQUEST_CANCELLED: i64 = -32800;
 
 const DOCUMENT_UNKNOWN: i64 = 10000;
 const POSITION_INVALID: i64 = 10001;
+const DEADLINE_EXCEEDED: i64 = 10007;
+const UNAVAILABLE: i64 = 10008;
 
 /// Called once the daemon no longer serves this connection's session.
 pub type SessionLost = Arc<dyn Fn() + Send + Sync>;
@@ -546,7 +548,7 @@ impl Frontend {
                 },
             );
         }
-        let client = Arc::clone(&self.client);
+        let endpoint = session.endpoint.clone();
         let session = session.id.clone();
         let in_flight = Arc::clone(&self.in_flight);
         let output = Arc::clone(&self.output);
@@ -557,7 +559,19 @@ impl Frontend {
         let spawned = thread::Builder::new()
             .name("unica-lsp-request".into())
             .spawn(move || {
-                let answer = call_daemon(&client, &session, request, call, snippet_support);
+                let still_pending = || {
+                    lock(&in_flight)
+                        .get(&worker_key)
+                        .is_some_and(|pending| pending.request == request)
+                };
+                let answer = call_daemon(
+                    &endpoint,
+                    &session,
+                    request,
+                    call,
+                    snippet_support,
+                    still_pending,
+                );
                 #[cfg(any(test, feature = "test-support"))]
                 if let Some(hook) = &worker_hook {
                     hook(request, WorkerStage::BeforePendingRemoval);
@@ -697,27 +711,32 @@ impl Frontend {
 }
 
 pub fn call_daemon(
-    client: &V5DaemonClient,
+    endpoint: &V5EndpointRecord,
     session: &V5LspSessionId,
     request: u64,
     call: V5LspCall,
     snippet_support: bool,
+    still_pending: impl Fn() -> bool,
 ) -> impl FnOnce(Value) -> Value {
     let is_completion_or_hover =
         matches!(call, V5LspCall::Completion { .. } | V5LspCall::Hover { .. });
     let deadline = Instant::now() + LSP_CALL_BUDGET + LSP_EXCHANGE_MARGIN;
-    let outcome = client
-        .connect_peer_before(deadline)
-        .map_err(|error| V5LspExchangeError::Transport(error.to_string()))
-        .and_then(|mut peer| {
-            peer.lsp_call_before(
-                session,
-                request,
-                LSP_CALL_BUDGET.as_millis() as u64,
-                call,
-                deadline,
-            )
-        });
+    let outcome = request_peer(endpoint, deadline, &still_pending).and_then(|mut peer| {
+        if !still_pending() {
+            return Ok(V5LspOutcome::Cancelled {});
+        }
+        let budget = deadline
+            .saturating_duration_since(Instant::now())
+            .saturating_sub(LSP_EXCHANGE_MARGIN)
+            .min(LSP_CALL_BUDGET);
+        if budget.as_millis() == 0 {
+            return Ok(V5LspOutcome::Failed {
+                failure: V5LspFailure::DeadlineExceeded,
+            });
+        }
+        peer.lsp_call_before(session, request, budget.as_millis() as u64, call, deadline)
+            .map_err(|error| (REQUEST_FAILED, exchange_message(&error)))
+    });
     move |id| match outcome {
         Ok(V5LspOutcome::Hover { contents, range }) => {
             let result = contents.map(|value| {
@@ -796,10 +815,137 @@ pub fn call_daemon(
         Ok(V5LspOutcome::Failed {
             failure: V5LspFailure::InvalidPosition,
         }) => error_response(id, INVALID_PARAMS, "invalid expression or context position"),
+        Ok(V5LspOutcome::Failed {
+            failure: V5LspFailure::DeadlineExceeded,
+        }) => error_response(id, DEADLINE_EXCEEDED, "unica: lsp_deadline_exceeded"),
         Ok(V5LspOutcome::Failed { failure }) => {
             error_response(id, REQUEST_FAILED, &failure_message(failure))
         }
-        Err(error) => error_response(id, REQUEST_FAILED, &exchange_message(&error)),
+        Err((code, message)) => error_response(id, code, &message),
+    }
+}
+
+fn request_peer(
+    endpoint: &V5EndpointRecord,
+    deadline: Instant,
+    still_pending: impl Fn() -> bool,
+) -> Result<V5DaemonProcessOwner, (i64, String)> {
+    let connect = || V5DaemonProcessOwner::connect_before(endpoint.clone(), deadline);
+    match connect() {
+        Ok(peer) => Ok(peer),
+        Err(_) if Instant::now() >= deadline => Err((
+            DEADLINE_EXCEEDED,
+            failure_message(V5LspFailure::DeadlineExceeded),
+        )),
+        // A failed handshake cannot have delivered the LSP request.
+        // The session and its open documents belong to this endpoint.
+        Err(_) if still_pending() => {
+            connect().map_err(|_| (UNAVAILABLE, failure_message(V5LspFailure::Unavailable)))
+        }
+        Err(_) => Err((REQUEST_FAILED, failure_message(V5LspFailure::Unavailable))),
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    use std::io::BufReader;
+    use std::net::{Ipv4Addr, TcpListener};
+    use std::sync::mpsc;
+    use unica_daemon_protocol::identity::CoreIdentity;
+    use unica_daemon_protocol::protocol_v5::{V5HandshakeServerResponse, V5ServerResponse};
+
+    #[derive(Clone, Copy)]
+    enum Peer {
+        FailedHandshake,
+        Answer,
+        LostResponse,
+    }
+
+    fn run_request(peers: &[Peer]) -> Value {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let endpoint = V5EndpointRecord::new(
+            CoreIdentity::production_v5(),
+            listener.local_addr().unwrap().port(),
+        )
+        .unwrap();
+        let ready = V5HandshakeServerResponse::ready(&endpoint);
+        let (finished, attempts) = mpsc::channel();
+        let script = peers.to_vec();
+        thread::spawn(move || {
+            for action in script {
+                let (socket, _) = listener.accept().unwrap();
+                if !matches!(action, Peer::FailedHandshake) {
+                    socket.set_read_timeout(Some(LSP_CALL_BUDGET)).unwrap();
+                    let mut socket = BufReader::new(socket);
+                    let mut frame = String::new();
+                    assert!(socket.read_line(&mut frame).unwrap() > 0);
+                    writeln!(
+                        socket.get_mut(),
+                        "{}",
+                        serde_json::to_string(&ready).unwrap()
+                    )
+                    .unwrap();
+                    frame.clear();
+                    assert!(socket.read_line(&mut frame).unwrap() > 0);
+                    if matches!(action, Peer::Answer) {
+                        let response = V5ServerResponse::LspAnswer {
+                            outcome: V5LspOutcome::Hover {
+                                contents: None,
+                                range: None,
+                            },
+                        };
+                        writeln!(
+                            socket.get_mut(),
+                            "{}",
+                            serde_json::to_string(&response).unwrap()
+                        )
+                        .unwrap();
+                    }
+                }
+                finished.send(()).unwrap();
+            }
+        });
+        let reply = call_daemon(
+            &endpoint,
+            &V5LspSessionId::new(),
+            1,
+            V5LspCall::Hover {
+                uri: "unica://test".to_owned(),
+                position: V5LspPosition {
+                    line: 0,
+                    character: 0,
+                },
+            },
+            false,
+            || true,
+        )(json!(3));
+        for _ in peers {
+            attempts.recv_timeout(LSP_EXCHANGE_MARGIN).unwrap();
+        }
+        reply
+    }
+
+    /// rule: INV.LSP.ERROR-CODES
+    #[test]
+    fn only_failed_recovery_returns_the_terminal_unavailable_code() {
+        assert_eq!(
+            run_request(&[Peer::FailedHandshake, Peer::FailedHandshake]),
+            json!({"jsonrpc":"2.0","id":3,"error":{"code":10008,"message":"unica: lsp_unavailable"}})
+        );
+        assert_eq!(
+            run_request(&[Peer::FailedHandshake, Peer::Answer]),
+            json!({"jsonrpc":"2.0","id":3,"result":null})
+        );
+        for script in [
+            vec![Peer::LostResponse],
+            vec![Peer::FailedHandshake, Peer::LostResponse],
+        ] {
+            assert_eq!(
+                run_request(&script),
+                json!({"jsonrpc":"2.0","id":3,"error":{"code":-32803,"message":"unica: lsp_unavailable"}})
+            );
+        }
     }
 }
 
