@@ -593,7 +593,12 @@ fn hover_resolves_an_enumeration_root_and_its_value_separately() {
     let root = text.find("КодировкаТекста").unwrap();
     let (subject, range) = hover_subject(text, root + "Ко".len(), &sources).unwrap();
     assert_eq!(&text[range], "КодировкаТекста");
-    let HoverSubject::Method { doc, owner } = subject else {
+    let HoverSubject::Method {
+        doc,
+        owner,
+        compilation: None,
+    } = subject
+    else {
         panic!("expected documentation for the enumeration root");
     };
     assert_eq!(
@@ -1234,8 +1239,12 @@ fn constructor_signature_help_preserves_bilingual_overloads_and_selects_by_argum
             ScriptVariant::English => ("Structure", "Fill"),
         };
         let offset = source.find(owner).unwrap() + 1;
-        let (HoverSubject::Method { doc, owner: found }, _) =
-            hover_subject(source, offset, &sources).unwrap()
+        let (
+            HoverSubject::Method {
+                doc, owner: found, ..
+            },
+            _,
+        ) = hover_subject(source, offset, &sources).unwrap()
         else {
             panic!("expected the platform constructor");
         };

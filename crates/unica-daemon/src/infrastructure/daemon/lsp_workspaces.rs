@@ -992,8 +992,8 @@ impl LspCompletion for ProductCompletion {
         cancellation: &CancellationToken,
     ) -> Result<Option<unica_editor_analysis::HoverDocumentation>, V5LspFailure> {
         use unica_code_intelligence::completion::{
-            hover_subject, method_documentation, platform_hover_documentation, CompletionSources,
-            HoverSubject,
+            hover_subject, method_hover_documentation, platform_hover_documentation,
+            CompletionSources, HoverSubject,
         };
         let platform = self.platform().unwrap_or_default();
         let (hover, _) = self.with_completion_sources(
@@ -1011,20 +1011,26 @@ impl LspCompletion for ProductCompletion {
                         .to_owned()
                 };
                 let owner_note = |owner: String| format!("`{owner}`");
-                let (heading, note, description) = match subject {
-                    HoverSubject::Method { doc, owner } => (
+                let (heading, note, description, compilation) = match subject {
+                    HoverSubject::Method {
+                        doc,
+                        owner,
+                        compilation,
+                    } => (
                         doc.detail?,
                         Some(owner_note(owner.unwrap_or_else(current_owner))),
                         doc.description,
+                        compilation,
                     ),
                     HoverSubject::Keyword {
                         syntax,
                         description,
-                    } => (syntax.to_owned(), None, Some(description.to_owned())),
+                    } => (syntax.to_owned(), None, Some(description.to_owned()), None),
                     HoverSubject::Candidate(item) => {
                         let mut detail = item.detail;
                         let mut description = None;
                         let mut owner = None;
+                        let mut compilation = None;
                         if let Some(method) = &item.method {
                             if method.platform_owner.is_some() {
                                 let (platform_owner, resolved) = platform_hover_documentation(
@@ -1048,16 +1054,19 @@ impl LspCompletion for ProductCompletion {
                                     .common_module
                                     .as_deref()
                                     .and_then(|name| sources.common_module_text(name));
-                                let text = if method.common_module.is_some() {
-                                    common.as_deref()?
-                                } else {
-                                    request.text
-                                };
-                                if let Some(resolved) =
-                                    method_documentation(text, method, sources.display_language())
-                                {
+                                if method.common_module.is_some() && common.is_none() {
+                                    return None;
+                                }
+                                if let Some((resolved, context)) = method_hover_documentation(
+                                    request.text,
+                                    request.offset,
+                                    common.as_deref(),
+                                    method,
+                                    sources,
+                                ) {
                                     detail = resolved.detail.or(detail);
                                     description = resolved.description;
+                                    compilation = Some(context);
                                 }
                             }
                         }
@@ -1066,7 +1075,7 @@ impl LspCompletion for ProductCompletion {
                         } else {
                             (item.label, detail)
                         };
-                        (heading, note, description)
+                        (heading, note, description, compilation)
                     }
                 };
                 let mut markdown = format!("```bsl\n{heading}\n```");
@@ -1077,6 +1086,10 @@ impl LspCompletion for ProductCompletion {
                 if let Some(description) = description.filter(|doc| !doc.is_empty()) {
                     markdown.push_str("\n\n");
                     markdown.push_str(&description);
+                }
+                if let Some(compilation) = compilation {
+                    markdown.push_str("\n\n");
+                    markdown.push_str(&compilation);
                 }
                 Some(unica_editor_analysis::HoverDocumentation { markdown, range })
             },
