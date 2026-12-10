@@ -223,6 +223,9 @@ pub trait CompletionSources {
     fn caller_role(&self) -> Option<ModuleRole> {
         None
     }
+    fn caller_owner_kind(&self) -> Option<unica_address::address::NodeKind> {
+        None
+    }
     fn caller_manager_owner(&self) -> Option<ModuleOwner> {
         None
     }
@@ -2061,6 +2064,7 @@ fn names_in_scope(
     } else {
         None
     };
+    this_object_item(parsed, offset, sources, items, preference);
     for kind in metadata_manager_kinds() {
         if let Some([english, russian, ..]) = metadata_collection_names(kind) {
             items.platform_pair(
@@ -2621,6 +2625,74 @@ fn platform_items(
     items: &mut Items,
 ) {
     platform_items_for(ty, applied_owner, sources, items, false);
+}
+
+fn this_object_item(
+    parsed: &ParsedModule<'_>,
+    offset: usize,
+    sources: &dyn CompletionSources,
+    items: &mut Items,
+    preference: Option<PlatformNamePreference>,
+) {
+    if !items.accepts("ЭтотОбъект") && !items.accepts("ThisObject") {
+        return;
+    }
+    let Some(role) = sources.caller_role() else {
+        return;
+    };
+    let Some(catalog) = sources.platform_catalog() else {
+        return;
+    };
+    let Some(ty) = completion_metadata::module_instance_type(catalog, role, sources) else {
+        return;
+    };
+    let Some(property) = ty
+        .property("ЭтотОбъект")
+        .or_else(|| ty.property("ThisObject"))
+    else {
+        return;
+    };
+    let site = items
+        .platform_site
+        .unwrap_or_else(|| platform_site(parsed, offset, sources));
+    if !platform_available(Some(site), &property.contexts, false)
+        || (role == ModuleRole::Form
+            && parsed
+                .methods()
+                .into_iter()
+                .find(|method| {
+                    method.range.contains(&offset)
+                        || (method.closing_keyword.is_none() && offset == method.range.end)
+                })
+                .is_some_and(|method| {
+                    method.annotations.iter().any(|annotation| {
+                        annotation.is_compiler_directive
+                            && matches!(
+                                annotation.text.to_lowercase().as_str(),
+                                "&насерверебезконтекста"
+                                    | "&atservernocontext"
+                                    | "&наклиентенасерверебезконтекста"
+                                    | "&atclientatservernocontext"
+                            )
+                    })
+                }))
+    {
+        return;
+    }
+    let presentation = PlatformPresentation {
+        catalog,
+        receiver: ty,
+        applied_owner: None,
+        language: sources.display_language(),
+    };
+    items.platform_pair(
+        (&property.ru, &property.en),
+        CompletionKind::Property,
+        1,
+        |label| presentation.property_detail(property, label),
+        preference,
+        Some((&ty.id, None)),
+    );
 }
 
 fn platform_method_items(

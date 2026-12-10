@@ -429,6 +429,11 @@ impl CompletionSources for SessionSources<'_> {
         Some(unica_address::module_routes::module_route(&at)?.role())
     }
 
+    fn caller_owner_kind(&self) -> Option<unica_address::address::NodeKind> {
+        let at = QualifiedAddress::parse(self.module).ok()?;
+        Some(unica_address::module_routes::module_route(&at)?.owner_kind())
+    }
+
     fn common_module_api(&self, name: &str) -> Option<CommonModuleApi> {
         let reader = self
             .descriptors
