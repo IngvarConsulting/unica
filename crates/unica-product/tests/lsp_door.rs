@@ -1548,6 +1548,43 @@ fn conditional_construct_completion_applies_localized_snippet_edits() {
                 );
                 assert!(insert.contains("$0"), "{variant}: missing body stop");
             }
+            for (index, has_closer) in [false, true].into_iter().enumerate() {
+                let partial: String = then.chars().take(2).collect();
+                let line = format!("\t{open} A = 0 {partial}");
+                let closer = if has_closer {
+                    format!("\t{end};\r\n")
+                } else {
+                    String::new()
+                };
+                let updated = format!("{procedure} Test()\r\n{line}\r\n{closer}{end_procedure}");
+                editor.lsp_send(json!({ "jsonrpc":"2.0", "method":"textDocument/didChange",
+                    "params":{"textDocument":{"uri":uri,"version":21+index},"contentChanges":[{"text":updated}]}}));
+                let reply = editor.lsp_request(40 + index as u64, "textDocument/completion",
+                    json!({"textDocument":{"uri":uri},"position":{"line":1,"character":line.encode_utf16().count()}}));
+                let item = reply["result"]["items"]
+                    .as_array()
+                    .expect("completion list")
+                    .iter()
+                    .find(|item| item["label"] == then)
+                    .expect("Then completion");
+                assert_eq!(item["kind"], 14);
+                let expected = if supports_snippets {
+                    assert_eq!(item["insertTextFormat"], 2);
+                    assert_eq!(item["insertTextMode"], 1);
+                    if has_closer {
+                        format!("{then}\r\n\t\t$0")
+                    } else {
+                        format!("{then}\r\n\t\t$0\r\n\t{end};")
+                    }
+                } else {
+                    assert!(item["insertTextFormat"].is_null());
+                    then.to_owned()
+                };
+                assert_eq!(
+                    item["textEdit"]["newText"], expected,
+                    "{variant}: {has_closer}"
+                );
+            }
             editor.lsp_request(11, "shutdown", Value::Null);
             editor.lsp_send(json!({"jsonrpc":"2.0","method":"exit"}));
             assert_eq!(editor.wait(), Some(0));

@@ -9,6 +9,12 @@ pub struct ConstructPosition {
     pub directive: bool,
     pub labels: Vec<String>,
     pub expression: bool,
+    pub conditional_header: Option<ConditionalHeader>,
+}
+
+pub struct ConditionalHeader {
+    pub indent: String,
+    pub insert_closer: bool,
 }
 
 /// Syntax facts for signs inserted at the cursor without replacing a token.
@@ -109,11 +115,47 @@ fn ends_expression(kind: K) -> bool {
     )
 }
 
+fn if_closer(node: &SyntaxNode) -> Option<SyntaxToken> {
+    node.children_with_tokens()
+        .filter_map(|part| part.into_token())
+        .find(|token| token.kind() == K::KW_END_IF)
+}
+
+fn conditional_header(source: &str, node: &SyntaxNode, start: usize) -> ConditionalHeader {
+    let indent = opener_indent(source, node);
+    // Recovery can bind an outer branch or closer to an unfinished inner header.
+    let belongs_to_outer = |part_indent: &str| {
+        part_indent != indent
+            && indent.starts_with(part_indent)
+            && node.ancestors().skip(1).any(|outer| {
+                outer.kind() == K::IF_STMT
+                    && opener_indent(source, &outer) == part_indent
+                    && if_closer(&outer).is_none()
+            })
+    };
+    let has_closer = if_closer(node).is_some_and(|closer| {
+        !belongs_to_outer(line_indent(
+            source,
+            usize::from(closer.text_range().start()),
+        ))
+    });
+    let has_following_branch = node.children().any(|branch| {
+        matches!(branch.kind(), K::ELSIF_CLAUSE | K::ELSE_CLAUSE)
+            && usize::from(branch.text_range().start()) > start
+            && !belongs_to_outer(opener_indent(source, &branch))
+    });
+    ConditionalHeader {
+        indent: indent.to_owned(),
+        insert_closer: !has_closer && !has_following_branch,
+    }
+}
+
 fn opener_indent<'a>(source: &'a str, node: &SyntaxNode) -> &'a str {
-    let line = source[..usize::from(node.text_range().start())]
-        .rsplit('\n')
-        .next()
-        .unwrap_or("");
+    line_indent(source, usize::from(node.text_range().start()))
+}
+
+fn line_indent(source: &str, at: usize) -> &str {
+    let line = source[..at].rsplit('\n').next().unwrap_or("");
     &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
 }
 
@@ -255,6 +297,7 @@ impl ParsedModule<'_> {
         let body = method.is_some();
         // Delimit the unfinished header, including expressions split across lines.
         let mut header = Vec::new();
+        let mut header_start = None;
         let mut nesting = 0i32;
         for token in previous.clone().into_iter().chain(backwards) {
             let k = token.kind();
@@ -291,6 +334,7 @@ impl ParsedModule<'_> {
                     | K::KW_FUNCTION
                     | K::KW_VAR
             ) {
+                header_start = matches!(k, K::KW_IF | K::KW_ELSIF).then_some(token);
                 break;
             }
         }
@@ -300,6 +344,17 @@ impl ParsedModule<'_> {
         match first {
             Some(K::KW_IF | K::KW_ELSIF | K::KW_WHILE) => {
                 if end {
+                    result.conditional_header = header_start.and_then(|token| {
+                        let owner = token
+                            .parent()?
+                            .ancestors()
+                            .find(|node| node.kind() == K::IF_STMT)?;
+                        Some(conditional_header(
+                            self.source,
+                            &owner,
+                            usize::from(token.text_range().start()),
+                        ))
+                    });
                     result.expected.extend([
                         if first == Some(K::KW_WHILE) {
                             "Do"

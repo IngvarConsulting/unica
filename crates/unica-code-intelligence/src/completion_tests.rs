@@ -2238,6 +2238,53 @@ fn cycle_and_exception_closers_follow_the_current_branch() {
 }
 
 #[test]
+fn then_completion_enters_the_branch_and_closes_only_an_open_if() {
+    for (marked, label, expected) in [
+        (
+            "Функция Ф(А)\n    Если А = 0 То¦\n    Возврат А;\nКонецФункции",
+            "Тогда",
+            "Функция Ф(А)\n    Если А = 0 Тогда\n        $0\n    КонецЕсли;\n    Возврат А;\nКонецФункции",
+        ),
+        (
+            "Процедура П()\n    Если А = 0 То¦\n        Проверить();\n    КонецЕсли;\nКонецПроцедуры",
+            "Тогда",
+            "Процедура П()\n    Если А = 0 Тогда\n        $0\n        Проверить();\n    КонецЕсли;\nКонецПроцедуры",
+        ),
+        (
+            "Процедура П()\n    Если А = 0 Тогда\n    ИначеЕсли А = 1 То¦\n        Проверить();\n    КонецЕсли;\nКонецПроцедуры",
+            "Тогда",
+            "Процедура П()\n    Если А = 0 Тогда\n    ИначеЕсли А = 1 Тогда\n        $0\n        Проверить();\n    КонецЕсли;\nКонецПроцедуры",
+        ),
+        (
+            "Процедура П()\n    Если А То¦\n    Иначе\nКонецПроцедуры",
+            "Тогда",
+            "Процедура П()\n    Если А Тогда\n        $0\n    Иначе\nКонецПроцедуры",
+        ),
+        (
+            "Procedure P()\r\n\tIf A = 0 Then\r\n\tElsIf A = 1 Th¦\r\nEndProcedure",
+            "Then",
+            "Procedure P()\r\n\tIf A = 0 Then\r\n\tElsIf A = 1 Then\r\n\t\t$0\r\n\tEndIf;\r\nEndProcedure",
+        ),
+        (
+            "Процедура П()\n    Если Внешнее Тогда\n        Если Внутреннее То¦\n    КонецЕсли;\nКонецПроцедуры",
+            "Тогда",
+            "Процедура П()\n    Если Внешнее Тогда\n        Если Внутреннее Тогда\n            $0\n        КонецЕсли;\n    КонецЕсли;\nКонецПроцедуры",
+        ),
+    ] {
+        let offset = marked.find('¦').expect("cursor marker");
+        let mut text = marked.replace('¦', "");
+        let answer = completion(&text, offset, &sources()).expect("completion");
+        let item = answer.items.iter().find(|item| item.label == label).expect(label);
+        assert_eq!(item.kind, CompletionKind::Keyword, "{marked}");
+        let edit = item.edit.as_ref().expect("keyword edit with a snippet");
+        assert_eq!(edit.new_text, label, "{marked}");
+        let snippet = edit.snippet_text.as_deref().expect("branch body snippet");
+        text.replace_range(edit.replaces.clone(), snippet);
+        assert_eq!(text, expected, "{marked}");
+    }
+}
+
+#[test]
 fn completion_follows_platform_collection_elements() {
     use unica_bsl_types::{Method, Property, PropertyAccess, TypeRef};
 

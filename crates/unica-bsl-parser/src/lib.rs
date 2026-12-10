@@ -1,7 +1,7 @@
 //! Owned syntax facts for the existing BSL readers and planners.
 
 mod constructs;
-pub use constructs::{ConstructPosition, SignPosition};
+pub use constructs::{ConditionalHeader, ConstructPosition, SignPosition};
 mod editor;
 mod expression_facts;
 pub use expression_facts::{CallArgument, ExpressionFact, ExpressionValue};

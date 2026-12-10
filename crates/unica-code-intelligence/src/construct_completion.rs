@@ -91,6 +91,7 @@ pub(super) fn add(
     let before = text[..range.start].rsplit('\n').next().unwrap_or("");
     let indent = &before[..before.len() - before.trim_start_matches([' ', '\t']).len()];
     let pref = sources.platform_name_preference();
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let priority = pos
         .expected
         .first()
@@ -142,6 +143,28 @@ pub(super) fn add(
             } else {
                 None
             };
+            let edit = if key == "Then" {
+                pos.conditional_header
+                    .as_ref()
+                    .and_then(|header| {
+                        let closer = if english {
+                            "EndIf"
+                        } else {
+                            "КонецЕсли"
+                        };
+                        then_edit(
+                            text,
+                            range.start..replace_end,
+                            label,
+                            closer,
+                            header,
+                            newline,
+                        )
+                    })
+                    .or(edit)
+            } else {
+                edit
+            };
             items.add(CompletionItem {
                 label: label.into(),
                 edit,
@@ -164,27 +187,7 @@ pub(super) fn add(
         || typed.chars().any(|c| c.is_ascii_alphabetic()),
         |p| p.variant() == ScriptVariant::English,
     );
-    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    let unit = if indent.contains('\t') {
-        "\t".to_owned()
-    } else {
-        // Prefer a nesting step already present in this module.
-        text.lines()
-            .filter(|line| !line.trim().is_empty())
-            .map(|line| line.len() - line.trim_start_matches(' ').len())
-            .filter(|&n| n > 0 && (indent.is_empty() || n <= indent.len()))
-            .min()
-            .map_or_else(
-                || {
-                    if indent.is_empty() {
-                        "\t".into()
-                    } else {
-                        "    ".into()
-                    }
-                },
-                |n| " ".repeat(n),
-            )
-    };
+    let unit = indentation_unit(text, indent);
     for &(name, ru_label, en_label, ru_template, en_template) in catalog::TEMPLATES {
         let key = name.split_whitespace().next().unwrap_or(name);
         let closing = pos.blocks.iter().find(|(word, _)| *word == key);
@@ -249,6 +252,60 @@ pub(super) fn add(
             detail: None,
         });
     }
+}
+
+fn indentation_unit(text: &str, indent: &str) -> String {
+    if indent.contains('\t') {
+        "\t".to_owned()
+    } else {
+        // Prefer a nesting step already present in this module.
+        text.lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| line.len() - line.trim_start_matches(' ').len())
+            .filter(|&n| n > 0 && (indent.is_empty() || n <= indent.len()))
+            .min()
+            .map_or_else(
+                || {
+                    if indent.is_empty() {
+                        "\t".into()
+                    } else {
+                        "    ".into()
+                    }
+                },
+                |n| " ".repeat(n),
+            )
+    }
+}
+
+fn then_edit(
+    text: &str,
+    range: Range<usize>,
+    label: &str,
+    closer: &str,
+    header: &unica_bsl_parser::ConditionalHeader,
+    newline: &str,
+) -> Option<CompletionEdit> {
+    if text[range.end..]
+        .lines()
+        .next()
+        .is_some_and(|line| !line.trim().is_empty())
+    {
+        return None;
+    }
+    let base = &header.indent;
+    let unit = indentation_unit(text, base);
+    let snippet = format!("{label}{newline}{base}{unit}$0");
+    let snippet = if header.insert_closer {
+        format!("{snippet}{newline}{base}{closer};")
+    } else {
+        snippet
+    };
+    Some(CompletionEdit {
+        replaces: range,
+        new_text: label.into(),
+        snippet_text: Some(snippet),
+        filter_text: label.into(),
+    })
 }
 
 pub(super) fn add_signs(
