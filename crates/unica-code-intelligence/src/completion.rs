@@ -2391,26 +2391,43 @@ fn platform_member_type<'a>(
     name: &str,
     call: bool,
 ) -> Option<&'a PlatformType> {
-    let TypeName::Context(id) = (if call {
-        let mut variants = ty.method(name)?.variants.iter();
-        let [result] = variants.next()?.returns.as_slice() else {
-            return None;
-        };
-        if !variants
-            .all(|variant| matches!(variant.returns.as_slice(), [other] if other.ty == result.ty))
-        {
-            return None;
-        }
-        &result.ty
-    } else {
+    let (ty, optional) = platform_member_result(catalog, ty, name, call)?;
+    (!optional).then_some(ty)
+}
+
+fn platform_member_result<'a>(
+    catalog: &'a PlatformCatalog,
+    ty: &PlatformType,
+    name: &str,
+    call: bool,
+) -> Option<(&'a PlatformType, bool)> {
+    if !call {
         let [result] = ty.property(name)?.types.as_slice() else {
             return None;
         };
-        &result.ty
-    }) else {
-        return None;
-    };
-    catalog.type_by_id(id)
+        let TypeName::Context(id) = &result.ty else {
+            return None;
+        };
+        return Some((catalog.type_by_id(id)?, false));
+    }
+
+    let mut context = None;
+    let mut optional = false;
+    for variant in &ty.method(name)?.variants {
+        if variant.returns.is_empty() {
+            return None;
+        }
+        for result in &variant.returns {
+            match &result.ty {
+                TypeName::Context(id) if context.is_none_or(|previous| previous == id) => {
+                    context = Some(id);
+                }
+                TypeName::Primitive(name) if name == "Undefined" => optional = true,
+                _ => return None,
+            }
+        }
+    }
+    Some((catalog.type_by_id(context?)?, optional))
 }
 
 fn has_user_member(sources: &dyn CompletionSources, name: &str) -> bool {

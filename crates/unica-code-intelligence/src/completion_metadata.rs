@@ -2,8 +2,8 @@
 //! the help's own links for its methods and keep the metadata owner only
 //! while the chain stays in that template family.
 use super::{
-    manager_kind, platform_items, platform_member_type, CompletionSources, Items, PlatformCatalog,
-    PlatformType,
+    manager_kind, platform_items, platform_member_result, platform_member_type, CompletionSources,
+    Items, PlatformCatalog, PlatformType,
 };
 
 pub(super) fn collection_items(name: &str, sources: &dyn CompletionSources, items: &mut Items) {
@@ -124,32 +124,45 @@ impl<'a> TypedReceiver<'a> {
     }
 
     pub(super) fn follow(
-        mut self,
+        self,
         catalog: &'a PlatformCatalog,
         name: &str,
         call: bool,
         sources: &dyn CompletionSources,
     ) -> Option<Self> {
+        let (receiver, optional) = self.follow_result(catalog, name, call, sources)?;
+        (!optional).then_some(receiver)
+    }
+
+    pub(super) fn follow_result(
+        mut self,
+        catalog: &'a PlatformCatalog,
+        name: &str,
+        call: bool,
+        sources: &dyn CompletionSources,
+    ) -> Option<(Self, bool)> {
         let family = template_family(self.ty);
-        self.ty = if let Some(member) = platform_member_type(catalog, self.ty, name, call) {
-            member
-        } else {
-            let (kind, owner) = self.owner.as_ref()?;
-            if call
-                || !self.is_manager(sources)
-                || !sources
-                    .predefined_names(kind, owner)
-                    .iter()
-                    .any(|item| unica_bsl_parser::symbols::same_name(item, name))
-            {
-                return None;
-            }
-            manager_template(catalog, self.ty)?
-        };
+        let (ty, optional) =
+            if let Some(result) = platform_member_result(catalog, self.ty, name, call) {
+                result
+            } else {
+                let (kind, owner) = self.owner.as_ref()?;
+                if call
+                    || !self.is_manager(sources)
+                    || !sources
+                        .predefined_names(kind, owner)
+                        .iter()
+                        .any(|item| unica_bsl_parser::symbols::same_name(item, name))
+                {
+                    return None;
+                }
+                (manager_template(catalog, self.ty)?, false)
+            };
+        self.ty = ty;
         if template_family(self.ty) != family || !is_applied_template(self.ty) {
             self.owner = None;
         }
-        Some(self)
+        Some((self, optional))
     }
 
     pub(super) fn type_name(&self) -> String {

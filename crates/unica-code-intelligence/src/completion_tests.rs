@@ -764,6 +764,35 @@ fn platform_constructor_and_call_chains_use_catalog_types() {
                     },
                 ],
             ),
+            ty(
+                "Запрос",
+                "query",
+                vec![method(
+                    "Выполнить",
+                    vec![
+                        TypeRef {
+                            ty: TypeName::Context("query-result".into()),
+                            element: None,
+                        },
+                        TypeRef {
+                            ty: TypeName::Primitive("Undefined".into()),
+                            element: None,
+                        },
+                    ],
+                )],
+            ),
+            ty(
+                "РезультатЗапроса",
+                "query-result",
+                vec![
+                    method("Выбрать", Vec::new()),
+                    Method {
+                        contexts: vec![unica_bsl_types::Context::Server],
+                        ..method("Выгрузить", Vec::new())
+                    },
+                    method("Пустой", Vec::new()),
+                ],
+            ),
         ],
     });
     let text = "Процедура Пример()\n    Перем Набор;\n    Набор = Новый Набор();\nКонецПроцедуры";
@@ -823,6 +852,41 @@ fn platform_constructor_and_call_chains_use_catalog_types() {
         let result = completion(&text, after(&text, "        ."), &sources).unwrap();
         assert_eq!(labels(&result), expected, "{call}");
     }
+
+    for (statement, site) in [
+        ("Запрос.Выполнить().", "Запрос.Выполнить()."),
+        (
+            "Результат = Запрос.Выполнить();\n    Результат.",
+            "Результат.",
+        ),
+    ] {
+        let query = format!(
+            r#"Процедура Пример()
+    Запрос = Новый Запрос;
+    Запрос.Текст = "ВЫБРАТЬ 1 КАК Значение";
+    {statement}
+КонецПроцедуры"#
+        );
+        let offset = after(&query, site);
+        let answer = completion(&query, offset, &sources).unwrap();
+        assert_eq!(
+            labels(&answer),
+            ["Выбрать", "Выгрузить", "Пустой"],
+            "{site}"
+        );
+        if site == "Результат." {
+            let (item, _) = hover_candidate(&query, after(&query, site) - 1, &sources).unwrap();
+            assert_eq!(
+                item.detail.as_deref(),
+                Some("Неопределено | РезультатЗапроса")
+            );
+        }
+    }
+
+    sources.role = Some(ModuleRole::Form);
+    let client = "&НаКлиенте\nПроцедура Пример()\n    Запрос = Новый Запрос;\n    Запрос.Выполнить().\nКонецПроцедуры";
+    let answer = completion(client, after(client, "Запрос.Выполнить()."), &sources).unwrap();
+    assert_eq!(labels(&answer), ["Выбрать", "Пустой"]);
 }
 
 #[test]

@@ -225,6 +225,7 @@ impl<'a> Types<'a> {
         for (name, receiver) in self.values {
             let mut members = Items {
                 exact_name: items.exact_name.clone(),
+                platform_site: items.platform_site,
                 ..Items::default()
             };
             receiver.items(parsed, offset, sources, &mut members);
@@ -448,12 +449,24 @@ impl<'a> Inference<'_, '_, 'a> {
             let resolved = match member {
                 Value::Platform(receiver) => self.sources.platform_catalog().and_then(|catalog| {
                     let mut receiver = receiver.indexed(catalog, indices)?;
+                    let mut optional = false;
+                    let mut unknown = false;
                     for part in tail {
-                        receiver = receiver
-                            .follow(catalog, &part.name, part.call, self.sources)?
-                            .indexed(catalog, part.indices.len())?;
+                        unknown |= optional;
+                        (receiver, optional) =
+                            receiver.follow_result(catalog, &part.name, part.call, self.sources)?;
+                        if !part.indices.is_empty() {
+                            receiver = receiver.indexed(catalog, part.indices.len())?;
+                            unknown |= optional;
+                            optional = false;
+                        }
                     }
-                    Some(Types::receiver(receiver))
+                    let mut types = Types::receiver(receiver);
+                    if optional {
+                        types.extend(Types::named("Неопределено", self.sources));
+                    }
+                    types.unknown = unknown;
+                    Some(types)
                 }),
                 Value::Xdto(ty) if indices == 0 => {
                     completion_xdto::follow(ty, tail, self.sources).map(Types::xdto)
