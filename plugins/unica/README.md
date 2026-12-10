@@ -43,6 +43,59 @@ claude plugin install unica@unica
 Claude Code 2.1.68 and earlier reject the catalog's `git-subdir` source type and
 cannot load it at all; 2.1.69 is the first release that accepts it.
 
+### When a host does not show a confirmation
+
+Check the result of the original call. If it stopped before making changes,
+start a fresh call from a chat that allows MCP forms. If the result reports
+completed steps, continue from that result. If your host cannot show the
+question, open a separate MCP client yourself and check the new question
+before making a decision.
+
+On macOS and Linux, the [MCP Inspector web client](https://github.com/modelcontextprotocol/inspector)
+can launch a separate Unica session. Save a configuration like this one
+for the Inspector, with the absolute paths of the installed Unica plugin
+and the project.
+
+```json
+{
+  "mcpServers": {
+    "unica-confirmation": {
+      "command": "sh",
+      "args": ["/path/to/unica/bootstrap/launch.sh", "/path/to/unica"],
+      "cwd": "/path/to/project",
+      "env": { "UNICA_REQUIRE_HUMAN_CHOICE": "1" }
+    }
+  }
+}
+```
+
+With a Node.js version supported by the Inspector, run
+`npx @modelcontextprotocol/inspector@2.18.0 --web --config ./unica-confirmation.json`.
+Connect to `unica-confirmation` and open **Connection Info**. Under
+**Server Instructions**, check for `UNICA_REQUIRE_HUMAN_CHOICE is active`.
+This setting makes the separate session refuse calls that require a
+decision when the client cannot ask.
+
+Run `unica.view` and verify `workspaceRoot` before using **Tools** to open
+the original tool. **Edit as JSON** accepts its original tool arguments.
+The Inspector shows the target and consequences in the confirmation form.
+
+If the confirmation form displays **Choice** as a text field, switch that
+form to **Edit as JSON**. Submit `{"choice":"confirm"}` only after deciding
+to perform one of these four operations.
+
+- `push` with `force:true`
+- `infobase.restore` with `mode: replace`
+- `push` deleting an installed extension
+- `pull` with `force:true` that asks about local changes
+
+For other questions, use the offered value. If it is unclear, choose
+**Cancel** and open the recorded `elicitation/create` in **Protocol**.
+The label and its `const` value are under
+`requestedSchema.properties.choice.oneOf`. Start a fresh call and check
+the question before using that value.
+
+
 ### Uninstalling
 
 - **Codex** — run `codex plugin remove unica@unica`, then `codex plugin marketplace remove unica`.

@@ -135,7 +135,8 @@ pub fn run_stdio(connect: fn() -> Result<V5DaemonClient, String>) {
     };
     let workspace = unica_bootstrap::capture_host_workspace_context();
     let notice = startup_notice_from(std::env::var(STARTUP_NOTICE_ENV).ok());
-    let server = UnicaServer::canonical_v13_daemon(client, workspace, notice);
+    let mut server = UnicaServer::canonical_v13_daemon(client, workspace, notice);
+    server.require_human_choice = std::env::var_os("UNICA_REQUIRE_HUMAN_CHOICE").is_some();
     let in_flight = server.in_flight();
     let manual_calls = server.manual_calls.clone();
 
@@ -219,6 +220,7 @@ impl UnicaServer {
             router: SurfaceToolRouter::LegacyV12(handler),
             in_flight: Arc::new(InFlightRegistry::default()),
             answered_tasks: Arc::default(),
+            require_human_choice: false,
             manual_calls: Arc::new(ManualCalls::default()),
             structured_tools: crate::application::tools()
                 .into_iter()
@@ -296,6 +298,7 @@ impl UnicaServer {
             }),
             in_flight: Arc::new(InFlightRegistry::default()),
             answered_tasks: Arc::default(),
+            require_human_choice: false,
             manual_calls: Arc::new(ManualCalls::default()),
             structured_tools: HashSet::new(),
             startup_notice: None,
@@ -313,6 +316,7 @@ impl UnicaServer {
             router: SurfaceToolRouter::CanonicalV13(router),
             in_flight: Arc::new(InFlightRegistry::default()),
             answered_tasks: Arc::default(),
+            require_human_choice: false,
             manual_calls: Arc::new(ManualCalls::default()),
             structured_tools: HashSet::new(),
             startup_notice,
@@ -429,6 +433,7 @@ impl UnicaServer {
             router: SurfaceToolRouter::CanonicalV13(router),
             in_flight: Arc::new(InFlightRegistry::default()),
             answered_tasks: Arc::default(),
+            require_human_choice: false,
             manual_calls: Arc::new(ManualCalls::default()),
             structured_tools: HashSet::new(),
             startup_notice: None,
@@ -935,10 +940,13 @@ impl ServerHandler for UnicaServer {
             .with_server_info(Implementation::new("unica", env!("CARGO_PKG_VERSION")));
         // Что осталось от убитого запуска, дополняет стабильный маршрут первого
         // вызова: notice не должен стирать инструкцию дискавери и наоборот.
-        let instructions = match &self.startup_notice {
+        let mut instructions = match &self.startup_notice {
             Some(notice) => format!("{CANONICAL_INSTRUCTIONS}\n\nStartup notice: {notice}"),
             None => CANONICAL_INSTRUCTIONS.to_string(),
         };
+        if self.require_human_choice {
+            instructions.push_str("\n\nUNICA_REQUIRE_HUMAN_CHOICE is active. Operations that require a decision stop if the client cannot show the question.");
+        }
         info.with_instructions(instructions)
     }
 
@@ -1180,6 +1188,11 @@ impl ServerHandler for UnicaServer {
             context.client_capabilities().as_ref(),
             modern_peer(&context),
         );
+        use human_choice::ChoiceFailure;
+        let protocol = context
+            .protocol_version()
+            .filter(|version| SUPPORTED_PROTOCOL_VERSIONS.contains(version));
+        let protocol = protocol.as_ref().map(ProtocolVersion::as_str);
         let retried = human_choice::RetriedChain::parse(request_state);
         let mut answered: Vec<(
             Box<unica_execution_contract::invocation::HumanChoice>,
@@ -1189,14 +1202,19 @@ impl ServerHandler for UnicaServer {
             let answer = match channel {
                 // A confirmation runs for a client that cannot ask, as before
                 // the question existed; a choice keeps its refusal.
-                human_choice::ChoiceChannel::None if choice.proceeds_unasked => {
-                    Some(human_choice::unasked_confirmation(&choice))
+                human_choice::ChoiceChannel::None
+                    if choice.proceeds_unasked && !self.require_human_choice =>
+                {
+                    Ok(human_choice::unasked_confirmation(&choice))
                 }
-                human_choice::ChoiceChannel::None => None,
-                human_choice::ChoiceChannel::Request => elicit_choice(&context, &choice).await,
+                human_choice::ChoiceChannel::None => Err(ChoiceFailure::Unsupported),
+                human_choice::ChoiceChannel::Request => {
+                    human_choice::log_question(channel, &choice, protocol);
+                    elicit_choice(&context, &choice).await
+                }
                 human_choice::ChoiceChannel::InputRequired => {
                     match retried.answer(index, &choice, input_responses.as_ref(), receipt_id) {
-                        Some(answer) => Some(answer),
+                        Some(answer) => answer,
                         None => {
                             let before = answered
                                 .iter()
@@ -1204,17 +1222,29 @@ impl ServerHandler for UnicaServer {
                                 .collect::<Vec<_>>();
                             let question =
                                 human_choice::input_required_after(&choice, &before, receipt_id);
+                            human_choice::log_question(channel, &choice, protocol);
                             return Ok(CallToolResponse::from(question));
                         }
                     }
                 }
             };
-            let Some(option) = answer
-                .as_ref()
-                .and_then(|answer| human_choice::chosen(&choice, answer))
-                .cloned()
-            else {
-                return Ok(CallToolResponse::from(refusal));
+            let answer = match answer {
+                Ok(answer) => answer,
+                Err(failure) => {
+                    return Ok(CallToolResponse::from(failure.describe(
+                        channel.label(),
+                        &choice,
+                        refusal,
+                    )));
+                }
+            };
+            let Some(option) = human_choice::chosen(&choice, &answer).cloned() else {
+                let failure = ChoiceFailure::from_answer(&answer);
+                return Ok(CallToolResponse::from(failure.describe(
+                    channel.label(),
+                    &choice,
+                    refusal,
+                )));
             };
             match self
                 .run_chosen(
@@ -1247,7 +1277,7 @@ impl ServerHandler for UnicaServer {
                     refusal: next_refusal,
                     choice: next_choice,
                 } => {
-                    answered.push((choice, answer.expect("an option was chosen")));
+                    answered.push((choice, answer));
                     refusal = next_refusal;
                     choice = next_choice;
                 }
@@ -1273,12 +1303,16 @@ impl ServerHandler for UnicaServer {
         // A Task that ended in a refusal with a question shows the question
         // until the person answers it (INV.MCP.HUMAN-CHOICE); what the answer
         // made of the Task is shown after.
+        let mut choice_diagnostic = None;
         let detailed = match answered {
             None => match task_question(&snapshot) {
                 Some(choice) => human_choice::task_asking(detailed, &choice),
                 None => detailed,
             },
-            Some(AnsweredTask::Declined) => detailed,
+            Some(AnsweredTask::Declined(diagnostic)) => {
+                choice_diagnostic = Some(diagnostic);
+                detailed
+            }
             Some(AnsweredTask::Asks { choice, .. }) => human_choice::task_asking(detailed, &choice),
             Some(AnsweredTask::Completed(result)) => {
                 human_choice::task_completed(detailed, &result)
@@ -1293,7 +1327,17 @@ impl ServerHandler for UnicaServer {
                 projected
             }
         };
-        Ok(GetTaskResult::new(detailed))
+        let mut result = GetTaskResult::new(detailed);
+        if let Some(diagnostic) = choice_diagnostic {
+            result.meta = Some(rmcp::model::MetaObject(Map::from_iter([(
+                human_choice::CHOICE_DIAGNOSTIC_META_KEY.to_owned(),
+                diagnostic,
+            )])));
+            if crate::task_projection::ensure_projection_bounded(&result).is_err() {
+                result.meta = None;
+            }
+        }
+        Ok(result)
     }
 
     async fn update_task(
@@ -1341,9 +1385,18 @@ impl ServerHandler for UnicaServer {
         let Some(answer) = human_choice::task_answer(&request.input_responses) else {
             return Err(task_input_not_supported());
         };
-        let Some(option) = human_choice::chosen(&choice, &answer).cloned() else {
-            self.remember_answer(&request.task_id, AnsweredTask::Declined);
-            return Ok(());
+        let decision = answer.and_then(|answer| {
+            human_choice::chosen(&choice, &answer)
+                .cloned()
+                .ok_or_else(|| human_choice::ChoiceFailure::from_answer(&answer))
+        });
+        let option = match decision {
+            Ok(option) => option,
+            Err(failure) => {
+                let (diagnostic, _) = failure.diagnostic("tasks/update", &choice);
+                self.remember_answer(&request.task_id, AnsweredTask::Declined(diagnostic));
+                return Ok(());
+            }
         };
         let mut metadata = context.meta.0 .0.clone();
         if let Some(request_meta) = request.meta.as_ref() {
@@ -1782,14 +1835,14 @@ fn task_input_not_supported() -> ErrorData {
 async fn elicit_choice(
     context: &RequestContext<RoleServer>,
     choice: &unica_execution_contract::invocation::HumanChoice,
-) -> Option<rmcp::model::ElicitResult> {
+) -> Result<rmcp::model::ElicitResult, human_choice::ChoiceFailure> {
     let asked = context.peer.create_elicitation_with_timeout(
         human_choice::elicitation_params(choice),
         Some(human_choice::ELICITATION_TIMEOUT),
     );
     tokio::select! {
-        answer = asked => answer.ok(),
-        () = context.ct.cancelled() => None,
+        answer = asked => answer.map_err(Into::into),
+        () = context.ct.cancelled() => Err(human_choice::ChoiceFailure::CallCancelled),
     }
 }
 

@@ -15,6 +15,9 @@ pub struct UnicaServer {
     pub(crate) router: SurfaceToolRouter,
     pub(crate) in_flight: Arc<InFlightRegistry>,
     pub(crate) manual_calls: Arc<ManualCalls>,
+    /// A separately launched client can require a form even for operations
+    /// that normally retain compatibility with clients that cannot ask.
+    pub(crate) require_human_choice: bool,
     pub(crate) structured_tools: HashSet<&'static str>,
     /// О чём рассказать вызывающему при рукопожатии. Обычная сессия платит за
     /// это ноль байтов поверхности: рассказывать нечего.
@@ -44,6 +47,6 @@ pub(crate) enum AnsweredTask {
     Completed(Box<rmcp::model::CallToolResult>),
     /// The chosen call continues as this Task.
     Follows(String),
-    /// Nobody chose: the stored result stands.
-    Declined,
+    /// The stored refusal with the reason why the exchange ended.
+    Declined(serde_json::Value),
 }

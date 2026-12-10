@@ -13,6 +13,7 @@
 use rmcp::model::{
     CallToolResult, ClientCapabilities, ContentBlock, ElicitRequestParams, ElicitResult,
     ElicitationAction, InputRequest, InputRequests, InputRequiredResult, InputResponses,
+    MetaObject,
 };
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -21,6 +22,7 @@ use unica_execution_contract::invocation::{without_confirmation, HumanChoice, Hu
 
 /// Key of the question in `inputRequests` and `inputResponses`.
 pub(crate) const CHOICE_INPUT_KEY: &str = "unica.choice";
+pub(crate) const CHOICE_DIAGNOSTIC_META_KEY: &str = "unica/humanChoice";
 /// Answer property of the question form.
 const CHOICE_FIELD: &str = "choice";
 /// The answer that keeps the refusal; never an option id.
@@ -51,6 +53,139 @@ pub(crate) enum ChoiceChannel {
     Request,
     /// Protocol `2026-07-28`: an `input_required` result and a retry.
     InputRequired,
+}
+
+impl ChoiceChannel {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Request => "elicitation/create",
+            Self::InputRequired => "input_required",
+        }
+    }
+}
+
+pub(crate) fn log_question(channel: ChoiceChannel, choice: &HumanChoice, protocol: Option<&str>) {
+    let observation = json!({
+        "questionCode": choice.code,
+        "channel": channel.label(),
+        "protocolVersion": protocol,
+        "stage": "asking",
+    });
+    eprintln!("unica MCP human choice: {observation}");
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ChoiceFailure {
+    Unsupported,
+    Declined,
+    Cancelled,
+    TimedOut,
+    InvalidAnswer,
+    Rpc(i32),
+    Connection,
+    CallCancelled,
+    Exchange,
+}
+
+impl From<rmcp::service::ServiceError> for ChoiceFailure {
+    fn from(error: rmcp::service::ServiceError) -> Self {
+        use rmcp::service::ServiceError;
+        match error {
+            ServiceError::McpError(error) => Self::Rpc(error.code.0),
+            ServiceError::Timeout { .. } => Self::TimedOut,
+            ServiceError::UnexpectedResponse => Self::InvalidAnswer,
+            ServiceError::TransportClosed | ServiceError::TransportSend(_) => Self::Connection,
+            ServiceError::Cancelled { .. } => Self::CallCancelled,
+            _ => Self::Exchange,
+        }
+    }
+}
+
+impl ChoiceFailure {
+    pub(crate) fn from_answer(answer: &ElicitResult) -> Self {
+        match answer.action {
+            ElicitationAction::Decline => Self::Declined,
+            ElicitationAction::Cancel => Self::Cancelled,
+            ElicitationAction::Accept
+                if answer
+                    .content
+                    .as_ref()
+                    .and_then(|value| value[CHOICE_FIELD].as_str())
+                    == Some(CANCEL) =>
+            {
+                Self::Cancelled
+            }
+            _ => Self::InvalidAnswer,
+        }
+    }
+
+    pub(crate) fn diagnostic(self, channel: &str, choice: &HumanChoice) -> (Value, &'static str) {
+        let (reason, message) = match self {
+            Self::Unsupported => (
+                "unsupported",
+                "The client did not advertise support for confirmation forms.",
+            ),
+            Self::Declined => (
+                "client_declined",
+                "The MCP client declined the question. No reason is available.",
+            ),
+            Self::Cancelled => (
+                "client_cancelled",
+                "The confirmation exchange was cancelled.",
+            ),
+            Self::TimedOut => (
+                "timeout",
+                "The MCP client did not answer the question in time.",
+            ),
+            Self::InvalidAnswer => (
+                "invalid_answer",
+                "The MCP client returned an invalid answer.",
+            ),
+            Self::Rpc(_) => (
+                "rpc_error",
+                "The MCP client reported a protocol error while asking the question.",
+            ),
+            Self::Connection => (
+                "connection_error",
+                "The MCP connection failed while asking the question.",
+            ),
+            Self::CallCancelled => (
+                "call_cancelled",
+                "The tool call was cancelled while waiting for an answer.",
+            ),
+            Self::Exchange => ("exchange_error", "The confirmation exchange failed."),
+        };
+        let mut detail = json!({"questionCode": choice.code, "channel": channel, "reason": reason});
+        if let Self::Rpc(code) = self {
+            detail["rpcCode"] = json!(code);
+        }
+        eprintln!("unica MCP human choice: {detail}");
+        (detail, message)
+    }
+
+    pub(crate) fn describe(
+        self,
+        channel: &str,
+        choice: &HumanChoice,
+        refusal: CallToolResult,
+    ) -> CallToolResult {
+        let (detail, message) = self.diagnostic(channel, choice);
+        let mut result = refusal.clone();
+        let meta = result.meta.get_or_insert_with(|| MetaObject(Map::new()));
+        meta.0.insert(CHOICE_DIAGNOSTIC_META_KEY.to_owned(), detail);
+        let text = if let Self::Unsupported | Self::Declined = self {
+            format!("{message} If the form was unavailable and you still want to continue, start a new call in a client or chat that can show confirmation forms.")
+        } else {
+            message.to_owned()
+        };
+        result.content.push(ContentBlock::text(text));
+        if crate::task_projection::ensure_projection_bounded(&result).is_ok() {
+            result
+        } else {
+            refusal
+        }
+    }
 }
 
 pub(crate) fn choice_channel(
@@ -191,7 +326,9 @@ pub(crate) fn task_completed(
 }
 
 /// The answer a `tasks/update` carries for the question of a Task.
-pub(crate) fn task_answer(responses: &InputResponses) -> Option<ElicitResult> {
+pub(crate) fn task_answer(
+    responses: &InputResponses,
+) -> Option<Result<ElicitResult, ChoiceFailure>> {
     Some(answer_of(responses.get(CHOICE_INPUT_KEY)?.clone()))
 }
 
@@ -275,7 +412,7 @@ impl RetriedChain {
         choice: &HumanChoice,
         responses: Option<&InputResponses>,
         receipt: Option<unica_execution_contract::invocation::TaskId>,
-    ) -> Option<ElicitResult> {
+    ) -> Option<Result<ElicitResult, ChoiceFailure>> {
         let state = choice_state(choice, receipt);
         if let Some((answered_state, answer)) = self.answered.get(index) {
             return (*answered_state == state).then(|| answer_of(answer.clone()));
@@ -288,9 +425,8 @@ impl RetriedChain {
 }
 
 /// A malformed answer is no answer from the person: it cancels.
-fn answer_of(response: Value) -> ElicitResult {
-    serde_json::from_value(response)
-        .unwrap_or_else(|_| ElicitResult::new(ElicitationAction::Cancel))
+fn answer_of(response: Value) -> Result<ElicitResult, ChoiceFailure> {
+    serde_json::from_value(response).map_err(|_| ChoiceFailure::InvalidAnswer)
 }
 
 /// The answer a client that cannot ask stands for: the first option of a
@@ -348,17 +484,6 @@ pub(crate) fn input_required_after(
         result.request_state = Some(format!("{CHAIN_STATE_PREFIX}{chain}"));
     }
     result
-}
-
-/// The answer to the first `input_required` question carried by a retry, if
-/// it answers this question.
-#[cfg(test)]
-pub(crate) fn retried_answer(
-    choice: &HumanChoice,
-    responses: Option<&InputResponses>,
-    state: Option<&str>,
-) -> Option<ElicitResult> {
-    RetriedChain::parse(state).answer(0, choice, responses, None)
 }
 
 /// The option the person chose, or `None` for every other outcome: cancel,
@@ -716,23 +841,31 @@ mod tests {
         let state = asked["requestState"].as_str().unwrap();
         assert_eq!(state, choice_state(&choice, None));
 
+        let answer_for = |state, choice, responses| {
+            RetriedChain::parse(state).answer(0, choice, responses, None)
+        };
         let mut responses = InputResponses::new();
         responses.insert(
             CHOICE_INPUT_KEY.to_string(),
             serde_json::to_value(accepted("pull")).unwrap(),
         );
-        let answer = retried_answer(&choice, Some(&responses), Some(state)).unwrap();
+        let answer = answer_for(Some(state), &choice, Some(&responses));
+        let Some(Ok(answer)) = answer else {
+            panic!("a valid answer must reach the requested question");
+        };
         assert_eq!(chosen(&choice, &answer).unwrap().id, "pull");
 
-        assert!(retried_answer(&choice, Some(&responses), None).is_none());
+        assert!(answer_for(None, &choice, Some(&responses)).is_none());
         let mut other = choice.clone();
         other.question.push_str(" again");
-        assert!(retried_answer(&other, Some(&responses), Some(state)).is_none());
-        assert!(retried_answer(&choice, None, Some(state)).is_none());
+        assert!(answer_for(Some(state), &other, Some(&responses)).is_none());
+        assert!(answer_for(Some(state), &choice, None).is_none());
 
         responses.insert(CHOICE_INPUT_KEY.to_string(), json!("garbage"));
-        let answer = retried_answer(&choice, Some(&responses), Some(state)).unwrap();
-        assert!(chosen(&choice, &answer).is_none());
+        assert!(matches!(
+            RetriedChain::parse(Some(state)).answer(0, &choice, Some(&responses), None),
+            Some(Err(ChoiceFailure::InvalidAnswer))
+        ));
     }
 
     /// The response of the chosen call names the choice first.

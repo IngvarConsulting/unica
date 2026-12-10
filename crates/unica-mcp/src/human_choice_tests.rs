@@ -187,11 +187,21 @@ async fn a_legacy_session_is_asked_and_the_chosen_call_runs() {
 /// without the person's choice Unica adds no `force`.
 #[tokio::test]
 async fn no_choice_keeps_the_refusal() {
-    for answer in [
-        json!({"action": "accept", "content": {"choice": "cancel"}}),
-        json!({"action": "decline"}),
-        json!({"action": "cancel"}),
-        json!({"action": "accept", "content": {"choice": "force"}}),
+    for (reply, reason) in [
+        (
+            json!({"result": {"action": "accept", "content": {"choice": "cancel"}}}),
+            "client_cancelled",
+        ),
+        (json!({"result": {"action": "decline"}}), "client_declined"),
+        (json!({"result": {"action": "cancel"}}), "client_cancelled"),
+        (
+            json!({"result": {"action": "accept", "content": {"choice": "force"}}}),
+            "invalid_answer",
+        ),
+        (
+            json!({"error": {"code": -32601, "message": "probe"}}),
+            "rpc_error",
+        ),
     ] {
         let (server, calls) = choosing_server();
         let (mut client, _) = spawn_unica_server(server);
@@ -200,14 +210,25 @@ async fn no_choice_keeps_the_refusal() {
         client.send(call_push(1)).await;
         let asked = client.receive().await;
         assert_eq!(asked["method"], "elicitation/create", "{asked}");
-        client
-            .send(json!({"jsonrpc": "2.0", "id": asked["id"], "result": answer}))
-            .await;
+        let mut reply = reply;
+        reply["jsonrpc"] = json!("2.0");
+        reply["id"] = asked["id"].clone();
+        client.send(reply).await;
         let response = client.receive().await;
 
-        assert_eq!(response["result"]["isError"], true, "{answer}: {response}");
+        assert_eq!(response["result"]["isError"], true, "{response}");
         assert!(texts(&response).contains(REFUSAL), "{response}");
-        assert_eq!(calls.lock().unwrap().len(), 1, "{answer}");
+        let diagnosis = &response["result"]["_meta"]["unica/humanChoice"];
+        assert_eq!(diagnosis["reason"], reason, "{response}");
+        assert_eq!(diagnosis["channel"], "elicitation/create", "{response}");
+        assert_eq!(
+            diagnosis["questionCode"], "source.base_divergence",
+            "{response}"
+        );
+        if reason == "rpc_error" {
+            assert_eq!(diagnosis["rpcCode"], -32601, "{response}");
+        }
+        assert_eq!(calls.lock().unwrap().len(), 1);
         client.shutdown().await;
     }
 }
@@ -257,6 +278,100 @@ async fn a_modern_client_answers_by_retrying_the_call() {
     assert_eq!(calls[1], push_call(false));
     assert_eq!(calls[2]["op"], "pull");
     assert_eq!(calls[2]["args"]["force"], true);
+    client.shutdown().await;
+}
+
+/// A modern decline is reported as a client action; it gives no authority
+/// to the original push or to a later call.
+#[tokio::test]
+async fn a_declined_modern_confirmation_keeps_the_destructive_refusal() {
+    let (server, calls) = confirming_server();
+    let (mut client, _) = spawn_unica_server(server);
+    let params = json!({
+        "name": "unica.run",
+        "arguments": push_call(true),
+        "_meta": modern_elicitation_meta(),
+    });
+    let mut call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params});
+    client.send(call.clone()).await;
+    let asked = client.receive().await;
+    assert_eq!(asked["result"]["resultType"], "input_required", "{asked}");
+
+    call["id"] = json!(2);
+    call["params"]["requestState"] = asked["result"]["requestState"].clone();
+    call["params"]["inputResponses"] =
+        json!({human_choice::CHOICE_INPUT_KEY: {"action": "decline"}});
+    client.send(call).await;
+    let response = client.receive().await;
+
+    assert_eq!(
+        response["result"]["structuredContent"]["diagnostics"][0]["code"],
+        "cancelled"
+    );
+    assert_eq!(
+        response["result"]["structuredContent"]["diagnostics"][0]["outcome"],
+        "deadEnd"
+    );
+    assert_eq!(
+        response["result"]["_meta"]["unica/humanChoice"],
+        json!({"questionCode":"infobase.push_force","channel":"input_required","reason":"client_declined"}),
+    );
+    assert_eq!(
+        calls.lock().unwrap().as_slice(),
+        [push_call(true), push_call(true)]
+    );
+    client.shutdown().await;
+}
+
+/// rule: CTR.WIRE.NATIVE-TASK-PROJECTION
+#[tokio::test]
+async fn declining_a_native_task_question_keeps_the_stored_result() {
+    use unica_execution_contract::invocation::{InvocationStatus, TaskId};
+
+    let id = TaskId::new();
+    let mut refusal =
+        DomainResult::canonical_rejection(None, unica_refusal::RefusalCode::InvalidState, REFUSAL);
+    refusal.human_choice = Some(Box::new(choice()));
+    let snapshot = canonical_snapshot(id, InvocationStatus::Completed, Some(refusal));
+    let expected = serde_json::to_value(
+        crate::task_projection::detailed_task_v5(
+            &snapshot,
+            unica_bootstrap::ResponseBudget::default(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let get: Arc<CanonicalTaskHandler> = Arc::new(move |_, _| Ok(snapshot.clone()));
+    let call: Arc<CanonicalCallHandler> =
+        Arc::new(|_, _, _, _, _| panic!("decline must not invoke a call"));
+    let (mut client, _) = spawn_unica_server(UnicaServer::with_canonical_v13_tasks(
+        call,
+        Arc::clone(&get),
+        get,
+    ));
+    let params = json!({"taskId":id, "_meta":modern_tasks_meta()});
+    client
+        .send(json!({"jsonrpc":"2.0","id":1,"method":"tasks/get","params":params}))
+        .await;
+    assert_eq!(client.receive().await["result"]["status"], "input_required");
+
+    let mut reply = params.clone();
+    reply["inputResponses"] = json!({human_choice::CHOICE_INPUT_KEY: {"action":"decline"}});
+    client
+        .send(json!({"jsonrpc":"2.0","id":2,"method":"tasks/update","params":reply}))
+        .await;
+    assert_eq!(client.receive().await["result"]["resultType"], "complete");
+
+    client
+        .send(json!({"jsonrpc":"2.0","id":3,"method":"tasks/get","params":params}))
+        .await;
+    let response = client.receive().await;
+    assert_eq!(response["result"]["status"], expected["status"]);
+    assert_eq!(response["result"]["result"], expected["result"]);
+    assert_eq!(
+        response["result"]["_meta"]["unica/humanChoice"]["reason"],
+        "client_declined"
+    );
     client.shutdown().await;
 }
 
@@ -476,6 +591,39 @@ async fn a_client_that_cannot_ask_runs_a_confirmed_call_as_before() {
         &calls[1]
     ));
     client.shutdown().await;
+}
+
+/// rule: INV.RUNTIME.DESTRUCTIVE-CONFIRMATION
+#[tokio::test]
+async fn requiring_a_form_refuses_a_destructive_call_from_a_client_that_cannot_ask() {
+    for capability in [
+        Some(json!({})),
+        Some(json!({"elicitation": {"url": {}}})),
+        None,
+    ] {
+        let (mut server, calls) = confirming_server();
+        server.require_human_choice = true;
+        let (mut client, _) = spawn_unica_server(server);
+        let mut call = call_force_push(1);
+        if let Some(capability) = capability {
+            initialize_with(&mut client, capability).await;
+        } else {
+            call["params"]["_meta"] = modern_meta();
+        }
+
+        client.send(call).await;
+        let response = client.receive().await;
+        assert_eq!(
+            response["result"]["structuredContent"]["diagnostics"][0]["code"],
+            "cancelled"
+        );
+        assert_eq!(
+            response["result"]["_meta"]["unica/humanChoice"]["reason"],
+            "unsupported"
+        );
+        assert_eq!(calls.lock().unwrap().as_slice(), [push_call(true)]);
+        client.shutdown().await;
+    }
 }
 
 /// A client that can ask runs a destructive call only on the person's
