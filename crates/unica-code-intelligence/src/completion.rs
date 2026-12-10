@@ -1204,8 +1204,9 @@ fn parsed_hover_candidate(
         .find(|item| unica_bsl_parser::symbols::same_name(&item.label, name))?;
     if item.kind == CompletionKind::Variable && path.cursor == 0 {
         use unica_bsl_parser::symbols::LocalSymbolKind;
-        let is_parameter = parsed
-            .local_definition(name, range.start, false)
+        let definition = parsed.local_definition(name, range.start, false);
+        let is_parameter = definition
+            .as_ref()
             .is_some_and(|symbol| symbol.kind == LocalSymbolKind::Parameter);
         if is_parameter
             && !parsed
@@ -1231,6 +1232,24 @@ fn parsed_hover_candidate(
             }
             return Some((item, range.clone()));
         }
+        let comment = definition
+            .as_ref()
+            .filter(|symbol| {
+                matches!(
+                    symbol.kind,
+                    LocalSymbolKind::Variable | LocalSymbolKind::ModuleVariable
+                )
+            })
+            .and_then(|symbol| parsed.variable_description(&symbol.range));
+        if let Some((ty, description)) = comment
+            .as_deref()
+            .and_then(unica_bsl_types::doc_comment::variable_type_and_description)
+        {
+            let role = item.detail.as_deref().unwrap_or_default();
+            let ty = display_type_text(ty, sources.display_language());
+            item.detail = Some(format!("{role} · {ty}\n\n{}", description.trim_end()));
+            return Some((item, range.clone()));
+        }
         let root = ReceiverSegment {
             name: name.clone(),
             call: false,
@@ -1243,6 +1262,11 @@ fn parsed_hover_candidate(
             .label(sources.display_language())
         {
             item.detail = Some(detail);
+        }
+        if let Some(comment) = comment {
+            let detail = item.detail.get_or_insert_with(String::new);
+            detail.push_str("\n\n");
+            detail.push_str(comment.trim_end());
         }
     }
     if item.kind == CompletionKind::Field {
