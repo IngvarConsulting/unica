@@ -238,6 +238,10 @@ pub trait CompletionSources {
         Vec::new()
     }
     fn object_members(&self, kind: &str, name: &str) -> Option<ObjectMembers>;
+    /// An object type in a registered XDTO package.
+    fn xdto_type(&self, _lookup: XdtoTypeLookup<'_>) -> Option<XdtoType> {
+        None
+    }
     /// The object whose object module or form module is being edited.
     fn module_owner(&self) -> Option<ModuleOwner>;
     /// The request is no longer wanted: stop and answer nothing.
@@ -381,7 +385,7 @@ fn completion_in(
                 items.push(&ty.en, CompletionKind::Class, 0, None, None);
             }
         }
-    } else if let Some(chain) = &site.call_receiver {
+    } else if let Some((start, chain)) = &site.call_receiver {
         if let Some(root) = chain.first() {
             if !root.call
                 && !platform_root_available(
@@ -401,7 +405,7 @@ fn completion_in(
         completion_indexed_rows::add(parsed, offset, chain, sources, &mut items);
         completion_records::called_row_items(parsed, offset, chain, &mut items);
         completion_records::documented_items(parsed, offset, chain, sources, &mut items);
-        let types = completion_types::at(parsed, offset, chain, sources);
+        let types = completion_types::at(parsed, *start, chain, sources);
         if types.has_members() {
             types.items(parsed, offset, sources, &mut items);
         } else if !chain
@@ -1777,6 +1781,10 @@ fn documented_call_type(
 
 #[path = "completion_types.rs"]
 mod completion_types;
+
+#[path = "completion_xdto.rs"]
+mod completion_xdto;
+pub use completion_xdto::{XdtoProperty, XdtoType, XdtoTypeKey, XdtoTypeLookup};
 
 fn typed_chain<'a>(
     parsed: &ParsedModule<'_>,
