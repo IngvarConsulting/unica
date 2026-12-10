@@ -107,7 +107,7 @@ fn a_property_reads_its_type_and_use_and_a_type_page_its_collection() {
     ));
     let property = parse("objects/c/Sample/properties/Text1.html", &property).unwrap();
     assert_eq!(property.kind, PageKind::Property);
-    assert!(property.read_only);
+    assert_eq!(property.access, Some(PropertyAccess::ReadOnly));
     assert_eq!(property.types[0].ty, TypeName::Primitive("String".into()));
 
     let any = page(&format!(
