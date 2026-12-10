@@ -116,7 +116,7 @@ impl IndexHistory {
 #[test]
 fn index_history_reopens_without_admitting_unverified_edges() {
     let tmp = tempfile::tempdir().unwrap();
-    let parent = StateDirectory::open(tmp.path()).unwrap();
+    let parent = StateDirectory::open(&tmp.path().canonicalize().unwrap()).unwrap();
     let label = OsStr::new("reference-cache");
     state_fs::create_state_directory_child(&parent.open_retained_handle().unwrap(), label).unwrap();
     let directory = parent.retain_directory_child(label).unwrap();
