@@ -195,7 +195,7 @@ pub(in crate::completion) fn documentation(
         summary.push_str("\n\n");
         summary.push_str(&value.description);
     }
-    summary.push_str("\n");
+    summary.push('\n');
     for field in &value.keys {
         let field = resolve_references(parsed, field.clone(), sources, MAX_INFERENCE_DEPTH);
         summary.push_str("\n- ");
