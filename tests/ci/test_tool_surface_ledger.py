@@ -338,7 +338,7 @@ class ToolSurfaceLedgerTests(unittest.TestCase):
             start = operations["debug-server.start"]
             self.assertEqual(start["contractVersion"], 2)
             self.assertEqual(set(start["argsSchema"]["properties"]), {"ownerPid"})
-        terminal_operations = {"launch", "debug-server.start", "debug-server.stop"}
+        terminal_operations = {"launch", "debug-server.start", "debug-server.stop", "extension.check"}
         for name, contract in operations.items():
             with self.subTest(operation=name, contract="execution mode"):
                 self.assertEqual(contract["execution"], "terminal" if name in terminal_operations else "previewApply")

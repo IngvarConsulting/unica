@@ -336,7 +336,7 @@ impl CanonicalV13ReadService {
     pub(super) fn execute_run(
         &self,
         invocation: &ActorBoundExecution,
-        _cancellation: &CancellationToken,
+        cancellation: &CancellationToken,
     ) -> DomainResult {
         let arguments = invocation.arguments();
         let catalog = catalog_for(SurfaceRelease::V13).expect("canonical catalog exists");
@@ -350,6 +350,9 @@ impl CanonicalV13ReadService {
         };
         if arguments.get("args").is_some_and(|args| !args.is_object()) {
             return error_result(None, RefusalCode::BadValue, "run args must be an object");
+        }
+        if op == "extension.check" {
+            return super::extension_check::execute(invocation, cancellation);
         }
         if !catalog
             .run_dictionary

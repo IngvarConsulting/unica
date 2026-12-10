@@ -41,6 +41,7 @@ pub(crate) struct CatalogSemantics {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunIntent {
+    ExtensionCheck,
     InfobaseCheck,
     Yaxunit,
     InfobaseCreate,
@@ -80,6 +81,7 @@ pub struct RunOperation {
 impl RunOperation {
     pub const fn name(&self) -> &'static str {
         match self.intent {
+            RunIntent::ExtensionCheck => "extension.check",
             RunIntent::InfobaseCheck => "infobase.check",
             RunIntent::Yaxunit => "test.yaxunit",
             RunIntent::InfobaseCreate => "infobase.create",
@@ -107,6 +109,7 @@ impl RunOperation {
 
     pub const fn description(&self) -> &'static str {
         match self.intent {
+            RunIntent::ExtensionCheck => "Check an external Designer extension directory against a selected main configuration before attaching it.",
             RunIntent::Yaxunit => "Plan preparation or run YAxUnit on a named file infobase and return its full test report.",
             RunIntent::InfobaseCheck => "Check login to the configured origin infobase without exporting sources. Success gives platformVersion of the 1C client used for login.",
             RunIntent::InfobaseCreate => {
@@ -186,6 +189,7 @@ impl RunOperation {
 
     pub const fn effects(&self) -> &'static [&'static str] {
         match self.intent {
+            RunIntent::ExtensionCheck => &[],
             RunIntent::ArtifactBuild => &["workspaceFiles"],
             RunIntent::SourceExport | RunIntent::CfExport | RunIntent::InfobaseExport => {
                 &["infobaseRead", "workspaceFiles"]
@@ -211,6 +215,15 @@ impl RunOperation {
 
     pub fn args_schema(&self) -> Option<Value> {
         match self.intent {
+            RunIntent::ExtensionCheck => Some(json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["input", "base"],
+                "properties": {
+                    "input": {"type": "string", "minLength": 1, "description": "Local Designer export directory outside the project's source sets. Use an absolute path or a path relative to the workspace."},
+                    "base": {"type": "string", "minLength": 1, "description": "Logical root address <sourceSet>:Configuration of the selected main configuration."}
+                }
+            })),
             RunIntent::Yaxunit => Some(json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -666,6 +679,7 @@ fn cursor(description: &'static str) -> Value {
 
 pub fn run_dictionary(runner: Option<&RunnerContract>) -> Vec<RunOperation> {
     [
+        RunIntent::ExtensionCheck,
         RunIntent::InfobaseCheck,
         RunIntent::Yaxunit,
         RunIntent::InfobaseCreate,
@@ -693,12 +707,15 @@ pub fn run_dictionary(runner: Option<&RunnerContract>) -> Vec<RunOperation> {
     .map(|intent| {
         let terminal = matches!(
             intent,
-            RunIntent::ClientRun | RunIntent::DebugServerStart | RunIntent::DebugServerStop
+            RunIntent::ExtensionCheck
+                | RunIntent::ClientRun
+                | RunIntent::DebugServerStart
+                | RunIntent::DebugServerStop
         );
         RunOperation {
             intent,
             terminal,
-            rejects_sessions: terminal,
+            rejects_sessions: terminal && intent != RunIntent::ExtensionCheck,
             implemented: match intent {
                 RunIntent::DebugServerStart | RunIntent::DebugServerStop => {
                     runner.is_some_and(|runner| runner.debug_server_start_v2)
@@ -794,6 +811,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                "extension.check",
                 "infobase.check",
                 "test.yaxunit",
                 "infobase.create",
@@ -1273,6 +1291,7 @@ mod tests {
                 .map(|operation| operation.intent)
                 .collect::<Vec<_>>(),
             [
+                RunIntent::ExtensionCheck,
                 RunIntent::InfobaseCheck,
                 RunIntent::Yaxunit,
                 RunIntent::InfobaseCreate,
@@ -1316,6 +1335,7 @@ mod tests {
                 .map(|operation| operation.name())
                 .collect::<Vec<_>>(),
             [
+                "extension.check",
                 "infobase.check",
                 "test.yaxunit",
                 "infobase.create",
@@ -1336,7 +1356,7 @@ mod tests {
                 "extensions.list",
                 "extensions.set",
             ],
-            "only operations whose target semantics are proven on the pinned runner are executable"
+            "only supported native and runner operations are executable"
         );
 
         let output = &catalog.result_envelope_schema;
@@ -1444,6 +1464,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                "extension.check",
                 "infobase.check",
                 "test.yaxunit",
                 "infobase.create",
@@ -1467,7 +1488,7 @@ mod tests {
                 "apply",
                 "reset",
             ],
-            "словарь `run` различает сборку исходников, перенос конфигурации и перенос базы целиком — и не держит операции, которым платформа не нужна"
+            "словарь `run` различает проверку внешнего расширения, сборку исходников, перенос конфигурации и перенос базы целиком"
         );
         for ambiguous_or_deferred in [
             "source.attach",
@@ -1491,6 +1512,7 @@ mod tests {
                 .map(|operation| operation.name())
                 .collect::<Vec<_>>(),
             [
+                "extension.check",
                 "infobase.check",
                 "test.yaxunit",
                 "infobase.create",
@@ -1511,7 +1533,7 @@ mod tests {
                 "extensions.list",
                 "extensions.set",
             ],
-            "only operations whose target semantics are proven on the pinned runner are executable"
+            "only supported native and runner operations are executable"
         );
     }
 
@@ -1536,7 +1558,7 @@ mod tests {
                 .iter()
                 .filter(|operation| operation.implemented)
                 .count()
-                == 19,
+                == 20,
             "the implemented dictionary includes all snapshot and runtime operations"
         );
     }

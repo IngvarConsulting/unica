@@ -1828,6 +1828,14 @@ fn checkpointed_bytes_equal(
 }
 
 impl RetainedSourceSelectionEvidence {
+    /// The paths in the admitted map, including declared sets without a reader.
+    pub fn source_set_paths(&self) -> impl Iterator<Item = &str> {
+        self.admitted_semantic
+            .source_sets
+            .iter()
+            .map(|set| set.path.as_str())
+    }
+
     /// The retained workspace root every observation key is relative to.
     pub fn workspace_path(&self) -> &Path {
         self.workspace.path()
