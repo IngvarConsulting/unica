@@ -1036,11 +1036,14 @@ fn completion_form(workspace: &tempfile::TempDir) -> PathBuf {
 
 #[test]
 fn continue_completion_follows_loop_body_in_both_script_variants() {
-    for (variant, locale, keyword, marked) in [
+    for (variant, locale, keyword, close_loop, close_try, except, marked) in [
         (
             "Russian",
             "ru",
             "Продолжить",
+            "КонецЦикла",
+            "КонецПопытки",
+            "Исключение",
             "Процедура Проверка()
     Пока Продол¦жатьРаботу Цикл
         Для Счетчик = 1 По 2 Цикл
@@ -1054,12 +1057,23 @@ fn continue_completion_follows_loop_body_in_both_script_variants() {
 
 Процедура Рядом()
     Продол¦;
+КонецПроцедуры
+
+Процедура Завершения()
+    Пока Истина Цикл
+        КонецЦи¦; // Готово
+    Попытка
+    Исключение
+        ¦
 КонецПроцедуры",
         ),
         (
             "English",
             "en",
             "Continue",
+            "EndDo",
+            "EndTry",
+            "Except",
             "Procedure CheckLoop()
     While Conti¦nuingWork Do
         For Counter = 1 To 2 Do
@@ -1073,6 +1087,14 @@ EndProcedure
 
 Procedure Neighbor()
     Conti¦;
+EndProcedure
+
+Procedure Closers()
+    While True Do
+        EndD¦; // Done
+    Try
+    Except
+        ¦
 EndProcedure",
         ),
     ] {
@@ -1115,7 +1137,33 @@ EndProcedure",
                 assert_eq!(item["kind"], 14, "{keyword} must be a keyword");
             }
         }
-        editor.lsp_request(20, "shutdown", Value::Null);
+        for (line, closer, unwanted) in [(17, close_loop, keyword), (20, close_try, except)] {
+            let line_text = marked.lines().nth(line).unwrap();
+            let (before, _) = line_text.split_once('¦').unwrap();
+            let character = before.encode_utf16().count();
+            let reply = editor.lsp_request(
+                line as u64 + 2,
+                "textDocument/completion",
+                json!({"textDocument":{"uri":uri},"position":{"line":line,"character":character}}),
+            );
+            let candidates = reply["result"]["items"]
+                .as_array()
+                .expect("completion list");
+            assert!(candidates.iter().all(|item| item["label"] != unwanted));
+            let item = candidates
+                .iter()
+                .find(|item| item["label"] == closer)
+                .unwrap_or_else(|| panic!("{variant}, line {line}: missing {closer}"));
+            assert_eq!(item["kind"], 14);
+            assert_ne!(item["insertTextFormat"], 2);
+            let edit = &item["textEdit"];
+            assert_eq!(
+                edit["range"],
+                json!({"start":{"line":line,"character":0},"end":{"line":line,"character":character}})
+            );
+            assert_eq!(edit["newText"], format!("    {closer}"));
+        }
+        editor.lsp_request(30, "shutdown", Value::Null);
         editor.lsp_send(json!({"jsonrpc":"2.0","method":"exit"}));
         assert_eq!(editor.wait(), Some(0));
     }
@@ -2209,4 +2257,143 @@ fn expression_requests_use_module_scope_and_expression_ranges_without_editing_th
     editor.lsp_request(15, "shutdown", Value::Null);
     editor.lsp_send(json!({"jsonrpc":"2.0","method":"exit"}));
     assert_eq!(editor.wait(), Some(0));
+}
+
+#[test]
+fn completion_inserts_bsl_signs_in_context() {
+    let workspace = catalog_workspace();
+    let folder = workspace.path().join("src/Catalogs/Items/Ext");
+    std::fs::create_dir_all(&folder).unwrap();
+    let module = folder.join("ObjectModule.bsl");
+    let disk = "Процедура Проверить() КонецПроцедуры\n";
+    std::fs::write(&module, disk).unwrap();
+    let state = workspace.path().join(".unica-test-state");
+    std::fs::create_dir_all(&state).unwrap();
+    let _teardown = Teardown(state.clone());
+    let uri = "unica://work/main/Catalog.Items.Module.Object.Body";
+    let comparisons = ["=", "<>", "<=", ">="];
+    for supports_snippets in [false, true] {
+        let mut editor = Frontend::start(workspace.path(), &state, &["lsp"]);
+        let mut initialize = initialize_params(workspace.path());
+        initialize["capabilities"]["textDocument"]["completion"]["completionItem"]
+            ["snippetSupport"] = json!(supports_snippets);
+        assert!(editor.lsp_request(1, "initialize", initialize)["result"].is_object());
+        editor.lsp_send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}));
+        editor.lsp_send(json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"languageId":"bsl","version":1,"text":disk}}}));
+
+        for (index, (marked, expected)) in [
+            (r#"Сообщить("🧾 Готово")¦"#, &[";"][..]),
+            ("Строка = Строки¦", &["[]", ";"]),
+            ("Сообщить(Строки¦);", &["[]"]),
+            ("Если Количество ¦10 Тогда\nКонецЕсли;", &comparisons),
+            ("Пока Количество¦ Цикл\nКонецЦикла;", &comparisons),
+            (
+                "Если Истина Тогда\nИначеЕсли Не (Количество ¦10) Тогда\nКонецЕсли;",
+                &comparisons,
+            ),
+            (
+                "Если Количество > 1 И Остаток ¦10 Тогда\nКонецЕсли;",
+                &comparisons,
+            ),
+            ("Сообщить(0)¦ ;", &[]),
+            ("Строка = Строки¦[0];", &[]),
+            ("Строка = Строки[¦0];", &[]),
+            ("Сообщить(1¦);", &[]),
+            ("Строка = Строка(1¦", &[]),
+            ("Если Количество ¦>= 10 Тогда\nКонецЕсли;", &[]),
+            ("Если Количество >= 10¦ Тогда\nКонецЕсли;", &[]),
+            ("Если Объект¦.Поле Тогда\nКонецЕсли;", &[]),
+            ("Если Получить¦() Тогда\nКонецЕсли;", &[]),
+            ("Если Строки¦[0] Тогда\nКонецЕсли;", &[]),
+            (r#"Сообщить("Готово¦!");"#, &[]),
+            ("// Сообщить(0)¦", &[]),
+            ("Строка = 123¦", &[";"]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (left, right) = marked.split_once('¦').expect("cursor marker");
+            let before = format!("Процедура Проверить()\nСтроки = Новый Массив;\n{left}");
+            let line = before.bytes().filter(|&byte| byte == b'\n').count();
+            let character = before.rsplit('\n').next().unwrap().encode_utf16().count();
+            let buffer = format!("{before}{right}\nКонецПроцедуры");
+            editor.lsp_send(json!({"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":uri,"version":index+2},"contentChanges":[{"text":buffer}]}}));
+            let point = json!({"line":line,"character":character});
+            let reply = editor.lsp_request(
+                index as u64 + 2,
+                "textDocument/completion",
+                json!({"textDocument":{"uri":uri},"position":point}),
+            );
+            let items = reply["result"]["items"]
+                .as_array()
+                .expect("completion list");
+            let signs: Vec<_> = items
+                .iter()
+                .filter(|item| {
+                    matches!(
+                        item["label"].as_str(),
+                        Some("[]" | ";" | "=" | "<>" | "<=" | ">=")
+                    )
+                })
+                .collect();
+            let labels: Vec<_> = signs
+                .iter()
+                .map(|item| item["label"].as_str().unwrap())
+                .collect();
+            assert_eq!(labels, expected, "{marked}");
+            assert!(
+                signs.windows(2).all(|pair| {
+                    pair[0]["sortText"].as_str().unwrap() < pair[1]["sortText"].as_str().unwrap()
+                }),
+                "{marked}"
+            );
+            for (item, label) in signs.into_iter().zip(labels) {
+                assert!(
+                    item["detail"].as_str().is_some_and(|text| !text.is_empty()),
+                    "{item}"
+                );
+                let snippet = label == "[]" && supports_snippets;
+                let new_text = if snippet {
+                    "[$0]".to_owned()
+                } else if comparisons.contains(&label) {
+                    let before = if left.ends_with(' ') { "" } else { " " };
+                    let after = if right.starts_with(' ') { "" } else { " " };
+                    format!("{before}{label}{after}")
+                } else {
+                    label.to_owned()
+                };
+                assert_eq!(
+                    item["insertTextFormat"].as_u64().unwrap_or(1),
+                    if snippet { 2 } else { 1 },
+                    "{item}"
+                );
+                assert_eq!(
+                    item["textEdit"],
+                    json!({
+                        "range":{"start":point,"end":point},
+                        "newText":new_text
+                    }),
+                    "{marked}"
+                );
+            }
+        }
+        let reply = editor.lsp_request(
+            30,
+            "unica/expressionCompletion",
+            json!({
+                "textDocument":{"uri":uri},
+                "contextLine":2,
+                "expression":"Сообщить(Строки)",
+                "position":{"line":0,"character":"Сообщить(Строки".encode_utf16().count()}
+            }),
+        );
+        let items = reply["result"]["items"]
+            .as_array()
+            .expect("completion list");
+        assert!(items.iter().all(|item| item["label"] != "[]"));
+        editor.lsp_request(31, "shutdown", Value::Null);
+        editor.lsp_send(json!({"jsonrpc":"2.0","method":"exit"}));
+        assert_eq!(editor.wait(), Some(0));
+    }
+    assert_eq!(std::fs::read_to_string(module).unwrap(), disk);
 }

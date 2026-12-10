@@ -129,12 +129,14 @@ pub(super) fn add(
                 Some(CompletionEdit {
                     replaces: range.start - indent.len()..range.end,
                     new_text: format!("{base}{label}"),
+                    snippet_text: None,
                     filter_text: format!("{indent}{label}"),
                 })
             } else if pos.directive || replace_end != range.end {
                 Some(CompletionEdit {
                     replaces: range.start..replace_end,
                     new_text: label.into(),
+                    snippet_text: None,
                     filter_text: label.into(),
                 })
             } else {
@@ -239,11 +241,75 @@ pub(super) fn add(
             edit: Some(CompletionEdit {
                 replaces,
                 new_text: inserted,
+                snippet_text: None,
                 filter_text: label.into(),
             }),
             recommendation: None,
             method: None,
             detail: None,
         });
+    }
+}
+
+pub(super) fn add_signs(
+    parsed: &ParsedModule<'_>,
+    cursor: usize,
+    sources: &dyn CompletionSources,
+    items: &mut Items,
+) {
+    if items.exact_name.is_some() {
+        return;
+    }
+    let position = parsed.sign_position(cursor);
+    let mut push = |label: &str, detail: &str, rank, new_text, snippet_text| {
+        items.add(CompletionItem {
+            label: label.into(),
+            edit: Some(CompletionEdit {
+                replaces: cursor..cursor,
+                new_text,
+                snippet_text,
+                filter_text: label.into(),
+            }),
+            kind: CompletionKind::Punctuation,
+            rank,
+            recommendation: None,
+            detail: Some(detail.into()),
+            method: None,
+        });
+    };
+    if let Some((start, chain)) = position.index_receiver {
+        if completion_types::at(parsed, start, &chain, sources).supports_index() {
+            push(
+                "[]",
+                "Обратиться по индексу",
+                1,
+                "[]".into(),
+                Some("[$0]".into()),
+            );
+        }
+    }
+    if position.terminates_statement {
+        push(";", "Завершить инструкцию", 2, ";".into(), None);
+    }
+    if position.compares_condition {
+        let text = parsed.source_text();
+        let before = if text[..cursor].ends_with(char::is_whitespace) {
+            ""
+        } else {
+            " "
+        };
+        let after = if text[cursor..].starts_with(char::is_whitespace) {
+            ""
+        } else {
+            " "
+        };
+        for (label, detail, rank) in [
+            ("=", "Равно", 1),
+            ("<>", "Не равно", 2),
+            ("<=", "Меньше или равно", 3),
+            (">=", "Больше или равно", 4),
+        ] {
+            push(label, detail, rank, format!("{before}{label}{after}"), None);
+        }
     }
 }

@@ -14,6 +14,30 @@ impl<'a> Types<'a> {
         self.values.values().any(Option::is_some)
     }
 
+    pub(super) fn supports_index(&self) -> bool {
+        !self.unknown
+            && !self.values.is_empty()
+            && self.values.iter().all(|(name, receiver)| {
+                let name = receiver
+                    .as_ref()
+                    .map_or(name.as_str(), |r| r.ty.en.as_str());
+                [
+                    ("Array", "Массив"),
+                    ("FixedArray", "ФиксированныйМассив"),
+                    ("Map", "Соответствие"),
+                    ("FixedMap", "ФиксированноеСоответствие"),
+                    ("ValueList", "СписокЗначений"),
+                    ("ValueTable", "ТаблицаЗначений"),
+                    ("ValueTreeRowCollection", "КоллекцияСтрокДереваЗначений"),
+                ]
+                .iter()
+                .any(|(en, ru)| {
+                    unica_bsl_parser::symbols::same_name(name, en)
+                        || unica_bsl_parser::symbols::same_name(name, ru)
+                })
+            })
+    }
+
     fn unknown() -> Self {
         Self {
             unknown: true,
