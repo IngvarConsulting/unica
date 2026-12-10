@@ -51,16 +51,13 @@ const WORDS: &[(&str, &str)] = &[
 
 pub(super) fn add(
     parsed: &ParsedModule<'_>,
+    mut pos: unica_bsl_parser::ConstructPosition,
     prefix: Range<usize>,
     cursor: usize,
     sources: &dyn CompletionSources,
     items: &mut Items,
 ) {
-    if items.exact_name.is_some() {
-        return;
-    }
     let text = parsed.source_text();
-    let mut pos = parsed.construct_position(prefix.clone());
     if pos
         .expected
         .iter()

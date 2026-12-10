@@ -10,6 +10,8 @@ pub struct ConstructPosition {
     pub labels: Vec<String>,
     pub expression: bool,
     pub conditional_header: Option<ConditionalHeader>,
+    /// The collection name at the start of the source expression in a For Each header.
+    pub iteration_source: bool,
 }
 
 pub struct ConditionalHeader {
@@ -371,6 +373,10 @@ impl ParsedModule<'_> {
                 }
             }
             Some(K::KW_FOR) => {
+                result.iteration_source = matches!(
+                    header.as_slice(),
+                    [K::KW_IN, K::IDENT, K::KW_EACH, K::KW_FOR]
+                );
                 if prev == Some(K::KW_FOR) {
                     result.expected.push("Each");
                 } else if header.contains(&K::KW_EACH) && !header.contains(&K::KW_IN) {

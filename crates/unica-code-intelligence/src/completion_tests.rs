@@ -1367,6 +1367,57 @@ fn completion_ranks_builtin_collections_without_a_catalog() {
 }
 
 #[test]
+fn for_each_source_prioritizes_known_collections_over_other_expressions() {
+    let sources = sources();
+    for (marked, collections, other) in [
+        (
+            "// Параметры:\n//  Строки - Массив из Структура - Строки заказа.\nФункция Проверить(Строки)\nСумма = 3;\nРезультат = Новый Массив;\nДля Каждого Строка Из ¦\nВозврат Результат;\nКонецФункции",
+            ["Строки", "Результат"],
+            ["Сумма", "Null"],
+        ),
+        (
+            "// Parameters:\n//  Rows - Array of Structure - Order rows.\nProcedure Check(Rows)\nRate = 3;\nResult = New Map;\nFor Each Row In R¦\nEndProcedure",
+            ["Rows", "Result"],
+            ["Rate", "Check"],
+        ),
+    ] {
+        let offset = marked.find('¦').unwrap();
+        let text = marked.replace('¦', "");
+        let answer = completion(&text, offset, &sources).unwrap();
+        let rank = |name| answer.items.iter().find(|item| item.label == name).unwrap().rank;
+        for name in collections {
+            for ordinary in other {
+                assert!(rank(name) < rank(ordinary), "{name} should precede {ordinary}");
+            }
+        }
+    }
+}
+
+#[test]
+fn collections_keep_their_normal_rank_outside_the_for_each_source() {
+    for statement in [
+        "Total = ¦",
+        "For Number = 1 To ¦",
+        "For Each Row In Rows Do\n¦",
+    ] {
+        let marked =
+            format!("Procedure Check()\nRows = New Array;\nCount = 3;\n{statement}\nEndProcedure");
+        let offset = marked.find('¦').unwrap();
+        let text = marked.replace('¦', "");
+        let answer = completion(&text, offset, &sources()).unwrap();
+        let rank = |name| {
+            answer
+                .items
+                .iter()
+                .find(|item| item.label == name)
+                .unwrap()
+                .rank
+        };
+        assert_eq!(rank("Rows"), rank("Count"), "{statement}");
+    }
+}
+
+#[test]
 fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
     use unica_bsl_types::{Method, Property, Signature, TypeRef};
 

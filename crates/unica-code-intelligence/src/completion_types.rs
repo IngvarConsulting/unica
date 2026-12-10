@@ -31,6 +31,23 @@ impl Value<'_> {
     }
 }
 
+fn builtin_indexed_collection(name: &str) -> bool {
+    [
+        ("Array", "Массив"),
+        ("FixedArray", "ФиксированныйМассив"),
+        ("Map", "Соответствие"),
+        ("FixedMap", "ФиксированноеСоответствие"),
+        ("ValueList", "СписокЗначений"),
+        ("ValueTable", "ТаблицаЗначений"),
+        ("ValueTreeRowCollection", "КоллекцияСтрокДереваЗначений"),
+    ]
+    .iter()
+    .any(|(en, ru)| {
+        unica_bsl_parser::symbols::same_name(name, en)
+            || unica_bsl_parser::symbols::same_name(name, ru)
+    })
+}
+
 impl<'a> Types<'a> {
     pub(super) fn has_members(&self) -> bool {
         self.values
@@ -41,26 +58,37 @@ impl<'a> Types<'a> {
     pub(super) fn supports_index(&self) -> bool {
         !self.unknown
             && !self.values.is_empty()
-            && self.values.iter().all(|(name, receiver)| {
-                let name = match receiver {
-                    Value::Platform(receiver) => receiver.ty.en.as_str(),
-                    Value::Named => name.as_str(),
-                    Value::Xdto(_) => return false,
-                };
-                [
-                    ("Array", "Массив"),
-                    ("FixedArray", "ФиксированныйМассив"),
-                    ("Map", "Соответствие"),
-                    ("FixedMap", "ФиксированноеСоответствие"),
-                    ("ValueList", "СписокЗначений"),
-                    ("ValueTable", "ТаблицаЗначений"),
-                    ("ValueTreeRowCollection", "КоллекцияСтрокДереваЗначений"),
+            && self.values.iter().all(|(name, receiver)| match receiver {
+                Value::Platform(receiver) => builtin_indexed_collection(&receiver.ty.en),
+                Value::Named => builtin_indexed_collection(name),
+                Value::Xdto(_) => false,
+            })
+    }
+
+    pub(super) fn supports_iteration(&self) -> bool {
+        let builtin = |name: &str| {
+            builtin_indexed_collection(name)
+                || [
+                    "Structure",
+                    "Структура",
+                    "FixedStructure",
+                    "ФиксированнаяСтруктура",
                 ]
                 .iter()
-                .any(|(en, ru)| {
-                    unica_bsl_parser::symbols::same_name(name, en)
-                        || unica_bsl_parser::symbols::same_name(name, ru)
-                })
+                .any(|ty| unica_bsl_parser::symbols::same_name(name, ty))
+        };
+        !self.unknown
+            && !self.values.is_empty()
+            && self.values.iter().all(|(name, value)| match value {
+                Value::Platform(receiver) => {
+                    !receiver.ty.collection_element.is_empty()
+                        || builtin(&receiver.ty.en)
+                        || builtin(&receiver.ty.ru)
+                }
+                Value::Named => {
+                    unica_bsl_types::doc_comment::strip_array(name).is_some() || builtin(name)
+                }
+                Value::Xdto(_) => false,
             })
     }
 
