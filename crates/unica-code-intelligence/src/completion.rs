@@ -24,7 +24,7 @@ pub fn semantic_tokens(
 ) -> Vec<unica_bsl_parser::ClassifiedToken> {
     parse(text).classified_tokens_with_namespaces(namespaces)
 }
-use unica_bsl_types::{PlatformType, TypeName};
+use unica_bsl_types::{PlatformType, Signature, TypeName};
 use unica_source_contract::ScriptVariant;
 
 pub use unica_code_model::completion::{
@@ -602,6 +602,28 @@ pub fn signature_help(
     )
 }
 
+fn empty_collection_constructor(ty: &PlatformType) -> Option<&Signature> {
+    if !matches!(ty.ru.as_str(), "Массив" | "Структура" | "Соответствие")
+    {
+        return None;
+    }
+    static EMPTY: Signature = Signature {
+        name: String::new(),
+        params: Vec::new(),
+        returns: Vec::new(),
+    };
+    ty.constructors
+        .iter()
+        .find(|variant| variant.params.is_empty())
+        .or_else(|| {
+            // The help can describe the empty call through an overload's optional parameters.
+            ty.constructors
+                .iter()
+                .any(|variant| variant.params.iter().all(|param| param.optional))
+                .then_some(&EMPTY)
+        })
+}
+
 fn render_platform_signatures(
     sources: &dyn CompletionSources,
     call: &unica_bsl_parser::CallSite,
@@ -657,6 +679,14 @@ fn render_platform_signatures(
             })
             .collect();
         signatures.push(render_signature(name, parameters, &types(&variant.returns)));
+    }
+    if call.is_constructor
+        && empty_collection_constructor(typed.ty).is_some()
+        && !signatures
+            .iter()
+            .any(|signature| signature.parameters.is_empty())
+    {
+        signatures.push(render_signature(name, Vec::new(), ""));
     }
     select_signature(signatures, call.active_parameter)
 }
@@ -903,15 +933,15 @@ impl PlatformPresentation<'_> {
         detail
     }
 
-    fn variant_details(
+    fn variant_details<'a>(
         &self,
-        variants: &[unica_bsl_types::Signature],
+        variants: impl IntoIterator<Item = &'a Signature>,
         label: &str,
         english: bool,
     ) -> Option<String> {
         let mut seen = BTreeSet::new();
         let details = variants
-            .iter()
+            .into_iter()
             .map(|variant| self.variant_detail(variant, label, english))
             .filter(|variant| seen.insert(variant.clone()))
             .collect::<Vec<_>>();
@@ -1148,9 +1178,13 @@ pub fn hover_subject(
                 applied_owner: None,
                 language: sources.display_language(),
             };
-            if let Some(detail) =
-                presentation.variant_details(&ty.constructors, &item.label, english)
-            {
+            let empty = empty_collection_constructor(ty);
+            let variants = empty.into_iter().chain(
+                ty.constructors
+                    .iter()
+                    .filter(|variant| empty.is_none() || !variant.params.is_empty()),
+            );
+            if let Some(detail) = presentation.variant_details(variants, &item.label, english) {
                 return Some((
                     HoverSubject::Method {
                         doc: MemberDocumentation {
