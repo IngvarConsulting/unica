@@ -401,6 +401,21 @@ fn completion_in(
     filter_prefix: Option<&str>,
 ) -> Option<Completion> {
     let site = parsed.completion_site(offset)?;
+    if items.exact_name.is_none()
+        && completion_preprocessor::add(
+            parsed.source_text(),
+            offset,
+            &site.prefix_range,
+            sources,
+            &mut items,
+        )
+    {
+        return (!sources.cancelled()).then_some(Completion {
+            items: items.items,
+            unfiltered_item_count: None,
+            replaces: site.prefix_range,
+        });
+    }
     let mut preferred_variables = BTreeSet::new();
     if items.exact_name.is_none() && sources.platform_catalog().is_some() {
         items.platform_site = Some(platform_site(parsed, offset, sources));
@@ -2309,6 +2324,8 @@ mod completion_records;
 
 #[path = "completion_metadata.rs"]
 mod completion_metadata;
+#[path = "completion_preprocessor.rs"]
+mod completion_preprocessor;
 
 pub(crate) fn has_variable_binding(parsed: &ParsedModule<'_>, offset: usize, name: &str) -> bool {
     use unica_bsl_parser::symbols::{same_name, LocalSymbolKind};
