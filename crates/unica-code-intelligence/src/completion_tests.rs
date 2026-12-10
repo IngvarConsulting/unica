@@ -1713,13 +1713,16 @@ Print(Second.Value);"#;
 
 #[test]
 fn hover_reads_platform_type_descriptions_and_property_access_from_the_catalog() {
-    use unica_bsl_types::{Property, PropertyAccess, Signature};
+    use unica_bsl_types::{Property, PropertyAccess, Signature, TypeName, TypeRef};
 
     let property = |name: &str, description: &str, access| Property {
         ru: name.into(),
         en: name.into(),
         description: Some(description.into()),
-        types: Vec::new(),
+        types: vec![TypeRef {
+            ty: TypeName::Primitive("String".into()),
+            element: None,
+        }],
         access,
         contexts: Vec::new(),
     };
@@ -1763,8 +1766,12 @@ fn hover_reads_platform_type_descriptions_and_property_access_from_the_catalog()
             }],
         )],
     };
-    let mut sources = FixtureSources {
-        catalog: Some(catalog.clone()),
+    let platform = PlatformCompletion {
+        catalog: Some(catalog),
+        globals: Vec::new(),
+    };
+    let sources = FixtureSources {
+        catalog: platform.catalog.clone(),
         language: Some(ScriptVariant::Russian),
         ..sources()
     };
@@ -1778,11 +1785,6 @@ fn hover_reads_platform_type_descriptions_and_property_access_from_the_catalog()
     assert_eq!(&source[range], name);
     assert_eq!(doc.detail.as_deref(), Some("Модель()"));
     assert_eq!(doc.description.as_deref(), Some("Объект для примера."));
-    let platform = PlatformCompletion {
-        catalog: sources.catalog.take(),
-        globals: Vec::new(),
-    };
-    sources.catalog = platform.catalog.clone();
     for (name, description) in [
         (
             "Читаемое",
@@ -1803,6 +1805,10 @@ fn hover_reads_platform_type_descriptions_and_property_access_from_the_catalog()
             sources.display_language(),
         )
         .unwrap();
+        assert_eq!(
+            doc.detail.as_deref(),
+            Some(format!("{name}: Строка").as_str())
+        );
         assert_eq!(doc.description.as_deref(), Some(description));
     }
 }
