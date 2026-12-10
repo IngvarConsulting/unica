@@ -48,7 +48,55 @@ fn builtin_indexed_collection(name: &str) -> bool {
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ParameterMatch {
+    Exact,
+    Compatible,
+    Unknown,
+    Incompatible,
+}
+
 impl<'a> Types<'a> {
+    pub(super) fn match_parameter(&self, expected: &[String]) -> ParameterMatch {
+        use ParameterMatch::*;
+        if self.unknown || self.values.is_empty() || expected.is_empty() {
+            return Unknown;
+        }
+        let mut exact = 0;
+        let mut compatible = 0;
+        for (name, value) in &self.values {
+            let english = match value {
+                Value::Platform(receiver) => Some(receiver.localized_type_name(true)),
+                _ => None,
+            };
+            let aliases = std::iter::once(name.as_str()).chain(english.as_deref());
+            let matches = |formal: &str| {
+                aliases
+                    .clone()
+                    .any(|name| same_parameter_type(name, formal))
+            };
+            if expected.iter().any(|formal| matches(formal)) {
+                exact += 1;
+            } else if expected.iter().any(|formal| {
+                aliases
+                    .clone()
+                    .any(|name| accepts_parameter_type(name, formal))
+            }) {
+                compatible += 1;
+            }
+        }
+        let count = self.values.len();
+        if exact == count {
+            Exact
+        } else if exact + compatible == count {
+            Compatible
+        } else if exact + compatible == 0 {
+            Incompatible
+        } else {
+            Unknown
+        }
+    }
+
     pub(super) fn has_members(&self) -> bool {
         self.values
             .values()
@@ -200,6 +248,40 @@ impl<'a> Types<'a> {
             items.add(item);
         }
     }
+}
+
+fn same_parameter_type(left: &str, right: &str) -> bool {
+    let russian = Some(ScriptVariant::Russian);
+    unica_bsl_parser::symbols::same_name(
+        &display_type_text(left, russian),
+        &display_type_text(right, russian),
+    )
+}
+
+pub(super) fn any_parameter_type(name: &str) -> bool {
+    matches!(name.to_lowercase().as_str(), "произвольный" | "arbitrary")
+}
+
+fn accepts_parameter_type(actual: &str, expected: &str) -> bool {
+    use unica_bsl_types::doc_comment::strip_array;
+    let same = unica_bsl_parser::symbols::same_name;
+    if any_parameter_type(expected) {
+        return true;
+    }
+    let array = |name| same(name, "Массив") || same(name, "Array");
+    match (strip_array(actual), strip_array(expected)) {
+        (Some(actual), Some(expected)) => return same_parameter_type(actual, expected),
+        (Some(_), None) if array(expected) => return true,
+        (None, Some(_)) if array(actual) => return true,
+        _ => {}
+    }
+    actual.split_once('.').is_some_and(|(family, _)| {
+        same(family, expected)
+            || ((same(expected, "ЛюбаяСсылка") || same(expected, "AnyRef")) && {
+                let family = family.to_lowercase();
+                family.ends_with("ссылка") || family.ends_with("ref")
+            })
+    })
 }
 
 struct Inference<'m, 'text, 'a> {
@@ -391,6 +473,18 @@ pub(super) fn at<'a>(
     sources: &'a dyn CompletionSources,
 ) -> Types<'a> {
     Inference { parsed, sources }.chain(offset, chain, MAX_INFERENCE_DEPTH)
+}
+
+pub(super) fn arguments<'a>(
+    parsed: &ParsedModule<'_>,
+    facts: Vec<Option<ExpressionFact>>,
+    sources: &'a dyn CompletionSources,
+) -> Vec<Option<Types<'a>>> {
+    let inference = Inference { parsed, sources };
+    facts
+        .into_iter()
+        .map(|fact| fact.map(|fact| inference.expression(fact, MAX_INFERENCE_DEPTH)))
+        .collect()
 }
 
 pub(super) fn returns(

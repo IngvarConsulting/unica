@@ -15,7 +15,8 @@ enum RecordKind {
 #[path = "completion_records/structure_value.rs"]
 mod structure_value;
 pub(super) use structure_value::{
-    documentation, documented_items, field_types, parameter_types, return_types,
+    documentation, documented_items, field_types, formal_parameter_types, parameter_types,
+    return_types,
 };
 
 fn record_kind(name: &str) -> Option<RecordKind> {
