@@ -331,6 +331,27 @@ impl<'a> Inference<'_, '_, 'a> {
         self.facts(self.parsed.return_values(method), depth)
     }
 
+    fn global_primitive_result(&self, name: &str) -> Option<Types<'a>> {
+        let catalog = self.sources.platform_catalog()?;
+        let global = catalog.type_by_id("objects/Global context")?;
+        let mut variants = global.method(name)?.variants.iter();
+        let returns = &variants.next()?.returns;
+        let [result] = returns.as_slice() else {
+            return None;
+        };
+        let TypeName::Primitive(primitive) = &result.ty else {
+            return None;
+        };
+        if !variants.all(|variant| &variant.returns == returns)
+            || completion_metadata::current_module_type(self.sources)
+                .is_some_and(|(ty, _)| ty.method(name).is_some())
+        {
+            return None;
+        }
+        let name = display_type_text(primitive, Some(ScriptVariant::Russian));
+        Some(Types::named(&name, self.sources))
+    }
+
     fn names(&self, names: &[String]) -> Types<'a> {
         let mut result = Types::default();
         for name in names {
@@ -383,9 +404,13 @@ impl<'a> Inference<'_, '_, 'a> {
             return self.follow(Types::xdto(ty), chain[1].indices.len(), &chain[2..]);
         }
         let base = if root.call {
-            find_method(&self.parsed.editor_symbols(), &root.name, false)
-                .filter(|m| m.kind == EditorSymbolKind::Function)
-                .map(|m| self.function(&m, depth - 1))
+            match find_method(&self.parsed.editor_symbols(), &root.name, false) {
+                Some(method) if method.kind == EditorSymbolKind::Function => {
+                    Some(self.function(&method, depth - 1))
+                }
+                Some(_) => None,
+                None => self.global_primitive_result(&root.name),
+            }
         } else {
             let values = self.parsed.reaching_values(offset, &root.name);
             let collection = self.parsed.loop_value(offset, &root.name);

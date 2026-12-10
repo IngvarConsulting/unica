@@ -1177,6 +1177,53 @@ fn signature_help_uses_the_live_argument_and_the_resolved_common_module() {
 }
 
 #[test]
+fn hover_infers_a_primitive_result_of_a_global_platform_function() {
+    let mut sources = sources();
+    sources.catalog = Some(unica_bsl_types::build_catalog(
+        "8.5.4.0",
+        &[
+            (
+                "objects/Global context.html".into(),
+                r#"<p class="V8SH_title">Глобальный контекст (Global context)</p>"#.into(),
+            ),
+            (
+                "objects/Global context/methods/StrLen.html".into(),
+                r#"<p class="V8SH_heading">СтрДлина (StrLen)</p>
+<p class="V8SH_chapter">Синтаксис:</p>СтрДлина(&lt;Текст&gt;)
+<p class="V8SH_chapter">Возвращаемое значение:</p>
+Тип: <a href="v8help://SyntaxHelperLanguage/def_Number">Число</a>."#
+                    .into(),
+            ),
+        ],
+        &[],
+    ));
+    for (function, language, local, expected) in [
+        ("СтрДлина", None, "", "Число"),
+        ("StrLen", Some(ScriptVariant::English), "", "Number"),
+        (
+            "СтрДлина",
+            Some(ScriptVariant::Russian),
+            "Функция СтрДлина(Текст)\n    Возврат Ложь;\nКонецФункции\n",
+            "Булево",
+        ),
+    ] {
+        sources.language = language;
+        let text = format!(
+            "{local}Процедура Тест(Имя)\n    Длина = {function}(Имя);\n    Сообщить(Длина);\nКонецПроцедуры"
+        );
+        for offset in [text.find("Длина =").unwrap(), text.rfind("Длина)").unwrap()] {
+            let (item, name) = hover_candidate(&text, offset + 'Д'.len_utf8(), &sources).unwrap();
+            assert_eq!(&text[name], "Длина");
+            assert_eq!(
+                item.detail.as_deref(),
+                Some(expected),
+                "{function}: {local}"
+            );
+        }
+    }
+}
+
+#[test]
 fn signature_help_uses_the_active_platform_parameter_description_in_each_language() {
     let mut sources = sources();
     let global = (
@@ -1848,6 +1895,22 @@ fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
             }
         }
     }
+
+    let mut manager_sources = self::sources();
+    manager_sources.role = Some(ModuleRole::Manager);
+    let mut manager_catalog = sources.catalog.clone().unwrap();
+    let global = manager_catalog
+        .types
+        .iter_mut()
+        .find(|ty| ty.id == "objects/Global context")
+        .unwrap();
+    let mut global_find = method("НайтиПоКоду", "FindByCode", "number");
+    global_find.variants[0].returns[0].ty = TypeName::Primitive("Number".into());
+    global.methods.push(global_find);
+    manager_sources.catalog = Some(manager_catalog);
+    let text = "Процедура Тест()\n    Результат = НайтиПоКоду(1);\nКонецПроцедуры";
+    let (item, _) = hover_candidate(text, after(text, "Рез"), &manager_sources).unwrap();
+    assert_eq!(item.detail.as_deref(), Some("Локальная переменная"));
 
     for body in ["Штрихкоды.Добавить().", "Row = Штрихкоды.Add();\nRow."]
     {
