@@ -280,6 +280,58 @@ fn unica_lsp_opens_a_module_by_the_address_of_its_body() {
     assert_eq!(lsp.wait(), Some(0));
 }
 
+// rule: INV.LSP.ERROR-CODES
+#[test]
+fn completion_and_hover_distinguish_document_and_position_errors() {
+    let workspace = catalog_workspace();
+    let (_teardown, mut lsp, uri) = open_catalog_module(workspace.path(), "// 😀");
+    let mut id = 2;
+    for method in ["textDocument/completion", "textDocument/hover"] {
+        let mut request = |uri: &str, line, character| {
+            let reply = lsp.lsp_request(
+                id,
+                method,
+                json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": character}}),
+            );
+            id += 1;
+            reply
+        };
+        for (uri, line, character, code, message) in [
+            (
+                "unica://foreign/main/Catalog.Items.Module.Object.Body",
+                1,
+                0,
+                10000,
+                "unica: lsp_document_unknown",
+            ),
+            (uri, 1, 0, 10001, "unica: lsp_position_invalid"),
+            (uri, 0, 4, 10001, "unica: lsp_position_invalid"),
+        ] {
+            let reply = request(uri, line, character);
+            assert_eq!(
+                reply["error"],
+                json!({"code": code, "message": message}),
+                "{method}: {reply}"
+            );
+        }
+        let expected = if method == "textDocument/completion" {
+            json!({"isIncomplete": false, "items": []})
+        } else {
+            Value::Null
+        };
+        for character in [5, 99] {
+            let reply = request(uri, 0, character);
+            assert_eq!(reply.get("result"), Some(&expected), "{method}: {reply}");
+        }
+    }
+    let item = json!({"label": "Foreign", "kind": 1, "custom": {"value": true}});
+    let reply = lsp.lsp_request(id, "completionItem/resolve", item.clone());
+    assert_eq!(reply["result"], item, "{reply}");
+    lsp.lsp_request(id + 1, "shutdown", Value::Null);
+    lsp.lsp_send(json!({"jsonrpc":"2.0","method":"exit"}));
+    assert_eq!(lsp.wait(), Some(0));
+}
+
 #[test]
 fn completion_inside_comments_and_string_literals_has_no_candidates() {
     let workspace = catalog_workspace();

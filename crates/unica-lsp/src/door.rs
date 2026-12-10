@@ -97,6 +97,9 @@ pub const REQUEST_FAILED: i64 = -32803;
 pub const CONTENT_MODIFIED: i64 = -32801;
 pub const REQUEST_CANCELLED: i64 = -32800;
 
+const DOCUMENT_UNKNOWN: i64 = 10000;
+const POSITION_INVALID: i64 = 10001;
+
 /// Called once the daemon no longer serves this connection's session.
 pub type SessionLost = Arc<dyn Fn() + Send + Sync>;
 
@@ -700,6 +703,8 @@ pub fn call_daemon(
     call: V5LspCall,
     snippet_support: bool,
 ) -> impl FnOnce(Value) -> Value {
+    let is_completion_or_hover =
+        matches!(call, V5LspCall::Completion { .. } | V5LspCall::Hover { .. });
     let deadline = Instant::now() + LSP_CALL_BUDGET + LSP_EXCHANGE_MARGIN;
     let outcome = client
         .connect_peer_before(deadline)
@@ -778,6 +783,16 @@ pub fn call_daemon(
         Ok(V5LspOutcome::Failed {
             failure: V5LspFailure::NotSupported,
         }) => error_response(id, METHOD_NOT_FOUND, "method is not supported"),
+        Ok(V5LspOutcome::Failed {
+            failure: V5LspFailure::DocumentUnknown,
+        }) if is_completion_or_hover => {
+            error_response(id, DOCUMENT_UNKNOWN, "unica: lsp_document_unknown")
+        }
+        Ok(V5LspOutcome::Failed {
+            failure: V5LspFailure::InvalidPosition,
+        }) if is_completion_or_hover => {
+            error_response(id, POSITION_INVALID, "unica: lsp_position_invalid")
+        }
         Ok(V5LspOutcome::Failed {
             failure: V5LspFailure::InvalidPosition,
         }) => error_response(id, INVALID_PARAMS, "invalid expression or context position"),
