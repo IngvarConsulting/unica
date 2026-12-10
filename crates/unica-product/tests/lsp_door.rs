@@ -2132,8 +2132,11 @@ fn hover_shows_the_manager_owner_and_reads_the_open_declaration() {
         let expected = format!(
             "```bsl\n{signature} Экспорт → Число\n```\n\n`Catalog.Items.Module.Manager`\n\n{summary}\n\nВозвращаемое значение:\n Число - Цена."
         );
+        let expected_declaration = format!(
+            "{expected}\n\nКонтексты компиляции: Сервер, Внешнее соединение, Толстый клиент (обычное приложение), Мобильное приложение (сервер), Автономный мобильный сервер."
+        );
         assert_eq!(
-            declared["result"]["contents"]["value"], expected,
+            declared["result"]["contents"]["value"], expected_declaration,
             "{declared}"
         );
         assert_eq!(used["result"]["contents"]["value"], expected, "{used}");
