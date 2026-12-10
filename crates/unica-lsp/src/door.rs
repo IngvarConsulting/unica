@@ -1082,6 +1082,9 @@ pub fn completion_item_json(item: &V5LspCompletionItem, snippet_support: bool) -
         let new_text = match &edit.snippet_text {
             Some(snippet) if snippet_support => {
                 json["insertTextFormat"] = json!(2);
+                if snippet.contains('\n') {
+                    json["insertTextMode"] = json!(1);
+                }
                 snippet
             }
             _ => &edit.new_text,
