@@ -102,7 +102,12 @@ pub fn extract_verified_zip(
         let mut entry = archive.by_index(index).map_err(|error| {
             BootstrapError::new(format!("failed to read runtime archive entry: {error}"))
         })?;
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .map_err(|error| {
+                BootstrapError::new(format!("invalid runtime archive entry name: {error}"))
+            })?
+            .into_owned();
         validate_archive_path(Path::new(&name))?;
         if entry.is_dir() {
             continue;
