@@ -14,6 +14,7 @@ pub enum CompletionKind {
     Module,
     Property,
     Keyword,
+    Punctuation,
     Snippet,
     Struct,
 }
@@ -55,6 +56,8 @@ pub struct CompletionItem {
 pub struct CompletionEdit {
     pub replaces: Range<usize>,
     pub new_text: String,
+    /// Alternative edit for clients that can place the cursor with a snippet.
+    pub snippet_text: Option<String>,
     /// The spelling the client matches against the text covered by the edit.
     pub filter_text: String,
 }

@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 #[path = "platform/daemon_teardown.rs"]
 mod daemon_teardown;
 
+#[path = "lsp_door/xdto.rs"]
+mod xdto;
+
 const RESPONSE_DEADLINE: Duration = Duration::from_secs(20);
 
 #[test]
@@ -51,6 +54,7 @@ fn signature_help_shows_the_next_parameter_description() {
     assert_eq!(lsp.wait(), Some(0));
 }
 
+/// rule: INV.LSP.ERROR-CODES
 #[test]
 fn a_killed_lsp_client_leaves_the_same_daemon_serving_mcp_and_a_new_editor() {
     let workspace = catalog_workspace();
@@ -77,6 +81,14 @@ fn a_killed_lsp_client_leaves_the_same_daemon_serving_mcp_and_a_new_editor() {
     }));
     // The editor's process dies with its session open and a request sent.
     editor.kill();
+    // A reply may already be buffered before the kill. The disconnected
+    // transport itself ends at EOF without a terminal failure response.
+    while let Some(reply) = editor.lsp_read_until_eof() {
+        assert!(!matches!(
+            reply["error"]["code"].as_i64(),
+            Some(10007 | 10008)
+        ));
+    }
 
     // `unica mcp` is the same MCP as a bare `unica`: tooling starts it so.
     let mut mcp = Frontend::start(workspace.path(), &state, &["mcp"]);
@@ -449,7 +461,90 @@ fn hover_on_literals_is_empty_and_local_call_keeps_its_documentation() {
     assert_eq!(lsp.wait(), Some(0));
 }
 
+#[test]
+fn completion_resolve_reads_local_bsldoc_from_the_current_buffer() {
+    for formats in [json!(["markdown", "plaintext"]), json!(["plaintext"])] {
+        let workspace = catalog_workspace();
+        let source = concat!(
+            "// Original description.\n",
+            "//\n",
+            "// Returns:\n",
+            "//   String - The greeting.\n",
+            "Function Greeting(Name, Prefix = \"Hello\")\n",
+            "    Return Prefix + Name;\n",
+            "EndFunction\n",
+            "Procedure Example()\n",
+            "    Greet\n",
+            "EndProcedure\n",
+        );
+        let mut params = initialize_params(workspace.path());
+        params["capabilities"]["textDocument"]["completion"]["completionItem"] = json!({
+            "documentationFormat": formats,
+            "resolveSupport": {"properties": ["detail", "documentation"]},
+            "snippetSupport": true,
+        });
+        let (_teardown, mut lsp, uri) =
+            open_catalog_module_with_params(workspace.path(), source, params);
+        for (id, description, return_type) in [
+            (2, "Original description.", "String"),
+            (4, "Updated description.", "Number"),
+        ] {
+            if id == 4 {
+                let updated = source
+                    .replace("Original description.", description)
+                    .replace("String - The greeting.", "Number - The greeting code.");
+                lsp.lsp_send(json!({
+                    "jsonrpc": "2.0", "method": "textDocument/didChange",
+                    "params": {
+                        "textDocument": {"uri": uri, "version": 2},
+                        "contentChanges": [{"text": updated}],
+                    },
+                }));
+            }
+            let completion = lsp.lsp_request(
+                id,
+                "textDocument/completion",
+                json!({
+                    "textDocument": {"uri": uri},
+                    "position": {"line": 8, "character": 9},
+                }),
+            );
+            let item = completion["result"]["items"]
+                .as_array()
+                .and_then(|items| items.iter().find(|item| item["label"] == "Greeting"))
+                .unwrap_or_else(|| panic!("missing Greeting: {completion}"));
+            assert!(item["data"].is_object() && item["textEdit"].is_object());
+            let response = lsp.lsp_request(id + 1, "completionItem/resolve", item.clone());
+            let resolved = &response["result"];
+            let detail = resolved["detail"].as_str().unwrap_or_default();
+            assert!(
+                detail.starts_with("Greeting(Name, Prefix = \"Hello\")"),
+                "{response}"
+            );
+            assert!(detail.ends_with(&format!(" → {return_type}")), "{response}");
+            let documentation = resolved["documentation"]["value"]
+                .as_str()
+                .unwrap_or_default();
+            assert!(documentation.contains(description), "{response}");
+            for field in ["kind", "data", "textEdit", "insertTextFormat"] {
+                assert_eq!(resolved[field], item[field], "{field}");
+            }
+        }
+        lsp.lsp_request(6, "shutdown", Value::Null);
+        lsp.lsp_send(json!({"jsonrpc": "2.0", "method": "exit"}));
+        assert_eq!(lsp.wait(), Some(0));
+    }
+}
+
 fn open_catalog_module(workspace: &Path, source: &str) -> (Teardown, Frontend, &'static str) {
+    open_catalog_module_with_params(workspace, source, initialize_params(workspace))
+}
+
+fn open_catalog_module_with_params(
+    workspace: &Path,
+    source: &str,
+    params: Value,
+) -> (Teardown, Frontend, &'static str) {
     let module = workspace.join("src/Catalogs/Items/Ext/ObjectModule.bsl");
     std::fs::create_dir_all(module.parent().unwrap()).unwrap();
     std::fs::write(module, "").unwrap();
@@ -457,7 +552,7 @@ fn open_catalog_module(workspace: &Path, source: &str) -> (Teardown, Frontend, &
     std::fs::create_dir_all(&state).unwrap();
     let teardown = Teardown(state.clone());
     let mut lsp = Frontend::start(workspace, &state, &["lsp"]);
-    let response = lsp.lsp_request(1, "initialize", initialize_params(workspace));
+    let response = lsp.lsp_request(1, "initialize", params);
     assert!(response["result"]["capabilities"].is_object(), "{response}");
     lsp.lsp_send(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
     let uri = "unica://work/main/Catalog.Items.Module.Object.Body";
@@ -1130,11 +1225,14 @@ fn completion_form(workspace: &tempfile::TempDir) -> PathBuf {
 
 #[test]
 fn continue_completion_follows_loop_body_in_both_script_variants() {
-    for (variant, locale, keyword, marked) in [
+    for (variant, locale, keyword, close_loop, close_try, except, marked) in [
         (
             "Russian",
             "ru",
             "Продолжить",
+            "КонецЦикла",
+            "КонецПопытки",
+            "Исключение",
             "Процедура Проверка()
     Пока Продол¦жатьРаботу Цикл
         Для Счетчик = 1 По 2 Цикл
@@ -1148,12 +1246,23 @@ fn continue_completion_follows_loop_body_in_both_script_variants() {
 
 Процедура Рядом()
     Продол¦;
+КонецПроцедуры
+
+Процедура Завершения()
+    Пока Истина Цикл
+        КонецЦи¦; // Готово
+    Попытка
+    Исключение
+        ¦
 КонецПроцедуры",
         ),
         (
             "English",
             "en",
             "Continue",
+            "EndDo",
+            "EndTry",
+            "Except",
             "Procedure CheckLoop()
     While Conti¦nuingWork Do
         For Counter = 1 To 2 Do
@@ -1167,6 +1276,14 @@ EndProcedure
 
 Procedure Neighbor()
     Conti¦;
+EndProcedure
+
+Procedure Closers()
+    While True Do
+        EndD¦; // Done
+    Try
+    Except
+        ¦
 EndProcedure",
         ),
     ] {
@@ -1209,7 +1326,33 @@ EndProcedure",
                 assert_eq!(item["kind"], 14, "{keyword} must be a keyword");
             }
         }
-        editor.lsp_request(20, "shutdown", Value::Null);
+        for (line, closer, unwanted) in [(17, close_loop, keyword), (20, close_try, except)] {
+            let line_text = marked.lines().nth(line).unwrap();
+            let (before, _) = line_text.split_once('¦').unwrap();
+            let character = before.encode_utf16().count();
+            let reply = editor.lsp_request(
+                line as u64 + 2,
+                "textDocument/completion",
+                json!({"textDocument":{"uri":uri},"position":{"line":line,"character":character}}),
+            );
+            let candidates = reply["result"]["items"]
+                .as_array()
+                .expect("completion list");
+            assert!(candidates.iter().all(|item| item["label"] != unwanted));
+            let item = candidates
+                .iter()
+                .find(|item| item["label"] == closer)
+                .unwrap_or_else(|| panic!("{variant}, line {line}: missing {closer}"));
+            assert_eq!(item["kind"], 14);
+            assert_ne!(item["insertTextFormat"], 2);
+            let edit = &item["textEdit"];
+            assert_eq!(
+                edit["range"],
+                json!({"start":{"line":line,"character":0},"end":{"line":line,"character":character}})
+            );
+            assert_eq!(edit["newText"], format!("    {closer}"));
+        }
+        editor.lsp_request(30, "shutdown", Value::Null);
         editor.lsp_send(json!({"jsonrpc":"2.0","method":"exit"}));
         assert_eq!(editor.wait(), Some(0));
     }
@@ -1960,13 +2103,16 @@ impl Frontend {
     }
 
     fn lsp_read(&mut self) -> Value {
+        self.lsp_read_until_eof().expect("unica lsp exited")
+    }
+
+    fn lsp_read_until_eof(&mut self) -> Option<Value> {
         let mut length = None;
         loop {
             let mut line = String::new();
-            assert!(
-                self.stdout.read_line(&mut line).unwrap() > 0,
-                "unica lsp exited"
-            );
+            if self.stdout.read_line(&mut line).unwrap() == 0 || !line.ends_with('\n') {
+                return None;
+            }
             let line = line.trim_end();
             if line.is_empty() {
                 break;
@@ -1976,8 +2122,11 @@ impl Frontend {
             }
         }
         let mut body = vec![0; length.expect("Content-Length header")];
-        self.stdout.read_exact(&mut body).unwrap();
-        serde_json::from_slice(&body).unwrap()
+        match self.stdout.read_exact(&mut body) {
+            Ok(()) => Some(serde_json::from_slice(&body).unwrap()),
+            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => None,
+            Err(error) => panic!("{error}"),
+        }
     }
 
     fn mcp_send(&mut self, message: Value) {
@@ -2306,4 +2455,143 @@ fn expression_requests_use_module_scope_and_expression_ranges_without_editing_th
     editor.lsp_request(15, "shutdown", Value::Null);
     editor.lsp_send(json!({"jsonrpc":"2.0","method":"exit"}));
     assert_eq!(editor.wait(), Some(0));
+}
+
+#[test]
+fn completion_inserts_bsl_signs_in_context() {
+    let workspace = catalog_workspace();
+    let folder = workspace.path().join("src/Catalogs/Items/Ext");
+    std::fs::create_dir_all(&folder).unwrap();
+    let module = folder.join("ObjectModule.bsl");
+    let disk = "Процедура Проверить() КонецПроцедуры\n";
+    std::fs::write(&module, disk).unwrap();
+    let state = workspace.path().join(".unica-test-state");
+    std::fs::create_dir_all(&state).unwrap();
+    let _teardown = Teardown(state.clone());
+    let uri = "unica://work/main/Catalog.Items.Module.Object.Body";
+    let comparisons = ["=", "<>", "<=", ">="];
+    for supports_snippets in [false, true] {
+        let mut editor = Frontend::start(workspace.path(), &state, &["lsp"]);
+        let mut initialize = initialize_params(workspace.path());
+        initialize["capabilities"]["textDocument"]["completion"]["completionItem"]
+            ["snippetSupport"] = json!(supports_snippets);
+        assert!(editor.lsp_request(1, "initialize", initialize)["result"].is_object());
+        editor.lsp_send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}));
+        editor.lsp_send(json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"languageId":"bsl","version":1,"text":disk}}}));
+
+        for (index, (marked, expected)) in [
+            (r#"Сообщить("🧾 Готово")¦"#, &[";"][..]),
+            ("Строка = Строки¦", &["[]", ";"]),
+            ("Сообщить(Строки¦);", &["[]"]),
+            ("Если Количество ¦10 Тогда\nКонецЕсли;", &comparisons),
+            ("Пока Количество¦ Цикл\nКонецЦикла;", &comparisons),
+            (
+                "Если Истина Тогда\nИначеЕсли Не (Количество ¦10) Тогда\nКонецЕсли;",
+                &comparisons,
+            ),
+            (
+                "Если Количество > 1 И Остаток ¦10 Тогда\nКонецЕсли;",
+                &comparisons,
+            ),
+            ("Сообщить(0)¦ ;", &[]),
+            ("Строка = Строки¦[0];", &[]),
+            ("Строка = Строки[¦0];", &[]),
+            ("Сообщить(1¦);", &[]),
+            ("Строка = Строка(1¦", &[]),
+            ("Если Количество ¦>= 10 Тогда\nКонецЕсли;", &[]),
+            ("Если Количество >= 10¦ Тогда\nКонецЕсли;", &[]),
+            ("Если Объект¦.Поле Тогда\nКонецЕсли;", &[]),
+            ("Если Получить¦() Тогда\nКонецЕсли;", &[]),
+            ("Если Строки¦[0] Тогда\nКонецЕсли;", &[]),
+            (r#"Сообщить("Готово¦!");"#, &[]),
+            ("// Сообщить(0)¦", &[]),
+            ("Строка = 123¦", &[";"]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (left, right) = marked.split_once('¦').expect("cursor marker");
+            let before = format!("Процедура Проверить()\nСтроки = Новый Массив;\n{left}");
+            let line = before.bytes().filter(|&byte| byte == b'\n').count();
+            let character = before.rsplit('\n').next().unwrap().encode_utf16().count();
+            let buffer = format!("{before}{right}\nКонецПроцедуры");
+            editor.lsp_send(json!({"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":uri,"version":index+2},"contentChanges":[{"text":buffer}]}}));
+            let point = json!({"line":line,"character":character});
+            let reply = editor.lsp_request(
+                index as u64 + 2,
+                "textDocument/completion",
+                json!({"textDocument":{"uri":uri},"position":point}),
+            );
+            let items = reply["result"]["items"]
+                .as_array()
+                .expect("completion list");
+            let signs: Vec<_> = items
+                .iter()
+                .filter(|item| {
+                    matches!(
+                        item["label"].as_str(),
+                        Some("[]" | ";" | "=" | "<>" | "<=" | ">=")
+                    )
+                })
+                .collect();
+            let labels: Vec<_> = signs
+                .iter()
+                .map(|item| item["label"].as_str().unwrap())
+                .collect();
+            assert_eq!(labels, expected, "{marked}");
+            assert!(
+                signs.windows(2).all(|pair| {
+                    pair[0]["sortText"].as_str().unwrap() < pair[1]["sortText"].as_str().unwrap()
+                }),
+                "{marked}"
+            );
+            for (item, label) in signs.into_iter().zip(labels) {
+                assert!(
+                    item["detail"].as_str().is_some_and(|text| !text.is_empty()),
+                    "{item}"
+                );
+                let snippet = label == "[]" && supports_snippets;
+                let new_text = if snippet {
+                    "[$0]".to_owned()
+                } else if comparisons.contains(&label) {
+                    let before = if left.ends_with(' ') { "" } else { " " };
+                    let after = if right.starts_with(' ') { "" } else { " " };
+                    format!("{before}{label}{after}")
+                } else {
+                    label.to_owned()
+                };
+                assert_eq!(
+                    item["insertTextFormat"].as_u64().unwrap_or(1),
+                    if snippet { 2 } else { 1 },
+                    "{item}"
+                );
+                assert_eq!(
+                    item["textEdit"],
+                    json!({
+                        "range":{"start":point,"end":point},
+                        "newText":new_text
+                    }),
+                    "{marked}"
+                );
+            }
+        }
+        let reply = editor.lsp_request(
+            30,
+            "unica/expressionCompletion",
+            json!({
+                "textDocument":{"uri":uri},
+                "contextLine":2,
+                "expression":"Сообщить(Строки)",
+                "position":{"line":0,"character":"Сообщить(Строки".encode_utf16().count()}
+            }),
+        );
+        let items = reply["result"]["items"]
+            .as_array()
+            .expect("completion list");
+        assert!(items.iter().all(|item| item["label"] != "[]"));
+        editor.lsp_request(31, "shutdown", Value::Null);
+        editor.lsp_send(json!({"jsonrpc":"2.0","method":"exit"}));
+        assert_eq!(editor.wait(), Some(0));
+    }
+    assert_eq!(std::fs::read_to_string(module).unwrap(), disk);
 }

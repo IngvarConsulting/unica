@@ -215,6 +215,9 @@ pub trait CompletionSources {
     fn caller_role(&self) -> Option<ModuleRole> {
         None
     }
+    fn caller_manager_owner(&self) -> Option<ModuleOwner> {
+        None
+    }
     fn caller_common_module(&self) -> Option<String> {
         None
     }
@@ -238,6 +241,10 @@ pub trait CompletionSources {
         Vec::new()
     }
     fn object_members(&self, kind: &str, name: &str) -> Option<ObjectMembers>;
+    /// An object type in a registered XDTO package.
+    fn xdto_type(&self, _lookup: XdtoTypeLookup<'_>) -> Option<XdtoType> {
+        None
+    }
     /// The object whose object module or form module is being edited.
     fn module_owner(&self) -> Option<ModuleOwner>;
     /// The request is no longer wanted: stop and answer nothing.
@@ -381,7 +388,7 @@ fn completion_in(
                 items.push(&ty.en, CompletionKind::Class, 0, None, None);
             }
         }
-    } else if let Some(chain) = &site.call_receiver {
+    } else if let Some((start, chain)) = &site.call_receiver {
         if let Some(root) = chain.first() {
             if !root.call
                 && !platform_root_available(
@@ -401,7 +408,7 @@ fn completion_in(
         completion_indexed_rows::add(parsed, offset, chain, sources, &mut items);
         completion_records::called_row_items(parsed, offset, chain, &mut items);
         completion_records::documented_items(parsed, offset, chain, sources, &mut items);
-        let types = completion_types::at(parsed, offset, chain, sources);
+        let types = completion_types::at(parsed, *start, chain, sources);
         if types.has_members() {
             types.items(parsed, offset, sources, &mut items);
         } else if !chain
@@ -419,22 +426,13 @@ fn completion_in(
     } else {
         match &site.receiver {
             None => {
-                if parsed.is_loop_statement_position(site.prefix_range.start) {
-                    items.platform_pair(
-                        ("Продолжить", "Continue"),
-                        CompletionKind::Keyword,
-                        0,
-                        |_| None,
-                        sources.platform_name_preference(),
-                        None,
-                    );
-                }
                 if let Some(end) = parsed.function_end(site.prefix_range.start..offset) {
                     let edit =
                         (end.typed_indent != end.declaration_indent).then(|| CompletionEdit {
                             replaces: site.prefix_range.start - end.typed_indent.len()
                                 ..site.prefix_range.end,
                             new_text: format!("{}{}", end.declaration_indent, end.keyword),
+                            snippet_text: None,
                             filter_text: format!("{}{}", end.typed_indent, end.keyword),
                         });
                     items.add(CompletionItem {
@@ -459,6 +457,7 @@ fn completion_in(
             Some(path) => members_of(parsed, offset, path, sources, &mut items),
         }
     }
+    construct_completion::add_signs(parsed, offset, sources, &mut items);
     if sources.cancelled() {
         return None;
     }
@@ -1010,11 +1009,22 @@ pub fn platform_hover_documentation(
             language,
         };
         if let Some(property) = property {
+            use unica_bsl_types::PropertyAccess;
+            let access = property.access.map(|access| match (access, english) {
+                (PropertyAccess::ReadOnly, true) => "Read only",
+                (PropertyAccess::ReadWrite, true) => "Read and write",
+                (PropertyAccess::ReadOnly, false) => "Режим доступа: только чтение",
+                (PropertyAccess::ReadWrite, false) => "Режим доступа: чтение и запись",
+            });
+            let description = match (property.description.as_deref(), access) {
+                (Some(description), Some(access)) => Some(format!("{description}\n\n{access}")),
+                (description, access) => description.or(access).map(str::to_owned),
+            };
             return Some((
                 owner_name,
                 MemberDocumentation {
                     detail: presentation.property_detail(property, &method.name),
-                    description: property.description.clone(),
+                    description,
                 },
             ));
         }
@@ -1117,7 +1127,9 @@ pub fn hover_subject(
     if let Some(hover) = manager_hover(&parsed, offset, sources) {
         return Some(hover);
     }
-    let (item, range) = parsed_hover_candidate(&parsed, offset, sources)?;
+    let Some((item, range)) = parsed_hover_candidate(&parsed, offset, sources) else {
+        return platform_enumeration_root_hover(&parsed, offset, sources);
+    };
     if item.kind == CompletionKind::Class && parsed.follows_new_keyword(range.start) {
         if let Some((catalog, ty)) = sources
             .platform_catalog()
@@ -1137,7 +1149,7 @@ pub fn hover_subject(
                     HoverSubject::Method {
                         doc: MemberDocumentation {
                             detail: Some(detail),
-                            description: None,
+                            description: ty.description.clone(),
                         },
                         owner: Some(item.label),
                         compilation: None,
@@ -1162,6 +1174,54 @@ pub fn hover_subject(
         }
     }
     Some((HoverSubject::Candidate(Box::new(item)), range))
+}
+
+fn platform_enumeration_root_hover(
+    parsed: &ParsedModule<'_>,
+    offset: usize,
+    sources: &dyn CompletionSources,
+) -> Option<(HoverSubject, std::ops::Range<usize>)> {
+    let path = parsed.name_path_at(offset)?;
+    let [(name, range), _, ..] = path.segments.as_slice() else {
+        return None;
+    };
+    if path.cursor != 0 || sources.cancelled() {
+        return None;
+    }
+    let ty = sources.platform_catalog()?.type_by_name(name)?;
+    if ty.enum_values.is_empty()
+        || has_variable_binding(parsed, offset, name)
+        || parsed.visible_assignment(offset, name).is_some()
+        || has_user_member(sources, name)
+    {
+        return None;
+    }
+    let language = sources.display_language();
+    let english = language.map_or_else(
+        || unica_bsl_parser::symbols::same_name(name, &ty.en),
+        |language| language == ScriptVariant::English,
+    );
+    let type_name = if (english && !ty.en.is_empty()) || ty.ru.is_empty() {
+        &ty.en
+    } else {
+        &ty.ru
+    };
+    let owner = if english {
+        "Global context"
+    } else {
+        "Глобальный контекст"
+    };
+    Some((
+        HoverSubject::Method {
+            doc: MemberDocumentation {
+                detail: Some(format!("{name}: {type_name}")),
+                description: ty.description.clone(),
+            },
+            owner: Some(owner.to_owned()),
+            compilation: None,
+        },
+        range.clone(),
+    ))
 }
 
 fn local_return_documentation(
@@ -1210,8 +1270,19 @@ fn parsed_hover_candidate(
 ) -> Option<(CompletionItem, std::ops::Range<usize>)> {
     let path = parsed.name_path_at(offset)?;
     let (name, range) = path.segments.get(path.cursor)?;
+    // For an unqualified call with an available built-in method, ignore
+    // inactive local declarations just as completion does.
+    let platform_site = (path.is_call && path.segments.len() == 1)
+        .then(|| completion_metadata::current_module_type(sources))
+        .flatten()
+        .and_then(|(ty, _)| ty.method(name))
+        .and_then(|method| {
+            let site = platform_site(parsed, range.start, sources);
+            platform_available(Some(site), &method.contexts, method.server_call).then_some(site)
+        });
     let items = Items {
         exact_name: Some(name.clone()),
+        platform_site,
         ..Items::default()
     };
     let answer = completion_in(parsed, range.end, sources, items)?;
@@ -1224,8 +1295,9 @@ fn parsed_hover_candidate(
         .find(|item| unica_bsl_parser::symbols::same_name(&item.label, name))?;
     if item.kind == CompletionKind::Variable && path.cursor == 0 {
         use unica_bsl_parser::symbols::LocalSymbolKind;
-        let is_parameter = parsed
-            .local_definition(name, range.start, false)
+        let definition = parsed.local_definition(name, range.start, false);
+        let is_parameter = definition
+            .as_ref()
             .is_some_and(|symbol| symbol.kind == LocalSymbolKind::Parameter);
         if is_parameter
             && !parsed
@@ -1251,6 +1323,24 @@ fn parsed_hover_candidate(
             }
             return Some((item, range.clone()));
         }
+        let comment = definition
+            .as_ref()
+            .filter(|symbol| {
+                matches!(
+                    symbol.kind,
+                    LocalSymbolKind::Variable | LocalSymbolKind::ModuleVariable
+                )
+            })
+            .and_then(|symbol| parsed.variable_description(&symbol.range));
+        if let Some((ty, description)) = comment
+            .as_deref()
+            .and_then(unica_bsl_types::doc_comment::variable_type_and_description)
+        {
+            let role = item.detail.as_deref().unwrap_or_default();
+            let ty = display_type_text(ty, sources.display_language());
+            item.detail = Some(format!("{role} · {ty}\n\n{}", description.trim_end()));
+            return Some((item, range.clone()));
+        }
         let root = ReceiverSegment {
             name: name.clone(),
             call: false,
@@ -1263,6 +1353,11 @@ fn parsed_hover_candidate(
             .label(sources.display_language())
         {
             item.detail = Some(detail);
+        }
+        if let Some(comment) = comment {
+            let detail = item.detail.get_or_insert_with(String::new);
+            detail.push_str("\n\n");
+            detail.push_str(comment.trim_end());
         }
     }
     if item.kind == CompletionKind::Field {
@@ -1562,7 +1657,7 @@ fn names_in_scope(
             );
         }
     }
-    let visibility = items.exact_name.is_none().then(|| {
+    let visibility = (items.exact_name.is_none() || items.platform_site.is_some()).then(|| {
         let contexts = CompletionContexts::new(parsed);
         let scope = CallerScope::new(sources);
         let caller = scope.caller(&contexts, offset);
@@ -1670,6 +1765,9 @@ fn names_in_scope(
                 None,
             );
         }
+    }
+    if let Some((ty, owner)) = completion_metadata::current_module_type(sources) {
+        platform_method_items(ty, Some(&owner), sources, items, preference);
     }
     let global = sources
         .platform_catalog()
@@ -1957,6 +2055,10 @@ fn documented_call_type(
 #[path = "completion_types.rs"]
 mod completion_types;
 
+#[path = "completion_xdto.rs"]
+mod completion_xdto;
+pub use completion_xdto::{XdtoProperty, XdtoType, XdtoTypeKey, XdtoTypeLookup};
+
 fn typed_chain<'a>(
     parsed: &ParsedModule<'_>,
     offset: usize,
@@ -2191,19 +2293,15 @@ fn platform_items(
     platform_items_for(ty, applied_owner, sources, items, false);
 }
 
-fn platform_items_for(
+fn platform_method_items(
     ty: &PlatformType,
     applied_owner: Option<&str>,
     sources: &dyn CompletionSources,
     items: &mut Items,
-    enum_only: bool,
+    preference: Option<PlatformNamePreference>,
 ) {
     let exact = items.exact_name.is_some();
-    let preference = if exact {
-        None
-    } else {
-        sources.platform_name_preference()
-    };
+    let global = ty.id == "objects/Global context";
     let presentation = sources
         .platform_catalog()
         .map(|catalog| PlatformPresentation {
@@ -2212,8 +2310,7 @@ fn platform_items_for(
             applied_owner,
             language: sources.display_language(),
         });
-    let global = ty.id == "objects/Global context";
-    for method in ty.methods.iter().filter(|_| !enum_only) {
+    for method in &ty.methods {
         if !platform_available(items.platform_site, &method.contexts, method.server_call) {
             continue;
         }
@@ -2237,6 +2334,33 @@ fn platform_items_for(
             preference,
             Some((&ty.id, applied_owner)),
         );
+    }
+}
+
+fn platform_items_for(
+    ty: &PlatformType,
+    applied_owner: Option<&str>,
+    sources: &dyn CompletionSources,
+    items: &mut Items,
+    enum_only: bool,
+) {
+    let exact = items.exact_name.is_some();
+    let preference = if exact {
+        None
+    } else {
+        sources.platform_name_preference()
+    };
+    let presentation = sources
+        .platform_catalog()
+        .map(|catalog| PlatformPresentation {
+            catalog,
+            receiver: ty,
+            applied_owner,
+            language: sources.display_language(),
+        });
+    let global = ty.id == "objects/Global context";
+    if !enum_only {
+        platform_method_items(ty, applied_owner, sources, items, preference);
     }
     for property in &ty.properties {
         if sources.cancelled() {

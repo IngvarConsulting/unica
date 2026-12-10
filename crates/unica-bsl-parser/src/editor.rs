@@ -470,7 +470,8 @@ pub struct CompletionSite {
     /// `None` for a plain name. An access whose receiver is not a chain of
     /// names (`Ф().`, `М[0].`) has an empty path.
     pub receiver: Option<Vec<String>>,
-    pub call_receiver: Option<Vec<ReceiverSegment>>,
+    /// Start byte and segments of a receiver with a call or index.
+    pub call_receiver: Option<(usize, Vec<ReceiverSegment>)>,
 }
 
 /// Indentation of the typed terminator and its function declaration.
@@ -582,8 +583,7 @@ impl ParsedModule<'_> {
                 })
                 .and_then(previous_code)
                 .and_then(chain_ending_at)
-                .map(|(_, segments)| segments)
-                .filter(|segments| {
+                .filter(|(_, segments)| {
                     segments
                         .iter()
                         .any(|segment| segment.call || segment.indices != 0)
@@ -596,57 +596,6 @@ impl ParsedModule<'_> {
             receiver,
             call_receiver,
         })
-    }
-
-    /// Whether a statement can begin here within the body of a loop.
-    pub fn is_loop_statement_position(&self, offset: usize) -> bool {
-        let Ok(at) = u32::try_from(offset) else {
-            return false;
-        };
-        let root = self.parsed.syntax_node();
-        let previous = root
-            .token_at_offset(at.into())
-            .find(|token| token.text_range().start() < at.into())
-            .and_then(|token| {
-                if token.kind().is_trivia() {
-                    previous_code(token)
-                } else {
-                    Some(token)
-                }
-            });
-        let Some(previous) = previous else {
-            return false;
-        };
-        let label_end = previous.kind() == SyntaxKind::COLON
-            && previous
-                .parent()
-                .is_some_and(|node| node.kind() == SyntaxKind::LABEL_STMT);
-        if !label_end
-            && !matches!(
-                previous.kind(),
-                SyntaxKind::KW_DO
-                    | SyntaxKind::KW_THEN
-                    | SyntaxKind::KW_ELSE
-                    | SyntaxKind::KW_TRY
-                    | SyntaxKind::KW_EXCEPT
-                    | SyntaxKind::SEMICOLON
-            )
-        {
-            return false;
-        }
-        previous
-            .parent()
-            .into_iter()
-            .flat_map(|node| node.ancestors())
-            .any(|node| {
-                matches!(
-                    node.kind(),
-                    SyntaxKind::WHILE_STMT | SyntaxKind::FOR_STMT | SyntaxKind::FOR_EACH_STMT
-                ) && direct_token(&node, SyntaxKind::KW_DO)
-                    .is_some_and(|token| token.text_range().end() <= at.into())
-                    && direct_token(&node, SyntaxKind::KW_END_DO)
-                        .is_none_or(|token| token.text_range().start() >= at.into())
-            })
     }
 
     /// The function terminator matching a prefix at the start of a statement line.
@@ -767,6 +716,28 @@ impl ParsedModule<'_> {
     pub fn method_description_at(&self, offset: usize) -> Option<String> {
         let method = self.enclosing_method(offset)?;
         description_above(self.source, usize::from(method.text_range().start()))
+    }
+
+    /// A comment attached to the explicit variable declaration at `name`.
+    pub fn variable_description(&self, name: &Range<usize>) -> Option<String> {
+        let root = self.parsed.syntax_node();
+        let token = root
+            .token_at_offset(u32::try_from(name.start).ok()?.into())
+            .right_biased()?;
+        let declaration = token
+            .parent()
+            .filter(|node| node.kind() == SyntaxKind::VAR_DEF)?;
+        let range = byte_range(declaration.text_range());
+        let trailing = self.source[range.end..].lines().next().unwrap_or_default();
+        trailing
+            .trim_start()
+            .strip_prefix("//")
+            .map(str::trim)
+            .filter(|description| !description.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                description_above(self.source, range.start).filter(|doc| !doc.trim().is_empty())
+            })
     }
 
     /// The collection of the enclosing row loop, stopping at its closing keyword.
@@ -1354,7 +1325,7 @@ fn classify_name(
 
 /// `Имя` of a plain call, or `Квалификатор.Имя` when the qualifier is a
 /// plain name. Any other callee (`А.Б.В()`, `Ф()()`) has no signature here.
-fn callee(node: &SyntaxNode) -> Option<(Option<String>, SyntaxToken)> {
+pub(crate) fn callee(node: &SyntaxNode) -> Option<(Option<String>, SyntaxToken)> {
     match node.kind() {
         SyntaxKind::IDENT => Some((None, direct_token(node, SyntaxKind::IDENT)?)),
         SyntaxKind::FIELD_EXPR => {
@@ -1412,7 +1383,7 @@ mod tests {
         let source = "Procedure P()\n X = Factory()[I[J]].Rows[0][1].Field;\nEndProcedure";
         let at = source.find("Field").unwrap();
         let parsed = crate::parse(source);
-        let chain = parsed.completion_site(at).unwrap().call_receiver.unwrap();
+        let (_, chain) = parsed.completion_site(at).unwrap().call_receiver.unwrap();
         let parts: Vec<_> = chain
             .iter()
             .map(|s| (s.name.as_str(), s.call, s.indices))

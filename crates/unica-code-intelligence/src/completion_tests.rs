@@ -7,6 +7,7 @@ struct FixtureSources {
     language: Option<ScriptVariant>,
     stale: bool,
     form: bool,
+    role: Option<ModuleRole>,
 }
 
 impl CompletionSources for FixtureSources {
@@ -131,6 +132,16 @@ EndFunction",
         })
     }
 
+    fn caller_role(&self) -> Option<ModuleRole> {
+        self.role
+    }
+
+    fn caller_manager_owner(&self) -> Option<ModuleOwner> {
+        (self.role == Some(ModuleRole::Manager))
+            .then(|| self.module_owner())
+            .flatten()
+    }
+
     fn module_owner(&self) -> Option<ModuleOwner> {
         Some(ModuleOwner {
             kind: "Catalog".to_owned(),
@@ -176,6 +187,7 @@ fn sources() -> FixtureSources {
         language: None,
         stale: false,
         form: false,
+        role: None,
     }
 }
 
@@ -426,6 +438,144 @@ EndProcedure"
 }
 
 #[test]
+fn hover_shows_only_the_resolved_variable_declarations_comment() {
+    let text = r#"Перем Сумма; // Число - Сумма модуля.
+Перем Примечание; // Описание справа.
+Перем Пустая;
+Примечание = 1;
+Сообщить(Примечание);
+
+Процедура Показать()
+    // Строка - Описание локальной переменной.
+    // Вторая строка.
+    //
+    Перем Сумма;
+    Сообщить(Сумма);
+КонецПроцедуры
+
+Процедура ПоказатьМодуль()
+    Сообщить(Сумма);
+КонецПроцедуры
+"#;
+    for (site, name, detail) in [
+        (
+            "Перем Сумма;",
+            "Сумма",
+            "Переменная модуля · Число\n\nСумма модуля.",
+        ),
+        (
+            "Перем Примечание",
+            "Примечание",
+            "Переменная модуля\n\nОписание справа.",
+        ),
+        ("Перем Пустая", "Пустая", "Переменная модуля"),
+        (
+            "Сообщить(Примечание);",
+            "Примечание",
+            "Число\n\nОписание справа.",
+        ),
+        (
+            "    Перем Сумма;",
+            "Сумма",
+            "Локальная переменная · Строка\n\nОписание локальной переменной.\nВторая строка.",
+        ),
+        (
+            "Сообщить(Сумма);\nКонецПроцедуры\n\n",
+            "Сумма",
+            "Локальная переменная · Строка\n\nОписание локальной переменной.\nВторая строка.",
+        ),
+        (
+            "Сообщить(Сумма);\nКонецПроцедуры\n",
+            "Сумма",
+            "Переменная модуля · Число\n\nСумма модуля.",
+        ),
+    ] {
+        let offset = if detail.contains("Сумма модуля.") && site.starts_with("Сообщить")
+        {
+            text.rfind(site).unwrap()
+        } else {
+            text.find(site).unwrap()
+        } + site.find(name).unwrap()
+            + 1;
+        let (item, range) = hover_candidate(text, offset, &sources()).unwrap();
+        assert_eq!(&text[range], name);
+        assert_eq!(item.detail.as_deref(), Some(detail));
+    }
+}
+
+#[test]
+fn hover_resolves_an_enumeration_root_and_its_value_separately() {
+    let mut sources = sources();
+    sources.catalog = Some(
+        serde_json::from_value(serde_json::json!({
+            "platform": "fixture", "generator": 0, "types": [{
+                "id": "TextEncoding", "ru": "КодировкаТекста", "en": "TextEncoding",
+                "description": "Кодировки текстовых данных.",
+                "properties": [{
+                    "ru": "UTF8", "en": "UTF8", "description": "Кодировка UTF-8.",
+                    "types": [{"ty": {"Context": "TextEncoding"}, "element": null}],
+                    "read_only": true, "contexts": []
+                }],
+                "enum_values": ["UTF8"], "methods": [], "events": [], "constructors": [],
+                "collection_element": [], "contexts": ["Server"]
+            }]
+        }))
+        .unwrap(),
+    );
+
+    let text = "Процедура П()\n#Если ТонкийКлиент Тогда\n    Результат = КодировкаТекста.UTF8;\n#КонецЕсли\nКонецПроцедуры";
+    let completion = completion(text, after(text, "КодировкаТекста."), &sources).unwrap();
+    assert!(!labels(&completion).contains(&"UTF8"));
+
+    let root = text.find("КодировкаТекста").unwrap();
+    let (subject, range) = hover_subject(text, root + "Ко".len(), &sources).unwrap();
+    assert_eq!(&text[range], "КодировкаТекста");
+    let HoverSubject::Method {
+        doc,
+        owner,
+        compilation: None,
+    } = subject
+    else {
+        panic!("expected documentation for the enumeration root");
+    };
+    assert_eq!(
+        doc.detail.as_deref(),
+        Some("КодировкаТекста: КодировкаТекста")
+    );
+    assert_eq!(
+        doc.description.as_deref(),
+        Some("Кодировки текстовых данных.")
+    );
+    assert_eq!(owner.as_deref(), Some("Глобальный контекст"));
+
+    let (subject, range) = hover_subject(text, after(text, "UTF"), &sources).unwrap();
+    assert_eq!(&text[range], "UTF8");
+    let HoverSubject::Candidate(item) = subject else {
+        panic!("expected a platform property for the enumeration value");
+    };
+    let method = item.method.as_ref().unwrap();
+    let doc = platform_documentation(
+        sources.platform_catalog(),
+        sources.platform_members(),
+        method.platform_owner.as_deref().unwrap(),
+        &method.name,
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(doc.description.as_deref(), Some("Кодировка UTF-8."));
+
+    let text =
+        "Процедура П(КодировкаТекста)\n    Результат = КодировкаТекста.UTF8;\nКонецПроцедуры";
+    let root = text.rfind("КодировкаТекста").unwrap();
+    let (subject, range) = hover_subject(text, root + "Ко".len(), &sources).unwrap();
+    assert_eq!(&text[range], "КодировкаТекста");
+    assert!(
+        matches!(subject, HoverSubject::Candidate(item) if item.kind == CompletionKind::Variable)
+    );
+}
+
+#[test]
 fn hover_uses_documented_result_of_a_local_function_after_assignment() {
     let text = r#"// Параметры:
 //   Заказ - Структура - Заказ для печати.
@@ -498,6 +648,7 @@ fn platform_constructor_and_call_chains_use_catalog_types() {
         server_call: false,
     };
     let ty = |name: &str, id: &str, methods| PlatformType {
+        description: None,
         id: id.into(),
         ru: name.into(),
         en: String::new(),
@@ -971,6 +1122,7 @@ fn constructor_signature_help_preserves_bilingual_overloads_and_selects_by_argum
         platform: "fixture".into(),
         generator: 0,
         types: vec![PlatformType {
+            description: None,
             id: "structure".into(),
             ru: "Структура".into(),
             en: "Structure".into(),
@@ -1076,6 +1228,7 @@ fn english_keyword_hover_uses_the_short_language_help() {
 fn constructor_completion_filters_known_contexts_and_keeps_unknown_ones() {
     use unica_bsl_types::{Context, Signature};
     let constructor = |id: &str, ru: &str, en: &str, contexts| PlatformType {
+        description: None,
         id: id.into(),
         ru: ru.into(),
         en: en.into(),
@@ -1141,7 +1294,7 @@ fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
         ru: ru.to_owned(),
         en: en.to_owned(),
         types: vec![link(id)],
-        read_only: true,
+        access: Some(unica_bsl_types::PropertyAccess::ReadOnly),
         contexts: vec![],
     };
     let method = |ru: &str, en: &str, id: &str| Method {
@@ -1157,6 +1310,7 @@ fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
         server_call: false,
     };
     let ty = |id: &str, en: &str, properties, methods| PlatformType {
+        description: None,
         id: id.to_owned(),
         ru: String::new(),
         en: en.to_owned(),
@@ -1188,6 +1342,7 @@ fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
                 vec![],
                 vec![
                     method("НайтиПоКоду", "FindByCode", "catalog/ref"),
+                    method("НайтиПоНаименованию", "FindByDescription", "catalog/ref"),
                     method("СоздатьЭлемент", "CreateItem", "catalog/object"),
                 ],
             ),
@@ -1300,6 +1455,7 @@ fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
         .find(|method| method.en == "Write")
         .unwrap()
         .description = Some("Записывает объект.".into());
+
     object
         .properties
         .iter_mut()
@@ -1307,6 +1463,55 @@ fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
         .unwrap()
         .description = Some("Пометка удаления объекта.".into());
     catalog.types.sort_by(|left, right| left.id.cmp(&right.id));
+
+    let scope = "Процедура Тест()\n\t";
+    for (role, expected, missing) in [
+        (
+            ModuleRole::Manager,
+            vec!["НайтиПоКоду", "НайтиПоНаименованию", "СоздатьЭлемент"],
+            vec!["Записать"],
+        ),
+        (ModuleRole::Object, vec!["Записать"], vec!["НайтиПоКоду"]),
+        (
+            ModuleRole::Common,
+            vec![],
+            vec!["НайтиПоКоду", "СоздатьЭлемент", "Записать"],
+        ),
+    ] {
+        let mut scoped = self::sources();
+        scoped.role = Some(role);
+        scoped.catalog = Some(catalog.clone());
+        let result = completion(scope, scope.len(), &scoped).unwrap();
+        for name in expected {
+            assert!(
+                result.items.iter().any(|item| item.label == name),
+                "{role:?}: {name}"
+            );
+        }
+        for name in missing {
+            assert!(
+                !result.items.iter().any(|item| item.label == name),
+                "{role:?}: {name}"
+            );
+        }
+        if role == ModuleRole::Object {
+            let platform = PlatformCompletion {
+                catalog: scoped.catalog.clone(),
+                globals: Vec::new(),
+            };
+            for local in [
+                "",
+                "#Если Клиент И Не Клиент Тогда\nПроцедура Записать()\nКонецПроцедуры\n#КонецЕсли\n",
+            ] {
+                let call = format!("{local}{scope}Записать();\nКонецПроцедуры");
+                let (item, _) =
+                    hover_candidate(&call, local.len() + scope.len() + 1, &scoped).unwrap();
+                let (_, doc) =
+                    platform_hover_documentation(&platform, &item.method.unwrap(), None).unwrap();
+                assert_eq!(doc.description.as_deref(), Some("Записывает объект."));
+            }
+        }
+    }
 
     for body in ["Штрихкоды.Добавить().", "Row = Штрихкоды.Add();\nRow."]
     {
@@ -1708,5 +1913,150 @@ Print(Second.Value);"#;
         assert_eq!(labels(&answer).contains(&"Extra"), extra);
         let (key, _) = hover_candidate(text, at, &sources()).unwrap();
         assert_eq!(key.detail.as_deref(), Some(value));
+    }
+}
+
+#[test]
+fn hover_reads_platform_type_descriptions_and_property_access_from_the_catalog() {
+    use unica_bsl_types::{Property, PropertyAccess, Signature, TypeName, TypeRef};
+
+    let property = |name: &str, description: &str, access| Property {
+        ru: name.into(),
+        en: name.into(),
+        description: Some(description.into()),
+        types: vec![TypeRef {
+            ty: TypeName::Primitive("String".into()),
+            element: None,
+        }],
+        access,
+        contexts: Vec::new(),
+    };
+    let ty = |name: &str, description: &str, properties, enum_values, constructors| PlatformType {
+        id: name.into(),
+        ru: name.into(),
+        en: name.into(),
+        description: Some(description.into()),
+        properties,
+        constructors,
+        enum_values,
+        methods: Vec::new(),
+        events: Vec::new(),
+        collection_element: Vec::new(),
+        contexts: Vec::new(),
+    };
+    let catalog = PlatformCatalog {
+        platform: "fixture".into(),
+        generator: 0,
+        types: vec![ty(
+            "Модель",
+            "Объект для примера.",
+            vec![
+                property(
+                    "Читаемое",
+                    "Первое свойство.",
+                    Some(PropertyAccess::ReadOnly),
+                ),
+                property(
+                    "Изменяемое",
+                    "Второе свойство.",
+                    Some(PropertyAccess::ReadWrite),
+                ),
+                property("Обычное", "Третье свойство.", None),
+            ],
+            Vec::new(),
+            vec![Signature {
+                name: String::new(),
+                params: Vec::new(),
+                returns: Vec::new(),
+            }],
+        )],
+    };
+    let platform = PlatformCompletion {
+        catalog: Some(catalog),
+        globals: Vec::new(),
+    };
+    let sources = FixtureSources {
+        catalog: platform.catalog.clone(),
+        language: Some(ScriptVariant::Russian),
+        ..sources()
+    };
+    let source = "Б = Новый Модель;\nА = Б.Читаемое;\nА = Б.Изменяемое;\nА = Б.Обычное;";
+    let name = "Модель";
+    let Some((HoverSubject::Method { doc, .. }, range)) =
+        hover_subject(source, source.find(name).unwrap() + 1, &sources)
+    else {
+        panic!("missing documentation for {name}");
+    };
+    assert_eq!(&source[range], name);
+    assert_eq!(doc.detail.as_deref(), Some("Модель()"));
+    assert_eq!(doc.description.as_deref(), Some("Объект для примера."));
+    for (name, description) in [
+        (
+            "Читаемое",
+            "Первое свойство.\n\nРежим доступа: только чтение",
+        ),
+        (
+            "Изменяемое",
+            "Второе свойство.\n\nРежим доступа: чтение и запись",
+        ),
+        ("Обычное", "Третье свойство."),
+    ] {
+        let (item, range) =
+            hover_candidate(source, source.find(name).unwrap() + 1, &sources).unwrap();
+        assert_eq!(&source[range], name);
+        let (_, doc) = platform_hover_documentation(
+            &platform,
+            &item.method.unwrap(),
+            sources.display_language(),
+        )
+        .unwrap();
+        assert_eq!(
+            doc.detail.as_deref(),
+            Some(format!("{name}: Строка").as_str())
+        );
+        assert_eq!(doc.description.as_deref(), Some(description));
+    }
+}
+
+#[test]
+fn cycle_and_exception_closers_follow_the_current_branch() {
+    for (marked, closer, unwanted, expected) in [
+        (
+            "Procedure P()\n    While True Do\n        EndD¦; // Done\nEndProcedure",
+            "EndDo",
+            "Continue",
+            "Procedure P()\n    While True Do\n    EndDo; // Done\nEndProcedure",
+        ),
+        (
+            "Процедура П()\n    Пока Истина Цикл\n        КонецЦи¦; // Готово\nКонецПроцедуры",
+            "КонецЦикла",
+            "Продолжить",
+            "Процедура П()\n    Пока Истина Цикл\n    КонецЦикла; // Готово\nКонецПроцедуры",
+        ),
+        (
+            "Procedure P()\n    Try\n    Except\n        ¦\nEndProcedure",
+            "EndTry",
+            "Except",
+            "Procedure P()\n    Try\n    Except\n    EndTry\nEndProcedure",
+        ),
+        (
+            "Процедура П()\n    Попытка\n    Исключение\n        ¦\nКонецПроцедуры",
+            "КонецПопытки",
+            "Исключение",
+            "Процедура П()\n    Попытка\n    Исключение\n    КонецПопытки\nКонецПроцедуры",
+        ),
+    ] {
+        let offset = marked.find('¦').unwrap();
+        let mut text = marked.replace('¦', "");
+        let result = completion(&text, offset, &sources()).unwrap();
+        assert!(!labels(&result).contains(&unwanted), "{marked}: {unwanted}");
+        let item = result
+            .items
+            .iter()
+            .find(|item| item.label == closer)
+            .unwrap_or_else(|| panic!("{marked}: missing {closer}"));
+        let edit = item.edit.as_ref().unwrap();
+        text.replace_range(edit.replaces.clone(), &edit.new_text);
+        assert_eq!(text, expected);
     }
 }

@@ -1034,6 +1034,23 @@ fn medium_a_late_cancelled_worker_cannot_remove_a_reused_public_request_id() {
     );
 }
 
+/// rule: INV.LSP.ERROR-CODES
+#[test]
+fn a_timed_out_lsp_request_returns_the_terminal_deadline_code() {
+    let host = Arc::new(HeldHost::default());
+    let daemon = LiveV5Daemon::start_with_lsp_host(canonical_v13_service(), host.clone());
+    let mut editor = Editor::start(&daemon);
+    editor.initialize();
+
+    let id = editor.send_request("textDocument/hover", hover_params("file:///work/a.bsl"));
+    wait_until(|| host.started.load(Ordering::Acquire) == 1);
+    let reply = editor.response(&id);
+    assert_eq!(
+        reply["error"],
+        json!({"code": 10007, "message": "unica: lsp_deadline_exceeded"})
+    );
+}
+
 /// Устаревший запрос отменяется и его результат не выдаётся.
 #[test]
 fn a_stale_lsp_request_is_cancelled_and_its_answer_withheld() {

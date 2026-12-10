@@ -192,7 +192,11 @@ fn property(name: &str, types: Vec<TypeRef>, read_only: bool) -> Property {
         en: name.to_string(),
         description: None,
         types,
-        read_only,
+        access: Some(if read_only {
+            unica_bsl_types::PropertyAccess::ReadOnly
+        } else {
+            unica_bsl_types::PropertyAccess::ReadWrite
+        }),
         contexts: Vec::new(),
     }
 }

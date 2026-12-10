@@ -1244,6 +1244,7 @@ fn completion_at(
     context: &LspCallContext,
 ) -> Result<V5LspOutcome, V5LspFailure> {
     let mut asked = completion_call(&read(session), uri, context)?;
+    let document_completion = expression.is_none();
     let position = RequestPosition::prepare(&mut asked.text, position, expression)?;
     let answer = asked.completion.complete(
         LspCompletionRequest {
@@ -1281,6 +1282,7 @@ fn completion_at(
     let mut items = completion
         .items
         .into_iter()
+        .filter(|item| document_completion || item.kind != CompletionKind::Punctuation)
         .filter_map(|item| {
             let range = match &item.edit {
                 Some(edit) => position.range(&asked.text, edit.replaces.clone())?,
@@ -1311,7 +1313,9 @@ fn completion_at(
                 CompletionKind::Class => V5LspCompletionKind::Class,
                 CompletionKind::Module => V5LspCompletionKind::Module,
                 CompletionKind::Property => V5LspCompletionKind::Property,
-                CompletionKind::Keyword => V5LspCompletionKind::Keyword,
+                CompletionKind::Keyword | CompletionKind::Punctuation => {
+                    V5LspCompletionKind::Keyword
+                }
                 CompletionKind::Snippet => V5LspCompletionKind::Snippet,
                 CompletionKind::Struct => V5LspCompletionKind::Struct,
             },
@@ -1319,7 +1323,7 @@ fn completion_at(
                 Some(edit) => V5LspTextEdit {
                     range,
                     new_text: edit.new_text,
-                    snippet_text: None,
+                    snippet_text: edit.snippet_text,
                 },
                 None if !has_arguments
                     && matches!(item.kind, CompletionKind::Method | CompletionKind::Function) =>
