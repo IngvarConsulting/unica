@@ -31,6 +31,7 @@ impl CompletionSources for FixtureSources {
             "CommonModule" => [
                 "ОбщМод",
                 "Factory",
+                "Records",
                 "Checks",
                 "Selection",
                 "ЮТест",
@@ -65,6 +66,19 @@ impl CompletionSources for FixtureSources {
 КонецФункции
 Функция БольшеИлиРавно(Значение) Экспорт
 КонецФункции",
+            ),
+            "Records" => Some(
+                r#"// Returns:
+//    Structure:
+//     * Nested - see Details
+Function Build() Export
+EndFunction
+
+// Returns:
+//    Structure:
+//     * Remote - String - from the declaring module
+Function Details()
+EndFunction"#,
             ),
             "Factory" => Some(
                 "Function Start(Value) Export
@@ -448,7 +462,7 @@ fn hover_uses_documented_result_of_a_local_function_after_assignment() {
         let (item, selected) = hover_candidate(text, at + 1, &sources()).unwrap();
         assert_eq!(
             item.detail.as_deref(),
-            Some("Параметр · Структура\n\nЗаказ для печати.")
+            Some("Параметр · Структура\n\nЗаказ для печати.\n\n- Номер · Строка · номер заказа.")
         );
         assert_eq!(&text[selected], "Заказ");
     }
@@ -1748,4 +1762,100 @@ fn cycle_and_exception_closers_follow_the_current_branch() {
         text.replace_range(edit.replaces.clone(), &edit.new_text);
         assert_eq!(text, expected);
     }
+}
+
+#[test]
+fn bsl_doc_fields_survive_references_arrays_and_unsaved_edits() {
+    let text = r#"// Параметры:
+//   Ветка - см. Узлы
+Процедура Обойти(Ветка)
+    Записи = Узлы();
+    Имя = 1;
+    Сообщить(Ветка[0].Данные.Имя);
+    Сообщить(Записи[0].Данные.Имя);
+    Сообщить(Имя);
+КонецПроцедуры
+
+// Возвращаемое значение:
+//    Массив из Структура - Узлы:
+//     * Данные - см. ДанныеУзла - данные записи
+Функция Узлы()
+    Возврат Новый Массив;
+КонецФункции
+
+// Возвращаемое значение:
+//    Структура:
+//     * Имя - Строка - имя узла
+Функция ДанныеУзла()
+    Возврат Новый Структура;
+КонецФункции"#;
+    let sources = sources();
+    for (field, ty, description) in [("Имя", "Строка", "имя узла"), ("Код", "Число", "код узла")]
+    {
+        let edited = text
+            .replace("Данные.Имя", &format!("Данные.{field}"))
+            .replace(
+                "Имя - Строка - имя узла",
+                &format!("{field} - {ty} - {description}"),
+            );
+        for receiver in ["Ветка", "Записи"] {
+            let at = after(&edited, &format!("Сообщить({receiver}[0].Данные."));
+            let answer = completion(&edited, at, &sources).unwrap();
+            assert_eq!(labels(&answer), [field]);
+            let (candidate, range) = hover_candidate(&edited, at, &sources).unwrap();
+            assert_eq!(&edited[range], field);
+            assert_eq!(candidate.detail, Some(format!("{ty} · {description}")));
+        }
+        for prefix in ["Процедура Обойти(", "    Записи"] {
+            let at = after(&edited, prefix);
+            let (item, _) = hover_candidate(&edited, at, &sources).unwrap();
+            assert!(item
+                .detail
+                .unwrap()
+                .contains("Данные · Структура · данные записи"));
+        }
+        let local_at = edited.rfind("Сообщить(Имя").unwrap() + "Сообщить(".len();
+        let (local, _) = hover_candidate(&edited, local_at, &sources).unwrap();
+        assert_eq!(local.kind, CompletionKind::Variable);
+        assert_eq!(local.detail.as_deref(), Some("Число"));
+    }
+}
+
+#[test]
+fn common_module_documentation_resolves_nested_references_in_its_own_module() {
+    let text = r#"// Returns:
+//    Structure:
+//     * Local - Number
+Function Details()
+EndFunction
+
+Procedure Example()
+    Info = Records.Build();
+    Print(Info.Nested.Remote);
+EndProcedure"#;
+    let sources = sources();
+    let at = after(text, "Print(Info.Nested.");
+    let answer = completion(text, at, &sources).unwrap();
+    assert_eq!(labels(&answer), ["Remote"]);
+    let (item, _) = hover_candidate(text, at, &sources).unwrap();
+    assert_eq!(
+        item.detail.as_deref(),
+        Some("String · from the declaring module")
+    );
+}
+
+#[test]
+fn unresolved_return_references_leave_body_inference_available() {
+    let text = r#"// Returns:
+//   see Missing
+Function Create()
+    Return New Array;
+EndFunction
+
+Procedure Example()
+    Items = Create();
+    Print(Items);
+EndProcedure"#;
+    let (item, _) = hover_candidate(text, after(text, "Print("), &sources()).unwrap();
+    assert_eq!(item.detail.as_deref(), Some("Array"));
 }

@@ -176,12 +176,8 @@ impl<'a> Inference<'_, '_, 'a> {
     }
 
     fn function(&self, method: &EditorSymbol, depth: usize) -> Types<'a> {
-        if let Some(doc) = method.description.as_deref() {
-            if let Some(result) = unica_bsl_types::doc_comment::parse(doc).returns.parsed() {
-                if !result.types.is_empty() {
-                    return self.names(&result.types);
-                }
-            }
+        if let Some(types) = completion_records::return_types(self.parsed, method, self.sources) {
+            return self.names(&types);
         }
         self.facts(self.parsed.return_values(method), depth)
     }
@@ -238,8 +234,8 @@ impl<'a> Inference<'_, '_, 'a> {
         } else {
             let values = self.parsed.reaching_values(offset, &root.name);
             let collection = self.parsed.loop_value(offset, &root.name);
-            let parameter = completion_records::parameter(self.parsed, offset, &root.name)
-                .filter(|p| !p.types.is_empty());
+            let parameter =
+                completion_records::parameter_types(self.parsed, offset, &root.name, self.sources);
             if values.iter().any(Option::is_some) || collection.is_some() || parameter.is_some() {
                 let mut types = Types::default();
                 let mut incoming = false;
@@ -255,7 +251,7 @@ impl<'a> Inference<'_, '_, 'a> {
                 if incoming {
                     types.extend(match (collection, parameter) {
                         (Some(collection), _) => self.elements(collection, depth - 1),
-                        (_, Some(parameter)) => self.names(&parameter.types),
+                        (_, Some(types)) => self.names(&types),
                         _ => Types::unknown(),
                     });
                 }

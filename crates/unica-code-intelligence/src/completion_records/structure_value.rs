@@ -2,7 +2,8 @@
 //! documentation of its own fields through assignments and member selection.
 use super::{identifier, parameter, record_kind, RecordKind};
 use crate::completion::{
-    documented_call_method, CompletionKind, CompletionSources, Items, MAX_INFERENCE_DEPTH,
+    documented_call_method, find_method, CompletionKind, CompletionSources, Items,
+    MAX_INFERENCE_DEPTH,
 };
 use unica_bsl_parser::{
     symbols::same_name, ExpressionFact, ExpressionValue, LiteralKind, ParsedModule, ReceiverSegment,
@@ -11,6 +12,204 @@ use unica_bsl_types::{doc_comment, DocParameter, Field};
 
 fn structure(value: &DocParameter) -> bool {
     matches!(value.types.as_slice(), [ty] if record_kind(ty) == Some(RecordKind::Structure))
+}
+
+fn documented_result(method: &unica_bsl_parser::EditorSymbol) -> Option<DocParameter> {
+    if method.kind != unica_bsl_parser::EditorSymbolKind::Function {
+        return None;
+    }
+    let Field::Parsed(result) = doc_comment::parse(method.description.as_deref()?).returns else {
+        return None;
+    };
+    Some(DocParameter {
+        types: result.types,
+        type_text: result.type_text,
+        description: result.description,
+        keys: result.keys,
+        ..Default::default()
+    })
+}
+
+fn qualify_references(value: &mut DocParameter, module: &str) {
+    for ty in &mut value.types {
+        let leaf = array_leaf(ty);
+        if let Some(target) = doc_comment::reference_target(leaf).filter(|name| !name.contains('.'))
+        {
+            let at = ty.len() - target.len();
+            ty.insert_str(at, &format!("{module}."));
+        }
+    }
+    for field in &mut value.keys {
+        qualify_references(field, module);
+    }
+}
+
+fn referenced_result(
+    parsed: &ParsedModule<'_>,
+    target: &str,
+    sources: &dyn CompletionSources,
+) -> Option<DocParameter> {
+    if let Some((module, name)) = target.split_once('.') {
+        let module = sources
+            .metadata_names("CommonModule")
+            .into_iter()
+            .find(|other| same_name(other, module))?;
+        let source = sources.common_module_text(&module)?;
+        let external = unica_bsl_parser::parse(&source);
+        let mut result = documented_result(&find_method(&external.editor_symbols(), name, false)?)?;
+        qualify_references(&mut result, &module);
+        Some(result)
+    } else {
+        documented_result(&find_method(&parsed.editor_symbols(), target, false)?)
+    }
+}
+
+fn resolve_references(
+    parsed: &ParsedModule<'_>,
+    mut value: DocParameter,
+    sources: &dyn CompletionSources,
+    depth: usize,
+) -> DocParameter {
+    if depth == 0 || sources.cancelled() {
+        return value;
+    }
+    let original = value.types.clone();
+    for (index, ty) in original.iter().enumerate().rev() {
+        let leaf = array_leaf(ty);
+        let Some(name) = doc_comment::reference_target(leaf) else {
+            continue;
+        };
+        let Some(result) = referenced_result(parsed, name, sources) else {
+            continue;
+        };
+        let result = resolve_references(parsed, result, sources, depth - 1);
+        if result.types.is_empty() || result.types.iter().any(|ty| unresolved_reference(ty)) {
+            continue;
+        }
+        let prefix = &ty[..ty.len() - leaf.len()];
+        value.types.splice(
+            index..=index,
+            result.types.into_iter().map(|ty| format!("{prefix}{ty}")),
+        );
+        if value.keys.is_empty() {
+            value.keys = result.keys;
+        }
+        if value.description.is_empty() {
+            value.description = result.description;
+        }
+    }
+    if value.types != original {
+        value.type_text = value.types.join(" | ");
+    }
+    value
+}
+
+pub(in crate::completion) fn return_types(
+    parsed: &ParsedModule<'_>,
+    method: &unica_bsl_parser::EditorSymbol,
+    sources: &dyn CompletionSources,
+) -> Option<Vec<String>> {
+    let value = resolve_references(
+        parsed,
+        documented_result(method)?,
+        sources,
+        MAX_INFERENCE_DEPTH,
+    );
+    concrete_types(value)
+}
+
+pub(in crate::completion) fn parameter_types(
+    parsed: &ParsedModule<'_>,
+    offset: usize,
+    name: &str,
+    sources: &dyn CompletionSources,
+) -> Option<Vec<String>> {
+    let value = resolve_references(
+        parsed,
+        parameter(parsed, offset, name)?,
+        sources,
+        MAX_INFERENCE_DEPTH,
+    );
+    concrete_types(value)
+}
+
+fn concrete_types(value: DocParameter) -> Option<Vec<String>> {
+    let types: Vec<_> = value
+        .types
+        .into_iter()
+        .filter(|ty| !unresolved_reference(ty))
+        .collect();
+    (!types.is_empty()).then_some(types)
+}
+
+fn unresolved_reference(ty: &str) -> bool {
+    doc_comment::reference_target(array_leaf(ty)).is_some()
+}
+
+fn array_leaf(mut ty: &str) -> &str {
+    while let Some(element) = doc_comment::strip_array(ty) {
+        ty = element;
+    }
+    ty
+}
+
+fn array_elements(mut values: Vec<DocParameter>, count: usize) -> Vec<DocParameter> {
+    for _ in 0..count {
+        values = values
+            .into_iter()
+            .filter_map(|mut value| {
+                let types: Vec<_> = value
+                    .types
+                    .iter()
+                    .filter_map(|ty| doc_comment::strip_array(ty))
+                    .map(str::to_owned)
+                    .collect();
+                if types.is_empty() {
+                    return None;
+                }
+                value.type_text = types.join(" | ");
+                value.types = types;
+                Some(value)
+            })
+            .collect();
+    }
+    values
+}
+
+pub(in crate::completion) fn documentation(
+    parsed: &ParsedModule<'_>,
+    at: usize,
+    chain: &[ReceiverSegment],
+    sources: &dyn CompletionSources,
+) -> Option<String> {
+    let values = resolve(parsed, at, chain, sources, MAX_INFERENCE_DEPTH)?;
+    let [value] = values.as_slice() else {
+        return None;
+    };
+    if value.keys.is_empty() || value.type_text.is_empty() {
+        return None;
+    }
+    let language = sources.display_language();
+    let mut summary = super::super::display_type_text(&value.type_text, language);
+    if !value.description.is_empty() {
+        summary.push_str("\n\n");
+        summary.push_str(&value.description);
+    }
+    summary.push_str("\n");
+    for field in &value.keys {
+        let field = resolve_references(parsed, field.clone(), sources, MAX_INFERENCE_DEPTH);
+        summary.push_str("\n- ");
+        summary.push_str(&field.name);
+        if !field.type_text.is_empty() {
+            summary.push_str(" · ");
+            summary.push_str(&super::super::display_type_text(&field.type_text, language));
+        }
+        if !field.description.is_empty() {
+            summary.push_str(" · ");
+            summary.push_str(&field.description);
+        }
+    }
+    Some(summary)
 }
 
 fn field<'a>(value: &'a DocParameter, name: &str) -> Option<&'a DocParameter> {
@@ -75,12 +274,18 @@ pub(in crate::completion) fn documented_items(
         }
     }
     for variants in keys.values() {
-        let first = variants[0].0;
-        let types = type_union(variants.iter().map(|(key, _)| *key));
+        let resolved: Vec<_> = variants
+            .iter()
+            .map(|(key, _)| {
+                resolve_references(parsed, (*key).clone(), sources, MAX_INFERENCE_DEPTH)
+            })
+            .collect();
+        let types = type_union(resolved.iter());
+        let first = &resolved[0];
         let desc = (!first.description.is_empty()
-            && variants
+            && resolved
                 .iter()
-                .all(|(key, _)| key.description == first.description))
+                .all(|key| key.description == first.description))
         .then_some(first.description.as_str());
         let mut detail = match (types.as_deref(), desc) {
             (Some(ty), Some(desc)) => Some(format!("{ty} · {desc}")),
@@ -121,12 +326,9 @@ fn resolve(
         return None;
     }
     let (head, tail) = chain.split_first()?;
-    if head.indices != 0 {
-        return None;
-    }
     let call_len = if head.call {
         1
-    } else if tail.first().is_some_and(|p| p.call && p.indices == 0) {
+    } else if head.indices == 0 && tail.first().is_some_and(|p| p.call) {
         2
     } else {
         0
@@ -136,16 +338,11 @@ fn resolve(
         if method.kind != unica_bsl_parser::EditorSymbolKind::Function {
             return None;
         }
-        let doc = method.description.as_deref().map(doc_comment::parse);
-        let documented = doc.and_then(|doc| match doc.returns {
-            Field::Parsed(ret) => Some(DocParameter {
-                types: ret.types,
-                type_text: ret.type_text,
-                description: ret.description,
-                keys: ret.keys,
-                ..Default::default()
-            }),
-            _ => None,
+        let documented = documented_result(&method).map(|mut value| {
+            if call_len == 2 {
+                qualify_references(&mut value, &head.name);
+            }
+            resolve_references(parsed, value, sources, depth - 1)
         });
         let use_body = call_len == 1
             && documented
@@ -162,6 +359,15 @@ fn resolve(
             .flatten();
         let records = body.or_else(|| documented.map(|v| vec![v]))?;
         (records, &chain[call_len..])
+    } else if let Some(collection) = parsed.loop_value(at, &head.name).filter(|collection| {
+        parsed
+            .visible_assignment(at, &head.name)
+            .is_none_or(|(at, _)| at < collection.offset)
+    }) {
+        (
+            array_elements(fact_values(parsed, collection, sources, depth - 1)?, 1),
+            tail,
+        )
     } else {
         let mut values = Vec::new();
         for incoming in parsed.reaching_values(at, &head.name) {
@@ -170,7 +376,12 @@ fn resolve(
                 let records = fact_values(parsed, fact, sources, depth - 1)?;
                 (start, records, false)
             } else {
-                (0, vec![parameter(parsed, at, &head.name)?], true)
+                let doc = parameter(parsed, at, &head.name)?;
+                (
+                    0,
+                    vec![resolve_references(parsed, doc, sources, depth - 1)],
+                    true,
+                )
             };
             for record in &mut records {
                 if structure(record) {
@@ -189,22 +400,25 @@ fn resolve(
         }
         (values, tail)
     };
-    if values.is_empty() {
-        return None;
+    let indices = if call_len == 0 {
+        head.indices
+    } else {
+        chain[call_len - 1].indices
+    };
+    let mut values = array_elements(values, indices);
+    for part in tail {
+        if part.call {
+            return None;
+        }
+        let fields = values
+            .iter()
+            .filter(|value| structure(value))
+            .filter_map(|value| field(value, &part.name).cloned())
+            .map(|value| resolve_references(parsed, value, sources, depth - 1))
+            .collect();
+        values = array_elements(fields, part.indices);
     }
-    let selected: Vec<_> = values
-        .into_iter()
-        .filter_map(|mut value| {
-            for part in tail {
-                if !structure(&value) || part.call || part.indices != 0 {
-                    return None;
-                }
-                value = field(&value, &part.name)?.clone();
-            }
-            Some(value)
-        })
-        .collect();
-    (!selected.is_empty()).then_some(selected)
+    (!values.is_empty()).then_some(values)
 }
 
 fn fact_values(
