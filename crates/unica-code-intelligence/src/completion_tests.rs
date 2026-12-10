@@ -1177,7 +1177,10 @@ fn constructor_signature_help_preserves_bilingual_overloads_and_selects_by_argum
     };
     let short = Signature {
         name: String::new(),
-        params: vec![parameter("Источник", "Source")],
+        params: vec![Param {
+            optional: true,
+            ..parameter("Источник", "Source")
+        }],
         returns: Vec::new(),
     };
     let long = Signature {
@@ -1237,33 +1240,38 @@ fn constructor_signature_help_preserves_bilingual_overloads_and_selects_by_argum
         ),
     ] {
         sources.language = Some(language);
+        let (owner, member) = match language {
+            ScriptVariant::Russian => ("Структура", "Заполнить"),
+            ScriptVariant::English => ("Structure", "Fill"),
+        };
+        let empty = format!("{owner}()");
         let help = signature_help(source, prefix.len(), &sources).unwrap();
         assert_eq!(
             help.signatures
                 .iter()
                 .map(|signature| signature.label.as_str())
                 .collect::<Vec<_>>(),
-            expected,
+            [expected[0], expected[1], empty.as_str()],
         );
         assert_eq!(help.active_signature, 1);
         assert_eq!(help.active_parameter, 1);
 
-        let (owner, member) = match language {
-            ScriptVariant::Russian => ("Структура", "Заполнить"),
-            ScriptVariant::English => ("Structure", "Fill"),
-        };
-        let offset = source.find(owner).unwrap() + 1;
+        let bare = format!("{};", source.split_once('(').unwrap().0);
+        let offset = bare.find(owner).unwrap() + 1;
         let (
             HoverSubject::Method {
                 doc, owner: found, ..
             },
             _,
-        ) = hover_subject(source, offset, &sources).unwrap()
+        ) = hover_subject(&bare, offset, &sources).unwrap()
         else {
             panic!("expected the platform constructor");
         };
         assert_eq!(found.as_deref(), Some(owner));
-        assert_eq!(doc.detail.as_deref(), Some(expected.join("\n").as_str()));
+        assert_eq!(
+            doc.detail,
+            Some(format!("{empty}\n{}", expected.join("\n")))
+        );
 
         let platform = PlatformCompletion {
             catalog: sources.catalog.clone(),
