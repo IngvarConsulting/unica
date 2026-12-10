@@ -470,7 +470,8 @@ pub struct CompletionSite {
     /// `None` for a plain name. An access whose receiver is not a chain of
     /// names (`Ф().`, `М[0].`) has an empty path.
     pub receiver: Option<Vec<String>>,
-    pub call_receiver: Option<Vec<ReceiverSegment>>,
+    /// Start byte and segments of a receiver with a call or index.
+    pub call_receiver: Option<(usize, Vec<ReceiverSegment>)>,
 }
 
 /// Indentation of the typed terminator and its function declaration.
@@ -582,8 +583,7 @@ impl ParsedModule<'_> {
                 })
                 .and_then(previous_code)
                 .and_then(chain_ending_at)
-                .map(|(_, segments)| segments)
-                .filter(|segments| {
+                .filter(|(_, segments)| {
                     segments
                         .iter()
                         .any(|segment| segment.call || segment.indices != 0)
@@ -1325,7 +1325,7 @@ fn classify_name(
 
 /// `Имя` of a plain call, or `Квалификатор.Имя` when the qualifier is a
 /// plain name. Any other callee (`А.Б.В()`, `Ф()()`) has no signature here.
-fn callee(node: &SyntaxNode) -> Option<(Option<String>, SyntaxToken)> {
+pub(crate) fn callee(node: &SyntaxNode) -> Option<(Option<String>, SyntaxToken)> {
     match node.kind() {
         SyntaxKind::IDENT => Some((None, direct_token(node, SyntaxKind::IDENT)?)),
         SyntaxKind::FIELD_EXPR => {
@@ -1383,7 +1383,7 @@ mod tests {
         let source = "Procedure P()\n X = Factory()[I[J]].Rows[0][1].Field;\nEndProcedure";
         let at = source.find("Field").unwrap();
         let parsed = crate::parse(source);
-        let chain = parsed.completion_site(at).unwrap().call_receiver.unwrap();
+        let (_, chain) = parsed.completion_site(at).unwrap().call_receiver.unwrap();
         let parts: Vec<_> = chain
             .iter()
             .map(|s| (s.name.as_str(), s.call, s.indices))

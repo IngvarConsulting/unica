@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 #[path = "platform/daemon_teardown.rs"]
 mod daemon_teardown;
 
+#[path = "lsp_door/xdto.rs"]
+mod xdto;
+
 const RESPONSE_DEADLINE: Duration = Duration::from_secs(20);
 
 #[test]
@@ -51,6 +54,7 @@ fn signature_help_shows_the_next_parameter_description() {
     assert_eq!(lsp.wait(), Some(0));
 }
 
+/// rule: INV.LSP.ERROR-CODES
 #[test]
 fn a_killed_lsp_client_leaves_the_same_daemon_serving_mcp_and_a_new_editor() {
     let workspace = catalog_workspace();
@@ -77,6 +81,14 @@ fn a_killed_lsp_client_leaves_the_same_daemon_serving_mcp_and_a_new_editor() {
     }));
     // The editor's process dies with its session open and a request sent.
     editor.kill();
+    // A reply may already be buffered before the kill. The disconnected
+    // transport itself ends at EOF without a terminal failure response.
+    while let Some(reply) = editor.lsp_read_until_eof() {
+        assert!(!matches!(
+            reply["error"]["code"].as_i64(),
+            Some(10007 | 10008)
+        ));
+    }
 
     // `unica mcp` is the same MCP as a bare `unica`: tooling starts it so.
     let mut mcp = Frontend::start(workspace.path(), &state, &["mcp"]);
@@ -1997,13 +2009,16 @@ impl Frontend {
     }
 
     fn lsp_read(&mut self) -> Value {
+        self.lsp_read_until_eof().expect("unica lsp exited")
+    }
+
+    fn lsp_read_until_eof(&mut self) -> Option<Value> {
         let mut length = None;
         loop {
             let mut line = String::new();
-            assert!(
-                self.stdout.read_line(&mut line).unwrap() > 0,
-                "unica lsp exited"
-            );
+            if self.stdout.read_line(&mut line).unwrap() == 0 || !line.ends_with('\n') {
+                return None;
+            }
             let line = line.trim_end();
             if line.is_empty() {
                 break;
@@ -2013,8 +2028,11 @@ impl Frontend {
             }
         }
         let mut body = vec![0; length.expect("Content-Length header")];
-        self.stdout.read_exact(&mut body).unwrap();
-        serde_json::from_slice(&body).unwrap()
+        match self.stdout.read_exact(&mut body) {
+            Ok(()) => Some(serde_json::from_slice(&body).unwrap()),
+            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => None,
+            Err(error) => panic!("{error}"),
+        }
     }
 
     fn mcp_send(&mut self, message: Value) {
