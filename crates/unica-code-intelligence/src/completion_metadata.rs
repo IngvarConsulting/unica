@@ -102,7 +102,13 @@ impl<'a> TypedReceiver<'a> {
     /// that also support positional lookup. Maps and structures index by key.
     pub(super) fn indexed(mut self, catalog: &'a PlatformCatalog, count: usize) -> Option<Self> {
         for _ in 0..count {
-            if !matches!(self.ty.en.as_str(), "ValueTable" | "ValueTreeRowCollection") {
+            if !matches!(
+                self.ty.en.as_str(),
+                "ValueTable"
+                    | "ValueTreeRowCollection"
+                    | "ValueList"
+                    | "ValueTableColumnCollection"
+            ) {
                 return None;
             }
             let [element] = self.ty.collection_element.as_slice() else {

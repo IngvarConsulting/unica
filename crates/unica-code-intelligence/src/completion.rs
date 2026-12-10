@@ -529,7 +529,7 @@ pub fn signature_help(
                 &[ReceiverSegment {
                     name: qualifier.clone(),
                     call: false,
-                    indices: 0,
+                    indices: Vec::new(),
                 }],
                 sources,
                 MAX_INFERENCE_DEPTH,
@@ -1336,7 +1336,7 @@ fn parsed_hover_candidate(
         let root = ReceiverSegment {
             name: name.clone(),
             call: false,
-            indices: 0,
+            indices: Vec::new(),
         };
         let type_offset = parsed
             .assignment_target_end(range.start)
@@ -1450,7 +1450,7 @@ fn names_in_scope(
                 let root = ReceiverSegment {
                     name: name.clone(),
                     call: false,
-                    indices: 0,
+                    indices: Vec::new(),
                 };
                 completion_types::at(parsed, offset, &[root], sources)
                     .label(sources.display_language())
@@ -1712,7 +1712,7 @@ fn members_of(
             .map(|name| ReceiverSegment {
                 name: name.clone(),
                 call: false,
-                indices: 0,
+                indices: Vec::new(),
             })
             .collect::<Vec<_>>()
     };
@@ -1887,15 +1887,15 @@ fn typed_chain<'a>(
         return None;
     }
     let catalog = sources.platform_catalog()?;
-    if let Some(index) = chain.iter().position(|part| part.indices > 0) {
+    if let Some(index) = chain.iter().position(|part| !part.indices.is_empty()) {
         let mut prefix = chain[..=index].to_vec();
-        let indices = std::mem::take(&mut prefix[index].indices);
+        let indices = std::mem::take(&mut prefix[index].indices).len();
         let mut receiver = typed_chain(parsed, offset, &prefix, sources, depth)?;
         receiver = receiver.indexed(catalog, indices)?;
         for part in &chain[index + 1..] {
             receiver = receiver
                 .follow(catalog, &part.name, part.call, sources)?
-                .indexed(catalog, part.indices)?;
+                .indexed(catalog, part.indices.len())?;
         }
         return Some(receiver);
     }
@@ -1927,7 +1927,7 @@ fn typed_chain<'a>(
             let table = ReceiverSegment {
                 name: table.clone(),
                 call: false,
-                indices: 0,
+                indices: Vec::new(),
             };
             let receiver = typed_chain(parsed, start, &[table], sources, depth)?;
             let [element] = receiver.ty.collection_element.as_slice() else {
@@ -2325,7 +2325,7 @@ impl ModuleReturnResolver<'_> {
         depth: usize,
     ) -> Option<String> {
         let depth = depth.checked_sub(1)?;
-        if chain.iter().any(|part| part.indices > 0) {
+        if chain.iter().any(|part| !part.indices.is_empty()) {
             return None;
         }
         let (first, rest) = chain.split_first()?;

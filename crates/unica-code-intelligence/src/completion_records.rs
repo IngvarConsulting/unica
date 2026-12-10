@@ -77,7 +77,7 @@ pub(super) fn record_items(
             .or_else(|| {
                 let (at, chain) = parsed.visible_assigned_receiver(offset, head)?;
                 if let [source] = chain.as_slice() {
-                    if source.indices == 1 && !source.call {
+                    if source.indices.len() == 1 && !source.call {
                         return Some((at, vec![source.name.clone()]));
                     }
                 }
@@ -117,7 +117,7 @@ pub(super) fn called_row_items(
     items: &mut Items,
 ) {
     if let [table] = chain {
-        if !table.call && table.indices == 1 {
+        if !table.call && table.indices.len() == 1 {
             record_fields(
                 parsed,
                 offset,
@@ -130,8 +130,8 @@ pub(super) fn called_row_items(
         }
     }
     if let [table, method] = chain {
-        if table.indices == 0
-            && method.indices == 0
+        if table.indices.is_empty()
+            && method.indices.is_empty()
             && !table.call
             && method.call
             && adds_row(&method.name)

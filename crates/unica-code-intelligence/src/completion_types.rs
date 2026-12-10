@@ -273,7 +273,7 @@ impl<'a> Inference<'_, '_, 'a> {
             let Some(ty) = self.sources.xdto_type(XdtoTypeLookup::Expanded(&key)) else {
                 return Types::unknown();
             };
-            return self.follow(Types::xdto(ty), chain[1].indices, &chain[2..]);
+            return self.follow(Types::xdto(ty), chain[1].indices.len(), &chain[2..]);
         }
         let base = if root.call {
             find_method(&self.parsed.editor_symbols(), &root.name, false)
@@ -310,7 +310,7 @@ impl<'a> Inference<'_, '_, 'a> {
         };
         let mut result = Types::default();
         if let Some(base) = base {
-            result = self.follow(base, root.indices, tail);
+            result = self.follow(base, root.indices.len(), tail);
         } else if let Some(receiver) = typed_chain(self.parsed, offset, chain, self.sources, depth)
         {
             return Types::receiver(receiver);
@@ -319,10 +319,12 @@ impl<'a> Inference<'_, '_, 'a> {
         }
         if result.values.is_empty() {
             result.unknown = true;
-            if let Some(types) =
+            if let Some((types, unknown)) =
                 completion_records::field_types(self.parsed, offset, chain, self.sources)
             {
-                return self.names(&types);
+                let mut result = self.names(&types);
+                result.unknown = unknown;
+                return result;
             }
         }
         result
@@ -343,7 +345,7 @@ impl<'a> Inference<'_, '_, 'a> {
                     for part in tail {
                         receiver = receiver
                             .follow(catalog, &part.name, part.call, self.sources)?
-                            .indexed(catalog, part.indices)?;
+                            .indexed(catalog, part.indices.len())?;
                     }
                     Some(Types::receiver(receiver))
                 }),

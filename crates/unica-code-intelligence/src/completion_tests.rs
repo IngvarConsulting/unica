@@ -2114,3 +2114,193 @@ fn cycle_and_exception_closers_follow_the_current_branch() {
         assert_eq!(text, expected);
     }
 }
+
+#[test]
+fn completion_follows_platform_collection_elements() {
+    use unica_bsl_types::{Method, Property, PropertyAccess, TypeRef};
+
+    let link = |id: &str| TypeRef {
+        ty: TypeName::Context(id.into()),
+        element: None,
+    };
+    let property = |name: &str, types| Property {
+        ru: String::new(),
+        en: name.into(),
+        description: None,
+        types,
+        access: Some(PropertyAccess::ReadOnly),
+        contexts: Vec::new(),
+    };
+    let ty = |name: &str, properties, element: Option<&str>| PlatformType {
+        id: name.into(),
+        ru: String::new(),
+        en: name.into(),
+        description: None,
+        properties,
+        enum_values: Vec::new(),
+        methods: Vec::new(),
+        events: Vec::new(),
+        constructors: Vec::new(),
+        collection_element: element.map(link).into_iter().collect(),
+        contexts: Vec::new(),
+    };
+    let mut array = ty("Array", vec![], None);
+    array.methods.push(Method {
+        ru: String::new(),
+        en: "Add".into(),
+        description: None,
+        variants: Vec::new(),
+        contexts: Vec::new(),
+        server_call: false,
+    });
+    let mut sources = sources();
+    sources.catalog = Some(PlatformCatalog {
+        platform: "fixture".into(),
+        generator: 0,
+        types: vec![
+            array,
+            ty(
+                "KeyAndValue",
+                vec![property("Key", vec![]), property("Value", vec![])],
+                None,
+            ),
+            ty("Map", vec![], Some("KeyAndValue")),
+            ty("Structure", vec![], Some("KeyAndValue")),
+            ty("ValueList", vec![], Some("ValueListItem")),
+            ty(
+                "ValueListItem",
+                vec![property("Presentation", vec![]), property("Value", vec![])],
+                None,
+            ),
+            ty(
+                "ValueTable",
+                vec![property(
+                    "Columns",
+                    vec![link("ValueTableColumnCollection")],
+                )],
+                None,
+            ),
+            ty(
+                "ValueTableColumn",
+                vec![
+                    property(
+                        "Name",
+                        vec![TypeRef {
+                            ty: TypeName::Primitive("String".into()),
+                            element: None,
+                        }],
+                    ),
+                    property("Title", vec![]),
+                ],
+                None,
+            ),
+            ty(
+                "ValueTableColumnCollection",
+                vec![],
+                Some("ValueTableColumn"),
+            ),
+        ],
+    });
+
+    let keyed = r#"Collection = New {name};
+Collection.Insert("Array", New Array);
+Collection.Insert("Table", New ValueTable);
+Result = Collection[{key}]."#;
+    for name in ["Map", "Structure"] {
+        for (key, has_columns) in [(r#""Array""#, false), ("DynamicKey", true)] {
+            let text = keyed.replace("{name}", name).replace("{key}", key);
+            let answer = completion(&text, text.len(), &sources).unwrap();
+            let has = |label| answer.items.iter().any(|item| item.label == label);
+            assert!(has("Add"), "{text}: {:?}", answer.items);
+            assert_eq!(has("Columns"), has_columns, "{text}: {:?}", answer.items);
+        }
+    }
+
+    for (body, fields) in [
+        (
+            "Collection = New Map;\nFor Each Item In Collection Do\nItem.|\nEndDo;",
+            ["Key", "Value"],
+        ),
+        (
+            "Collection = New Structure;\nFor Each Item In Collection Do\nItem.|\nEndDo;",
+            ["Key", "Value"],
+        ),
+        (
+            "Collection = New ValueList;\nFor Each Item In Collection Do\nItem.|\nEndDo;",
+            ["Presentation", "Value"],
+        ),
+        (
+            "Collection = New ValueList;\nCollection[0].|",
+            ["Presentation", "Value"],
+        ),
+        (
+            "Table = New ValueTable;\nTable.Columns[0].|",
+            ["Name", "Title"],
+        ),
+    ] {
+        let text = body.to_owned();
+        let offset = text.find('|').unwrap();
+        let text = text.replace('|', "");
+        let answer = completion(&text, offset, &sources).unwrap();
+        for field in fields {
+            assert!(
+                answer.items.iter().any(|item| item.label == field),
+                "{field} is missing for {body}: {:?}",
+                answer.items
+            );
+        }
+    }
+
+    let map = r#"Collection = New Map;
+Collection.Insert("Key", New Array);
+Collection.Insert("key", New ValueTable);
+Collection.Insert("Unknown", UnknownFn());"#;
+    for (key, has_add, has_columns) in [
+        (r#""Key""#, true, false),
+        (r#""key""#, false, true),
+        ("UnknownKey", true, true),
+        ("0", false, false),
+    ] {
+        let text = format!("{map}\nResult = Collection[{key}].");
+        let answer = completion(&text, text.len(), &sources).unwrap();
+        let has = |label| answer.items.iter().any(|item| item.label == label);
+        assert_eq!(has("Add"), has_add, "{text}: {:?}", answer.items);
+        assert_eq!(has("Columns"), has_columns, "{text}: {:?}", answer.items);
+    }
+    let overwritten = format!(
+        r#"{map}
+Collection["Key"] = New ValueTable;
+Result = Collection["Key"]."#
+    );
+    let answer = completion(&overwritten, overwritten.len(), &sources).unwrap();
+    assert_eq!(labels(&answer), ["Columns"]);
+
+    let source = "Table = New ValueTable;\nResult = Table.Columns[0].Nxxx + 1;";
+    let cursor = after(source, ".N");
+    let before = source.replace("Table.Columns[0]", "Collection[0]");
+    let previous = format!("Collection = New ValueList;\n{before}");
+    let previous_answer = completion(&previous, after(&previous, ".N"), &sources).unwrap();
+    assert!(!previous_answer
+        .items
+        .iter()
+        .any(|item| item.label == "Name"));
+    let answer = completion(source, cursor, &sources).unwrap();
+    assert!(answer.items.iter().any(|item| item.label == "Name"));
+    assert_eq!(&source[answer.replaces.clone()], "Nxxx");
+    let mut edited = source.to_owned();
+    edited.replace_range(answer.replaces, "Name");
+    assert!(edited.ends_with("Table.Columns[0].Name + 1;"));
+    let (candidate, range) = hover_candidate(&edited, cursor, &sources).unwrap();
+    assert_eq!(&edited[range], "Name");
+    let platform = PlatformCompletion {
+        catalog: sources.catalog,
+        globals: Vec::new(),
+    };
+    let (_, doc) = platform_hover_documentation(
+        &platform,
+        &candidate.method.unwrap(),
+        Some(ScriptVariant::English),
+    )
+    .unwrap();
+    assert_eq!(doc.detail.as_deref(), Some("Name: String"));
+}
