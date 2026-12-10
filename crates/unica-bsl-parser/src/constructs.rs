@@ -11,6 +11,86 @@ pub struct ConstructPosition {
     pub expression: bool,
 }
 
+/// Syntax facts for signs inserted at the cursor without replacing a token.
+#[derive(Debug, Default)]
+pub struct SignPosition {
+    pub terminates_statement: bool,
+    pub compares_condition: bool,
+    /// Receiver and its start offset, before any new index.
+    pub index_receiver: Option<(usize, Vec<crate::ReceiverSegment>)>,
+}
+
+fn is_comparison(kind: K) -> bool {
+    matches!(kind, K::EQ | K::NEQ | K::LT | K::GT | K::LE | K::GE)
+}
+
+fn ends_statement(node: &SyntaxNode, last: &SyntaxToken) -> bool {
+    let Some(end) = node.last_token() else {
+        return false;
+    };
+    if &end != last {
+        return false;
+    }
+    match node.kind() {
+        K::ASSIGN_STMT | K::EXECUTE_STMT | K::ADD_HANDLER_STMT | K::REMOVE_HANDLER_STMT => {
+            ends_expression(last.kind())
+        }
+        K::CALL_STMT => last.kind() == K::R_PAREN,
+        K::VAR_DEF => matches!(last.kind(), K::IDENT | K::KW_EXPORT),
+        K::RETURN_STMT => last.kind() == K::KW_RETURN || ends_expression(last.kind()),
+        K::RAISE_STMT => last.kind() == K::KW_RAISE || ends_expression(last.kind()),
+        K::BREAK_STMT | K::CONTINUE_STMT | K::GOTO_STMT => true,
+        K::IF_STMT => last.kind() == K::KW_END_IF,
+        K::WHILE_STMT | K::FOR_STMT | K::FOR_EACH_STMT => last.kind() == K::KW_END_DO,
+        K::TRY_STMT => last.kind() == K::KW_END_TRY,
+        _ => false,
+    }
+}
+
+fn closes_operand(node: &SyntaxNode, last: &SyntaxToken) -> bool {
+    let closing = match node.kind() {
+        K::ARG_LIST | K::PAREN_EXPR => K::R_PAREN,
+        K::INDEX_EXPR => K::R_BRACKET,
+        _ => return true,
+    };
+    node.children_with_tokens()
+        .any(|child| child.kind() == closing && child.into_token().as_ref() == Some(last))
+}
+
+fn condition_operand(last: &SyntaxToken) -> bool {
+    let Some(parent) = last.parent() else {
+        return false;
+    };
+    let mut inside_parentheses = false;
+    for node in parent.ancestors() {
+        match node.kind() {
+            K::ARG_LIST | K::INDEX_EXPR if !closes_operand(&node, last) => {
+                return false;
+            }
+            K::BINARY_EXPR if !inside_parentheses => {
+                if node
+                    .children_with_tokens()
+                    .any(|child| is_comparison(child.kind()))
+                {
+                    return false;
+                }
+            }
+            K::PAREN_EXPR if !closes_operand(&node, last) => {
+                inside_parentheses = true;
+            }
+            K::EXPR
+                if node.parent().is_some_and(|n| {
+                    matches!(n.kind(), K::IF_STMT | K::ELSIF_CLAUSE | K::WHILE_STMT)
+                }) =>
+            {
+                return true
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 fn ends_expression(kind: K) -> bool {
     matches!(
         kind,
@@ -38,6 +118,69 @@ fn opener_indent<'a>(source: &'a str, node: &SyntaxNode) -> &'a str {
 }
 
 impl ParsedModule<'_> {
+    /// Finds valid sign continuations using tokens on both sides of the cursor.
+    /// The caller has already excluded positions in comments and strings.
+    pub fn sign_position(&self, offset: usize) -> SignPosition {
+        let mut result = SignPosition::default();
+        let Some(byte) = u32::try_from(offset).ok().and_then(|at| at.checked_sub(1)) else {
+            return result;
+        };
+        let root = self.parsed.syntax_node();
+        let Some(token) = root
+            .token_at_offset(byte.into())
+            .find(|t| t.text_range().end() > byte.into())
+        else {
+            return result;
+        };
+        let Some(last) = std::iter::successors(Some(token), SyntaxToken::prev_token)
+            .find(|t| !t.kind().is_trivia())
+        else {
+            return result;
+        };
+        let end = usize::from(last.text_range().end());
+        if end > offset
+            || !self.source[end..offset]
+                .chars()
+                .all(|c| matches!(c, ' ' | '\t'))
+        {
+            return result;
+        }
+        let next = std::iter::successors(last.next_token(), SyntaxToken::next_token)
+            .find(|t| !t.kind().is_trivia())
+            .map(|t| t.kind());
+        let Some(parent) = last.parent() else {
+            return result;
+        };
+        result.terminates_statement = next != Some(K::SEMICOLON)
+            && parent
+                .ancestors()
+                .take_while(|node| closes_operand(node, &last))
+                .any(|node| {
+                    ends_statement(&node, &last)
+                        && !node.descendants().any(|child| child.kind() == K::ERROR)
+                });
+        if ends_expression(last.kind()) {
+            result.compares_condition = !next.is_some_and(|kind| {
+                is_comparison(kind)
+                    || matches!(
+                        kind,
+                        K::DOT
+                            | K::L_PAREN
+                            | K::L_BRACKET
+                            | K::PLUS
+                            | K::MINUS
+                            | K::STAR
+                            | K::SLASH
+                            | K::PERCENT
+                    )
+            }) && condition_operand(&last);
+            if next != Some(K::L_BRACKET) && parent.ancestors().any(|node| node.kind() == K::EXPR) {
+                result.index_receiver = crate::editor::chain_ending_at(last);
+            }
+        }
+        result
+    }
+
     /// Range of a language keyword at the cursor, excluding names used after a dot.
     pub fn keyword_at(&self, offset: usize) -> Option<Range<usize>> {
         let root = self.parsed.syntax_node();
