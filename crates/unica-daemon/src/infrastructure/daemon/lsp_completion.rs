@@ -410,6 +410,19 @@ impl CompletionSources for SessionSources<'_> {
         text.ok().flatten()
     }
 
+    fn caller_manager_owner(&self) -> Option<ModuleOwner> {
+        if self.caller_role()? != unica_address::module_routes::ModuleRole::Manager {
+            return None;
+        }
+        let address = QualifiedAddress::parse(self.module).ok()?;
+        let owner = address.segments().first()?;
+        Some(ModuleOwner {
+            kind: owner.kind().as_str().to_owned(),
+            name: owner.name()?.to_owned(),
+            form: false,
+        })
+    }
+
     fn caller_role(&self) -> Option<unica_address::module_routes::ModuleRole> {
         let at = QualifiedAddress::parse(self.module).ok()?;
         Some(unica_address::module_routes::module_route(&at)?.role())

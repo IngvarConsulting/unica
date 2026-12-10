@@ -7,6 +7,7 @@ struct FixtureSources {
     language: Option<ScriptVariant>,
     stale: bool,
     form: bool,
+    role: Option<ModuleRole>,
 }
 
 impl CompletionSources for FixtureSources {
@@ -131,6 +132,16 @@ EndFunction",
         })
     }
 
+    fn caller_role(&self) -> Option<ModuleRole> {
+        self.role
+    }
+
+    fn caller_manager_owner(&self) -> Option<ModuleOwner> {
+        (self.role == Some(ModuleRole::Manager))
+            .then(|| self.module_owner())
+            .flatten()
+    }
+
     fn module_owner(&self) -> Option<ModuleOwner> {
         Some(ModuleOwner {
             kind: "Catalog".to_owned(),
@@ -176,6 +187,7 @@ fn sources() -> FixtureSources {
         language: None,
         stale: false,
         form: false,
+        role: None,
     }
 }
 
@@ -1184,6 +1196,7 @@ fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
                 vec![],
                 vec![
                     method("НайтиПоКоду", "FindByCode", "catalog/ref"),
+                    method("НайтиПоНаименованию", "FindByDescription", "catalog/ref"),
                     method("СоздатьЭлемент", "CreateItem", "catalog/object"),
                 ],
             ),
@@ -1296,6 +1309,7 @@ fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
         .find(|method| method.en == "Write")
         .unwrap()
         .description = Some("Записывает объект.".into());
+
     object
         .properties
         .iter_mut()
@@ -1303,6 +1317,55 @@ fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
         .unwrap()
         .description = Some("Пометка удаления объекта.".into());
     catalog.types.sort_by(|left, right| left.id.cmp(&right.id));
+
+    let scope = "Процедура Тест()\n\t";
+    for (role, expected, missing) in [
+        (
+            ModuleRole::Manager,
+            vec!["НайтиПоКоду", "НайтиПоНаименованию", "СоздатьЭлемент"],
+            vec!["Записать"],
+        ),
+        (ModuleRole::Object, vec!["Записать"], vec!["НайтиПоКоду"]),
+        (
+            ModuleRole::Common,
+            vec![],
+            vec!["НайтиПоКоду", "СоздатьЭлемент", "Записать"],
+        ),
+    ] {
+        let mut scoped = self::sources();
+        scoped.role = Some(role);
+        scoped.catalog = Some(catalog.clone());
+        let result = completion(scope, scope.len(), &scoped).unwrap();
+        for name in expected {
+            assert!(
+                result.items.iter().any(|item| item.label == name),
+                "{role:?}: {name}"
+            );
+        }
+        for name in missing {
+            assert!(
+                !result.items.iter().any(|item| item.label == name),
+                "{role:?}: {name}"
+            );
+        }
+        if role == ModuleRole::Object {
+            let platform = PlatformCompletion {
+                catalog: scoped.catalog.clone(),
+                globals: Vec::new(),
+            };
+            for local in [
+                "",
+                "#Если Клиент И Не Клиент Тогда\nПроцедура Записать()\nКонецПроцедуры\n#КонецЕсли\n",
+            ] {
+                let call = format!("{local}{scope}Записать();\nКонецПроцедуры");
+                let (item, _) =
+                    hover_candidate(&call, local.len() + scope.len() + 1, &scoped).unwrap();
+                let (_, doc) =
+                    platform_hover_documentation(&platform, &item.method.unwrap(), None).unwrap();
+                assert_eq!(doc.description.as_deref(), Some("Записывает объект."));
+            }
+        }
+    }
 
     for body in ["Штрихкоды.Добавить().", "Row = Штрихкоды.Add();\nRow."]
     {
