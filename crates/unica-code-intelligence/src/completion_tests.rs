@@ -504,6 +504,73 @@ fn hover_shows_only_the_resolved_variable_declarations_comment() {
 }
 
 #[test]
+fn hover_resolves_an_enumeration_root_and_its_value_separately() {
+    let mut sources = sources();
+    sources.catalog = Some(
+        serde_json::from_value(serde_json::json!({
+            "platform": "fixture", "generator": 0, "types": [{
+                "id": "TextEncoding", "ru": "КодировкаТекста", "en": "TextEncoding",
+                "description": "Кодировки текстовых данных.",
+                "properties": [{
+                    "ru": "UTF8", "en": "UTF8", "description": "Кодировка UTF-8.",
+                    "types": [{"ty": {"Context": "TextEncoding"}, "element": null}],
+                    "read_only": true, "contexts": []
+                }],
+                "enum_values": ["UTF8"], "methods": [], "events": [], "constructors": [],
+                "collection_element": [], "contexts": ["Server"]
+            }]
+        }))
+        .unwrap(),
+    );
+
+    let text = "Процедура П()\n#Если ТонкийКлиент Тогда\n    Результат = КодировкаТекста.UTF8;\n#КонецЕсли\nКонецПроцедуры";
+    let completion = completion(text, after(text, "КодировкаТекста."), &sources).unwrap();
+    assert!(!labels(&completion).contains(&"UTF8"));
+
+    let root = text.find("КодировкаТекста").unwrap();
+    let (subject, range) = hover_subject(text, root + "Ко".len(), &sources).unwrap();
+    assert_eq!(&text[range], "КодировкаТекста");
+    let HoverSubject::Method { doc, owner } = subject else {
+        panic!("expected documentation for the enumeration root");
+    };
+    assert_eq!(
+        doc.detail.as_deref(),
+        Some("КодировкаТекста: КодировкаТекста")
+    );
+    assert_eq!(
+        doc.description.as_deref(),
+        Some("Кодировки текстовых данных.")
+    );
+    assert_eq!(owner.as_deref(), Some("Глобальный контекст"));
+
+    let (subject, range) = hover_subject(text, after(text, "UTF"), &sources).unwrap();
+    assert_eq!(&text[range], "UTF8");
+    let HoverSubject::Candidate(item) = subject else {
+        panic!("expected a platform property for the enumeration value");
+    };
+    let method = item.method.as_ref().unwrap();
+    let doc = platform_documentation(
+        sources.platform_catalog(),
+        sources.platform_members(),
+        method.platform_owner.as_deref().unwrap(),
+        &method.name,
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(doc.description.as_deref(), Some("Кодировка UTF-8."));
+
+    let text =
+        "Процедура П(КодировкаТекста)\n    Результат = КодировкаТекста.UTF8;\nКонецПроцедуры";
+    let root = text.rfind("КодировкаТекста").unwrap();
+    let (subject, range) = hover_subject(text, root + "Ко".len(), &sources).unwrap();
+    assert_eq!(&text[range], "КодировкаТекста");
+    assert!(
+        matches!(subject, HoverSubject::Candidate(item) if item.kind == CompletionKind::Variable)
+    );
+}
+
+#[test]
 fn hover_uses_documented_result_of_a_local_function_after_assignment() {
     let text = r#"// Параметры:
 //   Заказ - Структура - Заказ для печати.
