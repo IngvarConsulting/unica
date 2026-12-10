@@ -1300,6 +1300,11 @@ fn parsed_hover_candidate(
         .into_iter()
         .find(|item| unica_bsl_parser::symbols::same_name(&item.label, name))?;
     if item.kind == CompletionKind::Variable && path.cursor == 0 {
+        let root = ReceiverSegment {
+            name: name.clone(),
+            call: false,
+            indices: Vec::new(),
+        };
         use unica_bsl_parser::symbols::LocalSymbolKind;
         let definition = parsed.local_definition(name, range.start, false);
         let is_parameter = definition
@@ -1312,7 +1317,15 @@ fn parsed_hover_candidate(
                 .any(Option::is_some)
             && parsed.assignment_target_end(range.start).is_none()
         {
-            if let Some(parameter) = completion_records::parameter(parsed, range.start, name) {
+            if let Some(detail) = completion_records::documentation(
+                parsed,
+                range.start,
+                std::slice::from_ref(&root),
+                sources,
+            ) {
+                item.detail = Some(format!("Параметр · {detail}"));
+            } else if let Some(parameter) = completion_records::parameter(parsed, range.start, name)
+            {
                 let mut detail = "Параметр".to_owned();
                 if !parameter.type_text.is_empty() {
                     detail.push_str(" · ");
@@ -1347,15 +1360,17 @@ fn parsed_hover_candidate(
             item.detail = Some(format!("{role} · {ty}\n\n{}", description.trim_end()));
             return Some((item, range.clone()));
         }
-        let root = ReceiverSegment {
-            name: name.clone(),
-            call: false,
-            indices: Vec::new(),
-        };
         let type_offset = parsed
             .assignment_target_end(range.start)
             .unwrap_or(range.start);
-        if let Some(detail) = completion_types::at(parsed, type_offset, &[root], sources)
+        if let Some(detail) = completion_records::documentation(
+            parsed,
+            type_offset,
+            std::slice::from_ref(&root),
+            sources,
+        ) {
+            item.detail = Some(detail);
+        } else if let Some(detail) = completion_types::at(parsed, type_offset, &[root], sources)
             .label(sources.display_language())
         {
             item.detail = Some(detail);
