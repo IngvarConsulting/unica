@@ -653,6 +653,41 @@ impl ParsedModule<'_> {
             .collect()
     }
 
+    /// Writes to a direct index of a collection, in the current visible block.
+    pub fn written_indices(
+        &self,
+        offset: usize,
+        after: usize,
+        receiver: &str,
+    ) -> Vec<(usize, crate::ReceiverIndex, Option<crate::ExpressionFact>)> {
+        self.scope_statements(offset)
+            .filter(|node| node.kind() == SyntaxKind::ASSIGN_STMT)
+            .filter(|node| {
+                let range = byte_range(node.text_range());
+                range.start > after && range.end <= offset && statement_list_visible(node, offset)
+            })
+            .filter_map(|node| {
+                let lhs = node.first_child()?;
+                let last = lhs.last_token()?;
+                let (_, chain) = crate::editor::chain_ending_at(last)?;
+                let [segment] = chain.as_slice() else {
+                    return None;
+                };
+                let [index] = segment.indices.as_slice() else {
+                    return None;
+                };
+                if segment.call || !same_name(&segment.name, receiver) {
+                    return None;
+                }
+                let value = node
+                    .children()
+                    .find(|n| n.kind() == SyntaxKind::EXPR)
+                    .map(crate::expression_facts::expression);
+                Some((usize::from(node.text_range().start()), index.clone(), value))
+            })
+            .collect()
+    }
+
     /// The calls written inside `method`, in text order.
     pub fn calls_in(&self, method: &LocalMethod) -> Vec<LocalCall> {
         self.calls()
@@ -661,7 +696,7 @@ impl ParsedModule<'_> {
             .collect()
     }
 
-    fn scope_statements(&self, offset: usize) -> impl Iterator<Item = SyntaxNode> {
+    pub(crate) fn scope_statements(&self, offset: usize) -> impl Iterator<Item = SyntaxNode> {
         let method = self.enclosing_method(offset);
         let module_level = method.is_none();
         method

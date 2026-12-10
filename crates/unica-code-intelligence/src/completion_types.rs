@@ -242,17 +242,17 @@ impl<'a> Inference<'_, '_, 'a> {
         };
         let mut result = Types::default();
         if let Some(base) = base {
-            if tail.is_empty() && root.indices == 0 {
+            if tail.is_empty() && root.indices.is_empty() {
                 return base;
             }
             result.unknown = base.unknown;
             for member in base.values.into_values() {
                 let receiver = self.sources.platform_catalog().and_then(|catalog| {
-                    let mut receiver = member?.indexed(catalog, root.indices)?;
+                    let mut receiver = member?.indexed(catalog, root.indices.len())?;
                     for part in tail {
                         receiver = receiver
                             .follow(catalog, &part.name, part.call, self.sources)?
-                            .indexed(catalog, part.indices)?;
+                            .indexed(catalog, part.indices.len())?;
                     }
                     Some(receiver)
                 });
@@ -266,10 +266,12 @@ impl<'a> Inference<'_, '_, 'a> {
         }
         if result.values.is_empty() {
             result.unknown = true;
-            if let Some(types) =
+            if let Some((types, unknown)) =
                 completion_records::field_types(self.parsed, offset, chain, self.sources)
             {
-                return self.names(&types);
+                let mut result = self.names(&types);
+                result.unknown = unknown;
+                return result;
             }
         }
         result

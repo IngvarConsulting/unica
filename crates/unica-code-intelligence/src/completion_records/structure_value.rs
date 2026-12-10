@@ -5,12 +5,46 @@ use crate::completion::{
     documented_call_method, CompletionKind, CompletionSources, Items, MAX_INFERENCE_DEPTH,
 };
 use unica_bsl_parser::{
-    symbols::same_name, ExpressionFact, ExpressionValue, LiteralKind, ParsedModule, ReceiverSegment,
+    symbols::same_name, ExpressionFact, ExpressionValue, LiteralKind, ParsedModule, ReceiverIndex,
+    ReceiverSegment,
 };
 use unica_bsl_types::{doc_comment, DocParameter, Field};
 
 fn structure(value: &DocParameter) -> bool {
     matches!(value.types.as_slice(), [ty] if record_kind(ty) == Some(RecordKind::Structure))
+}
+
+fn map(value: &DocParameter) -> bool {
+    matches!(value.types.as_slice(), [ty] if matches!(
+        ty.to_lowercase().as_str(),
+        "map" | "соответствие" | "fixedmap" | "фиксированноесоответствие"
+    ))
+}
+
+fn key_matches(exact: bool, stored: &str, requested: &str) -> bool {
+    if exact {
+        stored == requested
+    } else {
+        same_name(stored, requested)
+    }
+}
+
+fn indexed_values(mut values: Vec<DocParameter>, keys: &[ReceiverIndex]) -> Vec<DocParameter> {
+    for key in keys {
+        values = values
+            .into_iter()
+            .filter(|value| structure(value) || map(value))
+            .flat_map(|value| {
+                let exact = map(&value);
+                value.keys.into_iter().filter(move |field| match key {
+                    ReceiverIndex::String(key) => key_matches(exact, &field.name, key),
+                    ReceiverIndex::OtherLiteral => false,
+                    ReceiverIndex::Dynamic => true,
+                })
+            })
+            .collect();
+    }
+    values
 }
 
 fn field<'a>(value: &'a DocParameter, name: &str) -> Option<&'a DocParameter> {
@@ -24,20 +58,18 @@ pub(in crate::completion) fn field_types(
     offset: usize,
     chain: &[ReceiverSegment],
     sources: &dyn CompletionSources,
-) -> Option<Vec<String>> {
+) -> Option<(Vec<String>, bool)> {
     let values = resolve(parsed, offset, chain, sources, MAX_INFERENCE_DEPTH)?;
     let mut types = Vec::new();
+    let unknown = values.iter().any(|value| value.types.is_empty());
     for value in values {
-        if value.types.is_empty() {
-            return None;
-        }
         for ty in value.types {
             if !types.iter().any(|other: &String| same_name(other, &ty)) {
                 types.push(ty);
             }
         }
     }
-    (!types.is_empty()).then_some(types)
+    (!types.is_empty()).then_some((types, unknown))
 }
 
 fn type_union<'a>(variants: impl Iterator<Item = &'a DocParameter>) -> Option<String> {
@@ -121,12 +153,9 @@ fn resolve(
         return None;
     }
     let (head, tail) = chain.split_first()?;
-    if head.indices != 0 {
-        return None;
-    }
     let call_len = if head.call {
         1
-    } else if tail.first().is_some_and(|p| p.call && p.indices == 0) {
+    } else if tail.first().is_some_and(|p| p.call && p.indices.is_empty()) {
         2
     } else {
         0
@@ -173,7 +202,7 @@ fn resolve(
                 (0, vec![parameter(parsed, at, &head.name)?], true)
             };
             for record in &mut records {
-                if structure(record) {
+                if structure(record) || map(record) {
                     update_keys(
                         parsed,
                         &head.name,
@@ -192,19 +221,19 @@ fn resolve(
     if values.is_empty() {
         return None;
     }
-    let selected: Vec<_> = values
-        .into_iter()
-        .filter_map(|mut value| {
-            for part in tail {
-                if !structure(&value) || part.call || part.indices != 0 {
-                    return None;
-                }
-                value = field(&value, &part.name)?.clone();
-            }
-            Some(value)
-        })
-        .collect();
-    (!selected.is_empty()).then_some(selected)
+    let mut values = indexed_values(values, &head.indices);
+    for part in tail {
+        if part.call {
+            return None;
+        }
+        let fields = values
+            .iter()
+            .filter(|value| structure(value))
+            .filter_map(|value| field(value, &part.name).cloned())
+            .collect();
+        values = indexed_values(fields, &part.indices);
+    }
+    (!values.is_empty()).then_some(values)
 }
 
 fn fact_values(
@@ -287,6 +316,7 @@ fn update_keys(
 ) {
     enum Change {
         Write(String),
+        Index(ReceiverIndex, Option<ExpressionFact>),
         Call(unica_bsl_parser::symbols::LocalCall),
     }
     let writes = parsed
@@ -298,14 +328,33 @@ fn update_keys(
         .into_iter()
         .filter(|call| matches!(call.path.as_slice(), [receiver, _] if same_name(receiver, name)))
         .map(|call| (call.range.start, Change::Call(call)));
-    let mut changes: Vec<_> = writes.chain(calls).collect();
+    let indexed = parsed
+        .written_indices(range.end, range.start, name)
+        .into_iter()
+        .map(|(pos, key, value)| (pos, Change::Index(key, value)));
+    let mut changes: Vec<_> = writes.chain(calls).chain(indexed).collect();
     changes.sort_by_key(|(pos, _)| *pos);
+    let exact = map(record);
     for (_, change) in changes {
         let call = match change {
             Change::Write(key) => {
-                if let Some(field) = record.keys.iter_mut().find(|f| same_name(&f.name, &key)) {
+                if let Some(field) = record
+                    .keys
+                    .iter_mut()
+                    .find(|f| key_matches(exact, &f.name, &key))
+                {
                     clear_value(field);
                 }
+                continue;
+            }
+            Change::Index(ReceiverIndex::Dynamic, _) => {
+                record.keys.iter_mut().for_each(clear_value);
+                continue;
+            }
+            Change::Index(ReceiverIndex::OtherLiteral, _) => continue,
+            Change::Index(ReceiverIndex::String(key), fact) => {
+                let value = fact.and_then(|fact| fact_values(parsed, fact, sources, depth));
+                set_key(record, key, value, false);
                 continue;
             }
             Change::Call(call) => call,
@@ -314,41 +363,52 @@ fn update_keys(
             "очистить" | "clear" => record.keys.clear(),
             "удалить" | "delete" => {
                 if let Some(key) = &call.first_string_argument {
-                    record.keys.retain(|k| !same_name(&k.name, key));
+                    record.keys.retain(|k| !key_matches(exact, &k.name, key));
                 }
             }
             "вставить" | "insert" => match call.first_string_argument {
-                Some(key) if identifier(&key) => {
+                Some(key) if exact || identifier(&key) => {
                     let value = call
                         .second_argument
                         .and_then(|arg| fact_values(parsed, arg, sources, depth));
-                    let field = if let Some(field) =
-                        record.keys.iter_mut().find(|k| same_name(&k.name, &key))
-                    {
-                        field
-                    } else {
-                        record.keys.push(DocParameter {
-                            name: key,
-                            ..Default::default()
-                        });
-                        record.keys.last_mut().unwrap()
-                    };
-                    if let Some(values) = value {
-                        if let [source] = values.as_slice() {
-                            field.types.clone_from(&source.types);
-                            field.keys.clone_from(&source.keys);
-                            field.type_text = source.types.join(" | ");
-                        } else {
-                            clear_value(field);
-                        }
-                    } else if !documented {
-                        clear_value(field);
-                    }
+                    set_key(record, key, value, documented);
                 }
                 None if !documented => record.keys.iter_mut().for_each(clear_value),
                 _ => {}
             },
             _ => {}
         }
+    }
+}
+
+fn set_key(
+    record: &mut DocParameter,
+    key: String,
+    value: Option<Vec<DocParameter>>,
+    documented: bool,
+) {
+    let exact = map(record);
+    let field = if let Some(field) = record
+        .keys
+        .iter_mut()
+        .find(|field| key_matches(exact, &field.name, &key))
+    {
+        field
+    } else {
+        record.keys.push(DocParameter {
+            name: key,
+            ..Default::default()
+        });
+        record.keys.last_mut().unwrap()
+    };
+    match value.as_deref() {
+        Some([source]) => {
+            field.types.clone_from(&source.types);
+            field.keys.clone_from(&source.keys);
+            field.type_text = source.types.join(" | ");
+        }
+        Some(_) => clear_value(field),
+        None if !documented => clear_value(field),
+        None => {}
     }
 }

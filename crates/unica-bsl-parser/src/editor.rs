@@ -456,8 +456,15 @@ impl ParsedModule<'_> {
 pub struct ReceiverSegment {
     pub name: String,
     pub call: bool,
-    /// Number of successive index operations on this segment.
-    pub indices: usize,
+    /// The indices applied to this segment, in source order.
+    pub indices: Vec<ReceiverIndex>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ReceiverIndex {
+    String(String),
+    OtherLiteral,
+    Dynamic,
 }
 
 /// Where a completion is asked: the word being typed and what it follows.
@@ -586,7 +593,7 @@ impl ParsedModule<'_> {
                 .filter(|segments| {
                     segments
                         .iter()
-                        .any(|segment| segment.call || segment.indices != 0)
+                        .any(|segment| segment.call || !segment.indices.is_empty())
                 })
         } else {
             None
@@ -1048,17 +1055,40 @@ fn previous_code(token: SyntaxToken) -> Option<SyntaxToken> {
 pub(crate) fn chain_ending_at(mut token: SyntaxToken) -> Option<(usize, Vec<ReceiverSegment>)> {
     let mut segments = Vec::new();
     loop {
-        let mut indices = 0;
+        let mut indices = Vec::new();
         while token.kind() == SyntaxKind::R_BRACKET {
             let index = token
                 .parent()
                 .filter(|node| node.kind() == SyntaxKind::INDEX_EXPR)?;
             let open = direct_token(&index, SyntaxKind::L_BRACKET)?;
-            if previous_code(token)?.text_range().start() <= open.text_range().start() {
+            let last = previous_code(token)?;
+            if last.text_range().start() <= open.text_range().start() {
                 return None;
             }
+            let key = if previous_code(last.clone())? == open {
+                match last.kind() {
+                    SyntaxKind::STRING => last
+                        .text()
+                        .strip_prefix('"')
+                        .and_then(|text| text.strip_suffix('"'))
+                        .map(|text| ReceiverIndex::String(text.replace("\"\"", "\"")))
+                        .unwrap_or(ReceiverIndex::Dynamic),
+                    kind if kind.is_number_literal()
+                        || kind.is_boolean_literal()
+                        || matches!(
+                            kind,
+                            SyntaxKind::DATE | SyntaxKind::KW_NULL | SyntaxKind::KW_UNDEFINED
+                        ) =>
+                    {
+                        ReceiverIndex::OtherLiteral
+                    }
+                    _ => ReceiverIndex::Dynamic,
+                }
+            } else {
+                ReceiverIndex::Dynamic
+            };
+            indices.push(key);
             token = previous_code(open)?;
-            indices += 1;
         }
         let call = token.kind() == SyntaxKind::R_PAREN;
         if call {
@@ -1076,6 +1106,7 @@ pub(crate) fn chain_ending_at(mut token: SyntaxToken) -> Option<(usize, Vec<Rece
         if token.kind() != SyntaxKind::IDENT {
             return None;
         }
+        indices.reverse();
         segments.push(ReceiverSegment {
             name: token.text().to_owned(),
             call,
@@ -1415,7 +1446,7 @@ mod tests {
         let chain = parsed.completion_site(at).unwrap().call_receiver.unwrap();
         let parts: Vec<_> = chain
             .iter()
-            .map(|s| (s.name.as_str(), s.call, s.indices))
+            .map(|s| (s.name.as_str(), s.call, s.indices.len()))
             .collect();
         assert_eq!(parts, [("Factory", true, 1), ("Rows", false, 2)]);
     }

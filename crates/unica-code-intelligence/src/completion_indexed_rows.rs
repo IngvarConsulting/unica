@@ -14,11 +14,11 @@ pub(super) fn add(
     };
     if let Some((tree, rows)) = chain.split_first() {
         if !tree.call
-            && tree.indices == 0
+            && tree.indices.is_empty()
             && !rows.is_empty()
             && rows.iter().all(|row| {
                 !row.call
-                    && row.indices == 1
+                    && row.indices.len() == 1
                     && (same_name(&row.name, "Строки") || same_name(&row.name, "Rows"))
             })
             && completion_records::tree_row_items(parsed, offset, &tree.name, items)
@@ -28,17 +28,17 @@ pub(super) fn add(
     }
 
     let added = last.call
-        && last.indices == 0
+        && last.indices.is_empty()
         && (same_name(&last.name, "Добавить") || same_name(&last.name, "Add"));
     let (section, owner) = if added {
         let Some((section, owner)) = parents.split_last() else {
             return;
         };
-        if section.call || section.indices != 0 {
+        if section.call || !section.indices.is_empty() {
             return;
         }
         (section, owner)
-    } else if !last.call && last.indices == 1 {
+    } else if !last.call && last.indices.len() == 1 {
         (last, parents)
     } else {
         return;
@@ -86,7 +86,10 @@ fn section_owner(
         ));
     }
     if let [root] = parents {
-        if !root.call && root.indices == 0 && !has_variable_binding(parsed, offset, &root.name) {
+        if !root.call
+            && root.indices.is_empty()
+            && !has_variable_binding(parsed, offset, &root.name)
+        {
             if same_name(&root.name, "ЭтотОбъект") || same_name(&root.name, "ThisObject")
             {
                 if let Some(owner) = sources.module_owner().filter(|owner| !owner.form) {
