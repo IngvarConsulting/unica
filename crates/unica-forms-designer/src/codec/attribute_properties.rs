@@ -381,6 +381,7 @@ pub(super) fn read_column(column: Node<'_, '_>, table: Option<&str>) -> FormInfo
             crate::column_type::observed_parent_type(column)
         },
         name: column.attribute("name").unwrap_or_default().to_owned(),
+        completion_type: crate::column_type::completion_attribute_type(column),
         type_name,
         table: table.map(str::to_owned),
         data_properties,

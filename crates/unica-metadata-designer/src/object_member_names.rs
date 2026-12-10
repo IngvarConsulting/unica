@@ -7,7 +7,7 @@ use crate::validation::{
 };
 use roxmltree::Node;
 use std::collections::HashSet;
-use unica_metadata::read_codec::ObjectMemberNames;
+use unica_metadata::read_codec::{MetadataTableField, ObjectMemberNames};
 
 /// Реквизиты и табличные части с их реквизитами из дескриптора объекта.
 /// Член без имени пропускается.
@@ -37,8 +37,13 @@ pub(crate) fn read(descriptor: &[u8]) -> Result<ObjectMemberNames, String> {
         {
             let mut column_names = HashSet::new();
             for column in exact_mdclasses_children(columns, "Attribute", "TabularSection")? {
-                if let Some(column) = member_name(column, &mut column_names)? {
-                    fields.push(column);
+                if let Some(column_name) = member_name(column, &mut column_names)? {
+                    if let Some(ty) = attribute_type(column) {
+                        members
+                            .tabular_column_types
+                            .insert((name.clone(), column_name.clone()), ty);
+                    }
+                    fields.push(column_name);
                 }
             }
         }
@@ -112,7 +117,7 @@ fn attribute_type(attribute: Node<'_, '_>) -> Option<String> {
 pub(crate) fn dynamic_list_fields(
     descriptor: &[u8],
     target: &unica_address::source_target::MetadataAddress,
-) -> Result<Vec<(String, Option<String>)>, String> {
+) -> Result<Vec<MetadataTableField>, String> {
     let (_, doc) = unica_xml_format::read::parse_metadata_image(descriptor)?;
     let object = exact_metadata_artifact(&doc, MetadataAdmission::Read)?;
     let kind = object.tag_name().name();
@@ -132,7 +137,11 @@ pub(crate) fn dynamic_list_fields(
                 let [props] = props.as_slice() else {
                     return Err(format!("{child_kind}: expected one Properties element"));
                 };
-                fields.push((exact_child_name(*props, child_kind)?, None));
+                fields.push(MetadataTableField {
+                    name: exact_child_name(*props, child_kind)?,
+                    alias: None,
+                    type_name: attribute_type(child),
+                });
             }
         }
     }
@@ -172,11 +181,15 @@ pub(crate) fn dynamic_list_fields(
             ("Document", "Number") if enabled_length("NumberLength")? => "Номер",
             _ => continue,
         };
-        fields.push((russian.to_owned(), Some(standard.to_owned())));
+        fields.push(MetadataTableField {
+            name: russian.to_owned(),
+            alias: Some(standard.to_owned()),
+            type_name: None,
+        });
     }
     let mut names = std::collections::HashSet::new();
-    for (name, alias) in &fields {
-        for spelling in std::iter::once(name).chain(alias) {
+    for field in &fields {
+        for spelling in std::iter::once(&field.name).chain(&field.alias) {
             if !names.insert(spelling.to_lowercase()) {
                 return Err(format!("ambiguous dynamic list field {spelling}"));
             }
@@ -196,6 +209,7 @@ mod tests {
             read(descriptor.as_bytes()),
             Ok(ObjectMemberNames {
                 attribute_types: Default::default(),
+                tabular_column_types: Default::default(),
                 attributes: vec!["Article".to_owned()],
                 tabular_sections: vec![("Barcodes".to_owned(), vec!["Barcode".to_owned()])],
             })
@@ -244,10 +258,15 @@ mod tests {
         let target =
             |path| unica_address::source_target::MetadataAddress::parse_logical(path).unwrap();
         let fields = dynamic_list_fields(xml, &target("Catalog.Prices")).unwrap();
-        assert!(fields.contains(&("Price".into(), None)));
-        assert!(fields.contains(&("Наименование".into(), Some("Description".into()))));
+        assert!(fields
+            .iter()
+            .any(|field| field.name == "Price" && field.alias.is_none()));
+        assert!(fields
+            .iter()
+            .any(|field| field.name == "Наименование"
+                && field.alias.as_deref() == Some("Description")));
         for absent in ["Код", "Родитель", "Rows", "PriceDetail"] {
-            assert!(fields.iter().all(|(name, _)| name != absent), "{absent}");
+            assert!(fields.iter().all(|field| field.name != absent), "{absent}");
         }
         assert!(dynamic_list_fields(xml, &target("Catalog.Other")).is_err());
         assert!(dynamic_list_fields(xml, &target("Document.Prices")).is_err());

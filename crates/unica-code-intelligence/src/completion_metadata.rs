@@ -201,7 +201,7 @@ impl<'a> TypedReceiver<'a> {
         let applied_name = self.owner.as_ref().map(|(_, name)| name.as_str());
         if let Some((kind, object)) = self.owner.as_ref().filter(|_| shows_object_fields(self.ty)) {
             if let Some(members) = super::owner_fields(sources, kind, object) {
-                super::object_items(&members, 2, items);
+                super::object_items(&members, 2, sources.display_language(), items);
             }
         }
         if let Some(text) = self.catalog_manager_text(sources) {

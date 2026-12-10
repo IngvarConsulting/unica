@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use unica_address::address::QualifiedAddress;
 use unica_address::source_target::MetadataAddress;
 use unica_code_intelligence::completion::{
-    CompletionSources, FormTableRow, ModuleOwner, ObjectMembers, PlatformCompletion,
+    CompletionSources, FormRowField, FormTableRow, ModuleOwner, ObjectMembers, PlatformCompletion,
     PlatformMember, XdtoType, XdtoTypeLookup,
 };
 use unica_execution_contract::view_error::ViewError;
@@ -497,7 +497,6 @@ impl CompletionSources for SessionSources<'_> {
             let Some(source) = self.view.completion_row_source(&module, table)? else {
                 return Ok(None);
             };
-            let named = |names: Vec<String>| names.into_iter().map(|name| (name, None)).collect();
             let type_name = match &source {
                 FormRowSource::DynamicList(_) => "FormDataStructure",
                 FormRowSource::Tree(_) => "FormDataTreeItem",
@@ -506,7 +505,14 @@ impl CompletionSources for SessionSources<'_> {
                 | FormRowSource::TabularSection { .. } => "FormDataCollectionItem",
             };
             let fields = match source {
-                FormRowSource::Tree(names) | FormRowSource::Collection(names) => named(names),
+                FormRowSource::Tree(fields) | FormRowSource::Collection(fields) => fields
+                    .into_iter()
+                    .map(|(name, type_name)| FormRowField {
+                        name,
+                        alias: None,
+                        type_name,
+                    })
+                    .collect(),
                 FormRowSource::TabularSection { owner, name } => {
                     let Some((kind, object)) = owner.as_str().split_once('.') else {
                         return Ok(None);
@@ -518,13 +524,26 @@ impl CompletionSources for SessionSources<'_> {
                         .tabular_sections
                         .into_iter()
                         .filter(|(section, _)| section.to_lowercase() == name.to_lowercase());
-                    let Some((_, fields)) = matching.next() else {
+                    let Some((section, fields)) = matching.next() else {
                         return Ok(None);
                     };
                     if matching.next().is_some() {
                         return Ok(None);
                     }
-                    named(fields)
+                    fields
+                        .into_iter()
+                        .map(|name| {
+                            let type_name = members
+                                .tabular_column_types
+                                .get(&(section.clone(), name.clone()))
+                                .cloned();
+                            FormRowField {
+                                name,
+                                alias: None,
+                                type_name,
+                            }
+                        })
+                        .collect()
                 }
                 FormRowSource::DynamicList(target) | FormRowSource::RecordSet(target) => {
                     let Some((kind, name)) = target.as_str().split_once('.') else {
@@ -548,6 +567,13 @@ impl CompletionSources for SessionSources<'_> {
                                 message,
                             )
                         })?
+                        .into_iter()
+                        .map(|field| FormRowField {
+                            name: field.name,
+                            alias: field.alias,
+                            type_name: field.type_name,
+                        })
+                        .collect()
                 }
             };
             Ok(Some(FormTableRow { type_name, fields }))
@@ -769,6 +795,7 @@ pub(super) fn object_members(descriptor: &[u8]) -> Option<ObjectMembers> {
         .ok()?;
     Some(ObjectMembers {
         attribute_types: names.attribute_types,
+        tabular_column_types: names.tabular_column_types,
         attributes: names.attributes,
         tabular_sections: names.tabular_sections,
     })
