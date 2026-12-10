@@ -1421,13 +1421,15 @@ fn completion_offers_common_module_exports_and_the_platform_context() {
 #[test]
 fn completion_is_incomplete_while_the_platform_context_loads() {
     let workspace = diagnosed_workspace();
+    let platform_root = workspace.path().join("platform");
     let workspaces = Arc::new(
         ProductLspWorkspaces::new(
             Arc::new(crate::infrastructure::source_workspace::actor_registry()),
             Arc::new(super::super::v13_service::CanonicalV13ReadService::default()),
         )
-        .with_platform_loading_for_test(workspace.path().join("platform")),
+        .with_platform_loading_for_test(platform_root.clone()),
     );
+    let platform = Arc::clone(&workspaces.platform);
     let host = UnicaLspHost::new(workspaces);
     let editor = V5LspSessionId::new();
     host.open(
@@ -1438,28 +1440,51 @@ fn completion_is_incomplete_while_the_platform_context_loads() {
     )
     .unwrap();
 
-    let outcome = ask(
-        &host,
-        &editor,
-        V5LspCall::Completion {
-            locale: None,
-            uri: BODY_URI.into(),
-            position: unica_lsp_contract::protocol::V5LspPosition {
-                line: 0,
-                character: 0,
+    let complete = || {
+        ask(
+            &host,
+            &editor,
+            V5LspCall::Completion {
+                locale: None,
+                uri: BODY_URI.into(),
+                position: unica_lsp_contract::protocol::V5LspPosition {
+                    line: 0,
+                    character: 0,
+                },
             },
+        )
+    };
+
+    let loaded_name = "PlatformReadyExample";
+    let outcome = complete();
+    let V5LspOutcome::CompletionList { incomplete, items } = outcome else {
+        panic!("expected a completion list, got {outcome:?}");
+    };
+    assert!(incomplete);
+    assert!(items.iter().all(|item| item.label != loaded_name));
+
+    platform.ready_for_test(
+        platform_root,
+        PlatformCompletion {
+            globals: vec![PlatformMember {
+                name: loaded_name.into(),
+                english_name: None,
+                description: None,
+                method: true,
+                parameters: Vec::new(),
+            }],
+            catalog: None,
         },
     );
 
+    let outcome = complete();
+    let V5LspOutcome::CompletionList { incomplete, items } = outcome else {
+        panic!("expected a completion list, got {outcome:?}");
+    };
+    assert!(!incomplete);
     assert!(
-        matches!(
-            outcome,
-            V5LspOutcome::CompletionList {
-                incomplete: true,
-                ..
-            }
-        ),
-        "{outcome:?}"
+        items.iter().any(|item| item.label == loaded_name),
+        "{items:?}"
     );
 }
 #[test]

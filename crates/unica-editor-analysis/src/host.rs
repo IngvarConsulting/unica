@@ -1091,7 +1091,7 @@ impl RequestPosition {
         let Some(expression) = expression else {
             let offset = module_lines
                 .offset(module, position)
-                .map_err(|_| V5LspFailure::DocumentUnknown)?;
+                .map_err(|_| V5LspFailure::InvalidPosition)?;
             return Ok(Self {
                 offset,
                 view: 0..module.len(),
