@@ -1006,11 +1006,22 @@ pub fn platform_hover_documentation(
             language,
         };
         if let Some(property) = property {
+            use unica_bsl_types::PropertyAccess;
+            let access = property.access.map(|access| match (access, english) {
+                (PropertyAccess::ReadOnly, true) => "Read only",
+                (PropertyAccess::ReadWrite, true) => "Read and write",
+                (PropertyAccess::ReadOnly, false) => "Режим доступа: только чтение",
+                (PropertyAccess::ReadWrite, false) => "Режим доступа: чтение и запись",
+            });
+            let description = match (property.description.as_deref(), access) {
+                (Some(description), Some(access)) => Some(format!("{description}\n\n{access}")),
+                (description, access) => description.or(access).map(str::to_owned),
+            };
             return Some((
                 owner_name,
                 MemberDocumentation {
                     detail: presentation.property_detail(property, &method.name),
-                    description: property.description.clone(),
+                    description,
                 },
             ));
         }
@@ -1131,7 +1142,7 @@ pub fn hover_subject(
                     HoverSubject::Method {
                         doc: MemberDocumentation {
                             detail: Some(detail),
-                            description: None,
+                            description: ty.description.clone(),
                         },
                         owner: Some(item.label),
                     },

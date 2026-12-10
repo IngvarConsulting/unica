@@ -6,8 +6,8 @@
 //! и типы. Расхождения между двумя разборами быть не может, потому что
 //! разбор один.
 
-use crate::article::{self, Article, ArticleKind, Field};
-use crate::model::{Context, TypeRef};
+use crate::article::{self, Article, ArticleKind};
+use crate::model::{Context, PropertyAccess, TypeRef};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PageKind {
@@ -33,7 +33,7 @@ pub(crate) struct Page {
     pub(crate) variants: Vec<RawSignature>,
     /// A property's type, from its description.
     pub(crate) types: Vec<TypeRef>,
-    pub(crate) read_only: bool,
+    pub(crate) access: Option<PropertyAccess>,
     pub(crate) contexts: Vec<Context>,
     /// The help notes that a call goes to the server.
     pub(crate) server_call: bool,
@@ -120,7 +120,13 @@ fn from_article(article: Article, kind: PageKind) -> Page {
             })
             .collect(),
         types: article.value_types.parsed().cloned().unwrap_or_default(),
-        read_only: matches!(article.read_only, Field::Parsed(true)),
+        access: article.read_only.parsed().map(|read_only| {
+            if *read_only {
+                PropertyAccess::ReadOnly
+            } else {
+                PropertyAccess::ReadWrite
+            }
+        }),
         contexts: article.availability.parsed().cloned().unwrap_or_default(),
         server_call: article.server_call,
         collection_element: article
