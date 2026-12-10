@@ -302,7 +302,7 @@ impl ParsedModule<'_> {
                         if started(end_kind) {
                             continue;
                         }
-                        in_loop |= close == "EndDo";
+                        in_loop |= close == "EndDo" && started(K::KW_DO);
                         if !result.blocks.is_empty() {
                             continue;
                         }
@@ -313,7 +313,7 @@ impl ParsedModule<'_> {
                                 ("Else", indent.to_owned()),
                             ]);
                         }
-                        if close == "EndTry" && !started(K::EXCEPT_CLAUSE) {
+                        if close == "EndTry" && !started(K::KW_EXCEPT) {
                             result.blocks.push(("Except", indent.to_owned()));
                         } else {
                             result.blocks.push((close, indent.to_owned()));
