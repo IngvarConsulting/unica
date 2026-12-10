@@ -937,6 +937,7 @@ fn completion_prioritizes_bilingual_platform_names_by_source() {
                         &host,
                         &editor,
                         V5LspCall::Completion {
+                            filter_prefix: None,
                             uri: uri.clone(),
                             position,
                             locale: Some(locale),
@@ -1184,6 +1185,7 @@ fn semantic_tokens_and_hover_read_the_open_buffer() {
         &host,
         &editor,
         V5LspCall::Completion {
+            filter_prefix: None,
             uri: BODY_URI.into(),
             position: position(4, "СтрДлина"),
             locale: None,
@@ -1228,6 +1230,7 @@ fn semantic_tokens_and_hover_read_the_open_buffer() {
         &host,
         &editor,
         V5LspCall::Completion {
+            filter_prefix: None,
             uri: BODY_URI.into(),
             position: position(4, "Посчитать(Код"),
             locale: None,
@@ -1361,12 +1364,15 @@ fn completion_offers_common_module_exports_and_the_platform_context() {
         &host,
         &editor,
         V5LspCall::Completion {
+            filter_prefix: None,
             locale: None,
             uri: BODY_URI.into(),
             position: at(line, character),
         },
     ) {
-        V5LspOutcome::CompletionList { incomplete, items } => (incomplete, items),
+        V5LspOutcome::CompletionList {
+            incomplete, items, ..
+        } => (incomplete, items),
         other => panic!("not a completion list: {other:?}"),
     };
 
@@ -1445,6 +1451,7 @@ fn completion_is_incomplete_while_the_platform_context_loads() {
             &host,
             &editor,
             V5LspCall::Completion {
+                filter_prefix: None,
                 locale: None,
                 uri: BODY_URI.into(),
                 position: unica_lsp_contract::protocol::V5LspPosition {
@@ -1457,7 +1464,10 @@ fn completion_is_incomplete_while_the_platform_context_loads() {
 
     let loaded_name = "PlatformReadyExample";
     let outcome = complete();
-    let V5LspOutcome::CompletionList { incomplete, items } = outcome else {
+    let V5LspOutcome::CompletionList {
+        incomplete, items, ..
+    } = outcome
+    else {
         panic!("expected a completion list, got {outcome:?}");
     };
     assert!(incomplete);
@@ -1478,7 +1488,10 @@ fn completion_is_incomplete_while_the_platform_context_loads() {
     );
 
     let outcome = complete();
-    let V5LspOutcome::CompletionList { incomplete, items } = outcome else {
+    let V5LspOutcome::CompletionList {
+        incomplete, items, ..
+    } = outcome
+    else {
         panic!("expected a completion list, got {outcome:?}");
     };
     assert!(!incomplete);
@@ -1543,6 +1556,7 @@ fn common_attribute_completion_respects_the_direction_of_source_dependencies() {
             &host,
             &editor,
             V5LspCall::Completion {
+                filter_prefix: None,
                 uri,
                 position: V5LspPosition {
                     line: 1,
@@ -1938,6 +1952,7 @@ fn expression_requests_infer_array_members_at_the_start_of_the_context_statement
         V5LspOutcome::CompletionList {
             incomplete: false,
             items,
+            ..
         } => items,
         other => panic!("expected a complete list: {other:?}"),
     };

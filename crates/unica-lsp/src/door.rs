@@ -760,14 +760,20 @@ pub fn call_daemon(
             let rev = unica_source_contract::read::module_text_revision(text.as_bytes());
             json!({"jsonrpc": "2.0", "id": id, "result": {"text": text, "rev": rev}})
         }
-        Ok(V5LspOutcome::CompletionList { incomplete, items }) => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {
+        Ok(V5LspOutcome::CompletionList {
+            incomplete,
+            items,
+            unfiltered_item_count,
+        }) => {
+            let mut result = json!({
                 "isIncomplete": incomplete,
                 "items": items.iter().filter(|item| snippet_support || item.kind != V5LspCompletionKind::Snippet).map(|item| completion_item_json(item, snippet_support)).collect::<Vec<_>>(),
-            },
-        }),
+            });
+            if let Some(count) = unfiltered_item_count {
+                result["unicaUnfilteredItemCount"] = json!(count);
+            }
+            json!({"jsonrpc": "2.0", "id": id, "result": result})
+        }
         Ok(V5LspOutcome::SignatureHelp { signature }) => {
             let result = signature.map(|signature| {
                 let signatures: Vec<_> = signature
@@ -1284,6 +1290,11 @@ pub fn position_call(method: &str, params: &Value) -> Option<V5LspCall> {
             uri,
             position,
             locale: None,
+            filter_prefix: params
+                .get("unicaFilterPrefix")
+                .and_then(Value::as_str)
+                .filter(|prefix| !prefix.is_empty() && prefix.len() <= 128)
+                .map(str::to_owned),
         }),
         "unica/expressionCompletion" | "unica/expressionHover" => {
             let context_line = u32::try_from(params.get("contextLine")?.as_u64()?).ok()?;

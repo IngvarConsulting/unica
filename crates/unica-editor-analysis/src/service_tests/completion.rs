@@ -22,6 +22,7 @@ impl LspCompletion for ScriptedCompletion {
     fn complete(
         &self,
         request: LspCompletionRequest<'_>,
+        filter_prefix: Option<&str>,
         _: &unica_work_control::cancellation::CancellationToken,
     ) -> Result<LspCompletionAnswer, V5LspFailure> {
         self.asked.lock().unwrap().push((
@@ -37,6 +38,7 @@ impl LspCompletion for ScriptedCompletion {
             .map_or(0, |at| at + 1);
         Ok(LspCompletionAnswer {
             completion: Some(Completion {
+                unfiltered_item_count: filter_prefix.map(|_| 2_500),
                 items: vec![
                     CompletionItem {
                         edit: None,
@@ -95,6 +97,7 @@ fn completion_at(
     host.call(
         session,
         V5LspCall::Completion {
+            filter_prefix: None,
             locale: None,
             uri: BODY_URI.into(),
             position: V5LspPosition { line, character },
@@ -105,7 +108,9 @@ fn completion_at(
 
 fn list(outcome: V5LspOutcome) -> (bool, Vec<V5LspCompletionItem>) {
     match outcome {
-        V5LspOutcome::CompletionList { incomplete, items } => (incomplete, items),
+        V5LspOutcome::CompletionList {
+            incomplete, items, ..
+        } => (incomplete, items),
         other => panic!("not a completion list: {other:?}"),
     }
 }
@@ -159,6 +164,36 @@ fn completion_asks_about_the_buffer_and_replaces_the_typed_name() {
             common_module: None,
         })
     );
+}
+
+/// rule: INV.LSP.PARTIAL-ANSWERS
+#[test]
+fn word_filtered_completion_requests_an_update_even_when_sources_are_ready() {
+    let workspace = workspace();
+    let (host, _) = service();
+    let session = open(&host, workspace.path(), "Work");
+    open_buffer(&host, &session, BODY_URI, "Су");
+    let answer = host.call(
+        &session,
+        V5LspCall::Completion {
+            uri: BODY_URI.into(),
+            position: V5LspPosition {
+                line: 0,
+                character: 2,
+            },
+            locale: None,
+            filter_prefix: Some("Су".into()),
+        },
+        &LspCallContext::for_test(soon()),
+    );
+    assert!(matches!(
+        answer,
+        V5LspOutcome::CompletionList {
+            incomplete: true,
+            unfiltered_item_count: Some(2_500),
+            ..
+        }
+    ));
 }
 
 /// rule: INV.LSP.PARTIAL-ANSWERS
@@ -219,6 +254,7 @@ fn a_cancelled_completion_gives_no_list() {
     let outcome = host.call(
         &session,
         V5LspCall::Completion {
+            filter_prefix: None,
             locale: None,
             uri: BODY_URI.into(),
             position: V5LspPosition {

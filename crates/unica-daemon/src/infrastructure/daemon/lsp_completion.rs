@@ -453,8 +453,9 @@ impl CompletionSources for SessionSources<'_> {
     fn common_module_recommendations(
         &self,
         names: &[String],
+        scope_size: usize,
     ) -> Vec<Option<CompletionRecommendation>> {
-        let Ok(reader) = self
+        let Ok(mut reader) = self
             .descriptors
             .completion_module_api_reader(&|| self.checkpoint())
         else {
@@ -473,7 +474,15 @@ impl CompletionSources for SessionSources<'_> {
         // on-reach: Подтверждённые сводки используются, остальные греются в фоне.
         // issue: #2236
         const INLINE_MODULE_APIS: usize = 32;
-        let cached_only = names.len() > INLINE_MODULE_APIS;
+        let cached_only = scope_size > INLINE_MODULE_APIS;
+        if names.len() > INLINE_MODULE_APIS
+            && reader
+                .prepare_registration_batch(&|| self.checkpoint())
+                .is_err()
+        {
+            self.missed.set(true);
+            return vec![None; names.len()];
+        }
         names
             .iter()
             .map(|name| {

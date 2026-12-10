@@ -216,6 +216,7 @@ pub trait CompletionSources {
     fn common_module_recommendations(
         &self,
         names: &[String],
+        _scope_size: usize,
     ) -> Vec<Option<CompletionRecommendation>> {
         vec![None; names.len()]
     }
@@ -275,6 +276,8 @@ const MAX_INFERENCE_DEPTH: usize = 4;
 #[derive(Default)]
 struct Items {
     items: Vec<CompletionItem>,
+    common_modules: std::ops::Range<usize>,
+    common_module_names: Vec<String>,
     seen: BTreeSet<String>,
     exact_name: Option<String>,
     platform_site: Option<CompletionSite>,
@@ -371,7 +374,23 @@ pub fn completion(
     offset: usize,
     sources: &dyn CompletionSources,
 ) -> Option<Completion> {
-    completion_in(&parse(text), offset, sources, Items::default())
+    completion_with_filter(text, offset, sources, None)
+}
+
+/// Complete with the optional prefix supplied by a client using strict fuzzy matching for broad lists.
+pub fn completion_with_filter(
+    text: &str,
+    offset: usize,
+    sources: &dyn CompletionSources,
+    filter_prefix: Option<&str>,
+) -> Option<Completion> {
+    completion_in(
+        &parse(text),
+        offset,
+        sources,
+        Items::default(),
+        filter_prefix,
+    )
 }
 
 fn completion_in(
@@ -379,6 +398,7 @@ fn completion_in(
     offset: usize,
     sources: &dyn CompletionSources,
     mut items: Items,
+    filter_prefix: Option<&str>,
 ) -> Option<Completion> {
     let site = parsed.completion_site(offset)?;
     let mut preferred_variables = BTreeSet::new();
@@ -409,6 +429,7 @@ fn completion_in(
             {
                 return Some(Completion {
                     items: Vec::new(),
+                    unfiltered_item_count: None,
                     replaces: site.prefix_range,
                 });
             }
@@ -498,6 +519,10 @@ fn completion_in(
         }
     }
     construct_completion::add_signs(parsed, offset, sources, &mut items);
+    let prefix = filter_prefix.filter(|prefix| {
+        parsed.source_text().get(site.prefix_range.start..offset) == Some(*prefix)
+    });
+    let unfiltered_item_count = finish_common_modules(&mut items, prefix, sources);
     if !preferred_variables.is_empty()
         && !items
             .items
@@ -517,6 +542,7 @@ fn completion_in(
     }
     Some(Completion {
         items: items.items,
+        unfiltered_item_count,
         replaces: site.prefix_range,
     })
 }
@@ -1464,7 +1490,7 @@ fn parsed_hover_candidate(
         platform_site,
         ..Items::default()
     };
-    let answer = completion_in(parsed, range.end, sources, items)?;
+    let answer = completion_in(parsed, range.end, sources, items, None)?;
     if answer.replaces != *range {
         return None;
     }
@@ -1815,6 +1841,82 @@ pub fn method_description(module_text: &str, method: &CompletionMethod) -> Optio
     .description
 }
 
+/// Filter after deduplication so a hidden module still shadows an equally named item.
+fn finish_common_modules(
+    items: &mut Items,
+    prefix: Option<&str>,
+    sources: &dyn CompletionSources,
+) -> Option<usize> {
+    if items.common_module_names.is_empty() || items.exact_name.is_some() || sources.cancelled() {
+        return None;
+    }
+    let before = items.items.len();
+    if let Some(prefix) = prefix.filter(|prefix| {
+        !prefix.is_empty() && prefix.len() <= 128 && prefix.chars().all(completion_filter_char)
+    }) {
+        // Both the broad-list matcher and recommendation ranking must remain
+        // active in the client even when a hidden module has a recommendation.
+        let plain =
+            |item: &CompletionItem| item.edit.is_none() && item.kind != CompletionKind::Snippet;
+        let broad = items.items.iter().filter(|item| plain(item)).count() > 2_000;
+        let ranked = items.items.iter().enumerate().any(|(index, item)| {
+            !items.common_modules.contains(&index)
+                && plain(item)
+                && item
+                    .recommendation
+                    .is_some_and(|recommendation| recommendation.group > 0)
+        });
+        if broad && ranked {
+            let prefix = prefix.to_lowercase();
+            let mut index = 0;
+            items.items.retain(|item| {
+                let keep = !items.common_modules.contains(&index)
+                    || may_match_completion(&prefix, &item.label);
+                index += 1;
+                keep
+            });
+            items.common_modules.end -= before - items.items.len();
+        }
+    }
+    let scope_size = items.common_module_names.len();
+    let narrowed = items.items.len() < before;
+    let modules = &mut items.items[items.common_modules.clone()];
+    // The full request also observes names shadowed in this scope. They
+    // count towards the provider threshold for synchronous API loads.
+    let names = if narrowed {
+        modules.iter().map(|item| item.label.clone()).collect()
+    } else {
+        std::mem::take(&mut items.common_module_names)
+    };
+    if !names.is_empty() {
+        let mut recommendations = names
+            .iter()
+            .zip(sources.common_module_recommendations(&names, scope_size));
+        for item in modules {
+            if let Some((_, recommendation)) =
+                recommendations.find(|(name, _)| **name == item.label)
+            {
+                item.recommendation = recommendation;
+            }
+        }
+    }
+    narrowed.then_some(before)
+}
+
+fn completion_filter_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | 'А'..='я' | 'Ё' | 'ё')
+}
+
+fn may_match_completion(prefix: &str, label: &str) -> bool {
+    if !label.chars().all(completion_filter_char) {
+        return true;
+    }
+    let mut letters = label.chars().flat_map(char::to_lowercase);
+    prefix
+        .chars()
+        .all(|wanted| letters.any(|letter| letter == wanted))
+}
+
 fn names_in_scope(
     parsed: &ParsedModule<'_>,
     offset: usize,
@@ -1931,30 +2033,26 @@ fn names_in_scope(
     if sources.cancelled() || items.exact_match_found() {
         return;
     }
-    let modules = sources
+    let names: Vec<_> = sources
         .metadata_names("CommonModule")
         .into_iter()
         .filter(|name| items.accepts(name))
-        .collect::<Vec<_>>();
-    let recommendations = if items.exact_name.is_some() {
-        vec![None; modules.len()]
-    } else {
-        sources.common_module_recommendations(&modules)
-    };
-    for (module, recommendation) in modules.into_iter().zip(recommendations) {
+        .collect();
+    let first_module = items.items.len();
+    for module in &names {
         if sources.cancelled() {
             return;
         }
-        items.add(CompletionItem {
-            label: module,
-            edit: None,
-            kind: CompletionKind::Module,
-            rank: 3,
-            detail: Some("Общий модуль".to_owned()),
-            method: None,
-            recommendation,
-        });
+        items.push(
+            module,
+            CompletionKind::Module,
+            3,
+            Some("Общий модуль".to_owned()),
+            None,
+        );
     }
+    items.common_modules = first_module..items.items.len();
+    items.common_module_names = names;
     if items.exact_match_found() {
         return;
     }

@@ -375,6 +375,14 @@ fn capabilities_follow_what_the_lsp_service_declares() {
     );
     let item = completion["result"]["items"][0].clone();
     assert_eq!(completion["result"]["isIncomplete"], true);
+    assert!(completion["result"]
+        .get("unicaUnfilteredItemCount")
+        .is_none());
+    let mut params = hover_params("file:///work/a.bsl");
+    params["unicaFilterPrefix"] = json!("Су");
+    let filtered = editor.request("textDocument/completion", params);
+    assert_eq!(filtered["result"]["unicaUnfilteredItemCount"], 2_500);
+
     assert_eq!(
         item,
         json!({
@@ -1271,7 +1279,12 @@ impl LspHost for HeldHost {
                     }],
                 };
             }
-            V5LspCall::Completion { uri, locale, .. } => {
+            V5LspCall::Completion {
+                uri,
+                locale,
+                filter_prefix,
+                ..
+            } => {
                 use unica_lsp_contract::protocol::{
                     V5LspCompletionRecommendation, V5LspLocale, V5LspTextEdit,
                 };
@@ -1348,6 +1361,10 @@ impl LspHost for HeldHost {
                 });
                 return V5LspOutcome::CompletionList {
                     incomplete: true,
+                    unfiltered_item_count: filter_prefix
+                        .as_deref()
+                        .filter(|prefix| *prefix == "Су")
+                        .map(|_| 2_500),
                     items,
                 };
             }

@@ -199,6 +199,8 @@ pub enum V5LspCall {
         position: V5LspPosition,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         locale: Option<V5LspLocale>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter_prefix: Option<String>,
     },
     /// Complete a separate expression in the scope at the start of a module line.
     #[serde(rename = "unica/expressionCompletion")]
@@ -675,11 +677,12 @@ pub enum V5LspOutcome {
     Locations {
         locations: Vec<V5LspLocation>,
     },
-    /// Элементы дополнения. `incomplete` — источник ещё не готов: редактор
-    /// переспросит на следующем вводе.
+    /// Редактор запрашивает список заново, пока источник готовится или отбор зависит от текущего слова.
     CompletionList {
         incomplete: bool,
         items: Vec<V5LspCompletionItem>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unfiltered_item_count: Option<usize>,
     },
     /// Сигнатура вызова у курсора; None означает, что вызов не разрешён.
     SignatureHelp {
