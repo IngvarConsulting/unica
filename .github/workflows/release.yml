@@ -171,7 +171,7 @@ jobs:
       # отдельно. Токен нужен сетевым проверкам: подменённые коммиты, известные
       # уязвимости действий.
       - if: ${{ !cancelled() }}
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         timeout-minutes: 5
         with:
           tool: zizmor@1.30.0
@@ -185,7 +185,7 @@ jobs:
       # Сбой загрузки не красит гейт: это отчёт, не проверка.
       - if: ${{ !cancelled() && hashFiles('.build/zizmor.sarif') != '' }}
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: .build/zizmor.sarif
           category: zizmor
@@ -195,7 +195,7 @@ jobs:
         uses: $/.github/actions/install-nextest
         timeout-minutes: 5
       - if: ${{ !cancelled() && steps.classify.outputs.rust_required == 'true' }}
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         timeout-minutes: 5
         with:
           tool: clippy-sarif@0.8.0,sarif-fmt@0.8.0
@@ -265,7 +265,7 @@ jobs:
       # потерять историю оповещений.
       - if: always() && hashFiles('.build/clippy.sarif') != ''
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: .build/clippy.sarif
           category: clippy-ubuntu-latest
@@ -632,7 +632,7 @@ jobs:
         if: matrix.target == 'win-x64'
         run: python -m unittest tests.ci.test_smoke_unica_bootstrap
       - if: matrix.target == 'win-x64'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           # package.json здесь нет: кэшу пакетов нечего хранить, а в релизном
@@ -1236,7 +1236,7 @@ jobs:
       # Джоба идёт только на теге и при перезапуске дописывает ассеты к уже
       # созданному релизу; переход на `gh release` — вместе с репетицией релиза.
       - name: Publish the release assets # zizmor: ignore[superfluous-actions] замена на gh release требует репетиции на теге
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           generate_release_notes: true
