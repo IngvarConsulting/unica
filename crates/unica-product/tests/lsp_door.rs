@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 #[path = "platform/daemon_teardown.rs"]
 mod daemon_teardown;
 
+#[path = "lsp_door/xdto.rs"]
+mod xdto;
+
 const RESPONSE_DEADLINE: Duration = Duration::from_secs(20);
 
 #[test]
