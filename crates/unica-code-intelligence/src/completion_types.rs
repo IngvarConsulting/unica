@@ -5,22 +5,48 @@ use unica_bsl_parser::{ExpressionFact, ExpressionValue, LiteralKind};
 
 #[derive(Default)]
 pub(super) struct Types<'a> {
-    values: BTreeMap<String, Option<TypedReceiver<'a>>>,
+    values: BTreeMap<String, Value<'a>>,
     unknown: bool,
+}
+
+enum Value<'a> {
+    Platform(TypedReceiver<'a>),
+    Xdto(XdtoType),
+    Named,
+}
+
+impl Value<'_> {
+    fn items(
+        self,
+        parsed: &ParsedModule<'_>,
+        offset: usize,
+        sources: &dyn CompletionSources,
+        items: &mut Items,
+    ) {
+        match self {
+            Self::Platform(receiver) => receiver.items(parsed, offset, sources, items),
+            Self::Xdto(ty) => completion_xdto::items(&ty, sources, items),
+            Self::Named => {}
+        }
+    }
 }
 
 impl<'a> Types<'a> {
     pub(super) fn has_members(&self) -> bool {
-        self.values.values().any(Option::is_some)
+        self.values
+            .values()
+            .any(|value| !matches!(value, Value::Named))
     }
 
     pub(super) fn supports_index(&self) -> bool {
         !self.unknown
             && !self.values.is_empty()
             && self.values.iter().all(|(name, receiver)| {
-                let name = receiver
-                    .as_ref()
-                    .map_or(name.as_str(), |r| r.ty.en.as_str());
+                let name = match receiver {
+                    Value::Platform(receiver) => receiver.ty.en.as_str(),
+                    Value::Named => name.as_str(),
+                    Value::Xdto(_) => return false,
+                };
                 [
                     ("Array", "Массив"),
                     ("FixedArray", "ФиксированныйМассив"),
@@ -47,19 +73,32 @@ impl<'a> Types<'a> {
 
     fn receiver(receiver: TypedReceiver<'a>) -> Self {
         Self {
-            values: BTreeMap::from([(receiver.type_name(), Some(receiver))]),
+            values: BTreeMap::from([(receiver.type_name(), Value::Platform(receiver))]),
+            unknown: false,
+        }
+    }
+
+    fn xdto(ty: XdtoType) -> Self {
+        let label = format!("{{{}}}{}", ty.key.namespace, ty.key.local);
+        Self {
+            values: BTreeMap::from([(label, Value::Xdto(ty))]),
             unknown: false,
         }
     }
 
     fn named(name: &str, sources: &'a dyn CompletionSources) -> Self {
+        if let Some(lookup) = completion_xdto::documented_type(name) {
+            return sources
+                .xdto_type(lookup)
+                .map_or_else(Self::unknown, Self::xdto);
+        }
         match sources
             .platform_catalog()
             .and_then(|catalog| catalog.type_by_name(name))
         {
             Some(ty) => Self::receiver(TypedReceiver { ty, owner: None }),
             None => Self {
-                values: BTreeMap::from([(name.to_owned(), None)]),
+                values: BTreeMap::from([(name.to_owned(), Value::Named)]),
                 unknown: false,
             },
         }
@@ -101,14 +140,13 @@ impl<'a> Types<'a> {
     ) {
         let count = self.values.len();
         if count == 1 && !self.unknown {
-            if let Some(receiver) = self.values.into_values().flatten().next() {
+            if let Some(receiver) = self.values.into_values().next() {
                 receiver.items(parsed, offset, sources, items);
             }
             return;
         }
         let mut candidates: BTreeMap<String, (CompletionItem, Vec<String>)> = BTreeMap::new();
         for (name, receiver) in self.values {
-            let Some(receiver) = receiver else { continue };
             let mut members = Items {
                 exact_name: items.exact_name.clone(),
                 ..Items::default()
@@ -199,7 +237,7 @@ impl<'a> Inference<'_, '_, 'a> {
         let collections = self.expression(collection, depth);
         result.unknown = collections.unknown;
         for receiver in collections.values.into_values() {
-            let Some(receiver) = receiver else {
+            let Value::Platform(receiver) = receiver else {
                 result.unknown = true;
                 continue;
             };
@@ -231,6 +269,12 @@ impl<'a> Inference<'_, '_, 'a> {
         let Some((root, tail)) = chain.split_first() else {
             return Types::unknown();
         };
+        if let Some(key) = completion_xdto::created_type(self.parsed, offset, chain, depth) {
+            let Some(ty) = self.sources.xdto_type(XdtoTypeLookup::Expanded(&key)) else {
+                return Types::unknown();
+            };
+            return self.follow(Types::xdto(ty), chain[1].indices.len(), &chain[2..]);
+        }
         let base = if root.call {
             find_method(&self.parsed.editor_symbols(), &root.name, false)
                 .filter(|m| m.kind == EditorSymbolKind::Function)
@@ -266,22 +310,7 @@ impl<'a> Inference<'_, '_, 'a> {
         };
         let mut result = Types::default();
         if let Some(base) = base {
-            if tail.is_empty() && root.indices.is_empty() {
-                return base;
-            }
-            result.unknown = base.unknown;
-            for member in base.values.into_values() {
-                let receiver = self.sources.platform_catalog().and_then(|catalog| {
-                    let mut receiver = member?.indexed(catalog, root.indices.len())?;
-                    for part in tail {
-                        receiver = receiver
-                            .follow(catalog, &part.name, part.call, self.sources)?
-                            .indexed(catalog, part.indices.len())?;
-                    }
-                    Some(receiver)
-                });
-                result.extend(receiver.map_or_else(Types::unknown, Types::receiver));
-            }
+            result = self.follow(base, root.indices.len(), tail);
         } else if let Some(receiver) = typed_chain(self.parsed, offset, chain, self.sources, depth)
         {
             return Types::receiver(receiver);
@@ -297,6 +326,35 @@ impl<'a> Inference<'_, '_, 'a> {
                 result.unknown = unknown;
                 return result;
             }
+        }
+        result
+    }
+
+    fn follow(&self, base: Types<'a>, indices: usize, tail: &[ReceiverSegment]) -> Types<'a> {
+        if tail.is_empty() && indices == 0 {
+            return base;
+        }
+        let mut result = Types {
+            unknown: base.unknown,
+            ..Types::default()
+        };
+        for member in base.values.into_values() {
+            let resolved = match member {
+                Value::Platform(receiver) => self.sources.platform_catalog().and_then(|catalog| {
+                    let mut receiver = receiver.indexed(catalog, indices)?;
+                    for part in tail {
+                        receiver = receiver
+                            .follow(catalog, &part.name, part.call, self.sources)?
+                            .indexed(catalog, part.indices.len())?;
+                    }
+                    Some(Types::receiver(receiver))
+                }),
+                Value::Xdto(ty) if indices == 0 => {
+                    completion_xdto::follow(ty, tail, self.sources).map(Types::xdto)
+                }
+                _ => None,
+            };
+            result.extend(resolved.unwrap_or_else(Types::unknown));
         }
         result
     }

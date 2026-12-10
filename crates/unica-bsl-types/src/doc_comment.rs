@@ -147,6 +147,16 @@ fn entry(line: &str) -> Option<(String, &str)> {
     is_identifier(name).then(|| (name.to_string(), rest))
 }
 
+/// Splits an explicitly typed variable comment of the form `Type - description`.
+pub fn variable_type_and_description(comment: &str) -> Option<(&str, &str)> {
+    let (ty, description) = comment.split_once(" - ")?;
+    if ty.contains('\n') {
+        return None;
+    }
+    type_list(ty)?;
+    Some((ty.trim(), description))
+}
+
 /// Типы и описание записи: типы — первая часть до « - », если она читается
 /// типами; иначе типов нет, а вся часть — описание.
 fn types_and_description(rest: &str) -> (Vec<String>, String, String) {

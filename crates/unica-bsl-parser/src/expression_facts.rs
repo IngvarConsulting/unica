@@ -22,6 +22,32 @@ pub enum ExpressionValue {
     Unknown,
 }
 
+/// A positional operand with its statically written string, if any.
+#[derive(Debug)]
+pub struct CallArgument {
+    pub expression: ExpressionFact,
+    pub string: Option<String>,
+}
+
+fn call_argument(node: SyntaxNode) -> CallArgument {
+    let mut tokens = node
+        .descendants_with_tokens()
+        .filter_map(|part| part.into_token())
+        .filter(|token| !token.kind().is_trivia());
+    let string = match (tokens.next(), tokens.next()) {
+        (Some(token), None) if token.kind() == K::STRING => token
+            .text()
+            .strip_prefix('"')
+            .and_then(|text| text.strip_suffix('"'))
+            .map(|text| text.replace("\"\"", "\"")),
+        _ => None,
+    };
+    CallArgument {
+        expression: expression(node),
+        string,
+    }
+}
+
 fn child(node: &SyntaxNode, kind: K) -> Option<SyntaxNode> {
     node.children().find(|n| n.kind() == kind)
 }
@@ -271,6 +297,50 @@ impl Flow<'_> {
 }
 
 impl ParsedModule<'_> {
+    /// Arguments of a qualified call beginning at the exact receiver offset.
+    pub fn qualified_call_arguments(
+        &self,
+        offset: usize,
+        qualifier: &str,
+        method: &str,
+    ) -> Option<Vec<CallArgument>> {
+        let root = self.parsed.syntax_node();
+        let start = u32::try_from(offset).ok()?.into();
+        let token = root
+            .token_at_offset(start)
+            .find(|t| t.text_range().start() == start)?;
+        let call = token
+            .parent()?
+            .ancestors()
+            .take_while(|node| node.text_range().start() == start)
+            .filter(|node| node.kind() == K::CALL_EXPR)
+            .find(|node| {
+                node.first_child()
+                    .and_then(|callee| crate::editor::callee(&callee))
+                    .is_some_and(|(owner, name)| {
+                        owner.is_some_and(|owner| same_name(&owner, qualifier))
+                            && same_name(name.text(), method)
+                    })
+            })?;
+        let args = child(&call, K::ARG_LIST)?;
+        if args
+            .last_token()
+            .is_none_or(|token| token.kind() != K::R_PAREN)
+        {
+            return None;
+        }
+        let values: Vec<_> = args
+            .children()
+            .filter(|n| n.kind() == K::EXPR)
+            .map(call_argument)
+            .collect();
+        let commas = args
+            .children_with_tokens()
+            .filter(|part| part.kind() == K::COMMA)
+            .count();
+        (values.len() == commas + 1).then_some(values)
+    }
+
     /// Alternatives before the cursor, stopping at the containing method's boundary.
     pub fn reaching_values(&self, offset: usize, variable: &str) -> Vec<Option<ExpressionFact>> {
         let root = self

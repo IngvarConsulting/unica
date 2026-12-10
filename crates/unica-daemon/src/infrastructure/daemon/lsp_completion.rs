@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 use unica_address::address::QualifiedAddress;
 use unica_address::source_target::MetadataAddress;
 use unica_code_intelligence::completion::{
-    CompletionSources, FormTableRow, ModuleOwner, ObjectMembers, PlatformCompletion, PlatformMember,
+    CompletionSources, FormTableRow, ModuleOwner, ObjectMembers, PlatformCompletion,
+    PlatformMember, XdtoType, XdtoTypeLookup,
 };
 use unica_execution_contract::view_error::ViewError;
 use unica_work_control::cancellation::CancellationToken;
@@ -542,6 +543,31 @@ impl CompletionSources for SessionSources<'_> {
             self.missed.set(true);
             None
         })
+    }
+
+    fn xdto_type(&self, lookup: XdtoTypeLookup<'_>) -> Option<XdtoType> {
+        let names = self.metadata_names("XDTOPackage");
+        let (package, namespace, local) = match lookup {
+            XdtoTypeLookup::Expanded(key) => {
+                (None, Some(key.namespace.as_str()), key.local.as_str())
+            }
+            XdtoTypeLookup::Package { package, local } => (Some(package), None, local),
+        };
+        let mut matching = names
+            .iter()
+            .filter(|name| {
+                package.is_none_or(|package| {
+                    name.eq_ignore_ascii_case(package)
+                        || name.to_lowercase() == package.to_lowercase()
+                })
+            })
+            .filter_map(|name| {
+                self.read_registered("XDTOPackage", name, |source, target| {
+                    source.xdto_completion_type(target, namespace, local, &mut || self.checkpoint())
+                })
+            });
+        let ty = matching.next()?;
+        matching.next().is_none().then_some(ty)
     }
 
     fn object_members(&self, kind: &str, name: &str) -> Option<ObjectMembers> {

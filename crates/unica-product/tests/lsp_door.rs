@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 #[path = "platform/daemon_teardown.rs"]
 mod daemon_teardown;
 
+#[path = "lsp_door/xdto.rs"]
+mod xdto;
+
 const RESPONSE_DEADLINE: Duration = Duration::from_secs(20);
 
 #[test]
@@ -51,6 +54,7 @@ fn signature_help_shows_the_next_parameter_description() {
     assert_eq!(lsp.wait(), Some(0));
 }
 
+/// rule: INV.LSP.ERROR-CODES
 #[test]
 fn a_killed_lsp_client_leaves_the_same_daemon_serving_mcp_and_a_new_editor() {
     let workspace = catalog_workspace();
@@ -77,6 +81,14 @@ fn a_killed_lsp_client_leaves_the_same_daemon_serving_mcp_and_a_new_editor() {
     }));
     // The editor's process dies with its session open and a request sent.
     editor.kill();
+    // A reply may already be buffered before the kill. The disconnected
+    // transport itself ends at EOF without a terminal failure response.
+    while let Some(reply) = editor.lsp_read_until_eof() {
+        assert!(!matches!(
+            reply["error"]["code"].as_i64(),
+            Some(10007 | 10008)
+        ));
+    }
 
     // `unica mcp` is the same MCP as a bare `unica`: tooling starts it so.
     let mut mcp = Frontend::start(workspace.path(), &state, &["mcp"]);
@@ -449,7 +461,90 @@ fn hover_on_literals_is_empty_and_local_call_keeps_its_documentation() {
     assert_eq!(lsp.wait(), Some(0));
 }
 
+#[test]
+fn completion_resolve_reads_local_bsldoc_from_the_current_buffer() {
+    for formats in [json!(["markdown", "plaintext"]), json!(["plaintext"])] {
+        let workspace = catalog_workspace();
+        let source = concat!(
+            "// Original description.\n",
+            "//\n",
+            "// Returns:\n",
+            "//   String - The greeting.\n",
+            "Function Greeting(Name, Prefix = \"Hello\")\n",
+            "    Return Prefix + Name;\n",
+            "EndFunction\n",
+            "Procedure Example()\n",
+            "    Greet\n",
+            "EndProcedure\n",
+        );
+        let mut params = initialize_params(workspace.path());
+        params["capabilities"]["textDocument"]["completion"]["completionItem"] = json!({
+            "documentationFormat": formats,
+            "resolveSupport": {"properties": ["detail", "documentation"]},
+            "snippetSupport": true,
+        });
+        let (_teardown, mut lsp, uri) =
+            open_catalog_module_with_params(workspace.path(), source, params);
+        for (id, description, return_type) in [
+            (2, "Original description.", "String"),
+            (4, "Updated description.", "Number"),
+        ] {
+            if id == 4 {
+                let updated = source
+                    .replace("Original description.", description)
+                    .replace("String - The greeting.", "Number - The greeting code.");
+                lsp.lsp_send(json!({
+                    "jsonrpc": "2.0", "method": "textDocument/didChange",
+                    "params": {
+                        "textDocument": {"uri": uri, "version": 2},
+                        "contentChanges": [{"text": updated}],
+                    },
+                }));
+            }
+            let completion = lsp.lsp_request(
+                id,
+                "textDocument/completion",
+                json!({
+                    "textDocument": {"uri": uri},
+                    "position": {"line": 8, "character": 9},
+                }),
+            );
+            let item = completion["result"]["items"]
+                .as_array()
+                .and_then(|items| items.iter().find(|item| item["label"] == "Greeting"))
+                .unwrap_or_else(|| panic!("missing Greeting: {completion}"));
+            assert!(item["data"].is_object() && item["textEdit"].is_object());
+            let response = lsp.lsp_request(id + 1, "completionItem/resolve", item.clone());
+            let resolved = &response["result"];
+            let detail = resolved["detail"].as_str().unwrap_or_default();
+            assert!(
+                detail.starts_with("Greeting(Name, Prefix = \"Hello\")"),
+                "{response}"
+            );
+            assert!(detail.ends_with(&format!(" → {return_type}")), "{response}");
+            let documentation = resolved["documentation"]["value"]
+                .as_str()
+                .unwrap_or_default();
+            assert!(documentation.contains(description), "{response}");
+            for field in ["kind", "data", "textEdit", "insertTextFormat"] {
+                assert_eq!(resolved[field], item[field], "{field}");
+            }
+        }
+        lsp.lsp_request(6, "shutdown", Value::Null);
+        lsp.lsp_send(json!({"jsonrpc": "2.0", "method": "exit"}));
+        assert_eq!(lsp.wait(), Some(0));
+    }
+}
+
 fn open_catalog_module(workspace: &Path, source: &str) -> (Teardown, Frontend, &'static str) {
+    open_catalog_module_with_params(workspace, source, initialize_params(workspace))
+}
+
+fn open_catalog_module_with_params(
+    workspace: &Path,
+    source: &str,
+    params: Value,
+) -> (Teardown, Frontend, &'static str) {
     let module = workspace.join("src/Catalogs/Items/Ext/ObjectModule.bsl");
     std::fs::create_dir_all(module.parent().unwrap()).unwrap();
     std::fs::write(module, "").unwrap();
@@ -457,7 +552,7 @@ fn open_catalog_module(workspace: &Path, source: &str) -> (Teardown, Frontend, &
     std::fs::create_dir_all(&state).unwrap();
     let teardown = Teardown(state.clone());
     let mut lsp = Frontend::start(workspace, &state, &["lsp"]);
-    let response = lsp.lsp_request(1, "initialize", initialize_params(workspace));
+    let response = lsp.lsp_request(1, "initialize", params);
     assert!(response["result"]["capabilities"].is_object(), "{response}");
     lsp.lsp_send(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
     let uri = "unica://work/main/Catalog.Items.Module.Object.Body";
@@ -1914,13 +2009,16 @@ impl Frontend {
     }
 
     fn lsp_read(&mut self) -> Value {
+        self.lsp_read_until_eof().expect("unica lsp exited")
+    }
+
+    fn lsp_read_until_eof(&mut self) -> Option<Value> {
         let mut length = None;
         loop {
             let mut line = String::new();
-            assert!(
-                self.stdout.read_line(&mut line).unwrap() > 0,
-                "unica lsp exited"
-            );
+            if self.stdout.read_line(&mut line).unwrap() == 0 || !line.ends_with('\n') {
+                return None;
+            }
             let line = line.trim_end();
             if line.is_empty() {
                 break;
@@ -1930,8 +2028,11 @@ impl Frontend {
             }
         }
         let mut body = vec![0; length.expect("Content-Length header")];
-        self.stdout.read_exact(&mut body).unwrap();
-        serde_json::from_slice(&body).unwrap()
+        match self.stdout.read_exact(&mut body) {
+            Ok(()) => Some(serde_json::from_slice(&body).unwrap()),
+            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => None,
+            Err(error) => panic!("{error}"),
+        }
     }
 
     fn mcp_send(&mut self, message: Value) {
