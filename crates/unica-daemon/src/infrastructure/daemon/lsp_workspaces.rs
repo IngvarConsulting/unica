@@ -1268,7 +1268,7 @@ impl LspCompletion for ProductCompletion {
             Some(common) => sources.common_module_text(common)?,
             None => sources
                 .view
-                .module_text(&QualifiedAddress::parse(module.module()).ok()?)
+                .editor_module_text(&QualifiedAddress::parse(module.module()).ok()?)
                 .ok()?,
         };
         let docs = unica_code_intelligence::completion::method_documentation(
