@@ -390,8 +390,7 @@ impl ParsedModule<'_> {
 
     /// Collection expression for the innermost enclosing loop that binds this name.
     pub fn loop_value(&self, offset: usize, variable: &str) -> Option<ExpressionFact> {
-        self.enclosing_method(offset)?
-            .descendants()
+        self.scope_statements(offset)
             .filter(|n| n.kind() == K::FOR_EACH_STMT)
             .filter(|n| {
                 n.children_with_tokens()

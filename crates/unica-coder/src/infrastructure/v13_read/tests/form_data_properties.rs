@@ -51,7 +51,7 @@ fn completion_rows_use_the_attribute_bound_to_each_table() {
 
     let fixture = fixture(
         r#"<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core"
-        xmlns:md="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:cfg="urn:foreign" xmlns:core="http://v8.1c.ru/8.1/data/core" version="2.20">
+        xmlns:md="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:cfg="urn:foreign" xmlns:core="http://v8.1c.ru/8.1/data/core" xmlns:xs="http://www.w3.org/2001/XMLSchema" version="2.20">
       <ChildItems>
         <Table name="Hierarchy" id="1"><DataPath>Tree</DataPath></Table>
         <Table name="Grid" id="2"><DataPath>Doc.Lines</DataPath></Table>
@@ -65,7 +65,7 @@ fn completion_rows_use_the_attribute_bound_to_each_table() {
         <Table name="Damaged" id="8"><DataPath>DamagedTree</DataPath></Table>
       </ChildItems>
       <Attributes>
-        <Attribute name="Tree" id="1"><Type><v8:Type>core:ValueTree</v8:Type></Type><Columns><Column name="Depth" id="1"/></Columns></Attribute>
+        <Attribute name="Tree" id="1"><Type><v8:Type>core:ValueTree</v8:Type></Type><Columns><Column name="Depth" id="1"><Type><v8:Type>xs:boolean</v8:Type></Type></Column></Columns></Attribute>
         <Attribute name="Doc" id="2"><Type><v8:Type>md:DocumentObject.Orders</v8:Type></Type></Attribute>
         <Attribute name="Records" id="3"><Type><v8:Type>md:InformationRegisterRecordSet.Prices</v8:Type></Type></Attribute>
         <Attribute name="Other" id="4"><Type><v8:Type>cfg:DocumentObject.Orders</v8:Type></Type></Attribute>
@@ -83,7 +83,10 @@ fn completion_rows_use_the_attribute_bound_to_each_table() {
     let row = |name| authority.completion_row_source(&module, name).unwrap();
     assert_eq!(
         row("hierarchy"),
-        Some(FormRowSource::Tree(vec!["Depth".to_owned()]))
+        Some(FormRowSource::Tree(vec![(
+            "Depth".to_owned(),
+            Some("Boolean".to_owned())
+        )]))
     );
     assert!(
         matches!(row("Grid"), Some(FormRowSource::TabularSection { owner, name }) if owner.as_str() == "Document.Orders" && name == "Lines")

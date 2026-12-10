@@ -15,6 +15,37 @@ pub(super) fn collection_items(name: &str, sources: &dyn CompletionSources, item
     }
 }
 
+pub(super) fn current_module_type(
+    sources: &dyn CompletionSources,
+) -> Option<(&PlatformType, String)> {
+    let role = sources.caller_role()?;
+    let owner = match role {
+        super::ModuleRole::Manager => sources.caller_manager_owner()?,
+        super::ModuleRole::Object => sources.module_owner()?,
+        _ => return None,
+    };
+    let catalog = sources.platform_catalog()?;
+    let collection = collection_type(
+        catalog,
+        super::metadata_collection_names(&owner.kind)?.first()?,
+    )?;
+    let manager = manager_template(catalog, collection)?;
+    let ty = if role == super::ModuleRole::Manager {
+        manager
+    } else {
+        let prefix = manager.en.split_once(".<")?.0.strip_suffix("Manager")?;
+        let object_prefix = format!("{prefix}Object");
+        catalog.types.iter().find(|ty| {
+            template_family(ty) == template_family(manager)
+                && ty
+                    .en
+                    .split_once(".<")
+                    .is_some_and(|(prefix, _)| prefix == object_prefix)
+        })?
+    };
+    Some((ty, owner.name))
+}
+
 fn collection_type<'a>(catalog: &'a PlatformCatalog, name: &str) -> Option<&'a PlatformType> {
     platform_member_type(
         catalog,
@@ -71,7 +102,13 @@ impl<'a> TypedReceiver<'a> {
     /// that also support positional lookup. Maps and structures index by key.
     pub(super) fn indexed(mut self, catalog: &'a PlatformCatalog, count: usize) -> Option<Self> {
         for _ in 0..count {
-            if !matches!(self.ty.en.as_str(), "ValueTable" | "ValueTreeRowCollection") {
+            if !matches!(
+                self.ty.en.as_str(),
+                "ValueTable"
+                    | "ValueTreeRowCollection"
+                    | "ValueList"
+                    | "ValueTableColumnCollection"
+            ) {
                 return None;
             }
             let [element] = self.ty.collection_element.as_slice() else {
@@ -170,7 +207,7 @@ impl<'a> TypedReceiver<'a> {
         let applied_name = self.owner.as_ref().map(|(_, name)| name.as_str());
         if let Some((kind, object)) = self.owner.as_ref().filter(|_| shows_object_fields(self.ty)) {
             if let Some(members) = super::owner_fields(sources, kind, object) {
-                super::object_items(&members, 2, items);
+                super::object_items(&members, 2, sources.display_language(), items);
             }
         }
         if let Some(text) = self.catalog_manager_text(sources) {

@@ -52,7 +52,7 @@ fn factory_method(
         return None;
     };
     if factory.call
-        || factory.indices != 0
+        || !factory.indices.is_empty()
         || !method.call
         || !(same_name(&factory.name, "ФабрикаXDTO") || same_name(&factory.name, "XDTOFactory"))
         || !(same_name(&method.name, ru) || same_name(&method.name, en))
@@ -70,7 +70,7 @@ fn type_key(parsed: &ParsedModule<'_>, fact: &ExpressionFact, depth: usize) -> O
         return None;
     };
     if let [variable] = chain.as_slice() {
-        if variable.call || variable.indices != 0 {
+        if variable.call || !variable.indices.is_empty() {
             return None;
         }
         let values = parsed.reaching_values(fact.offset, &variable.name);
@@ -90,7 +90,7 @@ fn type_key(parsed: &ParsedModule<'_>, fact: &ExpressionFact, depth: usize) -> O
     let [_, method] = chain.as_slice() else {
         return None;
     };
-    if method.indices != 0 {
+    if !method.indices.is_empty() {
         return None;
     }
     let args = factory_method(parsed, fact.offset, chain, "Тип", "Type")?;
@@ -131,7 +131,7 @@ pub(super) fn follow(
     sources: &dyn CompletionSources,
 ) -> Option<XdtoType> {
     for segment in tail {
-        if segment.call || segment.indices != 0 || sources.cancelled() {
+        if segment.call || !segment.indices.is_empty() || sources.cancelled() {
             return None;
         }
         let property = ty

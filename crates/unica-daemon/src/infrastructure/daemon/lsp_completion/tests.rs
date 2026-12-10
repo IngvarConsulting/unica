@@ -7,6 +7,7 @@ fn an_object_descriptor_gives_its_attributes_and_sections_with_columns() {
         object_members(descriptor.as_bytes()),
         Some(ObjectMembers {
             attribute_types: Default::default(),
+            tabular_column_types: Default::default(),
             attributes: vec!["Article".to_owned()],
             tabular_sections: vec![("Barcodes".to_owned(), vec!["Barcode".to_owned()])],
         })

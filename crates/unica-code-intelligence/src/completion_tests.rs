@@ -7,6 +7,7 @@ struct FixtureSources {
     language: Option<ScriptVariant>,
     stale: bool,
     form: bool,
+    role: Option<ModuleRole>,
 }
 
 impl CompletionSources for FixtureSources {
@@ -131,18 +132,46 @@ EndFunction",
         if let Some(attribute) = attribute {
             return Some(ObjectMembers {
                 attribute_types: Default::default(),
+                tabular_column_types: Default::default(),
                 attributes: vec![attribute.to_owned()],
                 tabular_sections: Vec::new(),
             });
         }
         (kind == "Catalog" && name == "Номенклатура").then(|| ObjectMembers {
             attribute_types: Default::default(),
+            tabular_column_types: Default::default(),
             attributes: vec!["Артикул".to_owned()],
             tabular_sections: vec![(
                 "Штрихкоды".to_owned(),
                 vec!["Штрихкод".to_owned(), "Упаковка".to_owned()],
             )],
         })
+    }
+
+    fn form_table_row(&self, table: &str) -> Option<FormTableRow> {
+        let type_name = match table {
+            "Tree" => "FormDataTreeItem",
+            "Grid" => "FormDataCollectionItem",
+            _ => return None,
+        };
+        self.form.then(|| FormTableRow {
+            type_name,
+            fields: vec![FormRowField {
+                name: "Caption".into(),
+                alias: None,
+                type_name: Some("String".into()),
+            }],
+        })
+    }
+
+    fn caller_role(&self) -> Option<ModuleRole> {
+        self.role
+    }
+
+    fn caller_manager_owner(&self) -> Option<ModuleOwner> {
+        (self.role == Some(ModuleRole::Manager))
+            .then(|| self.module_owner())
+            .flatten()
     }
 
     fn module_owner(&self) -> Option<ModuleOwner> {
@@ -190,6 +219,7 @@ fn sources() -> FixtureSources {
         language: None,
         stale: false,
         form: false,
+        role: None,
     }
 }
 
@@ -359,6 +389,51 @@ fn completion_offers_scope_names_metadata_and_object_members() {
 }
 
 #[test]
+fn typed_current_data_fields_keep_platform_row_methods() {
+    let row = |name: &str, method: &str| PlatformType {
+        description: None,
+        id: name.into(),
+        ru: String::new(),
+        en: name.into(),
+        methods: vec![unica_bsl_types::Method {
+            ru: String::new(),
+            en: method.into(),
+            description: None,
+            variants: Vec::new(),
+            contexts: Vec::new(),
+            server_call: false,
+        }],
+        constructors: Vec::new(),
+        events: Vec::new(),
+        properties: Vec::new(),
+        enum_values: Vec::new(),
+        collection_element: Vec::new(),
+        contexts: Vec::new(),
+    };
+    let mut source = sources();
+    source.form = true;
+    source.catalog = Some(PlatformCatalog {
+        platform: "fixture".into(),
+        generator: 0,
+        types: vec![
+            row("FormDataCollectionItem", "GetID"),
+            row("FormDataTreeItem", "GetParent"),
+        ],
+    });
+    for (table, method) in [("Grid", "GetID"), ("Tree", "GetParent")] {
+        let text = format!("Print(Items.{table}.CurrentData.Caption);");
+        let result = completion(&text, after(&text, "CurrentData."), &source).unwrap();
+        assert!(labels(&result).contains(&method));
+        let field = result
+            .items
+            .iter()
+            .find(|item| item.label == "Caption")
+            .unwrap();
+        assert_eq!(field.detail.as_deref(), Some("String"));
+    }
+}
+
+#[test]
 fn a_form_module_reaches_its_object_as_object_not_as_its_own_names() {
     let sources = FixtureSources {
         form: true,
@@ -506,6 +581,73 @@ fn hover_shows_only_the_resolved_variable_declarations_comment() {
 }
 
 #[test]
+fn hover_resolves_an_enumeration_root_and_its_value_separately() {
+    let mut sources = sources();
+    sources.catalog = Some(
+        serde_json::from_value(serde_json::json!({
+            "platform": "fixture", "generator": 0, "types": [{
+                "id": "TextEncoding", "ru": "КодировкаТекста", "en": "TextEncoding",
+                "description": "Кодировки текстовых данных.",
+                "properties": [{
+                    "ru": "UTF8", "en": "UTF8", "description": "Кодировка UTF-8.",
+                    "types": [{"ty": {"Context": "TextEncoding"}, "element": null}],
+                    "read_only": true, "contexts": []
+                }],
+                "enum_values": ["UTF8"], "methods": [], "events": [], "constructors": [],
+                "collection_element": [], "contexts": ["Server"]
+            }]
+        }))
+        .unwrap(),
+    );
+
+    let text = "Процедура П()\n#Если ТонкийКлиент Тогда\n    Результат = КодировкаТекста.UTF8;\n#КонецЕсли\nКонецПроцедуры";
+    let completion = completion(text, after(text, "КодировкаТекста."), &sources).unwrap();
+    assert!(!labels(&completion).contains(&"UTF8"));
+
+    let root = text.find("КодировкаТекста").unwrap();
+    let (subject, range) = hover_subject(text, root + "Ко".len(), &sources).unwrap();
+    assert_eq!(&text[range], "КодировкаТекста");
+    let HoverSubject::Method { doc, owner } = subject else {
+        panic!("expected documentation for the enumeration root");
+    };
+    assert_eq!(
+        doc.detail.as_deref(),
+        Some("КодировкаТекста: КодировкаТекста")
+    );
+    assert_eq!(
+        doc.description.as_deref(),
+        Some("Кодировки текстовых данных.")
+    );
+    assert_eq!(owner.as_deref(), Some("Глобальный контекст"));
+
+    let (subject, range) = hover_subject(text, after(text, "UTF"), &sources).unwrap();
+    assert_eq!(&text[range], "UTF8");
+    let HoverSubject::Candidate(item) = subject else {
+        panic!("expected a platform property for the enumeration value");
+    };
+    let method = item.method.as_ref().unwrap();
+    let doc = platform_documentation(
+        sources.platform_catalog(),
+        sources.platform_members(),
+        method.platform_owner.as_deref().unwrap(),
+        &method.name,
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(doc.description.as_deref(), Some("Кодировка UTF-8."));
+
+    let text =
+        "Процедура П(КодировкаТекста)\n    Результат = КодировкаТекста.UTF8;\nКонецПроцедуры";
+    let root = text.rfind("КодировкаТекста").unwrap();
+    let (subject, range) = hover_subject(text, root + "Ко".len(), &sources).unwrap();
+    assert_eq!(&text[range], "КодировкаТекста");
+    assert!(
+        matches!(subject, HoverSubject::Candidate(item) if item.kind == CompletionKind::Variable)
+    );
+}
+
+#[test]
 fn hover_uses_documented_result_of_a_local_function_after_assignment() {
     let text = r#"// Параметры:
 //   Заказ - Структура - Заказ для печати.
@@ -578,6 +720,7 @@ fn platform_constructor_and_call_chains_use_catalog_types() {
         server_call: false,
     };
     let ty = |name: &str, id: &str, methods| PlatformType {
+        description: None,
         id: id.into(),
         ru: name.into(),
         en: String::new(),
@@ -1051,6 +1194,7 @@ fn constructor_signature_help_preserves_bilingual_overloads_and_selects_by_argum
         platform: "fixture".into(),
         generator: 0,
         types: vec![PlatformType {
+            description: None,
             id: "structure".into(),
             ru: "Структура".into(),
             en: "Structure".into(),
@@ -1152,6 +1296,7 @@ fn english_keyword_hover_uses_the_short_language_help() {
 fn constructor_completion_filters_known_contexts_and_keeps_unknown_ones() {
     use unica_bsl_types::{Context, Signature};
     let constructor = |id: &str, ru: &str, en: &str, contexts| PlatformType {
+        description: None,
         id: id.into(),
         ru: ru.into(),
         en: en.into(),
@@ -1217,7 +1362,7 @@ fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
         ru: ru.to_owned(),
         en: en.to_owned(),
         types: vec![link(id)],
-        read_only: true,
+        access: Some(unica_bsl_types::PropertyAccess::ReadOnly),
         contexts: vec![],
     };
     let method = |ru: &str, en: &str, id: &str| Method {
@@ -1233,6 +1378,7 @@ fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
         server_call: false,
     };
     let ty = |id: &str, en: &str, properties, methods| PlatformType {
+        description: None,
         id: id.to_owned(),
         ru: String::new(),
         en: en.to_owned(),
@@ -1264,6 +1410,7 @@ fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
                 vec![],
                 vec![
                     method("НайтиПоКоду", "FindByCode", "catalog/ref"),
+                    method("НайтиПоНаименованию", "FindByDescription", "catalog/ref"),
                     method("СоздатьЭлемент", "CreateItem", "catalog/object"),
                 ],
             ),
@@ -1376,6 +1523,7 @@ fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
         .find(|method| method.en == "Write")
         .unwrap()
         .description = Some("Записывает объект.".into());
+
     object
         .properties
         .iter_mut()
@@ -1383,6 +1531,55 @@ fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
         .unwrap()
         .description = Some("Пометка удаления объекта.".into());
     catalog.types.sort_by(|left, right| left.id.cmp(&right.id));
+
+    let scope = "Процедура Тест()\n\t";
+    for (role, expected, missing) in [
+        (
+            ModuleRole::Manager,
+            vec!["НайтиПоКоду", "НайтиПоНаименованию", "СоздатьЭлемент"],
+            vec!["Записать"],
+        ),
+        (ModuleRole::Object, vec!["Записать"], vec!["НайтиПоКоду"]),
+        (
+            ModuleRole::Common,
+            vec![],
+            vec!["НайтиПоКоду", "СоздатьЭлемент", "Записать"],
+        ),
+    ] {
+        let mut scoped = self::sources();
+        scoped.role = Some(role);
+        scoped.catalog = Some(catalog.clone());
+        let result = completion(scope, scope.len(), &scoped).unwrap();
+        for name in expected {
+            assert!(
+                result.items.iter().any(|item| item.label == name),
+                "{role:?}: {name}"
+            );
+        }
+        for name in missing {
+            assert!(
+                !result.items.iter().any(|item| item.label == name),
+                "{role:?}: {name}"
+            );
+        }
+        if role == ModuleRole::Object {
+            let platform = PlatformCompletion {
+                catalog: scoped.catalog.clone(),
+                globals: Vec::new(),
+            };
+            for local in [
+                "",
+                "#Если Клиент И Не Клиент Тогда\nПроцедура Записать()\nКонецПроцедуры\n#КонецЕсли\n",
+            ] {
+                let call = format!("{local}{scope}Записать();\nКонецПроцедуры");
+                let (item, _) =
+                    hover_candidate(&call, local.len() + scope.len() + 1, &scoped).unwrap();
+                let (_, doc) =
+                    platform_hover_documentation(&platform, &item.method.unwrap(), None).unwrap();
+                assert_eq!(doc.description.as_deref(), Some("Записывает объект."));
+            }
+        }
+    }
 
     for body in ["Штрихкоды.Добавить().", "Row = Штрихкоды.Add();\nRow."]
     {
@@ -1677,9 +1874,12 @@ fn bsl_doc_fields_survive_references_arrays_and_unsaved_edits() {
 //   Ветка - см. Узлы
 Процедура Обойти(Ветка)
     Записи = Узлы();
+    Карта = Новый Соответствие;
+    Карта.Вставить("Записи", Узлы());
     Имя = 1;
     Сообщить(Ветка[0].Данные.Имя);
     Сообщить(Записи[0].Данные.Имя);
+    Сообщить(Карта["Записи"][0].Данные.Имя);
     Сообщить(Имя);
 КонецПроцедуры
 
@@ -1705,7 +1905,7 @@ fn bsl_doc_fields_survive_references_arrays_and_unsaved_edits() {
                 "Имя - Строка - имя узла",
                 &format!("{field} - {ty} - {description}"),
             );
-        for receiver in ["Ветка", "Записи"] {
+        for receiver in ["Ветка", "Записи", r#"Карта["Записи"]"#] {
             let at = after(&edited, &format!("Сообщить({receiver}[0].Данные."));
             let answer = completion(&edited, at, &sources).unwrap();
             assert_eq!(labels(&answer), [field]);
@@ -1884,6 +2084,108 @@ Print(Second.Value);"#;
 }
 
 #[test]
+fn hover_reads_platform_type_descriptions_and_property_access_from_the_catalog() {
+    use unica_bsl_types::{Property, PropertyAccess, Signature, TypeName, TypeRef};
+
+    let property = |name: &str, description: &str, access| Property {
+        ru: name.into(),
+        en: name.into(),
+        description: Some(description.into()),
+        types: vec![TypeRef {
+            ty: TypeName::Primitive("String".into()),
+            element: None,
+        }],
+        access,
+        contexts: Vec::new(),
+    };
+    let ty = |name: &str, description: &str, properties, enum_values, constructors| PlatformType {
+        id: name.into(),
+        ru: name.into(),
+        en: name.into(),
+        description: Some(description.into()),
+        properties,
+        constructors,
+        enum_values,
+        methods: Vec::new(),
+        events: Vec::new(),
+        collection_element: Vec::new(),
+        contexts: Vec::new(),
+    };
+    let catalog = PlatformCatalog {
+        platform: "fixture".into(),
+        generator: 0,
+        types: vec![ty(
+            "Модель",
+            "Объект для примера.",
+            vec![
+                property(
+                    "Читаемое",
+                    "Первое свойство.",
+                    Some(PropertyAccess::ReadOnly),
+                ),
+                property(
+                    "Изменяемое",
+                    "Второе свойство.",
+                    Some(PropertyAccess::ReadWrite),
+                ),
+                property("Обычное", "Третье свойство.", None),
+            ],
+            Vec::new(),
+            vec![Signature {
+                name: String::new(),
+                params: Vec::new(),
+                returns: Vec::new(),
+            }],
+        )],
+    };
+    let platform = PlatformCompletion {
+        catalog: Some(catalog),
+        globals: Vec::new(),
+    };
+    let sources = FixtureSources {
+        catalog: platform.catalog.clone(),
+        language: Some(ScriptVariant::Russian),
+        ..sources()
+    };
+    let source = "Б = Новый Модель;\nА = Б.Читаемое;\nА = Б.Изменяемое;\nА = Б.Обычное;";
+    let name = "Модель";
+    let Some((HoverSubject::Method { doc, .. }, range)) =
+        hover_subject(source, source.find(name).unwrap() + 1, &sources)
+    else {
+        panic!("missing documentation for {name}");
+    };
+    assert_eq!(&source[range], name);
+    assert_eq!(doc.detail.as_deref(), Some("Модель()"));
+    assert_eq!(doc.description.as_deref(), Some("Объект для примера."));
+    for (name, description) in [
+        (
+            "Читаемое",
+            "Первое свойство.\n\nРежим доступа: только чтение",
+        ),
+        (
+            "Изменяемое",
+            "Второе свойство.\n\nРежим доступа: чтение и запись",
+        ),
+        ("Обычное", "Третье свойство."),
+    ] {
+        let (item, range) =
+            hover_candidate(source, source.find(name).unwrap() + 1, &sources).unwrap();
+        assert_eq!(&source[range], name);
+        let (_, doc) = platform_hover_documentation(
+            &platform,
+            &item.method.unwrap(),
+            sources.display_language(),
+        )
+        .unwrap();
+        assert_eq!(
+            doc.detail.as_deref(),
+            Some(format!("{name}: Строка").as_str())
+        );
+        assert_eq!(doc.description.as_deref(), Some(description));
+    }
+}
+
+#[test]
 fn cycle_and_exception_closers_follow_the_current_branch() {
     for (marked, closer, unwanted, expected) in [
         (
@@ -1924,4 +2226,194 @@ fn cycle_and_exception_closers_follow_the_current_branch() {
         text.replace_range(edit.replaces.clone(), &edit.new_text);
         assert_eq!(text, expected);
     }
+}
+
+#[test]
+fn completion_follows_platform_collection_elements() {
+    use unica_bsl_types::{Method, Property, PropertyAccess, TypeRef};
+
+    let link = |id: &str| TypeRef {
+        ty: TypeName::Context(id.into()),
+        element: None,
+    };
+    let property = |name: &str, types| Property {
+        ru: String::new(),
+        en: name.into(),
+        description: None,
+        types,
+        access: Some(PropertyAccess::ReadOnly),
+        contexts: Vec::new(),
+    };
+    let ty = |name: &str, properties, element: Option<&str>| PlatformType {
+        id: name.into(),
+        ru: String::new(),
+        en: name.into(),
+        description: None,
+        properties,
+        enum_values: Vec::new(),
+        methods: Vec::new(),
+        events: Vec::new(),
+        constructors: Vec::new(),
+        collection_element: element.map(link).into_iter().collect(),
+        contexts: Vec::new(),
+    };
+    let mut array = ty("Array", vec![], None);
+    array.methods.push(Method {
+        ru: String::new(),
+        en: "Add".into(),
+        description: None,
+        variants: Vec::new(),
+        contexts: Vec::new(),
+        server_call: false,
+    });
+    let mut sources = sources();
+    sources.catalog = Some(PlatformCatalog {
+        platform: "fixture".into(),
+        generator: 0,
+        types: vec![
+            array,
+            ty(
+                "KeyAndValue",
+                vec![property("Key", vec![]), property("Value", vec![])],
+                None,
+            ),
+            ty("Map", vec![], Some("KeyAndValue")),
+            ty("Structure", vec![], Some("KeyAndValue")),
+            ty("ValueList", vec![], Some("ValueListItem")),
+            ty(
+                "ValueListItem",
+                vec![property("Presentation", vec![]), property("Value", vec![])],
+                None,
+            ),
+            ty(
+                "ValueTable",
+                vec![property(
+                    "Columns",
+                    vec![link("ValueTableColumnCollection")],
+                )],
+                None,
+            ),
+            ty(
+                "ValueTableColumn",
+                vec![
+                    property(
+                        "Name",
+                        vec![TypeRef {
+                            ty: TypeName::Primitive("String".into()),
+                            element: None,
+                        }],
+                    ),
+                    property("Title", vec![]),
+                ],
+                None,
+            ),
+            ty(
+                "ValueTableColumnCollection",
+                vec![],
+                Some("ValueTableColumn"),
+            ),
+        ],
+    });
+
+    let keyed = r#"Collection = New {name};
+Collection.Insert("Array", New Array);
+Collection.Insert("Table", New ValueTable);
+Result = Collection[{key}]."#;
+    for name in ["Map", "Structure"] {
+        for (key, has_columns) in [(r#""Array""#, false), ("DynamicKey", true)] {
+            let text = keyed.replace("{name}", name).replace("{key}", key);
+            let answer = completion(&text, text.len(), &sources).unwrap();
+            let has = |label| answer.items.iter().any(|item| item.label == label);
+            assert!(has("Add"), "{text}: {:?}", answer.items);
+            assert_eq!(has("Columns"), has_columns, "{text}: {:?}", answer.items);
+        }
+    }
+
+    for (body, fields) in [
+        (
+            "Collection = New Map;\nFor Each Item In Collection Do\nItem.|\nEndDo;",
+            ["Key", "Value"],
+        ),
+        (
+            "Collection = New Structure;\nFor Each Item In Collection Do\nItem.|\nEndDo;",
+            ["Key", "Value"],
+        ),
+        (
+            "Collection = New ValueList;\nFor Each Item In Collection Do\nItem.|\nEndDo;",
+            ["Presentation", "Value"],
+        ),
+        (
+            "Collection = New ValueList;\nCollection[0].|",
+            ["Presentation", "Value"],
+        ),
+        (
+            "Table = New ValueTable;\nTable.Columns[0].|",
+            ["Name", "Title"],
+        ),
+    ] {
+        let text = body.to_owned();
+        let offset = text.find('|').unwrap();
+        let text = text.replace('|', "");
+        let answer = completion(&text, offset, &sources).unwrap();
+        for field in fields {
+            assert!(
+                answer.items.iter().any(|item| item.label == field),
+                "{field} is missing for {body}: {:?}",
+                answer.items
+            );
+        }
+    }
+
+    let map = r#"Collection = New Map;
+Collection.Insert("Key", New Array);
+Collection.Insert("key", New ValueTable);
+Collection.Insert("Unknown", UnknownFn());"#;
+    for (key, has_add, has_columns) in [
+        (r#""Key""#, true, false),
+        (r#""key""#, false, true),
+        ("UnknownKey", true, true),
+        ("0", false, false),
+    ] {
+        let text = format!("{map}\nResult = Collection[{key}].");
+        let answer = completion(&text, text.len(), &sources).unwrap();
+        let has = |label| answer.items.iter().any(|item| item.label == label);
+        assert_eq!(has("Add"), has_add, "{text}: {:?}", answer.items);
+        assert_eq!(has("Columns"), has_columns, "{text}: {:?}", answer.items);
+    }
+    let overwritten = format!(
+        r#"{map}
+Collection["Key"] = New ValueTable;
+Result = Collection["Key"]."#
+    );
+    let answer = completion(&overwritten, overwritten.len(), &sources).unwrap();
+    assert_eq!(labels(&answer), ["Columns"]);
+
+    let source = "Table = New ValueTable;\nResult = Table.Columns[0].Nxxx + 1;";
+    let cursor = after(source, ".N");
+    let before = source.replace("Table.Columns[0]", "Collection[0]");
+    let previous = format!("Collection = New ValueList;\n{before}");
+    let previous_answer = completion(&previous, after(&previous, ".N"), &sources).unwrap();
+    assert!(!previous_answer
+        .items
+        .iter()
+        .any(|item| item.label == "Name"));
+    let answer = completion(source, cursor, &sources).unwrap();
+    assert!(answer.items.iter().any(|item| item.label == "Name"));
+    assert_eq!(&source[answer.replaces.clone()], "Nxxx");
+    let mut edited = source.to_owned();
+    edited.replace_range(answer.replaces, "Name");
+    assert!(edited.ends_with("Table.Columns[0].Name + 1;"));
+    let (candidate, range) = hover_candidate(&edited, cursor, &sources).unwrap();
+    assert_eq!(&edited[range], "Name");
+    let platform = PlatformCompletion {
+        catalog: sources.catalog,
+        globals: Vec::new(),
+    };
+    let (_, doc) = platform_hover_documentation(
+        &platform,
+        &candidate.method.unwrap(),
+        Some(ScriptVariant::English),
+    )
+    .unwrap();
+    assert_eq!(doc.detail.as_deref(), Some("Name: String"));
 }

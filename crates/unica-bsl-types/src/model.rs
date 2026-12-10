@@ -22,6 +22,8 @@ pub struct PlatformType {
     pub id: TypeId,
     pub ru: String,
     pub en: String,
+    #[serde(default)]
+    pub description: Option<String>,
     pub properties: Vec<Property>,
     /// Names of properties listed as enumeration values in the help.
     pub enum_values: Vec<String>,
@@ -43,8 +45,16 @@ pub struct Property {
     pub description: Option<String>,
     /// Empty when the help names no type: unknown, not guessed.
     pub types: Vec<TypeRef>,
-    pub read_only: bool,
+    /// The read/write mode explicitly stated in the help.
+    #[serde(default)]
+    pub access: Option<PropertyAccess>,
     pub contexts: Vec<Context>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PropertyAccess {
+    ReadOnly,
+    ReadWrite,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

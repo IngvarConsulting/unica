@@ -52,6 +52,7 @@ pub struct PlatformCompletion {
 /// Members of a metadata object a module can reach through it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ObjectMembers {
+    pub tabular_column_types: BTreeMap<(String, String), String>,
     pub attributes: Vec<String>,
     pub attribute_types: BTreeMap<String, String>,
     /// Each tabular section with its columns.
@@ -60,8 +61,13 @@ pub struct ObjectMembers {
 
 pub struct FormTableRow {
     pub type_name: &'static str,
-    /// Field names with an optional second spelling for a platform field.
-    pub fields: Vec<(String, Option<String>)>,
+    pub fields: Vec<FormRowField>,
+}
+
+pub struct FormRowField {
+    pub name: String,
+    pub alias: Option<String>,
+    pub type_name: Option<String>,
 }
 
 pub struct FormAttributes {
@@ -213,6 +219,9 @@ pub trait CompletionSources {
         vec![None; names.len()]
     }
     fn caller_role(&self) -> Option<ModuleRole> {
+        None
+    }
+    fn caller_manager_owner(&self) -> Option<ModuleOwner> {
         None
     }
     fn caller_common_module(&self) -> Option<String> {
@@ -520,7 +529,7 @@ pub fn signature_help(
                 &[ReceiverSegment {
                     name: qualifier.clone(),
                     call: false,
-                    indices: 0,
+                    indices: Vec::new(),
                 }],
                 sources,
                 MAX_INFERENCE_DEPTH,
@@ -1006,11 +1015,22 @@ pub fn platform_hover_documentation(
             language,
         };
         if let Some(property) = property {
+            use unica_bsl_types::PropertyAccess;
+            let access = property.access.map(|access| match (access, english) {
+                (PropertyAccess::ReadOnly, true) => "Read only",
+                (PropertyAccess::ReadWrite, true) => "Read and write",
+                (PropertyAccess::ReadOnly, false) => "Режим доступа: только чтение",
+                (PropertyAccess::ReadWrite, false) => "Режим доступа: чтение и запись",
+            });
+            let description = match (property.description.as_deref(), access) {
+                (Some(description), Some(access)) => Some(format!("{description}\n\n{access}")),
+                (description, access) => description.or(access).map(str::to_owned),
+            };
             return Some((
                 owner_name,
                 MemberDocumentation {
                     detail: presentation.property_detail(property, &method.name),
-                    description: property.description.clone(),
+                    description,
                 },
             ));
         }
@@ -1111,7 +1131,9 @@ pub fn hover_subject(
     if let Some(hover) = manager_hover(&parsed, offset, sources) {
         return Some(hover);
     }
-    let (item, range) = parsed_hover_candidate(&parsed, offset, sources)?;
+    let Some((item, range)) = parsed_hover_candidate(&parsed, offset, sources) else {
+        return platform_enumeration_root_hover(&parsed, offset, sources);
+    };
     if item.kind == CompletionKind::Class && parsed.follows_new_keyword(range.start) {
         if let Some((catalog, ty)) = sources
             .platform_catalog()
@@ -1131,7 +1153,7 @@ pub fn hover_subject(
                     HoverSubject::Method {
                         doc: MemberDocumentation {
                             detail: Some(detail),
-                            description: None,
+                            description: ty.description.clone(),
                         },
                         owner: Some(item.label),
                     },
@@ -1150,6 +1172,52 @@ pub fn hover_subject(
     Some((HoverSubject::Candidate(Box::new(item)), range))
 }
 
+fn platform_enumeration_root_hover(
+    parsed: &ParsedModule<'_>,
+    offset: usize,
+    sources: &dyn CompletionSources,
+) -> Option<(HoverSubject, std::ops::Range<usize>)> {
+    let path = parsed.name_path_at(offset)?;
+    let [(name, range), _, ..] = path.segments.as_slice() else {
+        return None;
+    };
+    if path.cursor != 0 || sources.cancelled() {
+        return None;
+    }
+    let ty = sources.platform_catalog()?.type_by_name(name)?;
+    if ty.enum_values.is_empty()
+        || has_variable_binding(parsed, offset, name)
+        || parsed.visible_assignment(offset, name).is_some()
+        || has_user_member(sources, name)
+    {
+        return None;
+    }
+    let language = sources.display_language();
+    let english = language.map_or_else(
+        || unica_bsl_parser::symbols::same_name(name, &ty.en),
+        |language| language == ScriptVariant::English,
+    );
+    let type_name = if (english && !ty.en.is_empty()) || ty.ru.is_empty() {
+        &ty.en
+    } else {
+        &ty.ru
+    };
+    let owner = if english {
+        "Global context"
+    } else {
+        "Глобальный контекст"
+    };
+    Some((
+        HoverSubject::Method {
+            doc: MemberDocumentation {
+                detail: Some(format!("{name}: {type_name}")),
+                description: ty.description.clone(),
+            },
+            owner: Some(owner.to_owned()),
+        },
+        range.clone(),
+    ))
+}
 fn local_return_documentation(
     parsed: &ParsedModule<'_>,
     method: &CompletionMethod,
@@ -1194,8 +1262,19 @@ fn parsed_hover_candidate(
 ) -> Option<(CompletionItem, std::ops::Range<usize>)> {
     let path = parsed.name_path_at(offset)?;
     let (name, range) = path.segments.get(path.cursor)?;
+    // For an unqualified call with an available built-in method, ignore
+    // inactive local declarations just as completion does.
+    let platform_site = (path.is_call && path.segments.len() == 1)
+        .then(|| completion_metadata::current_module_type(sources))
+        .flatten()
+        .and_then(|(ty, _)| ty.method(name))
+        .and_then(|method| {
+            let site = platform_site(parsed, range.start, sources);
+            platform_available(Some(site), &method.contexts, method.server_call).then_some(site)
+        });
     let items = Items {
         exact_name: Some(name.clone()),
+        platform_site,
         ..Items::default()
     };
     let answer = completion_in(parsed, range.end, sources, items)?;
@@ -1210,7 +1289,7 @@ fn parsed_hover_candidate(
         let root = ReceiverSegment {
             name: name.clone(),
             call: false,
-            indices: 0,
+            indices: Vec::new(),
         };
         use unica_bsl_parser::symbols::LocalSymbolKind;
         let definition = parsed.local_definition(name, range.start, false);
@@ -1386,7 +1465,7 @@ fn names_in_scope(
                 let root = ReceiverSegment {
                     name: name.clone(),
                     call: false,
-                    indices: 0,
+                    indices: Vec::new(),
                 };
                 completion_types::at(parsed, offset, &[root], sources)
                     .label(sources.display_language())
@@ -1402,7 +1481,7 @@ fn names_in_scope(
             );
         }
     }
-    let visibility = items.exact_name.is_none().then(|| {
+    let visibility = (items.exact_name.is_none() || items.platform_site.is_some()).then(|| {
         let contexts = CompletionContexts::new(parsed);
         let scope = CallerScope::new(sources);
         let caller = scope.caller(&contexts, offset);
@@ -1511,6 +1590,9 @@ fn names_in_scope(
             );
         }
     }
+    if let Some((ty, owner)) = completion_metadata::current_module_type(sources) {
+        platform_method_items(ty, Some(&owner), sources, items, preference);
+    }
     let global = sources
         .platform_catalog()
         .and_then(|catalog| catalog.type_by_id("objects/Global context"));
@@ -1577,7 +1659,7 @@ fn predefined_items(path: &[String], sources: &dyn CompletionSources, items: &mu
                 .any(|declared| unica_bsl_parser::symbols::same_name(declared, item)) =>
         {
             if let Some(fields) = owner_fields(sources, kind, &owner) {
-                object_items(&fields, 2, items);
+                object_items(&fields, 2, sources.display_language(), items);
             }
         }
         _ => {}
@@ -1614,18 +1696,24 @@ fn members_of(
             {
                 platform_items(ty, None, sources, items);
             }
-            for (name, alias) in row.fields {
+            for FormRowField {
+                name,
+                alias,
+                type_name,
+            } in row.fields
+            {
+                let detail = type_name.map(|ty| display_type_text(&ty, sources.display_language()));
                 if let Some(alias) = alias {
                     items.platform_pair(
                         (&name, &alias),
                         CompletionKind::Field,
                         0,
-                        |_| None,
+                        |_| detail.clone(),
                         preference,
                         None,
                     );
                 } else {
-                    items.push(&name, CompletionKind::Field, 0, None, None);
+                    items.push(&name, CompletionKind::Field, 0, detail, None);
                 }
             }
         }
@@ -1639,7 +1727,7 @@ fn members_of(
             .map(|name| ReceiverSegment {
                 name: name.clone(),
                 call: false,
-                indices: 0,
+                indices: Vec::new(),
             })
             .collect::<Vec<_>>()
     };
@@ -1709,7 +1797,7 @@ fn members_of(
     }
     if variable {
         if let Some(members) = object_of(parsed, offset, path, sources, MAX_INFERENCE_DEPTH) {
-            object_items(&members, 0, items);
+            object_items(&members, 0, sources.display_language(), items);
         }
         return;
     }
@@ -1723,7 +1811,7 @@ fn members_of(
         return;
     }
     if let Some(members) = object_of(parsed, offset, path, sources, MAX_INFERENCE_DEPTH) {
-        object_items(&members, 0, items);
+        object_items(&members, 0, sources.display_language(), items);
     }
 }
 
@@ -1814,15 +1902,15 @@ fn typed_chain<'a>(
         return None;
     }
     let catalog = sources.platform_catalog()?;
-    if let Some(index) = chain.iter().position(|part| part.indices > 0) {
+    if let Some(index) = chain.iter().position(|part| !part.indices.is_empty()) {
         let mut prefix = chain[..=index].to_vec();
-        let indices = std::mem::take(&mut prefix[index].indices);
+        let indices = std::mem::take(&mut prefix[index].indices).len();
         let mut receiver = typed_chain(parsed, offset, &prefix, sources, depth)?;
         receiver = receiver.indexed(catalog, indices)?;
         for part in &chain[index + 1..] {
             receiver = receiver
                 .follow(catalog, &part.name, part.call, sources)?
-                .indexed(catalog, part.indices)?;
+                .indexed(catalog, part.indices.len())?;
         }
         return Some(receiver);
     }
@@ -1854,7 +1942,7 @@ fn typed_chain<'a>(
             let table = ReceiverSegment {
                 name: table.clone(),
                 call: false,
-                indices: 0,
+                indices: Vec::new(),
             };
             let receiver = typed_chain(parsed, start, &[table], sources, depth)?;
             let [element] = receiver.ty.collection_element.as_slice() else {
@@ -2035,19 +2123,15 @@ fn platform_items(
     platform_items_for(ty, applied_owner, sources, items, false);
 }
 
-fn platform_items_for(
+fn platform_method_items(
     ty: &PlatformType,
     applied_owner: Option<&str>,
     sources: &dyn CompletionSources,
     items: &mut Items,
-    enum_only: bool,
+    preference: Option<PlatformNamePreference>,
 ) {
     let exact = items.exact_name.is_some();
-    let preference = if exact {
-        None
-    } else {
-        sources.platform_name_preference()
-    };
+    let global = ty.id == "objects/Global context";
     let presentation = sources
         .platform_catalog()
         .map(|catalog| PlatformPresentation {
@@ -2056,8 +2140,7 @@ fn platform_items_for(
             applied_owner,
             language: sources.display_language(),
         });
-    let global = ty.id == "objects/Global context";
-    for method in ty.methods.iter().filter(|_| !enum_only) {
+    for method in &ty.methods {
         if !platform_available(items.platform_site, &method.contexts, method.server_call) {
             continue;
         }
@@ -2081,6 +2164,33 @@ fn platform_items_for(
             preference,
             Some((&ty.id, applied_owner)),
         );
+    }
+}
+
+fn platform_items_for(
+    ty: &PlatformType,
+    applied_owner: Option<&str>,
+    sources: &dyn CompletionSources,
+    items: &mut Items,
+    enum_only: bool,
+) {
+    let exact = items.exact_name.is_some();
+    let preference = if exact {
+        None
+    } else {
+        sources.platform_name_preference()
+    };
+    let presentation = sources
+        .platform_catalog()
+        .map(|catalog| PlatformPresentation {
+            catalog,
+            receiver: ty,
+            applied_owner,
+            language: sources.display_language(),
+        });
+    let global = ty.id == "objects/Global context";
+    if !enum_only {
+        platform_method_items(ty, applied_owner, sources, items, preference);
     }
     for property in &ty.properties {
         if sources.cancelled() {
@@ -2230,7 +2340,7 @@ impl ModuleReturnResolver<'_> {
         depth: usize,
     ) -> Option<String> {
         let depth = depth.checked_sub(1)?;
-        if chain.iter().any(|part| part.indices > 0) {
+        if chain.iter().any(|part| !part.indices.is_empty()) {
             return None;
         }
         let (first, rest) = chain.split_first()?;
@@ -2368,8 +2478,13 @@ fn object_of(
         .tabular_sections
         .into_iter()
         .find(|(name, _)| name.to_lowercase() == section)
-        .map(|(_, columns)| ObjectMembers {
-            attribute_types: BTreeMap::new(),
+        .map(|(name, columns)| ObjectMembers {
+            attribute_types: owner
+                .tabular_column_types
+                .into_iter()
+                .filter_map(|((section, column), ty)| (section == name).then_some((column, ty)))
+                .collect(),
+            tabular_column_types: BTreeMap::new(),
             attributes: columns,
             tabular_sections: Vec::new(),
         })
@@ -2415,13 +2530,21 @@ fn module_attribute(
     };
     items.push(name, CompletionKind::Field, 2, Some(detail), None);
 }
-fn object_items(members: &ObjectMembers, rank: u8, items: &mut Items) {
+fn object_items(
+    members: &ObjectMembers,
+    rank: u8,
+    language: Option<ScriptVariant>,
+    items: &mut Items,
+) {
     for attribute in &members.attributes {
         items.push(
             attribute,
             CompletionKind::Field,
             rank,
-            Some("Реквизит".to_owned()),
+            Some(members.attribute_types.get(attribute).map_or_else(
+                || "Реквизит".to_owned(),
+                |ty| format!("{} · Реквизит", display_type_text(ty, language)),
+            )),
             None,
         );
     }
