@@ -52,6 +52,7 @@ pub struct PlatformCompletion {
 /// Members of a metadata object a module can reach through it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ObjectMembers {
+    pub tabular_column_types: BTreeMap<(String, String), String>,
     pub attributes: Vec<String>,
     pub attribute_types: BTreeMap<String, String>,
     /// Each tabular section with its columns.
@@ -60,8 +61,13 @@ pub struct ObjectMembers {
 
 pub struct FormTableRow {
     pub type_name: &'static str,
-    /// Field names with an optional second spelling for a platform field.
-    pub fields: Vec<(String, Option<String>)>,
+    pub fields: Vec<FormRowField>,
+}
+
+pub struct FormRowField {
+    pub name: String,
+    pub alias: Option<String>,
+    pub type_name: Option<String>,
 }
 
 pub struct FormAttributes {
@@ -1562,7 +1568,7 @@ fn predefined_items(path: &[String], sources: &dyn CompletionSources, items: &mu
                 .any(|declared| unica_bsl_parser::symbols::same_name(declared, item)) =>
         {
             if let Some(fields) = owner_fields(sources, kind, &owner) {
-                object_items(&fields, 2, items);
+                object_items(&fields, 2, sources.display_language(), items);
             }
         }
         _ => {}
@@ -1599,18 +1605,24 @@ fn members_of(
             {
                 platform_items(ty, None, sources, items);
             }
-            for (name, alias) in row.fields {
+            for FormRowField {
+                name,
+                alias,
+                type_name,
+            } in row.fields
+            {
+                let detail = type_name.map(|ty| display_type_text(&ty, sources.display_language()));
                 if let Some(alias) = alias {
                     items.platform_pair(
                         (&name, &alias),
                         CompletionKind::Field,
                         0,
-                        |_| None,
+                        |_| detail.clone(),
                         preference,
                         None,
                     );
                 } else {
-                    items.push(&name, CompletionKind::Field, 0, None, None);
+                    items.push(&name, CompletionKind::Field, 0, detail, None);
                 }
             }
         }
@@ -1694,7 +1706,7 @@ fn members_of(
     }
     if variable {
         if let Some(members) = object_of(parsed, offset, path, sources, MAX_INFERENCE_DEPTH) {
-            object_items(&members, 0, items);
+            object_items(&members, 0, sources.display_language(), items);
         }
         return;
     }
@@ -1708,7 +1720,7 @@ fn members_of(
         return;
     }
     if let Some(members) = object_of(parsed, offset, path, sources, MAX_INFERENCE_DEPTH) {
-        object_items(&members, 0, items);
+        object_items(&members, 0, sources.display_language(), items);
     }
 }
 
@@ -2353,8 +2365,13 @@ fn object_of(
         .tabular_sections
         .into_iter()
         .find(|(name, _)| name.to_lowercase() == section)
-        .map(|(_, columns)| ObjectMembers {
-            attribute_types: BTreeMap::new(),
+        .map(|(name, columns)| ObjectMembers {
+            attribute_types: owner
+                .tabular_column_types
+                .into_iter()
+                .filter_map(|((section, column), ty)| (section == name).then_some((column, ty)))
+                .collect(),
+            tabular_column_types: BTreeMap::new(),
             attributes: columns,
             tabular_sections: Vec::new(),
         })
@@ -2400,13 +2417,21 @@ fn module_attribute(
     };
     items.push(name, CompletionKind::Field, 2, Some(detail), None);
 }
-fn object_items(members: &ObjectMembers, rank: u8, items: &mut Items) {
+fn object_items(
+    members: &ObjectMembers,
+    rank: u8,
+    language: Option<ScriptVariant>,
+    items: &mut Items,
+) {
     for attribute in &members.attributes {
         items.push(
             attribute,
             CompletionKind::Field,
             rank,
-            Some("Реквизит".to_owned()),
+            Some(members.attribute_types.get(attribute).map_or_else(
+                || "Реквизит".to_owned(),
+                |ty| format!("{} · Реквизит", display_type_text(ty, language)),
+            )),
             None,
         );
     }

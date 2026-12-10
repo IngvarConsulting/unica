@@ -1514,46 +1514,60 @@ fn form_current_rows_follow_tree_section_and_record_set_bindings() {
     let forms = completion_form(&workspace);
     let source = workspace.path().join("src");
     let catalog = source.join("Catalogs/Items.xml");
-    let descriptor = std::fs::read_to_string(&catalog).unwrap().replace("</ChildObjects></Catalog>", r#"
-        <TabularSection uuid="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"><Properties><Name>Lines</Name></Properties><ChildObjects>
-          <Attribute uuid="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1"><Properties><Name>Quantity</Name></Properties></Attribute>
-        </ChildObjects></TabularSection></ChildObjects></Catalog>"#);
+    let descriptor = std::fs::read_to_string(&catalog).unwrap().replace("<Form>Card</Form>", r#"
+        <Attribute uuid="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4"><Properties><Name>ПризнакТовара</Name><Type xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xs="http://www.w3.org/2001/XMLSchema"><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>10</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type></Properties></Attribute>
+        <Form>Card</Form>"#);
     std::fs::write(catalog, descriptor).unwrap();
+    std::fs::create_dir_all(source.join("Documents")).unwrap();
+    std::fs::write(source.join("Documents/Orders.xml"), r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" version="2.20">
+      <Document uuid="eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"><Properties><Name>Orders</Name></Properties><ChildObjects>
+        <TabularSection uuid="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"><Properties><Name>Lines</Name></Properties><ChildObjects>
+          <Attribute uuid="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1"><Properties><Name>Quantity</Name><Type><v8:Type>cfg:CatalogRef.Items</v8:Type></Type></Properties></Attribute>
+        </ChildObjects></TabularSection>
+      </ChildObjects></Document></MetaDataObject>"#).unwrap();
     let config = source.join("Configuration.xml");
     let descriptor = std::fs::read_to_string(&config).unwrap().replace(
         "</ChildObjects>",
-        "<InformationRegister>Prices</InformationRegister></ChildObjects>",
+        "<InformationRegister>Prices</InformationRegister><Document>Orders</Document></ChildObjects>",
     );
     std::fs::write(config, descriptor).unwrap();
     std::fs::create_dir_all(source.join("InformationRegisters")).unwrap();
     std::fs::write(source.join("InformationRegisters/Prices.xml"),r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">
       <InformationRegister uuid="cccccccc-cccc-4ccc-8ccc-cccccccccccc"><Properties><Name>Prices</Name></Properties><ChildObjects>
-        <Dimension uuid="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2"><Properties><Name>Product</Name></Properties></Dimension>
+        <Dimension uuid="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2"><Properties><Name>Product</Name><Type><v8:Type xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xs="http://www.w3.org/2001/XMLSchema">xs:string</v8:Type></Type></Properties></Dimension>
         <Resource uuid="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3"><Properties><Name>Price</Name></Properties></Resource>
       </ChildObjects></InformationRegister></MetaDataObject>"#).unwrap();
     std::fs::write(forms.join("Card/Ext/Form.xml"), r#"<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" version="2.20">
       <ChildItems>
         <Table name="Nodes" id="1"><DataPath>Tree</DataPath></Table>
         <Table name="Branches" id="2"><DataPath>OtherTree</DataPath></Table>
-        <Table name="LinesView" id="3"><DataPath>Object.Lines</DataPath></Table>
+        <Table name="LinesView" id="3"><DataPath>Doc.Lines</DataPath></Table>
         <Table name="PricesView" id="4"><DataPath>Rows</DataPath></Table>
       </ChildItems>
       <Attributes>
         <Attribute name="Tree" id="1"><Type><v8:Type>v8:ValueTree</v8:Type></Type><Columns>
-          <Column name="Caption" id="1"><Type><v8:Type>xs:string</v8:Type></Type></Column>
+          <Column name="Caption" id="1"><Type><v8:Type>xs:boolean</v8:Type></Type></Column>
           <Column name="Depth" id="2"><Type><v8:Type>xs:decimal</v8:Type></Type></Column>
         </Columns></Attribute>
         <Attribute name="OtherTree" id="2"><Type><v8:Type>v8:ValueTree</v8:Type></Type><Columns>
           <Column name="BranchCode" id="1"><Type><v8:Type>xs:string</v8:Type></Type></Column>
+          <Column name="Caption" id="2"><Type><v8:Type>xs:decimal</v8:Type></Type></Column>
         </Columns></Attribute>
-        <Attribute name="Object" id="3"><Type><v8:Type>cfg:CatalogObject.Items</v8:Type></Type><MainAttribute>true</MainAttribute></Attribute>
+        <Attribute name="Объект" id="3"><Type><v8:Type>cfg:CatalogObject.Items</v8:Type></Type><MainAttribute>true</MainAttribute></Attribute>
+        <Attribute name="Doc" id="5"><Type><v8:Type>cfg:DocumentObject.Orders</v8:Type></Type></Attribute>
         <Attribute name="Rows" id="4"><Type><v8:Type>cfg:InformationRegisterRecordSet.Prices</v8:Type></Type></Attribute>
       </Attributes></Form>"#).unwrap();
     let cases: &[(&str, &[&str])] = &[
         ("Nodes", &["Caption", "Depth"]),
-        ("Branches", &["BranchCode"]),
+        ("Branches", &["Caption", "BranchCode"]),
         ("LinesView", &["Quantity"]),
         ("PricesView", &["Product", "Price"]),
+    ];
+    let expected_types = [
+        ["Boolean", "Булево"],
+        ["Number", "Число"],
+        ["CatalogRef.Items", "СправочникСсылка.Items"],
+        ["String", "Строка"],
     ];
     let mut buffer = String::from("Процедура Проверить()\n");
     for (table, fields) in cases {
@@ -1562,7 +1576,7 @@ fn form_current_rows_follow_tree_section_and_record_set_bindings() {
             fields[0]
         ));
     }
-    buffer.push_str("КонецПроцедуры");
+    buffer.push_str("    Сообщить(Объект.ПризнакТовара);\nКонецПроцедуры");
     std::fs::write(forms.join("Card/Ext/Form/Module.bsl"), &buffer).unwrap();
     let state = workspace.path().join(".unica-test-state");
     std::fs::create_dir_all(&state).unwrap();
@@ -1581,12 +1595,10 @@ fn form_current_rows_follow_tree_section_and_record_set_bindings() {
             "textDocument/completion",
             json!({"textDocument":{"uri":uri},"position":{"line":index+1,"character":character}}),
         );
-        let labels: Vec<_> = reply["result"]["items"]
+        let items = reply["result"]["items"]
             .as_array()
-            .expect("completion list")
-            .iter()
-            .filter_map(|i| i["label"].as_str())
-            .collect();
+            .expect("completion list");
+        let labels: Vec<_> = items.iter().filter_map(|i| i["label"].as_str()).collect();
         for field in cases.iter().flat_map(|(_, fields)| fields.iter()) {
             assert_eq!(
                 labels.contains(field),
@@ -1594,7 +1606,56 @@ fn form_current_rows_follow_tree_section_and_record_set_bindings() {
                 "{table}, {field}: {labels:?}"
             );
         }
+        let first = items
+            .iter()
+            .find(|item| item["label"] == expected[0])
+            .unwrap();
+        let detail = first["detail"].as_str().unwrap();
+        assert!(
+            expected_types[index].iter().any(|ty| detail.contains(ty)),
+            "{first}"
+        );
+        let reply = editor.lsp_request(
+            20 + index as u64,
+            "textDocument/hover",
+            json!({"textDocument":{"uri":uri},"position":{"line":index+1,"character":character+1}}),
+        );
+        let value = reply["result"]["contents"]["value"].as_str().unwrap();
+        assert!(
+            expected_types[index].iter().any(|ty| value.contains(ty)),
+            "{reply}"
+        );
     }
+    let object_character = "    Сообщить(Объект.".encode_utf16().count();
+    let object_reply = editor.lsp_request(
+        24,
+        "textDocument/completion",
+        json!({"textDocument":{"uri":uri},"position":{"line":cases.len()+1,"character":object_character}}),
+    );
+    let object_item = object_reply["result"]["items"]
+        .as_array()
+        .and_then(|items| items.iter().find(|item| item["label"] == "ПризнакТовара"))
+        .unwrap_or_else(|| panic!("{object_reply}"));
+    let detail = object_item["detail"].as_str().unwrap();
+    assert!(
+        ["String", "Строка"]
+            .into_iter()
+            .any(|ty| detail.contains(ty)),
+        "{object_item}"
+    );
+    let object_position = json!({"line":cases.len()+1,"character":object_character+1});
+    let reply = editor.lsp_request(
+        25,
+        "textDocument/hover",
+        json!({"textDocument":{"uri":uri},"position":object_position}),
+    );
+    let value = reply["result"]["contents"]["value"].as_str().unwrap();
+    assert!(
+        ["String", "Строка"]
+            .into_iter()
+            .any(|ty| value.contains(ty)),
+        "{reply}"
+    );
     editor.lsp_request(7, "shutdown", Value::Null);
     editor.lsp_send(json!({"jsonrpc":"2.0","method":"exit"}));
     assert_eq!(editor.wait(), Some(0));

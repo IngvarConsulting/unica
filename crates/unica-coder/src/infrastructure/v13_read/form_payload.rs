@@ -7,8 +7,8 @@ use unica_bsl::projection::EventState;
 #[derive(Debug, PartialEq, Eq)]
 pub enum FormRowSource {
     DynamicList(MetadataAddress),
-    Tree(Vec<String>),
-    Collection(Vec<String>),
+    Tree(Vec<(String, Option<String>)>),
+    Collection(Vec<(String, Option<String>)>),
     TabularSection {
         owner: MetadataAddress,
         name: String,
@@ -33,9 +33,8 @@ fn form_row_source(
         let fields = attribute
             .columns
             .iter()
-            .map(|c| &c.name)
-            .filter(|name| unica_metadata::identifier::is_1c_identifier(name))
-            .cloned()
+            .filter(|column| unica_metadata::identifier::is_1c_identifier(&column.name))
+            .map(|column| (column.name.clone(), column.completion_type.clone()))
             .collect();
         return Some(if ty == "ValueTree" {
             FormRowSource::Tree(fields)

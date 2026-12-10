@@ -117,17 +117,35 @@ EndFunction",
         if let Some(attribute) = attribute {
             return Some(ObjectMembers {
                 attribute_types: Default::default(),
+                tabular_column_types: Default::default(),
                 attributes: vec![attribute.to_owned()],
                 tabular_sections: Vec::new(),
             });
         }
         (kind == "Catalog" && name == "Номенклатура").then(|| ObjectMembers {
             attribute_types: Default::default(),
+            tabular_column_types: Default::default(),
             attributes: vec!["Артикул".to_owned()],
             tabular_sections: vec![(
                 "Штрихкоды".to_owned(),
                 vec!["Штрихкод".to_owned(), "Упаковка".to_owned()],
             )],
+        })
+    }
+
+    fn form_table_row(&self, table: &str) -> Option<FormTableRow> {
+        let type_name = match table {
+            "Tree" => "FormDataTreeItem",
+            "Grid" => "FormDataCollectionItem",
+            _ => return None,
+        };
+        self.form.then(|| FormTableRow {
+            type_name,
+            fields: vec![FormRowField {
+                name: "Caption".into(),
+                alias: None,
+                type_name: Some("String".into()),
+            }],
         })
     }
 
@@ -342,6 +360,50 @@ fn completion_offers_scope_names_metadata_and_object_members() {
         completion(OBJECT_MODULE, after(OBJECT_MODULE, "\tОбщМод."), &stale),
         None
     );
+}
+
+#[test]
+fn typed_current_data_fields_keep_platform_row_methods() {
+    let row = |name: &str, method: &str| PlatformType {
+        id: name.into(),
+        ru: String::new(),
+        en: name.into(),
+        methods: vec![unica_bsl_types::Method {
+            ru: String::new(),
+            en: method.into(),
+            description: None,
+            variants: Vec::new(),
+            contexts: Vec::new(),
+            server_call: false,
+        }],
+        constructors: Vec::new(),
+        events: Vec::new(),
+        properties: Vec::new(),
+        enum_values: Vec::new(),
+        collection_element: Vec::new(),
+        contexts: Vec::new(),
+    };
+    let mut source = sources();
+    source.form = true;
+    source.catalog = Some(PlatformCatalog {
+        platform: "fixture".into(),
+        generator: 0,
+        types: vec![
+            row("FormDataCollectionItem", "GetID"),
+            row("FormDataTreeItem", "GetParent"),
+        ],
+    });
+    for (table, method) in [("Grid", "GetID"), ("Tree", "GetParent")] {
+        let text = format!("Print(Items.{table}.CurrentData.Caption);");
+        let result = completion(&text, after(&text, "CurrentData."), &source).unwrap();
+        assert!(labels(&result).contains(&method));
+        let field = result
+            .items
+            .iter()
+            .find(|item| item.label == "Caption")
+            .unwrap();
+        assert_eq!(field.detail.as_deref(), Some("String"));
+    }
 }
 
 #[test]

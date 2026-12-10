@@ -424,7 +424,7 @@ impl MetadataReadCodec for DesignerMetadataReadCodec {
         &self,
         descriptor: &[u8],
         target: &MetadataAddress,
-    ) -> Result<Vec<(String, Option<String>)>, String> {
+    ) -> Result<Vec<unica_metadata::read_codec::MetadataTableField>, String> {
         crate::object_member_names::dynamic_list_fields(descriptor, target)
     }
 

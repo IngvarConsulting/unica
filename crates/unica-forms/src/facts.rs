@@ -312,6 +312,8 @@ pub struct FormInfoColumn {
     pub parent_type: Option<String>,
     #[serde(rename = "type")]
     pub type_name: Option<String>,
+    #[serde(skip)]
+    pub completion_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub table: Option<String>,
     #[serde(flatten)]

@@ -297,7 +297,7 @@ pub trait MetadataReadCodec: Send + Sync {
         &self,
         descriptor: &[u8],
         target: &MetadataAddress,
-    ) -> Result<Vec<(String, Option<String>)>, String>;
+    ) -> Result<Vec<MetadataTableField>, String>;
 
     /// Имена реквизитов и табличных частей объекта с реквизитами каждой из
     /// них. Член без имени пропускается.
@@ -326,10 +326,19 @@ pub trait MetadataReadCodec: Send + Sync {
 /// Имена членов объекта, которые видит код его модуля.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ObjectMemberNames {
+    pub tabular_column_types: std::collections::BTreeMap<(String, String), String>,
     pub attribute_types: std::collections::BTreeMap<String, String>,
     pub attributes: Vec<String>,
     /// Табличные части и имена их реквизитов.
     pub tabular_sections: Vec<(String, Vec<String>)>,
+}
+
+/// Поле основной таблицы метаданных.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetadataTableField {
+    pub name: String,
+    pub alias: Option<String>,
+    pub type_name: Option<String>,
 }
 
 /// Прямые свойства одного разобранного дескриптора.
