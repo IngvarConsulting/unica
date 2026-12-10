@@ -380,6 +380,7 @@ fn completion_in(
     mut items: Items,
 ) -> Option<Completion> {
     let site = parsed.completion_site(offset)?;
+    let mut collections = BTreeSet::new();
     if items.exact_name.is_none() && sources.platform_catalog().is_some() {
         items.platform_site = Some(platform_site(parsed, offset, sources));
     }
@@ -451,19 +452,49 @@ fn completion_in(
                         method: None,
                     });
                 }
-                names_in_scope(parsed, offset, sources, &mut items);
-                construct_completion::add(
+                let construct = items
+                    .exact_name
+                    .is_none()
+                    .then(|| parsed.construct_position(site.prefix_range.clone()));
+                names_in_scope(
                     parsed,
-                    site.prefix_range.clone(),
                     offset,
                     sources,
                     &mut items,
+                    construct
+                        .as_ref()
+                        .filter(|position| position.iteration_source)
+                        .map(|_| &mut collections),
                 );
+                if let Some(construct) = construct {
+                    construct_completion::add(
+                        parsed,
+                        construct,
+                        site.prefix_range.clone(),
+                        offset,
+                        sources,
+                        &mut items,
+                    );
+                }
             }
             Some(path) => members_of(parsed, offset, path, sources, &mut items),
         }
     }
     construct_completion::add_signs(parsed, offset, sources, &mut items);
+    if !collections.is_empty()
+        && !items
+            .items
+            .iter()
+            .any(|item| item.kind == CompletionKind::Punctuation)
+    {
+        for item in &mut items.items {
+            item.rank = if collections.contains(&item.label) {
+                0
+            } else {
+                item.rank.saturating_add(1)
+            };
+        }
+    }
     if sources.cancelled() {
         return None;
     }
@@ -1681,6 +1712,7 @@ fn names_in_scope(
     offset: usize,
     sources: &dyn CompletionSources,
     items: &mut Items,
+    mut collections: Option<&mut BTreeSet<String>>,
 ) {
     let visible = parsed.visible_names(offset);
     for (names, rank, fallback) in [
@@ -1698,8 +1730,14 @@ fn names_in_scope(
                     call: false,
                     indices: Vec::new(),
                 };
-                completion_types::at(parsed, offset, &[root], sources)
-                    .label(sources.display_language())
+                let types = completion_types::at(parsed, offset, &[root], sources);
+                if let Some(collections) = collections
+                    .as_deref_mut()
+                    .filter(|_| types.supports_iteration())
+                {
+                    collections.insert(name.clone());
+                }
+                types.label(sources.display_language())
             } else {
                 None
             };
