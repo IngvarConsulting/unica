@@ -2299,6 +2299,17 @@ impl ManagedChild {
                 return Ok(());
             }
             if let Err(error) = self.process_tree.terminate(&mut self.child) {
+                // Darwin can reject the group signal while the leader exits.
+                // Wait for the retained leader within the normal cleanup budget.
+                #[cfg(target_vendor = "apple")]
+                if error.raw_os_error() == Some(libc::EPERM) {
+                    self.reap_bounded()?;
+                    return if self.state == ChildState::Reaped {
+                        Ok(())
+                    } else {
+                        Err(process_error(error))
+                    };
+                }
                 if self.try_wait_owned_leader()?.is_some() {
                     self.state = ChildState::Reaped;
                     return Ok(());
