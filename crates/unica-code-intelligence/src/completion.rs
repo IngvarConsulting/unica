@@ -6,6 +6,7 @@
 //! the byte range its items replace. What lies beyond the module comes from
 //! [`CompletionSources`]; nothing of an analysis provider is asked.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use unica_address::module_routes::ModuleRole;
 use unica_address::source_target::{
@@ -380,7 +381,7 @@ fn completion_in(
     mut items: Items,
 ) -> Option<Completion> {
     let site = parsed.completion_site(offset)?;
-    let mut collections = BTreeSet::new();
+    let mut preferred_variables = BTreeSet::new();
     if items.exact_name.is_none() && sources.platform_catalog().is_some() {
         items.platform_site = Some(platform_site(parsed, offset, sources));
     }
@@ -456,15 +457,31 @@ fn completion_in(
                     .exact_name
                     .is_none()
                     .then(|| parsed.construct_position(site.prefix_range.clone()));
+                let expected = construct.as_ref().and_then(|_| {
+                    let call = parsed.call_at(site.prefix_range.start)?;
+                    let parameter = call.active_parameter;
+                    let help = signature_help_at(parsed, site.prefix_range.start, sources, call)?;
+                    Some(
+                        help.signatures
+                            .into_iter()
+                            .nth(help.active_signature)?
+                            .parameters
+                            .into_iter()
+                            .nth(parameter)?
+                            .expected_types,
+                    )
+                });
+                let prefer_collections = construct
+                    .as_ref()
+                    .is_some_and(|position| position.iteration_source);
                 names_in_scope(
                     parsed,
                     offset,
                     sources,
                     &mut items,
-                    construct
-                        .as_ref()
-                        .filter(|position| position.iteration_source)
-                        .map(|_| &mut collections),
+                    expected.as_deref().unwrap_or_default(),
+                    prefer_collections,
+                    &mut preferred_variables,
                 );
                 if let Some(construct) = construct {
                     construct_completion::add(
@@ -481,14 +498,14 @@ fn completion_in(
         }
     }
     construct_completion::add_signs(parsed, offset, sources, &mut items);
-    if !collections.is_empty()
+    if !preferred_variables.is_empty()
         && !items
             .items
             .iter()
             .any(|item| item.kind == CompletionKind::Punctuation)
     {
         for item in &mut items.items {
-            item.rank = if collections.contains(&item.label) {
+            item.rank = if preferred_variables.contains(&item.label) {
                 0
             } else {
                 item.rank.saturating_add(1)
@@ -514,6 +531,8 @@ pub struct CallSignature {
 pub struct CallParameter {
     pub label: String,
     pub documentation: Option<String>,
+    expected_types: Vec<String>,
+    optional: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -531,9 +550,18 @@ pub fn signature_help(
 ) -> Option<CallSignatures> {
     let parsed = parse(text);
     let call = parsed.call_at(offset)?;
+    signature_help_at(&parsed, offset, sources, call)
+}
+
+fn signature_help_at(
+    parsed: &ParsedModule<'_>,
+    offset: usize,
+    sources: &dyn CompletionSources,
+    call: unica_bsl_parser::CallSite,
+) -> Option<CallSignatures> {
     let language = sources.display_language();
     let catalog = sources.platform_catalog();
-    let site = Some(platform_site(&parsed, offset, sources));
+    let site = Some(platform_site(parsed, offset, sources));
     if call.is_constructor {
         let catalog = catalog?;
         let ty = catalog.type_by_name(&call.name)?;
@@ -541,8 +569,9 @@ pub fn signature_help(
             return None;
         }
         return render_platform_signatures(
+            parsed,
             sources,
-            &call,
+            call,
             catalog,
             &completion_metadata::TypedReceiver { ty, owner: None },
             (&ty.ru, &ty.en),
@@ -551,11 +580,11 @@ pub fn signature_help(
     }
     let typed = match &call.qualifier {
         Some(qualifier) => {
-            if !platform_root_available(&parsed, offset, qualifier, sources, site) {
+            if !platform_root_available(parsed, offset, qualifier, sources, site) {
                 return None;
             }
             typed_chain(
-                &parsed,
+                parsed,
                 offset,
                 &[ReceiverSegment {
                     name: qualifier.clone(),
@@ -579,8 +608,9 @@ pub fn signature_help(
             return None;
         }
         return render_platform_signatures(
+            parsed,
             sources,
-            &call,
+            call,
             catalog,
             typed,
             (&method.ru, &method.en),
@@ -588,7 +618,7 @@ pub fn signature_help(
         );
     }
     let (name, parameters, returns) = if let Some(qualifier) = call.qualifier {
-        if typed.is_some() || has_variable_binding(&parsed, offset, &qualifier) {
+        if typed.is_some() || has_variable_binding(parsed, offset, &qualifier) {
             return None;
         }
         let module = sources
@@ -596,11 +626,14 @@ pub fn signature_help(
             .into_iter()
             .find(|module| unica_bsl_parser::symbols::same_name(module, &qualifier))?;
         let text = sources.common_module_text(&module)?;
-        let method = find_method(&parse(&text).editor_symbols(), &call.name, true)?;
-        let (params, returns) = documented_signature_parts(&method, language);
+        let declaring_module = parse(&text);
+        let method = find_method(&declaring_module.editor_symbols(), &call.name, true)?;
+        let (params, returns) =
+            documented_signature_parts(&method, language, Some((&declaring_module, sources)));
         (method.name, params, returns)
     } else if let Some(method) = find_method(&parsed.editor_symbols(), &call.name, false) {
-        let (params, returns) = documented_signature_parts(&method, language);
+        let (params, returns) =
+            documented_signature_parts(&method, language, Some((parsed, sources)));
         (method.name, params, returns)
     } else {
         let member = sources.platform_members().iter().find(|member| {
@@ -619,6 +652,8 @@ pub fn signature_help(
             .map(|label| CallParameter {
                 label: label.clone(),
                 documentation: None,
+                expected_types: Vec::new(),
+                optional: false,
             })
             .collect();
         (name.clone(), parameters, String::new())
@@ -630,6 +665,7 @@ pub fn signature_help(
     select_signature(
         vec![render_signature(&name, parameters, &returns)],
         call.active_parameter,
+        &[],
     )
 }
 
@@ -656,8 +692,9 @@ fn empty_collection_constructor(ty: &PlatformType) -> Option<&Signature> {
 }
 
 fn render_platform_signatures(
+    parsed: &ParsedModule<'_>,
     sources: &dyn CompletionSources,
-    call: &unica_bsl_parser::CallSite,
+    call: unica_bsl_parser::CallSite,
     catalog: &PlatformCatalog,
     typed: &completion_metadata::TypedReceiver<'_>,
     names: (&str, &str),
@@ -667,16 +704,14 @@ fn render_platform_signatures(
     let name = if english { names.1 } else { names.0 };
     let language = sources.display_language();
     let types = |refs: &[unica_bsl_types::TypeRef]| {
-        language.map_or_else(String::new, |_| {
-            platform_types(
-                catalog,
-                typed.ty,
-                refs,
-                typed.owner.as_ref().map(|(_, name)| name.as_str()),
-                english,
-                language,
-            )
-        })
+        platform_types(
+            catalog,
+            typed.ty,
+            refs,
+            typed.owner.as_ref().map(|(_, name)| name.as_str()),
+            english,
+            language,
+        )
     };
     let mut signatures = Vec::with_capacity(variants.len());
     for variant in variants {
@@ -699,17 +734,25 @@ fn render_platform_signatures(
                 } else {
                     &param.description_ru
                 };
+                let type_text = types(&param.types);
                 CallParameter {
                     label: typed_parameter_label(
                         name,
-                        &types(&param.types),
+                        if language.is_some() { &type_text } else { "" },
                         param.default.as_deref(),
                     ),
                     documentation: (!description.is_empty()).then(|| description.clone()),
+                    optional: param.optional,
+                    expected_types: type_text
+                        .split(" | ")
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_owned)
+                        .collect(),
                 }
             })
             .collect();
-        signatures.push(render_signature(name, parameters, &types(&variant.returns)));
+        let returns = language.map_or_else(String::new, |_| types(&variant.returns));
+        signatures.push(render_signature(name, parameters, &returns));
     }
     if call.is_constructor
         && empty_collection_constructor(typed.ty).is_some()
@@ -719,13 +762,70 @@ fn render_platform_signatures(
     {
         signatures.push(render_signature(name, Vec::new(), ""));
     }
-    select_signature(signatures, call.active_parameter)
+    let arguments = if variants.len() > 1 {
+        completion_types::arguments(parsed, call.arguments, sources)
+    } else {
+        Vec::new()
+    };
+    select_signature(signatures, call.active_parameter, &arguments)
 }
 
-fn select_signature(signatures: Vec<CallSignature>, argument: usize) -> Option<CallSignatures> {
+fn select_signature(
+    signatures: Vec<CallSignature>,
+    argument: usize,
+    arguments: &[Option<completion_types::Types<'_>>],
+) -> Option<CallSignatures> {
+    use completion_types::ParameterMatch;
+    let has_expression = arguments.iter().any(Option::is_some);
     let active_signature = signatures
         .iter()
-        .position(|signature| signature.parameters.len() > argument)
+        .enumerate()
+        .filter(|(_, signature)| signature.parameters.len() > argument)
+        .filter_map(|(index, signature)| {
+            let mut exact = 0;
+            let mut compatible = 0;
+            let mut omitted_required = 0;
+            for (position, (types, parameter)) in
+                arguments.iter().zip(&signature.parameters).enumerate()
+            {
+                let Some(types) = types else {
+                    if position < argument && !parameter.optional {
+                        omitted_required += 1;
+                    }
+                    continue;
+                };
+                match types.match_parameter(&parameter.expected_types) {
+                    ParameterMatch::Exact => exact += 1,
+                    ParameterMatch::Compatible => compatible += 1,
+                    ParameterMatch::Incompatible => return None,
+                    ParameterMatch::Unknown => {}
+                }
+            }
+            let missing_required = if has_expression {
+                signature
+                    .parameters
+                    .iter()
+                    .skip(arguments.len())
+                    .filter(|parameter| !parameter.optional)
+                    .count()
+            } else {
+                0
+            };
+            Some((
+                omitted_required,
+                Reverse(exact),
+                Reverse(compatible),
+                missing_required,
+                index,
+            ))
+        })
+        .min()
+        .map(|(_, _, _, _, index)| index)
+        .or_else(|| {
+            signatures
+                .iter()
+                .position(|signature| signature.parameters.len() > argument)
+        })
         .unwrap_or(0);
     let active_parameter = argument.min(
         signatures
@@ -752,6 +852,7 @@ fn render_signature(name: &str, parameters: Vec<CallParameter>, returns: &str) -
 fn documented_signature_parts(
     method: &EditorSymbol,
     language: Option<ScriptVariant>,
+    scope: Option<(&ParsedModule<'_>, &dyn CompletionSources)>,
 ) -> (Vec<CallParameter>, String) {
     let doc = method
         .description
@@ -774,6 +875,13 @@ fn documented_signature_parts(
             });
             CallParameter {
                 label: editor_parameter_label(parameter, &ty),
+                optional: parameter.default_value.is_some(),
+                expected_types: scope
+                    .zip(documented)
+                    .and_then(|((parsed, sources), param)| {
+                        completion_records::formal_parameter_types(parsed, param.clone(), sources)
+                    })
+                    .unwrap_or_default(),
                 documentation: documented
                     .filter(|param| !param.description.is_empty())
                     .map(|param| param.description.clone()),
@@ -1663,7 +1771,7 @@ fn documented_method(
     language: Option<ScriptVariant>,
 ) -> MemberDocumentation {
     let mut detail = if language.is_some() {
-        let (parameters, _) = documented_signature_parts(&candidate, language);
+        let (parameters, _) = documented_signature_parts(&candidate, language, None);
         let suffix = if candidate.is_export {
             " Экспорт"
         } else {
@@ -1712,8 +1820,13 @@ fn names_in_scope(
     offset: usize,
     sources: &dyn CompletionSources,
     items: &mut Items,
-    mut collections: Option<&mut BTreeSet<String>>,
+    expected_types: &[String],
+    prefer_collections: bool,
+    preferred_variables: &mut BTreeSet<String>,
 ) {
+    let accepts_any_type = expected_types
+        .iter()
+        .any(|name| completion_types::any_parameter_type(name));
     let visible = parsed.visible_names(offset);
     for (names, rank, fallback) in [
         (&visible.parameters, 0, "Параметр"),
@@ -1731,11 +1844,14 @@ fn names_in_scope(
                     indices: Vec::new(),
                 };
                 let types = completion_types::at(parsed, offset, &[root], sources);
-                if let Some(collections) = collections
-                    .as_deref_mut()
-                    .filter(|_| types.supports_iteration())
-                {
-                    collections.insert(name.clone());
+                let type_match = accepts_any_type
+                    || matches!(
+                        types.match_parameter(expected_types),
+                        completion_types::ParameterMatch::Exact
+                            | completion_types::ParameterMatch::Compatible,
+                    );
+                if type_match || (prefer_collections && types.supports_iteration()) {
+                    preferred_variables.insert(name.clone());
                 }
                 types.label(sources.display_language())
             } else {

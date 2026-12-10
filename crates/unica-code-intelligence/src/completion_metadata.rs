@@ -153,7 +153,11 @@ impl<'a> TypedReceiver<'a> {
     }
 
     pub(super) fn type_name(&self) -> String {
-        let name = if self.ty.ru.is_empty() {
+        self.localized_type_name(false)
+    }
+
+    pub(super) fn localized_type_name(&self, english: bool) -> String {
+        let name = if (english && !self.ty.en.is_empty()) || self.ty.ru.is_empty() {
             &self.ty.en
         } else {
             &self.ty.ru

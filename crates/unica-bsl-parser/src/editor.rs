@@ -128,6 +128,8 @@ pub struct CallSite {
     pub is_constructor: bool,
     /// Zero-based: the commas of the argument list before the cursor.
     pub active_parameter: usize,
+    /// Parsed expressions through the cursor, preserving omitted arguments.
+    pub arguments: Vec<Option<crate::ExpressionFact>>,
 }
 
 impl ParsedModule<'_> {
@@ -431,20 +433,31 @@ impl ParsedModule<'_> {
                     ),
                     _ => return None,
                 };
-                let active_parameter = list
-                    .children_with_tokens()
-                    .filter_map(|element| element.into_token())
-                    .filter(|token| {
-                        token.kind() == SyntaxKind::COMMA
-                            && usize::from(token.text_range().start()) < offset
-                    })
-                    .count();
+                let mut arguments = vec![None];
+                for part in list.children_with_tokens() {
+                    let range = byte_range(part.text_range());
+                    if range.start >= offset {
+                        break;
+                    }
+                    match part.kind() {
+                        SyntaxKind::COMMA => arguments.push(None),
+                        SyntaxKind::EXPR if range.end <= offset => {
+                            if let Some(node) = part.into_node() {
+                                *arguments.last_mut()? =
+                                    Some(crate::expression_facts::expression(node));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let active_parameter = arguments.len() - 1;
                 Some(CallSite {
                     qualifier,
                     name: name.text().to_owned(),
                     name_range: byte_range(name.text_range()),
                     is_constructor,
                     active_parameter,
+                    arguments,
                 })
             })
     }

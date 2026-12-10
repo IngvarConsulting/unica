@@ -1164,6 +1164,142 @@ fn signature_help_uses_the_active_platform_parameter_description_in_each_languag
 }
 
 #[test]
+fn argument_completion_ranks_compatible_variables_for_the_active_parameter() {
+    let text = r#"// Параметры:
+    //   Сумма - См. ОбычнаяСумма, Булево - Первый аргумент.
+    //   Ключи - Массив из Строка - Второй аргумент.
+    //   Контекст - Произвольный - Третий аргумент.
+    Процедура Подготовить(Сумма, Ключи, Контекст)
+    КонецПроцедуры
+
+    // Возвращаемое значение:
+    //   Number - Сумма.
+    Функция ОбычнаяСумма()
+        Возврат 1;
+    КонецФункции
+
+    Процедура Вызов(Неизвестно)
+        Данные = Новый Массив;
+        Имя = "";
+        Флаг = Истина;
+        ЧислоЗаказа = 1;
+        Подготовить();
+        Подготовить(ЧислоЗаказа, );
+        Подготовить(ЧислоЗаказа, Данные, );
+    КонецПроцедуры"#;
+    for (prefix, preferred) in [
+        ("    Подготовить(", &["Флаг", "ЧислоЗаказа"][..]),
+        ("    Подготовить(ЧислоЗаказа, ", &["Данные"][..]),
+        (
+            "    Подготовить(ЧислоЗаказа, Данные, ",
+            &["Данные", "Имя", "Флаг", "ЧислоЗаказа", "Неизвестно"][..],
+        ),
+    ] {
+        let answer = completion(text, after(text, prefix), &sources()).unwrap();
+        let rank = |name| {
+            answer
+                .items
+                .iter()
+                .find(|item| item.label == name)
+                .unwrap()
+                .rank
+        };
+        for name in ["Данные", "Имя", "Флаг", "ЧислоЗаказа", "Неизвестно", "Null"]
+        {
+            assert_eq!(
+                rank(name) == 0,
+                preferred.contains(&name),
+                "{prefix} / {name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn constructor_signature_follows_the_types_of_entered_arguments() {
+    use unica_bsl_types::{Param, TypeRef};
+
+    let parameter = |name: &str, ty: &str| Param {
+        ru: name.into(),
+        en: name.into(),
+        optional: false,
+        types: vec![TypeRef {
+            ty: TypeName::Primitive(ty.into()),
+            element: None,
+        }],
+        default: None,
+        description_ru: String::new(),
+        description_en: String::new(),
+    };
+    let variant = |first, second| Signature {
+        name: String::new(),
+        params: vec![parameter("Первый", first), parameter("Второй", second)],
+        returns: Vec::new(),
+    };
+    let mut sources = sources();
+    sources.language = Some(ScriptVariant::Russian);
+    sources.catalog = Some(PlatformCatalog {
+        platform: "fixture".into(),
+        generator: 0,
+        types: vec![PlatformType {
+            id: "test".into(),
+            ru: "Набор".into(),
+            en: "Set".into(),
+            description: None,
+            properties: Vec::new(),
+            enum_values: Vec::new(),
+            methods: Vec::new(),
+            events: Vec::new(),
+            constructors: vec![
+                variant("Number", "String"),
+                variant("String", "Number"),
+                Signature {
+                    name: String::new(),
+                    params: vec![parameter("Первый", "Number")],
+                    returns: Vec::new(),
+                },
+                Signature {
+                    name: String::new(),
+                    params: vec![
+                        Param {
+                            optional: true,
+                            ..parameter("Первый", "Date")
+                        },
+                        parameter("Второй", "Number"),
+                    ],
+                    returns: Vec::new(),
+                },
+            ],
+            collection_element: Vec::new(),
+            contexts: Vec::new(),
+        }],
+    });
+    for (arguments, signature, parameter) in [
+        ("", 0, 0),
+        ("Строковое", 1, 0),
+        ("Числовое", 2, 0),
+        ("Числовое, ", 0, 1),
+        ("Строковое, ", 1, 1),
+        (", Числовое", 3, 1),
+        ("Неизвестно", 2, 0),
+    ] {
+        let prefix = format!(
+            r#"Процедура Проверить(Неизвестно)
+    Строковое = "значение";
+    Числовое = 2;
+    Результат = Новый Набор({arguments}"#
+        );
+        let text = format!("{prefix});\nКонецПроцедуры");
+        let help = signature_help(&text, prefix.len(), &sources).unwrap();
+        assert_eq!(
+            (help.active_signature, help.active_parameter),
+            (signature, parameter),
+            "{arguments}"
+        );
+    }
+}
+
+#[test]
 fn constructor_signature_help_preserves_bilingual_overloads_and_selects_by_argument() {
     use unica_bsl_types::{Param, Signature};
     let parameter = |ru: &str, en: &str| Param {

@@ -140,13 +140,20 @@ pub(in crate::completion) fn parameter_types(
     name: &str,
     sources: &dyn CompletionSources,
 ) -> Option<Vec<String>> {
-    let value = resolve_references(
+    formal_parameter_types(parsed, parameter(parsed, offset, name)?, sources)
+}
+
+pub(in crate::completion) fn formal_parameter_types(
+    parsed: &ParsedModule<'_>,
+    parameter: DocParameter,
+    sources: &dyn CompletionSources,
+) -> Option<Vec<String>> {
+    concrete_types(resolve_references(
         parsed,
-        parameter(parsed, offset, name)?,
+        parameter,
         sources,
         MAX_INFERENCE_DEPTH,
-    );
-    concrete_types(value)
+    ))
 }
 
 fn concrete_types(value: DocParameter) -> Option<Vec<String>> {
