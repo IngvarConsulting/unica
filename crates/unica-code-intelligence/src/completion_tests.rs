@@ -1706,3 +1706,46 @@ Print(Second.Value);"#;
         assert_eq!(key.detail.as_deref(), Some(value));
     }
 }
+
+#[test]
+fn cycle_and_exception_closers_follow_the_current_branch() {
+    for (marked, closer, unwanted, expected) in [
+        (
+            "Procedure P()\n    While True Do\n        EndD¦; // Done\nEndProcedure",
+            "EndDo",
+            "Continue",
+            "Procedure P()\n    While True Do\n    EndDo; // Done\nEndProcedure",
+        ),
+        (
+            "Процедура П()\n    Пока Истина Цикл\n        КонецЦи¦; // Готово\nКонецПроцедуры",
+            "КонецЦикла",
+            "Продолжить",
+            "Процедура П()\n    Пока Истина Цикл\n    КонецЦикла; // Готово\nКонецПроцедуры",
+        ),
+        (
+            "Procedure P()\n    Try\n    Except\n        ¦\nEndProcedure",
+            "EndTry",
+            "Except",
+            "Procedure P()\n    Try\n    Except\n    EndTry\nEndProcedure",
+        ),
+        (
+            "Процедура П()\n    Попытка\n    Исключение\n        ¦\nКонецПроцедуры",
+            "КонецПопытки",
+            "Исключение",
+            "Процедура П()\n    Попытка\n    Исключение\n    КонецПопытки\nКонецПроцедуры",
+        ),
+    ] {
+        let offset = marked.find('¦').unwrap();
+        let mut text = marked.replace('¦', "");
+        let result = completion(&text, offset, &sources()).unwrap();
+        assert!(!labels(&result).contains(&unwanted), "{marked}: {unwanted}");
+        let item = result
+            .items
+            .iter()
+            .find(|item| item.label == closer)
+            .unwrap_or_else(|| panic!("{marked}: missing {closer}"));
+        let edit = item.edit.as_ref().unwrap();
+        text.replace_range(edit.replaces.clone(), &edit.new_text);
+        assert_eq!(text, expected);
+    }
+}

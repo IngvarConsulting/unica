@@ -1036,11 +1036,14 @@ fn completion_form(workspace: &tempfile::TempDir) -> PathBuf {
 
 #[test]
 fn continue_completion_follows_loop_body_in_both_script_variants() {
-    for (variant, locale, keyword, marked) in [
+    for (variant, locale, keyword, close_loop, close_try, except, marked) in [
         (
             "Russian",
             "ru",
             "Продолжить",
+            "КонецЦикла",
+            "КонецПопытки",
+            "Исключение",
             "Процедура Проверка()
     Пока Продол¦жатьРаботу Цикл
         Для Счетчик = 1 По 2 Цикл
@@ -1054,12 +1057,23 @@ fn continue_completion_follows_loop_body_in_both_script_variants() {
 
 Процедура Рядом()
     Продол¦;
+КонецПроцедуры
+
+Процедура Завершения()
+    Пока Истина Цикл
+        КонецЦи¦; // Готово
+    Попытка
+    Исключение
+        ¦
 КонецПроцедуры",
         ),
         (
             "English",
             "en",
             "Continue",
+            "EndDo",
+            "EndTry",
+            "Except",
             "Procedure CheckLoop()
     While Conti¦nuingWork Do
         For Counter = 1 To 2 Do
@@ -1073,6 +1087,14 @@ EndProcedure
 
 Procedure Neighbor()
     Conti¦;
+EndProcedure
+
+Procedure Closers()
+    While True Do
+        EndD¦; // Done
+    Try
+    Except
+        ¦
 EndProcedure",
         ),
     ] {
@@ -1115,7 +1137,33 @@ EndProcedure",
                 assert_eq!(item["kind"], 14, "{keyword} must be a keyword");
             }
         }
-        editor.lsp_request(20, "shutdown", Value::Null);
+        for (line, closer, unwanted) in [(17, close_loop, keyword), (20, close_try, except)] {
+            let line_text = marked.lines().nth(line).unwrap();
+            let (before, _) = line_text.split_once('¦').unwrap();
+            let character = before.encode_utf16().count();
+            let reply = editor.lsp_request(
+                line as u64 + 2,
+                "textDocument/completion",
+                json!({"textDocument":{"uri":uri},"position":{"line":line,"character":character}}),
+            );
+            let candidates = reply["result"]["items"]
+                .as_array()
+                .expect("completion list");
+            assert!(candidates.iter().all(|item| item["label"] != unwanted));
+            let item = candidates
+                .iter()
+                .find(|item| item["label"] == closer)
+                .unwrap_or_else(|| panic!("{variant}, line {line}: missing {closer}"));
+            assert_eq!(item["kind"], 14);
+            assert_ne!(item["insertTextFormat"], 2);
+            let edit = &item["textEdit"];
+            assert_eq!(
+                edit["range"],
+                json!({"start":{"line":line,"character":0},"end":{"line":line,"character":character}})
+            );
+            assert_eq!(edit["newText"], format!("    {closer}"));
+        }
+        editor.lsp_request(30, "shutdown", Value::Null);
         editor.lsp_send(json!({"jsonrpc":"2.0","method":"exit"}));
         assert_eq!(editor.wait(), Some(0));
     }

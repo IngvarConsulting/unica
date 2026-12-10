@@ -419,16 +419,6 @@ fn completion_in(
     } else {
         match &site.receiver {
             None => {
-                if parsed.is_loop_statement_position(site.prefix_range.start) {
-                    items.platform_pair(
-                        ("Продолжить", "Continue"),
-                        CompletionKind::Keyword,
-                        0,
-                        |_| None,
-                        sources.platform_name_preference(),
-                        None,
-                    );
-                }
                 if let Some(end) = parsed.function_end(site.prefix_range.start..offset) {
                     let edit =
                         (end.typed_indent != end.declaration_indent).then(|| CompletionEdit {
