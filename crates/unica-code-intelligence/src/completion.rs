@@ -1122,7 +1122,9 @@ pub fn hover_subject(
     if let Some(hover) = manager_hover(&parsed, offset, sources) {
         return Some(hover);
     }
-    let (item, range) = parsed_hover_candidate(&parsed, offset, sources)?;
+    let Some((item, range)) = parsed_hover_candidate(&parsed, offset, sources) else {
+        return platform_enumeration_root_hover(&parsed, offset, sources);
+    };
     if item.kind == CompletionKind::Class && parsed.follows_new_keyword(range.start) {
         if let Some((catalog, ty)) = sources
             .platform_catalog()
@@ -1161,6 +1163,52 @@ pub fn hover_subject(
     Some((HoverSubject::Candidate(Box::new(item)), range))
 }
 
+fn platform_enumeration_root_hover(
+    parsed: &ParsedModule<'_>,
+    offset: usize,
+    sources: &dyn CompletionSources,
+) -> Option<(HoverSubject, std::ops::Range<usize>)> {
+    let path = parsed.name_path_at(offset)?;
+    let [(name, range), _, ..] = path.segments.as_slice() else {
+        return None;
+    };
+    if path.cursor != 0 || sources.cancelled() {
+        return None;
+    }
+    let ty = sources.platform_catalog()?.type_by_name(name)?;
+    if ty.enum_values.is_empty()
+        || has_variable_binding(parsed, offset, name)
+        || parsed.visible_assignment(offset, name).is_some()
+        || has_user_member(sources, name)
+    {
+        return None;
+    }
+    let language = sources.display_language();
+    let english = language.map_or_else(
+        || unica_bsl_parser::symbols::same_name(name, &ty.en),
+        |language| language == ScriptVariant::English,
+    );
+    let type_name = if (english && !ty.en.is_empty()) || ty.ru.is_empty() {
+        &ty.en
+    } else {
+        &ty.ru
+    };
+    let owner = if english {
+        "Global context"
+    } else {
+        "Глобальный контекст"
+    };
+    Some((
+        HoverSubject::Method {
+            doc: MemberDocumentation {
+                detail: Some(format!("{name}: {type_name}")),
+                description: ty.description.clone(),
+            },
+            owner: Some(owner.to_owned()),
+        },
+        range.clone(),
+    ))
+}
 fn local_return_documentation(
     parsed: &ParsedModule<'_>,
     method: &CompletionMethod,
