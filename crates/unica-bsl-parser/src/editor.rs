@@ -769,6 +769,28 @@ impl ParsedModule<'_> {
         description_above(self.source, usize::from(method.text_range().start()))
     }
 
+    /// A comment attached to the explicit variable declaration at `name`.
+    pub fn variable_description(&self, name: &Range<usize>) -> Option<String> {
+        let root = self.parsed.syntax_node();
+        let token = root
+            .token_at_offset(u32::try_from(name.start).ok()?.into())
+            .right_biased()?;
+        let declaration = token
+            .parent()
+            .filter(|node| node.kind() == SyntaxKind::VAR_DEF)?;
+        let range = byte_range(declaration.text_range());
+        let trailing = self.source[range.end..].lines().next().unwrap_or_default();
+        trailing
+            .trim_start()
+            .strip_prefix("//")
+            .map(str::trim)
+            .filter(|description| !description.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                description_above(self.source, range.start).filter(|doc| !doc.trim().is_empty())
+            })
+    }
+
     /// The collection of the enclosing row loop, stopping at its closing keyword.
     pub fn active_loop_collection(
         &self,
