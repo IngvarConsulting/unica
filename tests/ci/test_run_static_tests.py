@@ -68,7 +68,7 @@ class PullRequestLevelTests(unittest.TestCase):
         for name in ("Тесты Rust", "Тесты Python", "Продукт для Python"):
             with self.subTest(name=name):
                 self.assertIn("github.event_name == 'merge_group'", self.step(name)["if"])
-        nextest = next(step for step in self.steps if step.get("uses") == "./.github/actions/install-nextest")
+        nextest = next(step for step in self.steps if step.get("uses") == "$/.github/actions/install-nextest")
         self.assertIn("github.event_name == 'merge_group'", nextest["if"])
 
     def test_the_pull_request_keeps_format_contract_clippy_and_static_tests(self) -> None:
@@ -85,7 +85,7 @@ class PullRequestLevelTests(unittest.TestCase):
 
     def test_static_python_starts_after_rustfmt_is_installed(self) -> None:
         setup = next(index for index, step in enumerate(self.steps)
-                     if step.get("uses") == "./.github/actions/rust-toolchain")
+                     if step.get("uses") == "$/.github/actions/rust-toolchain")
         # rustfmt входит в компоненты закреплённой версии, их ставит это действие.
         self.assertRegex((ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"),
                          r'(?m)^components = \[.*"rustfmt"')

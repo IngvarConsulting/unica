@@ -52,8 +52,9 @@ class ActionPinTests(unittest.TestCase):
                 if uses["spec"].startswith("$/.github/workflows/"):
                     continue
                 # Своё составное действие из этого дерева: его шаги проверяются здесь же.
-                if uses["spec"].startswith("./.github/actions/"):
-                    action = REPO_ROOT / uses["spec"].removeprefix("./") / "action.yml"
+                spec = uses["spec"]
+                if spec.startswith(("$/.github/actions/", "./.github/actions/")):
+                    action = REPO_ROOT / spec[2:].split(" #", 1)[0] / "action.yml"
                     self.assertIn(action, LOCAL_ACTIONS, line)
                     continue
                 # Строка с `uses:`, которую страж не разобрал, — отказ, а не пропуск:
@@ -81,7 +82,9 @@ class ActionPinTests(unittest.TestCase):
             self.assertNotIn("dtolnay/rust-toolchain", text, path.name)
             self.assertNotRegex(text, r"toolchain:\s*stable", path.name)
             for step in steps(yaml.safe_load(text)):
-                if step.get("uses") == "./.github/actions/rust-toolchain":
+                if step.get("uses") in {
+                    "$/.github/actions/rust-toolchain", "./.github/actions/rust-toolchain",
+                }:
                     uses += 1
                     self.assertNotIn("with", step, path.name)
         self.assertEqual(uses, 11)
