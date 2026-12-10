@@ -435,6 +435,7 @@ fn completion_in(
                             replaces: site.prefix_range.start - end.typed_indent.len()
                                 ..site.prefix_range.end,
                             new_text: format!("{}{}", end.declaration_indent, end.keyword),
+                            snippet_text: None,
                             filter_text: format!("{}{}", end.typed_indent, end.keyword),
                         });
                     items.add(CompletionItem {
@@ -459,6 +460,7 @@ fn completion_in(
             Some(path) => members_of(parsed, offset, path, sources, &mut items),
         }
     }
+    construct_completion::add_signs(parsed, offset, sources, &mut items);
     if sources.cancelled() {
         return None;
     }
