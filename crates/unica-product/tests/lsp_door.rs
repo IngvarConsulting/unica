@@ -449,7 +449,90 @@ fn hover_on_literals_is_empty_and_local_call_keeps_its_documentation() {
     assert_eq!(lsp.wait(), Some(0));
 }
 
+#[test]
+fn completion_resolve_reads_local_bsldoc_from_the_current_buffer() {
+    for formats in [json!(["markdown", "plaintext"]), json!(["plaintext"])] {
+        let workspace = catalog_workspace();
+        let source = concat!(
+            "// Original description.\n",
+            "//\n",
+            "// Returns:\n",
+            "//   String - The greeting.\n",
+            "Function Greeting(Name, Prefix = \"Hello\")\n",
+            "    Return Prefix + Name;\n",
+            "EndFunction\n",
+            "Procedure Example()\n",
+            "    Greet\n",
+            "EndProcedure\n",
+        );
+        let mut params = initialize_params(workspace.path());
+        params["capabilities"]["textDocument"]["completion"]["completionItem"] = json!({
+            "documentationFormat": formats,
+            "resolveSupport": {"properties": ["detail", "documentation"]},
+            "snippetSupport": true,
+        });
+        let (_teardown, mut lsp, uri) =
+            open_catalog_module_with_params(workspace.path(), source, params);
+        for (id, description, return_type) in [
+            (2, "Original description.", "String"),
+            (4, "Updated description.", "Number"),
+        ] {
+            if id == 4 {
+                let updated = source
+                    .replace("Original description.", description)
+                    .replace("String - The greeting.", "Number - The greeting code.");
+                lsp.lsp_send(json!({
+                    "jsonrpc": "2.0", "method": "textDocument/didChange",
+                    "params": {
+                        "textDocument": {"uri": uri, "version": 2},
+                        "contentChanges": [{"text": updated}],
+                    },
+                }));
+            }
+            let completion = lsp.lsp_request(
+                id,
+                "textDocument/completion",
+                json!({
+                    "textDocument": {"uri": uri},
+                    "position": {"line": 8, "character": 9},
+                }),
+            );
+            let item = completion["result"]["items"]
+                .as_array()
+                .and_then(|items| items.iter().find(|item| item["label"] == "Greeting"))
+                .unwrap_or_else(|| panic!("missing Greeting: {completion}"));
+            assert!(item["data"].is_object() && item["textEdit"].is_object());
+            let response = lsp.lsp_request(id + 1, "completionItem/resolve", item.clone());
+            let resolved = &response["result"];
+            let detail = resolved["detail"].as_str().unwrap_or_default();
+            assert!(
+                detail.starts_with("Greeting(Name, Prefix = \"Hello\")"),
+                "{response}"
+            );
+            assert!(detail.ends_with(&format!(" → {return_type}")), "{response}");
+            let documentation = resolved["documentation"]["value"]
+                .as_str()
+                .unwrap_or_default();
+            assert!(documentation.contains(description), "{response}");
+            for field in ["kind", "data", "textEdit", "insertTextFormat"] {
+                assert_eq!(resolved[field], item[field], "{field}");
+            }
+        }
+        lsp.lsp_request(6, "shutdown", Value::Null);
+        lsp.lsp_send(json!({"jsonrpc": "2.0", "method": "exit"}));
+        assert_eq!(lsp.wait(), Some(0));
+    }
+}
+
 fn open_catalog_module(workspace: &Path, source: &str) -> (Teardown, Frontend, &'static str) {
+    open_catalog_module_with_params(workspace, source, initialize_params(workspace))
+}
+
+fn open_catalog_module_with_params(
+    workspace: &Path,
+    source: &str,
+    params: Value,
+) -> (Teardown, Frontend, &'static str) {
     let module = workspace.join("src/Catalogs/Items/Ext/ObjectModule.bsl");
     std::fs::create_dir_all(module.parent().unwrap()).unwrap();
     std::fs::write(module, "").unwrap();
@@ -457,7 +540,7 @@ fn open_catalog_module(workspace: &Path, source: &str) -> (Teardown, Frontend, &
     std::fs::create_dir_all(&state).unwrap();
     let teardown = Teardown(state.clone());
     let mut lsp = Frontend::start(workspace, &state, &["lsp"]);
-    let response = lsp.lsp_request(1, "initialize", initialize_params(workspace));
+    let response = lsp.lsp_request(1, "initialize", params);
     assert!(response["result"]["capabilities"].is_object(), "{response}");
     lsp.lsp_send(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
     let uri = "unica://work/main/Catalog.Items.Module.Object.Body";
