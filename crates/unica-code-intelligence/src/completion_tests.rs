@@ -498,6 +498,7 @@ fn platform_constructor_and_call_chains_use_catalog_types() {
         server_call: false,
     };
     let ty = |name: &str, id: &str, methods| PlatformType {
+        description: None,
         id: id.into(),
         ru: name.into(),
         en: String::new(),
@@ -971,6 +972,7 @@ fn constructor_signature_help_preserves_bilingual_overloads_and_selects_by_argum
         platform: "fixture".into(),
         generator: 0,
         types: vec![PlatformType {
+            description: None,
             id: "structure".into(),
             ru: "Структура".into(),
             en: "Structure".into(),
@@ -1072,6 +1074,7 @@ fn english_keyword_hover_uses_the_short_language_help() {
 fn constructor_completion_filters_known_contexts_and_keeps_unknown_ones() {
     use unica_bsl_types::{Context, Signature};
     let constructor = |id: &str, ru: &str, en: &str, contexts| PlatformType {
+        description: None,
         id: id.into(),
         ru: ru.into(),
         en: en.into(),
@@ -1137,7 +1140,7 @@ fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
         ru: ru.to_owned(),
         en: en.to_owned(),
         types: vec![link(id)],
-        read_only: true,
+        access: Some(unica_bsl_types::PropertyAccess::ReadOnly),
         contexts: vec![],
     };
     let method = |ru: &str, en: &str, id: &str| Method {
@@ -1153,6 +1156,7 @@ fn metadata_collection_follows_help_templates_and_keeps_the_concrete_object() {
         server_call: false,
     };
     let ty = |id: &str, en: &str, properties, methods| PlatformType {
+        description: None,
         id: id.to_owned(),
         ru: String::new(),
         en: en.to_owned(),
@@ -1704,5 +1708,101 @@ Print(Second.Value);"#;
         assert_eq!(labels(&answer).contains(&"Extra"), extra);
         let (key, _) = hover_candidate(text, at, &sources()).unwrap();
         assert_eq!(key.detail.as_deref(), Some(value));
+    }
+}
+
+#[test]
+fn hover_reads_platform_type_descriptions_and_property_access_from_the_catalog() {
+    use unica_bsl_types::{Property, PropertyAccess, Signature};
+
+    let property = |name: &str, description: &str, access| Property {
+        ru: name.into(),
+        en: name.into(),
+        description: Some(description.into()),
+        types: Vec::new(),
+        access,
+        contexts: Vec::new(),
+    };
+    let ty = |name: &str, description: &str, properties, enum_values, constructors| PlatformType {
+        id: name.into(),
+        ru: name.into(),
+        en: name.into(),
+        description: Some(description.into()),
+        properties,
+        constructors,
+        enum_values,
+        methods: Vec::new(),
+        events: Vec::new(),
+        collection_element: Vec::new(),
+        contexts: Vec::new(),
+    };
+    let catalog = PlatformCatalog {
+        platform: "fixture".into(),
+        generator: 0,
+        types: vec![ty(
+            "Модель",
+            "Объект для примера.",
+            vec![
+                property(
+                    "Читаемое",
+                    "Первое свойство.",
+                    Some(PropertyAccess::ReadOnly),
+                ),
+                property(
+                    "Изменяемое",
+                    "Второе свойство.",
+                    Some(PropertyAccess::ReadWrite),
+                ),
+                property("Обычное", "Третье свойство.", None),
+            ],
+            Vec::new(),
+            vec![Signature {
+                name: String::new(),
+                params: Vec::new(),
+                returns: Vec::new(),
+            }],
+        )],
+    };
+    let mut sources = FixtureSources {
+        catalog: Some(catalog.clone()),
+        language: Some(ScriptVariant::Russian),
+        ..sources()
+    };
+    let source = "Б = Новый Модель;\nА = Б.Читаемое;\nА = Б.Изменяемое;\nА = Б.Обычное;";
+    let name = "Модель";
+    let Some((HoverSubject::Method { doc, .. }, range)) =
+        hover_subject(source, source.find(name).unwrap() + 1, &sources)
+    else {
+        panic!("missing documentation for {name}");
+    };
+    assert_eq!(&source[range], name);
+    assert_eq!(doc.detail.as_deref(), Some("Модель()"));
+    assert_eq!(doc.description.as_deref(), Some("Объект для примера."));
+    let platform = PlatformCompletion {
+        catalog: sources.catalog.take(),
+        globals: Vec::new(),
+    };
+    sources.catalog = platform.catalog.clone();
+    for (name, description) in [
+        (
+            "Читаемое",
+            "Первое свойство.\n\nРежим доступа: только чтение",
+        ),
+        (
+            "Изменяемое",
+            "Второе свойство.\n\nРежим доступа: чтение и запись",
+        ),
+        ("Обычное", "Третье свойство."),
+    ] {
+        let (item, range) =
+            hover_candidate(source, source.find(name).unwrap() + 1, &sources).unwrap();
+        assert_eq!(&source[range], name);
+        let (_, doc) = platform_hover_documentation(
+            &platform,
+            &item.method.unwrap(),
+            sources.display_language(),
+        )
+        .unwrap();
+        assert_eq!(doc.description.as_deref(), Some(description));
     }
 }

@@ -23,12 +23,14 @@ fn enum_values_use_the_member_links_from_the_help() {
     let direction = catalog.type_by_name("SortDirection").unwrap();
     assert_eq!(direction.enum_values, ["Возр"]);
     assert_eq!(direction.properties.len(), 2);
-    assert!(direction.property("Asc").unwrap().types.is_empty());
+    let ascending = direction.property("Asc").unwrap();
+    assert!(ascending.types.is_empty());
+    assert_eq!(ascending.access, None);
 }
 
 fn russian() -> Vec<(String, String)> {
     vec![
-        ("objects/c/Sample.html".into(), page("<p class=\"V8SH_title\">Пример (Sample)</p><p class=\"V8SH_chapter\">Доступность:</p><p>Сервер.</p>".into())),
+        ("objects/c/Sample.html".into(), page("<p class=\"V8SH_title\">Пример (Sample)</p><p class=\"V8SH_chapter\">Описание:</p><p>Пример типа.</p><p class=\"V8SH_chapter\">Доступность:</p><p>Сервер.</p>".into())),
         ("objects/c/Result.html".into(), page("<p class=\"V8SH_title\">Результат (Result)</p>".into())),
         ("objects/c/Sample/methods/Run1.html".into(), page(format!(
             "<p class=\"V8SH_heading\">Выполнить (Run)</p><p class=\"V8SH_chapter\">Синтаксис:</p>Выполнить(&lt;Режим&gt;)\
@@ -65,6 +67,7 @@ fn one_record_per_type_and_member_in_both_languages_with_types_by_page() {
     assert_eq!(catalog.generator, GENERATOR);
     assert_eq!(catalog.types.len(), 3);
     let sample = catalog.type_by_name("sample").unwrap();
+    assert_eq!(sample.description.as_deref(), Some("Пример типа."));
     assert_eq!(
         (sample.ru.as_str(), sample.en.as_str()),
         ("Пример", "Sample")
@@ -98,7 +101,7 @@ fn one_record_per_type_and_member_in_both_languages_with_types_by_page() {
     assert_eq!(sample.constructors[0].name, "По тексту");
     assert_eq!(sample.constructors[0].params[0].en, "Text");
     let text = sample.property("TEXT").unwrap();
-    assert!(!text.read_only);
+    assert_eq!(text.access, Some(PropertyAccess::ReadWrite));
     assert!(
         text.types.is_empty(),
         "no type in the help is no type, not a guess"
@@ -168,7 +171,7 @@ fn an_applied_type_round_trips_and_answers_through_the_seam() {
                                 }),
                                 element: None,
                             }],
-                            read_only: true,
+                            access: Some(PropertyAccess::ReadOnly),
                             contexts: Vec::new(),
                         },
                         at: Some("main:Catalog.Валюты".into()),
