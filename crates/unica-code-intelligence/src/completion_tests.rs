@@ -8,6 +8,8 @@ struct FixtureSources {
     stale: bool,
     form: bool,
     role: Option<ModuleRole>,
+    owner_kind: Option<unica_address::address::NodeKind>,
+    common: Option<CommonModuleProperties>,
 }
 
 impl CompletionSources for FixtureSources {
@@ -168,6 +170,18 @@ EndFunction",
         self.role
     }
 
+    fn caller_owner_kind(&self) -> Option<unica_address::address::NodeKind> {
+        self.owner_kind
+    }
+
+    fn caller_common_module(&self) -> Option<String> {
+        self.common.as_ref().map(|_| "ОбщМод".into())
+    }
+
+    fn common_module_properties(&self, _: &str) -> Option<CommonModuleProperties> {
+        self.common.clone()
+    }
+
     fn caller_manager_owner(&self) -> Option<ModuleOwner> {
         (self.role == Some(ModuleRole::Manager))
             .then(|| self.module_owner())
@@ -220,6 +234,8 @@ fn sources() -> FixtureSources {
         stale: false,
         form: false,
         role: None,
+        owner_kind: None,
+        common: None,
     }
 }
 
@@ -431,6 +447,154 @@ fn typed_current_data_fields_keep_platform_row_methods() {
             .unwrap();
         assert_eq!(field.detail.as_deref(), Some("String"));
     }
+}
+
+#[test]
+fn this_object_completion_follows_the_module_role_and_compilation_context() {
+    use unica_address::address::NodeKind;
+    use unica_bsl_types::{Context, Property, TypeRef};
+
+    let ty = |name: &str, contexts| PlatformType {
+        id: name.into(),
+        ru: String::new(),
+        en: name.into(),
+        description: None,
+        constructors: Vec::new(),
+        enum_values: Vec::new(),
+        properties: vec![Property {
+            ru: "ЭтотОбъект".into(),
+            en: "ThisObject".into(),
+            description: None,
+            types: vec![TypeRef {
+                ty: TypeName::Context(name.into()),
+                element: None,
+            }],
+            access: None,
+            contexts,
+        }],
+        methods: Vec::new(),
+        events: Vec::new(),
+        collection_element: Vec::new(),
+        contexts: Vec::new(),
+    };
+    let mut sources = sources();
+    sources.catalog = Some(PlatformCatalog {
+        platform: "fixture".into(),
+        generator: 0,
+        types: vec![
+            ty("CatalogObject.<Name>", vec![Context::Server]),
+            ty(
+                "ClientApplicationForm",
+                vec![Context::Server, Context::ThinClient],
+            ),
+            ty("CommandInterfaceCommand", vec![Context::ThinClient]),
+            ty(
+                "CommonModule",
+                vec![Context::ThinClient, Context::ThickClient],
+            ),
+            ty("ConstantValueManager.<Name>", vec![Context::Server]),
+            ty("ExternalReport", vec![Context::Server]),
+            ty("InformationRegisterRecordSet.<Name>", vec![Context::Server]),
+        ],
+    });
+    sources.common = Some(CommonModuleProperties {
+        global: Some(false),
+        client_managed_application: Some(true),
+        server: Some(true),
+        external_connection: Some(false),
+        client_ordinary_application: Some(false),
+        server_call: Some(true),
+        privileged: Some(false),
+        return_values_reuse: None,
+    });
+    for (role, owner, directive, body, expected) in [
+        (ModuleRole::Common, None, "", "ЭтотОб", true),
+        (
+            ModuleRole::Common,
+            None,
+            "",
+            "#Если Сервер Тогда\nЭтотОб\n#КонецЕсли",
+            false,
+        ),
+        (
+            ModuleRole::Common,
+            None,
+            "",
+            "#Если Клиент Тогда\nЭтотОб\n#КонецЕсли",
+            true,
+        ),
+        (ModuleRole::Command, None, "", "ЭтотОб", true),
+        (ModuleRole::Form, None, "&НаСервере\n", "ЭтотОб", true),
+        (
+            ModuleRole::Form,
+            None,
+            "&НаСервереБезКонтекста\n",
+            "ЭтотОб",
+            false,
+        ),
+        (
+            ModuleRole::Object,
+            Some(NodeKind::Catalog),
+            "",
+            "ЭтотОб",
+            true,
+        ),
+        (
+            ModuleRole::Object,
+            Some(NodeKind::ExternalReport),
+            "",
+            "ЭтотОб",
+            true,
+        ),
+        (
+            ModuleRole::Manager,
+            Some(NodeKind::Catalog),
+            "",
+            "ЭтотОб",
+            false,
+        ),
+        (
+            ModuleRole::RecordSet,
+            Some(NodeKind::InformationRegister),
+            "",
+            "ЭтотОб",
+            true,
+        ),
+        (
+            ModuleRole::ValueManager,
+            Some(NodeKind::Constant),
+            "",
+            "ЭтотОб",
+            true,
+        ),
+        (ModuleRole::ManagedApplication, None, "", "ЭтотОб", false),
+    ] {
+        sources.role = Some(role);
+        sources.owner_kind = owner;
+        let text = format!("{directive}Процедура П()\n{body}\nКонецПроцедуры");
+        let result = completion(&text, after(&text, "ЭтотОб"), &sources).unwrap();
+        let object = result.items.iter().find(|item| item.label == "ЭтотОбъект");
+        assert_eq!(
+            object.map(|item| item.kind),
+            expected.then_some(CompletionKind::Property),
+            "{role:?}: {directive}{body}"
+        );
+    }
+    sources.role = Some(ModuleRole::Form);
+    let text = "&НаСервереБезКонтекста\nПроцедура П()\nЭтотОб";
+    assert!(!labels(&completion(text, text.len(), &sources).unwrap()).contains(&"ЭтотОбъект"));
+
+    sources.role = Some(ModuleRole::Common);
+    let text = "Procedure P()\nThisOb\nEndProcedure";
+    assert!(
+        labels(&completion(text, after(text, "ThisOb"), &sources).unwrap()).contains(&"ThisObject")
+    );
+    sources.common.as_mut().unwrap().client_managed_application = Some(false);
+    let text = "Процедура П()\nЭтотОб\nКонецПроцедуры";
+    assert!(
+        !labels(&completion(text, after(text, "ЭтотОб"), &sources).unwrap())
+            .contains(&"ЭтотОбъект")
+    );
 }
 
 #[test]

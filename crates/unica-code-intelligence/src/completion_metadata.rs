@@ -3,8 +3,41 @@
 //! while the chain stays in that template family.
 use super::{
     manager_kind, platform_items, platform_member_result, platform_member_type, CompletionSources,
-    Items, PlatformCatalog, PlatformType,
+    Items, ModuleRole, PlatformCatalog, PlatformType,
 };
+use unica_address::address::NodeKind;
+
+pub(super) fn module_instance_type<'a>(
+    catalog: &'a PlatformCatalog,
+    role: ModuleRole,
+    sources: &dyn CompletionSources,
+) -> Option<&'a PlatformType> {
+    let template = match role {
+        ModuleRole::Common => return catalog.type_by_name("CommonModule"),
+        ModuleRole::Form => return catalog.type_by_name("ClientApplicationForm"),
+        ModuleRole::Command => return catalog.type_by_name("CommandInterfaceCommand"),
+        ModuleRole::Object | ModuleRole::RecordSet | ModuleRole::ValueManager => {
+            let owner = sources.caller_owner_kind()?;
+            if matches!(
+                owner,
+                NodeKind::ExternalDataProcessor | NodeKind::ExternalReport
+            ) {
+                return catalog.type_by_name(owner.as_str());
+            }
+            owner
+                .declaration()
+                .generated_types?
+                .iter()
+                .find_map(|&(name, category)| (category == role.as_str()).then_some(name))?
+        }
+        _ => return None,
+    };
+    catalog.types.iter().find(|ty| {
+        ty.en
+            .split_once(".<")
+            .is_some_and(|(prefix, _)| prefix == template)
+    })
+}
 
 pub(super) fn collection_items(name: &str, sources: &dyn CompletionSources, items: &mut Items) {
     if let Some(ty) = sources
