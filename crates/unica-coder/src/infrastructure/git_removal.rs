@@ -114,7 +114,17 @@ impl GitReferences {
             return Ok(snapshot
                 .entries()
                 .keys()
-                .filter(|path| is_reference_input(path))
+                .filter(|path| {
+                    is_reference_input(path)
+                        || (layout.tag == "XDTOPackage"
+                            && path
+                                .file_name()
+                                .is_some_and(|name| name.eq_ignore_ascii_case("Package.bin"))
+                            && path
+                                .iter()
+                                .next()
+                                .is_some_and(|folder| folder.eq_ignore_ascii_case("XDTOPackages")))
+                })
                 .cloned()
                 .collect());
         }

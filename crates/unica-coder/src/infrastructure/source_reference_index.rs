@@ -49,7 +49,7 @@ impl IndexHistory {
         directory.verify_owner_only().ok()?;
         let path_key = unica_workspace::paths::stable_path_identity_bytes(source_root).ok()?;
         let name = format!(
-            "git-v1-{}-{:x}.index",
+            "git-v2-{}-{:x}.index",
             env!("CARGO_PKG_VERSION"),
             Sha256::digest(path_key)
         );
