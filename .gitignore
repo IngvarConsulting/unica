@@ -5,6 +5,17 @@ its/
 .build/
 .worktrees/
 .session-temp/
+# Spec Kit устанавливается в каждой рабочей копии. Общие файлы —
+# конституция и спецификация каждой темы.
+/.agents/skills/speckit-*/
+/.specify/*
+!/.specify/memory/
+/.specify/memory/*
+!/.specify/memory/constitution.md
+/specs/*
+!/specs/*/
+/specs/*/*
+!/specs/*/spec.md
 target/
 dist/
 docs-local/
