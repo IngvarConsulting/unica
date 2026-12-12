@@ -12,6 +12,13 @@ its/
 !/.specify/memory/
 /.specify/memory/*
 !/.specify/memory/constitution.md
+!/.specify/templates/
+/.specify/templates/*
+!/.specify/templates/overrides/
+/.specify/templates/overrides/*
+!/.specify/templates/overrides/spec-template.md
+!/.specify/templates/overrides/plan-template.md
+!/.specify/templates/overrides/tasks-template.md
 /specs/*
 !/specs/*/
 /specs/*/*
