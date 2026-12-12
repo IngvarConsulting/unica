@@ -403,12 +403,15 @@ def render(corpus: dict, registry: list[tuple[str, str, str, str]], implemented:
         "У каждого пробела должна быть причина в `gap` и задача на исправление. "
         "В корпусе допускается не более трёх пробелов.")
     out("")
-    out("Пример технической проверки предпросмотра команды из S133. Состав проекта описан в "
-        "`tests/fixtures/acceptance/README.md`.")
-    out("")
-    out("```json")
-    out(json.dumps(next(s for s in scenarios if s["id"] == "S133"), ensure_ascii=False, indent=2))
-    out("```")
+    example = next((s for s in scenarios if s["id"] == "S133"), None)
+    if example:
+        out("Пример технической проверки предпросмотра команды из S133.")
+        out("")
+        out("```json")
+        out(json.dumps(example, ensure_ascii=False, indent=2))
+        out("```")
+        out("")
+    out("Состав проекта описан в `tests/fixtures/acceptance/README.md`.")
     out("")
     out("## Покрытие реестра `apply`")
     out("")
