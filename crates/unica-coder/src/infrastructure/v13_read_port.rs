@@ -471,6 +471,11 @@ impl ProviderReadAuthority {
         match visited {
             Ok(_) => {
                 checkpoint()?;
+                #[cfg(any(test, feature = "test-support"))]
+                if relative == Path::new("Ext/ParentConfigurations.bin") {
+                    self.support_state_reads
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
                 Ok(Some(bytes))
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

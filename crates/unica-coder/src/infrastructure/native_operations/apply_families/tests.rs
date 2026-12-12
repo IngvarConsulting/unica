@@ -3023,6 +3023,7 @@ fn external_source_vendor_gate_binds_ancestor_and_inline_support_to_proved_uuids
             &path,
             SourceSetKind::Configuration,
             false,
+            super::GateSupport::Staged,
             &mut read,
             &mut |_| Ok(Vec::new()),
         )

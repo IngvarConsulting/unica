@@ -54,6 +54,47 @@ pub(crate) fn typed_reads_parse_the_support_marker_once_per_actor_revision() {
     );
 }
 
+/// rule: INV.SOURCE.CONFIGURATION-ROOT-CACHE-REUSE
+#[test]
+fn editability_and_removal_reuse_the_actor_support_marker_until_it_changes() {
+    use crate::infrastructure::v13_large_configuration::RegistrationCache;
+    use unica_source_contract::proposal::SupportPolicyMode;
+
+    let fixture = RealReaderFixture::new();
+    let marker = fixture.source.join("Ext/ParentConfigurations.bin");
+    fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    let uuid = crate::infrastructure::family_codecs::metadata_read_codec()
+        .support_root_uuid(&fs::read(fixture.source.join("Catalogs/Items.xml")).unwrap())
+        .unwrap();
+    fs::write(&marker, format!("{{6,0,1,0,0,{uuid},}}")).unwrap();
+    let cache = Arc::new(RegistrationCache::with_settle_window_for_test(
+        std::time::Duration::ZERO,
+    ));
+    let reader = || {
+        ProviderReadAuthority::new(
+            "main",
+            "actor-fixture-main",
+            SourceSetKind::Configuration,
+            Arc::new(unica_workspace::read::open_source_directory(&fixture.source).unwrap()),
+        )
+        .with_artifacts(Arc::clone(&cache))
+    };
+    let at = QualifiedAddress::parse("main:Catalog.Items").unwrap();
+    for expected_reads in [1, 0] {
+        let read = reader();
+        let (edit, _) = read.node_editability(&at, SupportPolicyMode::Deny).unwrap();
+        assert_eq!(edit.reason.as_str(), "locked");
+        assert!(read.removal_blocked_reason(&at, &edit).unwrap().is_some());
+        assert_eq!(read.support_state_read_count(), expected_reads);
+    }
+    fs::write(&marker, format!("{{6,0,1,1,0,{uuid},}}  ")).unwrap();
+    let read = reader();
+    let (edit, _) = read.node_editability(&at, SupportPolicyMode::Deny).unwrap();
+    assert_eq!(edit.reason.as_str(), "editableWithSupport");
+    assert!(read.removal_blocked_reason(&at, &edit).unwrap().is_none());
+    assert_eq!(read.support_state_read_count(), 1);
+}
+
 /// A support marker replaced after an object read of the same operation
 /// must not reach the configuration root, and the retained root must never
 /// pair the new marker's stamp with the state read before it.
