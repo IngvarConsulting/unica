@@ -1258,12 +1258,10 @@ impl LogicalViewReadAuthority<'_> {
             }
         }
         for (kind, count) in self.template_body_branches(&child)? {
-            if count > 0 {
-                projected = projected.with_branch(BranchRef::new(
-                    format!("{}.{}", route.at(), kind.as_str()),
-                    count,
-                ));
-            }
+            projected = projected.with_branch(BranchRef::new(
+                format!("{}.{}", route.at(), kind.as_str()),
+                count,
+            ));
         }
         Ok(projected)
     }
@@ -1287,13 +1285,11 @@ impl LogicalViewReadAuthority<'_> {
                 let payload = self
                     .read
                     .mxl_payload(child, false, &mut || self.read_checkpoint())?;
-                vec![(
-                    NodeKind::Area,
-                    payload
-                        .get("areas")
-                        .and_then(Value::as_array)
-                        .map_or(0, Vec::len),
-                )]
+                payload
+                    .get("areas")
+                    .and_then(Value::as_array)
+                    .map(|areas| vec![(NodeKind::Area, areas.len())])
+                    .unwrap_or_default()
             }
             // Text, HTML, binary, add-in and appearance templates have no
             // addressable interior: addressing stops at the template.

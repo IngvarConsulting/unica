@@ -1,5 +1,80 @@
 use super::*;
 
+/// rule: CTR.SOURCE.EMPTY-BRANCHES
+#[test]
+fn unreadable_tabular_children_do_not_advertise_zero_attributes() {
+    for body in [
+        "Lines",
+        "<Properties><Name>Lines</Name></Properties><ChildObjects><Attribute xmlns='urn:unknown'/></ChildObjects>",
+        "<Properties><Name>Lines</Name></Properties><ChildObjects/><ChildObjects/>",
+        "<Properties><Name>Lines</Name></Properties><ChildObjects>damaged</ChildObjects>",
+        "<Properties><Name>Lines</Name></Properties><ChildObjects><Attribute><Properties/><Properties/></Attribute></ChildObjects>",
+    ] {
+        let fixture = RealReaderFixture::new();
+        let path = fixture.source.join("Catalogs/Items.xml");
+        let xml = fs::read_to_string(&path).unwrap();
+        let (start, rest) = xml.split_once("<TabularSection>").unwrap();
+        let (_, end) = rest.split_once("</TabularSection>").unwrap();
+        fs::write(path, format!("{start}<TabularSection>{body}</TabularSection>{end}")).unwrap();
+        let at = "main:Catalog.Items.TabularSection.Lines";
+        let result = fixture.view_service().view(ViewRequest::new(at).unwrap());
+        if result.ok {
+            let node=result.data.unwrap();
+            assert!(!node["branches"].as_array().is_some_and(|branches| branches.contains(&json!({"at":format!("{at}.Attribute"),"count":0}))),"{body}: {node}");
+        }
+    }
+}
+
+/// rule: CTR.SOURCE.EMPTY-BRANCHES
+#[test]
+fn empty_nested_collections_are_discoverable_and_readable() {
+    let fixture = RealReaderFixture::new();
+    let path = fixture.source.join("Catalogs/Items.xml");
+    let xml = fs::read_to_string(&path).unwrap();
+    let field = "<Attribute><Properties><Name>Quantity</Name><Type><v8:Type>xs:decimal</v8:Type></Type></Properties></Attribute>";
+    assert!(xml.contains(field));
+    fs::write(&path, xml.replace(field, "")).unwrap();
+    let print = fixture
+        .source
+        .join("Reports/ParityReport/Templates/Print/Ext/Template.xml");
+    let mxl = fs::read_to_string(&print)
+        .unwrap()
+        .replace(
+            "<parameter>Title</parameter>",
+            "<tl><content>Title</content></tl>",
+        )
+        .replace("Period: [Since]", "Period");
+    fs::write(print, mxl).unwrap();
+    let service = fixture.view_service();
+    let read = |at: &str| {
+        let result = service.view(ViewRequest::new(at).unwrap());
+        assert!(result.ok, "{at}: {:?}", refusal_codes(&result));
+        result.data.unwrap()
+    };
+    for (owner, child) in [
+        ("main:Catalog.Items.TabularSection.Lines", "Attribute"),
+        (
+            "main:Report.ParityReport.Template.MainSchema",
+            "CalculatedField",
+        ),
+        (
+            "main:Report.ParityReport.Template.Print.Area.Header",
+            "Parameter",
+        ),
+    ] {
+        let node = read(owner);
+        let at = format!("{owner}.{child}");
+        assert!(
+            node["branches"]
+                .as_array()
+                .is_some_and(|branches| branches.contains(&json!({"at": at, "count": 0}))),
+            "{node}"
+        );
+        let collection = read(&at);
+        assert_eq!(collection["items"], json!([]), "{collection}");
+    }
+}
+
 /// rule: CTR.SOURCE.METADATA-COLLECTION-ROW
 #[test]
 fn metadata_kind_branch_lists_registered_objects_with_canonical_addresses() {

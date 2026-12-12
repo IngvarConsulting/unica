@@ -249,12 +249,11 @@ fn project_dcs(
     if consumed == suffix.len() {
         let node = node_from_value(LogicalReader::Dcs, address, NodeKind::DataSet, dataset);
         let mut branches = known_reader_branches(LogicalReader::Dcs, address, dataset);
-        let count = payload
-            .get("parameters")
-            .and_then(Value::as_array)
-            .map_or(0, Vec::len);
-        if count > 0 {
-            branches.push(BranchRef::new(format!("{address}.Parameter"), count));
+        if let Some(parameters) = payload.get("parameters").and_then(Value::as_array) {
+            branches.push(BranchRef::new(
+                format!("{address}.Parameter"),
+                parameters.len(),
+            ));
         }
         return Ok(NodeViewData::Node(node.with_branches(branches)));
     }
@@ -523,12 +522,9 @@ fn project_mxl(
     })?;
     if suffix.len() == 1 {
         let mut node = node_from_value(LogicalReader::Mxl, address, NodeKind::Area, area);
-        let parameter_count = area
-            .get("params")
-            .and_then(Value::as_array)
-            .map_or(0, Vec::len);
         let mut branches = Vec::new();
-        if parameter_count > 0 {
+        if let Some(params) = area.get("params").and_then(Value::as_array) {
+            let parameter_count = params.len();
             branches.push(BranchRef::new(
                 format!("{}.Parameter", address),
                 parameter_count,
@@ -536,11 +532,7 @@ fn project_mxl(
         }
         // Счёт непустых ячеек известен и без текста, поэтому ветвь честно
         // объявляет свою длину, а текст читается только по её адресу.
-        let content_count = area
-            .get("contentCount")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        if content_count > 0 {
+        if let Some(content_count) = area.get("contentCount").and_then(Value::as_u64) {
             branches.push(BranchRef::new(
                 format!("{}.{}", address, NodeKind::Body.as_str()),
                 content_count as usize,
@@ -1261,13 +1253,23 @@ fn project_subsystem(
                 .map(str::to_string),
         );
         let mut branches = Vec::new();
-        if !content.is_empty() {
+        if !content.is_empty()
+            || payload
+                .get("content")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+        {
             branches.push(BranchRef::new(
                 format!("{address}.{}", NodeKind::Relation.as_str()),
                 content.len(),
             ));
         }
-        if !children.is_empty() {
+        if !children.is_empty()
+            || payload
+                .get("children")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+        {
             branches.push(BranchRef::new(
                 format!("{address}.{}", NodeKind::Subsystem.as_str()),
                 children.len(),
@@ -1442,16 +1444,33 @@ fn project_subsystem_interface(
     let subsystems = interface_listed(interface, "subsystemOrder");
     if suffix.len() == 1 {
         let mut branches = Vec::new();
-        if !addressable.is_empty() {
+        if !addressable.is_empty()
+            || ["visibility", "placement"].iter().all(|key| {
+                interface
+                    .get(*key)
+                    .and_then(Value::as_array)
+                    .is_some_and(Vec::is_empty)
+            })
+        {
             branches.push(BranchRef::new(
                 format!("{}.Command", address),
                 addressable.len(),
             ));
         }
-        if !groups.is_empty() {
+        if !groups.is_empty()
+            || interface
+                .get("groupsOrder")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+        {
             branches.push(BranchRef::new(format!("{}.Group", address), groups.len()));
         }
-        if !subsystems.is_empty() {
+        if !subsystems.is_empty()
+            || interface
+                .get("subsystemOrder")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+        {
             branches.push(BranchRef::new(
                 format!("{}.Subsystem", address),
                 subsystems.len(),
@@ -1780,10 +1799,10 @@ fn project_xdto(
         {
             branches.push(BranchRef::new(format!("{}.Namespace", address), 1));
         }
-        if type_count > 0 {
+        if payload.get("types").is_some_and(Value::is_array) {
             branches.push(BranchRef::new(format!("{}.Type", address), type_count));
         }
-        if property_count > 0 {
+        if payload.get("globalProperties").is_some_and(Value::is_array) {
             branches.push(BranchRef::new(
                 format!("{}.Property", address),
                 property_count,
@@ -1940,13 +1959,41 @@ fn xdto_nested_properties(node: &Value) -> Result<Option<&Value>, ViewError> {
     }
 }
 
+/// rule: CTR.SOURCE.EMPTY-BRANCHES
+#[test]
+fn empty_xdto_properties_belong_only_to_object_types() {
+    for (kind, discriminator, expected) in [
+        ("objectType", "ObjectType", 1),
+        ("valueType", "ValueType", 0),
+    ] {
+        for (suffix, node) in [
+            ("Type.T", json!({"kind":kind,"properties":[]})),
+            (
+                "Type.T.Property.P",
+                json!({"typeDefs":[{"discriminator":discriminator,"properties":[]}]}),
+            ),
+        ] {
+            let address =
+                QualifiedAddress::parse(&format!("main:XDTOPackage.Schema.{suffix}")).unwrap();
+            assert_eq!(
+                xdto_property_branch(&address, &node).unwrap().len(),
+                expected,
+                "{node}"
+            );
+        }
+    }
+}
+
 fn xdto_property_branch(
     address: &QualifiedAddress,
     node: &Value,
 ) -> Result<Vec<BranchRef>, ViewError> {
     Ok(xdto_nested_properties(node)?
         .and_then(Value::as_array)
-        .filter(|items| !items.is_empty())
+        .filter(|items| {
+            !items.is_empty() || node["kind"] == "objectType" ||
+               matches!(node.get("typeDefs").and_then(Value::as_array).map(Vec::as_slice), Some([definition]) if definition["discriminator"] == "ObjectType")
+        })
         .map(|items| vec![BranchRef::new(format!("{address}.Property"), items.len())])
         .unwrap_or_default())
 }
@@ -2456,21 +2503,18 @@ fn reader_node_props(reader: LogicalReader, kind: NodeKind, value: &Value) -> Ma
 /// Ветви макета-схемы: адресуемые источники, наборы, вычисляемые поля,
 /// итоги, параметры и варианты; связи наборов — строки ветви `Item`.
 pub(crate) fn dcs_template_branches(payload: &Value) -> Vec<(NodeKind, usize)> {
-    let count = |key: &str| {
-        payload
-            .get(key)
-            .and_then(Value::as_array)
-            .map_or(0, Vec::len)
-    };
-    vec![
-        (NodeKind::DataSource, count("dataSources")),
-        (NodeKind::DataSet, count("dataSets")),
-        (NodeKind::CalculatedField, count("calculatedFields")),
-        (NodeKind::Total, count("totalFields")),
-        (NodeKind::Parameter, count("parameters")),
-        (NodeKind::Setting, count("variants")),
-        (NodeKind::Item, count("links")),
+    [
+        (NodeKind::DataSource, "dataSources"),
+        (NodeKind::DataSet, "dataSets"),
+        (NodeKind::CalculatedField, "calculatedFields"),
+        (NodeKind::Total, "totalFields"),
+        (NodeKind::Parameter, "parameters"),
+        (NodeKind::Setting, "variants"),
+        (NodeKind::Item, "links"),
     ]
+    .into_iter()
+    .filter_map(|(kind, key)| Some((kind, payload.get(key)?.as_array()?.len())))
+    .collect()
 }
 
 fn known_reader_node(
@@ -2484,7 +2528,6 @@ fn known_reader_node(
     if matches!(reader, LogicalReader::Dcs) && kind == NodeKind::Template {
         branches = dcs_template_branches(value)
             .into_iter()
-            .filter(|(_, count)| *count > 0)
             .map(|(kind, count)| BranchRef::new(format!("{address}.{}", kind.as_str()), count))
             .collect();
     }
@@ -2505,14 +2548,10 @@ fn known_reader_branches(
     {
         let mut branches = Vec::new();
         let structure = dcs_structure_root_count(value);
-        if structure > 0 {
+        if value.get("structureItems").is_some_and(Value::is_array) {
             branches.push(BranchRef::new(format!("{address}.Item"), structure));
         }
-        if let Some(items) = value
-            .get("settingItems")
-            .and_then(Value::as_array)
-            .filter(|items| !items.is_empty())
-        {
+        if let Some(items) = value.get("settingItems").and_then(Value::as_array) {
             branches.push(BranchRef::new(format!("{address}.Property"), items.len()));
         }
         return branches;
@@ -2539,7 +2578,15 @@ fn known_reader_branches(
                 Value::Null => 0,
                 _ => 1,
             };
-            (count > 0).then(|| BranchRef::new(format!("{}.{}", address, kind.as_str()), count))
+            let empty_collection = selected.is_array()
+                && match (reader, kind) {
+                    (LogicalReader::Mxl, NodeKind::Area)
+                    | (LogicalReader::Dcs, NodeKind::Field) => true,
+                    (LogicalReader::Dcs, NodeKind::DataSet) => value["kind"] == "Union",
+                    _ => false,
+                };
+            (count > 0 || empty_collection)
+                .then(|| BranchRef::new(format!("{}.{}", address, kind.as_str()), count))
         })
         .take(MAX_PROJECTED_BRANCHES)
         .collect()
