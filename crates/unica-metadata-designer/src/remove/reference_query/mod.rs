@@ -91,12 +91,6 @@ pub(crate) fn module_references(
     let line_for = |offset| starts.partition_point(|start| *start <= offset) - 1;
     let mut found = super::meta_remove_references(source, relative, &text, code);
     if let Some(name) = functional_option {
-        const GETTERS: [&str; 4] = [
-            "GetFunctionalOption",
-            "ПолучитьФункциональнуюОпцию",
-            "GetInterfaceFunctionalOption",
-            "ПолучитьФункциональнуюОпциюИнтерфейса",
-        ];
         let (owner, _) = super::meta_remove_referrer(relative);
         let owner = unica_source_designer::module_layout::platform_xml_module_identity(relative)
             .ok()
@@ -110,7 +104,7 @@ pub(crate) fn module_references(
             let [getter] = call.path.as_slice() else {
                 continue;
             };
-            if GETTERS
+            if FUNCTIONAL_OPTION_GETTERS
                 .iter()
                 .any(|known| unica_metadata::metadata_name_eq(known, getter))
                 && call
@@ -181,6 +175,26 @@ pub struct ReferenceQuery {
 }
 
 impl ReferenceQuery {
+    /// Removal also needs the UUID of a package or a subsystem even though
+    /// neither kind can use the qualified-name index to narrow its inputs.
+    pub(crate) fn for_unreferenced_removal(
+        layout: &MetadataLayout,
+        name: &str,
+        descriptor: &[u8],
+    ) -> Result<Self, String> {
+        let mut no_form = |_: &str| Err("unexpected child form in a root descriptor".to_string());
+        let mut query = Self::new(layout, name, descriptor, &mut no_form)?;
+        if query.descriptor_references.is_none() {
+            query.descriptor_references = Some(descriptor::OwnedRemovalReferences::read(
+                layout.tag,
+                name,
+                descriptor,
+                &mut no_form,
+            )?);
+        }
+        Ok(query)
+    }
+
     pub fn new(
         layout: &MetadataLayout,
         name: &str,
@@ -407,6 +421,76 @@ impl ReferenceQuery {
         Ok(found)
     }
 
+    /// Read the original image. An unreadable XML file, duplicated UUID or
+    /// uncertain dependency is not evidence that a root is unused.
+    pub(crate) fn removal_references(
+        &self,
+        source: &str,
+        relative: &Path,
+        bytes: &[u8],
+        read: impl FnMut(&Path) -> Result<Vec<u8>, String>,
+    ) -> Result<Vec<MetaRemoveReference>, String> {
+        if let Some(rows) = self.package_references(source, relative, bytes)? {
+            if relative
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("bin"))
+                || !rows.is_empty()
+            {
+                return Ok(rows);
+            }
+        }
+        let text = std::str::from_utf8(bytes)
+            .map_err(|e| e.to_string())?
+            .trim_start_matches('\u{feff}');
+        if ReferenceSearchArea::of_source(relative) == ReferenceSearchArea::Modules {
+            if self.functional_option.is_some() && functional_option_calls(text).is_none() {
+                return Err("cannot verify a functional option getter in the module".into());
+            }
+            return self.references(source, relative, text, read);
+        }
+        let doc = roxmltree::Document::parse(text).map_err(|e| e.to_string())?;
+        let proof = self
+            .descriptor_references
+            .as_ref()
+            .ok_or("missing descriptor identity")?;
+        if doc
+            .descendants()
+            .filter_map(descriptor::OwnedRemovalReferences::declared_id)
+            .any(|id| proof.ids().any(|owned| owned == id))
+        {
+            return Err(format!(
+                "a UUID of {} is also declared by another object",
+                self.qualified
+            ));
+        }
+        let mut found = self.references(source, relative, text, read)?;
+        if relative == Path::new("Configuration.xml") {
+            found.extend(super::meta_remove_references(
+                source,
+                relative,
+                text,
+                &self.metadata,
+            ));
+            self.extend_structural_references(
+                source,
+                relative,
+                text,
+                |_| Err("unexpected form in Configuration".to_string()),
+                &mut found,
+            )?;
+        }
+        if super::subsystem_parent_descriptors(relative).is_some()
+            && has_descriptor_entry(text, super::SUBSYSTEM_CONTENT, &self.qualified, proof)
+        {
+            let (owner, _) = super::meta_remove_referrer(relative);
+            found.push(MetaRemoveReference::Metadata {
+                at: format!("{source}:{owner}"),
+                property: "Content".into(),
+            });
+        }
+        Ok(found)
+    }
+
     pub(crate) fn extend_structural_references(
         &self,
         source: &str,
@@ -482,7 +566,9 @@ const FUNCTIONAL_OPTION_GETTERS: &[&str] = &[
     "ПолучитьФункциональнуюОпциюИнтерфейса",
 ];
 
-fn functional_option_calls(text: &str) -> Vec<(String, usize)> {
+// A computed argument or an unreadable call cannot prove that the option
+// is unused. Keep this input in the index's uncertain set for exact checking.
+fn functional_option_calls(text: &str) -> Option<Vec<String>> {
     static NAMES: std::sync::LazyLock<super::MetaRemovePatterns> = std::sync::LazyLock::new(|| {
         super::MetaRemovePatterns::for_bsl(
             &FUNCTIONAL_OPTION_GETTERS
@@ -492,9 +578,13 @@ fn functional_option_calls(text: &str) -> Vec<(String, usize)> {
         )
     });
     if !NAMES.mentioned_in(text) {
-        return Vec::new();
+        return Some(Vec::new());
     }
-    unica_bsl_parser::parse(text)
+    let parsed = unica_bsl_parser::parse(text);
+    if !parsed.errors().is_empty() {
+        return None;
+    }
+    parsed
         .calls()
         .into_iter()
         .filter_map(|call| {
@@ -504,7 +594,7 @@ fn functional_option_calls(text: &str) -> Vec<(String, usize)> {
             FUNCTIONAL_OPTION_GETTERS
                 .iter()
                 .any(|known| unica_metadata::metadata_name_eq(known, getter))
-                .then_some((call.first_string_argument?, call.range.start))
+                .then_some(call.first_string_argument)
         })
         .collect()
 }

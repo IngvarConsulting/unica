@@ -3,6 +3,7 @@ mod catalog_rename;
 mod document_copy;
 mod external_templates;
 mod predefined_code_type_plan;
+mod unreferenced;
 pub use predefined_code_type_plan::PredefinedCodeTypePlan;
 
 use crate::decode::*;
@@ -1282,7 +1283,9 @@ fn stage_object_remove<R: MetadataPlanningRead>(
         }
         Ok(owner)
     };
-    if kind == "WSReference" {
+    let strict = NodeKind::parse(kind)
+        .is_ok_and(unica_metadata::applicability::requires_unreferenced_removal);
+    if kind == "WSReference" || strict {
         descriptor_owner()?;
     }
     let descriptor_absolute = root.join(&descriptor_relative);
@@ -1290,10 +1293,10 @@ fn stage_object_remove<R: MetadataPlanningRead>(
     let object_dir = root.join(&object_relative);
     let candidates = reader.removal_candidates();
     let files = match candidates {
-        Some(_) => staged
+        Some(_) if !strict => staged
             .enumerate_tree_with_root_absence(&object_relative)
             .map(|(files, _)| files),
-        None => staged.enumerate_tree(Path::new("")),
+        _ => staged.enumerate_tree(Path::new("")),
     }
     .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?;
     let (mut metadata_search, code_search) =
@@ -1321,29 +1324,6 @@ fn stage_object_remove<R: MetadataPlanningRead>(
                 ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, error).at_path(&at_path)
             })?;
     }
-    let typed_references = crate::remove::reference_query::DESCRIPTOR_KINDS
-        .contains(&kind)
-        .then(|| {
-            crate::remove::reference_query::ReferenceQuery::new(
-                layout,
-                name,
-                &descriptor_preimage,
-                |form| {
-                    let path = object_relative
-                        .join("Forms")
-                        .join(form)
-                        .with_extension("xml");
-                    staged
-                        .read(&path)
-                        .map_err(|error| error.to_string())?
-                        .ok_or_else(|| format!("missing descriptor for form {form}"))
-                },
-            )
-        })
-        .transpose()
-        .map_err(|error| {
-            ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, error).at_path(&at_path)
-        })?;
     let source_set = authority.source_set_name();
     let removed = format!("{source_set}:{}", target.as_str());
     let mut metadata_references = Vec::new();
@@ -1470,8 +1450,24 @@ fn stage_object_remove<R: MetadataPlanningRead>(
     // exchange plan and functional option content — lose its entries with it.
     let mut cleaned = Vec::new();
     let mut cleaned_files = Vec::new();
-    let reference_inputs = candidates
-        .unwrap_or(&files)
+    // The strict kinds reject every reference in the original snapshot.
+    // Only the other kinds may rewrite compositions or warn about code.
+    let cleanup_inputs = if strict {
+        metadata_references.extend(unreferenced::blocking_references(
+            reader,
+            staged,
+            source_set,
+            layout,
+            name,
+            &descriptor_preimage,
+            &files,
+            &at_path,
+        )?);
+        &[][..]
+    } else {
+        candidates.unwrap_or(&files)
+    };
+    let reference_inputs = cleanup_inputs
         .iter()
         .filter_map(|relative| {
             let extension = relative
@@ -1627,27 +1623,7 @@ fn stage_object_remove<R: MetadataPlanningRead>(
                     (kind == "FunctionalOption").then_some(name),
                 )
             } else {
-                let mut found = meta_remove_references(source_set, relative, &text, search);
-                if let Some(query) = &typed_references {
-                    query
-                        .extend_structural_references(
-                            source_set,
-                            relative,
-                            &text,
-                            |path| {
-                                staged
-                                    .read(path)
-                                    .map_err(|error| error.to_string())?
-                                    .ok_or_else(|| "reference owner disappeared".to_string())
-                            },
-                            &mut found,
-                        )
-                        .map_err(|error| {
-                            ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, error)
-                                .at_path(&at_path)
-                        })?;
-                }
-                found
+                meta_remove_references(source_set, relative, &text, search)
             };
             for reference in references {
                 match reference {
@@ -1664,7 +1640,8 @@ fn stage_object_remove<R: MetadataPlanningRead>(
         }
     }
     let subsystems_dir = root.join("Subsystems");
-    if candidates.is_none()
+    if !strict
+        && candidates.is_none()
         && unica_source_designer::read::path_is_dir(reader.ordinary_read(), &subsystems_dir)
     {
         let mut replacements = Vec::new();
@@ -2150,6 +2127,53 @@ fn prove_configuration_reference_target(
     Ok(())
 }
 
+fn plan_required_references(
+    staged: &mut ApplyProposal<'_>,
+    registered: &unica_source_designer::owner::PlatformXmlSourceSetOwnerEvidence,
+    configuration: roxmltree::Node<'_, '_>,
+    source_set: &str,
+    changes: &unica_metadata::property_input::RequiredReferenceChanges,
+    path: &str,
+) -> Result<Vec<String>, ApplyPlanError> {
+    let mut result = Vec::with_capacity(changes.references.len());
+    let mut seen = std::collections::HashSet::new();
+    for (index, raw) in changes.references.iter().enumerate() {
+        let item_path = format!("{path}[{index}]");
+        let invalid = |message| {
+            ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message).at_path(&item_path)
+        };
+        let address = crate::configuration_reference_lists::target(changes.field, raw, source_set)
+            .map_err(invalid)?;
+        let logical = address.logical_path();
+        if !seen.insert(logical.to_lowercase()) {
+            return Err(invalid(format!("`{address}` is listed twice")));
+        }
+        let owner = &address.segments()[0];
+        let kind = owner.kind().as_str();
+        let name = owner.name().expect("the reference names an object");
+        crate::configuration_reference_lists::require_registration(configuration, kind, name)
+            .map_err(invalid)?;
+        let target = MetadataAddress::parse_logical(&format!("{kind}.{name}"))
+            .map_err(|error| invalid(error.to_string()))?;
+        let (descriptor, bytes) = prove_registered_root_reference(
+            staged,
+            SourceSetKind::Configuration,
+            registered,
+            &target,
+            &logical,
+            &item_path,
+        )?;
+        if descriptor.version() != registered.version() {
+            return Err(invalid(format!(
+                "`{address}` has a different source format"
+            )));
+        }
+        crate::configuration_reference_lists::require_target(&bytes, &address).map_err(invalid)?;
+        result.push(logical);
+    }
+    Ok(result)
+}
+
 fn prove_creation_type_references(
     staged: &mut ApplyProposal<'_>,
     source_kind: SourceSetKind,
@@ -2193,7 +2217,7 @@ fn prove_creation_type_references(
     })?;
     for (index, target) in references {
         let path = format!("ops[{op_index}].args.values.type.variants[{index}].metadataPath");
-        let descriptor = prove_registered_root_reference(
+        let (descriptor, _) = prove_registered_root_reference(
             staged,
             source_kind,
             &registered,
@@ -2219,7 +2243,13 @@ fn prove_registered_root_reference(
     target: &MetadataAddress,
     label: &str,
     path: &str,
-) -> Result<unica_source_designer::owner::PlatformXmlSourceSetOwnerEvidence, ApplyPlanError> {
+) -> Result<
+    (
+        unica_source_designer::owner::PlatformXmlSourceSetOwnerEvidence,
+        Vec<u8>,
+    ),
+    ApplyPlanError,
+> {
     let invalid_source =
         |message| ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(path);
     let mut segments = target.segments();
@@ -2251,7 +2281,7 @@ fn prove_registered_root_reference(
             "descriptor does not identify `{label}`"
         )));
     }
-    Ok(descriptor)
+    Ok((descriptor, bytes))
 }
 
 fn edits_configuration_xml_in_place(
@@ -2703,6 +2733,70 @@ fn stage_descriptor_properties(
             };
             (NodeKind::FunctionalOption, text)
         }
+        DescriptorPropertyChanges::RequiredReferences(values) => {
+            let invalid = |message: String| {
+                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
+                    .at_path(at_path.clone())
+            };
+            let root_path = Path::new("Configuration.xml");
+            let root = staged
+                .read(root_path)
+                .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?
+                .ok_or_else(|| invalid("configuration descriptor was not found".into()))?;
+            let (_, document) =
+                unica_source_designer::owner::parse_platform_xml_document(root_path, &root)
+                    .map_err(|error| invalid(error.message))?;
+            let configuration =
+                crate::descriptor_comment::direct(document.root_element(), "Configuration")
+                    .map_err(invalid)?;
+            crate::configuration_reference_lists::require_registration(
+                configuration,
+                values.owner.as_str(),
+                name,
+            )
+            .map_err(invalid)?;
+            let root = unica_source_designer::owner::prove_already_read_source_set_owner(
+                root_path,
+                &root,
+                source_kind,
+            )
+            .map_err(|error| invalid(error.message))?;
+            let owner = unica_source_designer::owner::prove_already_read_metadata_owner(
+                relative, &preimage,
+            )
+            .map_err(|error| invalid(error.message))?;
+            if source_kind != SourceSetKind::Configuration
+                || root.is_configuration_extension()
+                || !root_version::is_writable(root.version())
+                || owner.version() != root.version()
+            {
+                return Err(invalid(
+                    "expected a registered object of this configuration format".into(),
+                ));
+            }
+            let path = format!("ops[{op_index}].args.values.{}", values.field.names()[0]);
+            let refs = plan_required_references(
+                staged,
+                &root,
+                configuration,
+                authority.source_set_name(),
+                values,
+                &path,
+            )?;
+            let mut text = crate::configuration_reference_lists::replace_required(
+                &source,
+                values.owner,
+                name,
+                values.field,
+                &refs,
+            )
+            .map_err(invalid)?;
+            if let Some(comment) = &values.comment {
+                text = crate::descriptor_comment::set_comment(&text, values.owner, name, comment)
+                    .map_err(invalid)?;
+            }
+            (values.owner, text)
+        }
         DescriptorPropertyChanges::CommonCommand { group, comment } => {
             use unica_source_designer::owner::prove_already_read_source_set_owner;
             let invalid = |message: String| {
@@ -3022,6 +3116,7 @@ fn stage_descriptor_properties(
     let postimage = if matches!(
         changes,
         DescriptorPropertyChanges::CommentOnly { .. }
+            | DescriptorPropertyChanges::RequiredReferences(_)
             | DescriptorPropertyChanges::CommonCommand { .. }
             | DescriptorPropertyChanges::FormDescriptor(_)
             | DescriptorPropertyChanges::StyleItem(_)

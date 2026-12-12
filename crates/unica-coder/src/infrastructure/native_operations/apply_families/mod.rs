@@ -465,6 +465,7 @@ fn refuse_target_on_locked_vendor_object(
         source_kind,
         // `off` asks only whether the marker can be read: no child listing.
         removes && policy != SupportPolicyMode::Off,
+        GateSupport::Staged,
         &mut |relative| staged.borrow_mut().read(relative),
         &mut |relative| {
             staged
@@ -661,6 +662,12 @@ pub(crate) struct SupportGateLock {
     pub(crate) scope: Option<Vec<std::path::PathBuf>>,
 }
 
+/// A missing retained marker is an observed absence. Only apply reads the staged file.
+pub(crate) enum GateSupport {
+    Staged,
+    Retained(Option<std::sync::Arc<unica_metadata::support_state::SupportState>>),
+}
+
 /// The support facts of one target, read through `read` and `enumerate`
 /// relative to the source root: the staged state of `apply` or the retained
 /// root of `view`. `removes` asks about removing the target itself.
@@ -668,6 +675,7 @@ pub(crate) fn support_gate_facts<E>(
     at: &unica_address::address::QualifiedAddress,
     source_kind: SourceSetKind,
     removes: bool,
+    support: GateSupport,
     read: &mut GateRead<'_, E>,
     enumerate: &mut GateEnumerate<'_, E>,
 ) -> Result<SupportGateFacts, E> {
@@ -687,8 +695,15 @@ pub(crate) fn support_gate_facts<E>(
         return Ok(free(None, None));
     }
     let source_set = at.source_set();
-    let marker = read(std::path::Path::new("Ext/ParentConfigurations.bin"))?;
-    let state = match parse_support_state_strict_bytes(marker.as_deref()) {
+    let parsed = match support {
+        GateSupport::Retained(state) => Ok(state),
+        GateSupport::Staged => {
+            let marker = read(std::path::Path::new("Ext/ParentConfigurations.bin"))?;
+            parse_support_state_strict_bytes(marker.as_deref())
+                .map(|state| state.map(std::sync::Arc::new))
+        }
+    };
+    let state = match parsed {
         Ok(Some(state)) => state,
         Ok(None) => return Ok(free(None, None)),
         Err(error) => {
