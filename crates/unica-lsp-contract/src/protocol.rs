@@ -156,6 +156,19 @@ pub struct V5LspRange {
     pub end: V5LspPosition,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct V5DocumentSymbol {
+    pub name: String,
+    pub kind: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub range: V5LspRange,
+    pub selection_range: V5LspRange,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<Self>,
+}
+
 /// Запрос редактора, на который ждут ответа.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "method", rename_all_fields = "camelCase", deny_unknown_fields)]
@@ -174,6 +187,8 @@ pub enum V5LspCall {
     References {
         uri: String,
         position: V5LspPosition,
+        #[serde(default = "include_declaration_by_default")]
+        include_declaration: bool,
     },
     /// Находки документа по запросу редактора.
     #[serde(rename = "textDocument/diagnostic")]
@@ -184,12 +199,32 @@ pub enum V5LspCall {
         position: V5LspPosition,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         locale: Option<V5LspLocale>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter_prefix: Option<String>,
+    },
+    /// Complete a separate expression in the scope at the start of a module line.
+    #[serde(rename = "unica/expressionCompletion")]
+    ExpressionCompletion {
+        uri: String,
+        context_line: u32,
+        expression: String,
+        position: V5LspPosition,
+    },
+    /// Describe a symbol in a separate expression in the scope of a module line.
+    #[serde(rename = "unica/expressionHover")]
+    ExpressionHover {
+        uri: String,
+        context_line: u32,
+        expression: String,
+        position: V5LspPosition,
     },
     #[serde(rename = "textDocument/signatureHelp")]
     SignatureHelp {
         uri: String,
         position: V5LspPosition,
     },
+    #[serde(rename = "textDocument/documentSymbol")]
+    DocumentSymbol { uri: String },
     #[serde(rename = "textDocument/semanticTokens/full")]
     SemanticTokens { uri: String },
     /// Описание элемента, который служба выдала в `Completion`.
@@ -201,6 +236,10 @@ pub enum V5LspCall {
     TextDocumentContent { uri: String },
 }
 
+fn include_declaration_by_default() -> bool {
+    true
+}
+
 impl V5LspCall {
     /// Документ, к состоянию которого относится ответ.
     pub fn document_uri(&self) -> Option<&str> {
@@ -210,7 +249,10 @@ impl V5LspCall {
             | Self::References { uri, .. }
             | Self::Diagnostic { uri }
             | Self::Completion { uri, .. }
+            | Self::ExpressionCompletion { uri, .. }
+            | Self::ExpressionHover { uri, .. }
             | Self::SignatureHelp { uri, .. }
+            | Self::DocumentSymbol { uri }
             | Self::SemanticTokens { uri }
             | Self::TextDocumentContent { uri } => Some(uri),
             Self::CompletionResolve { item } => item.data.as_ref().map(|data| data.uri.as_str()),
@@ -348,6 +390,8 @@ pub struct V5LspCapabilities {
     pub signature_help: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub semantic_tokens: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub document_symbol: bool,
     /// `workspace/textDocumentContent` для адресов `unica://`.
     pub text_document_content: bool,
 }
@@ -365,6 +409,7 @@ impl V5LspCapabilities {
         diagnostics: false,
         completion: false,
         signature_help: false,
+        document_symbol: false,
         semantic_tokens: false,
         text_document_content: false,
     };
@@ -471,6 +516,8 @@ pub enum V5LspFailure {
     WorkspaceUnavailable,
     /// Адрес не называет модуль, доступный этому соединению.
     DocumentUnknown,
+    /// Координаты запроса не указывают на текст.
+    InvalidPosition,
     /// Источник ответа не готов, а без него ничего не найдено: это не
     /// значит, что искомого нет.
     Incomplete,
@@ -496,6 +543,7 @@ pub enum V5LspCompletionKind {
     Module,
     Property,
     Keyword,
+    Snippet,
     Struct,
 }
 
@@ -505,6 +553,9 @@ pub enum V5LspCompletionKind {
 pub struct V5LspTextEdit {
     pub range: V5LspRange,
     pub new_text: String,
+    /// Insertion for clients that support LSP snippets, with the same range.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snippet_text: Option<String>,
 }
 
 /// Документ и метод элемента: по ним служба находит описание метода.
@@ -626,15 +677,19 @@ pub enum V5LspOutcome {
     Locations {
         locations: Vec<V5LspLocation>,
     },
-    /// Элементы дополнения. `incomplete` — источник ещё не готов: редактор
-    /// переспросит на следующем вводе.
+    /// Редактор запрашивает список заново, пока источник готовится или отбор зависит от текущего слова.
     CompletionList {
         incomplete: bool,
         items: Vec<V5LspCompletionItem>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unfiltered_item_count: Option<usize>,
     },
     /// Сигнатура вызова у курсора; None означает, что вызов не разрешён.
     SignatureHelp {
         signature: Option<V5LspSignature>,
+    },
+    DocumentSymbols {
+        symbols: Vec<V5DocumentSymbol>,
     },
     /// Full semantic token list in LSP relative encoding.
     SemanticTokens {
@@ -667,9 +722,24 @@ pub enum V5LspMessageLevel {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct V5LspSignature {
-    pub label: String,
-    pub parameters: Vec<String>,
+    pub signatures: Vec<V5LspSignatureInformation>,
+    pub active_signature: usize,
     pub active_parameter: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct V5LspSignatureInformation {
+    pub label: String,
+    pub parameters: Vec<V5LspSignatureParameter>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct V5LspSignatureParameter {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documentation: Option<String>,
 }
 
 /// Уведомление демона редактору.

@@ -76,6 +76,18 @@ pub trait MetadataReadCodec: Send + Sync {
     /// чтение остальных и попадает в `unreadable`.
     fn numerator(&self, descriptor: &[u8]) -> Result<NumeratorFacts, String>;
 
+    fn common_attribute_applies(
+        &self,
+        descriptor: &[u8],
+        attribute: &MetadataAddress,
+        owner: &MetadataAddress,
+    ) -> Result<bool, String>;
+    fn completion_predefined_code_type(
+        &self,
+        descriptor: &[u8],
+        owner: &MetadataAddress,
+        kind: MetadataKind,
+    ) -> Result<Option<String>, String>;
     /// Флаги индексирования, истории и ввода общего реквизита.
     /// Нечитаемые поля попадают в `unreadable`, остальные сохраняются.
     fn common_attribute(&self, descriptor: &[u8], payload: &mut Value) -> Result<(), String>;
@@ -280,6 +292,13 @@ pub trait MetadataReadCodec: Send + Sync {
     /// Профиль содержимого формы по её дескриптору.
     fn form_profile(&self, descriptor: &[u8]) -> Result<MetadataChildProfile, String>;
 
+    /// Поля основной таблицы автоматического динамического списка.
+    fn dynamic_list_fields(
+        &self,
+        descriptor: &[u8],
+        target: &MetadataAddress,
+    ) -> Result<Vec<MetadataTableField>, String>;
+
     /// Имена реквизитов и табличных частей объекта с реквизитами каждой из
     /// них. Член без имени пропускается.
     fn object_member_names(&self, descriptor: &[u8]) -> Result<ObjectMemberNames, String>;
@@ -307,9 +326,19 @@ pub trait MetadataReadCodec: Send + Sync {
 /// Имена членов объекта, которые видит код его модуля.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ObjectMemberNames {
+    pub tabular_column_types: std::collections::BTreeMap<(String, String), String>,
+    pub attribute_types: std::collections::BTreeMap<String, String>,
     pub attributes: Vec<String>,
     /// Табличные части и имена их реквизитов.
     pub tabular_sections: Vec<(String, Vec<String>)>,
+}
+
+/// Поле основной таблицы метаданных.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetadataTableField {
+    pub name: String,
+    pub alias: Option<String>,
+    pub type_name: Option<String>,
 }
 
 /// Прямые свойства одного разобранного дескриптора.

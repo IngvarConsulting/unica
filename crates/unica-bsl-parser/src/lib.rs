@@ -1,6 +1,10 @@
 //! Owned syntax facts for the existing BSL readers and planners.
 
+mod constructs;
+pub use constructs::{ConditionalHeader, ConstructPosition, SignPosition};
 mod editor;
+mod expression_facts;
+pub use expression_facts::{CallArgument, ExpressionFact, ExpressionValue};
 mod notify;
 mod outline;
 pub mod symbols;
@@ -15,7 +19,8 @@ use std::ops::Range;
 
 pub use editor::{
     CallSite, ClassifiedToken, CompletionSite, EditorParameter, EditorSymbol, EditorSymbolKind,
-    FoldBlock, FoldKind, FunctionEnd, ReceiverSegment, TokenClass, VisibleNames,
+    FoldBlock, FoldKind, FunctionEnd, LiteralKind, ReceiverIndex, ReceiverSegment, TokenClass,
+    VisibleNames,
 };
 pub use notify::NotifyDescriptionSite;
 pub use outline::{
@@ -133,6 +138,66 @@ pub struct ParsedModule<'a> {
     diagnostics: Vec<ParseDiagnostic>,
 }
 
+impl ParsedModule<'_> {
+    /// Byte ranges of line comments in source order.
+    pub fn comment_ranges(&self) -> impl Iterator<Item = Range<usize>> {
+        self.parsed
+            .syntax_node()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| token.kind() == SyntaxKind::COMMENT)
+            .map(|token| byte_range(token.text_range()))
+    }
+
+    /// Adjacent single-line string literals joined by the BSL addition operator.
+    /// Each result carries the byte offset of the first literal.
+    pub fn string_literal_concatenations(&self) -> Vec<(usize, String)> {
+        let mut tokens = self
+            .parsed
+            .syntax_node()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| {
+                !matches!(
+                    token.kind(),
+                    SyntaxKind::WHITESPACE | SyntaxKind::NEWLINE | SyntaxKind::COMMENT
+                )
+            })
+            .peekable();
+        let mut results = Vec::new();
+        while let Some(first) = tokens.next() {
+            if first.kind() != SyntaxKind::STRING {
+                continue;
+            }
+            let offset = byte_range(first.text_range()).start;
+            let raw = first.text();
+            let Some(value) = raw.strip_prefix('"').and_then(|raw| raw.strip_suffix('"')) else {
+                continue;
+            };
+            let mut value = value.to_owned();
+            let mut joined = false;
+            while tokens.next_if(|token| token.text() == "+").is_some() {
+                let Some(next) = tokens.next_if(|token| token.kind() == SyntaxKind::STRING) else {
+                    break;
+                };
+                joined = true;
+                let Some(part) = next
+                    .text()
+                    .strip_prefix('"')
+                    .and_then(|raw| raw.strip_suffix('"'))
+                else {
+                    break;
+                };
+                value.push_str(part);
+            }
+            if joined {
+                results.push((offset, value.replace("\"\"", "\"")));
+            }
+        }
+        results
+    }
+}
+
 pub fn parse(text: &str) -> ParsedModule<'_> {
     let parsed = bsl_parser::parse(text);
     let diagnostics = parsed
@@ -151,6 +216,11 @@ pub fn parse(text: &str) -> ParsedModule<'_> {
 }
 
 impl ParsedModule<'_> {
+    /// Source corresponding to the byte ranges in this syntax tree.
+    pub fn source_text(&self) -> &str {
+        self.source
+    }
+
     pub fn errors(&self) -> &[ParseDiagnostic] {
         &self.diagnostics
     }
@@ -307,7 +377,12 @@ impl ParsedModule<'_> {
             for clause in node.elsif_clauses() {
                 if let Some(condition) = clause.condition() {
                     let condition = normalize_guard(condition.syntax());
-                    let guard = format!("Not ({}) And {condition}", prior.join(" Or "));
+                    let current = if condition.contains(" Or ") {
+                        format!("({condition})")
+                    } else {
+                        condition.clone()
+                    };
+                    let guard = format!("Not ({}) And {current}", prior.join(" Or "));
                     if let Some(range) = node_range(clause.body_nodes()) {
                         branches.push(ConditionalBranch { range, guard });
                     }
@@ -438,6 +513,16 @@ mod tests {
                 assert_eq!(Some(&source[range]), method.name.as_deref());
             }
         }
+    }
+
+    #[test]
+    fn elsif_disjunction_stays_under_the_previous_branch_exclusion() {
+        let parsed =
+            parse("#If Server Then\nReturn;\n#ElsIf Client Or Server Then\nReturn;\n#EndIf");
+        assert_eq!(
+            parsed.conditional_branches()[1].guard,
+            "Not (Server) And (Client Or Server)"
+        );
     }
 
     #[test]

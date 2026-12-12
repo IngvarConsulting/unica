@@ -43,6 +43,23 @@ claude plugin install unica@unica
 Claude Code 2.1.68 and earlier reject the catalog's `git-subdir` source type and
 cannot load it at all; 2.1.69 is the first release that accepts it.
 
+### When a host does not show a confirmation
+
+Unica first asks via the host's confirmation form. If the exchange fails
+or the host declines it without a reason, the tool result shows the
+question, its choices and their consequences. The operation stays stopped.
+For example, after a declined form for a forced push, the result can show:
+
+> Перезаписать базу «origin» исходниками набора «main»?
+>
+> - Перезаписать базу: изменения, сделанные в базе после последнего обмена, пропадут.
+> - Отменить
+
+If you want to proceed and the first call stopped before making changes,
+open a chat that allows MCP forms and ask for the operation again. Make
+your decision on the new form. If the result reports any completed steps,
+continue from that result.
+
 ### Uninstalling
 
 - **Codex** — run `codex plugin remove unica@unica`, then `codex plugin marketplace remove unica`.

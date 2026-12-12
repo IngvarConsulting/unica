@@ -56,6 +56,16 @@ pub(super) fn admit_search_call(
     cursors: &SearchCursorStore,
 ) -> Result<(), Box<DomainResult>> {
     let arguments = invocation.arguments();
+    if super::v13_service::reference_search::is_reference_search(arguments) {
+        return super::v13_service::reference_search::ReferenceQuestion::parse(arguments)
+            .map(drop)
+            .map_err(refusal);
+    }
+    if arguments.contains_key("at") {
+        return Err(refusal(
+            "search at is only accepted for the references corpus",
+        ));
+    }
     let question = search_question(
         arguments,
         invocation.workspace_identity_hash().as_str(),
@@ -97,6 +107,13 @@ fn search_question(
         Some(Value::String(corpus)) => corpus.as_str(),
         Some(_) => return Err(refusal("search corpus must be a string")),
     };
+    if let Some(mode) = arguments.get("match") {
+        if corpus != "names" || mode.as_str() != Some("nameContains") {
+            return Err(refusal(
+                "match requires corpus names and value nameContains",
+            ));
+        }
+    }
     let question = |scope: Option<String>,
                     mode: &str,
                     kind: Option<String>,
@@ -144,7 +161,11 @@ fn search_question(
             let scope = scope(arguments)?;
             Ok(question(
                 scope.as_ref().map(ToString::to_string),
-                "names",
+                if arguments.contains_key("match") {
+                    "names.contains"
+                } else {
+                    "names"
+                },
                 kind,
                 selected(scope.as_ref()),
                 limit,
@@ -243,7 +264,9 @@ pub(super) fn search_provider_role(
             "search role `lexical` is the literal search without a role; omit `role`, or use one of {names}"
         )
     } else {
-        format!("search role `{role}` is unknown; omit `role` for the literal search, or use one of {names}")
+        format!(
+            "search role `{role}` is unknown; omit `role` for the literal search, or use one of {names}"
+        )
     });
     // The same question without the role: its scope, pattern and case
     // flags stay, the cursor of another mode does not.

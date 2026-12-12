@@ -147,6 +147,16 @@ fn entry(line: &str) -> Option<(String, &str)> {
     is_identifier(name).then(|| (name.to_string(), rest))
 }
 
+/// Splits an explicitly typed variable comment of the form `Type - description`.
+pub fn variable_type_and_description(comment: &str) -> Option<(&str, &str)> {
+    let (ty, description) = comment.split_once(" - ")?;
+    if ty.contains('\n') {
+        return None;
+    }
+    type_list(ty)?;
+    Some((ty.trim(), description))
+}
+
 /// Типы и описание записи: типы — первая часть до « - », если она читается
 /// типами; иначе типов нет, а вся часть — описание.
 fn types_and_description(rest: &str) -> (Vec<String>, String, String) {
@@ -178,7 +188,16 @@ fn is_type_text(text: &str) -> bool {
     while let Some(element) = strip_array(leaf) {
         leaf = element;
     }
+    leaf = reference_target(leaf).unwrap_or(leaf);
     !leaf.is_empty() && leaf.split('.').all(is_identifier)
+}
+
+/// Имя функции в ссылке на описание её результата.
+pub fn reference_target(text: &str) -> Option<&str> {
+    ["см. ", "См. ", "see ", "See "]
+        .iter()
+        .find_map(|prefix| text.strip_prefix(prefix))
+        .map(str::trim)
 }
 
 /// `X` из «Массив из X» / «Array of X».

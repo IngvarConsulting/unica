@@ -67,7 +67,7 @@ impl Write for ProjectionSizeWriter {
     }
 }
 
-fn ensure_projection_bounded(value: &impl Serialize) -> Result<(), TaskProjectionError> {
+pub(crate) fn ensure_projection_bounded(value: &impl Serialize) -> Result<(), TaskProjectionError> {
     let mut writer = ProjectionSizeWriter {
         bytes: 0,
         too_large: false,

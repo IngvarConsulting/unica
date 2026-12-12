@@ -274,6 +274,12 @@ fn direct_form_event_patch_changes_only_the_root_owner_range() {
         patch_form_event(
             before.as_bytes(),
             &source.owner_chain,
+            &source
+                .owner_chain
+                .iter()
+                .skip(1)
+                .filter_map(|owner| owner.at.segments().last()?.name().map(str::to_owned))
+                .collect::<Vec<_>>(),
             &method.projection.event_id,
             &method.handler,
             None,
@@ -307,6 +313,12 @@ fn form_patcher_uses_the_actual_site_in_mixed_sources_and_rejects_an_ambiguous_s
             patch_form_event(
                 unambiguous_site.as_bytes(),
                 &source.owner_chain,
+                &source
+                    .owner_chain
+                    .iter()
+                    .skip(1)
+                    .filter_map(|owner| owner.at.segments().last()?.name().map(str::to_owned))
+                    .collect::<Vec<_>>(),
                 &method.projection.event_id,
                 &method.handler,
                 None,
@@ -337,6 +349,12 @@ fn form_patcher_uses_the_actual_site_in_mixed_sources_and_rejects_an_ambiguous_s
         patch_form_event(
             ambiguous_site.as_bytes(),
             &source.owner_chain,
+            &source
+                .owner_chain
+                .iter()
+                .skip(1)
+                .filter_map(|owner| owner.at.segments().last()?.name().map(str::to_owned))
+                .collect::<Vec<_>>(),
             &method.projection.event_id,
             &method.handler,
             None,
@@ -361,7 +379,7 @@ fn form_patcher_uses_complete_item_chain_and_command_action_without_touching_sib
     let form_at = QualifiedAddress::parse("main:Catalog.Products.Form.Main").unwrap();
     let nested_source = PropertyEventFixture {
         _event_at: QualifiedAddress::parse(
-            "main:Catalog.Products.Form.Main.Item.Second.Item.Value.Event.OnChange",
+            "main:Catalog.Products.Form.Main.Item.Value.Event.OnChange",
         )
         .unwrap(),
 
@@ -376,10 +394,7 @@ fn form_patcher_uses_complete_item_chain_and_command_action_without_touching_sib
             },
             PropertyEventOwner {
                 kind: PropertyEventOwnerKind::Column,
-                at: QualifiedAddress::parse(
-                    "main:Catalog.Products.Form.Main.Item.Second.Item.Value",
-                )
-                .unwrap(),
+                at: QualifiedAddress::parse("main:Catalog.Products.Form.Main.Item.Value").unwrap(),
             },
         ],
     };
@@ -396,6 +411,12 @@ fn form_patcher_uses_complete_item_chain_and_command_action_without_touching_sib
             patch_form_event(
                 xml.as_bytes(),
                 &source.owner_chain,
+                &source
+                    .owner_chain
+                    .iter()
+                    .skip(1)
+                    .filter_map(|owner| owner.at.segments().last()?.name().map(str::to_owned))
+                    .collect::<Vec<_>>(),
                 &method.projection.event_id,
                 &method.handler,
                 None,
@@ -441,6 +462,12 @@ fn form_patcher_uses_complete_item_chain_and_command_action_without_touching_sib
             patch_form_event(
                 xml.as_bytes(),
                 &source.owner_chain,
+                &source
+                    .owner_chain
+                    .iter()
+                    .skip(1)
+                    .filter_map(|owner| owner.at.segments().last()?.name().map(str::to_owned))
+                    .collect::<Vec<_>>(),
                 &method.projection.event_id,
                 &method.handler,
                 Some(FormCallType::After),
@@ -487,6 +514,12 @@ fn form_patcher_rejects_wrong_namespace_owner_lookalikes() {
         patch_form_event(
             xml.as_bytes(),
             &source.owner_chain,
+            &source
+                .owner_chain
+                .iter()
+                .skip(1)
+                .filter_map(|owner| owner.at.segments().last()?.name().map(str::to_owned))
+                .collect::<Vec<_>>(),
             &method.projection.event_id,
             &method.handler,
             None,
@@ -516,6 +549,12 @@ fn form_patcher_rejects_duplicate_existing_event_slots_even_off_target() {
         patch_form_event(
             xml.as_bytes(),
             &source.owner_chain,
+            &source
+                .owner_chain
+                .iter()
+                .skip(1)
+                .filter_map(|owner| owner.at.segments().last()?.name().map(str::to_owned))
+                .collect::<Vec<_>>(),
             &method.projection.event_id,
             &method.handler,
             None,

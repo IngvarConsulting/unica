@@ -135,7 +135,7 @@
           "pointer": "/data/branches",
           "contains": {
             "at": "main:Catalog.Goods.Form.Nested.Item",
-            "count": 5
+            "count": 6
           }
         },
         {
@@ -157,26 +157,43 @@
       ],
       "assertions": [
         {
+          "pointer": "/data/props/parentAt",
+          "eq": "main:Catalog.Goods.Form.Nested"
+        },
+        {
+          "pointer": "/data/props/order",
+          "eq": 0
+        },
+        {
           "pointer": "/data/branches",
-          "contains": {
-            "at": "main:Catalog.Goods.Form.Nested.Item.EmptyGroup.Item",
-            "count": 0
-          }
+          "absent": true
         }
       ]
     },
     {
       "tool": "unica.view",
       "args": {
-        "at": "main:Catalog.Goods.Form.Nested.Item.EmptyGroup.Item"
+        "at": "main:Catalog.Goods.Form.Nested.Item"
       },
       "expect": [
         "ok"
       ],
       "assertions": [
         {
-          "pointer": "/data/items",
-          "eq": []
+          "pointer": "/data/total",
+          "eq": 6
+        },
+        {
+          "pointer": "/data/items/4/at",
+          "eq": "main:Catalog.Goods.Form.Nested.Item.Inner"
+        },
+        {
+          "pointer": "/data/items/4/props/parentAt",
+          "eq": "main:Catalog.Goods.Form.Nested.Item.FullTable"
+        },
+        {
+          "pointer": "/data/items/4/props/order",
+          "eq": 0
         }
       ]
     },
@@ -191,25 +208,36 @@
       "assertions": [
         {
           "pointer": "/data/branches",
-          "contains": {
-            "at": "main:Catalog.Goods.Form.Nested.Item.FullTable.Item",
-            "count": 1
+          "noneMatches": {
+            "at": "main:Catalog.Goods.Form.Nested.Item.FullTable.Item"
           }
+        },
+        {
+          "pointer": "/data/props/parentAt",
+          "eq": "main:Catalog.Goods.Form.Nested"
+        },
+        {
+          "pointer": "/data/props/order",
+          "eq": 3
         }
       ]
     },
     {
       "tool": "unica.view",
       "args": {
-        "at": "main:Catalog.Goods.Form.Nested.Item.FullTable.Item"
+        "at": "main:Catalog.Goods.Form.Nested.Item.Inner"
       },
       "expect": [
         "ok"
       ],
       "assertions": [
         {
-          "pointer": "/data/items/0/at",
-          "eq": "main:Catalog.Goods.Form.Nested.Item.FullTable.Item.Inner"
+          "pointer": "/data/props/parentAt",
+          "eq": "main:Catalog.Goods.Form.Nested.Item.FullTable"
+        },
+        {
+          "pointer": "/data/props/order",
+          "eq": 0
         }
       ]
     },

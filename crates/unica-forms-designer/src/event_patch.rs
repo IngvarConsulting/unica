@@ -187,6 +187,7 @@ impl FormInsertionPlan {
 pub fn patch_form_event(
     current: &[u8],
     owners: &[PropertyEventOwner],
+    item_path: &[String],
     event_id: &str,
     handler: &str,
     call_type: Option<FormCallType>,
@@ -207,7 +208,7 @@ pub fn patch_form_event(
             "Form.xml has the wrong root namespace or version",
         ));
     }
-    let owner = resolve_form_owner(root, owners, FORM_NS)?;
+    let owner = resolve_form_owner(root, owners, item_path, FORM_NS)?;
     let insertion_plan = if owners
         .last()
         .is_some_and(|owner| owner.kind == PropertyEventOwnerKind::Command)
@@ -280,6 +281,7 @@ fn exactly_one_direct<'a, 'input>(
 fn resolve_form_owner<'a, 'input>(
     root: Node<'a, 'input>,
     owners: &[PropertyEventOwner],
+    item_path: &[String],
     namespace: &str,
 ) -> Result<Node<'a, 'input>, ApplyPlanError> {
     if owners.first().map(|owner| owner.kind) != Some(PropertyEventOwnerKind::Form) {
@@ -318,19 +320,44 @@ fn resolve_form_owner<'a, 'input>(
             ))),
         };
     }
-    let mut current = root;
-    for expected in &owners[1..] {
-        let child_items = exactly_one_direct(current, "ChildItems", namespace)?;
-        let name = expected
-            .at
-            .segments()
+    if item_path.last().map(String::as_str)
+        != owners
             .last()
+            .and_then(|owner| owner.at.segments().last())
             .and_then(unica_address::address::AddressSegment::name)
-            .ok_or_else(|| invalid_source("typed Item owner has no exact name"))?;
-        let named = child_items
-            .children()
+        || item_path.is_empty()
+    {
+        return Err(invalid_source(
+            "typed form Item does not match its resolved XML path",
+        ));
+    }
+    let mut current = root;
+    for name in item_path {
+        let children = exact_direct_children(current, "ChildItems", namespace)?;
+        if children.len() > 1 {
+            return Err(invalid_source("direct ChildItems section is duplicated"));
+        }
+        let mut candidates = children
+            .into_iter()
+            .flat_map(|children| children.children())
             .filter(Node::is_element)
-            .filter(|node| node.attribute("name") == Some(name))
+            .collect::<Vec<_>>();
+        for role in ["AutoCommandBar", "ContextMenu"] {
+            let members = exact_direct_children(current, role, namespace)?;
+            if members.len() > 1
+                && members
+                    .iter()
+                    .any(|node| node.attribute("name") == Some(name.as_str()))
+            {
+                return Err(invalid_source(format!(
+                    "direct {role} companion is duplicated"
+                )));
+            }
+            candidates.extend(members);
+        }
+        let named = candidates
+            .into_iter()
+            .filter(|node| node.attribute("name") == Some(name.as_str()))
             .collect::<Vec<_>>();
         if named
             .iter()

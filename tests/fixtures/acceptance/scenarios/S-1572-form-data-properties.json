@@ -1,0 +1,660 @@
+{
+  "id": "S-1572-form-data-properties",
+  "issue": 1572,
+  "area": "Формы",
+  "workspace": "tests/fixtures/acceptance/workspace-form-data-properties",
+  "task": "Прочитать наблюдаемые свойства реквизитов, дополнительные колонки объекта всех страниц, обычные колонки и ограничение типа значений ValueList с локальными пределами чтения. Сверить неизменность входов.",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Items.Form.Main.Attribute"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 10
+        },
+        {
+          "pointer": "/data/items/0/props/type",
+          "eq": "dateTime"
+        },
+        {
+          "pointer": "/data/items/0/props/fillCheck",
+          "eq": "ShowError"
+        },
+        {
+          "pointer": "/data/items/2/props/savedData",
+          "eq": false
+        },
+        {
+          "pointer": "/data/items/2/props/save",
+          "eq": []
+        },
+        {
+          "pointer": "/data/items/2/props/title",
+          "eq": "ru = 'Сумма'; en = 'Amount'"
+        },
+        {
+          "pointer": "/data/items/2/props/functionalOptions",
+          "eq": [
+            "FunctionalOption.Prices",
+            "FunctionalOption.Taxes"
+          ]
+        },
+        {
+          "pointer": "/data/items/2/props/VendorOnly",
+          "absent": true
+        },
+        {
+          "pointer": "/data/items/8/props/type",
+          "eq": "DynamicList"
+        },
+        {
+          "pointer": "/data/items/8/props/mainTable",
+          "eq": "Catalog.Items"
+        },
+        {
+          "pointer": "/data/items/8/props/manualQuery",
+          "eq": false
+        }
+      ],
+      "captures": {
+        "date": {
+          "pointer": "/data/items/0/at"
+        },
+        "object": {
+          "pointer": "/data/items/1/at"
+        },
+        "restricted": {
+          "pointer": "/data/items/5/at"
+        },
+        "formHash": {
+          "kind": "sha256",
+          "file": "src/Catalogs/Items/Forms/Main/Ext/Form.xml"
+        },
+        "configHash": {
+          "kind": "sha256",
+          "file": "src/Configuration.xml"
+        },
+        "metadataHash": {
+          "kind": "sha256",
+          "file": "src/Catalogs/Items.xml"
+        },
+        "descriptorHash": {
+          "kind": "sha256",
+          "file": "src/Catalogs/Items/Forms/Main.xml"
+        },
+        "projectHash": {
+          "kind": "sha256",
+          "file": "v8project.yaml"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.date"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/type",
+          "eq": "dateTime"
+        },
+        {
+          "pointer": "/data/props/fillCheck",
+          "eq": "ShowError"
+        },
+        {
+          "pointer": "/data/props/savedData",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.object"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/type",
+          "eq": "CatalogObject.Items"
+        },
+        {
+          "pointer": "/data/props/isMain",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/savedData",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/useAlways",
+          "eq": [
+            "Object.RegisterRecords",
+            "~Object.Extra"
+          ]
+        },
+        {
+          "pointer": "/data/props/save",
+          "eq": [
+            "Object",
+            "Object.Settings.Filter",
+            "1/0"
+          ]
+        },
+        {
+          "pointer": "/data/props/additionalColumns",
+          "absent": true
+        },
+        {
+          "pointer": "/data/branches/0/count",
+          "eq": 3
+        }
+      ],
+      "captures": {
+        "groups": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.groups"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/props/table",
+          "eq": "Object.Rows"
+        },
+        {
+          "pointer": "/data/items/0/branches/0/count",
+          "eq": 30
+        },
+        {
+          "pointer": "/data/items/1/props/table",
+          "eq": "Object.Other"
+        },
+        {
+          "pointer": "/data/items/2/props/table",
+          "eq": "Object.Empty"
+        },
+        {
+          "pointer": "/data/items/2/branches/0/count",
+          "eq": 0
+        }
+      ],
+      "captures": {
+        "columns": {
+          "pointer": "/data/items/0/branches/0/at"
+        },
+        "otherColumns": {
+          "pointer": "/data/items/1/branches/0/at"
+        },
+        "emptyColumns": {
+          "pointer": "/data/items/2/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.columns",
+        "limit": 20
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 30
+        },
+        {
+          "pointer": "/data/items/0/title",
+          "eq": "Extra01"
+        },
+        {
+          "pointer": "/data/items/0/props/table",
+          "eq": "Object.Rows"
+        },
+        {
+          "pointer": "/data/items/0/props/type",
+          "eq": "decimal(13,2,nonneg)"
+        },
+        {
+          "pointer": "/data/items/0/props/title",
+          "eq": "ru = 'Колонка 1'; en = 'Column 1'"
+        },
+        {
+          "pointer": "/data/items/0/props/functionalOptions",
+          "eq": [
+            "FunctionalOption.Prices"
+          ]
+        },
+        {
+          "pointer": "/data/items/19/title",
+          "eq": "Extra20"
+        }
+      ],
+      "captures": {
+        "cursor": {
+          "pointer": "/cursor"
+        },
+        "extra": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.columns",
+        "limit": 20,
+        "cursor": "$capture.cursor"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 30
+        },
+        {
+          "pointer": "/data/offset",
+          "eq": 20
+        },
+        {
+          "pointer": "/data/items/0/title",
+          "eq": "Extra21"
+        },
+        {
+          "pointer": "/data/items/0/props/type",
+          "eq": "date"
+        },
+        {
+          "pointer": "/data/items/7/props/title",
+          "eq": "ru = 'Колонка 28'; en = 'Column 28'"
+        },
+        {
+          "pointer": "/data/items/8/props/title",
+          "absent": true
+        },
+        {
+          "pointer": "/data/items/9/title",
+          "eq": "Extra30"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.extra"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/type",
+          "eq": "decimal(13,2,nonneg)"
+        },
+        {
+          "pointer": "/data/props/table",
+          "eq": "Object.Rows"
+        },
+        {
+          "pointer": "/data/props/title",
+          "eq": "ru = 'Колонка 1'; en = 'Column 1'"
+        },
+        {
+          "pointer": "/data/props/functionalOptions",
+          "eq": [
+            "FunctionalOption.Prices"
+          ]
+        },
+        {
+          "pointer": "/data/can",
+          "eq": []
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Items.Form.Main.Attribute.Object.AdditionalColumns.Rows.Can.column.add"
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: operation `column.add` does not apply to AdditionalColumns"
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Items.Form.Main.Attribute.Object.AdditionalColumns.Rows.Column.Extra01.Can.props.set"
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: operation `props.set` does not apply to Column"
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.extra",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "type": "boolean"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: apply operation `props.set` does not apply to Column `main:Catalog.Items.Form.Main.Attribute.Object.AdditionalColumns.Rows.Column.Extra01`; it applies at `main:",
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/message",
+          "eq": "apply operation `props.set` does not apply to Column `main:Catalog.Items.Form.Main.Attribute.Object.AdditionalColumns.Rows.Column.Extra01`; it applies at `main:Catalog.Items.Form.Main`"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.otherColumns"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/items/0/title",
+          "eq": "Extra01"
+        },
+        {
+          "pointer": "/data/items/0/props/table",
+          "eq": "Object.Other"
+        },
+        {
+          "pointer": "/data/items/0/props/type",
+          "eq": "boolean"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.emptyColumns"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": []
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Items.Form.Main.Attribute.Rows.Column"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 7
+        },
+        {
+          "pointer": "/data/items/0/props/parentType",
+          "eq": "ValueTable"
+        },
+        {
+          "pointer": "/data/items/0/props/type",
+          "eq": "boolean"
+        }
+      ],
+      "captures": {
+        "direct": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.direct"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/fillCheck",
+          "eq": "ShowError"
+        },
+        {
+          "pointer": "/data/props/title",
+          "eq": "ru = 'Колонка списка'; en = 'List column'"
+        },
+        {
+          "pointer": "/data/props/table",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Items.Form.Main.Attribute.Tree.Column.Branch"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/parentType",
+          "eq": "ValueTree"
+        },
+        {
+          "pointer": "/data/props/type",
+          "eq": "string(12,fixed)"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.restricted"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/type",
+          "eq": "ValueList"
+        },
+        {
+          "pointer": "/data/props/valueType",
+          "eq": "DocumentRef"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Items.Form.Main.Attribute.Unrestricted"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/valueType",
+          "eq": null
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Items.Form.Main.Attribute.NoSettings"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/valueType",
+          "absent": true
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Items.Form.Main.Attribute.List"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/mainTable",
+          "eq": "Catalog.Items"
+        },
+        {
+          "pointer": "/data/props/manualQuery",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/valueType",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Items.Form.Main.Attribute.Damaged"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/savedData",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/fillCheck",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/valueType",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/VendorOnly",
+          "absent": true
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "Settings is unreadable: malformed or unsupported form data declaration"
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "FillCheck is unreadable: malformed or unsupported form data declaration"
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "SavedData is unreadable: malformed or unsupported form data declaration"
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "UseAlways is unreadable: malformed or unsupported form data declaration"
+        },
+        {
+          "pointer": "/data/props/useAlways",
+          "eq": [
+            "Damaged.Valid"
+          ]
+        },
+        {
+          "pointer": "/data/props/functionalOptions",
+          "eq": []
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Catalogs/Items/Forms/Main/Ext/Form.xml",
+          "kind": "sha256",
+          "eq": "$capture.formHash"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.configHash"
+        },
+        {
+          "path": "src/Catalogs/Items.xml",
+          "kind": "sha256",
+          "eq": "$capture.metadataHash"
+        },
+        {
+          "path": "src/Catalogs/Items/Forms/Main.xml",
+          "kind": "sha256",
+          "eq": "$capture.descriptorHash"
+        },
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.projectHash"
+        }
+      ]
+    }
+  ]
+}

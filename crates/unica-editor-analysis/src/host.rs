@@ -252,6 +252,7 @@ impl LspHost for UnicaLspHost {
                 diagnostics: true,
                 completion: true,
                 signature_help: true,
+                document_symbol: true,
                 semantic_tokens: true,
                 text_document_content: true,
             },
@@ -392,7 +393,7 @@ impl LspHost for UnicaLspHost {
             return V5LspOutcome::Cancelled {};
         }
         if let V5LspCall::Hover { uri, position } = &call {
-            match hover_answer(&session, uri, *position, context) {
+            match hover_at(&session, uri, *position, None, context) {
                 Ok(Some(answer)) => return answer,
                 Ok(None) => {}
                 Err(failure) => return failed(failure),
@@ -416,11 +417,66 @@ impl LspHost for UnicaLspHost {
                 uri,
                 position,
                 locale,
+                filter_prefix,
+            } => completion_at(
+                &session,
+                &uri,
+                position,
+                locale,
+                None,
+                filter_prefix.as_deref(),
+                context,
+            )
+            .unwrap_or_else(failed),
+            V5LspCall::ExpressionCompletion {
+                uri,
+                context_line,
+                expression,
+                position,
             } => {
-                completion_answer(&session, &uri, position, locale, context).unwrap_or_else(failed)
+                let expression = ExpressionInput {
+                    context_line,
+                    text: &expression,
+                };
+                completion_at(
+                    &session,
+                    &uri,
+                    position,
+                    None,
+                    Some(expression),
+                    None,
+                    context,
+                )
+                .unwrap_or_else(failed)
+            }
+            V5LspCall::ExpressionHover {
+                uri,
+                context_line,
+                expression,
+                position,
+            } => {
+                let expression = ExpressionInput {
+                    context_line,
+                    text: &expression,
+                };
+                hover_at(&session, &uri, position, Some(expression), context)
+                    .map(|answer| {
+                        answer.unwrap_or(V5LspOutcome::Hover {
+                            contents: None,
+                            range: None,
+                        })
+                    })
+                    .unwrap_or_else(failed)
             }
             V5LspCall::SignatureHelp { uri, position } => {
                 signature_answer(&session, &uri, position, context).unwrap_or_else(failed)
+            }
+            V5LspCall::DocumentSymbol { uri } => {
+                let text = document_text(&read(&session), &uri, context);
+                match text {
+                    Ok(text) => crate::document_symbols::answer(&text, context),
+                    Err(error) => failed(error),
+                }
             }
             V5LspCall::SemanticTokens { uri } => {
                 semantic_tokens_answer(&session, &uri, context).unwrap_or_else(failed)
@@ -572,8 +628,11 @@ fn answer(
         | V5LspCall::Definition { .. }
         | V5LspCall::References { .. }
         | V5LspCall::Diagnostic { .. }
+        | V5LspCall::DocumentSymbol { .. }
         | V5LspCall::SemanticTokens { .. }
         | V5LspCall::SignatureHelp { .. }
+        | V5LspCall::ExpressionCompletion { .. }
+        | V5LspCall::ExpressionHover { .. }
         | V5LspCall::Completion { .. }
         | V5LspCall::CompletionResolve { .. } => Err(V5LspFailure::NotSupported),
     }
@@ -586,8 +645,11 @@ fn symbol_operation(call: &V5LspCall) -> Option<LspSymbolOperation> {
         V5LspCall::References { .. } => Some(LspSymbolOperation::References),
         V5LspCall::TextDocumentContent { .. }
         | V5LspCall::Diagnostic { .. }
+        | V5LspCall::DocumentSymbol { .. }
         | V5LspCall::SemanticTokens { .. }
         | V5LspCall::SignatureHelp { .. }
+        | V5LspCall::ExpressionCompletion { .. }
+        | V5LspCall::ExpressionHover { .. }
         | V5LspCall::Completion { .. }
         | V5LspCall::CompletionResolve { .. } => None,
     }
@@ -600,11 +662,16 @@ struct SymbolCall {
     source_set: String,
     module: ModuleDocument,
     buffer: Option<String>,
+    buffers: Vec<(String, String)>,
     symbols: Arc<dyn LspSymbols>,
     client: LspClientChannel,
 }
 
-fn symbol_call(session: &Session, uri: &str) -> Result<SymbolCall, V5LspFailure> {
+fn symbol_call(
+    session: &Session,
+    uri: &str,
+    operation: LspSymbolOperation,
+) -> Result<SymbolCall, V5LspFailure> {
     let location = session
         .documents
         .locate(uri)
@@ -622,7 +689,12 @@ fn symbol_call(session: &Session, uri: &str) -> Result<SymbolCall, V5LspFailure>
         .document
         .module()
         .ok_or(V5LspFailure::DocumentUnknown)?;
+    let buffers = match operation {
+        LspSymbolOperation::References => session.documents.other_module_buffers(&location),
+        _ => Vec::new(),
+    };
     Ok(SymbolCall {
+        buffers,
         session: session.documents.session().to_owned(),
         symbols: Arc::clone(&space.symbols),
         client: session.client.clone(),
@@ -642,18 +714,26 @@ fn symbol_answer(
     operation: LspSymbolOperation,
     context: &LspCallContext,
 ) -> Result<V5LspOutcome, V5LspFailure> {
-    let (uri, position) = match call {
-        V5LspCall::Hover { uri, position }
-        | V5LspCall::Definition { uri, position }
-        | V5LspCall::References { uri, position } => (uri, *position),
+    let (uri, position, include_declaration) = match call {
+        V5LspCall::Hover { uri, position } | V5LspCall::Definition { uri, position } => {
+            (uri, *position, true)
+        }
+        V5LspCall::References {
+            uri,
+            position,
+            include_declaration,
+        } => (uri, *position, *include_declaration),
         V5LspCall::TextDocumentContent { .. }
         | V5LspCall::Diagnostic { .. }
+        | V5LspCall::DocumentSymbol { .. }
         | V5LspCall::SemanticTokens { .. }
         | V5LspCall::SignatureHelp { .. }
+        | V5LspCall::ExpressionCompletion { .. }
+        | V5LspCall::ExpressionHover { .. }
         | V5LspCall::Completion { .. }
         | V5LspCall::CompletionResolve { .. } => return Err(V5LspFailure::NotSupported),
     };
-    let asked = symbol_call(&read(session), uri)?;
+    let asked = symbol_call(&read(session), uri, operation)?;
     let cancellation = context.cancellation();
     let answer = asked.symbols.ask(
         LspSymbolRequest {
@@ -661,6 +741,8 @@ fn symbol_answer(
             source_set: &asked.source_set,
             module: &asked.module,
             buffer: asked.buffer.as_deref(),
+            buffers: &asked.buffers,
+            include_declaration,
             position: SymbolPosition {
                 line: position.line as usize,
                 column: position.character as usize,
@@ -693,11 +775,14 @@ fn symbol_answer(
             {
                 let session = read(session);
                 for place in &places.value {
-                    // A metadata node has no range: no document opens it.
-                    if place.range.is_none() {
-                        continue;
-                    }
-                    match lsp_location(&session, &asked.space, place) {
+                    let location = match place.range {
+                        Some(_) => lsp_location(&session, &asked.space, place),
+                        None if operation == LspSymbolOperation::Definition => {
+                            lsp_metadata_location(&session, &asked.space, &place.at)
+                        }
+                        None => continue,
+                    };
+                    match location {
                         Some(location) => locations.push(location),
                         None => unaddressable += 1,
                     }
@@ -997,30 +1082,100 @@ fn completion_call(
     })
 }
 
-fn hover_answer(
+/// Coordinates of a request, expressed in the text the editor is editing.
+struct ExpressionInput<'a> {
+    context_line: u32,
+    text: &'a str,
+}
+
+struct RequestPosition {
+    offset: usize,
+    view: std::ops::Range<usize>,
+    lines: LineIndex,
+}
+
+impl RequestPosition {
+    fn prepare(
+        module: &mut String,
+        position: V5LspPosition,
+        expression: Option<ExpressionInput<'_>>,
+    ) -> Result<Self, V5LspFailure> {
+        let position = Utf16Position {
+            line: position.line,
+            character: position.character,
+        };
+        let module_lines = LineIndex::new(module);
+        let Some(expression) = expression else {
+            let offset = module_lines
+                .offset(module, position)
+                .map_err(|_| V5LspFailure::InvalidPosition)?;
+            return Ok(Self {
+                offset,
+                view: 0..module.len(),
+                lines: module_lines,
+            });
+        };
+        let line_start = module_lines
+            .offset(
+                module,
+                Utf16Position {
+                    line: expression.context_line,
+                    character: 0,
+                },
+            )
+            .map_err(|_| V5LspFailure::InvalidPosition)?;
+        let start = unica_bsl::outline::expression_anchor(module, line_start);
+        let lines = LineIndex::new(expression.text);
+        let relative = lines
+            .offset(expression.text, position)
+            .map_err(|_| V5LspFailure::InvalidPosition)?;
+
+        // Use the same module and scope as the editor, with a statement boundary
+        // before the original line. This string belongs only to this request.
+        let inserted = format!("{};\n", expression.text);
+        module.insert_str(start, &inserted);
+        Ok(Self {
+            offset: start + relative,
+            view: start..start + expression.text.len(),
+            lines,
+        })
+    }
+
+    fn range(&self, module: &str, range: std::ops::Range<usize>) -> Option<V5LspRange> {
+        if range.start < self.view.start || range.end > self.view.end {
+            return None;
+        }
+        let text = &module[self.view.clone()];
+        let point = |offset| {
+            let point = self.lines.position(text, offset - self.view.start);
+            V5LspPosition {
+                line: point.line,
+                character: point.character,
+            }
+        };
+        Some(V5LspRange {
+            start: point(range.start),
+            end: point(range.end),
+        })
+    }
+}
+
+fn hover_at(
     session: &RwLock<Session>,
     uri: &str,
     position: V5LspPosition,
+    expression: Option<ExpressionInput<'_>>,
     context: &LspCallContext,
 ) -> Result<Option<V5LspOutcome>, V5LspFailure> {
-    let asked = completion_call(&read(session), uri, context)?;
-    let lines = LineIndex::new(&asked.text);
-    let offset = lines
-        .offset(
-            &asked.text,
-            Utf16Position {
-                line: position.line,
-                character: position.character,
-            },
-        )
-        .map_err(|_| V5LspFailure::DocumentUnknown)?;
+    let mut asked = completion_call(&read(session), uri, context)?;
+    let position = RequestPosition::prepare(&mut asked.text, position, expression)?;
     let hover = asked.completion.hover(
         LspCompletionRequest {
             session: &asked.session,
             source_set: &asked.source_set,
             module: &asked.module,
             text: &asked.text,
-            offset,
+            offset: position.offset,
             locale: asked.locale,
         },
         context.cancellation(),
@@ -1028,21 +1183,11 @@ fn hover_answer(
     if context.is_cancelled() {
         return Ok(Some(V5LspOutcome::Cancelled {}));
     }
-    Ok(hover.map(|hover| {
-        let point = |offset| {
-            let point = lines.position(&asked.text, offset);
-            V5LspPosition {
-                line: point.line,
-                character: point.character,
-            }
-        };
-        V5LspOutcome::Hover {
+    Ok(hover.and_then(|hover| {
+        Some(V5LspOutcome::Hover {
             contents: Some(hover.markdown),
-            range: Some(V5LspRange {
-                start: point(hover.range.start),
-                end: point(hover.range.end),
-            }),
-        }
+            range: Some(position.range(&asked.text, hover.range)?),
+        })
     }))
 }
 
@@ -1107,33 +1252,28 @@ fn signature_answer(
 /// `textDocument/completion`: the names the code at `position` can use, in
 /// the text this session sees. The sources are asked without the session's
 /// lock; the list is incomplete while the platform's global context loads.
-fn completion_answer(
+fn completion_at(
     session: &RwLock<Session>,
     uri: &str,
     position: V5LspPosition,
     locale: Option<unica_lsp_contract::protocol::V5LspLocale>,
+    expression: Option<ExpressionInput<'_>>,
+    filter_prefix: Option<&str>,
     context: &LspCallContext,
 ) -> Result<V5LspOutcome, V5LspFailure> {
-    let asked = completion_call(&read(session), uri, context)?;
-    let lines = LineIndex::new(&asked.text);
-    let offset = lines
-        .offset(
-            &asked.text,
-            Utf16Position {
-                line: position.line,
-                character: position.character,
-            },
-        )
-        .map_err(|_| V5LspFailure::DocumentUnknown)?;
+    let mut asked = completion_call(&read(session), uri, context)?;
+    let document_completion = expression.is_none();
+    let position = RequestPosition::prepare(&mut asked.text, position, expression)?;
     let answer = asked.completion.complete(
         LspCompletionRequest {
             session: &asked.session,
             source_set: &asked.source_set,
             module: &asked.module,
             text: &asked.text,
-            offset,
+            offset: position.offset,
             locale: locale.or(asked.locale),
         },
+        filter_prefix,
         context.cancellation(),
     )?;
     if cancelled(context) {
@@ -1143,23 +1283,35 @@ fn completion_answer(
         return Ok(V5LspOutcome::CompletionList {
             incomplete: false,
             items: Vec::new(),
+            unfiltered_item_count: None,
         });
     };
-    let point = |offset| {
-        let at = lines.position(&asked.text, offset);
-        V5LspPosition {
-            line: at.line,
-            character: at.character,
-        }
+    let Some(replaces) = position.range(&asked.text, completion.replaces.clone()) else {
+        return Ok(V5LspOutcome::CompletionList {
+            incomplete: !answer.complete,
+            items: Vec::new(),
+            unfiltered_item_count: None,
+        });
     };
-    let replaces = V5LspRange {
-        start: point(completion.replaces.start),
-        end: point(completion.replaces.end),
-    };
+    let mut following = asked.text[completion.replaces.end..position.view.end].trim_start();
+    while let Some(comment) = following.strip_prefix("//") {
+        following = comment
+            .split_once(['\r', '\n'])
+            .map_or("", |(_, rest)| rest.trim_start());
+    }
+    let has_arguments = following.starts_with('(');
     let mut items = completion
         .items
         .into_iter()
-        .map(|item| V5LspCompletionItem {
+        .filter(|item| document_completion || item.kind != CompletionKind::Punctuation)
+        .filter_map(|item| {
+            let range = match &item.edit {
+                Some(edit) => position.range(&asked.text, edit.replaces.clone())?,
+                None => replaces,
+            };
+            Some((item, range))
+        })
+        .map(|(item, range)| V5LspCompletionItem {
             filter_text: item.edit.as_ref().map(|edit| edit.filter_text.clone()),
             sort_text: format!(
                 "{}{}{}",
@@ -1182,20 +1334,31 @@ fn completion_answer(
                 CompletionKind::Class => V5LspCompletionKind::Class,
                 CompletionKind::Module => V5LspCompletionKind::Module,
                 CompletionKind::Property => V5LspCompletionKind::Property,
-                CompletionKind::Keyword => V5LspCompletionKind::Keyword,
+                CompletionKind::Keyword | CompletionKind::Punctuation => {
+                    V5LspCompletionKind::Keyword
+                }
+                CompletionKind::Snippet => V5LspCompletionKind::Snippet,
                 CompletionKind::Struct => V5LspCompletionKind::Struct,
             },
             text_edit: Some(match item.edit {
                 Some(edit) => V5LspTextEdit {
-                    range: V5LspRange {
-                        start: point(edit.replaces.start),
-                        end: point(edit.replaces.end),
-                    },
+                    range,
                     new_text: edit.new_text,
+                    snippet_text: edit.snippet_text,
                 },
+                None if !has_arguments
+                    && matches!(item.kind, CompletionKind::Method | CompletionKind::Function) =>
+                {
+                    V5LspTextEdit {
+                        range,
+                        new_text: format!("{}()", item.label),
+                        snippet_text: Some(format!("{}($0)", item.label)),
+                    }
+                }
                 None => V5LspTextEdit {
-                    range: replaces,
+                    range,
                     new_text: item.label.clone(),
+                    snippet_text: None,
                 },
             }),
             data: item.method.map(|method| V5LspCompletionData {
@@ -1212,8 +1375,9 @@ fn completion_answer(
         .collect::<Vec<_>>();
     items.sort_by(|left, right| left.sort_text.cmp(&right.sort_text));
     Ok(V5LspOutcome::CompletionList {
-        incomplete: !answer.complete,
+        incomplete: !answer.complete || completion.unfiltered_item_count.is_some(),
         items,
+        unfiltered_item_count: completion.unfiltered_item_count,
     })
 }
 
@@ -1316,6 +1480,31 @@ fn lsp_location(session: &Session, space: &str, place: &SymbolLocation) -> Optio
         range: V5LspRange {
             start: point(range.start)?,
             end: point(range.end)?,
+        },
+    })
+}
+
+/// Metadata definitions point to a tree node and carry no text coordinates.
+fn lsp_metadata_location(session: &Session, space: &str, at: &str) -> Option<V5LspLocation> {
+    let (source_set, _) = at.split_once(':')?;
+    session.documents.source_set(space, source_set).ok()?;
+    let uri = session
+        .documents
+        .spaces()
+        .format(&DocumentUri {
+            space: space.to_owned(),
+            address: at.to_owned(),
+        })
+        .ok()?;
+    let zero = V5LspPosition {
+        line: 0,
+        character: 0,
+    };
+    Some(V5LspLocation {
+        uri,
+        range: V5LspRange {
+            start: zero,
+            end: zero,
         },
     })
 }

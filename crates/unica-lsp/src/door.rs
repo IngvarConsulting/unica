@@ -28,7 +28,7 @@ use crate::progress::WorkDoneProgress;
 // status: unproven
 // origin: #2173
 // problem: неизвестно
-// on-reach: редактор получает ошибку RequestFailed с кодом unica: lsp_deadline_exceeded, работа запроса отменяется
+// on-reach: работа запроса отменяется, при окончательном тайм-ауте редактор получает 10007
 // issue: #2173
 pub const LSP_CALL_BUDGET: Duration = Duration::from_secs(5);
 /// Запас на обмен поверх бюджета запроса.
@@ -97,6 +97,11 @@ pub const REQUEST_FAILED: i64 = -32803;
 pub const CONTENT_MODIFIED: i64 = -32801;
 pub const REQUEST_CANCELLED: i64 = -32800;
 
+const DOCUMENT_UNKNOWN: i64 = 10000;
+const POSITION_INVALID: i64 = 10001;
+const OPERATION_TIMED_OUT: i64 = 10007;
+const UNAVAILABLE: i64 = 10008;
+
 /// Called once the daemon no longer serves this connection's session.
 pub type SessionLost = Arc<dyn Fn() + Send + Sync>;
 
@@ -158,6 +163,7 @@ pub struct Frontend {
     session_lost: SessionLost,
     output: Output,
     phase: Phase,
+    snippet_support: bool,
     in_flight: InFlight,
     next_request: u64,
     /// Documents whose text the daemon lost track of. Requests about them
@@ -226,6 +232,7 @@ impl Frontend {
             next_request: 0,
             unsynced: std::collections::HashSet::new(),
             progress: Arc::new(WorkDoneProgress::new(false)),
+            snippet_support: false,
             #[cfg(any(test, feature = "test-support"))]
             worker_hook: None,
         }
@@ -312,6 +319,16 @@ impl Frontend {
                     )),
                 }
             }
+            (Phase::Running(_), "unica/expressionCompletion" | "unica/expressionHover") => {
+                match position_call(method, &params).filter(call_is_valid) {
+                    Some(call) => self.dispatch(id, call),
+                    None => self.send(error_response(
+                        id,
+                        INVALID_PARAMS,
+                        "invalid expression params",
+                    )),
+                }
+            }
             (Phase::Running(_), "completionItem/resolve") => {
                 match completion_item(&params).map(|item| V5LspCall::CompletionResolve {
                     item: Box::new(item),
@@ -321,6 +338,14 @@ impl Frontend {
                     _ => self.send(json!({"jsonrpc": "2.0", "id": id, "result": params})),
                 }
             }
+            (Phase::Running(_), "textDocument/documentSymbol") => match document_uri(&params) {
+                Some(uri) => self.dispatch(id, V5LspCall::DocumentSymbol { uri }),
+                None => self.send(error_response(
+                    id,
+                    INVALID_PARAMS,
+                    "invalid document symbol params",
+                )),
+            },
             (Phase::Running(_), "textDocument/semanticTokens/full") => {
                 match document_uri(&params) {
                     Some(uri) => self.dispatch(id, V5LspCall::SemanticTokens { uri }),
@@ -424,6 +449,10 @@ impl Frontend {
             .pointer("/capabilities/workspace/diagnostics/refreshSupport")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        self.snippet_support = params
+            .pointer("/capabilities/textDocument/completion/completionItem/snippetSupport")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         self.progress = Arc::new(WorkDoneProgress::new(
             params
                 .pointer("/capabilities/window/workDoneProgress")
@@ -519,17 +548,30 @@ impl Frontend {
                 },
             );
         }
-        let client = Arc::clone(&self.client);
+        let endpoint = session.endpoint.clone();
         let session = session.id.clone();
         let in_flight = Arc::clone(&self.in_flight);
         let output = Arc::clone(&self.output);
         let worker_key = key.clone();
+        let snippet_support = self.snippet_support;
         #[cfg(any(test, feature = "test-support"))]
         let worker_hook = self.worker_hook.clone();
         let spawned = thread::Builder::new()
             .name("unica-lsp-request".into())
             .spawn(move || {
-                let answer = call_daemon(&client, &session, request, call);
+                let still_pending = || {
+                    lock(&in_flight)
+                        .get(&worker_key)
+                        .is_some_and(|pending| pending.request == request)
+                };
+                let answer = call_daemon(
+                    &endpoint,
+                    &session,
+                    request,
+                    call,
+                    snippet_support,
+                    still_pending,
+                );
                 #[cfg(any(test, feature = "test-support"))]
                 if let Some(hook) = &worker_hook {
                     hook(request, WorkerStage::BeforePendingRemoval);
@@ -669,24 +711,32 @@ impl Frontend {
 }
 
 pub fn call_daemon(
-    client: &V5DaemonClient,
+    endpoint: &V5EndpointRecord,
     session: &V5LspSessionId,
     request: u64,
     call: V5LspCall,
+    snippet_support: bool,
+    still_pending: impl Fn() -> bool,
 ) -> impl FnOnce(Value) -> Value {
+    let is_completion_or_hover =
+        matches!(call, V5LspCall::Completion { .. } | V5LspCall::Hover { .. });
     let deadline = Instant::now() + LSP_CALL_BUDGET + LSP_EXCHANGE_MARGIN;
-    let outcome = client
-        .connect_peer_before(deadline)
-        .map_err(|error| V5LspExchangeError::Transport(error.to_string()))
-        .and_then(|mut peer| {
-            peer.lsp_call_before(
-                session,
-                request,
-                LSP_CALL_BUDGET.as_millis() as u64,
-                call,
-                deadline,
-            )
-        });
+    let outcome = request_peer(endpoint, deadline, &still_pending).and_then(|mut peer| {
+        if !still_pending() {
+            return Ok(V5LspOutcome::Cancelled {});
+        }
+        let budget = deadline
+            .saturating_duration_since(Instant::now())
+            .saturating_sub(LSP_EXCHANGE_MARGIN)
+            .min(LSP_CALL_BUDGET);
+        if budget.as_millis() == 0 {
+            return Ok(V5LspOutcome::Failed {
+                failure: V5LspFailure::DeadlineExceeded,
+            });
+        }
+        peer.lsp_call_before(session, request, budget.as_millis() as u64, call, deadline)
+            .map_err(|error| (REQUEST_FAILED, exchange_message(&error)))
+    });
     move |id| match outcome {
         Ok(V5LspOutcome::Hover { contents, range }) => {
             let result = contents.map(|value| {
@@ -698,6 +748,9 @@ pub fn call_daemon(
             });
             json!({"jsonrpc": "2.0", "id": id, "result": result})
         }
+        Ok(V5LspOutcome::DocumentSymbols { symbols }) => {
+            json!({"jsonrpc":"2.0","id":id,"result":symbols})
+        }
         Ok(V5LspOutcome::SemanticTokens { data }) => json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -707,31 +760,37 @@ pub fn call_daemon(
             let rev = unica_source_contract::read::module_text_revision(text.as_bytes());
             json!({"jsonrpc": "2.0", "id": id, "result": {"text": text, "rev": rev}})
         }
-        Ok(V5LspOutcome::CompletionList { incomplete, items }) => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {
+        Ok(V5LspOutcome::CompletionList {
+            incomplete,
+            items,
+            unfiltered_item_count,
+        }) => {
+            let mut result = json!({
                 "isIncomplete": incomplete,
-                "items": items.iter().map(completion_item_json).collect::<Vec<_>>(),
-            },
-        }),
+                "items": items.iter().filter(|item| snippet_support || item.kind != V5LspCompletionKind::Snippet).map(|item| completion_item_json(item, snippet_support)).collect::<Vec<_>>(),
+            });
+            if let Some(count) = unfiltered_item_count {
+                result["unicaUnfilteredItemCount"] = json!(count);
+            }
+            json!({"jsonrpc": "2.0", "id": id, "result": result})
+        }
         Ok(V5LspOutcome::SignatureHelp { signature }) => {
             let result = signature.map(|signature| {
-                let parameters: Vec<_> = signature
-                    .parameters
+                let signatures: Vec<_> = signature
+                    .signatures
                     .into_iter()
-                    .map(|label| json!({"label": label}))
+                    .map(|variant| json!(variant))
                     .collect();
                 json!({
-                    "signatures": [{"label": signature.label, "parameters": parameters}],
-                    "activeSignature": 0,
+                    "signatures": signatures,
+                    "activeSignature": signature.active_signature,
                     "activeParameter": signature.active_parameter
                 })
             });
             json!({"jsonrpc": "2.0", "id": id, "result": result})
         }
         Ok(V5LspOutcome::CompletionItem { item }) => {
-            json!({"jsonrpc": "2.0", "id": id, "result": completion_item_json(&item)})
+            json!({"jsonrpc": "2.0", "id": id, "result": completion_item_json(&item, snippet_support)})
         }
         Ok(V5LspOutcome::Locations { locations }) => {
             json!({"jsonrpc": "2.0", "id": id, "result": locations})
@@ -749,10 +808,47 @@ pub fn call_daemon(
         Ok(V5LspOutcome::Failed {
             failure: V5LspFailure::NotSupported,
         }) => error_response(id, METHOD_NOT_FOUND, "method is not supported"),
+        Ok(V5LspOutcome::Failed {
+            failure: V5LspFailure::DocumentUnknown,
+        }) if is_completion_or_hover => {
+            error_response(id, DOCUMENT_UNKNOWN, "unica: lsp_document_unknown")
+        }
+        Ok(V5LspOutcome::Failed {
+            failure: V5LspFailure::InvalidPosition,
+        }) if is_completion_or_hover => {
+            error_response(id, POSITION_INVALID, "unica: lsp_position_invalid")
+        }
+        Ok(V5LspOutcome::Failed {
+            failure: V5LspFailure::InvalidPosition,
+        }) => error_response(id, INVALID_PARAMS, "invalid expression or context position"),
+        Ok(V5LspOutcome::Failed {
+            failure: V5LspFailure::DeadlineExceeded,
+        }) => error_response(id, OPERATION_TIMED_OUT, "unica: lsp_deadline_exceeded"),
         Ok(V5LspOutcome::Failed { failure }) => {
             error_response(id, REQUEST_FAILED, &failure_message(failure))
         }
-        Err(error) => error_response(id, REQUEST_FAILED, &exchange_message(&error)),
+        Err((code, message)) => error_response(id, code, &message),
+    }
+}
+
+fn request_peer(
+    endpoint: &V5EndpointRecord,
+    deadline: Instant,
+    still_pending: impl Fn() -> bool,
+) -> Result<V5DaemonProcessOwner, (i64, String)> {
+    let connect = || V5DaemonProcessOwner::connect_before(endpoint.clone(), deadline);
+    match connect() {
+        Ok(peer) => Ok(peer),
+        Err(_) if Instant::now() >= deadline => Err((
+            OPERATION_TIMED_OUT,
+            failure_message(V5LspFailure::DeadlineExceeded),
+        )),
+        // A failed handshake cannot have delivered the LSP request.
+        // The session and its open documents belong to this endpoint.
+        Err(_) if still_pending() => {
+            connect().map_err(|_| (UNAVAILABLE, failure_message(V5LspFailure::Unavailable)))
+        }
+        Err(_) => Err((REQUEST_FAILED, failure_message(V5LspFailure::Unavailable))),
     }
 }
 
@@ -858,6 +954,7 @@ pub fn failure_code(failure: V5LspFailure) -> &'static str {
         V5LspFailure::DeadlineExceeded => "lsp_deadline_exceeded",
         V5LspFailure::Unavailable => "lsp_unavailable",
         V5LspFailure::WorkspaceUnavailable => "lsp_workspace_unavailable",
+        V5LspFailure::InvalidPosition => "lsp_invalid_position",
         V5LspFailure::DocumentUnknown => "lsp_document_unknown",
         V5LspFailure::Incomplete => "lsp_answer_incomplete",
     }
@@ -904,6 +1001,9 @@ pub fn capabilities_json(opening: V5LspOpening) -> Value {
             json!({"triggerCharacters": ["(", ","], "retriggerCharacters": [")"]}),
         );
     }
+    if capabilities.document_symbol {
+        result.insert("documentSymbolProvider".into(), json!(true));
+    }
     if capabilities.semantic_tokens {
         use unica_lsp_contract::protocol::{SEMANTIC_TOKEN_MODIFIERS, SEMANTIC_TOKEN_TYPES};
         result.insert("semanticTokensProvider".into(), json!({
@@ -914,7 +1014,7 @@ pub fn capabilities_json(opening: V5LspOpening) -> Value {
     if capabilities.completion {
         result.insert(
             "completionProvider".into(),
-            json!({"triggerCharacters": ["."], "resolveProvider": true}),
+            json!({"triggerCharacters": [".", " ", "#"], "resolveProvider": true}),
         );
     }
     if capabilities.diagnostics {
@@ -949,7 +1049,7 @@ pub fn capabilities_json(opening: V5LspOpening) -> Value {
 }
 
 /// LSP `CompletionItemKind` of each kind.
-pub const COMPLETION_KINDS: [(V5LspCompletionKind, u64); 9] = [
+pub const COMPLETION_KINDS: [(V5LspCompletionKind, u64); 10] = [
     (V5LspCompletionKind::Method, 2),
     (V5LspCompletionKind::Function, 3),
     (V5LspCompletionKind::Field, 5),
@@ -958,17 +1058,23 @@ pub const COMPLETION_KINDS: [(V5LspCompletionKind, u64); 9] = [
     (V5LspCompletionKind::Module, 9),
     (V5LspCompletionKind::Property, 10),
     (V5LspCompletionKind::Keyword, 14),
+    (V5LspCompletionKind::Snippet, 15),
     (V5LspCompletionKind::Struct, 22),
 ];
 
 /// A completion item as LSP `CompletionItem`. Its document and method ride
 /// in `data`, so `completionItem/resolve` finds the description.
-pub fn completion_item_json(item: &V5LspCompletionItem) -> Value {
+pub fn completion_item_json(item: &V5LspCompletionItem, snippet_support: bool) -> Value {
     let kind = COMPLETION_KINDS
         .iter()
         .find(|(kind, _)| *kind == item.kind)
         .map_or(1, |(_, number)| *number);
     let mut json = json!({"label": item.label, "kind": kind, "sortText": item.sort_text});
+    if item.kind == V5LspCompletionKind::Snippet {
+        json["insertTextFormat"] = json!(2);
+        // The generated edit already contains document indentation.
+        json["insertTextMode"] = json!(1);
+    }
     if let Some(filter) = &item.filter_text {
         json["filterText"] = json!(filter);
     }
@@ -979,7 +1085,17 @@ pub fn completion_item_json(item: &V5LspCompletionItem) -> Value {
         json["documentation"] = json!({"kind": "plaintext", "value": documentation});
     }
     if let Some(edit) = &item.text_edit {
-        json["textEdit"] = json!({"range": edit.range, "newText": edit.new_text});
+        let new_text = match &edit.snippet_text {
+            Some(snippet) if snippet_support => {
+                json["insertTextFormat"] = json!(2);
+                if snippet.contains('\n') {
+                    json["insertTextMode"] = json!(1);
+                }
+                snippet
+            }
+            _ => &edit.new_text,
+        };
+        json["textEdit"] = json!({"range": edit.range, "newText": new_text});
     }
     if let Some(data) = &item.data {
         json["data"] = json!({
@@ -1023,9 +1139,13 @@ pub fn completion_item(params: &Value) -> Option<V5LspCompletionItem> {
         // Some editors put the resolved item in place of the offered one: it
         // keeps the range it replaces.
         text_edit: params.get("textEdit").and_then(|edit| {
+            let new_text = edit.get("newText")?.as_str()?.to_owned();
             Some(unica_lsp_contract::protocol::V5LspTextEdit {
                 range: serde_json::from_value(edit.get("range")?.clone()).ok()?,
-                new_text: edit.get("newText")?.as_str()?.to_owned(),
+                snippet_text: (kind != V5LspCompletionKind::Snippet
+                    && params.get("insertTextFormat").and_then(Value::as_u64) == Some(2))
+                .then(|| new_text.clone()),
+                new_text,
             })
         }),
         data: Some(V5LspCompletionData {
@@ -1158,13 +1278,43 @@ pub fn position_call(method: &str, params: &Value) -> Option<V5LspCall> {
     match method {
         "textDocument/hover" => Some(V5LspCall::Hover { uri, position }),
         "textDocument/definition" => Some(V5LspCall::Definition { uri, position }),
-        "textDocument/references" => Some(V5LspCall::References { uri, position }),
+        "textDocument/references" => Some(V5LspCall::References {
+            uri,
+            position,
+            include_declaration: params
+                .pointer("/context/includeDeclaration")
+                .map_or(Some(true), Value::as_bool)?,
+        }),
         "textDocument/signatureHelp" => Some(V5LspCall::SignatureHelp { uri, position }),
         "textDocument/completion" => Some(V5LspCall::Completion {
             uri,
             position,
             locale: None,
+            filter_prefix: params
+                .get("unicaFilterPrefix")
+                .and_then(Value::as_str)
+                .filter(|prefix| !prefix.is_empty() && prefix.len() <= 128)
+                .map(str::to_owned),
         }),
+        "unica/expressionCompletion" | "unica/expressionHover" => {
+            let context_line = u32::try_from(params.get("contextLine")?.as_u64()?).ok()?;
+            let expression = params.get("expression")?.as_str()?.to_owned();
+            if method == "unica/expressionCompletion" {
+                Some(V5LspCall::ExpressionCompletion {
+                    uri,
+                    context_line,
+                    expression,
+                    position,
+                })
+            } else {
+                Some(V5LspCall::ExpressionHover {
+                    uri,
+                    context_line,
+                    expression,
+                    position,
+                })
+            }
+        }
         _ => None,
     }
 }
@@ -1221,5 +1371,108 @@ pub fn document_notification(method: &str, params: &Value) -> Option<V5LspNotifi
         }),
         "textDocument/didClose" => Some(V5LspNotification::DidClose { uri }),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    use std::io::BufReader;
+    use std::net::{Ipv4Addr, TcpListener};
+    use std::sync::mpsc;
+    use unica_daemon_protocol::identity::CoreIdentity;
+    use unica_daemon_protocol::protocol_v5::{V5HandshakeServerResponse, V5ServerResponse};
+
+    #[derive(Clone, Copy)]
+    enum Peer {
+        FailedHandshake,
+        Answer,
+        LostResponse,
+    }
+
+    fn run_request(peers: &[Peer]) -> Value {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let endpoint = V5EndpointRecord::new(
+            CoreIdentity::production_v5(),
+            listener.local_addr().unwrap().port(),
+        )
+        .unwrap();
+        let ready = V5HandshakeServerResponse::ready(&endpoint);
+        let (finished, attempts) = mpsc::channel();
+        let script = peers.to_vec();
+        thread::spawn(move || {
+            for action in script {
+                let (socket, _) = listener.accept().unwrap();
+                if !matches!(action, Peer::FailedHandshake) {
+                    socket.set_read_timeout(Some(LSP_CALL_BUDGET)).unwrap();
+                    let mut socket = BufReader::new(socket);
+                    let mut frame = String::new();
+                    assert!(socket.read_line(&mut frame).unwrap() > 0);
+                    writeln!(
+                        socket.get_mut(),
+                        "{}",
+                        serde_json::to_string(&ready).unwrap()
+                    )
+                    .unwrap();
+                    frame.clear();
+                    assert!(socket.read_line(&mut frame).unwrap() > 0);
+                    if matches!(action, Peer::Answer) {
+                        let response = V5ServerResponse::LspAnswer {
+                            outcome: V5LspOutcome::Hover {
+                                contents: None,
+                                range: None,
+                            },
+                        };
+                        writeln!(
+                            socket.get_mut(),
+                            "{}",
+                            serde_json::to_string(&response).unwrap()
+                        )
+                        .unwrap();
+                    }
+                }
+                finished.send(()).unwrap();
+            }
+        });
+        let reply = call_daemon(
+            &endpoint,
+            &V5LspSessionId::new(),
+            1,
+            V5LspCall::Hover {
+                uri: "unica://test".to_owned(),
+                position: V5LspPosition {
+                    line: 0,
+                    character: 0,
+                },
+            },
+            false,
+            || true,
+        )(json!(3));
+        for _ in peers {
+            attempts.recv_timeout(LSP_EXCHANGE_MARGIN).unwrap();
+        }
+        reply
+    }
+
+    /// rule: INV.LSP.ERROR-CODES
+    #[test]
+    fn only_failed_recovery_returns_the_terminal_unavailable_code() {
+        assert_eq!(
+            run_request(&[Peer::FailedHandshake, Peer::FailedHandshake]),
+            json!({"jsonrpc":"2.0","id":3,"error":{"code":10008,"message":"unica: lsp_unavailable"}})
+        );
+        assert_eq!(
+            run_request(&[Peer::FailedHandshake, Peer::Answer]),
+            json!({"jsonrpc":"2.0","id":3,"result":null})
+        );
+        for script in [
+            vec![Peer::LostResponse],
+            vec![Peer::FailedHandshake, Peer::LostResponse],
+        ] {
+            assert_eq!(
+                run_request(&script),
+                json!({"jsonrpc":"2.0","id":3,"error":{"code":-32803,"message":"unica: lsp_unavailable"}})
+            );
+        }
     }
 }

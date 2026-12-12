@@ -14,6 +14,8 @@ pub enum CompletionKind {
     Module,
     Property,
     Keyword,
+    Punctuation,
+    Snippet,
     Struct,
 }
 
@@ -54,6 +56,8 @@ pub struct CompletionItem {
 pub struct CompletionEdit {
     pub replaces: Range<usize>,
     pub new_text: String,
+    /// Alternative edit for clients that can place the cursor with a snippet.
+    pub snippet_text: Option<String>,
     /// The spelling the client matches against the text covered by the edit.
     pub filter_text: String,
 }
@@ -61,6 +65,8 @@ pub struct CompletionEdit {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Completion {
     pub items: Vec<CompletionItem>,
+    /// List size before an opted-in client filter removed common module names.
+    pub unfiltered_item_count: Option<usize>,
     /// The bytes of the text the chosen item replaces: the name typed so far.
     pub replaces: Range<usize>,
 }

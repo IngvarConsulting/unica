@@ -316,7 +316,7 @@ fn capabilities_follow_what_the_lsp_service_declares() {
             "definitionProvider": true,
             "referencesProvider": true,
             "signatureHelpProvider": {"triggerCharacters": ["(", ","], "retriggerCharacters": [")"]},
-            "completionProvider": {"triggerCharacters": ["."], "resolveProvider": true},
+            "completionProvider": {"triggerCharacters": [".", " ", "#"], "resolveProvider": true},
             "diagnosticProvider": {"interFileDependencies": true, "workspaceDiagnostics": false},
             "workspace": {"textDocumentContent": {"schemes": ["unica"]}},
             "experimental": {"unica": {"workspaces": [{"folder": "file:///work", "space": "w0"}]}},
@@ -375,6 +375,14 @@ fn capabilities_follow_what_the_lsp_service_declares() {
     );
     let item = completion["result"]["items"][0].clone();
     assert_eq!(completion["result"]["isIncomplete"], true);
+    assert!(completion["result"]
+        .get("unicaUnfilteredItemCount")
+        .is_none());
+    let mut params = hover_params("file:///work/a.bsl");
+    params["unicaFilterPrefix"] = json!("Су");
+    let filtered = editor.request("textDocument/completion", params);
+    assert_eq!(filtered["result"]["unicaUnfilteredItemCount"], 2_500);
+
     assert_eq!(
         item,
         json!({
@@ -412,11 +420,14 @@ fn capabilities_follow_what_the_lsp_service_declares() {
     assert_eq!(
         signature["result"],
         json!({
-            "signatures": [{
-                "label": "Method(First, Second)",
-                "parameters": [{"label": "First"}, {"label": "Second"}]
-            }],
-            "activeSignature": 0,
+            "signatures": [
+                {"label": "Method(First)", "parameters": [{"label": "First"}]},
+                {
+                    "label": "Method(First, Second)",
+                    "parameters": [{"label": "First"}, {"label": "Second"}]
+                }
+            ],
+            "activeSignature": 1,
             "activeParameter": 1
         })
     );
@@ -435,6 +446,46 @@ fn capabilities_follow_what_the_lsp_service_declares() {
         references["error"]["message"],
         "unica: lsp_answer_incomplete"
     );
+}
+
+#[test]
+fn completion_snippets_follow_the_editor_capability_and_preserve_exact_edits() {
+    let daemon =
+        LiveV5Daemon::start_with_lsp_host(canonical_v13_service(), Arc::new(HeldHost::default()));
+    for support in [Some(true), Some(false), None] {
+        let mut editor = Editor::start(&daemon);
+        let capabilities = support.map_or_else(|| json!({}), |value| json!({
+            "textDocument": { "completion": { "completionItem": { "snippetSupport": value } } }
+        }));
+        let initialized = editor.request("initialize", json!({
+            "capabilities": capabilities, "workspaceFolders": [{"uri": "file:///work", "name": "work"}]
+        }));
+        assert!(initialized.get("result").is_some());
+        editor.notify("initialized", json!({}));
+        let response = editor.request(
+            "textDocument/completion",
+            hover_params("file:///work/a.bsl"),
+        );
+        let items = response["result"]["items"].as_array().unwrap();
+        assert!(items
+            .iter()
+            .any(|item| item["kind"] == 2 && item.get("insertTextFormat").is_none()));
+        let snippet = items.iter().find(|item| item["kind"] == 15);
+        if support == Some(true) {
+            let item = snippet.unwrap();
+            assert_eq!(item["insertTextFormat"], 2);
+            assert_eq!(item["insertTextMode"], 1);
+            assert_eq!(
+                item["textEdit"],
+                json!({
+                    "range": {"start": {"line": 2, "character": 4}, "end": {"line": 2, "character": 6}},
+                    "newText": "Если ${1:Условие} Тогда\r\n\t\t$0\r\n\tКонецЕсли;"
+                })
+            );
+        } else {
+            assert!(snippet.is_none());
+        }
+    }
 }
 
 #[test]
@@ -628,6 +679,19 @@ fn the_product_service_serves_an_editor_folder_over_the_mcp_workspace_actor() {
     );
     let open = content(&mut editor);
     assert_eq!(open["text"], "Procedure Buffer() EndProcedure\n");
+    assert_eq!(capabilities["documentSymbolProvider"], true);
+    let symbols = editor.request(
+        "textDocument/documentSymbol",
+        json!({"textDocument":{"uri":module_uri}}),
+    );
+    assert_eq!(
+        symbols["result"],
+        json!([{
+            "name":"Buffer", "kind":6,
+            "selectionRange":{"start":{"line":0,"character":10},"end":{"line":0,"character":16}},
+            "range":{"start":{"line":0,"character":0},"end":{"line":0,"character":31}}
+        }])
+    );
     let semantic = editor.request(
         "textDocument/semanticTokens/full",
         json!({
@@ -682,6 +746,18 @@ fn the_product_service_serves_an_editor_folder_over_the_mcp_workspace_actor() {
         content(&mut editor)["text"],
         "Procedure Reopened() EndProcedure\n"
     );
+    editor.notify("textDocument/didChange", json!({
+        "textDocument":{"uri":module_uri,"version":4},
+        "contentChanges":[{"text":"#Region Api\nProcedure Run(Arg) Export\nEndProcedure\n#EndRegion"}]
+    }));
+    let outline = editor.request(
+        "textDocument/documentSymbol",
+        json!({"textDocument":{"uri":module_uri}}),
+    );
+    let method = &outline["result"][0]["children"][0];
+    assert_eq!(method["name"], "Run");
+    assert_eq!(method["detail"], "Экспорт");
+    assert_eq!(method["children"][0]["name"], "Arg");
     assert!(!editor.lost.load(Ordering::Acquire));
 }
 
@@ -966,6 +1042,23 @@ fn medium_a_late_cancelled_worker_cannot_remove_a_reused_public_request_id() {
     );
 }
 
+/// rule: INV.LSP.ERROR-CODES
+#[test]
+fn a_timed_out_lsp_request_returns_the_terminal_deadline_code() {
+    let host = Arc::new(HeldHost::default());
+    let daemon = LiveV5Daemon::start_with_lsp_host(canonical_v13_service(), host.clone());
+    let mut editor = Editor::start(&daemon);
+    editor.initialize();
+
+    let id = editor.send_request("textDocument/hover", hover_params("file:///work/a.bsl"));
+    wait_until(|| host.started.load(Ordering::Acquire) == 1);
+    let reply = editor.response(&id);
+    assert_eq!(
+        reply["error"],
+        json!({"code": 10007, "message": "unica: lsp_deadline_exceeded"})
+    );
+}
+
 /// Устаревший запрос отменяется и его результат не выдаётся.
 #[test]
 fn a_stale_lsp_request_is_cancelled_and_its_answer_withheld() {
@@ -1114,6 +1207,7 @@ impl LspHost for HeldHost {
                 diagnostics: true,
                 completion: true,
                 signature_help: true,
+                document_symbol: false,
                 semantic_tokens: false,
                 text_document_content: true,
             },
@@ -1185,7 +1279,12 @@ impl LspHost for HeldHost {
                     }],
                 };
             }
-            V5LspCall::Completion { uri, locale, .. } => {
+            V5LspCall::Completion {
+                uri,
+                locale,
+                filter_prefix,
+                ..
+            } => {
                 use unica_lsp_contract::protocol::{
                     V5LspCompletionRecommendation, V5LspLocale, V5LspTextEdit,
                 };
@@ -1231,20 +1330,63 @@ impl LspHost for HeldHost {
                                 },
                             },
                             new_text: "Свойство".into(),
+                            snippet_text: None,
                         }),
                         data: None,
                     });
                 }
+                items.push(V5LspCompletionItem {
+                    label: "Если".into(),
+                    kind: V5LspCompletionKind::Snippet,
+                    sort_text: "9если".into(),
+                    filter_text: None,
+                    recommendation: None,
+                    detail: None,
+                    documentation: None,
+                    text_edit: Some(V5LspTextEdit {
+                        range: V5LspRange {
+                            start: V5LspPosition {
+                                line: 2,
+                                character: 4,
+                            },
+                            end: V5LspPosition {
+                                line: 2,
+                                character: 6,
+                            },
+                        },
+                        new_text: "Если ${1:Условие} Тогда\r\n\t\t$0\r\n\tКонецЕсли;".into(),
+                        snippet_text: None,
+                    }),
+                    data: None,
+                });
                 return V5LspOutcome::CompletionList {
                     incomplete: true,
+                    unfiltered_item_count: filter_prefix
+                        .as_deref()
+                        .filter(|prefix| *prefix == "Су")
+                        .map(|_| 2_500),
                     items,
                 };
             }
             V5LspCall::SignatureHelp { .. } => {
+                let parameter =
+                    |label: &str| unica_lsp_contract::protocol::V5LspSignatureParameter {
+                        label: label.into(),
+                        documentation: None,
+                    };
                 return V5LspOutcome::SignatureHelp {
                     signature: Some(unica_lsp_contract::protocol::V5LspSignature {
-                        label: "Method(First, Second)".into(),
-                        parameters: vec!["First".into(), "Second".into()],
+                        signatures: vec![
+                            unica_lsp_contract::protocol::V5LspSignatureInformation {
+                                label: "Method(First)".into(),
+                                parameters: vec![parameter("First")],
+                            },
+                            unica_lsp_contract::protocol::V5LspSignatureInformation {
+                                label: "Method(First, Second)".into(),
+                                parameters: vec![parameter("First"), parameter("Second")],
+                            },
+                        ],
+                        active_signature: 1,
                         active_parameter: 1,
                     }),
                 };
@@ -1253,8 +1395,16 @@ impl LspHost for HeldHost {
                 item.documentation = Some("Описание.".into());
                 return V5LspOutcome::CompletionItem { item };
             }
+            V5LspCall::DocumentSymbol { .. } => {
+                return V5LspOutcome::DocumentSymbols { symbols: vec![] }
+            }
             V5LspCall::SemanticTokens { .. } => {
                 return V5LspOutcome::SemanticTokens { data: vec![] }
+            }
+            V5LspCall::ExpressionCompletion { .. } | V5LspCall::ExpressionHover { .. } => {
+                return V5LspOutcome::Failed {
+                    failure: V5LspFailure::NotSupported,
+                };
             }
             V5LspCall::Hover { .. } => {}
         }

@@ -205,13 +205,9 @@ jobs:
           fi
           echo "PR #$number: $CODE_OWNER одобрил ${head:0:7}"
 
-      # Права на вклад по CLA.md: реестр CONTRIBUTORS.md версии PR и почты его коммитов.
-      # Кода PR здесь нет. Реестр версии PR, его версия в общей базе с main, описание
-      # и коммиты читаются через API как данные. Разбор и правила — скрипт
-      # scripts/ci/contribution_rights.py: шаг скачивает его через API из main
-      # и запускает `python3 -I`, поэтому правка скрипта в PR действует только после
-      # вливания. Любая найденная проблема роняет проверку. Пока скрипта нет в main,
-      # шаг пишет notice и пропускает PR: иначе не влился бы и PR, который его вносит.
+      # Проверку исполняет скрипт из main. Реестр и коммиты читаются как данные
+      # через API. Первый родитель дерева слияния отделяет строки этого PR
+      # от уже принятых, в том числе в предыдущих записях очереди со squash.
       - name: Права на вклад
         if: ${{ !cancelled() }}
         env:
@@ -229,20 +225,71 @@ jobs:
           level="$( [ "$STRICT" = true ] && echo error || echo notice )"
           work="$(mktemp -d)"
           raw=(-H "Accept: application/vnd.github.raw")
-          if ! gh api "repos/$GITHUB_REPOSITORY/contents/scripts/ci/contribution_rights.py?ref=main" "${raw[@]}" > "$work/check.py"; then
-            echo "::notice::Скрипта scripts/ci/contribution_rights.py нет в main: права на вклад не проверены"
-            exit 0
+          if ! gh api "repos/$GITHUB_REPOSITORY/contents/scripts/ci/contribution_rights.py?ref=main" "${raw[@]}" > "$work/check.py" 2>/dev/null; then
+            echo "::error::Не удалось прочитать проверку прав на вклад из main"
+            exit 1
           fi
-          gh api "repos/$GITHUB_REPOSITORY/pulls/$number" > "$work/pr.json"
-          read -r base head < <(gh api "repos/$GITHUB_REPOSITORY/pulls/$number" --jq '"\(.base.sha) \(.head.sha)"')
-          head="${head%$'\r'}"
-          gh api "repos/$GITHUB_REPOSITORY/pulls/$number/commits?per_page=100" --paginate --jq '.[]' > "$work/commits.jsonl"
-          # Строки реестра сравниваются с общей базой: PR не отвечает за строки, влитые в main после его ветвления.
-          merge_base="$(gh api "repos/$GITHUB_REPOSITORY/compare/$base...$head" --jq '.merge_base_commit.sha')"
-          merge_base="${merge_base%$'\r'}"
-          # Нет файла — нет и записи: скрипт сам скажет, если реестра нет в версии PR.
-          gh api "repos/$GITHUB_REPOSITORY/contents/CONTRIBUTORS.md?ref=$merge_base" "${raw[@]}" > "$work/base.md" 2>/dev/null || rm -f "$work/base.md"
-          gh api "repos/$GITHUB_REPOSITORY/contents/CONTRIBUTORS.md?ref=$head" "${raw[@]}" > "$work/head.md" 2>/dev/null || rm -f "$work/head.md"
+          pr="repos/$GITHUB_REPOSITORY/pulls/$number"
+          target_sha() {
+            gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$1" --jq '.object.sha' 2>/dev/null
+          }
+          if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
+            gh api "$pr" > "$work/pr.json"
+            result="$GITHUB_SHA"
+            parent="$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$result" --jq 'select((.parents | length) == 1) | .parents[0].sha' 2>/dev/null)" || parent=""
+          else
+            result=
+            parent=
+            for attempt in 1 2 3 4 5 6 7 8; do
+              gh api "$pr" > "$work/pr.json"
+              mergeable="$(jq -r '.mergeable' "$work/pr.json")"
+              if [[ "$mergeable" == true ]]; then
+                result="$(jq -r '.merge_commit_sha // empty' "$work/pr.json")"
+                # REST может вернуть .base.sha из старого снимка PR.
+                target="$(jq -er '.base.ref | @uri' "$work/pr.json")"
+                head="$(jq -r '.head.sha' "$work/pr.json")"
+                if [[ -n "$result" ]] && base="$(target_sha "$target")" &&
+                   parents="$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$result" --jq '[.parents[].sha] | join(" ")' 2>/dev/null)" &&
+                   [[ "$parents" == "$base $head" ]]; then
+                  parent="$base"
+                  break
+                fi
+              fi
+              if [[ "$attempt" != 8 ]]; then sleep 4; fi
+            done
+          fi
+          if [[ ! "$parent" =~ ^[0-9a-f]{40}$ || ! "$result" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Не удалось определить дерево слияния PR и его первый родитель"
+            exit 1
+          fi
+          gh api "$pr/commits?per_page=100" --paginate --jq '.[]' > "$work/commits.jsonl"
+          if ! gh api "repos/$GITHUB_REPOSITORY/contents/CONTRIBUTORS.md?ref=$parent" "${raw[@]}" > "$work/base.md" 2>/dev/null ||
+             ! gh api "repos/$GITHUB_REPOSITORY/contents/CONTRIBUTORS.md?ref=$result" "${raw[@]}" > "$work/head.md" 2>/dev/null; then
+            echo "::error::Не удалось прочитать CONTRIBUTORS.md до и после слияния PR"
+            exit 1
+          fi
+          head="$(jq -er '.head.sha' "$work/pr.json")"
+          if ! jq -se --arg head "$head" 'any(.[]; .sha == $head)' "$work/commits.jsonl" >/dev/null; then
+            echo "::error::Список коммитов не содержит проверяемую вершину PR"
+            exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
+            query='query ($owner: String!, $name: String!, $number: Int!) {
+              repository(owner: $owner, name: $name) {
+                pullRequest(number: $number) { headRefOid mergeQueueEntry { headCommit { oid } } }
+              }
+            }'
+            queue_state="$(gh api graphql -f query="$query" -f owner="${GITHUB_REPOSITORY%/*}" -f name="${GITHUB_REPOSITORY#*/}" -F number="$number" \
+              --jq '.data.repository.pullRequest | [.headRefOid, .mergeQueueEntry.headCommit.oid] | join(" ")' 2>/dev/null)" || queue_state=""
+            if [[ "$queue_state" != "$head $result" ]]; then
+              echo "::error::Запись очереди изменилась во время проверки прав на вклад"
+              exit 1
+            fi
+          elif [[ "$(gh api "$pr" --jq '[.head.sha, (.base.ref | @uri)] | join(" ")' 2>/dev/null)" != "$head $target" ||
+                  "$(target_sha "$target")" != "$parent" ]]; then
+            echo "::error::Ветка PR или целевая ветка изменилась во время проверки прав на вклад"
+            exit 1
+          fi
           status=0
           python3 -I "$work/check.py" --pr "$work/pr.json" --commits "$work/commits.jsonl" \
             --base "$work/base.md" --head "$work/head.md" --holder "$RIGHTS_HOLDER" > "$work/problems" || status=$?

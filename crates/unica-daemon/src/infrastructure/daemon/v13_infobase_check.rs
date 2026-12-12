@@ -10,8 +10,10 @@ use crate::infrastructure::workspace::discover_workspace;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use unica_execution::invocation_store::ToolIdentity;
 use unica_execution_contract::invocation::{DomainResult, SafeIdentityHash};
 use unica_process::runner::{BreakawayProcessRunner, ProcessCommand, ProcessOutput, ProcessRunner};
@@ -27,11 +29,13 @@ const OP: &str = "infobase.check";
 
 pub(super) struct PreparedInfobaseCheck {
     context: WorkspaceContext,
+    state_root: Option<PathBuf>,
     pub(super) dry_run: bool,
 }
 
 pub(super) fn prepare(
     request: &InvocationRequest,
+    state_root: Option<&Path>,
 ) -> Option<Result<Arc<PreparedInfobaseCheck>, Box<DomainResult>>> {
     if request.tool() != ToolIdentity::Run || request.arguments().get("op")?.as_str()? != OP {
         return None;
@@ -55,7 +59,13 @@ pub(super) fn prepare(
     };
     Some(
         discover_workspace(Some(PathBuf::from(request.workspace_hint())))
-            .map(|context| Arc::new(PreparedInfobaseCheck { context, dry_run }))
+            .map(|context| {
+                Arc::new(PreparedInfobaseCheck {
+                    context,
+                    state_root: state_root.map(Path::to_owned),
+                    dry_run,
+                })
+            })
             .map_err(|_| {
                 Box::new(refuse(
                     RefusalCode::InvalidState,
@@ -127,18 +137,21 @@ impl PreparedInfobaseCheck {
                 "a private work directory outside the project is required for the login check",
             )
         };
-        let Ok(temp_root) = normalize_path_identity(&std::env::temp_dir()) else {
+        let Some(state_root) = self.state_root.as_deref() else {
+            return scratch_error();
+        };
+        let Ok(state_root) = normalize_path_identity(state_root) else {
             return scratch_error();
         };
         let Ok(project_root) = normalize_path_identity(root) else {
             return scratch_error();
         };
-        if path_starts_with_host_root(&temp_root, &project_root) {
+        if path_starts_with_host_root(&state_root, &project_root) {
             return scratch_error();
         }
         let Ok(scratch) = tempfile::Builder::new()
             .prefix("unica-infobase-check-")
-            .tempdir_in(temp_root)
+            .tempdir_in(&state_root)
         else {
             return scratch_error();
         };
@@ -173,15 +186,42 @@ impl PreparedInfobaseCheck {
         };
         let output = runner.run_staged(&command);
         drop(private);
-        if scratch.close().is_err() {
-            return refuse(
-                RefusalCode::ProviderFailed,
-                "the temporary directory of the login check could not be removed",
-            );
-        }
+        cleanup_probe_directory(scratch, &state_root);
         match output {
             Ok(output) => login_result(&output),
             Err(error) => runner_start_rejection(Some(OP.to_owned()), &error, program),
+        }
+    }
+}
+
+fn cleanup_probe_directory(scratch: tempfile::TempDir, state_root: &Path) {
+    let path = scratch.keep();
+    if let Err(error) = remove_after_unlock(|| std::fs::remove_dir_all(&path)) {
+        let name = format!("infobase-check-{}.log", uuid::Uuid::new_v4());
+        let receipt = open_state_directory_nofollow(state_root).and_then(|parent| {
+            let mut file =
+                unica_workspace::state_fs::create_state_file_child(&parent, OsStr::new(&name))?;
+            writeln!(file, "{}: {error}", path.display())
+        });
+        if let Err(write_error) = receipt {
+            eprintln!("infobase.check cleanup: {error}; receipt: {write_error}");
+        }
+    }
+}
+
+fn remove_after_unlock(mut remove: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match remove() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error)
+                if (unica_workspace::state_fs::is_file_sharing_violation(&error)
+                    || unica_workspace::state_fs::is_file_lock_contended(&error))
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            result => return result,
         }
     }
 }
@@ -341,7 +381,8 @@ mod tests {
                 (false, json!({"runnerCode":"credentials_rejected"})),
             ] {
                 let call = request(root, json!({"op":OP,"args":{},"dryRun":false}));
-                let check = prepare(&call).unwrap().unwrap();
+                let state = tempfile::tempdir().unwrap();
+                let check = prepare(&call, Some(state.path())).unwrap().unwrap();
                 let probe = Probe {
                     envelope: if ok {
                         json!({"command":OP,"ok":true,"data":{"platform_version":"8.3.27.2342"}})
@@ -368,6 +409,63 @@ mod tests {
                 assert_eq!(fs::read_dir(root).unwrap().count(), 2);
             }
         }
+    }
+
+    #[test]
+    fn cleanup_retries_when_the_file_lock_is_released() {
+        let mut attempts = 0;
+        remove_after_unlock(|| {
+            attempts += 1;
+            if attempts == 1 {
+                Err(io::ErrorKind::WouldBlock.into())
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap();
+        assert_eq!(attempts, 2);
+    }
+
+    #[test]
+    fn platform_refusal_survives_a_file_held_without_delete_sharing() {
+        use unica_workspace::test_support::hold_regular_file_without_delete_sharing_for_test;
+        struct LockedProbe(Mutex<Option<fs::File>>);
+        impl ProcessRunner for LockedProbe {
+            fn run(&self, command: &ProcessCommand) -> Result<ProcessOutput, String> {
+                let file = Path::new(&command.args[3]).join("held");
+                fs::write(&file, []).unwrap();
+                *self.0.lock().unwrap() =
+                    hold_regular_file_without_delete_sharing_for_test(&file).unwrap();
+                Ok(output(
+                    json!({"command":OP,"ok":false,"error":{"code":"credentials_rejected"}}),
+                    false,
+                ))
+            }
+        }
+        let project = tempfile::tempdir().unwrap();
+        fs::write(
+            project.path().join(CONFIG_NAME),
+            "format: DESIGNER\nsource-set: []\n",
+        )
+        .unwrap();
+        fs::write(
+            project.path().join("v8project.local.yaml"),
+            "infobases:\n  origin:\n    connection: 'File=ib'\n",
+        )
+        .unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let call = request(project.path(), json!({"op":OP,"args":{},"dryRun":false}));
+        let check = prepare(&call, Some(state.path())).unwrap().unwrap();
+        let probe = LockedProbe(Mutex::new(None));
+        let result =
+            check.execute_with(&probe, Path::new("v8-runner"), CancellationToken::default());
+        assert_eq!(result.data.unwrap()["runnerCode"], "credentials_rejected");
+        let receipts = fs::read_dir(state.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "log"))
+            .count();
+        assert_eq!(receipts, usize::from(probe.0.lock().unwrap().is_some()));
     }
 
     #[test]
@@ -409,7 +507,7 @@ mod tests {
     fn preview_makes_no_login_claim_and_binding_refuses_other_profiles_and_credentials() {
         let dir = tempfile::tempdir().unwrap();
         let call = request(dir.path(), json!({"op":OP,"args":{},"dryRun":true}));
-        let preview = prepare(&call).unwrap().unwrap().preview();
+        let preview = prepare(&call, None).unwrap().unwrap().preview();
         assert!(preview.ok);
         assert_eq!(
             preview.data,
@@ -424,7 +522,7 @@ mod tests {
             json!({"op":OP,"args":{"password":"private-login-detail"},"dryRun":false}),
             json!({"op":OP,"args":{}}),
         ] {
-            assert!(prepare(&request(dir.path(), args)).unwrap().is_err());
+            assert!(prepare(&request(dir.path(), args), None).unwrap().is_err());
         }
         let other = request(
             dir.path(),

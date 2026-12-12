@@ -6,6 +6,8 @@ use std::ops::Range;
 use unica_address::address::NodeKind;
 use unica_execution_contract::mutation::MutationData;
 use unica_metadata::support_state::ObjectSupportData as DomainObjectSupportData;
+pub mod command_composition;
+
 /// Typed answer of `unica.form.info` (ADR-0023). The report sliced a form into
 /// numbered lines and hid deep pages behind `-Expand`; the data carries the
 /// whole form at once, so a caller never has to ask for the rest.
@@ -41,10 +43,15 @@ pub struct FormInfoData {
     pub command_bar_location: String,
     pub elements: Vec<FormInfoElement>,
     pub attributes: Vec<FormInfoAttribute>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attribute_limits: Vec<String>,
     pub parameters: Vec<FormInfoParameter>,
     pub commands: Vec<FormInfoCommand>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conditional_appearance: Option<FormInfoConditionalAppearance>,
+    /// Explicit root command settings used by the canonical form view.
+    #[serde(skip)]
+    pub command_composition: command_composition::FormCommandComposition,
     /// Observations withheld at the form root.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub limits: Vec<String>,
@@ -52,6 +59,39 @@ pub struct FormInfoData {
     /// V12 `form.info` keeps its established public JSON shape.
     #[serde(skip)]
     pub event_context: FormEventContext,
+}
+
+impl FormInfoData {
+    /// Unique table binding to a form attribute or its direct tabular section.
+    pub fn bound_table_attribute(&self, table: &str) -> Option<(&FormInfoAttribute, Option<&str>)> {
+        let table = table.to_lowercase();
+        let mut found = None;
+        let mut pending: Vec<_> = self.elements.iter().collect();
+        while let Some(item) = pending.pop() {
+            if item.name.to_lowercase() == table && found.replace(item).is_some() {
+                return None;
+            }
+            pending.extend(&item.children);
+        }
+        let item = found?;
+        if item.event_kind != Some(FormElementKind::Table) {
+            return None;
+        }
+        let mut path = item.data_path.as_deref()?.split('.');
+        let name = path.next()?.to_lowercase();
+        let section = path.next();
+        if path.next().is_some()
+            || section.is_some_and(|s| !unica_metadata::identifier::is_1c_identifier(s))
+        {
+            return None;
+        }
+        let mut attributes = self
+            .attributes
+            .iter()
+            .filter(|a| a.name.to_lowercase() == name);
+        let attribute = attributes.next()?;
+        attributes.next().is_none().then_some((attribute, section))
+    }
 }
 
 /// `Attributes/ConditionalAppearance` of a managed form: rules in XML order
@@ -147,6 +187,12 @@ pub struct FormInfoElement {
     /// Damage to one binding does not hide the other or the element itself.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub binding_limits: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observed_kind: Option<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub observed_properties: BTreeMap<String, crate::item_properties::ItemPropertyValue>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub property_limits: Vec<String>,
     /// The element title when it differs from its name; `null` otherwise.
     pub title: Option<String>,
     #[serde(flatten)]
@@ -154,8 +200,6 @@ pub struct FormInfoElement {
     pub visible: bool,
     pub enabled: bool,
     pub read_only: bool,
-    #[serde(skip)]
-    pub known_empty_branches: Vec<NodeKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vertical_stretch: Option<bool>,
     pub events: Vec<FormInfoEvent>,
@@ -178,18 +222,64 @@ pub struct FormInfoAttribute {
     pub name: String,
     #[serde(rename = "type")]
     pub type_name: Option<String>,
-    pub is_main: bool,
+    /// Type identities resolved against the XML namespace bindings for completion.
+    #[serde(skip)]
+    pub completion_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_main: Option<bool>,
     /// `MainTable` of a dynamic list; `null` for every other type.
     pub main_table: Option<String>,
     /// Observed settings, present only for DynamicList attributes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dynamic_list: Option<FormInfoDynamicList>,
     #[serde(skip)]
-    pub known_empty_branches: Vec<NodeKind>,
+    pub known_empty_columns: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub columns_issue: Option<crate::FormColumnsIssue>,
     /// Columns of a value table or tree; empty for every other type.
     pub columns: Vec<FormInfoColumn>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub additional_columns: Vec<FormInfoAdditionalColumns>,
+    #[serde(flatten)]
+    pub data_properties: FormInfoDataProperties,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_data: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub use_always: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub save: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_list: Option<FormInfoValueList>,
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormInfoDataProperties {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fill_check: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub functional_options: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub property_limits: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormInfoValueList {
+    /// An observed empty type description has no restriction.
+    pub value_type: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormInfoAdditionalColumns {
+    #[serde(skip)]
+    pub known_empty_columns: bool,
+    pub name: String,
+    pub table: String,
+    pub columns: Vec<FormInfoColumn>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub property_limits: Vec<String>,
 }
 
 /// Full values of multilingual fields and property-specific read failures.
@@ -229,6 +319,12 @@ pub struct FormInfoColumn {
     pub parent_type: Option<String>,
     #[serde(rename = "type")]
     pub type_name: Option<String>,
+    #[serde(skip)]
+    pub completion_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub table: Option<String>,
+    #[serde(flatten)]
+    pub data_properties: FormInfoDataProperties,
 }
 
 #[derive(Debug, Serialize)]
@@ -580,4 +676,37 @@ impl FormTypeNodeKind {
             Self::TypeId => "TypeId",
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AmbiguousFormItem;
+
+/// Find a form member by its case-insensitive name, retaining its source path.
+/// An ambiguous name is never resolved to the first match.
+pub fn find_form_item<'a>(
+    elements: &'a [FormInfoElement],
+    name: &str,
+) -> Result<Option<(&'a FormInfoElement, Vec<String>)>, AmbiguousFormItem> {
+    fn find<'a>(
+        elements: &'a [FormInfoElement],
+        key: &str,
+        path: &mut Vec<String>,
+        found: &mut Option<(&'a FormInfoElement, Vec<String>)>,
+    ) -> Result<(), AmbiguousFormItem> {
+        for element in elements {
+            path.push(element.name.clone());
+            if element.name.to_lowercase() == key {
+                if found.is_some() {
+                    return Err(AmbiguousFormItem);
+                }
+                *found = Some((element, path.clone()));
+            }
+            find(&element.children, key, path, found)?;
+            path.pop();
+        }
+        Ok(())
+    }
+    let mut found = None;
+    find(elements, &name.to_lowercase(), &mut Vec::new(), &mut found)?;
+    Ok(found)
 }

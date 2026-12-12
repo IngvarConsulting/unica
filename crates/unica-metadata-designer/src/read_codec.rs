@@ -126,6 +126,29 @@ impl MetadataReadCodec for DesignerMetadataReadCodec {
         })
     }
 
+    fn common_attribute_applies(
+        &self,
+        descriptor: &[u8],
+        attribute: &MetadataAddress,
+        owner: &MetadataAddress,
+    ) -> Result<bool, String> {
+        crate::common_attribute_read::applies(descriptor, attribute, owner)
+    }
+
+    fn completion_predefined_code_type(
+        &self,
+        descriptor: &[u8],
+        owner: &MetadataAddress,
+        kind: MetadataKind,
+    ) -> Result<Option<String>, String> {
+        let (_, doc) = unica_xml_format::read::parse_metadata_image(descriptor)?;
+        let properties = crate::common_attribute_read::owner_properties(&doc, owner)?;
+        Ok(crate::info::predefined_code_type_for_info(
+            Some(properties),
+            kind,
+        ))
+    }
+
     fn common_attribute(&self, descriptor: &[u8], payload: &mut Value) -> Result<(), String> {
         crate::common_attribute_read::enrich_common_attribute(descriptor, payload)
     }
@@ -395,6 +418,14 @@ impl MetadataReadCodec for DesignerMetadataReadCodec {
             return Err("Form descriptor must contain one Properties element".to_string());
         };
         form_profile(*properties)
+    }
+
+    fn dynamic_list_fields(
+        &self,
+        descriptor: &[u8],
+        target: &MetadataAddress,
+    ) -> Result<Vec<unica_metadata::read_codec::MetadataTableField>, String> {
+        crate::object_member_names::dynamic_list_fields(descriptor, target)
     }
 
     fn object_member_names(&self, descriptor: &[u8]) -> Result<ObjectMemberNames, String> {

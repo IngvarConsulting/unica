@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform"
+    xmlns:v8="http://v8.1c.ru/8.1/data/core"
+    xmlns:xr="http://v8.1c.ru/8.3/xcf/readable"
+    xmlns:app="http://v8.1c.ru/8.2/managed-application/core"
+    xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config"
+    xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:st="http://v8.1c.ru/8.1/data/ui/style"
+    xmlns:w="http://v8.1c.ru/8.1/data/ui/colors/web"
+    xmlns:alien="urn:fixture" version="2.20">
+  <AutoCommandBar name="Toolbar" id="100"><Autofill>false</Autofill></AutoCommandBar>
+  <ChildItems>
+    <UsualGroup name="Layout" id="1">
+      <Title><v8:item><v8:lang>ru</v8:lang><v8:content>Точная подпись</v8:content></v8:item><v8:item><v8:lang>en</v8:lang><v8:content>Exact label</v8:content></v8:item></Title>
+      <Group>Vertical</Group><Behavior>Collapsible</Behavior><Representation>None</Representation>
+      <ShowTitle>false</ShowTitle><ChildItemsWidth>Equal</ChildItemsWidth><HorizontalSpacing>Half</HorizontalSpacing>
+      <GroupHorizontalAlign>Right</GroupHorizontalAlign><GroupVerticalAlign>Center</GroupVerticalAlign><VerticalAlign>Bottom</VerticalAlign>
+      <United>true</United><Width>0</Width><BackColor>st:ControlBackColor</BackColor><EnableContentChange>false</EnableContentChange>
+      <ToolTipRepresentation>Button</ToolTipRepresentation>
+      <ChildItems>
+        <InputField name="Price" id="2">
+          <Title><v8:item><v8:lang>ru</v8:lang><v8:content>Price</v8:content></v8:item></Title>
+          <ToolTip><v8:item><v8:lang>ru</v8:lang><v8:content>Точная подсказка</v8:content></v8:item></ToolTip>
+          <InputHint><v8:item><v8:lang>en</v8:lang><v8:content>Input preview</v8:content></v8:item></InputHint>
+          <DataPath>Record.Price</DataPath><Visible>false</Visible><Enabled>true</Enabled><ReadOnly>false</ReadOnly>
+          <Width>19</Width><Height>0</Height><MaxWidth>32</MaxWidth><AutoMaxWidth>false</AutoMaxWidth>
+          <HorizontalAlign>Right</HorizontalAlign><HorizontalStretch>true</HorizontalStretch><VerticalStretch>false</VerticalStretch>
+          <DropListButton>true</DropListButton><DropListWidth>0</DropListWidth><ChoiceButton>false</ChoiceButton>
+          <ChoiceButtonRepresentation>ShowInInputField</ChoiceButtonRepresentation><ChoiceHistoryOnInput>DontUse</ChoiceHistoryOnInput>
+          <ChoiceListButton>true</ChoiceListButton><ChooseType>true</ChooseType><ClearButton>false</ClearButton>
+          <OpenButton>true</OpenButton><QuickChoice>false</QuickChoice><ListChoiceMode>true</ListChoiceMode>
+          <AutoMarkIncomplete>false</AutoMarkIncomplete><TypeDomainEnabled>false</TypeDomainEnabled>
+          <AvailableTypes><v8:Type>xs:string</v8:Type><v8:TypeSet>cfg:DocumentRef</v8:TypeSet><v8:StringQualifiers><v8:Length>11</v8:Length><v8:AllowedLength>Fixed</v8:AllowedLength></v8:StringQualifiers></AvailableTypes>
+          <MinValue xsi:type="xs:decimal">-99.00</MinValue><MaxValue xsi:type="xs:decimal">100</MaxValue>
+          <SpinButton>true</SpinButton><EditMode>EnterOnInput</EditMode><EditTextUpdate>OnValueChange</EditTextUpdate>
+          <Format><v8:item><v8:lang>ru</v8:lang><v8:content>ЧДЦ=2</v8:content></v8:item><v8:item><v8:lang>en</v8:lang><v8:content>ND=2</v8:content></v8:item></Format>
+          <EditFormat><v8:item><v8:lang>en</v8:lang><v8:content>ND=3</v8:content></v8:item></EditFormat>
+          <ExtendedEdit>false</ExtendedEdit><MultiLine>false</MultiLine><TextEdit>true</TextEdit>
+          <MarkNegatives>false</MarkNegatives><Wrap>false</Wrap><SkipOnInput>true</SkipOnInput><ShowInHeader>false</ShowInHeader>
+          <TitleHeight>2</TitleHeight><TitleLocation>Right</TitleLocation><BorderColor>#123ABC</BorderColor>
+          <FooterHorizontalAlign>Left</FooterHorizontalAlign><FooterDataPath>Record.Total</FooterDataPath>
+          <FooterFont ref="st:NormalTextFont" kind="StyleItem" bold="false" italic="1" underline="0" strikeout="false"/>
+          <UserVisible><xr:Common>false</xr:Common><xr:Value name="Role.Reader">true</xr:Value></UserVisible>
+          <ChoiceList>
+            <xr:Item><xr:Presentation>Display label</xr:Presentation><xr:CheckState>0.0</xr:CheckState><xr:Value xsi:type="FormChoiceListDesTimeValue">
+              <Presentation><v8:item><v8:lang>en</v8:lang><v8:content>Preferred</v8:content></v8:item></Presentation>
+              <Value xsi:type="xr:DesignTimeRef">Enum.Rate.Preferred</Value>
+            </xr:Value></xr:Item>
+            <alien:Item>irrelevant</alien:Item>
+            <xr:Item><xr:Value xsi:type="FormChoiceListDesTimeValue"><Presentation/><Value xsi:type="xs:string"/></xr:Value></xr:Item>
+          </ChoiceList>
+          <ChoiceParameters>
+            <app:item name="Filter.Active"><app:value xsi:type="FormChoiceListDesTimeValue"><Presentation/><Value xsi:type="xs:boolean">false</Value></app:value></app:item>
+            <app:item name="Filter.Set"><app:value xsi:type="FormChoiceListDesTimeValue"><Presentation/><Value xsi:type="v8:FixedArray">
+              <v8:Value xsi:type="FormChoiceListDesTimeValue"><Presentation/><Value xsi:type="xs:decimal">0.50</Value></v8:Value>
+              <v8:Value xsi:type="FormChoiceListDesTimeValue"><Presentation/><Value xsi:type="xs:string">0.50</Value></v8:Value>
+            </Value></app:value></app:item>
+          </ChoiceParameters>
+          <ChoiceParameterLinks>
+            <xr:Link><xr:Name>Filter.Organization</xr:Name><xr:DataPath xsi:type="xs:string">Record.Organization</xr:DataPath><xr:ValueChange>DontChange</xr:ValueChange></xr:Link>
+          </ChoiceParameterLinks>
+          <VendorOnly>ignore</VendorOnly><AutoRefresh>true</AutoRefresh>
+          <Events><Event name="OnChange">PriceChanged</Event></Events>
+        </InputField>
+        <InputField name="Damaged" id="3">
+          <alien:MinValue xsi:type="xs:decimal">13</alien:MinValue><MaxValue xsi:type="xs:string">100</MaxValue>
+          <SpinButton>invalid</SpinButton><AvailableTypes><alien:Type>xs:decimal</alien:Type></AvailableTypes>
+          <ChoiceHistoryOnInput>Unknown</ChoiceHistoryOnInput><TitleHeight>1</TitleHeight>
+        </InputField>
+      </ChildItems>
+    </UsualGroup>
+    <Table name="Rows" id="4">
+      <DataPath>Rows</DataPath><AllowGettingCurrentRowURL>false</AllowGettingCurrentRowURL><AllowRootChoice>true</AllowRootChoice>
+      <AutoAddIncomplete>true</AutoAddIncomplete><AutoInsertNewRow>false</AutoInsertNewRow>
+      <AutoRefresh>true</AutoRefresh><AutoRefreshPeriod>0</AutoRefreshPeriod><CommandBarLocation>None</CommandBarLocation>
+      <ChoiceFoldersAndItems>Items</ChoiceFoldersAndItems><FileDragMode>AsFile</FileDragMode><HeightInTableRows>0</HeightInTableRows>
+      <RestoreCurrentRow>false</RestoreCurrentRow><RowFilter xsi:nil="true"/><TopLevelParent xsi:nil="1"/>
+      <Period><v8:variant xsi:type="v8:StandardPeriodVariant">Custom</v8:variant><v8:startDate>2026-01-01T00:00:00</v8:startDate><v8:endDate>2026-01-31T23:59:59</v8:endDate></Period>
+      <RowPictureDataPath>Rows.Picture</RowPictureDataPath><ShowRoot>false</ShowRoot>
+      <UpdateOnDataChange>Auto</UpdateOnDataChange><UseAlternationRowColor>true</UseAlternationRowColor>
+      <UserSettingsGroup>RowsSettings</UserSettingsGroup><VerticalLines>0</VerticalLines>
+      <ChildItems><ColumnGroup name="Columns" id="5"><Group>InCell</Group><ShowTitle>false</ShowTitle><ShowInHeader>true</ShowInHeader><ChildItems><CheckBoxField name="Checked" id="6"><CheckBoxType>Switcher</CheckBoxType><WarningOnEditRepresentation>Show</WarningOnEditRepresentation><WarningOnEdit><v8:item><v8:lang>en</v8:lang><v8:content>Confirm edit</v8:content></v8:item></WarningOnEdit></CheckBoxField></ChildItems></ColumnGroup></ChildItems>
+    </Table>
+    <Pages name="Pages" id="7"><PagesRepresentation>TabsOnTop</PagesRepresentation><ChildItems>
+      <Page name="Page" id="8"><Group>Horizontal</Group><TitleDataPath>Record.PageTitle</TitleDataPath></Page>
+    </ChildItems></Pages>
+    <Button name="Action" id="9"><Type>CommandBarButton</Type><DefaultButton>false</DefaultButton><LocationInCommandBar>InAdditionalSubmenu</LocationInCommandBar><Representation>Picture</Representation><CommandName>Form.Command.Update</CommandName><SpinButton>true</SpinButton></Button>
+    <LabelDecoration name="Label" id="10"><Hyperlink>true</Hyperlink><TextColor>w:FireBrick</TextColor><AutoMaxHeight>false</AutoMaxHeight></LabelDecoration>
+    <PictureDecoration name="Badge" id="11"><MaxHeight>0</MaxHeight><Picture><xr:Ref>StdPicture.Refresh</xr:Ref><xr:LoadTransparent>false</xr:LoadTransparent></Picture></PictureDecoration>
+    <PictureField name="Preview" id="12"><HeaderPicture><xr:Ref>CommonPicture.Header</xr:Ref><xr:LoadTransparent>false</xr:LoadTransparent></HeaderPicture><ValuesPicture><xr:Ref>CommonPicture.Value</xr:Ref><xr:LoadTransparent>true</xr:LoadTransparent></ValuesPicture></PictureField>
+    <RadioButtonField name="Mode" id="13"><RadioButtonType>Auto</RadioButtonType><ColumnsCount>2</ColumnsCount></RadioButtonField>
+    <ButtonGroup name="Actions" id="14"><CommandSource>Form.Command.Update</CommandSource></ButtonGroup>
+    <LabelField name="LabelValue" id="15"><Hiperlink>true</Hiperlink></LabelField>
+  </ChildItems>
+</Form>

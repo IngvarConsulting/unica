@@ -6,8 +6,8 @@
 //! и типы. Расхождения между двумя разборами быть не может, потому что
 //! разбор один.
 
-use crate::article::{self, Article, ArticleKind, Field};
-use crate::model::{Context, TypeRef};
+use crate::article::{self, Article, ArticleKind};
+use crate::model::{Context, PropertyAccess, TypeRef};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PageKind {
@@ -33,11 +33,12 @@ pub(crate) struct Page {
     pub(crate) variants: Vec<RawSignature>,
     /// A property's type, from its description.
     pub(crate) types: Vec<TypeRef>,
-    pub(crate) read_only: bool,
+    pub(crate) access: Option<PropertyAccess>,
     pub(crate) contexts: Vec<Context>,
     /// The help notes that a call goes to the server.
     pub(crate) server_call: bool,
     pub(crate) collection_element: Vec<TypeRef>,
+    pub(crate) enum_value_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -53,6 +54,7 @@ pub(crate) struct RawParam {
     pub(crate) optional: bool,
     pub(crate) types: Vec<TypeRef>,
     pub(crate) default: Option<String>,
+    pub(crate) description: String,
 }
 
 #[cfg(test)]
@@ -82,6 +84,12 @@ pub(crate) fn parse(path: &str, html: &str) -> Option<Page> {
 fn from_article(article: Article, kind: PageKind) -> Page {
     Page {
         kind,
+        enum_value_ids: article
+            .member_lists
+            .iter()
+            .filter(|list| matches!(list.title.as_str(), "Значения" | "Values"))
+            .flat_map(|list| list.members.iter().map(|link| link.path.clone()))
+            .collect(),
         description: article.description.parsed().cloned(),
         variants: article
             .variants
@@ -99,6 +107,7 @@ fn from_article(article: Article, kind: PageKind) -> Page {
                                 optional: param.optional,
                                 types: param.types.clone(),
                                 default: param.default.clone(),
+                                description: param.description.clone(),
                             })
                             .collect()
                     })
@@ -111,7 +120,13 @@ fn from_article(article: Article, kind: PageKind) -> Page {
             })
             .collect(),
         types: article.value_types.parsed().cloned().unwrap_or_default(),
-        read_only: matches!(article.read_only, Field::Parsed(true)),
+        access: article.read_only.parsed().map(|read_only| {
+            if *read_only {
+                PropertyAccess::ReadOnly
+            } else {
+                PropertyAccess::ReadWrite
+            }
+        }),
         contexts: article.availability.parsed().cloned().unwrap_or_default(),
         server_call: article.server_call,
         collection_element: article

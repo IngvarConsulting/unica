@@ -105,9 +105,10 @@ pub struct LocalCall {
     /// Decoded first argument only when it is one complete string literal.
     /// Expressions, omitted arguments and non-string literals remain unknown.
     pub first_string_argument: Option<String>,
+    pub second_argument: Option<crate::ExpressionFact>,
 }
 
-fn first_string_argument(call: &SyntaxNode) -> Option<String> {
+pub(crate) fn first_string_argument(call: &SyntaxNode) -> Option<String> {
     let arguments = call
         .children()
         .find(|node| node.kind() == SyntaxKind::ARG_LIST)?;
@@ -184,7 +185,7 @@ pub fn name_key(name: &str) -> String {
 
 /// A token that names something: an identifier, or a keyword spelled as a
 /// member after a dot (`Запрос.Выполнить`).
-fn is_name(token: &SyntaxToken) -> bool {
+pub(crate) fn is_name(token: &SyntaxToken) -> bool {
     token.kind() == SyntaxKind::IDENT
         || (token.kind().is_keyword()
             && token
@@ -302,6 +303,51 @@ impl ParsedModule<'_> {
                 .children_with_tokens()
                 .any(|element| element.kind() == SyntaxKind::KW_EXPORT)
         })
+    }
+
+    /// The metadata table name under the cursor inside a query literal.
+    pub fn query_table_at(&self, offset: usize) -> Option<(String, String)> {
+        use bsl_syntax::sdbl_query::{extract_concatenated_text, ConcatPiece};
+
+        let token = self
+            .parsed
+            .syntax_node()
+            .token_at_offset(TextSize::try_from(offset).ok()?)
+            .right_biased()?;
+        if !matches!(
+            token.kind(),
+            SyntaxKind::STRING
+                | SyntaxKind::STRING_START
+                | SyntaxKind::STRING_PART
+                | SyntaxKind::STRING_TAIL
+        ) {
+            return None;
+        }
+        let literal = token
+            .parent_ancestors()
+            .find(|node| node.kind() == SyntaxKind::LITERAL)?;
+        let literal_bytes = byte_range(literal.text_range());
+        let literal_offset = TextSize::try_from(offset.checked_sub(literal_bytes.start)?).ok()?;
+        let (text, map) = extract_concatenated_text(&[ConcatPiece::Literal(literal)])?;
+        let query_offset = map.map_offset_to_text(literal_offset)?;
+        let query = bsl_parser::parse_sdbl(&text).syntax_node();
+        for table in query
+            .descendants()
+            .filter(|node| node.kind() == SyntaxKind::SDBL_TABLE_REF)
+        {
+            let mut tokens = table
+                .children_with_tokens()
+                .filter_map(|element| element.into_token())
+                .filter(|token| !token.kind().is_trivia());
+            let (Some(kind), Some(dot), Some(name)) = (tokens.next(), tokens.next(), tokens.next())
+            else {
+                continue;
+            };
+            if dot.kind() == SyntaxKind::DOT && name.text_range().contains(query_offset) {
+                return Some((kind.text().to_owned(), name.text().to_owned()));
+            }
+        }
+        None
     }
 
     fn ident_at(&self, offset: usize) -> Option<SyntaxToken> {
@@ -569,16 +615,7 @@ impl ParsedModule<'_> {
     /// Calls completed before the cursor in the same method and in a
     /// statement list enclosing it. A sibling branch cannot add definite fields.
     pub fn preceding_calls(&self, offset: usize, after: usize) -> Vec<LocalCall> {
-        let Some(method) = self.parsed.syntax_node().descendants().find(|node| {
-            is_method(node) && {
-                let range = byte_range(node.text_range());
-                range.start <= offset && offset <= range.end
-            }
-        }) else {
-            return Vec::new();
-        };
-        method
-            .descendants()
+        self.scope_statements(offset)
             .filter(|node| node.kind() == SyntaxKind::CALL_EXPR)
             .filter(|node| {
                 let range = byte_range(node.text_range());
@@ -588,12 +625,86 @@ impl ParsedModule<'_> {
             .collect()
     }
 
+    /// Direct writes to a member of this value since its assignment.
+    pub fn written_field_positions(
+        &self,
+        offset: usize,
+        after: usize,
+        receiver: &str,
+    ) -> Vec<(usize, String)> {
+        self.scope_statements(offset)
+            .filter(|node| node.kind() == SyntaxKind::ASSIGN_STMT)
+            .filter(|node| {
+                let range = byte_range(node.text_range());
+                range.start > after && range.end <= offset && statement_list_visible(node, offset)
+            })
+            .filter_map(|node| {
+                let path = flatten(&node.first_child()?)?;
+                let [owner, field] = path.as_slice() else {
+                    return None;
+                };
+                same_name(owner.text(), receiver).then(|| {
+                    (
+                        usize::from(node.text_range().start()),
+                        field.text().to_owned(),
+                    )
+                })
+            })
+            .collect()
+    }
+
+    /// Writes to a direct index of a collection, in the current visible block.
+    pub fn written_indices(
+        &self,
+        offset: usize,
+        after: usize,
+        receiver: &str,
+    ) -> Vec<(usize, crate::ReceiverIndex, Option<crate::ExpressionFact>)> {
+        self.scope_statements(offset)
+            .filter(|node| node.kind() == SyntaxKind::ASSIGN_STMT)
+            .filter(|node| {
+                let range = byte_range(node.text_range());
+                range.start > after && range.end <= offset && statement_list_visible(node, offset)
+            })
+            .filter_map(|node| {
+                let lhs = node.first_child()?;
+                let last = lhs.last_token()?;
+                let (_, chain) = crate::editor::chain_ending_at(last)?;
+                let [segment] = chain.as_slice() else {
+                    return None;
+                };
+                let [index] = segment.indices.as_slice() else {
+                    return None;
+                };
+                if segment.call || !same_name(&segment.name, receiver) {
+                    return None;
+                }
+                let value = node
+                    .children()
+                    .find(|n| n.kind() == SyntaxKind::EXPR)
+                    .map(crate::expression_facts::expression);
+                Some((usize::from(node.text_range().start()), index.clone(), value))
+            })
+            .collect()
+    }
+
     /// The calls written inside `method`, in text order.
     pub fn calls_in(&self, method: &LocalMethod) -> Vec<LocalCall> {
         self.calls()
             .into_iter()
             .filter(|call| method.range.contains(&call.range.start))
             .collect()
+    }
+
+    pub(crate) fn scope_statements(&self, offset: usize) -> impl Iterator<Item = SyntaxNode> {
+        let method = self.enclosing_method(offset);
+        let module_level = method.is_none();
+        method
+            .unwrap_or_else(|| self.parsed.syntax_node())
+            .descendants()
+            .filter(move |node| {
+                !module_level || !node.ancestors().any(|ancestor| is_method(&ancestor))
+            })
     }
 }
 
@@ -607,8 +718,21 @@ fn local_call(node: SyntaxNode) -> Option<LocalCall> {
     let segments = flatten(&node.first_child()?)?;
     let last = segments.last()?;
     let first_string_argument = first_string_argument(&node);
+    let second_argument = node
+        .children()
+        .find(|n| n.kind() == SyntaxKind::ARG_LIST)
+        .and_then(|arguments| {
+            arguments
+                .children_with_tokens()
+                .skip_while(|el| el.kind() != SyntaxKind::COMMA)
+                .skip(1)
+                .take_while(|el| el.kind() != SyntaxKind::COMMA)
+                .find_map(|el| el.into_node().filter(|n| n.kind() == SyntaxKind::EXPR))
+                .map(crate::expression_facts::expression)
+        });
     Some(LocalCall {
         first_string_argument,
+        second_argument,
         path: segments
             .iter()
             .map(|segment| segment.text().to_string())
@@ -647,6 +771,24 @@ mod tests {
         assert!(calls[3].first_string_argument.is_none());
         assert!(calls[4].first_string_argument.is_none());
         assert_eq!(calls[5].first_string_argument.as_deref(), Some("a\"b"));
+    }
+
+    #[test]
+    fn module_scope_calls_and_writes_exclude_method_locals() {
+        let text = "Procedure P()\nS.Insert(\"Hidden\", 2);\nS.Wrong = 0;\nEndProcedure\nS.Insert(\"Visible\", 1);\nS.Field = 0;\nPrint(S);";
+        let parsed = parse(text);
+        let at = text.find("Print").unwrap();
+        let calls = parsed.preceding_calls(at, 0);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].first_string_argument.as_deref(), Some("Visible"));
+        assert_eq!(
+            calls[0].second_argument.as_ref().unwrap().value,
+            crate::ExpressionValue::Literal(crate::LiteralKind::Number)
+        );
+        assert_eq!(
+            parsed.written_field_positions(at, 0, "s"),
+            [(text.find("S.Field").unwrap(), "Field".to_owned())]
+        );
     }
 
     #[test]
@@ -760,6 +902,23 @@ mod tests {
             .unwrap();
         assert_eq!(variable.kind, LocalSymbolKind::ModuleVariable);
         assert_eq!(module.local_references(&variable).len(), 2);
+    }
+
+    #[test]
+    fn query_table_names_use_bsl_literal_offsets() {
+        let text = r#"Запрос = "ВЫБРАТЬ ""Справочник.Текст""
+            // Продолжение запроса
+            |ИЗ Справочник.Номенклатура КАК Н
+            |ЛЕВОЕ СОЕДИНЕНИЕ Справочник.Валюты КАК В ПО Н.Валюта = В.Ссылка";"#;
+        let module = crate::parse(text);
+        let at = |name| module.query_table_at(text.find(name).unwrap());
+        assert_eq!(
+            at("Номенклатура"),
+            Some(("Справочник".into(), "Номенклатура".into()))
+        );
+        assert_eq!(at("Валюты"), Some(("Справочник".into(), "Валюты".into())));
+        assert_eq!(at("Текст"), None);
+        assert_eq!(at("Валюта"), None);
     }
 
     #[test]

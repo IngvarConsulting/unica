@@ -3283,10 +3283,22 @@ pub(crate) mod tests {
             STDOUT_SECRET,
             STDERR_SECRET,
         ] {
-            assert!(!snapshot_json.contains(secret), "snapshot leaked {secret}");
-            assert!(!record_json.contains(secret), "record leaked {secret}");
-            assert!(!logs.stdout.contains(secret), "stdout leaked {secret}");
-            assert!(!logs.stderr.contains(secret), "stderr leaked {secret}");
+            assert!(
+                !snapshot_json.contains(secret),
+                "snapshot leaked a fixture value"
+            );
+            assert!(
+                !record_json.contains(secret),
+                "record leaked a fixture value"
+            );
+            assert!(
+                !logs.stdout.contains(secret),
+                "stdout leaked a fixture value"
+            );
+            assert!(
+                !logs.stderr.contains(secret),
+                "stderr leaked a fixture value"
+            );
         }
     }
 
@@ -3390,7 +3402,10 @@ pub(crate) mod tests {
                     ("stdout", logs.stdout.as_str()),
                     ("stderr", logs.stderr.as_str()),
                 ] {
-                    assert!(!rendered.contains(&secret), "{surface} leaked {secret}");
+                    assert!(
+                        !rendered.contains(&secret),
+                        "{surface} leaked a fixture value"
+                    );
                 }
             }
         }

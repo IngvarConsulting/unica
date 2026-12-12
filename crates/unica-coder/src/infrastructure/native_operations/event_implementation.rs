@@ -262,6 +262,7 @@ fn plan_one_event(
             patch_form_event(
                 &form_before,
                 &source.owner_chain,
+                &source.item_path,
                 &method.projection.event_id,
                 &method.handler,
                 effective_call_type,
@@ -391,6 +392,12 @@ fn projection_error(error: EventProjectionError) -> ApplyPlanError {
     match error.kind() {
         EventProjectionErrorKind::ProviderUnavailable => provider_unavailable(error.to_string()),
         EventProjectionErrorKind::InvalidSource => invalid_source(error.to_string()),
+        EventProjectionErrorKind::NotFound => {
+            ApplyPlanError::new(ApplyPlanErrorKind::NotFound, error.to_string())
+        }
+        EventProjectionErrorKind::Conflict => {
+            ApplyPlanError::new(ApplyPlanErrorKind::Conflict, error.to_string())
+        }
     }
 }
 

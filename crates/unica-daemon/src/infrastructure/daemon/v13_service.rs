@@ -110,10 +110,14 @@ struct LocatedSource {
     external_binding: Option<unica_source_designer::external_artifact::ExternalArtifactBinding>,
 }
 
+pub(super) mod candidate;
+mod extension_check;
+
 /// Canonical v0.13 service installed by the production v3 daemon composition.
 /// Each public name has a useful closed mode; unfinished variants fail with a
 /// typed `unsupported_*` result rather than pretending an engine is missing.
 pub(crate) struct CanonicalV13ReadService {
+    candidates: Arc<candidate::CandidateRegistry>,
     cursors: Arc<ViewCursorStore>,
     search_cursors: Arc<SearchCursorStore>,
     diff: Arc<DiffHandler>,
@@ -146,6 +150,7 @@ pub(crate) fn product_view_cursors() -> ViewCursorStore {
 impl Default for CanonicalV13ReadService {
     fn default() -> Self {
         Self {
+            candidates: Default::default(),
             cursors: Arc::new(product_view_cursors()),
             search_cursors: Arc::new(SearchCursorStore::default()),
             diff: Arc::new(DiffHandler::default()),
@@ -166,6 +171,10 @@ impl Default for CanonicalV13ReadService {
 }
 
 impl CanonicalInvocationService for CanonicalV13ReadService {
+    fn candidate_registry(&self) -> Option<Arc<candidate::CandidateRegistry>> {
+        Some(Arc::clone(&self.candidates))
+    }
+
     fn check_snapshots(&self) -> Option<Arc<ViewCursorStore>> {
         Some(Arc::clone(&self.cursors))
     }
@@ -287,6 +296,7 @@ pub(super) use apply_tool::with_argument_dictionary;
 #[cfg(test)]
 pub(super) use apply_tool::with_unknown_argument_contract;
 mod check_tool;
+pub(super) mod reference_search;
 mod resolve_tool;
 mod search_tool;
 mod view_tool;
@@ -1093,6 +1103,47 @@ pub(super) fn text_search_binding_mode(mode: &str, ignore_case: bool) -> String 
 
 fn search_page_data(mode: &str, matches: &[Value], extra: &Map<String, Value>) -> Value {
     let mut data = extra.clone();
+    let mode = if mode == "names.contains" {
+        let mut nodes = Map::new();
+        for item in matches {
+            let Some(at) = item.get("at").and_then(Value::as_str) else {
+                continue;
+            };
+            let Ok(address) = QualifiedAddress::parse(at) else {
+                continue;
+            };
+            let root = format!("{}:Configuration", address.source_set());
+            nodes
+                .entry(root.clone())
+                .or_insert_with(|| json!({"kind":"Configuration","type":"root"}));
+            let mut parent = root;
+            for (index, segment) in address.segments().iter().enumerate() {
+                let kind = segment.kind().as_str();
+                let branch = if index == 0 {
+                    format!("{}:{kind}", address.source_set())
+                } else {
+                    format!("{parent}.{kind}")
+                };
+                if branch != parent {
+                    nodes.entry(branch.clone()).or_insert_with(
+                        || json!({"parent":parent,"kind":kind,"type":"collection"}),
+                    );
+                }
+                parent = branch;
+                if let Some(name) = segment.name() {
+                    let object = address.prefix(index + 1).to_string();
+                    nodes.entry(object.clone()).or_insert_with(
+                        || json!({"parent":parent,"kind":kind,"type":"object","name":name}),
+                    );
+                    parent = object;
+                }
+            }
+        }
+        data.insert("pathNodes".into(), Value::Object(nodes));
+        "names"
+    } else {
+        mode
+    };
     data.insert("mode".to_owned(), Value::String(mode.to_owned()));
     data.insert("matches".to_owned(), Value::Array(matches.to_vec()));
     Value::Object(data)
@@ -1398,53 +1449,56 @@ fn run_bsl_diagnostics(
             .map(|scope| (scope, source.deadline())),
     ) {
         Ok(result) => {
-            // Провайдер, который не отработал, не доказывает чистоту кода.
-            // Пустой список находок при незавершённом прогоне выглядел бы как
-            // «проверено и чисто» — худшее направление ошибки для инструмента
-            // проверки.
-            if !bsl_result_proves_full_verdict(&result) {
-                // Движок не доставлен, не прошёл проверку поставки или не
-                // запустился — поставщика нет, и отказ тот же, что на всех
-                // маршрутах: поля движка в `data` (#549). Решает тип
-                // резолвера, а не текст поставщика.
-                if analyzer_engine && bsl_provider_absent(&result) {
-                    if let Some(refusal) = bsl_engine_refusal(
-                        &context.cwd,
-                        &result,
-                        Some(address.to_string()),
-                        cancellation,
-                    ) {
-                        return Err(Box::new(refusal));
+            use unica_diagnostics::bsl_check::{
+                bsl_check_verdict, has_complete_check_evidence, BslCheckVerdict,
+            };
+            let structure = if has_complete_check_evidence(&result) {
+                bsl_structure_findings(&mapping, address, cancellation)?
+            } else {
+                Vec::new()
+            };
+            let passed = match bsl_check_verdict(&result, &structure) {
+                BslCheckVerdict::Passed => true,
+                BslCheckVerdict::Failed => false,
+                BslCheckVerdict::Incomplete => {
+                    // Движок не доставлен, не прошёл проверку поставки или не
+                    // запустился — поставщика нет, и отказ тот же, что на всех
+                    // маршрутах: поля движка в `data` (#549). Решает тип
+                    // резолвера, а не текст поставщика.
+                    if analyzer_engine && bsl_provider_absent(&result) {
+                        if let Some(refusal) = bsl_engine_refusal(
+                            &context.cwd,
+                            &result,
+                            Some(address.to_string()),
+                            cancellation,
+                        ) {
+                            return Err(Box::new(refusal));
+                        }
                     }
-                }
-                // Прогон, который начался и не завершился, отвечает
-                // умолчанием кода. В обоих случаях сообщение называет
-                // причину и действие восстановления (#1338).
-                let message = bsl_incomplete_message(&result);
-                if bsl_provider_absent(&result) {
-                    return Err(Box::new(error_result_detailed(
+                    // Прогон, который начался и не завершился, отвечает
+                    // умолчанием кода. В обоих случаях сообщение называет
+                    // причину и действие восстановления (#1338).
+                    let message = bsl_incomplete_message(&result);
+                    if bsl_provider_absent(&result) {
+                        return Err(Box::new(error_result_detailed(
+                            Some(address.to_string()),
+                            RefusalDetail::ProviderAbsent,
+                            message,
+                        )));
+                    }
+                    return Err(Box::new(error_result(
                         Some(address.to_string()),
-                        RefusalDetail::ProviderAbsent,
+                        RefusalCode::ProviderUnavailable,
                         message,
                     )));
                 }
-                return Err(Box::new(error_result(
-                    Some(address.to_string()),
-                    RefusalCode::ProviderUnavailable,
-                    message,
-                )));
-            }
-            let structure = bsl_structure_findings(&mapping, address, cancellation)?;
+            };
             let findings: Vec<Value> = result
                 .items
                 .iter()
                 .chain(&structure)
                 .map(|item| serde_json::to_value(item).expect("diagnostic items serialize"))
                 .collect();
-            // Провалом считается ошибка, а не всякая пометка: подсказка по
-            // стилю не ломает модуль, и остальные валидаторы поверхности
-            // судят так же.
-            let passed = bsl_findings_passed(&result.items) && bsl_findings_passed(&structure);
             Ok(Some(CheckStepVerdict {
                 passed,
                 diagnostics: findings,
@@ -1477,10 +1531,13 @@ fn run_bsl_diagnostics(
 
 /// Что спрашивают у порта символов (#2177).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SymbolOperation {
+pub(crate) enum SymbolOperation<'a> {
     Definition,
     Hover,
-    References,
+    References {
+        buffers: &'a [(String, String)],
+        include_declaration: bool,
+    },
     IncomingCalls,
     OutgoingCalls,
 }
@@ -1491,9 +1548,10 @@ pub(crate) struct SymbolRequest<'a> {
     pub(crate) module: QualifiedAddress,
     pub(crate) buffer: Option<&'a str>,
     pub(crate) position: unica_code_intelligence::symbols::SymbolPosition,
-    pub(crate) operation: SymbolOperation,
-    pub(crate) definition_module:
-        Option<&'a unica_code_intelligence::symbols::DefinitionModuleRead<'a>>,
+    pub(crate) operation: SymbolOperation<'a>,
+    pub(crate) read_module: Option<&'a unica_code_intelligence::symbols::ReferenceModuleRead<'a>>,
+    pub(crate) find_metadata:
+        Option<&'a unica_code_intelligence::symbols::MetadataDefinitionLookup<'a>>,
 }
 
 /// Ответ службы символов в модели Unica: места или сведения об имени.
@@ -1605,18 +1663,34 @@ impl CanonicalV13ReadService {
             SymbolService::new(provider.as_deref(), &environment).with_names(&environment);
         let position = request.position;
         let outcome = match request.operation {
-            SymbolOperation::Definition => SymbolOutcome::Places(match request.definition_module {
+            SymbolOperation::Definition => SymbolOutcome::Places(match request.read_module {
                 Some(read_module) => {
-                    service.definition_with_modules(&document, position, context, read_module)
+                    if let Some(answer) = request
+                        .find_metadata
+                        .and_then(|find| service.metadata_definition(&document, position, find))
+                    {
+                        return Ok((at, SymbolOutcome::Places(answer)));
+                    }
+                    service.definition_with_modules(&document, position, context, &|module| {
+                        read_module(document.at, module)
+                    })
                 }
                 None => service.definition(&document, position, context),
             }),
             SymbolOperation::Hover => {
                 SymbolOutcome::Info(service.hover(&document, position, context))
             }
-            SymbolOperation::References => {
-                SymbolOutcome::Places(service.references(&document, position, context))
-            }
+            SymbolOperation::References {
+                buffers,
+                include_declaration,
+            } => SymbolOutcome::Places(service.references_with_buffers(
+                &document,
+                position,
+                context,
+                buffers,
+                include_declaration,
+                request.read_module,
+            )),
             SymbolOperation::IncomingCalls => SymbolOutcome::Places(service.calls(
                 &document,
                 position,
@@ -1780,16 +1854,6 @@ fn bsl_structure_findings(
         .collect())
 }
 
-fn bsl_result_proves_full_verdict(result: &unica_diagnostics::model::DiagnosticResult) -> bool {
-    use unica_diagnostics::model::DiagnosticResultState;
-    result.ok
-        && result.state == DiagnosticResultState::Completed
-        && result.complete
-        && result.truncated == Some(false)
-        && result.items_total == Some(result.items.len())
-        && result.items_returned == Some(result.items.len())
-}
-
 /// Итог одного валидатора `check`: вердикт, находки и фильтры, которые
 /// пользователь настроил и поставщик применил до ответа.
 struct CheckStepVerdict {
@@ -1948,20 +2012,6 @@ fn bsl_suppression_facts(result: &unica_diagnostics::model::DiagnosticResult) ->
             })
         })
         .collect()
-}
-
-fn bsl_findings_passed(items: &[unica_diagnostics::model::DiagnosticItem]) -> bool {
-    use unica_diagnostics::model::DiagnosticItem;
-    use unica_diagnostics::model::DiagnosticSeverity;
-    !items.iter().any(|item| {
-        matches!(
-            item,
-            DiagnosticItem::Diagnostic {
-                severity: DiagnosticSeverity::Error,
-                ..
-            } | DiagnosticItem::ResourceFailure { .. }
-        )
-    })
 }
 
 /// Internal check evidence only: it never becomes a public `view` response.

@@ -1,13 +1,11 @@
 //! Доказательства пустых коллекций управляемой формы в XML Конфигуратора.
-use roxmltree::{Node, NodeId};
-use std::collections::{HashMap, HashSet};
+use roxmltree::Node;
 use unica_address::address::NodeKind;
-use unica_xml_format::{names::xml_ncname_is_valid, read::direct_text};
+use unica_xml_format::read::direct_text;
 
 use super::{form_skip_elements, FORM_LOGFORM_NS as FORM};
 
 const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
-const CORE: &str = "http://v8.1c.ru/8.1/data/core";
 const XML_WHITESPACE: [char; 4] = [' ', '\t', '\r', '\n'];
 
 pub(super) fn form(root: Node<'_, '_>) -> Option<Vec<NodeKind>> {
@@ -27,126 +25,23 @@ pub(super) fn form(root: Node<'_, '_>) -> Option<Vec<NodeKind>> {
     )
 }
 
-pub(super) struct Owners(HashSet<NodeId>);
-
-impl Owners {
-    pub(super) fn from_form(root: Node<'_, '_>) -> Self {
-        let mut owners = Self(HashSet::new());
-        if valid_form_root(root) {
-            owners.collect_items(root);
-            if let Ok(Some(attributes)) = readable_collection(root, "Attributes") {
-                for attr in unique_children(attributes.children().filter(Node::is_element)) {
-                    if attr.has_tag_name((FORM, "Attribute")) && valid_owner(attr) {
-                        owners.0.insert(attr.id());
-                    }
-                }
-            }
-        }
-        owners
-    }
-
-    fn collect_items(&mut self, owner: Node<'_, '_>) {
-        let (Ok(bar), Ok(child_items)) = (
-            single(owner, "AutoCommandBar"),
-            readable_collection(owner, "ChildItems"),
-        ) else {
-            return;
-        };
-        let children = bar
-            .into_iter()
-            .chain(child_items.into_iter().flat_map(|items| {
-                items.children().filter(|child| {
-                    child.is_element() && !form_skip_elements().contains(&child.tag_name().name())
-                })
-            }));
-        for item in unique_children(children) {
-            if valid_owner(item) && item_container(item.tag_name().name()) {
-                self.0.insert(item.id());
-                self.collect_items(item);
-            }
-        }
-    }
-
-    pub(super) fn item(&self, node: Node<'_, '_>) -> Vec<NodeKind> {
-        if self.0.contains(&node.id()) && empty_items(node) {
-            vec![NodeKind::Item]
-        } else {
-            Vec::new()
-        }
-    }
-
-    pub(super) fn attribute(&self, node: Node<'_, '_>) -> Vec<NodeKind> {
-        if self.0.contains(&node.id()) && is_value_collection(node) && empty(node, "Columns", false)
-        {
-            vec![NodeKind::Column]
-        } else {
-            Vec::new()
-        }
-    }
+/// Called for a validated declaration whose resolved type is ValueTable or ValueTree.
+pub(super) fn columns(attribute: Node<'_, '_>) -> bool {
+    attribute.parent_element().is_some_and(valid_collection) && empty(attribute, "Columns", false)
 }
 
-fn item_container(tag: &str) -> bool {
-    matches!(
-        tag,
-        "UsualGroup"
-            | "Pages"
-            | "Page"
-            | "Table"
-            | "ColumnGroup"
-            | "CommandBar"
-            | "AutoCommandBar"
-            | "ButtonGroup"
-            | "Popup"
-    )
-}
-
-fn unique_children<'a, 'i: 'a>(
-    nodes: impl Iterator<Item = Node<'a, 'i>>,
-) -> impl Iterator<Item = Node<'a, 'i>> {
-    let mut names = HashMap::new();
-    for node in nodes {
-        if let Some(name) = node
-            .attribute("name")
-            .filter(|name| xml_ncname_is_valid(name))
-        {
-            names
-                .entry(name)
-                .and_modify(|entry| *entry = None)
-                .or_insert(Some(node));
-        }
-    }
-    names.into_values().flatten()
-}
-
-fn is_value_collection(attr: Node<'_, '_>) -> bool {
-    let Ok(Some(ty)) = single(attr, "Type") else {
-        return false;
-    };
-    let mut members = ty.children().filter(Node::is_element);
-    let Some(member) = members.next() else {
-        return false;
-    };
-    if ty.attributes().len() != 0
-        || !direct_text(ty).trim_matches(XML_WHITESPACE).is_empty()
-        || members.next().is_some()
-        || !member.has_tag_name((CORE, "Type"))
-        || member.attributes().len() != 0
-        || member.children().any(|child| child.is_element())
-    {
-        return false;
-    }
-    let text = direct_text(member);
-    let value = text.trim_matches(XML_WHITESPACE);
-    let (prefix, local) = value
-        .split_once(':')
-        .map_or((None, value), |(prefix, local)| (Some(prefix), local));
-    matches!(local, "ValueTable" | "ValueTree")
-        && prefix.is_none_or(xml_ncname_is_valid)
-        && member.lookup_namespace_uri(prefix) == Some(CORE)
+/// The decoder already established a unique main attribute and group identity.
+pub(super) fn additional_columns(attribute: Node<'_, '_>, group: Node<'_, '_>) -> bool {
+    attribute.parent_element().is_some_and(valid_collection)
+        && group.parent_element().is_some_and(valid_collection)
+        && valid_owner(group)
+        && !group.children().any(|child| child.is_element())
 }
 
 fn empty_items(owner: Node<'_, '_>) -> bool {
-    empty(owner, "AutoCommandBar", false) && empty(owner, "ChildItems", true)
+    empty(owner, "AutoCommandBar", false)
+        && empty(owner, "ContextMenu", false)
+        && empty(owner, "ChildItems", true)
 }
 
 fn empty(owner: Node<'_, '_>, name: &str, skip_companions: bool) -> bool {
@@ -167,16 +62,16 @@ fn readable_collection<'a, 'i>(
     name: &str,
 ) -> Result<Option<Node<'a, 'i>>, ()> {
     match single(owner, name)? {
-        Some(collection)
-            if !valid_owner(collection)
-                || !collection
-                    .attributes()
-                    .all(|attr| attr.namespace() == Some(XSI) && attr.name() == "nil") =>
-        {
-            Err(())
-        }
+        Some(collection) if !valid_collection(collection) => Err(()),
         other => Ok(other),
     }
+}
+
+fn valid_collection(collection: Node<'_, '_>) -> bool {
+    valid_owner(collection)
+        && collection
+            .attributes()
+            .all(|attr| attr.namespace() == Some(XSI) && attr.name() == "nil")
 }
 
 fn single<'a, 'i>(owner: Node<'a, 'i>, name: &str) -> Result<Option<Node<'a, 'i>>, ()> {
@@ -217,6 +112,7 @@ mod tests {
         Document::parse(body).unwrap()
     }
 
+    /// rule: CTR.SOURCE.EMPTY-BRANCHES
     #[test]
     fn empty_branches_keep_unreadable_collections_distinct() {
         let full = parse(
@@ -232,6 +128,7 @@ mod tests {
         assert_eq!(form(full.root_element()), Some(vec![NodeKind::Item]));
     }
 
+    /// rule: CTR.SOURCE.EMPTY-BRANCHES
     #[test]
     fn empty_branches_require_an_unambiguous_owner_and_collection_kind() {
         let document = parse(
@@ -251,69 +148,44 @@ mod tests {
                 </Attributes>
             </Form>"#,
         );
-        let owners = Owners::from_form(document.root_element());
-        let owner = |name| {
-            document
-                .descendants()
-                .find(|node| node.attribute("name") == Some(name))
+        let root = document.root_element();
+        let mut limits = Vec::new();
+        let attributes = super::super::form_info_attributes(root, &mut limits);
+        let empty = |name: &str| {
+            attributes
+                .iter()
+                .find(|a| a.name == name)
                 .unwrap()
+                .known_empty_columns
         };
-        assert_eq!(owners.item(owner("Empty")), vec![NodeKind::Item]);
-        assert!(!owners.item(owner("Leaf")).contains(&NodeKind::Item));
-        assert!(owners.item(owner("Same")).is_empty());
-        assert_eq!(owners.attribute(owner("Rows")), vec![NodeKind::Column]);
-        assert!(owners.attribute(owner("Fake")).is_empty());
-        assert!(owners.attribute(owner("Space")).is_empty());
-        assert_eq!(owners.attribute(owner("Tree")), vec![NodeKind::Column]);
+        assert!(empty("Rows"));
+        assert!(!empty("Fake"));
+        assert!(!empty("Space"));
+        assert!(empty("Tree"));
+        assert!(!form(root).unwrap().contains(&NodeKind::Item));
     }
 
+    /// rule: CTR.SOURCE.EMPTY-BRANCHES
     #[test]
     fn empty_branches_require_readable_ancestors() {
-        let nil_form = parse(
-            r#"<Form xmlns="http://v8.1c.ru/8.3/xcf/logform"
-                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:nil="true">
-                <ChildItems><UsualGroup name="Inner"/></ChildItems>
-                <Commands><Command name="Run"/></Commands>
-            </Form>"#,
-        );
-        assert!(form(nil_form.root_element()).is_none());
-        let owners = Owners::from_form(nil_form.root_element());
-        let owner = |name| {
-            nil_form
-                .descendants()
-                .find(|node| node.attribute("name") == Some(name))
+        for xml in [
+            r#"<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:nil="true"/>"#,
+            r#"<Form xmlns="http://v8.1c.ru/8.3/xcf/logform">broken</Form>"#,
+            r#"<Form xmlns="http://v8.1c.ru/8.3/xcf/logform"><BaseForm/></Form>"#,
+        ] {
+            assert!(form(parse(xml).root_element()).is_none());
+        }
+        for body in [
+            "<ChildItems>broken</ChildItems>",
+            "<x:ChildItems/>",
+            "<ChildItems/><ChildItems/>",
+            "<ChildItems hidden='true'/>",
+            "<ContextMenu><ChildItems/></ContextMenu>",
+        ] {
+            let xml = format!(r#"<Form xmlns="{FORM}" xmlns:x="urn:other">{body}</Form>"#);
+            assert!(!form(parse(&xml).root_element())
                 .unwrap()
-        };
-        assert!(owners.item(owner("Inner")).is_empty());
-
-        let mixed_root = parse(r#"<Form xmlns="http://v8.1c.ru/8.3/xcf/logform">broken</Form>"#);
-        assert!(form(mixed_root.root_element()).is_none());
-
-        let mixed_wrapper = parse(
-            r#"<Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
-            <ChildItems>broken<UsualGroup name="Inner"/></ChildItems></Form>"#,
-        );
-        let group = mixed_wrapper
-            .descendants()
-            .find(|node| node.has_tag_name("UsualGroup"))
-            .unwrap();
-        assert!(Owners::from_form(mixed_wrapper.root_element())
-            .item(group)
-            .is_empty());
-
-        let foreign_wrapper = parse(
-            r#"<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:x="urn:other">
-                <x:ChildItems><UsualGroup name="Outer"><ChildItems>
-                    <UsualGroup name="Inner"/>
-                </ChildItems></UsualGroup></x:ChildItems>
-            </Form>"#,
-        );
-        let inner = foreign_wrapper
-            .descendants()
-            .find(|node| node.attribute("name") == Some("Inner"))
-            .unwrap();
-        assert!(Owners::from_form(foreign_wrapper.root_element())
-            .item(inner)
-            .is_empty());
+                .contains(&NodeKind::Item));
+        }
     }
 }

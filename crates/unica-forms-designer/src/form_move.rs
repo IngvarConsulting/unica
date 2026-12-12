@@ -3,6 +3,7 @@
 
 use roxmltree::{Document, Node};
 use std::ops::Range;
+use unica_source_contract::proposal::ApplyPlanErrorKind;
 
 use crate::root::FORM_LOGFORM_NS as NS;
 
@@ -24,12 +25,21 @@ pub struct FormItemMove {
 pub struct MoveError {
     pub field: &'static str,
     pub message: String,
+    pub kind: ApplyPlanErrorKind,
 }
 
 fn error(field: &'static str, message: impl Into<String>) -> MoveError {
     MoveError {
         field,
         message: message.into(),
+        kind: ApplyPlanErrorKind::BadValue,
+    }
+}
+
+fn conflict(field: &'static str, message: impl Into<String>) -> MoveError {
+    MoveError {
+        kind: ApplyPlanErrorKind::Conflict,
+        ..error(field, message)
     }
 }
 
@@ -52,10 +62,13 @@ fn named<'a>(
     name: &str,
     field: &'static str,
 ) -> Result<Node<'a, 'a>, MoveError> {
+    let key = name.to_lowercase();
     let mut found = root.descendants().filter(|node| {
         node.is_element()
             && node.tag_name().namespace() == Some(NS)
-            && node.attribute("name") == Some(name)
+            && node
+                .attribute("name")
+                .is_some_and(|value| value.to_lowercase() == key)
             && working(*node)
             && (node
                 .parent_element()
@@ -77,7 +90,10 @@ fn named<'a>(
         )
     })?;
     if found.next().is_some() {
-        return Err(error(field, format!("form element `{name}` is ambiguous")));
+        return Err(conflict(
+            field,
+            format!("form element `{name}` is ambiguous"),
+        ));
     }
     Ok(node)
 }
@@ -387,22 +403,37 @@ pub fn move_item(xml: &str, request: &FormItemMove) -> Result<String, MoveError>
         ));
     }
     let target_items = child(destination, "ChildItems");
-    let after = request
-        .after
-        .as_ref()
-        .map(|name| named(root, name, "after"))
-        .transpose()?;
-    if let Some(after) = after {
-        if after == source {
-            return Err(error("after", "after cannot name the element being moved"));
-        }
-        if after.parent_element() != target_items {
-            return Err(error(
+    let after = if let Some(name) = &request.after {
+        let key = name.to_lowercase();
+        let mut candidates = target_items
+            .into_iter()
+            .flat_map(|items| items.children())
+            .filter(|node| {
+                node.is_element()
+                    && node.tag_name().namespace() == Some(NS)
+                    && node
+                        .attribute("name")
+                        .is_some_and(|value| value.to_lowercase() == key)
+            });
+        let neighbor = candidates.next().ok_or_else(|| {
+            error(
                 "after",
                 "after must be a direct child of the destination ChildItems",
+            )
+        })?;
+        if candidates.next().is_some() {
+            return Err(conflict(
+                "after",
+                format!("form sibling {name:?} is ambiguous"),
             ));
         }
-    }
+        if neighbor == source {
+            return Err(error("after", "after cannot name the element being moved"));
+        }
+        Some(neighbor)
+    } else {
+        None
+    };
     validate_placement(source, destination)?;
     if target_items == Some(source_items) {
         let previous = source.prev_siblings().skip(1).find(Node::is_element);

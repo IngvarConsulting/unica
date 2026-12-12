@@ -6,9 +6,7 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use unica_address::address::NodeKind;
 use unica_address::source_target::MetadataAddress;
-use unica_forms::facts::{
-    FormInfoData, FormInfoElement, FormSupportDetails, FormSupportRuleReason,
-};
+use unica_forms::facts::{FormInfoData, FormSupportDetails, FormSupportRuleReason};
 use unica_forms_designer::codec::parse_form_info_xml;
 use unica_metadata::support_state::ObjectSupportState;
 use unica_metadata::support_state::SupportState;
@@ -19,36 +17,39 @@ use unica_source_contract::SourceSetKind;
 pub(in crate::infrastructure) fn form_payload_value(
     data: &FormInfoData,
 ) -> Result<Value, ViewError> {
-    let mut payload = serde_json::to_value(data).map_err(|error| {
+    let serialization_failure = |error| {
         ViewError::new(
             RefusalCode::ProviderUnavailable,
             format!("form payload serialization failed: {error}"),
         )
-    })?;
+    };
+    let mut payload = serde_json::to_value(data).map_err(serialization_failure)?;
     if let Some(kinds) = &data.known_empty_branches {
         attach_empty_branches(&mut payload, kinds);
-        if let Some(items) = payload["elements"].as_array_mut() {
-            for (value, item) in items.iter_mut().zip(&data.elements) {
-                attach_item_branches(value, item);
-            }
-        }
         if let Some(attributes) = payload["attributes"].as_array_mut() {
             for (value, attribute) in attributes.iter_mut().zip(&data.attributes) {
-                attach_empty_branches(value, &attribute.known_empty_branches);
+                if attribute.known_empty_columns {
+                    attach_empty_branches(value, &[NodeKind::Column]);
+                }
+                if let Some(groups) = value
+                    .get_mut("additionalColumns")
+                    .and_then(Value::as_array_mut)
+                {
+                    for (group, facts) in groups.iter_mut().zip(&attribute.additional_columns) {
+                        if facts.known_empty_columns {
+                            attach_empty_branches(group, &[NodeKind::Column]);
+                        }
+                    }
+                }
             }
         }
     }
     payload["runtimeProperties"] = json!(&data.runtime_properties);
-    Ok(payload)
-}
-
-fn attach_item_branches(value: &mut Value, item: &FormInfoElement) {
-    attach_empty_branches(value, &item.known_empty_branches);
-    if let Some(children) = value["children"].as_array_mut() {
-        for (value, item) in children.iter_mut().zip(&item.children) {
-            attach_item_branches(value, item);
-        }
+    if !data.command_composition.is_empty() {
+        payload["commandComposition"] =
+            serde_json::to_value(&data.command_composition).map_err(serialization_failure)?;
     }
+    Ok(payload)
 }
 
 fn attach_empty_branches(value: &mut Value, kinds: &[NodeKind]) {

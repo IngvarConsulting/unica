@@ -9,6 +9,8 @@ pub(crate) mod form_resource;
 pub(crate) mod metadata;
 
 use crate::domain::apply::ApplyRequest;
+use crate::infrastructure::git_removal::{GitReferences, GitRemovalFence, GitRemovalProposal};
+use crate::infrastructure::git_source_snapshot::GitSourceSnapshot;
 use unica_operations::OperationDescriptor;
 use unica_operations::OperationFamily;
 use unica_source_contract::proposal::{
@@ -16,7 +18,7 @@ use unica_source_contract::proposal::{
     ReadOnlyMode, SupportLock, SupportLockKind,
 };
 use unica_source_contract::proposal::{
-    reconcile_effects, IndexedPlanOperation, ProvisionalApplyEffect,
+    reconcile_effects, ApplyProposal, IndexedPlanOperation, ProvisionalApplyEffect,
 };
 use unica_source_contract::SourceSetKind;
 use unica_workspace::actor::{ApplyAdmission, ProviderRootBinding};
@@ -61,7 +63,7 @@ fn raised_compatibility_mode(
 fn refuse_targets_outside_writable_profile(
     request: &ApplyRequest,
     binding: &ProviderRootBinding,
-    staged: &mut ApplyStagedState,
+    staged: &mut ApplyProposal<'_>,
 ) -> Result<(), ApplyPlanError> {
     if binding.source_kind().is_external() {
         // An external owner need not be named like its file. The staged
@@ -263,7 +265,7 @@ fn refuse_targets_on_locked_vendor_objects(
     request: &ApplyRequest,
     binding: &ProviderRootBinding,
     admission: &ApplyAdmission,
-    staged: &mut ApplyStagedState,
+    staged: &mut ApplyProposal<'_>,
 ) -> Result<Vec<GateWarning>, ApplyPlanError> {
     let policy = admission.support_policy_mode();
     let mut warnings = Vec::new();
@@ -273,7 +275,7 @@ fn refuse_targets_on_locked_vendor_objects(
             target.removes,
             policy,
             binding.source_kind(),
-            &mut staged.proposal(),
+            staged,
         )? {
             warning.operation_indices = target.operation_indices;
             warnings.push(warning);
@@ -1309,6 +1311,20 @@ impl ParsedApplyOperation {
     fn same_family(&self, other: &Self) -> bool {
         std::mem::discriminant(self) == std::mem::discriminant(other)
     }
+
+    fn removal_target(
+        &self,
+    ) -> Option<(&'static unica_source_designer::layout::MetadataLayout, &str)> {
+        let Self::Metadata(operation) = self else {
+            return None;
+        };
+        match &operation.operation().kind {
+            unica_metadata_designer::decode::MetadataPlanKind::Remove { layout, name, .. } => {
+                Some((*layout, name))
+            }
+            _ => None,
+        }
+    }
 }
 
 fn batch_effects_as_provisional(
@@ -1766,7 +1782,7 @@ pub(crate) fn staged_form_item_role(
 ) -> Option<unica_forms::FormItemRole> {
     use unica_address::address::NodeKind;
     let segments = item.segments();
-    if segments.len() < 3
+    if segments.len() != 3
         || segments[1].kind() != NodeKind::Form
         || !segments[2..]
             .iter()
@@ -1784,8 +1800,10 @@ pub(crate) fn staged_form_item_role(
         .iter()
         .filter_map(|segment| segment.name().map(str::to_string))
         .collect::<Vec<_>>();
-    unica_forms_designer::planner::form_item_at(&items, &chain)
-        .map(|element| unica_forms::FormItemRole::from_tag(&element.tag))
+    unica_forms::facts::find_form_item(&items, chain.first()?)
+        .ok()
+        .flatten()
+        .map(|(element, _)| unica_forms::FormItemRole::from_tag(&element.tag))
 }
 
 /// Form facts for the same admission predicate used by the published dictionary.
@@ -2009,7 +2027,12 @@ pub fn staged_node_existence(
                 .iter()
                 .filter_map(|segment| segment.name().map(str::to_string))
                 .collect::<Vec<_>>();
-            Some(unica_forms_designer::planner::form_item_at(&items, &chain).is_some())
+            if chain.len() != 1 {
+                return None;
+            }
+            unica_forms::facts::find_form_item(&items, &chain[0])
+                .ok()
+                .map(|item| item.is_some())
         }
         _ => None,
     }
@@ -2029,6 +2052,7 @@ pub fn plan_hidden_v13_apply(
             support: Vec::new(),
             remove_support: false,
         },
+        None,
         None,
     )
 }
@@ -2060,6 +2084,7 @@ pub fn plan_hidden_v13_apply_with_person_chosen_support(
             support: vec![change],
             remove_support: false,
         },
+        None,
         None,
     )
 }
@@ -2093,8 +2118,16 @@ pub fn plan_hidden_v13_apply_with_person_choices(
     admission: &ApplyAdmission,
     chosen: PersonChosenChanges<'_>,
     observe_removal_scan: Option<&dyn Fn(usize, usize)>,
+    cache: Option<&crate::infrastructure::v13_large_configuration::RegistrationCache>,
 ) -> Result<(ApplyStagedState, PlannedApplyEffects), ApplyPlanError> {
-    plan_apply(request, binding, admission, chosen, observe_removal_scan)
+    plan_apply(
+        request,
+        binding,
+        admission,
+        chosen,
+        observe_removal_scan,
+        cache,
+    )
 }
 
 fn plan_apply(
@@ -2103,6 +2136,7 @@ fn plan_apply(
     admission: &ApplyAdmission,
     chosen: PersonChosenChanges<'_>,
     observe_removal_scan: Option<&dyn Fn(usize, usize)>,
+    cache: Option<&crate::infrastructure::v13_large_configuration::RegistrationCache>,
 ) -> Result<(ApplyStagedState, PlannedApplyEffects), ApplyPlanError> {
     let PersonChosenChanges {
         mode_raise,
@@ -2143,11 +2177,32 @@ fn plan_apply(
     let mut staged = admission
         .staged_state()
         .map_err(|error| ApplyPlanError::staging(error, "ops"))?;
+    let (deadline, cancellation) = staged.provider_context();
+    let stage_error = |error| ApplyPlanError::staging(error, "object.remove");
+    let snapshot = if parsed
+        .iter()
+        .any(|operation| operation.removal_target().is_some())
+    {
+        GitSourceSnapshot::capture(binding, &cancellation, deadline).map_err(|error| {
+            ApplyPlanError::new(ApplyPlanErrorKind::ProviderUnavailable, error.to_string())
+                .at_path("object.remove")
+        })?
+    } else {
+        None
+    };
     // A set older than the oldest editable compatibility mode is read-only.
+    // Mixed requests keep the working-file admission for their ordinary edits.
+    let mut git_gate;
+    let mut gate_source = if let Some(snapshot) = snapshot.as_ref().filter(|_| parsed.len() == 1) {
+        git_gate = GitRemovalProposal::new(&mut staged, snapshot, deadline, &cancellation);
+        git_gate.proposal()
+    } else {
+        staged.proposal()
+    };
     let configuration = if binding.source_kind().is_external() {
         None
     } else {
-        staged
+        gate_source
             .read(std::path::Path::new("Configuration.xml"))
             .map_err(|error| ApplyPlanError::staging(error, request.at().to_string()))?
     };
@@ -2181,7 +2236,7 @@ fn plan_apply(
             .at_path(request.at().to_string()))
         }
     }
-    refuse_targets_outside_writable_profile(request, binding, &mut staged)?;
+    refuse_targets_outside_writable_profile(request, binding, &mut gate_source)?;
     if request.ops().len() > 1
         && request.ops().iter().any(|op| {
             op.name() == unica_metadata::apply_operations::MetadataOperation::ObjectRename.name()
@@ -2193,7 +2248,8 @@ fn plan_apply(
         )
         .at_path("ops"));
     }
-    let gate = refuse_targets_on_locked_vendor_objects(request, binding, admission, &mut staged);
+    let gate =
+        refuse_targets_on_locked_vendor_objects(request, binding, admission, &mut gate_source);
     let gate = match gate {
         // The person takes the configuration off support: its unreadable
         // marker no longer stands in the way.
@@ -2256,7 +2312,7 @@ fn plan_apply(
             raise.request,
             binding,
             admission,
-            &mut staged,
+            &mut staged.proposal(),
         ) {
             Ok(warnings) => support_warning.extend(warnings),
             Err(error)
@@ -2287,7 +2343,12 @@ fn plan_apply(
         if !locks_on_targets(request, binding, admission, &mut staged)?.contains(lock) {
             // The answer does not lift a lock the gate shows: the gate's own
             // refusal stands, and without one the support changed.
-            refuse_targets_on_locked_vendor_objects(request, binding, admission, &mut staged)?;
+            refuse_targets_on_locked_vendor_objects(
+                request,
+                binding,
+                admission,
+                &mut staged.proposal(),
+            )?;
             return Err(ApplyPlanError::new(
                 ApplyPlanErrorKind::InvalidState,
                 "the vendor support state changed after the person's answer; repeat the apply to be asked again",
@@ -2333,7 +2394,7 @@ fn plan_apply(
             request,
             binding,
             admission,
-            &mut staged,
+            &mut staged.proposal(),
         )?);
     }
     let code_type_plan = unica_metadata_designer::planner::PredefinedCodeTypePlan::from_operations(
@@ -2352,11 +2413,21 @@ fn plan_apply(
         if let ParsedApplyOperation::Unsupported(index) = &parsed[cursor] {
             return Err(hidden_apply_family_unimplemented(*index));
         }
-        let end = parsed[cursor..]
-            .iter()
-            .take_while(|operation| operation.same_family(&parsed[cursor]))
-            .count()
-            + cursor;
+        let git_removal = snapshot.as_ref().zip(parsed[cursor].removal_target());
+        // Give just the removal the Git view, then continue on the same
+        // transaction and in the original operation order.
+        let end = if git_removal.is_some() {
+            cursor + 1
+        } else {
+            parsed[cursor..]
+                .iter()
+                .take_while(|operation| {
+                    operation.same_family(&parsed[cursor])
+                        && (snapshot.is_none() || operation.removal_target().is_none())
+                })
+                .count()
+                + cursor
+        };
         match &parsed[cursor] {
             ParsedApplyOperation::Borrow(_) => {
                 for operation in &parsed[cursor..end] {
@@ -2459,14 +2530,53 @@ fn plan_apply(
                 };
                 let source = crate::infrastructure::native_operations::meta::template_source::MetadataPlanningReadAdapter::new(&authority)
                     .with_removal_scan_observer(observe_removal_scan);
-                let planned = unica_metadata_designer::planner::plan_metadata_batch(
-                    &source,
-                    crate::infrastructure::native_operations::meta::template_seed_emitters(),
-                    &mut staged.proposal(),
-                    &authority,
-                    &operations,
-                    &code_type_plan,
-                )?;
+                let planned = if let Some((snapshot, (layout, name))) = git_removal {
+                    unica_source_designer::registration::require_untouched_staged_state(
+                        &staged.proposal(),
+                        "object.remove",
+                        &format!("ops[{}].args.at", operations[0].index()),
+                    )?;
+                    let local_index = GitReferences::default();
+                    let index = cache.map_or(&local_index, |cache| &cache.git_references);
+                    let candidates = index
+                        .candidates(
+                            snapshot,
+                            layout,
+                            name,
+                            &cancellation,
+                            deadline,
+                            observe_removal_scan,
+                        )
+                        .map_err(stage_error)?;
+                    let source = source.with_removal_candidates(Some(candidates.clone()));
+                    let mut proposal =
+                        GitRemovalProposal::new(&mut staged, snapshot, deadline, &cancellation);
+                    proposal.preload(&candidates).map_err(stage_error)?;
+                    let planned = unica_metadata_designer::planner::plan_metadata_batch(
+                        &source,
+                        crate::infrastructure::native_operations::meta::template_seed_emitters(),
+                        &mut proposal.proposal(),
+                        &authority,
+                        &operations,
+                        &code_type_plan,
+                    )?;
+                    let conflicts = proposal.into_conflicts();
+                    staged
+                        .bind_reference_projection(std::sync::Arc::new(GitRemovalFence::new(
+                            binding, snapshot, conflicts,
+                        )))
+                        .map_err(stage_error)?;
+                    planned
+                } else {
+                    unica_metadata_designer::planner::plan_metadata_batch(
+                        &source,
+                        crate::infrastructure::native_operations::meta::template_seed_emitters(),
+                        &mut staged.proposal(),
+                        &authority,
+                        &operations,
+                        &code_type_plan,
+                    )?
+                };
                 provisional.extend(planned);
             }
             ParsedApplyOperation::FormResource(_) => {

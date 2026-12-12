@@ -56,7 +56,7 @@
     {
       "tool": "unica.apply",
       "args": {
-        "at": "main:Catalog.Валюты.Form.ФормаСписка.Item.List.Item.ListCommandBar",
+        "at": "main:Catalog.Валюты.Form.ФормаСписка.Item.ListCommandBar",
         "ops": [
           {
             "op": "item.add",

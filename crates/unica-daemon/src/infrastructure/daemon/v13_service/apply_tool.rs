@@ -156,6 +156,15 @@ impl CanonicalV13ReadService {
             )
         };
         let form_observation = |item: &QualifiedAddress| {
+            // Roles of previously edited members are checked against the proposal.
+            if request.ops().len() > 1
+                && item
+                    .segments()
+                    .iter()
+                    .any(|part| part.kind() == unica_address::address::NodeKind::Item)
+            {
+                return None;
+            }
             crate::infrastructure::native_operations::apply_families::staged_form_observation(
                 &admission, &binding, item,
             )
@@ -179,7 +188,7 @@ impl CanonicalV13ReadService {
         {
             return with_unknown_argument_contract(*refusal, &request, traits);
         }
-        let extension_update = match request.extension_update() {
+        let handler = match unica_coder::composition::apply_handler::select(&request) {
             Ok(update) => update,
             Err(error) => {
                 return with_unknown_argument_contract(
@@ -243,32 +252,33 @@ impl CanonicalV13ReadService {
                     (staged, effects)
                 });
             }
-            if let Some(update) = &extension_update {
-                break super::super::v13_extension_update::plan(
-                    &request,
-                    update,
-                    invocation.workspace_context(),
-                    &binding,
-                    &mut admission,
-                    cancellation,
-                    &|mode, installed_mode, package| {
-                        if package {
-                            support_choice::extension_package_mode_raise_chosen(
-                                mode,
-                                &source_set,
-                                installed_mode,
-                                invocation.arguments(),
-                            )
-                        } else {
-                            support_choice::mode_raise_chosen(
-                                mode,
-                                &source_set,
-                                invocation.arguments(),
-                            )
-                        }
-                    },
-                )
-                .map(|(staged, effects, details)| {
+            if let Some(planned) = handler.plan(
+                &request,
+                &binding,
+                &mut admission,
+                &|mode, installed_mode, package| {
+                    if package {
+                        support_choice::extension_package_mode_raise_chosen(
+                            mode,
+                            &source_set,
+                            installed_mode,
+                            invocation.arguments(),
+                        )
+                    } else {
+                        support_choice::mode_raise_chosen(mode, &source_set, invocation.arguments())
+                    }
+                },
+                &|admission, input, profile| {
+                    super::super::v13_extension_import::prepare_package(
+                        invocation.workspace_context(),
+                        admission,
+                        input,
+                        profile,
+                        cancellation,
+                    )
+                },
+            ) {
+                break planned.map(|(staged, effects, details)| {
                     extension_update_details = Some(details);
                     (staged, effects)
                 });
@@ -276,6 +286,14 @@ impl CanonicalV13ReadService {
             if let Some(creation) = &creation {
                 break families::plan_source_creation(creation, &admission);
             }
+            let cache = if request.ops().iter().any(|op| op.name() == "object.remove") {
+                match invocation.apply_source_artifacts(&binding) {
+                    Ok(cache) => Some(cache),
+                    Err(message) => return error_result(None, RefusalCode::InvalidState, message),
+                }
+            } else {
+                None
+            };
             let planned = families::plan_hidden_v13_apply_with_person_choices(
                 &request,
                 &binding,
@@ -294,6 +312,7 @@ impl CanonicalV13ReadService {
                     remove_support,
                 },
                 observe_removal_scan,
+                cache.as_deref(),
             );
             let Err(error) = &planned else {
                 break planned;
@@ -375,14 +394,13 @@ impl CanonicalV13ReadService {
                 // The question carries the answers the person already gave
                 // about this call, so the plan comes out once, with all of them.
                 let choice = match (error.read_only_mode(), error.support_lock()) {
-                    (Some(read_only), _)
-                        if extension_update.is_some()
-                            && error.path() == Some(super::super::v13_extension_update::INPUT) =>
-                    {
+                    (Some(read_only), _) if handler.is_package_mode_refusal(&error) => {
                         Some(support_choice::extension_package_mode_choice(
                             read_only,
                             &source_set,
-                            super::super::v13_extension_update::installed_mode_in_refusal(&error),
+                            unica_coder::composition::apply_handler::installed_mode_in_refusal(
+                                &error,
+                            ),
                             invocation.arguments(),
                         ))
                     }

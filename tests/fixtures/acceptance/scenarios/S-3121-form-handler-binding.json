@@ -83,7 +83,7 @@
               "state": "implemented"
             },
             {
-              "at": "main:Catalog.Команды.Form.ФормаСписка.Item.Goods.Item.Quantity.Event.OnChange",
+              "at": "main:Catalog.Команды.Form.ФормаСписка.Item.Quantity.Event.OnChange",
               "kind": "Event",
               "title": "OnChange",
               "state": "implemented"
@@ -134,7 +134,7 @@
       "assertions": [
         {
           "pointer": "/data/at",
-          "eq": "main:Catalog.Команды.Form.ФормаСписка.Item.Goods.Item.Quantity.Event.OnChange"
+          "eq": "main:Catalog.Команды.Form.ФормаСписка.Item.Quantity.Event.OnChange"
         },
         {
           "pointer": "/data/props/state",
