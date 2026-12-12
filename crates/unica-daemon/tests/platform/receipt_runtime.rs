@@ -3439,6 +3439,15 @@ fn materialize_startup_task_bound_at(
             request_scope_hash("workspace-a").expect("request scope"),
         ),
     );
+    materialize_startup_task_bound_for_key(runtime, key, phase, true)
+}
+
+fn materialize_startup_task_bound_for_key(
+    runtime: &V5ReceiptRuntime,
+    key: ReceiptKey,
+    phase: AttemptPhase,
+    complete_receipt: bool,
+) -> (ReceiptKey, V5StoredInvocationRecord, TaskBoundReceipt) {
     let deadline = Instant::now() + TEST_STEP;
     let reserved = receipt_actor_for_fixture(runtime)
         .reserve(
@@ -3482,9 +3491,18 @@ fn materialize_startup_task_bound_at(
         runtime.hooks().as_ref(),
     )
     .unwrap_or_else(|failure| panic!("materialize startup TaskBound: {}", failure.error()));
-    let task_bound = receipt_actor_for_fixture(runtime)
-        .complete_bound_task_handoff(key.clone(), handoff.record_version(), task_bound, deadline)
-        .expect("complete startup TaskBound ownership");
+    let task_bound = if complete_receipt {
+        receipt_actor_for_fixture(runtime)
+            .complete_bound_task_handoff(
+                key.clone(),
+                handoff.record_version(),
+                task_bound,
+                deadline,
+            )
+            .expect("complete startup TaskBound ownership")
+    } else {
+        task_bound
+    };
     (key, record, task_bound)
 }
 
@@ -3581,6 +3599,338 @@ fn concurrent_terminal_retirement_is_idempotent() {
         outcomes.iter().all(Result::is_ok),
         "ordinary concurrent retirement produced a fail-stop failure"
     );
+}
+
+/// rule: INV.APP.DAEMON-TASK-RECOVERY
+#[test]
+fn startup_isolates_one_bound_task_and_recovers_its_neighbor() {
+    use unica_execution::receipt_runtime::ports::DecodedSubmit;
+
+    for (damage, complete_receipt) in [
+        (b"{truncated".to_vec(), true),
+        (
+            vec![b' '; unica_execution_contract::result_size::MAX_TASK_RECORD_BYTES + 1],
+            false,
+        ),
+    ] {
+        let root = tempfile::tempdir().expect("temporary state root");
+        let state_root = std::fs::canonicalize(root.path()).expect("physical state root");
+        let (_workspace, source) = catalog_workspace();
+        let identity = CoreIdentity::production_v5();
+        let state = DaemonStateDirectory::open(&state_root, &identity).unwrap();
+        let clock = Arc::new(ManualEpochClock::new(1_000));
+        let service = Arc::new(CountingService::default());
+        let config = DaemonServerConfig::new(
+            state_root.clone(),
+            identity.clone(),
+            Duration::from_millis(50),
+        )
+        .with_v5_epoch_clock_for_test(clock.clone())
+        .with_invocation_service(service.clone());
+        let decode = |invocation| {
+            let frame =
+                serde_json::to_vec(&V5ClientRequest::SubmitInvocation { invocation }).unwrap();
+            unica_daemon_protocol::protocol_v5::DecodedSubmitAdapter::new(
+                decode_v5_request_frame(frame).unwrap(),
+                identity.clone(),
+            )
+        };
+        let request = view_catalog_request(TaskId::new(), &source);
+        let key = decode(request.clone())
+            .into_strict_submit(identity.digest())
+            .unwrap()
+            .receipt_key()
+            .clone();
+        let runtime = V5ReceiptRuntime::open(&state, &config.receipt_runtime_config()).unwrap();
+        let (damaged, record, bound) = materialize_startup_task_bound_for_key(
+            &runtime,
+            key,
+            AttemptPhase::Begun,
+            complete_receipt,
+        );
+        if complete_receipt {
+            start_bound_task_for_fixture(&runtime, &bound, record, Instant::now() + TEST_STEP)
+                .unwrap_or_else(|failure| {
+                    panic!("start exact Task before restart: {}", failure.error())
+                });
+        }
+        let link = retirement_link(&runtime, damaged.reserved_task_id()).unwrap();
+        let stored_receipt = receipt_actor_for_fixture(&runtime)
+            .recover(damaged.clone(), Instant::now() + TEST_STEP);
+        let (neighbor, _, _) =
+            materialize_startup_task_bound(&runtime, &identity, AttemptPhase::NotBegun);
+        let record_path = state
+            .path()
+            .join("tasks")
+            .join(format!("{}.json", damaged.reserved_task_id()));
+        drop(runtime);
+        std::fs::write(&record_path, &damage).unwrap();
+        let recovered_at = 2_000;
+        clock.set(recovered_at);
+
+        let reopened = Arc::new(
+            V5ReceiptRuntime::open(&state, &config.receipt_runtime_config())
+                .expect("one unreadable Task must not refuse its neighbors"),
+        );
+        let deadline = Instant::now() + TEST_STEP;
+        let foreign = view_catalog_request(damaged.reserved_task_id(), &source);
+        let foreign_key = decode(foreign.clone())
+            .into_strict_submit(identity.digest())
+            .unwrap()
+            .receipt_key()
+            .clone();
+        assert_ne!(damaged, foreign_key);
+        let unrelated_digest = canonical_failed_terminal(V5SafeFailureReason::Interrupted)
+            .unwrap()
+            .digest()
+            .clone();
+        for failure in [
+            reopened
+                .recover_invocation(foreign_key.clone(), recovered_at, deadline)
+                .err(),
+            reopened
+                .cancel_invocation(foreign_key.clone(), recovered_at, deadline)
+                .err(),
+            reopened
+                .acknowledge_invocation(
+                    foreign_key,
+                    unrelated_digest.clone(),
+                    recovered_at,
+                    deadline,
+                )
+                .err(),
+            reopened
+                .submit_invocation(
+                    decode(foreign),
+                    recovered_at,
+                    deadline,
+                    reopened.capture_submit_deadline(7_000),
+                )
+                .err(),
+        ] {
+            assert_eq!(
+                failure,
+                Some(ReceiptLedgerError::InvocationIdentityMismatch)
+            );
+        }
+        let unavailable = reopened
+            .resolve_task(damaged.reserved_task_id(), deadline)
+            .unwrap_err();
+        let expected = if complete_receipt {
+            ReceiptLedgerError::TaskRecordCorrupt
+        } else {
+            ReceiptLedgerError::RecordTooLarge
+        };
+        assert_eq!(unavailable, expected);
+        assert_eq!(
+            daemon_error_code(&unavailable),
+            V5DaemonErrorCode::StoreFailed
+        );
+        assert!(!unavailable.requires_reopen());
+        assert_eq!(
+            reopened
+                .recover_invocation(damaged.clone(), recovered_at, deadline)
+                .err(),
+            Some(unavailable.clone())
+        );
+        assert_eq!(
+            reopened
+                .cancel_task(damaged.reserved_task_id(), deadline)
+                .err(),
+            Some(unavailable.clone())
+        );
+        assert_eq!(
+            reopened
+                .acknowledge_invocation(damaged.clone(), unrelated_digest, recovered_at, deadline)
+                .err(),
+            Some(unavailable.clone())
+        );
+        assert_eq!(
+            reopened
+                .submit_invocation(
+                    decode(request),
+                    recovered_at,
+                    deadline,
+                    reopened.capture_submit_deadline(7_000),
+                )
+                .err(),
+            Some(unavailable)
+        );
+        assert!(!reopened.restart_required());
+        assert_eq!(service.prepares.load(Ordering::SeqCst), 0);
+        assert_eq!(service.executions.load(Ordering::SeqCst), 0);
+        assert!(matches!(
+            reopened
+                .resolve_task(neighbor.reserved_task_id(), deadline)
+                .unwrap(),
+            V5DaemonTaskSnapshot::Failed {
+                reason: V5SafeFailureReason::Interrupted,
+                ..
+            }
+        ));
+        assert_eq!(
+            retirement_link(&reopened, damaged.reserved_task_id()),
+            Some(link)
+        );
+        assert_eq!(
+            receipt_actor_for_fixture(&reopened).recover(damaged, deadline),
+            stored_receipt
+        );
+        assert_eq!(std::fs::read(&record_path).unwrap(), damage);
+        let healthy_request = view_catalog_request(TaskId::new(), &source);
+        reopened
+            .submit_invocation(
+                decode(healthy_request),
+                recovered_at,
+                deadline,
+                reopened.capture_submit_deadline(7_000),
+            )
+            .unwrap_or_else(|error| panic!("healthy Task is still admitted: {error}"));
+        reopened.join_task_executions();
+        assert_eq!(service.prepares.load(Ordering::SeqCst), 1);
+        assert_eq!(service.executions.load(Ordering::SeqCst), 1);
+
+        let neighbor_path = state
+            .path()
+            .join("tasks")
+            .join(format!("{}.json", neighbor.reserved_task_id()));
+        std::fs::write(neighbor_path, b"{new damage").unwrap();
+        assert_eq!(
+            reopened
+                .resolve_task(neighbor.reserved_task_id(), deadline)
+                .unwrap_err(),
+            ReceiptLedgerError::StoreUnavailable
+        );
+        assert!(reopened.restart_required());
+    }
+}
+
+/// rule: INV.APP.DAEMON-TASK-RECOVERY
+#[test]
+fn startup_refuses_isolated_task_with_a_conflicting_receipt() {
+    let root = tempfile::tempdir().expect("temporary state root");
+    let state_root = std::fs::canonicalize(root.path()).expect("physical state root");
+    let identity = CoreIdentity::production_v5();
+    let state = DaemonStateDirectory::open(&state_root, &identity).unwrap();
+    let config = DaemonServerConfig::new(state_root, identity.clone(), Duration::from_millis(50));
+    let runtime = V5ReceiptRuntime::open(&state, &config.receipt_runtime_config()).unwrap();
+    let (key, _, _) = materialize_startup_task_bound(&runtime, &identity, AttemptPhase::NotBegun);
+    let foreign = ReceiptKey::new(
+        InvocationId::new(),
+        key.reserved_task_id(),
+        RequestIdentity::new(
+            identity.digest().clone(),
+            key.tool(),
+            key.normalized_arguments_hash().clone(),
+            request_scope_hash("workspace-a").expect("request scope"),
+        ),
+    );
+    receipt_actor_for_fixture(&runtime)
+        .reserve(
+            foreign,
+            OriginalCutoffDescriptor::new(1_000, 7_000).unwrap(),
+            Instant::now() + TEST_STEP,
+        )
+        .expect("seed a receipt with the same Task ID as another lifecycle key");
+    let record_path = state
+        .path()
+        .join("tasks")
+        .join(format!("{}.json", key.reserved_task_id()));
+    drop(runtime);
+    std::fs::write(&record_path, b"{truncated").unwrap();
+
+    let Err(error) = V5ReceiptRuntime::open(&state, &config.receipt_runtime_config()) else {
+        panic!("receipt and lifecycle owners disagree on an isolated Task");
+    };
+    assert!(
+        error.contains("lifecycle link contradicts its receipt identity"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(&record_path).unwrap(), b"{truncated");
+}
+
+/// rule: INV.APP.DAEMON-TASK-RECOVERY
+#[test]
+fn startup_refuses_isolated_task_when_a_saved_terminal_disagrees_with_its_link() {
+    let root = tempfile::tempdir().expect("temporary state root");
+    let state_root = std::fs::canonicalize(root.path()).expect("physical state root");
+    let identity = CoreIdentity::production_v5();
+    let state = DaemonStateDirectory::open(&state_root, &identity).unwrap();
+    let clock = Arc::new(ManualEpochClock::new(1_000));
+    let config = DaemonServerConfig::new(state_root, identity.clone(), Duration::from_millis(50))
+        .with_v5_epoch_clock_for_test(clock.clone());
+    let runtime = V5ReceiptRuntime::open(&state, &config.receipt_runtime_config()).unwrap();
+    let key = ReceiptKey::new(
+        InvocationId::new(),
+        TaskId::new(),
+        RequestIdentity::new(
+            identity.digest().clone(),
+            V5ToolIdentity::View,
+            normalized_arguments_hash(&serde_json::Map::new()),
+            request_scope_hash("workspace-a").expect("request scope"),
+        ),
+    );
+    let (key, record, bound) =
+        materialize_startup_task_bound_for_key(&runtime, key, AttemptPhase::Begun, false);
+    let deadline = Instant::now() + TEST_STEP;
+    let (working, working_bound) = start_bound_task_for_fixture(&runtime, &bound, record, deadline)
+        .unwrap_or_else(|failure| panic!("start exact Task before restart: {}", failure.error()));
+    let ReceiptState::TaskHandoffActorBound(handoff) = receipt_actor_for_fixture(&runtime)
+        .recover(key.clone(), deadline)
+        .expect("receipt still owns the handoff")
+    else {
+        panic!("receipt must have a bound handoff");
+    };
+
+    let terminal_epoch_ms = 1_100;
+    clock.set(terminal_epoch_ms);
+    let saved = canonical_failed_terminal(V5SafeFailureReason::OutcomeUncertain).unwrap();
+    let certificate = canonical_staged_transfer_certificate(
+        handoff.key(),
+        handoff.key_digest(),
+        handoff.link(),
+        terminal_epoch_ms,
+        &saved,
+    )
+    .unwrap();
+    receipt_actor_for_fixture(&runtime)
+        .stage_bound_task_handoff_terminal(
+            key.clone(),
+            handoff.record_version(),
+            terminal_epoch_ms,
+            saved,
+            certificate,
+            deadline,
+        )
+        .unwrap();
+    let different_terminal =
+        canonical_failed_terminal(V5SafeFailureReason::InvocationFailed).unwrap();
+    publish_bound_task_terminal_for_fixture(
+        &runtime,
+        &working_bound,
+        &working,
+        &different_terminal,
+        terminal_epoch_ms,
+        deadline,
+        runtime.hooks().as_ref(),
+    )
+    .unwrap_or_else(|failure| panic!("seed conflicting terminal link: {}", failure.error()));
+
+    let record_path = state
+        .path()
+        .join("tasks")
+        .join(format!("{}.json", key.reserved_task_id()));
+    drop(runtime);
+    std::fs::write(&record_path, b"{truncated").unwrap();
+
+    let Err(error) = V5ReceiptRuntime::open(&state, &config.receipt_runtime_config()) else {
+        panic!("receipt and lifecycle terminal disagree for an isolated Task");
+    };
+    assert!(
+        error.contains("lifecycle link contradicts its receipt state"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(&record_path).unwrap(), b"{truncated");
 }
 
 #[test]

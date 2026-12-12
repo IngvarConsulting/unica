@@ -1,0 +1,30 @@
+{
+  "id": "S-641-git-byte-preserving-text",
+  "issue": 641,
+  "area": "Готовность репозитория",
+  "task": "Признать переносимую Git-политику, сохраняющую байты XML и BSL в выгрузке",
+  "workspace": "tests/fixtures/acceptance/workspace-git-byte-preserving",
+  "wire": [
+    {
+      "tool": "unica.check",
+      "args": {},
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/ready",
+          "eq": true
+        },
+        {
+          "pointer": "/data/repositoryReady",
+          "eq": true
+        },
+        {
+          "pointer": "/data/diagnostics",
+          "eq": []
+        }
+      ]
+    }
+  ]
+}

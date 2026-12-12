@@ -225,6 +225,20 @@ pub enum TaskLifecycleLinkCatalogEntry {
 }
 
 impl TaskLifecycleLinkCatalogEntry {
+    pub(crate) fn key(&self) -> &ReceiptKey {
+        match self {
+            Self::Reservation(reservation) => reservation.key(),
+            Self::Record(record) => record.key(),
+        }
+    }
+
+    pub(crate) fn link(&self) -> &TaskLinkReference {
+        match self {
+            Self::Reservation(reservation) => reservation.link(),
+            Self::Record(record) => record.link(),
+        }
+    }
+
     pub fn key_digest(&self) -> &ReceiptKeyDigest {
         match self {
             Self::Reservation(reservation) => reservation.key_digest(),
@@ -1455,6 +1469,19 @@ impl TaskLifecycleLinkStoreV5 {
         task_id: TaskId,
         deadline: ProviderDeadline,
     ) -> Result<TaskLifecycleLinkRecord, TaskLifecycleLinkStoreError> {
+        match self.read_task_entry(task_id, deadline)? {
+            TaskLifecycleLinkCatalogEntry::Record(record) => Ok(record),
+            TaskLifecycleLinkCatalogEntry::Reservation(_) => {
+                Err(TaskLifecycleLinkStoreError::NotFound { task_id })
+            }
+        }
+    }
+
+    pub(crate) fn read_task_entry(
+        &self,
+        task_id: TaskId,
+        deadline: ProviderDeadline,
+    ) -> Result<TaskLifecycleLinkCatalogEntry, TaskLifecycleLinkStoreError> {
         let writer = self.lock_writer(deadline)?;
         self.verify_root_authority()?;
         let key_digest = writer
@@ -1462,10 +1489,12 @@ impl TaskLifecycleLinkStoreV5 {
             .get(&task_id)
             .ok_or(TaskLifecycleLinkStoreError::NotFound { task_id })?;
         match writer.entries.get(key_digest) {
-            Some(CatalogEntry::Link(record)) => Ok(record.clone()),
-            Some(CatalogEntry::Reservation(_)) => {
-                Err(TaskLifecycleLinkStoreError::NotFound { task_id })
+            Some(CatalogEntry::Link(record)) => {
+                Ok(TaskLifecycleLinkCatalogEntry::Record(record.clone()))
             }
+            Some(CatalogEntry::Reservation(reservation)) => Ok(
+                TaskLifecycleLinkCatalogEntry::Reservation(reservation.clone()),
+            ),
             None => Err(TaskLifecycleLinkStoreError::Corrupt(
                 "Task lifecycle-link task index points to no record",
             )),
