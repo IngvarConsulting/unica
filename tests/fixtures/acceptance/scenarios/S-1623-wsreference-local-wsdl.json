@@ -4,6 +4,12 @@
   "area": "Метаданные",
   "task": "От обнаруженного WSReference прочитать все локальные WSDL/SOAP/XSD декларации, QName, родителей и порядок через страницы, повторить курсор, разрешить файл и проверить отказ записи без изменения исходников.",
   "workspace": "tests/fixtures/acceptance/workspace-wsreference-definition",
+  "journey": {
+    "client": "agent",
+    "request": "Посмотри локальное описание сервиса Client. Как называется сервис и с какой привязкой связан порт Http?",
+    "outcome": "В описании объявлен LocalService, порт Http связан с ApiSoap.",
+    "last": 10
+  },
   "wire": [
     {
       "tool": "unica.view",

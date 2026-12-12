@@ -9,6 +9,16 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "literal"
+        },
+        {
+          "pointer": "/data/matches/0/snippet",
+          "contains": "ВыполнитьЗапрос("
+        }
       ]
     }
   ],

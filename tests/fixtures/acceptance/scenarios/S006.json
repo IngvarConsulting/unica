@@ -9,6 +9,16 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "Document"
+        },
+        {
+          "pointer": "/data/title",
+          "eq": "Акт об уничтожении персональных данных"
+        }
       ]
     }
   ],

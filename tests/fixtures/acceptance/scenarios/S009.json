@@ -9,6 +9,16 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "TabularSection"
+        },
+        {
+          "pointer": "/data/title",
+          "eq": "Представления"
+        }
       ]
     }
   ],

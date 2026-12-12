@@ -7,6 +7,16 @@
       "args": {},
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/ready",
+          "eq": true
+        },
+        {
+          "pointer": "/data/status",
+          "eq": "passed"
+        }
       ]
     }
   ],

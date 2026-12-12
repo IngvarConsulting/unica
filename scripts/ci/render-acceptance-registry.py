@@ -94,11 +94,18 @@ ARGS_TITLES = {
 }
 
 
-def load_corpus() -> dict:
+def load_storage():
     spec = importlib.util.spec_from_file_location("acceptance_corpus", CORPUS_STORAGE)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.load()
+    return module
+
+
+storage = load_storage()
+
+
+def load_corpus() -> dict:
+    return storage.load()
 
 
 def _metadata_source(source: str, *, mask_strings: bool = False) -> str:
@@ -248,8 +255,10 @@ def step_wire(step: dict) -> str:
         parts.append(" ".join(f"`{op}`" for op in ops))
     if step.get("validators"):
         parts.append("валидаторы " + ", ".join(f"`{name}`" for name in step["validators"]))
-    if args.get("dryRun"):
-        parts.append("(превью)")
+    if tool == "apply":
+        parts.append("(применение)" if "executionToken" in args else "(предпросмотр)")
+    elif args.get("dryRun"):
+        parts.append("(предпросмотр)")
     if step.get("form"):
         parts.append("(как форма клиента)")
     return " ".join(parts)
@@ -279,8 +288,8 @@ def scenario_validators(scenario: dict) -> set[str]:
     return validators
 
 
-def is_agent(scenario: dict) -> bool:
-    return scenario.get("profile") == "agent-evaluation" and scenario.get("driver") == "codex"
+def cell(text: str) -> str:
+    return text.replace("|", "\\|").replace("\n", " ")
 
 
 def render(corpus: dict, registry: list[tuple[str, str, str, str]], implemented: set[str], profiles: list[str]) -> str:
@@ -310,41 +319,60 @@ def render(corpus: dict, registry: list[tuple[str, str, str, str]], implemented:
 
     lines: list[str] = []
     out = lines.append
-    out("# Реестр приёмочных сценариев поверхности v0.13")
+    out("# Реестр приёмочных сценариев Unica")
     out("")
     out("<!-- Сгенерировано scripts/ci/render-acceptance-registry.py из корпуса")
     out("     tests/fixtures/acceptance/. Документ не хранится в репозитории:")
     out("     его публикует сборка сайта. -->")
     out("")
-    agents = [s for s in scenarios if is_agent(s)]
+    counts = Counter(storage.kind(s) for s in scenarios)
     manual = sorted((REPO_ROOT / "tests/fixtures/acceptance/designer").glob("*.md"))
-    out(f"В исполняемом корпусе **{len(scenarios)} сценариев** и **{len(steps)} шагов**. "
-        "Ручные сценарии учитываются отдельно. Реестр показывает состав проверок. "
-        "Для вывода о прохождении нужен результат запуска на конкретной версии.")
+    out(f"В корпусе **{len(scenarios)} сценариев** и **{len(steps)} шагов**. "
+        "У каждой записи один основной вид. Для вывода о прохождении нужен результат запуска на конкретной версии.")
     out("")
     out("| Вид проверки | Количество | Что проверяем |")
     out("| --- | --- | --- |")
-    out(f"| Агент | {len(agents)} | Задачу решает Codex. Сверяем ответ, вызовы Unica и состояние проекта. |")
-    out(f"| Дизайнер | {len(manual)} | Вручную выполняем действие в редакторе и проверяем видимый результат. |")
-    out(f"| Технические проверки | {len(scenarios) - len(agents)} | Вызовы, изменения файлов, отказы и границы контрактов. |")
+    notes = {
+        "agent": "Вызовы, которые сделал бы агент по запросу разработчика.",
+        "designer": "Вызовы редактора при действии пользователя.",
+        "technical": "Отдельные контракты, отказы и изменения файлов.",
+        "smoke": "Задача для настоящего Codex и проверка проекта после его работы.",
+        "research": "Эксперименты в отдельном окружении.",
+    }
+    for key, label in storage.KINDS.items():
+        out(f"| {label} | {counts[key]} | {notes[key]} |")
     out("")
-    out("## Агент")
+    out("В CI профиль `source` воспроизводит действия обоих клиентов через собранную Unica. "
+        "Модель и интерфейс не запускаются. Шаги за пределами указанного диапазона проверяют отдельные контракты.")
+    for key in ("agent", "designer"):
+        out("")
+        out("## " + storage.KINDS[key])
+        out("")
+        out("| Сценарий | Запрос или действие | Ожидаемый результат | Шаги |")
+        out("| --- | --- | --- |")
+        for scenario in scenarios:
+            if storage.kind(scenario) == key:
+                route = scenario["journey"]
+                out(f"| `{scenario['id']}` | {cell(route['request'])} | {cell(route['outcome'])} "
+                    f"| {route.get('first', 1)}–{route['last']} |")
     out("")
-    out("Сценарии запускаются локально через `tests/agent_evaluation/`. "
-        "Шаги в каталоге проверяют проект после работы агента. "
-        "Для приёмки нужны также запись действий Codex и независимая оценка ответа.")
+    out("## Ручная проверка перед выпуском")
     out("")
-    for index, scenario in enumerate(agents, 1):
-        out(f"{index}. `{scenario['id']}` — {scenario['task']}")
+    out("Для Codex запустите задачу из `tests/agent_evaluation/`. Сверьте ответ, вызовы и состояние проекта. "
+        "В таблице шагов приведены проверки проекта после работы Codex.")
     out("")
-    out("## Дизайнер")
+    for scenario in scenarios:
+        if storage.kind(scenario) == "smoke":
+            out(f"- `{scenario['id']}` — {scenario['task']}")
+    out("")
+    out(f"Отдельно от JSON-корпуса описаны действия в самом Дизайнере ({len(manual)}).")
     out("")
     for path in manual:
         out(path.read_text(encoding="utf-8").strip())
         out("")
     out("## Технические проверки")
     out("")
-    execution_counts = Counter(s.get("profile", "source") for s in scenarios if not is_agent(s))
+    execution_counts = Counter(s.get("profile", "source") for s in scenarios if storage.kind(s) == "technical")
     out("Количество по профилям — " + ", ".join(
         f"`{name}` — {count}" for name, count in sorted(execution_counts.items())) + ".")
     out("")
@@ -382,10 +410,9 @@ def render(corpus: dict, registry: list[tuple[str, str, str, str]], implemented:
     out("")
     out("## Как предложить сценарий или операцию")
     out("")
-    out("Опишите исходную ситуацию, действие и наблюдаемый результат. "
-        "Ручные сценарии Дизайнера добавляйте в `tests/fixtures/acceptance/designer/` "
-        "отдельными файлами Markdown. Для задачи агента нужны задание для Codex, "
-        "проверка его действий и ответа и исполняемый сценарий проверки проекта.")
+    out("Для задачи клиента заполните `journey` по образцу из README корпуса. "
+        "Укажите запрос или действие, проверяемый результат и шаги клиента. "
+        "Отдельные технические проверки оставьте без `journey`.")
     out("")
     out("### Исполняемый сценарий")
     out("")
@@ -481,7 +508,7 @@ def render(corpus: dict, registry: list[tuple[str, str, str, str]], implemented:
             execution = scenario.get("profile", "source")
             if scenario.get("driver"):
                 execution += "/" + scenario["driver"]
-            kind = "Агент" if is_agent(scenario) else "Техническая"
+            kind = storage.KINDS[storage.kind(scenario)]
             out(f"| {scenario['id']} | {kind} | {task} | `{execution}` | {wire} | {classes} |")
         out("")
     return "\n".join(line.rstrip() for line in lines).rstrip("\n") + "\n"

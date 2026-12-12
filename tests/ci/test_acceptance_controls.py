@@ -296,6 +296,27 @@ class KnownGapTests(FileFixtureTests):
 
 
 class GapPresentationTests(unittest.TestCase):
+    def test_catalog_distinguishes_preview_refusal_and_execution(self):
+        path = Path(__file__).resolve().parents[2] / "scripts/ci/scenario-status.py"
+        spec = importlib.util.spec_from_file_location("status", path)
+        status = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(status)
+        plan = {"tool": "unica.apply", "args": {"ops": []}, "expect": ["ok"]}
+        execute = {**plan, "args": {"executionToken": "$executionToken"}}
+        self.assertEqual(status.scenario_mode({"wire": [plan]}), "plan")
+        self.assertEqual(status.scenario_mode({"wire": [plan, execute]}), "write")
+        self.assertEqual(status.scenario_mode({"wire": [plan, {**execute, "expect": ["refused"]}]}), "reject")
+        mixed = {"wire": [{"tool": "unica.view", "expect": ["ok"]}] * 2 +
+                          [{**plan, "expect": ["refused"]}], "journey": {"last": 2}}
+        self.assertEqual(status.scenario_mode(mixed), "read")
+        cases = json.loads(status.build(status.load_corpus())["scenarios_json"])
+        for case in cases:
+            if case["journey"]:
+                self.assertEqual(case["kind"], case["journey"]["client"])
+                self.assertEqual(case["task"], case["journey"]["request"])
+            elif case["profile"] == "agent-evaluation":
+                self.assertEqual(case["kind"], "smoke")
+
     def test_site_and_registry_preserve_gap_evidence_and_count_steps(self):
         root = Path(__file__).resolve().parents[2]
         modules = []

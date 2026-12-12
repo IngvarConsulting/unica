@@ -95,6 +95,86 @@ def visible_files(directory: Path) -> list[Path]:
     return sorted(path for path in directory.iterdir() if not path.name.startswith("."))
 
 
+KINDS = {
+    "agent": "Агент",
+    "designer": "Дизайнер",
+    "technical": "Техническая проверка",
+    "smoke": "Ручной прогон Codex",
+    "research": "Исследование",
+}
+
+
+def kind(scenario: dict) -> str:
+    profile = scenario.get("profile", "source")
+    if profile == "agent-evaluation":
+        return "smoke"
+    if profile.startswith("research-"):
+        return "research"
+    return scenario.get("journey", {}).get("client", "technical")
+
+
+def journey_steps(scenario: dict) -> list[dict]:
+    """The client path may share a fixture with further contract checks."""
+    route = scenario["journey"]
+    return scenario["wire"][route.get("first", 1) - 1:route["last"]]
+
+
+def validate_journey(scenario: dict) -> None:
+    if "journey" not in scenario:
+        return
+    route = scenario["journey"]
+    label = scenario["id"]
+    if (scenario.get("profile", "source") != "source" or "driver" in scenario
+            or not isinstance(route, dict) or route.get("client") not in ("agent", "designer")
+            or set(route) - {"client", "request", "outcome", "first", "last"}
+            or any(not isinstance(route.get(key), str) or not route[key].strip()
+                   for key in ("request", "outcome"))):
+        raise CorpusError(f"{label}: expected a source client, request and outcome")
+    first, last = route.get("first", 1), route.get("last")
+    if type(first) is not int or type(last) is not int or not 1 <= first < last <= len(scenario["wire"]):
+        raise CorpusError(f"{label}: invalid client step range")
+    steps = journey_steps(scenario)
+    if any(step["expect"] != ["ok"] for step in steps):
+        raise CorpusError(f"{label}: an optional or failed response cannot establish the outcome")
+    if not steps[-1].get("assertions") or not any(
+        a["pointer"].startswith("/data/") and a["pointer"] not in ("/data/at", "/data/mode")
+        and ("eq" in a or "contains" in a or "sameItems" in a) for a in steps[-1]["assertions"]
+    ):
+        raise CorpusError(f"{label}: check the client-visible result on the last step")
+    addresses = set()
+    followed = False
+    published = False
+    preview = False
+    for index, step in enumerate(steps):
+        args = step["args"]
+        if step["tool"] == "unica.apply":
+            mode = "published" if "executionToken" in args else "preview"
+            checks = step.get("assertions", [])
+            if {"pointer": "/data/mode", "eq": mode} not in checks:
+                raise CorpusError(f"{label}: check the apply mode")
+            if "executionToken" in args:
+                if not preview or args != {"executionToken": "$executionToken"}:
+                    raise CorpusError(f"{label}: execute the observed plan")
+                published, preview = True, False
+            else:
+                if {"pointer": "/data/executable", "eq": True} not in checks:
+                    raise CorpusError(f"{label}: require an executable preview")
+                preview = True
+        at = args.get("at")
+        if index and at is not None and route["client"] == "agent" and at not in addresses:
+            raise CorpusError(f"{label}: agent must follow an address from an earlier response")
+        if at in addresses:
+            followed = True
+        for name, capture in step.get("captures", {}).items():
+            field = capture.get("pointer", "").split("/")[-1]
+            if field == "at" or field.endswith("At"):
+                addresses.add("$capture." + name)
+    if not followed and not published:
+        raise CorpusError(f"{label}: no navigation or execution from a client response")
+    if preview or (published and steps[-1]["tool"] not in ("unica.view", "unica.search")):
+        raise CorpusError(f"{label}: read back the result after applying the plan")
+
+
 def load(root: Path = ROOT) -> dict:
     """The whole corpus: the header and scenarios in their defined order."""
     root = Path(root)
@@ -112,6 +192,7 @@ def load(root: Path = ROOT) -> dict:
         scenario = strict_load(path)
         if not isinstance(scenario, dict) or scenario.get("id") != path.stem:
             raise CorpusError(f"{path}: the file holds one scenario whose id is {path.stem!r}")
+        validate_journey(scenario)
         match = LEGACY_ID.fullmatch(path.stem)
         if match is not None:
             if not 1 <= int(match.group(1)) <= LEGACY_LAST:

@@ -1,6 +1,6 @@
 {
   "area": "Код BSL",
-  "task": "Найти мёртвый код: поиск по имени функции, которую никто не зовёт",
+  "task": "Проверить, что по имени НастройкаВыполнена находится только объявление",
   "wire": [
     {
       "tool": "unica.search",
@@ -9,6 +9,20 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "literal"
+        },
+        {
+          "pointer": "/data/matches/0/snippet",
+          "contains": "НастройкаВыполнена("
+        },
+        {
+          "pointer": "/data/matches/1",
+          "absent": true
+        }
       ]
     }
   ],

@@ -1,6 +1,6 @@
 {
   "area": "Поддержка поставщика",
-  "task": "Посмотреть состояние поддержки объекта",
+  "task": "Проверить, разрешено ли редактировать справочник «Валюты» с сохранением поддержки",
   "wire": [
     {
       "tool": "unica.view",
@@ -9,6 +9,24 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "Catalog"
+        },
+        {
+          "pointer": "/data/title",
+          "eq": "Валюты"
+        },
+        {
+          "pointer": "/data/props/support/editable",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/support/reason",
+          "eq": "editableWithSupport"
+        }
       ]
     }
   ],

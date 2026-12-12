@@ -4,6 +4,13 @@
   "area": "Метаданные",
   "workspace": "tests/fixtures/acceptance/workspace-task-addressing",
   "task": "Из Task перейти по возвращённым адресам в отдельные 14 Attribute и 4 AddressingAttribute, сверить четыре имени/типа/измерения и одноимённый обычный реквизит. Проверить Props.type, русский псевдоним и отсутствие props.set; все байты сохраняются. Синтетический пример, не пользовательские исходники.",
+  "journey": {
+    "client": "agent",
+    "request": "По какому измерению назначают исполнителя задачи Approval? Проверь реквизиты адресации.",
+    "outcome": "Реквизит адресации Performer связан с измерением Performer регистра Performers.",
+    "first": 2,
+    "last": 5
+  },
   "wire": [
     {
       "tool": "unica.view",

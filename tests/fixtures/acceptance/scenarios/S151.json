@@ -1,6 +1,6 @@
 {
   "area": "Код BSL",
-  "task": "Поискать в объекте без кода — пустой результат, не ошибка",
+  "task": "Проверить пустую выдачу по отсутствующему тексту",
   "wire": [
     {
       "tool": "unica.search",
@@ -10,6 +10,16 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "literal"
+        },
+        {
+          "pointer": "/data/matches",
+          "eq": []
+        }
       ]
     }
   ],

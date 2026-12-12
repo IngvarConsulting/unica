@@ -4,6 +4,12 @@
   "area": "Метаданные",
   "task": "Прочитать зарегистрированный общий MXL до Rectangle/Body/Parameter по выданным адресам, проверить MXL/DCS валидаторы и диагностику испорченной палитры; HTML заканчивается известным видом без чтения тела.",
   "workspace": "tests/fixtures/acceptance/workspace-common-template",
+  "journey": {
+    "client": "agent",
+    "request": "Проверь общий табличный макет Print перед изменением печати. Что в его области и какой параметр она принимает?",
+    "outcome": "Область содержит Changed, шаблон [Label] и Shared. В списке параметров есть Probe.",
+    "last": 7
+  },
   "wire": [
     {
       "tool": "unica.view",
