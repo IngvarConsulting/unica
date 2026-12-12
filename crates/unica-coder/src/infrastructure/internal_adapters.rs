@@ -3827,6 +3827,48 @@ source-set:
 
     mod medium_diagnostics_process_failure;
 
+    /// rule: INV.ANALYSIS.ANALYZER-PROCESS-FAILURE
+    #[test]
+    fn diagnostics_analyze_keeps_verified_partial_files_only_after_normal_exit() {
+        let stream = concat!(
+            r#"{"type":"start","total_files":1,"version":"0.4.8"}"#,
+            "\n",
+            r#"{"type":"file","path":"CommonModules/Probe/Ext/Module.bsl","diagnostics":[],"completeness":{"status":"incomplete","reason":"notify_projection"}}"#,
+            "\n",
+            r#"{"type":"done","elapsed_secs":1,"total_files":1,"total_diagnostics":0,"failed_files":0,"incomplete_files":1}"#,
+            "\n",
+        );
+        for timed_out in [true, false] {
+            let context = temp_context(&format!("diagnostics-partial-{timed_out}"));
+            let mut output = analyze_process_output(stream);
+            output.status_success = false;
+            output.timed_out = timed_out;
+            output.status = "exit status: 1".to_string();
+            let runner = FakeProcessRunner { output };
+            let result = invoke_analyze(
+                &BslAnalyzerMcpAdapter::with_process_runner(
+                    &runner,
+                    crate::infrastructure::analysis_composition::environment(),
+                ),
+                &Map::new(),
+                &context,
+                false,
+            );
+            cleanup_context(&context);
+            assert!(!result.outcome.ok);
+            if timed_out {
+                assert_eq!(result.run_failure, Some(AnalyzerRunFailureKind::TimedOut));
+                assert!(result.diagnostics.is_none());
+            } else {
+                assert_eq!(result.run_failure, Some(AnalyzerRunFailureKind::Exited));
+                let outcome = result.diagnostics.unwrap().outcome;
+                assert!(!outcome.complete);
+                assert!(outcome.error.is_none());
+                assert_eq!(outcome.observations.len(), 1);
+            }
+        }
+    }
+
     const PARTIAL_FINDING_THEN_INVALID: &str = concat!(
         "{\"type\":\"start\",\"total_files\":1,\"version\":\"0.2.62\"}\n",
         "{\"type\":\"file\",\"path\":\"CommonModules/Probe/Ext/Module.bsl\",",

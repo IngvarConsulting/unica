@@ -97,6 +97,10 @@ impl TlsStand {
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         let key = KeyPair::generate().expect("leaf key");
         let leaf = params.signed_by(&key, &root.issuer).expect("leaf");
+        #[expect(
+            deprecated,
+            reason = "rustls 0.23.48 deprecates the selected ring provider"
+        )]
         let config = rustls::ServerConfig::builder_with_provider(Arc::new(
             rustls::crypto::ring::default_provider(),
         ))

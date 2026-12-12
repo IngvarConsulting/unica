@@ -17,7 +17,8 @@ from tests.ci.acceptance_controls import load_corpus, tool_result
 REPO = Path(__file__).resolve().parents[2]
 SYMBOL_WORKSPACE = "tests/fixtures/acceptance/workspace-symbol"
 DIAGNOSTICS_WORKSPACE = "tests/fixtures/acceptance/workspace-diagnostics"
-FAULT_CASES = {"empty", "invalid-event", "unknown-severity", "exit-failure", "missing-engine", "checksum-mismatch"}
+FORM_FINDINGS = "form-findings"
+FAULT_CASES = {FORM_FINDINGS, "empty", "invalid-event", "unknown-severity", "exit-failure", "missing-engine", "checksum-mismatch"}
 DIAGNOSTIC_CASES = {"plain", "authors-toml", "authors-json", "diff-base", "precedence"}
 # The fixture names an analyzer without a binary or release manifest.
 DELIVERY_FAILURE_METHOD = "main:CommonModule.Пример.Method.ОбработатьПример"
@@ -298,6 +299,12 @@ def select_profile(corpus, profile):
                 calls = [(step["tool"], step["args"]) for step in scenario["wire"]]
                 if workspace != DIAGNOSTICS_WORKSPACE or "evaluation" in scenario or calls != expected:
                     raise ValueError(f"{scenario['id']}: invalid analyzer delivery failure wire")
+            elif scenario.get("evaluation") == FORM_FINDINGS:
+                from tests.ci.form_runtime_diagnostics import AT, WORKSPACE
+                calls = [(step["tool"], step["args"]) for step in scenario["wire"]]
+                if (driver != "analyzer-jsonl-fault" or workspace != WORKSPACE
+                        or calls != [("unica.check", {"at": AT, "limit": 50})]):
+                    raise ValueError(f"{scenario['id']}: invalid controlled form findings wire")
             elif driver != "analyzer-jsonl-fault" or workspace != DIAGNOSTICS_WORKSPACE or scenario.get("evaluation") not in FAULT_CASES or any(
                 step["tool"] != "unica.check" or step["args"] != {"at": "main:CommonModule.Пример"}
                 for step in scenario["wire"]

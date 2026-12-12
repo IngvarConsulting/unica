@@ -470,12 +470,12 @@ fn bsl_diagnostics_provider_request_maps_all_actions_without_public_filters() {
     }
 }
 
-/// Captured from the pinned 0.2.86 native resident protocol. Only the
+/// Captured from the pinned 0.4.8 native resident protocol. Only the
 /// volatile result id is normalized; author and baseline counts are real.
 fn captured_baseline_authors_reply() -> Value {
     serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fixtures/analyzer/resident-baseline-authors-0.2.86.json"
+        "/../../tests/fixtures/analyzer/resident-baseline-authors-0.4.8.json"
     )))
     .unwrap()
 }
@@ -485,10 +485,40 @@ fn parse_filter_reply(value: Value) -> Result<DiagnosticProviderOutcome, String>
         BslDiagnosticResidentReply {
             result_text: value.to_string(),
             stderr: String::new(),
-            version: Some("0.2.86".to_string()),
+            version: Some("0.4.8".to_string()),
         },
         PathBuf::from("/fixture/Module.bsl"),
     )
+}
+
+/// rule: INV.APP.DIAGNOSTIC-SUPPRESSION-EVIDENCE
+#[test]
+fn resident_partial_analysis_cannot_prove_empty_or_baseline_suppression() {
+    let mut value = captured_baseline_authors_reply();
+    value["result"]["baseline"]["known"] = json!(0);
+    value["result"]["baseline"]["new"] = json!(0);
+    value["freshness"]["completeness"]["reasons"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"code":"modality_degraded"}));
+    let filtered = parse_filter_reply(value.clone()).unwrap();
+    assert!(!filtered.complete);
+    assert_eq!(
+        serde_json::to_value(&filtered.suppressions).unwrap(),
+        json!([{"by":"authors","count":2}])
+    );
+    value["result"]
+        .as_object_mut()
+        .unwrap()
+        .remove("findings_ignored_by_author");
+    value["freshness"]["completeness"]["reasons"] = json!([{"code":"modality_degraded"}]);
+    let result = parse_filter_reply(value).unwrap();
+    assert!(!result.complete);
+    assert!(result.suppressions.is_empty());
+    assert!(matches!(
+        &result.observations[..],
+        [DiagnosticObservation::ResourceFailure { .. }]
+    ));
 }
 
 /// rule: INV.APP.DIAGNOSTIC-SUPPRESSION-EVIDENCE
@@ -550,8 +580,12 @@ fn resident_analysis_scope_is_incomplete_without_erasing_proven_findings_or_filt
 /// rule: INV.APP.DIAGNOSTIC-SUPPRESSION-EVIDENCE
 #[test]
 fn resident_filter_absence_and_zero_are_clean_but_malformed_flags_are_rejected() {
-    let plain = json!({"revision":1,"stale":false,"reload":"none",
+    let mut plain = json!({"revision":1,"stale":false,"reload":"none",
             "result":{"kind":"full","truncated":false,"findings":[]}});
+    assert!(parse_filter_reply(plain.clone()).is_err());
+    plain["freshness"] = json!(null);
+    assert!(parse_filter_reply(plain.clone()).is_err());
+    plain["freshness"] = json!({"completeness":{"status":"complete","reasons":[]}});
     for field in [None, Some(json!(0))] {
         let mut value = plain.clone();
         value["result"]["out_of_scope"] = json!(false);

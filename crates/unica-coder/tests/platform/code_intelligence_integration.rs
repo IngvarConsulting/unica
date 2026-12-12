@@ -62,14 +62,14 @@ mod medium_tests {
 
     /// Замеренные ответы анализатора, а не придуманные.
     ///
-    /// Фикстура снята с живого `bsl-analyzer 0.2.67`, доставленного из
+    /// Фикстура снята с живого `bsl-analyzer 0.4.8`, доставленного из
     /// `tools.lock.json` с проверенной sha256. Каждое утверждение здесь — факт
     /// замера: счёт берётся из поля анализатора, незавершённый индекс назван
     /// состоянием, происхождение ребра сохранено, неизвестный узел отказывает.
     #[test]
     fn the_call_graph_answer_is_read_as_the_analyzer_writes_it() {
         let payloads: Value = serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/bsl_analyzer/graph-0.2.67.json"
+            "../../../../tests/fixtures/bsl_analyzer/graph-0.4.8.json"
         ))
         .expect("измеренные ответы анализатора");
 
@@ -125,7 +125,7 @@ mod medium_tests {
     #[test]
     fn call_graph_distinguishes_a_recursive_call_from_a_capped_answer() {
         let payloads: Value = serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/bsl_analyzer/graph-0.2.67.json"
+            "../../../../tests/fixtures/bsl_analyzer/graph-0.4.8.json"
         ))
         .unwrap();
         let mut recursive = payloads["callers"].clone();
@@ -1967,7 +1967,7 @@ mod medium_tests {
     #[test]
     fn the_call_graph_capability_answers_through_the_analyzer_channel() {
         let payloads: Value = serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/bsl_analyzer/graph-0.2.67.json"
+            "../../../../tests/fixtures/bsl_analyzer/graph-0.4.8.json"
         ))
         .expect("измеренные ответы анализатора");
         let client = FakeBslClient {
