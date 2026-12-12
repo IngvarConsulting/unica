@@ -410,9 +410,21 @@ repository `muratcankoylan/Agent-Skills-for-Context-Engineering`, ref `main`,
 
 ## Приёмочные сценарии поверхности
 
-Поверхность v0.13 принимается корпусом задач разработчика в
-`tests/fixtures/acceptance/`; `tests/ci/test_acceptance_scenarios.py` исполняет
-его против собранного бинаря. Каждый сценарий — отдельный файл
+В [реестре](https://ingvarconsulting.github.io/unica/acceptance-scenarios.html)
+разделены три вида проверок. Выберите вид по тому, чей результат наблюдаете.
+
+- **Агент.** Дайте [Codex](#приёмка-агентом-codex) вопрос разработчика без подсказки
+  ответа. Сверьте вывод с действиями агента и состоянием проекта.
+- **Дизайнер.** В `tests/fixtures/acceptance/designer/*.md` опишите исходный объект,
+  действие и видимый результат. При записи проверьте результат после повторного
+  открытия. Ручной прогон фиксируйте отдельно с версиями Дизайнера и Unica.
+- **Техническая проверка.** Укажите, что проверяет вызов. Различайте предпросмотр,
+  запись и чтение сохранённых данных. Передача полей формы через MCP
+  не подтверждает работу в редакторе.
+
+Исполняемые сценарии лежат в `tests/fixtures/acceptance/`.
+`tests/ci/test_acceptance_scenarios.py` проверяет вызовы на собранном
+бинарном файле. Каждый сценарий — отдельный файл
 `scenarios/<id>.json`; `scenario-corpus.json` держит только общие поля корпуса.
 Сценарии `S001`–`S440` сохраняют свои номера, этот блок закрыт. Новый сценарий
 получает идентификатор `S-<issue>-<slug>`, а его шаги замораживаются в
@@ -917,13 +929,15 @@ rust-analyzer --version
 export UNICA_PROPERTIES_AGENT_BINARY=/absolute/path/to/immutable/unica
 export UNICA_XDTO_AGENT_BINARY="$UNICA_PROPERTIES_AGENT_BINARY"
 export UNICA_EVENT_DATA_AGENT_BINARY="$UNICA_PROPERTIES_AGENT_BINARY"
+export UNICA_FORM_AGENT_BINARY="$UNICA_PROPERTIES_AGENT_BINARY"
 python3.12 -m unittest discover -s tests/agent_evaluation -p 'test_*.py'
 ```
 
 Полный discovery требует явно выбранный неизменяемый бинарь текущей сборки.
 Перед командой задайте абсолютные пути: `UNICA_PROPERTIES_AGENT_BINARY`
-для `test_props`, `UNICA_XDTO_AGENT_BINARY` для `test_xdto` и
-`UNICA_EVENT_DATA_AGENT_BINARY` для `test_event_data`. Все три переменные
+для `test_props`, `UNICA_XDTO_AGENT_BINARY` для `test_xdto`,
+`UNICA_EVENT_DATA_AGENT_BINARY` для `test_event_data` и
+`UNICA_FORM_AGENT_BINARY` для `test_form_handler`. Все четыре переменные
 могут указывать на одну неизменяемую копию проверяемого бинаря. Эти тесты
 не собирают его сами и не подставляют другую сборку при отсутствии переменной.
 

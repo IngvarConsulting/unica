@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "answer": {"type": "string"},
+    "method": {"type": "string"},
+    "events": {"type": "array", "items": {"type": "string"}}
+  },
+  "required": ["answer", "method", "events"]
+}

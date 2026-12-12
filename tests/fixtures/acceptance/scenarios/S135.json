@@ -1,6 +1,6 @@
 {
   "area": "Формы",
-  "task": "Полный маршрут доработки формы: найти форму, изучить, добавить команду",
+  "task": "Проверить предпросмотр добавления команды «ОбновитьКурсы» после чтения справочника «Валюты»",
   "wire": [
     {
       "tool": "unica.view",
@@ -9,6 +9,9 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {"pointer": "/data/branches", "contains": {"at": "main:Catalog.Валюты.Form", "count": 2}}
       ]
     },
     {
@@ -30,6 +33,10 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "preview"},
+        {"pointer": "/data/executable", "eq": true}
       ]
     }
   ],

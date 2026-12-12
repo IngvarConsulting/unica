@@ -37,6 +37,7 @@ EXTERNAL_CHECK_ADDRESSES = {
     "erf:ExternalReport.Sales.Module.Object",
 }
 AGENT_EVALUATIONS = {"event-data-visibility": "tests/fixtures/acceptance/workspace-event-data-visibility",
+                     "form-handler-impact": "tests/fixtures/acceptance/workspace-form-handler-binding",
                      "dcs-contract": DCS_WORKSPACE, "mxl-contract": MXL_WORKSPACE,
                      "props-contract": "tests/fixtures/acceptance/workspace",
                      "xdto-contract": "tests/fixtures/acceptance/workspace-xdto-contract"}
