@@ -1,6 +1,6 @@
 {
   "area": "Формы",
-  "task": "Добавить форму элемента",
+  "task": "Проверить предпросмотр добавления формы элемента «ФормаЭлементаНовая» справочника «Валюты»",
   "wire": [
     {
       "tool": "unica.apply",
@@ -22,6 +22,10 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "preview"},
+        {"pointer": "/data/executable", "eq": true}
       ]
     }
   ],

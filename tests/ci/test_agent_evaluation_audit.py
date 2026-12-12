@@ -145,6 +145,25 @@ def evaluate_mxl_fixture(root, mutation=None):
 
 
 class AgentEvaluationAuditTests(unittest.TestCase):
+    def test_form_impact_needs_both_bindings_in_the_same_source_and_unchanged_inputs(self):
+        from tests.agent_evaluation import test_form_handler as form
+
+        files = {"v8project.yaml": "map", "src/main/Form.xml": "main", "src/ext/Form.xml": "ext"}
+        original = {"sourceFilesSha256": files}
+        data = {"at": form.METHOD + ".Binding",
+                "items": [{"at": event, "state": "implemented"} for event in sorted(form.EVENTS)]}
+        call = {"index": 0, "params": {"name": "unica.view"}, "result": {"ok": True, "data": data}, "isError": False,
+                "filesBefore": files, "filesAfter": files, "rootsBefore": form.ROOTS, "rootsAfter": form.ROOTS}
+        with patch.object(form, "recorded_calls", return_value=({"unica.view"}, [call])):
+            form.audit([], original)
+            for wrong in [{**data, "items": data["items"][:1]},
+                          {**data, "at": data["at"].replace("main:", "ext:")}]:
+                with patch.dict(call["result"], data=wrong), self.assertRaises(ValueError):
+                    form.audit([], original)
+            for path in files:
+                with patch.dict(call, filesAfter={**files, path: "changed"}), self.assertRaises(ValueError):
+                    form.audit([], original)
+
     def test_codex_command_disables_images_without_legacy_tool_configuration(self):
         """Parse overrides as TOML so alternate spellings cannot restore tools.view_image."""
         from tests.agent_evaluation.dcs_driver import codex_command

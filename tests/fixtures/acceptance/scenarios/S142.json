@@ -1,6 +1,6 @@
 {
   "area": "Формы",
-  "task": "Переставить элементы формы",
+  "task": "Проверить предпросмотр добавления поля кода после поля наименования",
   "wire": [
     {
       "tool": "unica.apply",
@@ -23,6 +23,10 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "preview"},
+        {"pointer": "/data/executable", "eq": true}
       ]
     }
   ],

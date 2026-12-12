@@ -1,6 +1,6 @@
 {
   "area": "Формы",
-  "task": "Удалить устаревшую форму",
+  "task": "Проверить предпросмотр удаления формы списка справочника «Валюты»",
   "wire": [
     {
       "tool": "unica.apply",
@@ -14,6 +14,10 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "preview"},
+        {"pointer": "/data/executable", "eq": true}
       ]
     }
   ],
