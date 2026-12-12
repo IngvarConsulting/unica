@@ -88,22 +88,29 @@
           "eq": "main:Catalog.Currency.Form.Card.Attribute"
         },
         {
-          "pointer": "/data/branches/2/at",
-          "eq": "main:Catalog.Currency.Form.Card.Command"
+          "pointer": "/data/branches/2",
+          "eq": {
+            "at": "main:Catalog.Currency.Form.Card.Parameter",
+            "count": 0
+          }
         },
         {
           "pointer": "/data/branches/3/at",
+          "eq": "main:Catalog.Currency.Form.Card.Command"
+        },
+        {
+          "pointer": "/data/branches/4/at",
           "eq": "main:Catalog.Currency.Form.Card.Event"
         },
         {
-          "pointer": "/data/branches/4",
+          "pointer": "/data/branches/5",
           "eq": {
             "at": "main:Catalog.Currency.Form.Card.Setting",
             "count": 1
           }
         },
         {
-          "pointer": "/data/branches/5",
+          "pointer": "/data/branches/6",
           "eq": {
             "at": "main:Catalog.Currency.Form.Card.Setting.CommandInterface",
             "count": 1
@@ -112,7 +119,7 @@
       ],
       "captures": {
         "settings0": {
-          "pointer": "/data/branches/4/at"
+          "pointer": "/data/branches/5/at"
         }
       }
     },
@@ -279,22 +286,29 @@
           "eq": "main:Catalog.Currency.Form.List.Attribute"
         },
         {
-          "pointer": "/data/branches/2/at",
-          "eq": "main:Catalog.Currency.Form.List.Command"
+          "pointer": "/data/branches/2",
+          "eq": {
+            "at": "main:Catalog.Currency.Form.List.Parameter",
+            "count": 0
+          }
         },
         {
           "pointer": "/data/branches/3/at",
+          "eq": "main:Catalog.Currency.Form.List.Command"
+        },
+        {
+          "pointer": "/data/branches/4/at",
           "eq": "main:Catalog.Currency.Form.List.Event"
         },
         {
-          "pointer": "/data/branches/4",
+          "pointer": "/data/branches/5",
           "eq": {
             "at": "main:Catalog.Currency.Form.List.Setting",
             "count": 2
           }
         },
         {
-          "pointer": "/data/branches/5",
+          "pointer": "/data/branches/6",
           "eq": {
             "at": "main:Catalog.Currency.Form.List.Setting.CommandInterface",
             "count": 1
@@ -303,7 +317,7 @@
       ],
       "captures": {
         "settings1": {
-          "pointer": "/data/branches/4/at"
+          "pointer": "/data/branches/5/at"
         }
       }
     },
@@ -506,22 +520,29 @@
           "eq": "main:Document.Order.Form.Card.Attribute"
         },
         {
-          "pointer": "/data/branches/2/at",
-          "eq": "main:Document.Order.Form.Card.Command"
+          "pointer": "/data/branches/2",
+          "eq": {
+            "at": "main:Document.Order.Form.Card.Parameter",
+            "count": 0
+          }
         },
         {
           "pointer": "/data/branches/3/at",
+          "eq": "main:Document.Order.Form.Card.Command"
+        },
+        {
+          "pointer": "/data/branches/4/at",
           "eq": "main:Document.Order.Form.Card.Event"
         },
         {
-          "pointer": "/data/branches/4",
+          "pointer": "/data/branches/5",
           "eq": {
             "at": "main:Document.Order.Form.Card.Setting",
             "count": 2
           }
         },
         {
-          "pointer": "/data/branches/5",
+          "pointer": "/data/branches/6",
           "eq": {
             "at": "main:Document.Order.Form.Card.Setting.CommandInterface",
             "count": 2
@@ -530,7 +551,7 @@
       ],
       "captures": {
         "settings2": {
-          "pointer": "/data/branches/4/at"
+          "pointer": "/data/branches/5/at"
         }
       }
     },

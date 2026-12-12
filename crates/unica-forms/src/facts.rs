@@ -3,6 +3,7 @@ use crate::events::*;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::ops::Range;
+use unica_address::address::NodeKind;
 use unica_execution_contract::mutation::MutationData;
 use unica_metadata::support_state::ObjectSupportData as DomainObjectSupportData;
 pub mod command_composition;
@@ -29,6 +30,8 @@ pub struct FormInfoData {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub support_details: Option<FormSupportDetails>,
     pub properties: Vec<FormInfoProperty>,
+    #[serde(skip)]
+    pub known_empty_branches: Option<Vec<NodeKind>>,
     /// Observations for canonical view; the legacy form.info payload keeps its shape.
     #[serde(skip)]
     pub runtime_properties: FormRuntimeProperties,
@@ -229,6 +232,8 @@ pub struct FormInfoAttribute {
     /// Observed settings, present only for DynamicList attributes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dynamic_list: Option<FormInfoDynamicList>,
+    #[serde(skip)]
+    pub known_empty_columns: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub columns_issue: Option<crate::FormColumnsIssue>,
     /// Columns of a value table or tree; empty for every other type.
@@ -268,6 +273,8 @@ pub struct FormInfoValueList {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FormInfoAdditionalColumns {
+    #[serde(skip)]
+    pub known_empty_columns: bool,
     pub name: String,
     pub table: String,
     pub columns: Vec<FormInfoColumn>,

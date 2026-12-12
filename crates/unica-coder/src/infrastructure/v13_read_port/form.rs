@@ -24,12 +24,39 @@ pub(in crate::infrastructure) fn form_payload_value(
         )
     };
     let mut payload = serde_json::to_value(data).map_err(serialization_failure)?;
+    if let Some(kinds) = &data.known_empty_branches {
+        attach_empty_branches(&mut payload, kinds);
+        if let Some(attributes) = payload["attributes"].as_array_mut() {
+            for (value, attribute) in attributes.iter_mut().zip(&data.attributes) {
+                if attribute.known_empty_columns {
+                    attach_empty_branches(value, &[NodeKind::Column]);
+                }
+                if let Some(groups) = value
+                    .get_mut("additionalColumns")
+                    .and_then(Value::as_array_mut)
+                {
+                    for (group, facts) in groups.iter_mut().zip(&attribute.additional_columns) {
+                        if facts.known_empty_columns {
+                            attach_empty_branches(group, &[NodeKind::Column]);
+                        }
+                    }
+                }
+            }
+        }
+    }
     payload["runtimeProperties"] = json!(&data.runtime_properties);
     if !data.command_composition.is_empty() {
         payload["commandComposition"] =
             serde_json::to_value(&data.command_composition).map_err(serialization_failure)?;
     }
     Ok(payload)
+}
+
+fn attach_empty_branches(value: &mut Value, kinds: &[NodeKind]) {
+    if !kinds.is_empty() {
+        value["knownEmptyBranches"] =
+            json!(kinds.iter().map(|kind| kind.as_str()).collect::<Vec<_>>());
+    }
 }
 
 impl ProviderReadAuthority {
@@ -72,10 +99,9 @@ impl ProviderReadAuthority {
         checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
     ) -> Result<FormInfoData, ViewError> {
         let descriptor = self.metadata_descriptor(target)?;
-        if crate::infrastructure::family_codecs::metadata_read_codec()
-            .form_profile(&descriptor)
-            .is_ok_and(|profile| profile == MetadataChildProfile::OrdinaryForm)
-        {
+        let codec = crate::infrastructure::family_codecs::metadata_read_codec();
+        let profile = codec.form_profile(&descriptor);
+        if matches!(profile, Ok(MetadataChildProfile::OrdinaryForm)) {
             return Err(ViewError::new(RefusalCode::UnsupportedSource, format!(
                 "ordinary Form.bin content is not supported; read `{}:{}.Metadata` for the form declaration",
                 self.source_set(), target.as_str(),
@@ -128,6 +154,14 @@ impl ProviderReadAuthority {
         };
         let mut data = parse_form_info_xml(text, form_name, object_context, support, platform_line)
             .map_err(|error| ViewError::detailed(RefusalDetail::SourceUnreadable, error))?;
+        if !matches!(profile, Ok(MetadataChildProfile::Form))
+            || (self.source_set_kind == SourceSetKind::Extension
+                && !codec
+                    .borrowing(&descriptor)
+                    .is_ok_and(|borrowing| borrowing.extends.is_none()))
+        {
+            data.known_empty_branches = None;
+        }
         data.support_details = Some(FormSupportDetails {
             support_rule: own_rule,
             support_rule_reason,

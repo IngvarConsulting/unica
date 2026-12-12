@@ -14,6 +14,31 @@ fn fixture(xml: &str) -> RealReaderFixture {
     fixture
 }
 
+/// rule: CTR.SOURCE.EMPTY-BRANCHES
+#[test]
+fn additional_columns_need_a_readable_form_to_prove_an_empty_group() {
+    let group = format!("{FORM}.Attribute.Object.AdditionalColumns.Empty");
+    for xml in [
+        XML.replace("</Form>", "<BaseForm/></Form>"),
+        XML.replace("</Form>", "<BaseForm xmlns='urn:other'/></Form>"),
+        XML.replace("<Attributes>", "<Attributes hidden='true'>"),
+        XML.replacen("<Columns>", "<Columns>&#160;", 1),
+        XML.replace(
+            r#"<AdditionalColumns table="Object.Empty"/>"#,
+            r#"<AdditionalColumns table="Object.Empty">&#160;</AdditionalColumns>"#,
+        ),
+    ] {
+        let fixture = fixture(&xml);
+        let node = detail(&fixture, &group);
+        assert!(node.get("branches").is_none(), "{node:#}");
+        let rows = detail(
+            &fixture,
+            &format!("{FORM}.Attribute.Object.AdditionalColumns.Rows"),
+        );
+        assert_eq!(rows["branches"][0]["count"], 30);
+    }
+}
+
 #[test]
 fn completion_reads_main_composite_and_untyped_form_attributes() {
     let fixture = fixture(

@@ -501,6 +501,7 @@ pub(super) fn read_additional_columns(
         })
         .collect();
         groups.push(FormInfoAdditionalColumns {
+            known_empty_columns: super::empty_branches::additional_columns(attribute, group),
             name: name.to_owned(),
             table: table.to_owned(),
             columns,

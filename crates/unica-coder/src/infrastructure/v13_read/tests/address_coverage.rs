@@ -3224,29 +3224,14 @@ fn check_native_form_or_template(
             let names: Vec<_> = native_form_children(attributes, "Attribute")
                 .map(|node| node.attribute("name").expect("native form attribute name"))
                 .collect();
-            if names.is_empty() {
-                let branch = format!("{at}.Attribute");
-                assert!(!addresses(&owner_view, "branches").contains(&branch));
-                let view = read(authority, &branch);
-                assert!(addresses(&view, "items").is_empty(), "{branch}");
-                evidence.record(
-                    authority.platform_profile().line(),
-                    &at_text,
-                    "Attribute",
-                    None,
-                    &origin,
-                    AddressEvidence::Read(&branch),
-                );
-            } else {
-                check_native_form_collection(
-                    authority,
-                    &at_text,
-                    "Attribute",
-                    &names,
-                    &origin,
-                    evidence,
-                );
-            }
+            check_native_form_collection(
+                authority,
+                &at_text,
+                "Attribute",
+                &names,
+                &origin,
+                evidence,
+            );
         }
         verify_path(at, &payload);
         let metadata = format!("{at}.Metadata");

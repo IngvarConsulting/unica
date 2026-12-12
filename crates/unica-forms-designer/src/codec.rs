@@ -28,6 +28,7 @@ mod command_properties;
 mod conditional_appearance;
 mod description_keys;
 mod dynamic_list;
+mod empty_branches;
 mod item_properties;
 mod runtime_properties;
 
@@ -1529,8 +1530,8 @@ fn form_info_attributes(
                 .flatten();
             let column_block = form_columns(attr);
             let columns_issue = column_block.as_ref().err().copied();
-            let columns = if matches!(type_name.as_deref(), Some("ValueTable") | Some("ValueTree"))
-            {
+            let value_collection = matches!(type_name.as_deref(), Some("ValueTable" | "ValueTree"));
+            let columns = if value_collection {
                 column_block
                     .ok()
                     .flatten()
@@ -1569,6 +1570,7 @@ fn form_info_attributes(
                 is_main,
                 main_table,
                 dynamic_list,
+                known_empty_columns: value_collection && empty_branches::columns(attr),
                 columns_issue,
                 columns,
                 additional_columns,
@@ -1697,6 +1699,7 @@ pub fn parse_form_info_xml(
         support,
         support_details: None,
         properties,
+        known_empty_branches: empty_branches::form(root),
         runtime_properties: runtime_properties::read(root),
         events: event_evidence.events,
         auto_command_bar,

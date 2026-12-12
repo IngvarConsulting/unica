@@ -172,7 +172,11 @@ fn form_command_composition_preserves_all_48_rows_and_typed_settings() {
         let form = read(&fixture, FORM);
         assert_eq!(form["branches"][0]["at"], format!("{FORM}.Item"));
         assert_eq!(form["branches"][1]["at"], format!("{FORM}.Attribute"));
-        assert_eq!(form["branches"][2]["at"], format!("{FORM}.Command"));
+        assert_eq!(
+            form["branches"][2],
+            json!({"at":format!("{FORM}.Parameter"),"count":0})
+        );
+        assert_eq!(form["branches"][3]["at"], format!("{FORM}.Command"));
         let setting_at = format!("{FORM}.Setting");
         let branch = form["branches"]
             .as_array()
