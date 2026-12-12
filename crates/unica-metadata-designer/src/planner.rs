@@ -3,6 +3,7 @@ mod catalog_rename;
 mod document_copy;
 mod external_templates;
 mod predefined_code_type_plan;
+mod unreferenced;
 pub use predefined_code_type_plan::PredefinedCodeTypePlan;
 
 use crate::decode::*;
@@ -1282,7 +1283,9 @@ fn stage_object_remove<R: MetadataPlanningRead>(
         }
         Ok(owner)
     };
-    if kind == "WSReference" {
+    let strict = NodeKind::parse(kind)
+        .is_ok_and(unica_metadata::applicability::requires_unreferenced_removal);
+    if kind == "WSReference" || strict {
         descriptor_owner()?;
     }
     let descriptor_absolute = root.join(&descriptor_relative);
@@ -1290,10 +1293,10 @@ fn stage_object_remove<R: MetadataPlanningRead>(
     let object_dir = root.join(&object_relative);
     let candidates = reader.removal_candidates();
     let files = match candidates {
-        Some(_) => staged
+        Some(_) if !strict => staged
             .enumerate_tree_with_root_absence(&object_relative)
             .map(|(files, _)| files),
-        None => staged.enumerate_tree(Path::new("")),
+        _ => staged.enumerate_tree(Path::new("")),
     }
     .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?;
     let (mut metadata_search, code_search) =
@@ -1321,29 +1324,6 @@ fn stage_object_remove<R: MetadataPlanningRead>(
                 ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, error).at_path(&at_path)
             })?;
     }
-    let typed_references = crate::remove::reference_query::DESCRIPTOR_KINDS
-        .contains(&kind)
-        .then(|| {
-            crate::remove::reference_query::ReferenceQuery::new(
-                layout,
-                name,
-                &descriptor_preimage,
-                |form| {
-                    let path = object_relative
-                        .join("Forms")
-                        .join(form)
-                        .with_extension("xml");
-                    staged
-                        .read(&path)
-                        .map_err(|error| error.to_string())?
-                        .ok_or_else(|| format!("missing descriptor for form {form}"))
-                },
-            )
-        })
-        .transpose()
-        .map_err(|error| {
-            ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, error).at_path(&at_path)
-        })?;
     let source_set = authority.source_set_name();
     let removed = format!("{source_set}:{}", target.as_str());
     let mut metadata_references = Vec::new();
@@ -1470,8 +1450,24 @@ fn stage_object_remove<R: MetadataPlanningRead>(
     // exchange plan and functional option content — lose its entries with it.
     let mut cleaned = Vec::new();
     let mut cleaned_files = Vec::new();
-    let reference_inputs = candidates
-        .unwrap_or(&files)
+    // The strict kinds reject every reference in the original snapshot.
+    // Only the other kinds may rewrite compositions or warn about code.
+    let cleanup_inputs = if strict {
+        metadata_references.extend(unreferenced::blocking_references(
+            reader,
+            staged,
+            source_set,
+            layout,
+            name,
+            &descriptor_preimage,
+            &files,
+            &at_path,
+        )?);
+        &[][..]
+    } else {
+        candidates.unwrap_or(&files)
+    };
+    let reference_inputs = cleanup_inputs
         .iter()
         .filter_map(|relative| {
             let extension = relative
@@ -1627,27 +1623,7 @@ fn stage_object_remove<R: MetadataPlanningRead>(
                     (kind == "FunctionalOption").then_some(name),
                 )
             } else {
-                let mut found = meta_remove_references(source_set, relative, &text, search);
-                if let Some(query) = &typed_references {
-                    query
-                        .extend_structural_references(
-                            source_set,
-                            relative,
-                            &text,
-                            |path| {
-                                staged
-                                    .read(path)
-                                    .map_err(|error| error.to_string())?
-                                    .ok_or_else(|| "reference owner disappeared".to_string())
-                            },
-                            &mut found,
-                        )
-                        .map_err(|error| {
-                            ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, error)
-                                .at_path(&at_path)
-                        })?;
-                }
-                found
+                meta_remove_references(source_set, relative, &text, search)
             };
             for reference in references {
                 match reference {
@@ -1664,7 +1640,8 @@ fn stage_object_remove<R: MetadataPlanningRead>(
         }
     }
     let subsystems_dir = root.join("Subsystems");
-    if candidates.is_none()
+    if !strict
+        && candidates.is_none()
         && unica_source_designer::read::path_is_dir(reader.ordinary_read(), &subsystems_dir)
     {
         let mut replacements = Vec::new();

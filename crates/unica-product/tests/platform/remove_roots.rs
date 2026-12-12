@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "remove_unreferenced.rs"]
+mod unreferenced;
+
 const SUBSYSTEM: &str = "Subsystems/СтандартныеПодсистемы.xml";
 const OPTION: &str = "FunctionalOptions/ByConstant.xml";
 const EXCHANGE: &str = "ExchangePlans/Codes/Ext/Content.xml";

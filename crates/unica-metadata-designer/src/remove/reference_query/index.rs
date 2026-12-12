@@ -334,7 +334,7 @@ fn file_edges(text: &str, xml: bool) -> Option<HashSet<Target>> {
             .iter()
             .find(|kind| kind.tag == "FunctionalOption")
         {
-            for (name, _) in super::functional_option_calls(text) {
+            for name in super::functional_option_calls(text)? {
                 names.insert(Target::Name(function.tag, name.to_lowercase()));
             }
         }
