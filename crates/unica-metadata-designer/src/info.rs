@@ -520,7 +520,7 @@ pub fn typed_element(
             )
         ),
     );
-    let own_limits = diagnostics[own_diagnostics..]
+    let mut own_limits = diagnostics[own_diagnostics..]
         .iter()
         .map(element_diagnostic_limit)
         .collect::<Vec<_>>();
@@ -559,6 +559,14 @@ pub fn typed_element(
     } else {
         Vec::new()
     };
+    // A reader may have filtered out every malformed child. The projected
+    // length alone cannot prove an empty tabular section.
+    if nested_attributes && attributes.is_empty() && !empty_tabular_children(node) {
+        incomplete = true;
+        own_limits.push(format!(
+            "{field}.attributes: cannot verify empty ChildObjects"
+        ));
+    }
     let (profile_properties, property_limits) = member_profile.map_or_else(
         || (Vec::new(), Vec::new()),
         |profile| super::member_properties::observe(node, profile, field, target, diagnostics),
@@ -598,6 +606,27 @@ pub fn typed_element(
         attributes,
     })
 }
+fn empty_tabular_children(node: roxmltree::Node<'_, '_>) -> bool {
+    let mut containers = node
+        .children()
+        .filter(|child| child.is_element() && child.tag_name().name() == "ChildObjects");
+    let Some(children) = containers.next() else {
+        return false;
+    };
+    children.has_tag_name((crate::info_projection::MD_CLASSES_NAMESPACE, "ChildObjects"))
+        && containers.next().is_none()
+        && children.attributes().len() == 0
+        && children.children().all(|child| {
+            !child.is_element()
+                && (!child.is_text()
+                    || child
+                        .text()
+                        .unwrap_or_default()
+                        .trim_matches([' ', '\t', '\r', '\n'])
+                        .is_empty())
+        })
+}
+
 /// Предел элемента по его диагностике: поле, код и сообщение. Код отличает
 /// предупреждение о немоделируемом типе от повреждённой записи.
 fn element_diagnostic_limit(diagnostic: &MetaDiagnostic) -> String {

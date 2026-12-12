@@ -3509,9 +3509,11 @@ fn check_native_dcs_branch<'a>(
     }
     let owner_view = read(authority, owner);
     if expected.is_empty() {
-        // Typed DCS advertises branches only for nonempty collections.
         assert!(
-            !addresses(&owner_view, "branches").contains(&branch),
+            owner_view["branches"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({"at":branch, "count":0})),
             "{branch}"
         );
         assert!(
@@ -4354,12 +4356,11 @@ fn check_native_sales_role_rights(
         assert_eq!(view["props"]["deniedCount"], 0);
         let rls = format!("{at}.RLS");
         assert!(
-            !view["branches"]
+            view["branches"]
                 .as_array()
-                .into_iter()
-                .flatten()
-                .any(|branch| branch["at"] == rls),
-            "{at}: unexpected RLS branch"
+                .unwrap()
+                .contains(&json!({"at":rls, "count":0})),
+            "{at}: expected empty RLS branch"
         );
         assert!(
             addresses(&read(authority, &rls), "items").is_empty(),
@@ -4510,7 +4511,10 @@ fn check_native_subsystem(
             );
         } else {
             assert!(
-                !addresses(&view, "branches").contains(&subsystem),
+                view["branches"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!({"at": subsystem, "count": 0})),
                 "{at}: empty child list"
             );
             let empty = read(authority, &subsystem);
@@ -5443,7 +5447,7 @@ fn check_metadata_child_branches(
                 check_metadata_owner(authority, source, &item, verified, evidence);
                 continue;
             }
-            let branches = item_facts(member);
+            let branches = item_facts(item.segments().last().unwrap().kind(), member);
             let view = read(authority, &item_at);
             assert_eq!(
                 published_metadata_branches(&item, row, profile),
