@@ -9,6 +9,16 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "Method"
+        },
+        {
+          "pointer": "/data/title",
+          "eq": "ПеревестиТекст"
+        }
       ]
     }
   ],

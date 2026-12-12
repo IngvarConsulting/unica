@@ -1,0 +1,243 @@
+{
+  "id": "S-3685-designer-form-tree",
+  "issue": 3685,
+  "area": "Формы",
+  "task": "Открыть дерево элементов формы валюты и найти «Полное наименование» относительно группы «Служебные».",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Валюты.Form.ФормаЭлемента",
+        "limit": 50
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "main:Catalog.Валюты.Form.ФормаЭлемента.Item"
+        },
+        {
+          "pointer": "/data/branches/0/count",
+          "eq": 6
+        }
+      ],
+      "captures": {
+        "items": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.items",
+        "limit": 50
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 6
+        },
+        {
+          "pointer": "/cursor",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "item0": {
+          "pointer": "/data/items/0/at"
+        },
+        "item1": {
+          "pointer": "/data/items/1/at"
+        },
+        "item2": {
+          "pointer": "/data/items/2/at"
+        },
+        "item3": {
+          "pointer": "/data/items/3/at"
+        },
+        "item4": {
+          "pointer": "/data/items/4/at"
+        },
+        "item5": {
+          "pointer": "/data/items/5/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.item0",
+        "limit": 50
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Catalog.Валюты.Form.ФормаЭлемента.Item.ФормаКоманднаяПанель"
+        },
+        {
+          "pointer": "/data/props/parentAt",
+          "eq": "main:Catalog.Валюты.Form.ФормаЭлемента"
+        },
+        {
+          "pointer": "/data/props/order",
+          "eq": 0
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.item1",
+        "limit": 50
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Catalog.Валюты.Form.ФормаЭлемента.Item.ПолеНаименование"
+        },
+        {
+          "pointer": "/data/props/parentAt",
+          "eq": "main:Catalog.Валюты.Form.ФормаЭлемента"
+        },
+        {
+          "pointer": "/data/props/order",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/props/title",
+          "eq": "ru = 'Наименование'"
+        },
+        {
+          "pointer": "/data/props/DataPath",
+          "eq": "Объект.Наименование"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.item2",
+        "limit": 50
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Catalog.Валюты.Form.ФормаЭлемента.Item.ПолеНаименованиеКонтекстноеМеню"
+        },
+        {
+          "pointer": "/data/props/parentAt",
+          "eq": "main:Catalog.Валюты.Form.ФормаЭлемента.Item.ПолеНаименование"
+        },
+        {
+          "pointer": "/data/props/order",
+          "eq": 0
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.item3",
+        "limit": 50
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Catalog.Валюты.Form.ФормаЭлемента.Item.ПолеНаименованиеПолное"
+        },
+        {
+          "pointer": "/data/props/parentAt",
+          "eq": "main:Catalog.Валюты.Form.ФормаЭлемента"
+        },
+        {
+          "pointer": "/data/props/order",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/props/title",
+          "eq": "ru = 'Полное наименование'"
+        },
+        {
+          "pointer": "/data/props/DataPath",
+          "eq": "Объект.НаименованиеПолное"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.item4",
+        "limit": 50
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Catalog.Валюты.Form.ФормаЭлемента.Item.ПолеНаименованиеПолноеКонтекстноеМеню"
+        },
+        {
+          "pointer": "/data/props/parentAt",
+          "eq": "main:Catalog.Валюты.Form.ФормаЭлемента.Item.ПолеНаименованиеПолное"
+        },
+        {
+          "pointer": "/data/props/order",
+          "eq": 0
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.item5",
+        "limit": 50
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Catalog.Валюты.Form.ФормаЭлемента.Item.ГруппаСлужебная"
+        },
+        {
+          "pointer": "/data/props/parentAt",
+          "eq": "main:Catalog.Валюты.Form.ФормаЭлемента"
+        },
+        {
+          "pointer": "/data/props/order",
+          "eq": 3
+        },
+        {
+          "pointer": "/data/props/title",
+          "eq": "ru = 'Служебные'"
+        }
+      ]
+    }
+  ],
+  "journey": {
+    "client": "designer",
+    "request": "Открыть дерево элементов формы валюты и найти «Полное наименование» относительно группы «Служебные».",
+    "outcome": "Поле находится на верхнем уровне сразу перед группой. Его контекстное меню вложено в поле. Путь к данным — Объект.НаименованиеПолное.",
+    "last": 8
+  }
+}

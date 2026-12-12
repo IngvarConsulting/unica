@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Что умеет Unica</title>
-<meta name="description" content="Каталог задач разработчика 1С, которые Unica проходит цепочкой вызовов: формы, роли, СКД, макеты, код, поддержка поставщика.">
+<meta name="description" content="Запросы к агенту, действия в Дизайнере и технические проверки Unica. Для каждой задачи показаны вызовы и ожидаемые ответы.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Unica">
 <meta property="og:title" content="Что умеет Unica">
-<meta property="og:description" content="Каталог задач разработчика 1С, которые Unica проходит цепочкой вызовов: формы, роли, СКД, макеты, код, поддержка поставщика.">
+<meta property="og:description" content="Запросы к агенту, действия в Дизайнере и технические проверки Unica. Для каждой задачи показаны вызовы и ожидаемые ответы.">
 <meta property="og:url" content="https://ingvarconsulting.github.io/unica/scenarios.html">
 <meta property="og:image" content="https://ingvarconsulting.github.io/unica/assets/og-scenarios.png">
 <meta property="og:image:type" content="image/png">
@@ -71,11 +71,12 @@
 <main>
   <div class="wrap hero">
     <p class="eyebrow">Каталог задач</p>
-    <h1>Что Unica уже <span>умеет</span></h1>
+    <h1>Что проверяем <span>в Unica</span></h1>
     <p class="page-lede">
-      Каждая строка — задача разработчика 1С, которую Unica проходит цепочкой вызовов
-      <code>unica.*</code>. Тот же список гоняет приёмочный тест на каждом прогоне,
-      поэтому здесь нет ничего, что не работает сегодня.
+      Выберите «Агент» или «Дизайнер», чтобы найти задачу и ожидаемый результат.
+      В CI проверяем вызовы клиента на собранной Unica без запуска модели и интерфейса.
+      Ручные прогоны и исследования учитываем отдельно. Каталог показывает состав проверок.
+      Результат зависит от версии и конкретного запуска.
     </p>
     <div class="cta">
       <a class="btn btn-primary" href="index.html#install">Установить Unica</a>
@@ -93,6 +94,9 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
           <input type="search" id="search" placeholder="Например: реквизит, роль, СКД, форма" aria-label="Поиск по задачам" autocomplete="off">
         </label>
+        <select id="scenario-kind" aria-label="Вид проверки" hidden>
+          <option value="">Все виды проверок</option>
+        </select>
       </div>
 
       <!-- На телефоне шапка таблицы скрыта, а сортировка и отбор живут в ней.
@@ -124,7 +128,7 @@
         <tbody id="shown-row" hidden><tr><td class="catalog-count" id="shown" colspan="6"></td></tr></tbody>
         <tbody id="catalog">
           <!-- repeat: scenarios -->
-          <tr><td class="addr-cell id-col">{{id}}</td><td>{{area}}</td><td>{{task}}</td><td class="mode-col"><span class="mode mode-{{mode_key}}">{{mode}}</span></td><td class="addr-cell">{{tools}}</td><td></td></tr>
+          <tr data-kind="{{kind}}"><td class="addr-cell id-col">{{id}}</td><td>{{area}}</td><td><span class="catalog-kind">{{kind_label}}</span>{{task}}</td><td class="mode-col"><span class="mode mode-{{mode_key}}">{{mode}}</span></td><td class="addr-cell">{{tools}}</td><td></td></tr>
           <!-- /repeat -->
         </tbody>
       </table>
@@ -142,9 +146,9 @@
       <div class="contrib">
         <h3>Для контрибьютора</h3>
         <p>
-          Каталог порождается из приёмочного корпуса: каждый сценарий — цепочка вызовов с
-          замороженным классом ответа на каждом шаге. Не нашли своей задачи — заведите сценарий:
-          опишите её и цепочку, которой она должна проходить.
+          Каталог собирается из приёмочных сценариев. Чтобы добавить задачу, опишите
+          исходные данные, действие и ожидаемый результат. Укажите, какими вызовами
+          Unica его можно проверить.
         </p>
         <a class="btn btn-ghost" href="https://github.com/IngvarConsulting/unica/issues/new?template=new_operation.yml" target="_blank" rel="noopener noreferrer">Добавить сценарий</a>
         <a class="btn btn-ghost" href="acceptance-scenarios.html">Реестр и покрытие операций</a>
@@ -230,7 +234,7 @@
     'unica.docs': 'ищет в документации',
   };
 
-  const MODE = { write: 'запись', plan: 'план', read: 'чтение' };
+  const MODE = { write: 'запись', plan: 'план', read: 'чтение', run: 'запуск', reject: 'отказ', external: 'поставщик' };
   const CLASS_NOTE = {
     ok: 'инструмент ответил результатом',
     task: 'работа ушла в фоновую задачу, вернулась квитанция',
@@ -246,6 +250,13 @@
   let sortDown = false;
   let toolFilter = '';
   let areaFilter = '';
+  const kindFilter = document.getElementById('scenario-kind');
+  const kinds = new Map(scenarios.map(s => [s.kind, s.kind_label]));
+  for (const [key, label] of kinds) {
+    const count = scenarios.filter(s => s.kind === key).length;
+    kindFilter.add(new Option(label + ' (' + count + ')', key));
+  }
+  kindFilter.hidden = false;
   let query = '';
 
   // Состояние отбора живёт в адресе: ссылку «все сценарии про роли» можно
@@ -253,6 +264,7 @@
   function readHash() {
     const params = new URLSearchParams(location.hash.slice(1));
     query = params.get('q') || '';
+    kindFilter.value = kinds.has(params.get('kind')) ? params.get('kind') : '';
     areaFilter = params.get('area') || '';
     toolFilter = params.get('tool') || '';
     // Сортировка осталась только по номеру: областей восемнадцать, и отбор
@@ -264,6 +276,7 @@
   function writeHash() {
     const params = new URLSearchParams();
     if (query) params.set('q', query);
+    if (kindFilter.value) params.set('kind', kindFilter.value);
     if (areaFilter) params.set('area', areaFilter);
     if (toolFilter) params.set('tool', toolFilter);
     if (sortKey !== 'id' || sortDown) params.set('sort', (sortDown ? '-' : '') + sortKey);
@@ -316,10 +329,12 @@
 
   function row(scenario) {
     const tr = document.createElement('tr');
+    const task = cell(scenario.task);
+    task.prepend(tinted(scenario.kind_label, 'catalog-kind'));
     tr.append(
       cell(scenario.id, 'addr-cell id-col'),
       cell(scenario.area),
-      cell(scenario.task),
+      task,
       modeCell(scenario),
       cell(toolsOf(scenario).join(' · '), 'addr-cell'),
     );
@@ -364,7 +379,9 @@
   function openDetails(scenario) {
     document.getElementById('details-id').textContent = scenario.id;
     document.getElementById('details-task').textContent = scenario.task;
-    document.getElementById('details-area').textContent = [scenario.area,
+    const route = scenario.journey;
+    const result = route && 'Шаги ' + (route.first || 1) + '–' + route.last + '. ' + route.outcome;
+    document.getElementById('details-area').textContent = [scenario.kind_label, result, scenario.area,
       (scenario.profile || 'source') + (scenario.driver ? '/' + scenario.driver : ''),
       scenario.workspace].filter(Boolean).join(' · ');
     const wire = document.getElementById('details-wire');
@@ -381,6 +398,9 @@
       tool.className = 'step-tool';
       tool.textContent = step.tool;
       head.append(order, tool);
+      if (route && (index + 1 < (route.first || 1) || index + 1 > route.last)) {
+        head.append(tinted('Техническая проверка', 'catalog-kind'));
+      }
 
       const ask = document.createElement('p');
       ask.className = 'step-label';
@@ -500,10 +520,11 @@
   }
 
   function matches(scenario) {
+    if (kindFilter.value && scenario.kind !== kindFilter.value) return false;
     if (toolFilter && !toolsOf(scenario).includes(toolFilter)) return false;
     if (areaFilter && scenario.area !== areaFilter) return false;
     if (!query) return true;
-    const haystack = fold(scenario.id + ' ' + scenario.area + ' ' + scenario.task + ' ' + toolsOf(scenario).join(' '));
+    const haystack = fold(scenario.id + ' ' + scenario.area + ' ' + scenario.task + ' ' + (scenario.journey?.outcome || '') + ' ' + toolsOf(scenario).join(' '));
     return fold(query).split(/\s+/).filter(Boolean).every((word) => haystack.includes(word));
   }
 
@@ -530,8 +551,8 @@
 
     // Строка нужна, только когда отбор сузил каталог: без него она
     // повторила бы число, уже названное в шапке страницы.
-    const narrowed = Boolean(toolFilter || areaFilter || query);
-    const parts = [areaFilter, toolFilter, query && `«${query}»`].filter(Boolean);
+    const narrowed = Boolean(kindFilter.value || toolFilter || areaFilter || query);
+    const parts = [kinds.get(kindFilter.value), areaFilter, toolFilter, query && `«${query}»`].filter(Boolean);
     shown.textContent = narrowed
       ? (rows.length ? `${rows.length} из ${scenarios.length}` : 'Ничего не нашлось') + ' · ' + parts.join(' · ')
       : '';
@@ -539,6 +560,7 @@
   }
 
   const searchBox = document.getElementById('search');
+  kindFilter.addEventListener('change', () => { writeHash(); render(); });
   searchBox.addEventListener('input', () => {
     query = searchBox.value.trim();
     writeHash();

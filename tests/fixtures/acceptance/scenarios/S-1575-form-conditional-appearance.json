@@ -4,6 +4,12 @@
   "area": "Управляемые формы",
   "task": "Прочитать условное оформление формы по выданным адресам: selection, typed filter, Color и локализованный текст; проверить полные значения, четыре реквизита и неизменность исходников.",
   "workspace": "tests/fixtures/acceptance/form-conditional-appearance",
+  "journey": {
+    "client": "agent",
+    "request": "Почему в форме Appearance вместо пустого контрагента появляется текст «Все контрагенты»?",
+    "outcome": "Когда контрагент не заполнен, правило условного оформления подставляет этот текст и цвет DisabledText.",
+    "last": 5
+  },
   "wire": [
     {
       "tool": "unica.view",

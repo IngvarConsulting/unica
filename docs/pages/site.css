@@ -704,7 +704,12 @@ td.catalog-count { padding: 9px 12px; font-size: 13.5px; color: var(--muted); fo
 .plan-list li.same::before { content: "="; color: var(--muted); }
 
 /* Каталог: поиск, отбор по области, метка режима. */
-.catalog-controls { margin-top: 18px; }
+.catalog-controls { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 18px; }
+.catalog-controls select {
+  max-width: 100%; font: inherit; font-size: 15px; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--ink);
+}
+.catalog-kind { display: block; color: var(--muted); font-size: 13px; }
 .search {
   display: flex; align-items: center; gap: 10px;
   border: 1px solid var(--line); border-radius: 10px; background: var(--card);

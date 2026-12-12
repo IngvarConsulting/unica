@@ -1,6 +1,6 @@
 {
   "area": "Роли и права",
-  "task": "Посмотреть, что за роль SalesReader",
+  "task": "Найди роль SalesReader и проверь, сколько разрешений она даёт на справочник валют.",
   "wire": [
     {
       "tool": "unica.search",
@@ -10,17 +10,72 @@
       },
       "expect": [
         "ok"
-      ]
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/matches/0/at",
+          "eq": "main:Role.SalesReader"
+        },
+        {
+          "pointer": "/data/matches/0/kind",
+          "eq": "Role"
+        }
+      ],
+      "captures": {
+        "owner": {
+          "pointer": "/data/matches/0/at"
+        }
+      }
     },
     {
       "tool": "unica.view",
       "args": {
-        "at": "main:Role.SalesReader"
+        "at": "$capture.owner"
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/title",
+          "eq": "Читатель продаж"
+        },
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "main:Role.SalesReader.Right"
+        }
+      ],
+      "captures": {
+        "rights": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.rights"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Role.SalesReader.Right.Catalog_Валюты"
+        },
+        {
+          "pointer": "/data/items/0/props/allowedCount",
+          "eq": 2
+        }
       ]
     }
   ],
-  "id": "S167"
+  "id": "S167",
+  "journey": {
+    "client": "agent",
+    "request": "Найди роль SalesReader и проверь, сколько разрешений она даёт на справочник валют.",
+    "outcome": "У роли «Читатель продаж» два разрешения на справочник «Валюты».",
+    "last": 3
+  }
 }

@@ -1,6 +1,6 @@
 {
   "area": "Код BSL",
-  "task": "Найти все экспортные функции в коде конфигурации",
+  "task": "Найти строки с ключевым словом «Экспорт»",
   "wire": [
     {
       "tool": "unica.search",
@@ -9,6 +9,16 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "literal"
+        },
+        {
+          "pointer": "/data/matches/0/snippet",
+          "contains": "Экспорт"
+        }
       ]
     }
   ],

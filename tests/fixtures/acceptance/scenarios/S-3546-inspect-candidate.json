@@ -4,6 +4,12 @@
   "area": "Исходники",
   "task": "Узнать, можно ли подключить ещё не объявленный набор исходников",
   "workspace": "tests/fixtures/acceptance/workspace-cfe-file-import",
+  "journey": {
+    "client": "agent",
+    "request": "Можно ли подключить каталог imports как набор исходников? Посмотри его без изменения проекта.",
+    "outcome": "Unica не распознаёт поддерживаемый набор в этом каталоге. Число кандидатов равно нулю.",
+    "last": 2
+  },
   "wire": [
     {
       "tool": "unica.resolve",

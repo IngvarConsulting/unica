@@ -9,6 +9,20 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "Attribute"
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 7
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Catalog.Валюты.Attribute.ЗагружаетсяИзИнтернета"
+        }
       ]
     }
   ],

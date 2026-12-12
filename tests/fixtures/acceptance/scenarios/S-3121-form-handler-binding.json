@@ -4,11 +4,101 @@
   "area": "Формы",
   "task": "Открыть обработчики и их декларативные привязки по адресам MCP, сохранив состояния события и изоляцию исходников.",
   "workspace": "tests/fixtures/acceptance/workspace-form-handler-binding",
+  "journey": {
+    "client": "agent",
+    "request": "Хочу изменить обработчик открытия формы списка справочника «Команды». Что ещё на этой форме перепроверить?",
+    "outcome": "SharedHandler обрабатывает открытие формы и изменение колонки Quantity. Нужно проверить оба действия.",
+    "last": 9
+  },
   "wire": [
     {
       "tool": "unica.view",
       "args": {
-        "at": "main:Catalog.Команды.Form.ФормаСписка.Event.OnOpen"
+        "at": "main:Catalog.Команды",
+        "limit": 50
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/2/at",
+          "eq": "main:Catalog.Команды.Form"
+        }
+      ],
+      "captures": {
+        "forms": {
+          "pointer": "/data/branches/2/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.forms",
+        "limit": 50
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Catalog.Команды.Form.ФормаСписка"
+        }
+      ],
+      "captures": {
+        "form": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.form",
+        "limit": 50
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/4/at",
+          "eq": "main:Catalog.Команды.Form.ФормаСписка.Event"
+        }
+      ],
+      "captures": {
+        "events": {
+          "pointer": "/data/branches/4/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.events",
+        "limit": 50
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/18/props/eventId",
+          "eq": "OnOpen"
+        }
+      ],
+      "captures": {
+        "open": {
+          "pointer": "/data/items/18/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.open"
       },
       "expect": [
         "ok"

@@ -1,6 +1,6 @@
 {
   "area": "СКД",
-  "task": "Добавить вычисляемое поле",
+  "task": "Добавить вычисляемое поле (предпросмотр)",
   "wire": [
     {
       "tool": "unica.apply",
@@ -22,6 +22,20 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        },
+        {
+          "pointer": "/data/operationCount",
+          "eq": 1
+        }
       ]
     }
   ],

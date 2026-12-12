@@ -1,6 +1,6 @@
 {
   "area": "СКД",
-  "task": "Точечно поправить запрос",
+  "task": "Точечно поправить запрос (предпросмотр)",
   "wire": [
     {
       "tool": "unica.apply",
@@ -20,6 +20,20 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        },
+        {
+          "pointer": "/data/operationCount",
+          "eq": 1
+        }
       ]
     }
   ],

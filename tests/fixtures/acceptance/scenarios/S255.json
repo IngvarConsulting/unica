@@ -9,6 +9,16 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "Dimension"
+        },
+        {
+          "pointer": "/data/title",
+          "eq": "Код субъекта РФ"
+        }
       ]
     }
   ],

@@ -4,6 +4,12 @@
   "area": "Метаданные",
   "task": "Прочитать оба варианта Font и Border через возвращенные адреса элементов стиля с сохранением явных false и отсутствующих свойств без записи исходников",
   "workspace": "tests/fixtures/acceptance/workspace-styleitem-values",
+  "journey": {
+    "client": "agent",
+    "request": "Сравни оформление AbsoluteFont и StyleFont. Какой из шрифтов изменится вместе с основным стилем?",
+    "outcome": "AbsoluteFont задан явно как Arial 16. StyleFont ссылается на NormalTextFont.",
+    "last": 4
+  },
   "wire": [
     {
       "tool": "unica.view",

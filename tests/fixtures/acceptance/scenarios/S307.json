@@ -9,6 +9,16 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:CommonModule.GoogleПереводчик"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "CommonModule"
+        }
       ]
     }
   ],

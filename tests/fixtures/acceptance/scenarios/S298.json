@@ -11,6 +11,12 @@
       },
       "expect": [
         "unsupported"
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "unsupported_source"
+        }
       ]
     }
   ]

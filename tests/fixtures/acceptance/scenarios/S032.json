@@ -1,6 +1,6 @@
 {
   "area": "Навигация и чтение",
-  "task": "Сравнить два перечисления целиком",
+  "task": "Сравнить комментарии двух перечислений",
   "wire": [
     {
       "tool": "unica.diff",
@@ -10,6 +10,20 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/equal",
+          "eq": false
+        },
+        {
+          "pointer": "/data/changes",
+          "contains": {
+            "path": "/props/Comment",
+            "left": "",
+            "right": "Определяет значимость проблемы, выявленной при проверке"
+          }
+        }
       ]
     }
   ],

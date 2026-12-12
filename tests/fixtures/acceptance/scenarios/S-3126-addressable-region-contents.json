@@ -4,6 +4,12 @@
   "area": "Навигация и чтение",
   "task": "Пройти от области к непосредственной вложенной области и открыть метод по исходному адресу.",
   "workspace": "tests/fixtures/acceptance/workspace-resolve",
+  "journey": {
+    "client": "agent",
+    "request": "Найди метод Ping в области A общего модуля Probe. В какой вложенной области он находится?",
+    "outcome": "В самой A методов нет. Ping находится во вложенной области Inner.",
+    "last": 3
+  },
   "wire": [
     {
       "tool": "unica.view",

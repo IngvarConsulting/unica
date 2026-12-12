@@ -9,6 +9,20 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "EnumValue"
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 5
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Enum.ВажностьПроблемыУчета.EnumValue.Ошибка"
+        }
       ]
     }
   ],

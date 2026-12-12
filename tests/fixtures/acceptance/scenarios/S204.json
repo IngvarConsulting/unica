@@ -9,6 +9,16 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "Subsystem"
+        },
+        {
+          "pointer": "/data/title",
+          "eq": "Администрирование"
+        }
       ]
     }
   ],
