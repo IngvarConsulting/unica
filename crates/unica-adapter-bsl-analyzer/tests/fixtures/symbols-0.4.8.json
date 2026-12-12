@@ -43,7 +43,7 @@
     "revision": 1,
     "source": "resident",
     "stale": false,
-    "topology_fingerprint": "4786cb79b4347de8"
+    "topology_fingerprint": "6c4a94254543657b"
    },
    "graph_id": "method/manager/Catalog/Валюты/Ф",
    "kind": "method",
@@ -223,107 +223,108 @@
     {
      "address": {
       "syntax_help": {
-       "name": "ФайловыеПотоки",
-       "type_name": "Global context"
+       "name": "ФайлMSExcel",
+       "type_name": "БиблиотекаКартинок"
       }
      },
      "category": "platform_member",
-     "display": "ФайловыеПотоки",
+     "display": "ФайлMSExcel",
      "match": "prefix",
      "provider": "platform"
     },
     {
      "address": {
       "syntax_help": {
-       "name": "ФайловыйПоток"
+       "name": "ФайлMSPowerPoint",
+       "type_name": "БиблиотекаКартинок"
       }
      },
      "category": "platform_member",
-     "display": "ФайловыйПоток",
+     "display": "ФайлMSPowerPoint",
      "match": "prefix",
      "provider": "platform"
     },
     {
      "address": {
       "syntax_help": {
-       "name": "Файлы",
-       "type_name": "РазделДиалогаВыбораФайла"
+       "name": "ФайлMSWord",
+       "type_name": "БиблиотекаКартинок"
       }
      },
      "category": "platform_member",
-     "display": "Файлы",
+     "display": "ФайлMSWord",
      "match": "prefix",
      "provider": "platform"
     },
     {
      "address": {
       "syntax_help": {
-       "name": "Файлы",
-       "type_name": "ДанныеЗапросаПоделиться"
+       "name": "ФайлOpenDocumentChart",
+       "type_name": "БиблиотекаКартинок"
       }
      },
      "category": "platform_member",
-     "display": "Файлы",
+     "display": "ФайлOpenDocumentChart",
      "match": "prefix",
      "provider": "platform"
     },
     {
      "address": {
       "syntax_help": {
-       "name": "Факт",
-       "type_name": "КлассификацияОбъектаАнализаДанных"
+       "name": "ФайлOpenDocumentFormula",
+       "type_name": "БиблиотекаКартинок"
       }
      },
      "category": "platform_member",
-     "display": "Факт",
+     "display": "ФайлOpenDocumentFormula",
      "match": "prefix",
      "provider": "platform"
     },
     {
      "address": {
       "syntax_help": {
-       "name": "ФактическийПериодДействия",
-       "type_name": "РегистрРасчетаВыборка.&lt;Имя регистра расчета&gt;"
+       "name": "ФайлOpenDocumentGraphic",
+       "type_name": "БиблиотекаКартинок"
       }
      },
      "category": "platform_member",
-     "display": "ФактическийПериодДействия",
+     "display": "ФайлOpenDocumentGraphic",
      "match": "prefix",
      "provider": "platform"
     },
     {
      "address": {
       "syntax_help": {
-       "name": "ФактическийПериодДействия",
-       "type_name": "РегистрРасчетаЗапись.&lt;Имя регистра расчета&gt;"
+       "name": "ФайлOpenDocumentSpreadsheet",
+       "type_name": "БиблиотекаКартинок"
       }
      },
      "category": "platform_member",
-     "display": "ФактическийПериодДействия",
+     "display": "ФайлOpenDocumentSpreadsheet",
      "match": "prefix",
      "provider": "platform"
     },
     {
      "address": {
       "syntax_help": {
-       "name": "ФактическийПериодДействия",
-       "type_name": "ВидПериодаРегистраРасчета"
+       "name": "ФайлOpenDocumentText",
+       "type_name": "БиблиотекаКартинок"
       }
      },
      "category": "platform_member",
-     "display": "ФактическийПериодДействия",
+     "display": "ФайлOpenDocumentText",
      "match": "prefix",
      "provider": "platform"
     },
     {
      "address": {
       "syntax_help": {
-       "name": "Фактор",
-       "type_name": "ЛинияТрендаДиаграммы"
+       "name": "ФайлPDF",
+       "type_name": "БиблиотекаКартинок"
       }
      },
      "category": "platform_member",
-     "display": "Фактор",
+     "display": "ФайлPDF",
      "match": "prefix",
      "provider": "platform"
     }
@@ -341,7 +342,7 @@
     "revision": 1,
     "source": "resident",
     "stale": false,
-    "topology_fingerprint": "4786cb79b4347de8"
+    "topology_fingerprint": "6c4a94254543657b"
    },
    "hint": "no exact resident match; feed a candidate's `address.symbol` back to `symbol_info`, open its `address.graph_id` in `graph`, or read its `address.syntax_help` in `syntax_help`",
    "providers": [
@@ -370,8 +371,8 @@
    "schema_version": "1",
    "status": "ambiguous",
    "symbol": "Ф",
-   "total": 2563,
-   "total_exact": false,
+   "total": 2846,
+   "total_exact": true,
    "truncated": true
   }
  },
@@ -390,7 +391,7 @@
     "revision": 1,
     "source": "resident",
     "stale": false,
-    "topology_fingerprint": "4786cb79b4347de8"
+    "topology_fingerprint": "6c4a94254543657b"
    },
    "hint": "no exact resident match; feed a candidate's `address.symbol` back to `symbol_info`, open its `address.graph_id` in `graph`, or read its `address.syntax_help` in `syntax_help`",
    "providers": [
@@ -457,7 +458,7 @@
     "revision": 1,
     "source": "resident",
     "stale": false,
-    "topology_fingerprint": "4786cb79b4347de8"
+    "topology_fingerprint": "6c4a94254543657b"
    },
    "histogram_truncated": false,
    "narrowing_comparable": true,
@@ -506,7 +507,7 @@
      }
     }
    ],
-   "schema_version": "1",
+   "schema_version": "2",
    "total": 2,
    "total_is_lower_bound": false
   }
@@ -531,10 +532,10 @@
     "revision": 1,
     "source": "resident",
     "stale": false,
-    "topology_fingerprint": "4786cb79b4347de8"
+    "topology_fingerprint": "6c4a94254543657b"
    },
    "outcome": "unsupported_symbol",
-   "schema_version": "1",
+   "schema_version": "2",
    "unsupported": {
     "category": "unknown_scope",
     "reason": "this symbol has no reference walk; an empty list would be indistinguishable from a proven zero"
@@ -561,7 +562,7 @@
     "revision": 1,
     "source": "graph",
     "stale": false,
-    "topology_fingerprint": "4786cb79b4347de8"
+    "topology_fingerprint": "6c4a94254543657b"
    },
    "reload": "none",
    "result": {
@@ -669,7 +670,7 @@
     "revision": 1,
     "source": "graph",
     "stale": false,
-    "topology_fingerprint": "4786cb79b4347de8"
+    "topology_fingerprint": "6c4a94254543657b"
    },
    "reload": "none",
    "result": {

@@ -519,11 +519,43 @@ pub fn findings_arguments(module_path: &Path) -> Value {
 
 #[derive(Debug, Deserialize)]
 struct ResidentFindingsEnvelope {
+    freshness: Option<ResidentFreshness>,
     #[serde(default)]
     stale: bool,
     #[serde(default)]
     reload: String,
     result: ResidentFindingsResult,
+}
+
+#[derive(Debug, Deserialize)]
+struct ResidentFreshness {
+    completeness: ResidentCompleteness,
+}
+
+#[derive(Debug, Deserialize)]
+struct ResidentCompleteness {
+    status: String,
+    reasons: Vec<ResidentReason>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ResidentReason {
+    code: String,
+}
+
+impl ResidentCompleteness {
+    // Author suppression also uses out_of_analysis_scope. It is a filter
+    // only when the provider gives a positive count for this file.
+    fn covers_file(&self, filtered: bool) -> bool {
+        match self.status.as_str() {
+            "complete" => self.reasons.is_empty(),
+            "partial" => {
+                filtered
+                    && matches!(self.reasons.as_slice(), [reason] if reason.code == "out_of_analysis_scope")
+            }
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -649,7 +681,33 @@ pub fn parse_resident_findings(
         });
     }
     let baseline = envelope.result.baseline_verdict();
-    let mut suppressions: Vec<_> = baseline.suppression.into_iter().collect();
+    let coverage = envelope
+        .freshness
+        .as_ref()
+        .map(|freshness| &freshness.completeness);
+    if reply.version.as_deref() == Some("0.4.8") && coverage.is_none() {
+        return Err("bsl-analyzer omitted file diagnostic coverage".to_owned());
+    }
+    let covered = coverage.is_none_or(|state| {
+        state.covers_file(
+            envelope
+                .result
+                .findings_ignored_by_author
+                .is_some_and(|count| count > 0),
+        )
+    });
+    // With degraded analysis the analyzer supplies unclassified zero counts.
+    let unclassified = coverage.is_some_and(|state| {
+        state
+            .reasons
+            .iter()
+            .any(|reason| reason.code == "modality_degraded")
+    });
+    let mut suppressions: Vec<_> = baseline
+        .suppression
+        .into_iter()
+        .filter(|_| !unclassified || !baseline.intact)
+        .collect();
     if let Some(count) = envelope
         .result
         .findings_ignored_by_author
@@ -678,6 +736,19 @@ pub fn parse_resident_findings(
             tags: parse_common_tags(&finding.tags),
         });
     }
+    if !covered && !envelope.result.out_of_scope && !envelope.result.truncated {
+        observations.push(DiagnosticObservation::ResourceFailure {
+            provider: BSL_ANALYZER_PROVIDER,
+            location: DiagnosticObservationLocation::Resource {
+                handle: handle.clone(),
+            },
+            error: DiagnosticError {
+                code: "diagnostics_incomplete".to_owned(),
+                message: "bsl-analyzer reported incomplete file diagnostics".to_owned(),
+                retryable: false,
+            },
+        });
+    }
     if envelope.result.out_of_scope {
         observations.push(DiagnosticObservation::ResourceFailure {
             provider: BSL_ANALYZER_PROVIDER,
@@ -699,7 +770,10 @@ pub fn parse_resident_findings(
         } else {
             DiagnosticProviderStatus::Completed
         },
-        complete: !envelope.result.truncated && baseline.intact && !envelope.result.out_of_scope,
+        complete: covered
+            && !envelope.result.truncated
+            && baseline.intact
+            && !envelope.result.out_of_scope,
         version: reply.version,
         observations,
         rules: Vec::new(),

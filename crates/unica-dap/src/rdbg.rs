@@ -52,6 +52,10 @@ pub(crate) enum TargetAttachment {
 
 impl Rdbg {
     pub fn attach(url: &DebugServerUrl, alias: &str) -> Result<Self> {
+        #[expect(
+            deprecated,
+            reason = "rustls 0.23.48 deprecates the selected ring provider"
+        )]
         let tls = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
             rustls::crypto::ring::default_provider(),
         ))

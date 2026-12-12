@@ -645,6 +645,19 @@ impl<'a> BslAnalyzerMcpAdapter<'a> {
             outcome.run_failure = Some(AnalyzerRunFailureKind::Cancelled);
             return Ok(outcome);
         }
+        let reported_partial = !output.timed_out && parser.reported_incomplete_files();
+        let finish = || {
+            let mut batch = parser.finish();
+            // A removed filter must not hide that it may have applied while the
+            // process ran; conversely a newly observed filter is also unproven.
+            for error in filter_limits() {
+                if !filter_errors.iter().any(|before| before.code == error.code) {
+                    filter_errors.push(error);
+                }
+            }
+            crate::filters::mark_cli_filter_limits(&mut batch.outcome, module, filter_errors);
+            batch
+        };
         if !output.status_success {
             // A broken `[diagnostics.baseline]` stops the analyzer before
             // `start`, so only its stderr names the cause. That run is a
@@ -691,29 +704,23 @@ impl<'a> BslAnalyzerMcpAdapter<'a> {
             return Ok(BslAnalyzerOutcome {
                 outcome,
                 data: None,
-                diagnostics: baseline_failure.map(|reason| AnalyzerDiagnosticsBatch {
-                    outcome: broken_baseline_outcome(reason),
-                    files: AnalyzerDiagnosticsFileTotals {
-                        discovered: None,
-                        processed: None,
-                        failed: None,
-                    },
-                    diagnostics_reported: None,
-                    elapsed_seconds: None,
-                }),
+                diagnostics: baseline_failure
+                    .map(|reason| AnalyzerDiagnosticsBatch {
+                        outcome: broken_baseline_outcome(reason),
+                        files: AnalyzerDiagnosticsFileTotals {
+                            discovered: None,
+                            processed: None,
+                            failed: None,
+                        },
+                        diagnostics_reported: None,
+                        elapsed_seconds: None,
+                    })
+                    .or_else(|| reported_partial.then(finish)),
                 run_failure: Some(kind),
             });
         }
 
-        let mut batch = parser.finish();
-        // A removed filter must not hide that it may have applied while the
-        // process ran; conversely a newly observed filter is also unproven.
-        for error in filter_limits() {
-            if !filter_errors.iter().any(|before| before.code == error.code) {
-                filter_errors.push(error);
-            }
-        }
-        crate::filters::mark_cli_filter_limits(&mut batch.outcome, module, filter_errors);
+        let batch = finish();
         let protocol_error = batch.outcome.error.as_ref();
         let outcome = AdapterOutcome {
             ok: protocol_error.is_none(),

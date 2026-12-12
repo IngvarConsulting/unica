@@ -1,0 +1,97 @@
+{
+  "id": "S-1865-d-form-findings",
+  "issue": 1865,
+  "area": "Код BSL",
+  "task": "Получить в unica.check обе ошибки чтения реквизитов из контрольного ответа JSONL с точными диапазонами",
+  "workspace": "tests/fixtures/acceptance/workspace-runtime-form-diagnostics",
+  "profile": "fault-injection",
+  "driver": "analyzer-jsonl-fault",
+  "evaluation": "form-findings",
+  "wire": [
+    {
+      "tool": "unica.check",
+      "args": {
+        "at": "main:CommonForm.RuntimeAttributes.Module.Form",
+        "limit": 50
+      },
+      "expect": [
+        "ok"
+      ],
+      "status": "failed",
+      "validators": [
+        "bsl"
+      ],
+      "assertions": [
+        {
+          "pointer": "/page/stoppedBy",
+          "eq": "complete"
+        },
+        {
+          "pointer": "/cursor",
+          "absent": true
+        },
+        {
+          "pointer": "/data/diagnostics",
+          "contains": {
+            "kind": "diagnostic",
+            "provider": "bsl-analyzer",
+            "location": {
+              "kind": "addressed",
+              "sourceSet": "main",
+              "metadataPath": "CommonForm.RuntimeAttributes.FormModule",
+              "targetKind": "module"
+            },
+            "focus": {
+              "kind": "sourceRange",
+              "range": {
+                "startLine": 18,
+                "startColumn": 40,
+                "endLine": 18,
+                "endColumn": 51
+              }
+            },
+            "code": "UnresolvedName",
+            "severity": "error",
+            "message": "Имя 'RuntimeCode' не определено",
+            "tags": [],
+            "validator": "bsl"
+          }
+        },
+        {
+          "pointer": "/data/diagnostics",
+          "contains": {
+            "kind": "diagnostic",
+            "provider": "bsl-analyzer",
+            "location": {
+              "kind": "addressed",
+              "sourceSet": "main",
+              "metadataPath": "CommonForm.RuntimeAttributes.FormModule",
+              "targetKind": "module"
+            },
+            "focus": {
+              "kind": "sourceRange",
+              "range": {
+                "startLine": 18,
+                "startColumn": 53,
+                "endLine": 18,
+                "endColumn": 64
+              }
+            },
+            "code": "UnresolvedName",
+            "severity": "error",
+            "message": "Имя 'RuntimeFlag' не определено",
+            "tags": [],
+            "validator": "bsl"
+          }
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/.bsl-analyzer.json",
+          "kind": "exists",
+          "eq": false
+        }
+      ]
+    }
+  ]
+}

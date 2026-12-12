@@ -2,7 +2,7 @@
   "id": "S-1865-b-enabled-bare",
   "issue": 1865,
   "area": "Код BSL",
-  "task": "Явное правило находит оба bare-чтения программных реквизитов с точными диапазонами",
+  "task": "При включённом UnresolvedName анализатор 0.4.8 проверяет метод, но пропускает оба чтения программных реквизитов",
   "workspace": "tests/fixtures/acceptance/workspace-runtime-form-diagnostics",
   "profile": "delivery",
   "driver": "bsl-analyzer-form-diagnostics",
@@ -17,7 +17,7 @@
       "expect": [
         "ok"
       ],
-      "status": "failed",
+      "status": "passed",
       "validators": [
         "bsl"
       ],
@@ -32,29 +32,13 @@
         },
         {
           "pointer": "/data/diagnostics",
-          "contains": {
-            "kind": "diagnostic",
-            "provider": "bsl-analyzer",
-            "location": {
-              "kind": "addressed",
-              "sourceSet": "main",
-              "metadataPath": "CommonForm.RuntimeAttributes.FormModule",
-              "targetKind": "module"
-            },
-            "focus": {
-              "kind": "sourceRange",
-              "range": {
-                "startLine": 18,
-                "startColumn": 40,
-                "endLine": 18,
-                "endColumn": 51
-              }
-            },
+          "noneMatches": {
             "code": "UnresolvedName",
-            "severity": "error",
-            "message": "Имя 'RuntimeCode' не определено",
-            "tags": [],
-            "validator": "bsl"
+            "focus": {
+              "range": {
+                "startLine": 18
+              }
+            }
           }
         },
         {
@@ -71,16 +55,18 @@
             "focus": {
               "kind": "sourceRange",
               "range": {
-                "startLine": 18,
-                "startColumn": 53,
-                "endLine": 18,
-                "endColumn": 64
+                "startLine": 17,
+                "startColumn": 8,
+                "endLine": 17,
+                "endColumn": 23
               }
             },
-            "code": "UnresolvedName",
-            "severity": "error",
-            "message": "Имя 'RuntimeFlag' не определено",
-            "tags": [],
+            "code": "UnusedLocalMethod",
+            "severity": "warning",
+            "message": "Неиспользуемый локальный метод \"ОшибочныеЧтения\"",
+            "tags": [
+              "unnecessary"
+            ],
             "validator": "bsl"
           }
         }

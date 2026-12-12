@@ -931,9 +931,9 @@ pub fn parse_bsl_analyzer_header(
 
 /// Разбор ответа анализатора о графе вызовов.
 ///
-/// Форма снята с живого `bsl-analyzer 0.2.67` (профиль MCP `workspace`,
-/// инструмент `graph`, contract 1.4) и закреплена фикстурой
-/// `tests/fixtures/bsl_analyzer/graph-0.2.67.json`. Замер изменил три решения
+/// Форма снята с живого `bsl-analyzer 0.4.8` (профиль MCP `workspace`,
+/// инструмент `graph`) и закреплена фикстурой
+/// `tests/fixtures/bsl_analyzer/graph-0.4.8.json`. Замер изменил три решения
 /// проекта, и разбор их держит:
 ///
 /// * счёт берётся из `inTotal`/`outTotal` анализатора, а не из длины страницы,
