@@ -4,7 +4,7 @@
   "issue": 1354,
   "area": "Макеты",
   "workspace": "tests/fixtures/acceptance/workspace-mxl",
-  "task": "mxl.set на макете отказывает без записи: операция не относится к макету, next ведёт к его словарю; mxl.set правит только существующую область по её адресу, отсутствующая отвечает not_found с next к макету; новую область с начальными ячейками создаёт area.add на макете, повтор имени существующей области отказывает",
+  "task": "Добавить область для итогов. Проверить сохранённые ячейки и отказ при попытке создать область с занятым именем.",
   "wire": [
     {
       "tool": "unica.view",
@@ -110,9 +110,57 @@
       ]
     },
     {
+      "tool": "unica.view",
+      "args": {
+        "at": "cf:Report.F06Report.Template.F06Template"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "cf:Report.F06Report.Template.F06Template"
+        },
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "cf:Report.F06Report.Template.F06Template.Area"
+        }
+      ],
+      "captures": {
+        "template": {
+          "pointer": "/data/at"
+        },
+        "areas": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.areas"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/items",
+          "noneMatches": {
+            "title": "Z"
+          }
+        }
+      ]
+    },
+    {
       "tool": "unica.apply",
       "args": {
-        "at": "cf:Report.F06Report.Template.F06Template",
+        "at": "$capture.template",
         "ops": [
           {
             "op": "area.add",
@@ -141,6 +189,10 @@
         {
           "pointer": "/data/effects",
           "eq": 1
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
         }
       ],
       "fileAssertions": [
@@ -149,17 +201,12 @@
           "path": "src/cf/Reports/F06Report/Templates/F06Template/Ext/Template.xml",
           "eq": "$capture.before"
         }
-      ],
-      "captures": {
-        "add": {
-          "pointer": "/data/executionToken"
-        }
-      }
+      ]
     },
     {
       "tool": "unica.apply",
       "args": {
-        "executionToken": "$capture.add"
+        "executionToken": "$executionToken"
       },
       "expect": [
         "ok"
@@ -174,7 +221,47 @@
     {
       "tool": "unica.view",
       "args": {
-        "at": "cf:Report.F06Report.Template.F06Template.Area.Z.Body"
+        "at": "$capture.areas"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/2/at",
+          "eq": "cf:Report.F06Report.Template.F06Template.Area.Z"
+        }
+      ],
+      "captures": {
+        "totalRow": {
+          "pointer": "/data/items/2/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.totalRow"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/1/at",
+          "eq": "cf:Report.F06Report.Template.F06Template.Area.Z.Body"
+        }
+      ],
+      "captures": {
+        "contents": {
+          "pointer": "/data/branches/1/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.contents"
       },
       "expect": [
         "ok"
@@ -228,5 +315,12 @@
         }
       ]
     }
-  ]
+  ],
+  "journey": {
+    "client": "agent",
+    "request": "Добавь в печатную форму отчёта строку «Итого». В соседней ячейке поставь 0.",
+    "outcome": "В макете появилась новая область. В первой ячейке записано «Итого», во второй — 0.",
+    "first": 4,
+    "last": 10
+  }
 }

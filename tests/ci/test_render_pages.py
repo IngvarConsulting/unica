@@ -35,6 +35,28 @@ def load(name: str, path: Path):
     return module
 
 
+class ScenarioPageTests(unittest.TestCase):
+    def test_default_examples_show_client_results_and_keep_the_full_checks_available(self):
+        render = load("render_pages", REPO_ROOT / "scripts/ci/render-pages.py")
+        catalog = load("scenario_status", REPO_ROOT / "scripts/ci/scenario-status.py")
+        template = HOME.with_name("scenarios.html").read_text(encoding="utf-8")
+        step = {"tool": "unica.view", "args": {}, "expect": ["ok"]}
+        case = {"area": "Макеты", "id": "S001", "task": "Contract A", "wire": [step, step]}
+        route = {"client": "agent", "request": "Добавь строку <Итого>", "outcome": "В ячейке 0.", "last": 2}
+        status = catalog.build({"scenarios": [case, {**case, "id": "S002", "task": "Contract B", "journey": route}]})
+        for key in render.placeholders(render.REPEAT.sub("", template)):
+            status.setdefault(key, "")
+        page = render.render(template, status)
+        visible, data = page.split('<script type="application/json" id="scenario-data">')
+        self.assertEqual(status["journeys_total"], "1")
+        self.assertIn("Добавь строку &lt;Итого&gt;", visible)
+        self.assertIn(route["outcome"], visible)
+        self.assertNotIn("Contract", visible)
+        cases = json.loads(data.split("</script>", 1)[0])
+        self.assertEqual([s["check"] for s in cases], ["Contract A", "Contract B"])
+        self.assertEqual(cases[1]["journey"], route)
+
+
 class AlphaPageTests(unittest.TestCase):
     """Страница alpha закрыта от поисковиков, а с сайта на неё ведут только карточки alpha."""
 

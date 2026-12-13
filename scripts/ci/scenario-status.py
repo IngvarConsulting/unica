@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import html
 import importlib.util
 import json
 import sys
@@ -114,14 +115,14 @@ def build(corpus: dict) -> dict[str, object]:
     order = {scenario["id"]: index for index, scenario in enumerate(scenarios)}
     rows.sort(key=lambda row: (row["area"], order[row["id"]]))
 
-    # Полные цепочки уезжают на страницу отдельным блоком: таблица показывает
-    # задачу, а окно деталей — вызовы с аргументами и ожидаемым классом ответа.
+    # В подробностях доступны и запрос клиента, и исходная техническая проверка.
     detailed = [
         {
             "id": scenario["id"],
             "area": scenario["area"],
             **description(scenario),
             "journey": scenario.get("journey"),
+            "check": scenario["task"],
             "workspace": scenario.get("workspace", ""),
             "mode": scenario_mode(scenario),
             "profile": scenario.get("profile", "source"),
@@ -146,7 +147,14 @@ def build(corpus: dict) -> dict[str, object]:
     ]
     # `</` внутри тега script закрыл бы его раньше времени; `\/` — законный JSON.
     blob = json.dumps(detailed, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+    journeys = [
+        {"area": html.escape(row["area"]), "client": row["kind_label"],
+         "request": html.escape(row["task"]), "outcome": html.escape(row["journey"]["outcome"])}
+        for row in detailed if row["journey"]
+    ]
     return {
+        "journeys": journeys,
+        "journeys_total": str(len(journeys)),
         "scenarios_total": f"{len(scenarios)}",
         "steps_total": f"{steps}",
         "gap_steps_total": str(sum("gap" in step.get("expect", []) for scenario in scenarios for step in scenario["wire"])),
