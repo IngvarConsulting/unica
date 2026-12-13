@@ -3,7 +3,7 @@
   "name": "mxl-reported-cells-example",
   "issue": 1301,
   "area": "Макеты",
-  "task": "Исходный сценарий #1301: создать макет, две адресованные cells читаются по порядку; check=mxl passed",
+  "task": "Создать табличный макет отчёта, заполнить шапку и проверить порядок ячеек.",
   "workspace": "tests/fixtures/acceptance/workspace-mxl",
   "wire": [
     {
@@ -99,9 +99,29 @@
       ]
     },
     {
+      "tool": "unica.view",
+      "args": {
+        "at": "cf:Report.F06Report.Template.Reported"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "cf:Report.F06Report.Template.Reported"
+        }
+      ],
+      "captures": {
+        "newTemplate": {
+          "pointer": "/data/at"
+        }
+      }
+    },
+    {
       "tool": "unica.apply",
       "args": {
-        "at": "cf:Report.F06Report.Template.Reported",
+        "at": "$capture.newTemplate",
         "ops": [
           {
             "op": "area.add",
@@ -126,18 +146,17 @@
         {
           "pointer": "/data/mode",
           "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
         }
-      ],
-      "captures": {
-        "fill": {
-          "pointer": "/data/executionToken"
-        }
-      }
+      ]
     },
     {
       "tool": "unica.apply",
       "args": {
-        "executionToken": "$capture.fill"
+        "executionToken": "$executionToken"
       },
       "expect": [
         "ok"
@@ -156,7 +175,67 @@
     {
       "tool": "unica.view",
       "args": {
-        "at": "cf:Report.F06Report.Template.Reported.Area.Header.Body"
+        "at": "$capture.newTemplate"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "cf:Report.F06Report.Template.Reported.Area"
+        }
+      ],
+      "captures": {
+        "areas": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.areas"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "cf:Report.F06Report.Template.Reported.Area.Header"
+        }
+      ],
+      "captures": {
+        "head": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.head"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/1/at",
+          "eq": "cf:Report.F06Report.Template.Reported.Area.Header.Body"
+        }
+      ],
+      "captures": {
+        "contents": {
+          "pointer": "/data/branches/1/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.contents"
       },
       "expect": [
         "ok"
@@ -209,5 +288,12 @@
         }
       ]
     }
-  ]
+  ],
+  "journey": {
+    "client": "agent",
+    "request": "В новом макете отчёта добавь шапку с двумя колонками. Слева нужна «Номенклатура», справа — «Сумма».",
+    "outcome": "В шапке сохранились две ячейки в заданном порядке — «Номенклатура» и «Сумма».",
+    "first": 5,
+    "last": 11
+  }
 }

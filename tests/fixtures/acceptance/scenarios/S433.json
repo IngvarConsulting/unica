@@ -4,7 +4,7 @@
   "issue": 1448,
   "area": "Макеты",
   "workspace": "tests/fixtures/acceptance/workspace-mxl",
-  "task": "На выгрузке 8.3.27 mxl.set меняет текст одной ячейки, area.add дописывает строки, область и высоту; результат каждого шага совпадает с тем, что платформа выгружает после загрузки; повтор не меняет файл; ячейка внутри объединения отказывает без записи",
+  "task": "Изменить заголовок печатной формы и добавить область для итогов. Проверить сохранённый макет и повторную запись.",
   "wire": [
     {
       "tool": "unica.view",
@@ -61,9 +61,117 @@
       ]
     },
     {
+      "tool": "unica.view",
+      "args": {
+        "at": "cf:Report.F06Report.Template.PlatformExport"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "cf:Report.F06Report.Template.PlatformExport"
+        },
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "cf:Report.F06Report.Template.PlatformExport.Area"
+        }
+      ],
+      "captures": {
+        "template": {
+          "pointer": "/data/at"
+        },
+        "areas": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.areas"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "cf:Report.F06Report.Template.PlatformExport.Area.Шапка"
+        }
+      ],
+      "captures": {
+        "header": {
+          "pointer": "/data/items/1/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.header"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/1/at",
+          "eq": "cf:Report.F06Report.Template.PlatformExport.Area.Шапка.Body"
+        }
+      ],
+      "captures": {
+        "original": {
+          "pointer": "/data/branches/1/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.original"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "index": 1,
+              "template": false,
+              "text": "Отчёт о продажах"
+            },
+            {
+              "index": 2,
+              "template": false,
+              "text": "Номенклатура"
+            },
+            {
+              "index": 3,
+              "template": false,
+              "text": "Количество"
+            },
+            {
+              "index": 4,
+              "template": false,
+              "text": "Сумма"
+            },
+            {
+              "index": 5,
+              "template": false,
+              "text": "Склад"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "tool": "unica.apply",
       "args": {
-        "at": "cf:Report.F06Report.Template.PlatformExport.Area.Шапка",
+        "at": "$capture.header",
         "ops": [
           {
             "op": "mxl.set",
@@ -88,13 +196,12 @@
         {
           "pointer": "/data/effects",
           "eq": 1
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
         }
       ],
-      "captures": {
-        "text": {
-          "pointer": "/data/executionToken"
-        }
-      },
       "fileAssertions": [
         {
           "kind": "sha256",
@@ -106,7 +213,7 @@
     {
       "tool": "unica.apply",
       "args": {
-        "executionToken": "$capture.text"
+        "executionToken": "$executionToken"
       },
       "expect": [
         "ok"
@@ -122,6 +229,67 @@
           "kind": "sha256",
           "path": "src/cf/Reports/F06Report/Templates/PlatformExport/Ext/Template.xml",
           "eq": "0f065d5735844936debadd893a5064a68828c7307b88db4da11b02d832cf63b0"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.header"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/1/at",
+          "eq": "cf:Report.F06Report.Template.PlatformExport.Area.Шапка.Body"
+        }
+      ],
+      "captures": {
+        "contents": {
+          "pointer": "/data/branches/1/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.contents"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "index": 1,
+              "template": false,
+              "text": "Отчёт за год"
+            },
+            {
+              "index": 2,
+              "template": false,
+              "text": "Номенклатура"
+            },
+            {
+              "index": 3,
+              "template": false,
+              "text": "Количество"
+            },
+            {
+              "index": 4,
+              "template": false,
+              "text": "Сумма"
+            },
+            {
+              "index": 5,
+              "template": false,
+              "text": "Склад"
+            }
+          ]
         }
       ]
     },
@@ -272,5 +440,12 @@
         }
       ]
     }
-  ]
+  ],
+  "journey": {
+    "client": "agent",
+    "request": "Замени в печатной форме заголовок «Отчёт о продажах» на «Отчёт за год». Названия колонок оставь как есть.",
+    "outcome": "После сохранения под новым заголовком остались «Номенклатура», «Количество», «Сумма» и «Склад».",
+    "first": 3,
+    "last": 10
+  }
 }
