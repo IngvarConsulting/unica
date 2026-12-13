@@ -5,8 +5,7 @@ its/
 .build/
 .worktrees/
 .session-temp/
-# Spec Kit устанавливается в каждой рабочей копии. Общие файлы —
-# конституция и спецификация каждой темы.
+# Spec Kit хранит материалы тем локально. В Git остаются конституция и шаблоны Unica.
 /.agents/skills/speckit-*/
 /.specify/*
 !/.specify/memory/
@@ -19,10 +18,7 @@ its/
 !/.specify/templates/overrides/spec-template.md
 !/.specify/templates/overrides/plan-template.md
 !/.specify/templates/overrides/tasks-template.md
-/specs/*
-!/specs/*/
-/specs/*/*
-!/specs/*/spec.md
+/specs/
 target/
 dist/
 docs-local/
