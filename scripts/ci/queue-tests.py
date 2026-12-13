@@ -54,7 +54,9 @@ NO_RUST = re.compile(r"^(docs/pages/|docs/visual-kit/|arch/rules/|\.agents/|scri
 # Бинарник, ответы которого заморожены в приёмке.
 PRODUCT = "unica-product"
 # Сценарии приёмки, её подготовка и драйвер.
-ACCEPTANCE = re.compile(r"^(tests/fixtures/acceptance/|tests/ci/acceptance_[^/]*\.py$|tests/ci/test_acceptance_scenarios\.py$)")
+ACCEPTANCE = re.compile(
+    r"^(tests/fixtures/acceptance/|tests/ci/(?:test_)?acceptance_[^/]+\.py$|scripts/ci/acceptance_corpus\.py$)"
+)
 # Крейт, который собирает путь к данным из частей, читает любой их каталог.
 ASSEMBLED_FIXTURES = '"tests/fixtures"'
 MEMORY_TEMP_ROOT = Path("/dev/shm")
