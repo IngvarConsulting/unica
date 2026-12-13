@@ -28,8 +28,18 @@ nextest-вызов. Исключение — тесты на подготовл�
 и теневой selector описывает справка
 в [конвейере](ci-pipeline.md).
 
-Для PR проверяй цепочки клиентов профилем `source`. В CI не запускай Codex
-или интерфейс Дизайнера. Перед выпуском вручную проверь затронутую задачу
+Перед ревью запусти `python scripts/ci/acceptance_corpus.py --check` и
+`python -m unittest tests.ci.test_acceptance_controls.JourneyReviewTests`
+для изменений корпуса. Эти проверки сверяют форму цепочек и манифесты.
+Для результата клиента проверь сценарий на собранной Unica текущей ревизии.
+Полный профиль `source` запускается командой
+
+```sh
+python -m unittest tests.ci.test_acceptance_scenarios.AcceptanceCorpusRunTests.test_every_wire_answers_its_frozen_classes
+```
+
+Сверь профиль и ID с фактически выполненными проверками.
+В CI не запускай Codex или интерфейс Дизайнера. Перед выпуском вручную проверь затронутую задачу
 [в Codex](../../../../CONTRIBUTING.md#приёмка-агентом-codex) или
 [в редакторе](../../../../tests/fixtures/acceptance/designer/).
 Протоколы Codex и вердикт по их хешу оставь в `.session-temp/acceptance-agent/`.

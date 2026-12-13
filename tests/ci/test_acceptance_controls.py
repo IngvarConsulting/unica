@@ -1,4 +1,5 @@
 """Counterexamples to accepting a correct class with incorrect contents."""
+from copy import deepcopy
 import hashlib
 import importlib.util
 import json
@@ -7,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from tests.ci.acceptance_controls import (
-    FORM_AT, FORM_FILE, KNOWN_GAP, MODULE_FILE, capture_values,
+    FORM_AT, FORM_FILE, KNOWN_GAP, MODULE_FILE, capture_values, corpus_storage,
     content_mismatches, load_corpus, matches_step, substitute_capture, tool_result,
     validate_controls,
 )
@@ -293,6 +294,87 @@ class KnownGapTests(FileFixtureTests):
         step["args"] = {"at": "main:Catalog.Другой.Form.Форма"}
         with self.assertRaises(ValueError):
             validate_controls(step)
+
+
+class JourneyReviewTests(unittest.TestCase):
+    """The fast PR suite must check the same corpus as the queue, without a product."""
+    @classmethod
+    def setUpClass(cls):
+        cls.storage = corpus_storage()
+        cls.corpus = cls.storage.load()
+        cls.cases = {s["id"]: s for s in cls.corpus["scenarios"]}
+
+    def test_manifest_and_every_chain_are_checked_before_product_execution(self):
+        self.assertEqual(self.storage.manifest_problems(self.corpus, self.storage.read_manifest()), [])
+        for case in self.cases.values():
+            declared = set()
+            wire = case["wire"]
+            self.assertTrue(wire, case["id"])
+            for step in wire:
+                validate_controls(step, declared)
+            if case.get("profile", "source") == "source" and all(step["expect"] == ["ok"] for step in wire):
+                self.assertTrue(any(step.get("assertions") or step.get("fileAssertions") or
+                                    (step["tool"] == "unica.check" and step.get("status"))
+                                    for step in wire), f"{case['id']}: no check beyond the response class")
+
+    def test_public_example_cannot_be_a_wire_instruction(self):
+        for field, value in (("request", "Вызови unica.view с $capture.owner"),
+                             ("outcome", "Получен /data/props/Comment"),
+                             ("request", "mxl.set на макете отказывает без записи"),
+                             ("outcome", "Вернулся executionToken")):
+            case = deepcopy(self.cases["S433"])
+            case["journey"][field] = value
+            with self.subTest(field=field, value=value), self.assertRaises(self.storage.CorpusError):
+                self.storage.validate_journey(case)
+
+    def test_client_cannot_use_an_address_from_setup_or_a_file(self):
+        for source in ("setup", "file"):
+            case = deepcopy(self.cases["S001"])
+            case["journey"]["client"] = "designer"
+            discovery, result = case["wire"]
+            navigate = {"tool": "unica.view", "args": {"at": "$capture.owner"}, "expect": ["ok"],
+                        "captures": {"external": {"file": "src/a.xml", "kind": "sha256"}}}
+            result["args"]["at"] = "$capture.external"
+            if source == "setup":
+                setup = {"tool": "unica.view", "args": {}, "expect": ["ok"],
+                         "captures": {"external": {"pointer": "/data/at"}}}
+                del navigate["captures"]
+                case["wire"] = [setup, discovery, navigate, result]
+                case["journey"].update(first=2, last=4)
+            else:
+                case["wire"] = [discovery, navigate, result]
+                case["journey"]["last"] = 3
+            with self.subTest(source=source), self.assertRaises(self.storage.CorpusError):
+                self.storage.validate_journey(case)
+
+    def test_navigation_and_a_type_alone_do_not_answer_a_question(self):
+        case = deepcopy(self.cases["S001"])
+        case["wire"][-1]["assertions"] = [{"pointer": "/data/kind", "eq": "Catalog"}]
+        with self.assertRaises(self.storage.CorpusError):
+            self.storage.validate_journey(case)
+
+    def test_a_write_needs_a_real_result_after_execution(self):
+        for broken in ("second-preview", "type-only", "no-address", "execution-only",
+                       "empty-contains", "stale-token"):
+            case = deepcopy(self.cases["S038"])
+            steps = case["wire"]
+            if broken == "second-preview":
+                steps.insert(-2, steps[-3])
+                case["journey"]["last"] += 1
+            elif broken == "empty-contains":
+                steps[-1]["assertions"] = [{"pointer": "/data/props/Comment", "contains": ""}]
+            elif broken == "stale-token":
+                steps.insert(1, {"tool": "unica.diff", "args": {"executionToken": "$executionToken"},
+                                 "expect": ["ok"]})
+                case["journey"]["last"] += 1
+            elif broken == "type-only":
+                steps[-1]["assertions"] = [{"pointer": "/data/kind", "eq": "Catalog"}]
+            elif broken == "no-address":
+                steps[-1]["args"]["at"] = "main:Catalog.Валюты"
+            else:
+                case["journey"]["last"] -= 1
+            with self.subTest(broken=broken), self.assertRaises(self.storage.CorpusError):
+                self.storage.validate_journey(case)
 
 
 class GapPresentationTests(unittest.TestCase):
