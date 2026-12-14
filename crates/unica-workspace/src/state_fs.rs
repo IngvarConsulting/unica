@@ -12,6 +12,24 @@ pub use crate::platform::filesystem::retained_tree_removal::StateTreeRemovalErro
 pub use crate::platform::filesystem::FileIdentity;
 pub use physical::{PublicationCertainty, PublicationFailure, PublishMode};
 
+/// A one-shot observation of file contents or directory enumeration. A tree
+/// reader needs both, starting before the first read of each retained object.
+pub struct ReadLease(filesystem::read_lease::Lease);
+
+impl ReadLease {
+    pub fn directory(directory: &StateDirectory) -> Option<Self> {
+        filesystem::read_lease::Lease::directory(&directory.retained).map(Self)
+    }
+
+    pub fn file(file: &StateFile) -> Option<Self> {
+        filesystem::read_lease::Lease::file(&file.retained).map(Self)
+    }
+
+    pub fn is_current(&self) -> bool {
+        self.0.is_current()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct StateDirectory {
     retained: filesystem::RetainedDirectoryCapability,

@@ -201,6 +201,19 @@ impl SnapshotStorage {
         self.directory.create_directory_child(OsStr::new(id))
     }
 
+    /// The Windows creation handle does not have FILE_LIST_DIRECTORY.
+    pub(super) fn readable_stage(
+        &self,
+        id: &str,
+        stage: &StateDirectory,
+    ) -> io::Result<StateDirectory> {
+        let reader = self.directory.retain_directory_child(OsStr::new(id))?;
+        if reader.identity() != stage.identity() {
+            return Err(ownership_changed());
+        }
+        Ok(reader)
+    }
+
     /// Сохраняет право удалить незавершённую стадию до запуска раннера.
     pub(super) fn prepare(&self, id: &str, stage: &StateDirectory) -> io::Result<StateFile> {
         stage.validate_named_identity()?;
@@ -583,6 +596,7 @@ impl SnapshotStorage {
     ) -> Result<bool, CleanupFailure> {
         let unknown = |error| CleanupFailure::ownership(error, None);
         let expected = Retirement::read(retiring).map_err(unknown)?;
+        super::integrity::forget(&self.directory.path().join(id));
         let name = OsStr::new(id);
         self.directory.validate_named_identity().map_err(unknown)?;
         let quarantined = self

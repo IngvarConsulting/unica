@@ -27,7 +27,7 @@ impl Capabilities {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(super) struct RunnerBaseline {
     pub(super) id: String,
     pub(super) generation: String,
@@ -52,7 +52,7 @@ fn valid_token(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'-' | b'_' | b'.'))
 }
 
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(super) struct Binding {
     source_set: String,
     extension: Option<String>,
@@ -90,7 +90,7 @@ impl Binding {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(super) struct MergeSnapshot {
     pub(super) stage_identity: [u8; 16],
     pub(super) fingerprint: String,
@@ -193,58 +193,6 @@ pub(super) fn capabilities(
     })
 }
 
-/// Hash all regular files relative to the retained snapshot directory.
-/// Entries that are neither real files nor real directories refuse adoption.
-pub(super) fn fingerprint(
-    directory: &StateDirectory,
-    cancellation: &CancellationToken,
-) -> io::Result<String> {
-    fn collect(
-        directory: &StateDirectory,
-        prefix: &Path,
-        cancellation: &CancellationToken,
-        files: &mut Vec<(String, [u8; 32])>,
-    ) -> io::Result<()> {
-        let mut entries = DirectoryCursor::open(directory)?;
-        while let Some(name) = entries.next_name()? {
-            if cancellation.is_cancelled() {
-                return Err(io::Error::other("snapshot verification was cancelled"));
-            }
-            if name.to_str().is_none() {
-                return Err(io::Error::other("snapshot contains a non-Unicode name"));
-            }
-            let path = prefix.join(&name);
-            match directory.retain_regular_child(&name) {
-                Ok(file) => {
-                    let mut hash = Sha256::new();
-                    let mut stream = file.open_retained_handle()?;
-                    io::copy(&mut stream, &mut hash)?;
-                    file.validate_named_identity()?;
-                    files.push((path_text(&path), hash.finalize().into()));
-                }
-                Err(_) => collect(
-                    &directory.retain_directory_child(&name)?,
-                    &path,
-                    cancellation,
-                    files,
-                )?,
-            }
-        }
-        directory.validate_named_identity()
-    }
-
-    let mut files = Vec::new();
-    collect(directory, Path::new(""), cancellation, &mut files)?;
-    files.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-    let mut hash = Sha256::new();
-    for (path, digest) in files {
-        hash.update(path.as_bytes());
-        hash.update([0]);
-        hash.update(digest);
-    }
-    Ok(format!("sha256:{:x}", hash.finalize()))
-}
-
 pub(super) fn execute_with_tool(
     prepared: &PreparedSourceExport,
     id: &str,
@@ -309,14 +257,15 @@ fn execute_bound(
             "the project recipe changed since the snapshot was fetched; fetch again before accepting changes",
         ));
     }
-    let raw_fingerprint = fingerprint(owned.directory(), cancellation).map_err(|error| {
-        if cancellation.is_cancelled() {
-            reject(RefusalCode::Cancelled, "fetch.accept was cancelled")
-        } else {
-            storage_error(error)
-        }
-    })?;
-    if raw_fingerprint != snapshot.fingerprint {
+    let intact =
+        integrity::verify(owned.directory(), &snapshot, cancellation).map_err(|error| {
+            if cancellation.is_cancelled() {
+                reject(RefusalCode::Cancelled, "fetch.accept was cancelled")
+            } else {
+                storage_error(error)
+            }
+        })?;
+    if !intact {
         return Err(reject(
             RefusalCode::ConcurrentChange,
             "the raw snapshot changed after fetch; fetch again before accepting changes",
@@ -431,7 +380,7 @@ pub(super) fn comparison_base(
     if previous.binding != snapshot.binding
         || previous.runner.generation != *generation
         || previous.runner.provider != snapshot.runner.provider
-        || fingerprint(base.directory(), cancellation).ok()? != previous.fingerprint
+        || !integrity::verify(base.directory(), &previous, cancellation).ok()?
     {
         return None;
     }
