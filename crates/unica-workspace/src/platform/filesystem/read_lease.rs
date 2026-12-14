@@ -248,12 +248,7 @@ mod windows {
                     (*io).Internal == STATUS_OPLOCK_SWITCHED_TO_NEW_HANDLE as usize
                 } else {
                     if GetLastError() == ERROR_IO_INCOMPLETE {
-                        CancelIoEx(raw, io);
-                        while GetOverlappedResult(raw, io, &mut bytes, 0) == 0
-                            && GetLastError() == ERROR_IO_INCOMPLETE
-                        {
-                            std::thread::yield_now();
-                        }
+                        Self::cancel(&self.handle, &old);
                     }
                     false
                 }
@@ -274,19 +269,28 @@ mod windows {
                     && GetLastError() == ERROR_IO_INCOMPLETE
             }
         }
+
+        fn cancel(handle: &OwnedHandle, request: &UnsafeCell<Request>) {
+            // SAFETY: the buffer stays alive until this exact request is
+            // complete. A signal on the handle may belong to the previous
+            // request, including when cancellation races a handoff.
+            unsafe {
+                let raw = handle.as_raw_handle();
+                let io = addr_of_mut!((*request.get()).io);
+                CancelIoEx(raw, io);
+                let mut bytes = 0;
+                while GetOverlappedResult(raw, io, &mut bytes, 0) == 0
+                    && GetLastError() == ERROR_IO_INCOMPLETE
+                {
+                    std::thread::yield_now();
+                }
+            }
+        }
     }
 
     impl Drop for Pending {
         fn drop(&mut self) {
-            // SAFETY: cancellation can race completion. Wait in both cases
-            // before freeing any memory the kernel could still be writing.
-            unsafe {
-                let handle = self.handle.as_raw_handle();
-                let io = addr_of_mut!((*self.request.get()).io);
-                CancelIoEx(handle, io);
-                let mut bytes = 0;
-                GetOverlappedResult(handle, io, &mut bytes, 1);
-            }
+            Self::cancel(&self.handle, &self.request);
         }
     }
 
