@@ -27,6 +27,8 @@ use storage::{CleanupFailure, DropTarget, RememberFailure, SnapshotStorage};
 mod external_stage;
 #[path = "fetch_paths.rs"]
 mod input_paths;
+#[path = "fetch_integrity.rs"]
+mod integrity;
 #[path = "fetch_merge.rs"]
 mod merge;
 
@@ -632,21 +634,24 @@ fn execute_with_tool(
         return finish_failed_fetch(failure, &storage, &id, &stage, None, warnings, &root);
     }
     let metadata = if let Some(runner) = receipt {
-        let metadata = merge::fingerprint(&stage, &cancellation).and_then(|fingerprint| {
-            let snapshot = merge::MergeSnapshot {
-                stage_identity: stage.identity().stable_bytes(),
-                fingerprint,
-                binding: merge::Binding::new(
-                    prepared,
-                    &inputs,
-                    &source_set,
-                    relative(&directory, &root),
-                ),
-                runner,
-            };
-            storage.remember_merge(&id, &stage, &snapshot)?;
-            Ok(snapshot)
-        });
+        let metadata = storage
+            .readable_stage(&id, &stage)
+            .and_then(|reader| integrity::scan(&reader, &cancellation))
+            .and_then(|(fingerprint, proof)| {
+                let snapshot = merge::MergeSnapshot {
+                    stage_identity: stage.identity().stable_bytes(),
+                    fingerprint,
+                    binding: merge::Binding::new(
+                        prepared,
+                        &inputs,
+                        &source_set,
+                        relative(&directory, &root),
+                    ),
+                    runner,
+                };
+                storage.remember_merge(&id, &stage, &snapshot)?;
+                Ok((snapshot, proof))
+            });
         match metadata {
             Ok(metadata) => Some(metadata),
             Err(error) => {
@@ -666,10 +671,11 @@ fn execute_with_tool(
     };
     let base = metadata
         .as_ref()
-        .and_then(|snapshot| merge::comparison_base(&storage, snapshot, &root, &cancellation));
+        .and_then(|(snapshot, _)| merge::comparison_base(&storage, snapshot, &root, &cancellation));
     let Some(remembered) =
         cancellation.publish_snapshot_with_gate(|| storage.remember(&id, &stage, &preparing))
     else {
+        drop(metadata);
         let result = reject_fetch(
             RefusalCode::Cancelled,
             "fetch was cancelled before snapshot publication",
@@ -679,6 +685,7 @@ fn execute_with_tool(
     match remembered {
         Ok(()) => {}
         Err(RememberFailure::Rejected(error, owner)) => {
+            drop(metadata);
             let result = storage_refusal(FETCH, error);
             return finish_failed_fetch(
                 result,
@@ -705,6 +712,12 @@ fn execute_with_tool(
             return result;
         }
     }
+    let metadata = metadata.map(|(snapshot, proof)| {
+        if let (Some(proof), Ok(Some(owned))) = (proof, storage.owned_snapshot(&id)) {
+            integrity::remember(&owned, &snapshot, proof);
+        }
+        snapshot
+    });
     let snapshot = relative(stage.path(), &root);
     let mut result = DomainResult::success(format!(
         "fetch exported source set `{source_set}` of the infobase into {snapshot}; the sources, the runner's memory and the infobase are unchanged"
