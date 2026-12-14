@@ -788,19 +788,12 @@ fn index_evidence_key(
     effective: &AttributeValues,
 ) -> EvidenceKey {
     let mut hasher = Sha256::new();
-    hasher.update(b"unica-index-eol-v1\0");
-    for field in [
-        path,
-        oid,
-        &staged.text,
-        &staged.eol,
-        &staged.filter,
-        &effective.text,
-        &effective.eol,
-        &effective.filter,
-    ] {
+    hasher.update(b"unica-index-eol-v2\0");
+    for field in [path, oid] {
         hash_evidence_field(&mut hasher, field);
     }
+    staged.hash_into(&mut hasher);
+    effective.hash_into(&mut hasher);
     hasher.finalize().into()
 }
 
@@ -989,6 +982,58 @@ struct AttributeValues {
     text: String,
     eol: String,
     filter: String,
+    diff: String,
+    merge: String,
+}
+
+const RESOURCE_ATTRIBUTES: [&str; 5] = ["text", "eol", "filter", "diff", "merge"];
+
+fn attribute_policy_args() -> impl Iterator<Item = String> {
+    ["check-attr", "-z", "--cached"]
+        .into_iter()
+        .chain(RESOURCE_ATTRIBUTES)
+        .chain(["--stdin"])
+        .map(str::to_owned)
+}
+
+impl AttributeValues {
+    fn hash_into(&self, digest: &mut Sha256) {
+        for field in [&self.text, &self.eol, &self.filter, &self.diff, &self.merge] {
+            hash_evidence_field(digest, field);
+        }
+    }
+
+    fn text_policy(&self) -> TextAttributePolicy {
+        if self.text == "unset" {
+            // Git expands `binary` to all three unset attributes. `-text`
+            // alone disables line-ending conversion, even with `eol` set.
+            if self.diff == "unset" && self.merge == "unset" {
+                TextAttributePolicy::Binary
+            } else {
+                TextAttributePolicy::PreservesEol
+            }
+        } else if matches!(self.text.as_str(), "set" | "auto")
+            || matches!(self.eol.as_str(), "lf" | "crlf")
+        {
+            TextAttributePolicy::NormalizesEol
+        } else {
+            TextAttributePolicy::Missing
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TextAttributePolicy {
+    NormalizesEol,
+    PreservesEol,
+    Binary,
+    Missing,
+}
+
+impl TextAttributePolicy {
+    fn supports_text(self) -> bool {
+        matches!(self, Self::NormalizesEol | Self::PreservesEol)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -997,9 +1042,16 @@ struct EolValues {
     worktree: String,
 }
 
+#[derive(Default)]
+struct TextEolPolicy {
+    marked_binary: BTreeSet<String>,
+    preserves_eol: BTreeSet<String>,
+}
+
+#[derive(Default)]
 struct AttributePolicyEvaluation {
     facts: Vec<ProjectHealthFact>,
-    text_marked_binary: BTreeSet<String>,
+    text_eol: TextEolPolicy,
 }
 
 #[derive(Debug)]
@@ -2080,18 +2132,7 @@ impl ResourcePass<'_, '_> {
             .collect::<Vec<_>>();
         let effective_command = process_command(
             self.repository_root,
-            [
-                "check-attr",
-                "-z",
-                "--cached",
-                "text",
-                "eol",
-                "filter",
-                "--stdin",
-            ]
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
+            attribute_policy_args().collect(),
             self.cancellation,
             self.deadline,
         );
@@ -2110,14 +2151,8 @@ impl ResourcePass<'_, '_> {
                 .effective
                 .entry(resource.source_set.clone())
                 .or_default();
-            for field in [
-                resource.repo_path.as_str(),
-                &attributes.text,
-                &attributes.eol,
-                &attributes.filter,
-            ] {
-                hash_evidence_field(digest, field);
-            }
+            hash_evidence_field(digest, &resource.repo_path);
+            attributes.hash_into(digest);
         }
         let policy =
             evaluate_attribute_policy_with_checkpoint(&page, &staged, &effective, &mut || {
@@ -2130,11 +2165,11 @@ impl ResourcePass<'_, '_> {
         if self.index_stop.is_some() {
             return Ok(());
         }
-        self.index_eol_page(&page, &staged, &effective, &policy.text_marked_binary)?;
+        self.index_eol_page(&page, &staged, &effective, &policy.text_eol)?;
         if self.index_stop.is_some() {
             return Ok(());
         }
-        self.working_page(&page, &staged, &policy.text_marked_binary)
+        self.working_page(&page, &staged, &policy.text_eol)
     }
 
     /// `check-attr` that reads only the staged `.gitattributes` policy. The
@@ -2184,7 +2219,7 @@ impl ResourcePass<'_, '_> {
         Ok(isolated_git_command(
             self.repository_root,
             staged_index,
-            vec![
+            [
                 "-c".into(),
                 format!(
                     "core.attributesFile={}",
@@ -2197,14 +2232,10 @@ impl ResourcePass<'_, '_> {
                             .to_string()
                     )
                 ),
-                "check-attr".into(),
-                "-z".into(),
-                "--cached".into(),
-                "text".into(),
-                "eol".into(),
-                "filter".into(),
-                "--stdin".into(),
-            ],
+            ]
+            .into_iter()
+            .chain(attribute_policy_args())
+            .collect(),
             self.cancellation,
             self.deadline,
         ))
@@ -2246,7 +2277,7 @@ impl ResourcePass<'_, '_> {
         page: &[RepositoryResource],
         staged: &BTreeMap<String, AttributeValues>,
         effective: &BTreeMap<String, AttributeValues>,
-        text_marked_binary: &BTreeSet<String>,
+        text_eol: &TextEolPolicy,
     ) -> Result<(), Stop> {
         let text = page
             .iter()
@@ -2303,24 +2334,23 @@ impl ResourcePass<'_, '_> {
             Ok(eol) => eol,
             Err(error) => return self.stop_index(error, true),
         };
-        let facts =
-            match index_eol_facts_with_checkpoint(page, &eol, text_marked_binary, &mut || {
-                self.checkpoint()
-            }) {
-                Ok(facts) => facts,
-                Err(ResourceProtocolParseError::TimedOut) => {
-                    self.index_stop = Some(IndexEolStop {
-                        reason: "Git index EOL evaluation exceeded the inspection deadline".into(),
-                        fact: ProjectHealthFact::GitInspectionTimeout {
-                            check: ProjectCheckId::RepositoryIndexEol,
-                            source_set: None,
-                        },
-                        dependents: false,
-                    });
-                    return Ok(());
-                }
-                Err(error) => return self.stop_index(error, true),
-            };
+        let facts = match index_eol_facts_with_checkpoint(page, &eol, text_eol, &mut || {
+            self.checkpoint()
+        }) {
+            Ok(facts) => facts,
+            Err(ResourceProtocolParseError::TimedOut) => {
+                self.index_stop = Some(IndexEolStop {
+                    reason: "Git index EOL evaluation exceeded the inspection deadline".into(),
+                    fact: ProjectHealthFact::GitInspectionTimeout {
+                        check: ProjectCheckId::RepositoryIndexEol,
+                        source_set: None,
+                    },
+                    dependents: false,
+                });
+                return Ok(());
+            }
+            Err(error) => return self.stop_index(error, true),
+        };
         self.index_eol_facts.extend(facts).map_err(Stop::Fatal)
     }
 
@@ -2328,7 +2358,7 @@ impl ResourcePass<'_, '_> {
         &mut self,
         page: &[RepositoryResource],
         staged: &BTreeMap<String, AttributeValues>,
-        text_marked_binary: &BTreeSet<String>,
+        text_eol: &TextEolPolicy,
     ) -> Result<(), Stop> {
         for resource in page {
             if self.cancellation.is_cancelled() {
@@ -2343,11 +2373,9 @@ impl ResourcePass<'_, '_> {
             }
             match resource.kind {
                 RepositoryResourceKind::Text => {
-                    // `-text` is the primary policy defect for a known platform XML
-                    // resource. Git deliberately stops treating that path as text, so
-                    // any EOL interpretation derived from its working bytes would be a
-                    // misleading secondary diagnostic.
-                    if text_marked_binary.contains(&resource.repo_path) {
+                    // A binary assignment is already a policy error. A text
+                    // assignment that preserves bytes still needs this scan.
+                    if text_eol.marked_binary.contains(&resource.repo_path) {
                         if let Some(record) = self.records.get_mut(&resource.repo_path) {
                             record.working = None;
                         }
@@ -2390,10 +2418,14 @@ impl ResourcePass<'_, '_> {
                         )
                     };
                     let fact = match inspected {
-                        Ok(Some(WorkingEol::Mixed)) => Some(ProjectHealthFact::MixedEol {
-                            source_set: resource.source_set.clone(),
-                            path: resource.repo_path.clone(),
-                        }),
+                        Ok(Some(WorkingEol::Mixed))
+                            if !text_eol.preserves_eol.contains(&resource.repo_path) =>
+                        {
+                            Some(ProjectHealthFact::MixedEol {
+                                source_set: resource.source_set.clone(),
+                                path: resource.repo_path.clone(),
+                            })
+                        }
                         Ok(Some(WorkingEol::BareCr)) => {
                             Some(ProjectHealthFact::WorkingEolUnsupported {
                                 source_set: resource.source_set.clone(),
@@ -2401,7 +2433,7 @@ impl ResourcePass<'_, '_> {
                                 observed: "cr".into(),
                             })
                         }
-                        Ok(Some(WorkingEol::Supported) | None) => None,
+                        Ok(Some(WorkingEol::Supported | WorkingEol::Mixed) | None) => None,
                         Err(WorkingEolInspectionError::Cancelled) => return Err(Stop::Cancelled),
                         Err(WorkingEolInspectionError::TimedOut) => {
                             self.working_timed_out = true;
@@ -2799,18 +2831,7 @@ impl ResourcePass<'_, '_> {
             }
             let command = process_command(
                 self.repository_root,
-                [
-                    "check-attr",
-                    "-z",
-                    "--cached",
-                    "text",
-                    "eol",
-                    "filter",
-                    "--stdin",
-                ]
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
+                attribute_policy_args().collect(),
                 self.cancellation,
                 self.deadline,
             );
@@ -2821,14 +2842,8 @@ impl ResourcePass<'_, '_> {
             for (path, source_set) in paths.drain(..).zip(owners.drain(..)) {
                 let attributes = &effective[&path];
                 let digest = current.entry(source_set).or_default();
-                for field in [
-                    path.as_str(),
-                    &attributes.text,
-                    &attributes.eol,
-                    &attributes.filter,
-                ] {
-                    hash_evidence_field(digest, field);
-                }
+                hash_evidence_field(digest, &path);
+                attributes.hash_into(digest);
             }
         }
         let observed = std::mem::take(&mut self.effective)
@@ -3053,7 +3068,7 @@ impl<'p> AttributeRecords<'p> {
             let attributes = self.raw.remove(path).ok_or_else(|| {
                 ResourceProtocolParseError::Malformed(format!("Git check-attr omitted {path}"))
             })?;
-            if attributes.len() != 3 {
+            if attributes.len() != RESOURCE_ATTRIBUTES.len() {
                 return Err(ResourceProtocolParseError::Malformed(format!(
                     "Git check-attr returned incomplete attributes for {path}"
                 )));
@@ -3066,6 +3081,10 @@ impl<'p> AttributeRecords<'p> {
                     eol: required_attribute(&attributes, "eol", path)
                         .map_err(ResourceProtocolParseError::Malformed)?,
                     filter: required_attribute(&attributes, "filter", path)
+                        .map_err(ResourceProtocolParseError::Malformed)?,
+                    diff: required_attribute(&attributes, "diff", path)
+                        .map_err(ResourceProtocolParseError::Malformed)?,
+                    merge: required_attribute(&attributes, "merge", path)
                         .map_err(ResourceProtocolParseError::Malformed)?,
                 },
             );
@@ -3242,10 +3261,7 @@ fn evaluate_attribute_policy_with_checkpoint(
     effective: &BTreeMap<String, AttributeValues>,
     checkpoint: &mut dyn FnMut() -> Result<(), ResourceProtocolParseError>,
 ) -> Result<AttributePolicyEvaluation, ResourceProtocolParseError> {
-    let mut evaluation = AttributePolicyEvaluation {
-        facts: Vec::new(),
-        text_marked_binary: BTreeSet::new(),
-    };
+    let mut evaluation = AttributePolicyEvaluation::default();
     for (resource_index, resource) in resources.iter().enumerate() {
         if resource_index.is_multiple_of(256) {
             checkpoint()?;
@@ -3262,8 +3278,46 @@ fn evaluate_attribute_policy_with_checkpoint(
                 resource.repo_path
             ))
         })?;
-        let staged_policy_sufficient = policy_satisfied(resource.kind, attributes);
-        if !staged_policy_sufficient && policy_satisfied(resource.kind, effective_attributes) {
+        let (staged_policy_sufficient, effective_policy_sufficient) = match resource.kind {
+            RepositoryResourceKind::Text => {
+                let staged_policy = attributes.text_policy();
+                let effective_policy = effective_attributes.text_policy();
+                if staged_policy == TextAttributePolicy::Binary {
+                    evaluation
+                        .text_eol
+                        .marked_binary
+                        .insert(resource.repo_path.clone());
+                    evaluation
+                        .facts
+                        .push(ProjectHealthFact::TextResourceMarkedBinary {
+                            source_set: resource.source_set.clone(),
+                            path: resource.repo_path.clone(),
+                        });
+                    continue;
+                }
+                if staged_policy == TextAttributePolicy::PreservesEol
+                    || (staged_policy == TextAttributePolicy::Missing
+                        && effective_policy == TextAttributePolicy::PreservesEol)
+                {
+                    evaluation
+                        .text_eol
+                        .preserves_eol
+                        .insert(resource.repo_path.clone());
+                }
+                (
+                    staged_policy.supports_text(),
+                    effective_policy.supports_text(),
+                )
+            }
+            RepositoryResourceKind::Binary => (
+                attributes.text == "unset",
+                effective_attributes.text == "unset",
+            ),
+        };
+        if staged_policy_sufficient {
+            continue;
+        }
+        if effective_policy_sufficient {
             evaluation
                 .facts
                 .push(ProjectHealthFact::AttributesLocalOnly {
@@ -3279,24 +3333,13 @@ fn evaluate_attribute_policy_with_checkpoint(
             continue;
         }
         match resource.kind {
-            RepositoryResourceKind::Text if attributes.text == "unset" => {
-                evaluation
-                    .text_marked_binary
-                    .insert(resource.repo_path.clone());
-                evaluation
-                    .facts
-                    .push(ProjectHealthFact::TextResourceMarkedBinary {
-                        source_set: resource.source_set.clone(),
-                        path: resource.repo_path.clone(),
-                    });
-            }
-            RepositoryResourceKind::Text if !text_policy_satisfied(attributes) => {
+            RepositoryResourceKind::Text => {
                 evaluation.facts.push(ProjectHealthFact::TextPolicyMissing {
                     source_set: resource.source_set.clone(),
                     path: resource.repo_path.clone(),
                 });
             }
-            RepositoryResourceKind::Binary if attributes.text != "unset" => {
+            RepositoryResourceKind::Binary => {
                 evaluation
                     .facts
                     .push(ProjectHealthFact::BinaryPolicyMissing {
@@ -3304,7 +3347,6 @@ fn evaluate_attribute_policy_with_checkpoint(
                         path: resource.repo_path.clone(),
                     });
             }
-            RepositoryResourceKind::Text | RepositoryResourceKind::Binary => {}
         }
     }
     checkpoint()?;
@@ -3314,7 +3356,7 @@ fn evaluate_attribute_policy_with_checkpoint(
 fn index_eol_facts_with_checkpoint(
     resources: &[RepositoryResource],
     eol: &BTreeMap<String, EolValues>,
-    text_marked_binary: &BTreeSet<String>,
+    text_eol: &TextEolPolicy,
     checkpoint: &mut dyn FnMut() -> Result<(), ResourceProtocolParseError>,
 ) -> Result<Vec<ProjectHealthFact>, ResourceProtocolParseError> {
     let mut facts = Vec::new();
@@ -3323,7 +3365,7 @@ fn index_eol_facts_with_checkpoint(
             checkpoint()?;
         }
         if resource.kind != RepositoryResourceKind::Text
-            || text_marked_binary.contains(&resource.repo_path)
+            || text_eol.marked_binary.contains(&resource.repo_path)
         {
             continue;
         }
@@ -3333,7 +3375,11 @@ fn index_eol_facts_with_checkpoint(
                 resource.repo_path
             ))
         })?;
-        if !matches!(observed.index.as_str(), "lf" | "none") {
+        let index_eol = observed.index.as_str();
+        let accepted = matches!(index_eol, "lf" | "none")
+            || (text_eol.preserves_eol.contains(&resource.repo_path)
+                && matches!(index_eol, "crlf" | "mixed"));
+        if !accepted {
             facts.push(ProjectHealthFact::IndexEolNotLf {
                 source_set: resource.source_set.clone(),
                 path: resource.repo_path.clone(),
@@ -3655,19 +3701,6 @@ pub(super) fn resource_observations<'a>(
     observations
 }
 
-fn text_policy_satisfied(attributes: &AttributeValues) -> bool {
-    attributes.text != "unset"
-        && (matches!(attributes.text.as_str(), "set" | "auto")
-            || matches!(attributes.eol.as_str(), "lf" | "crlf"))
-}
-
-fn policy_satisfied(kind: RepositoryResourceKind, attributes: &AttributeValues) -> bool {
-    match kind {
-        RepositoryResourceKind::Text => text_policy_satisfied(attributes),
-        RepositoryResourceKind::Binary => attributes.text == "unset",
-    }
-}
-
 fn nul_input(paths: &[String]) -> Vec<u8> {
     let mut input = Vec::new();
     for path in paths {
@@ -3848,7 +3881,8 @@ fn inspect_working_eol_continued(
 fn working_file_fingerprint(file: &File) -> std::io::Result<FileFingerprint> {
     let metadata = file.metadata()?;
     let mut hasher = Sha256::new();
-    hasher.update(b"unica-working-file-v1\0");
+    // Older completed readings could record a file containing a bare CR as Mixed.
+    hasher.update(b"unica-working-file-v2\0");
     hasher.update(file.identity()?.stable_bytes());
     hasher.update(metadata.len().to_be_bytes());
     match metadata.modified()?.duration_since(std::time::UNIX_EPOCH) {
@@ -3936,12 +3970,10 @@ fn inspect_working_eol_reader_from_state(
             hook()?;
         }
     }
-    let bare_cr = scanner.bare_cr || scanner.previous_cr;
-    let styles = usize::from(scanner.lf) + usize::from(scanner.crlf) + usize::from(bare_cr);
-    Ok(Some(if styles > 1 {
-        WorkingEol::Mixed
-    } else if bare_cr {
+    Ok(Some(if scanner.bare_cr || scanner.previous_cr {
         WorkingEol::BareCr
+    } else if scanner.lf && scanner.crlf {
+        WorkingEol::Mixed
     } else {
         WorkingEol::Supported
     }))

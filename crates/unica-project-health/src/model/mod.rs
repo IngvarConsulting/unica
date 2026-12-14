@@ -699,8 +699,10 @@ enum RemediationKind {
     TrackTextAttributes,
     TrackBinaryAttributes,
     CorrectTextRole,
+    InspectStagedTextBytes,
     NormalizeIndexEol,
     NormalizeWorkingEol,
+    RepairBareCrEol,
     RuntimeSidecar,
     ManualReview,
     Advisory,
@@ -1205,9 +1207,17 @@ fn diagnostic_seed(fact: &ProjectHealthFact) -> DiagnosticSeed {
             Some(source_set.clone()),
             vec![path.clone()],
             1,
-            "Text blob in the Git index is not normalized to LF",
+            if observed == "-text" {
+                "Git classified the staged blob of a text resource as binary"
+            } else {
+                "Text blob in the Git index is not normalized to LF"
+            },
             vec![format!("observed: {observed}")],
-            RemediationKind::NormalizeIndexEol,
+            if observed == "-text" {
+                RemediationKind::InspectStagedTextBytes
+            } else {
+                RemediationKind::NormalizeIndexEol
+            },
         ),
         MixedEol { source_set, path } => seed(
             "git.mixed_eol",
@@ -1233,7 +1243,7 @@ fn diagnostic_seed(fact: &ProjectHealthFact) -> DiagnosticSeed {
             1,
             "Working text file uses unsupported line endings",
             vec![format!("observed: {observed}")],
-            RemediationKind::NormalizeWorkingEol,
+            RemediationKind::RepairBareCrEol,
         ),
         LfsConsider {
             source_set,
@@ -1502,18 +1512,18 @@ fn remediation_for(
             summary: "Move the required attributes into tracked repository policy".into(),
             steps: vec![
                 "Copy the required narrow rules from local, global, or .git/info/attributes policy into a tracked .gitattributes file".into(),
-                "Preserve the intended valid text policy for proven text roles (eol=lf or eol=crlf) and -text for proven binary roles".into(),
-                "Stage .gitattributes, review the effective attributes, and run unica.view with an empty object again".into(),
+                "Track text eol=lf or text eol=crlf when normalization is intended. Use -text when line endings must stay as written and for binary resources".into(),
+                "Stage .gitattributes, review the effective attributes, and run unica.check with an empty object again".into(),
             ],
             commands: Vec::new(),
         },
         RemediationKind::TrackTextAttributes => Remediation {
             summary: "Declare portable text attributes for the proven text resources".into(),
             steps: vec![
-                "Add or refine a tracked .gitattributes rule that assigns text eol=lf to the exact text role".into(),
+                "Add a narrow tracked .gitattributes rule. Use -text for platform text whose line endings must stay as written, or text eol=lf or text eol=crlf when normalization is intended".into(),
                 "Keep XDTOPackages/**/Ext/Package.bin classified as text even when other *.bin files are binary".into(),
-                "Stage .gitattributes and renormalize the affected paths, then review the staged diff".into(),
-                "Run unica.view with an empty object again".into(),
+                "Stage .gitattributes and review the staged diff before changing source bytes".into(),
+                "Run unica.check with an empty object again".into(),
             ],
             commands: Vec::new(),
         },
@@ -1530,10 +1540,19 @@ fn remediation_for(
         RemediationKind::CorrectTextRole => Remediation {
             summary: "Remove the binary classification from the proven text resource".into(),
             steps: vec![
-                "Find the tracked .gitattributes rule that applies -text or binary to the listed text path".into(),
-                "Replace or override it with a narrower text eol=lf rule for the proven text role".into(),
-                "Stage .gitattributes, renormalize the affected path, and review the staged diff".into(),
-                "Run unica.view with an empty object again".into(),
+                "Find the tracked .gitattributes rule that applies binary or disables both diff and merge on the listed text path".into(),
+                "Narrow the binary rule or restore text diff or merge. Leave -text when line endings must stay as written".into(),
+                "Stage .gitattributes and review the staged diff before changing source bytes".into(),
+                "Run unica.check with an empty object again".into(),
+            ],
+            commands: Vec::new(),
+        },
+        RemediationKind::InspectStagedTextBytes => Remediation {
+            summary: "Inspect the staged text resource for unsupported bytes".into(),
+            steps: vec![
+                "Check the staged blob for lone carriage returns, an unexpected encoding, or other non-text bytes".into(),
+                "Repair the proven issue while preserving valid LF and CRLF bytes, then stage and review the affected path".into(),
+                "Run unica.check with an empty object again".into(),
             ],
             commands: Vec::new(),
         },
@@ -1547,11 +1566,19 @@ fn remediation_for(
             commands: Vec::new(),
         },
         RemediationKind::NormalizeWorkingEol => Remediation {
-            summary: "Rewrite each affected working-tree text file with one supported EOL style".into(),
+            summary: "Match working-tree line endings to the intended Git policy".into(),
             steps: vec![
-                "Rewrite the complete file consistently as LF or CRLF; do not preserve mixed or bare-CR endings".into(),
-                "Ensure tracked .gitattributes still classifies the path as text and preserves the intended valid worktree policy; eol=lf and eol=crlf are both supported while the index remains normalized".into(),
-                "Stage and review the affected file, then run unica.view with an empty object again".into(),
+                "If the platform wrote mixed line endings that must be preserved, stage a narrow -text rule before changing the file. Otherwise make the file match the intended LF or CRLF policy".into(),
+                "Use text eol=lf or text eol=crlf when normalization is intended".into(),
+                "Stage and review the affected file, then run unica.check with an empty object again".into(),
+            ],
+            commands: Vec::new(),
+        },
+        RemediationKind::RepairBareCrEol => Remediation {
+            summary: "Repair unsupported lone carriage returns".into(),
+            steps: vec![
+                "Check each lone carriage return against the source format. Preserve the existing valid LF and CRLF bytes when correcting it".into(),
+                "Stage and review the affected file, then run unica.check with an empty object again".into(),
             ],
             commands: Vec::new(),
         },
@@ -1978,6 +2005,11 @@ pub mod tests {
                     source_set: "main".into(),
                     path: "src/B.xml".into(),
                 },
+                ProjectHealthFact::WorkingEolUnsupported {
+                    source_set: "main".into(),
+                    path: "src/C.xml".into(),
+                    observed: "cr".into(),
+                },
             ],
             Vec::new(),
         ))
@@ -2012,6 +2044,11 @@ pub mod tests {
             .steps
             .iter()
             .any(|step| step.contains("LF or CRLF")));
+        assert!(working
+            .remediation
+            .steps
+            .iter()
+            .any(|step| step.contains("-text")));
         assert!(
             working
                 .remediation
@@ -2021,10 +2058,19 @@ pub mod tests {
             "{:?}",
             working.remediation.steps
         );
+        let bare_cr = report
+            .diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.code == "git.working_eol_unsupported")
+            .unwrap();
+        assert!(bare_cr.remediation.steps.iter().any(|step| {
+            step.contains("lone carriage return")
+                && step.contains("Preserve the existing valid LF and CRLF bytes")
+        }));
     }
 
     #[test]
-    fn local_attributes_remediation_preserves_either_supported_text_policy() {
+    fn local_attributes_remediation_preserves_normalizing_and_byte_preserving_policies() {
         let report = evaluate_project_health(snapshot_with(
             vec![ProjectHealthFact::AttributesLocalOnly {
                 source_set: "main".into(),
@@ -2040,11 +2086,9 @@ pub mod tests {
             .iter()
             .find(|diagnostic| diagnostic.code == "git.attributes_local_only")
             .unwrap();
-        assert!(diagnostic
-            .remediation
-            .steps
-            .iter()
-            .any(|step| { step.contains("eol=lf") && step.contains("eol=crlf") }));
+        assert!(diagnostic.remediation.steps.iter().any(|step| {
+            step.contains("eol=lf") && step.contains("eol=crlf") && step.contains("-text")
+        }));
     }
 
     #[test]
