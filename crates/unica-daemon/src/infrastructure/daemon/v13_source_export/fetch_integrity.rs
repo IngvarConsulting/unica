@@ -287,7 +287,7 @@ fn collect(
         // can invalidate the parent listing. Reacquire before rechecking
         // every name and identity. The children's own leases stay in force.
         if !proof.0[index].renew() {
-            drop(proof.0.swap_remove(index));
+            proof.0.swap_remove(index);
             LIVE.fetch_sub(1, Ordering::Relaxed);
             if !proof.observe(|| ReadLease::directory(directory)) {
                 observation.retry = true;
