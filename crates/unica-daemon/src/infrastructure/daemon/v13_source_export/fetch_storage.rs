@@ -112,6 +112,10 @@ impl std::fmt::Display for CleanupFailure {
 }
 
 impl OwnedSnapshot {
+    pub(super) fn owner(&self) -> &StateFile {
+        &self.ownership
+    }
+
     pub(super) fn directory(&self) -> &StateDirectory {
         &self.directory
     }

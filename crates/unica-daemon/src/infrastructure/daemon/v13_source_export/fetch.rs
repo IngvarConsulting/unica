@@ -713,7 +713,9 @@ fn execute_with_tool(
         }
     }
     let metadata = metadata.map(|(snapshot, proof)| {
-        integrity::remember(&stage, &snapshot, proof);
+        if let (Some(proof), Ok(Some(owned))) = (proof, storage.owned_snapshot(&id)) {
+            integrity::remember(&owned, &snapshot, proof);
+        }
         snapshot
     });
     let snapshot = relative(stage.path(), &root);

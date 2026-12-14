@@ -1567,6 +1567,37 @@ fn same_size_and_timestamp_do_not_authorize_a_changed_module_or_comparison_base(
 
 /// rule: INV.RUNTIME.FETCH-LEAVES-THE-WORKING-COPY
 #[test]
+fn retiring_the_owner_releases_observations_outside_the_removing_cache() {
+    let project = workspace();
+    let root = project.path();
+    let runner = modules_runner();
+    let received = prepared_merge(root, &runner);
+    let id = received["snapshotId"].as_str().unwrap();
+    let raw = root.join(received["snapshot"].as_str().unwrap());
+    let storage = SnapshotStorage::open(root, false).unwrap().unwrap();
+    let stage = storage.owned_snapshot(id).unwrap().unwrap();
+    let supported = unica_workspace::state_fs::ReadLease::directory(stage.directory()).is_some();
+    drop(stage);
+    let first = integrity::detach(&raw);
+    assert_eq!(first.is_some(), supported);
+    reply_merge(&runner, "ready");
+    assert!(accept(root, id, true, &runner).ok);
+    let second = integrity::detach(&raw);
+    assert_eq!(second.is_some(), supported);
+    let request = PreparedSourceExport::parse_fetch_drop(&drop_request(
+        root,
+        json!({"snapshotId":id}),
+        false,
+    ))
+    .unwrap();
+    let result = drop_snapshot(&request, id, CancellationToken::new());
+    assert!(result.ok, "{result:?}");
+    assert!(!raw.exists());
+    drop((first, second));
+}
+
+/// rule: INV.RUNTIME.FETCH-LEAVES-THE-WORKING-COPY
+#[test]
 fn a_new_file_invalidates_the_whole_tree_and_drop_reclaims_the_snapshot() {
     let project = workspace();
     let root = project.path();

@@ -7,7 +7,8 @@ use std::ffi::OsString;
 use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
-use unica_workspace::state_fs::{FileIdentity, ReadLease};
+use storage::OwnedSnapshot;
+use unica_workspace::state_fs::{FileIdentity, ReadLease, UntilRemoval};
 
 // resource-limit: run.fetch-read-leases
 // class: retention
@@ -19,6 +20,7 @@ use unica_workspace::state_fs::{FileIdentity, ReadLease};
 // origin: #3697
 // problem: Удержание всех файлов нескольких снимков без ограничения числа дескрипторов.
 // on-reach: Вытеснить старое подтверждение или выполнить полную сверку без сохранения.
+// evidence: incomplete_observation_releases_the_tree_and_rechecks_all_files
 const MAX_READ_LEASES: usize = 65_536;
 
 static LIVE: AtomicUsize = AtomicUsize::new(0);
@@ -27,7 +29,19 @@ static RECENT: Mutex<VecDeque<Verified>> = Mutex::new(VecDeque::new());
 struct Verified {
     path: PathBuf,
     receipt: MergeSnapshot,
-    proof: Proof,
+    owner: FileIdentity,
+    proof: UntilRemoval<Proof>,
+    _slot: OwnerSlot,
+}
+
+// Keep the owner charged until eviction even if its notification has already
+// discarded the tree. This also bounds the number of stale cache entries.
+struct OwnerSlot;
+
+impl Drop for OwnerSlot {
+    fn drop(&mut self) {
+        LIVE.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 #[derive(Default)]
@@ -70,8 +84,8 @@ impl Proof {
         }
     }
 
-    fn current(&self) -> bool {
-        !self.0.is_empty() && self.0.iter().all(ReadLease::is_current)
+    fn current(&mut self) -> bool {
+        !self.0.is_empty() && self.0.iter_mut().all(ReadLease::renew)
     }
 }
 
@@ -85,28 +99,48 @@ pub(super) fn forget(path: &Path) {
     drop(take(path));
 }
 
-pub(super) fn remember(directory: &StateDirectory, receipt: &MergeSnapshot, proof: Option<Proof>) {
-    if let Some(proof) = proof {
-        if let Ok(mut entries) = RECENT.lock() {
-            entries.push_back(Verified {
-                path: directory.path().to_owned(),
-                receipt: receipt.clone(),
-                proof,
-            });
-        }
+/// Keep a live observation outside of this process's cache, as in a different daemon.
+#[cfg(test)]
+pub(super) fn detach(path: &Path) -> Option<impl Sized> {
+    take(path)
+}
+
+fn cache(entry: Verified) {
+    if let Ok(mut entries) = RECENT.lock() {
+        entries.push_back(entry);
+    }
+}
+
+pub(super) fn remember(owned: &OwnedSnapshot, receipt: &MergeSnapshot, proof: Proof) {
+    if owned.directory().identity().stable_bytes() != receipt.stage_identity || !reserve(&LIVE) {
+        return;
+    }
+    let slot = OwnerSlot;
+    if let Some(proof) = UntilRemoval::new(owned.owner(), proof) {
+        cache(Verified {
+            path: owned.directory().path().to_owned(),
+            receipt: receipt.clone(),
+            owner: owned.owner().identity(),
+            proof,
+            _slot: slot,
+        });
     }
 }
 
 pub(super) fn verify(
-    directory: &StateDirectory,
+    owned: &OwnedSnapshot,
     receipt: &MergeSnapshot,
     cancellation: &CancellationToken,
 ) -> io::Result<bool> {
+    let directory = owned.directory();
     if let Some(entry) = take(directory.path()) {
-        if entry.receipt == *receipt && entry.proof.current() {
+        if entry.receipt == *receipt
+            && entry.owner == owned.owner().identity()
+            && entry.proof.check(Proof::current)
+        {
             directory.validate_named_identity()?;
             checkpoint(cancellation)?;
-            remember(directory, receipt, Some(entry.proof));
+            cache(entry);
             return Ok(true);
         }
     }
@@ -114,7 +148,9 @@ pub(super) fn verify(
     if actual != receipt.fingerprint {
         return Ok(false);
     }
-    remember(directory, receipt, proof);
+    if let Some(proof) = proof {
+        remember(owned, receipt, proof);
+    }
     Ok(true)
 }
 
@@ -133,13 +169,14 @@ thread_local! {
 
 struct Observation {
     proof: Option<Proof>,
+    budget: usize,
     retry: bool,
 }
 
 impl Observation {
     fn observe(&mut self, open: impl FnOnce() -> Option<ReadLease>) -> Option<usize> {
         let proof = self.proof.as_mut()?;
-        if proof.observe(open) {
+        if proof.0.len() < self.budget && proof.observe(open) {
             return Some(proof.0.len() - 1);
         }
         // An unsupported first request already uses the ordinary full scan.
@@ -154,12 +191,21 @@ pub(super) fn scan(
     directory: &StateDirectory,
     cancellation: &CancellationToken,
 ) -> io::Result<(String, Option<Proof>)> {
+    scan_with_budget(directory, cancellation, MAX_READ_LEASES)
+}
+
+fn scan_with_budget(
+    directory: &StateDirectory,
+    cancellation: &CancellationToken,
+    budget: usize,
+) -> io::Result<(String, Option<Proof>)> {
     let mut observation = Observation {
         proof: Some(Proof::default()),
+        budget,
         retry: false,
     };
     let mut digest = fingerprint(directory, cancellation, &mut observation)?;
-    if observation.retry || observation.proof.as_ref().is_some_and(|p| !p.current()) {
+    if observation.retry || observation.proof.as_mut().is_some_and(|p| !p.current()) {
         // A change during collection can also invalidate names already read.
         observation.proof = None;
         digest = fingerprint(directory, cancellation, &mut observation)?;
@@ -240,7 +286,7 @@ fn collect(
         // On NTFS even the first open of a freshly populated subdirectory
         // can invalidate the parent listing. Reacquire before rechecking
         // every name and identity. The children's own leases stay in force.
-        if !proof.0[index].is_current() {
+        if !proof.0[index].renew() {
             drop(proof.0.swap_remove(index));
             LIVE.fetch_sub(1, Ordering::Relaxed);
             if !proof.observe(|| ReadLease::directory(directory)) {
@@ -293,6 +339,32 @@ fn exhausted_budget_does_not_reserve_another_handle() {
     assert!(reserve(&live));
     assert!(!reserve(&live));
     assert_eq!(live.load(Ordering::Relaxed), MAX_READ_LEASES);
+}
+
+/// rule: INV.RUNTIME.RESOURCE-LIMIT-EVIDENCE
+#[test]
+fn incomplete_observation_releases_the_tree_and_rechecks_all_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = normalize_path_identity(temp.path()).unwrap();
+    let raw = path.join("stage");
+    std::fs::create_dir_all(raw.join("Ext")).unwrap();
+    let file = raw.join("Ext/Module.bsl");
+    std::fs::write(&file, "before").unwrap();
+    let root = StateDirectory::open(&path).unwrap();
+    let stage = root.retain_directory_child(OsStr::new("stage")).unwrap();
+    let token = CancellationToken::new();
+    let supported = ReadLease::directory(&stage).is_some();
+    SCANS.set(0);
+    // The budget covers both directories but cannot cover the file.
+    let (expected, proof) = scan_with_budget(&stage, &token, 2).unwrap();
+    assert!(proof.is_none());
+    assert_eq!(SCANS.get(), if supported { 2 } else { 1 });
+    std::fs::write(&file, "edited").unwrap();
+    let (changed, proof) = scan_with_budget(&stage, &token, 2).unwrap();
+    assert!(proof.is_none());
+    assert_ne!(expected, changed);
+    drop(stage);
+    std::fs::rename(&raw, path.join("retired")).unwrap();
 }
 
 /// rule: INV.RUNTIME.FETCH-LEAVES-THE-WORKING-COPY

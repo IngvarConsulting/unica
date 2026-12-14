@@ -257,14 +257,13 @@ fn execute_bound(
             "the project recipe changed since the snapshot was fetched; fetch again before accepting changes",
         ));
     }
-    let intact =
-        integrity::verify(owned.directory(), &snapshot, cancellation).map_err(|error| {
-            if cancellation.is_cancelled() {
-                reject(RefusalCode::Cancelled, "fetch.accept was cancelled")
-            } else {
-                storage_error(error)
-            }
-        })?;
+    let intact = integrity::verify(&owned, &snapshot, cancellation).map_err(|error| {
+        if cancellation.is_cancelled() {
+            reject(RefusalCode::Cancelled, "fetch.accept was cancelled")
+        } else {
+            storage_error(error)
+        }
+    })?;
     if !intact {
         return Err(reject(
             RefusalCode::ConcurrentChange,
@@ -380,7 +379,7 @@ pub(super) fn comparison_base(
     if previous.binding != snapshot.binding
         || previous.runner.generation != *generation
         || previous.runner.provider != snapshot.runner.provider
-        || !integrity::verify(base.directory(), &previous, cancellation).ok()?
+        || !integrity::verify(&base, &previous, cancellation).ok()?
     {
         return None;
     }
