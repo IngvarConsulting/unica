@@ -72,12 +72,20 @@ struct Peer {
 
 impl Peer {
     fn start(target_type: &'static str) -> Self {
+        Self::with_targets(target_type, || "<response/>".into())
+    }
+
+    fn with_targets(
+        target_type: &'static str,
+        mut targets: impl FnMut() -> String + Send + 'static,
+    ) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let address = listener.local_addr().unwrap();
         let (events, pending) = mpsc::channel();
         let (seen, actions) = mpsc::channel();
         let server = thread::spawn(move || {
             serve_rdbg(listener, "127.0.0.1", |command, body| match command {
+                "getDbgTargets" => targets(),
                 "pingDebugUIParams" => pending.try_recv().unwrap_or_default(),
                 "attachDetachDbgTargets" => "<response><result>true</result></response>".into(),
                 "step" => {
@@ -433,4 +441,70 @@ fn server_steps_from_a_loaded_external_processor_to_its_configuration_callback_a
         );
         dap.request("disconnect", json!({}));
     }
+}
+
+#[test]
+fn restarted_managed_client_stops_on_its_own_thread_while_previous_target_lingers() {
+    const OLD: &str = "00000000-0000-4000-8000-000000000041";
+
+    fn target<'a>(reply: &'a Value, id: &str) -> &'a Value {
+        reply["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == id)
+            .unwrap()
+    }
+
+    let root = step_workspace();
+    let targets = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let list = |ids: &[&str]| {
+        let items: String = ids
+            .iter()
+            .map(|id| format!("<id><id>{id}</id><targetType>ManagedClient</targetType></id>"))
+            .collect();
+        *targets.lock().unwrap() = format!("<response>{items}</response>");
+    };
+    let snapshot = targets.clone();
+    let peer = Peer::with_targets("ManagedClient", move || snapshot.lock().unwrap().clone());
+    list(&[OLD]);
+    let mut dap = Dap::open(root.path(), peer.address.port());
+    let before = dap.request("unica/debugTargets", json!({}));
+    let old = before["targets"][0]["threadId"].as_u64().unwrap();
+    let notify = |id: &str, command: &str| {
+        peer.events.send(format!("<response><result><cmdID>{command}</cmdID><targetID><id>{id}</id><targetType>ManagedClient</targetType></targetID></result></response>")).unwrap();
+    };
+    list(&[OLD, TARGET]);
+    notify(TARGET, "targetStarted");
+    let started = dap.receive(|msg| msg["event"] == "thread" && msg["body"]["reason"] == "started");
+    let new = started["body"]["threadId"].as_u64().unwrap();
+    assert_ne!(new, old);
+    let both = dap.request("unica/debugTargets", json!({}));
+    for (id, thread) in [(OLD, old), (TARGET, new)] {
+        let item = target(&both, id);
+        assert_eq!(item["connected"], true);
+        assert_eq!(item["threadId"], thread);
+    }
+
+    let hidden = module("", HIDDEN, COMMON_ROLE, "UGluZygp");
+    peer.stop(&[frame(&hidden, 7)]);
+    assert_eq!(dap.stopped_stack("pause", &[(None, 7)]), new);
+    dap.step(&peer, new, "stepIn", &[frame(&hidden, 8)], &[(None, 8)]);
+    notify(OLD, "targetQuit");
+    let exited = dap.receive(|msg| msg["event"] == "thread");
+    assert_eq!(exited["body"], json!({"reason":"exited","threadId":old}));
+
+    // Keep the stale server entry visible to isolate the effect of targetQuit.
+    let after = dap.request("unica/debugTargets", json!({}));
+    let previous = target(&after, OLD);
+    assert_eq!(previous["connected"], false);
+    assert!(previous.get("threadId").is_none());
+    assert_eq!(target(&after, TARGET)["threadId"], new);
+    assert_eq!(target(&after, TARGET)["connected"], true);
+    let threads = dap.request("threads", json!({}));
+    assert_eq!(threads["threads"].as_array().unwrap().len(), 1);
+    assert_eq!(threads["threads"][0]["id"], new);
+    let stack = dap.request("stackTrace", json!({"threadId":new}));
+    assert_eq!(stack["stackFrames"][0]["line"], 8);
+    dap.request("disconnect", json!({}));
 }
