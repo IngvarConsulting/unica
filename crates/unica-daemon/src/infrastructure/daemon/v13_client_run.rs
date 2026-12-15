@@ -83,6 +83,7 @@ impl ClientMode {
 
 #[derive(Debug, Clone)]
 struct LaunchArguments {
+    after_push: Option<String>,
     mode: ClientMode,
     interactive_login: bool,
     debug_url: Option<String>,
@@ -199,6 +200,12 @@ impl PreparedClientRun {
                     format!("workspace discovery failed: {error}"),
                 )
             })?;
+        if args.contains_key("afterPush") && !PINNED_RUNNER.linked_launch {
+            return Err(reject(
+                RefusalCode::UnsupportedOperation,
+                "this runner does not support linked launch",
+            ));
+        }
         let arguments = parse_launch_arguments(args, &context)?;
         Ok(Self {
             arguments,
@@ -237,7 +244,8 @@ fn parse_launch_arguments_for_runner(
     context: &WorkspaceContext,
     supports_interactive_login: bool,
 ) -> Result<LaunchArguments, DomainResult> {
-    const ACCEPTED: [&str; 7] = [
+    const ACCEPTED: [&str; 8] = [
+        "afterPush",
         "clientMode",
         "interactiveLogin",
         "debugUrl",
@@ -264,6 +272,18 @@ fn parse_launch_arguments_for_runner(
                 "launch clientMode must be one of designer, thin, thick, ordinary",
             )
         })?;
+    let after_push = match args.get("afterPush") {
+        None => None,
+        Some(Value::String(handle)) if mode == ClientMode::Thin && !handle.trim().is_empty() => {
+            Some(handle.clone())
+        }
+        _ => {
+            return Err(reject(
+                RefusalCode::BadValue,
+                "afterPush requires a nonempty launchReceipt and a direct thin client",
+            ))
+        }
+    };
     let interactive_login = match args.get("interactiveLogin") {
         None => false,
         Some(Value::Bool(_)) if mode != ClientMode::Thin => {
@@ -439,6 +459,7 @@ fn parse_launch_arguments_for_runner(
     }
     Ok(LaunchArguments {
         mode,
+        after_push,
         interactive_login,
         debug_url,
         execute,
@@ -852,6 +873,18 @@ fn invoke_runner(
                 .to_string(),
         ]);
     }
+    if let Some(handle) = &prepared.arguments.after_push {
+        let ticket = super::v13_launch_receipt::resolve(&prepared.context.workspace_root, handle, prepared.dry_run)
+            .ok_or_else(|| reject(RefusalCode::InvalidState, "launchReceipt is unavailable, expired, already used or belongs to a different target"))?;
+        args.splice(
+            2..2,
+            [
+                "--infobase".to_string(),
+                super::v13_source_import::INFOBASE_NAME.to_string(),
+            ],
+        );
+        args.extend(["--after-push".to_string(), ticket]);
+    }
     let owns_client = !prepared.dry_run && prepared.arguments.wait_timeout_ms.is_none();
     let command = ProcessCommand {
         program: tool.program.clone(),
@@ -959,6 +992,10 @@ fn parse_runner_output(
             .unwrap_or("provider_failed");
         // Runner errors may contain its command line and private capture paths.
         // The typed code supplies the continuation; raw provider text is private.
+        if prepared.arguments.after_push.is_some() {
+            return Err(reject(RefusalCode::ProviderFailed,
+                "the runner refused the linked launch or could not confirm it; check the client and infobase before any further action"));
+        }
         let message = "v8-runner refused the launch".to_string();
         return Err(runner_envelope_refusal(
             runner_rejection(
@@ -1021,6 +1058,9 @@ fn wait_plan(prepared: &PreparedClientRun) -> Value {
 
 fn public_arguments(prepared: &PreparedClientRun) -> Value {
     let mut args = Map::new();
+    if let Some(handle) = &prepared.arguments.after_push {
+        args.insert("afterPush".into(), json!(handle));
+    }
     args.insert(
         "clientMode".to_string(),
         Value::String(prepared.arguments.mode.as_str().to_string()),
@@ -1154,6 +1194,70 @@ mod medium_tests {
             arguments,
             dry_run,
             context,
+        }
+    }
+
+    // rule: INV.WIRE.TERMINAL-RUN-HAS-NO-FENCE
+    #[test]
+    fn linked_launch_never_dispatches_an_unknown_reference_even_in_preview() {
+        let root = workspace();
+        let args = json!({"clientMode":"thin", "afterPush":"u_unknown"});
+        for dry_run in [true, false] {
+            let prepared = prepared(root.path(), args.clone(), dry_run);
+            let runner = SequenceRunner::new(vec![]);
+            let result = execute_with_resolved_runner(
+                &prepared,
+                &runner,
+                CancellationToken::new(),
+                &tool(root.path()),
+            );
+            assert!(!result.ok);
+            assert!(result.next.is_empty());
+            assert!(runner.calls.lock().unwrap().is_empty());
+        }
+    }
+
+    // rule: INV.WIRE.TERMINAL-RUN-HAS-NO-FENCE
+    #[test]
+    fn linked_preview_preserves_public_condition_and_lost_result_spends_it() {
+        use super::super::v13_launch_receipt::{issue, Target};
+        let root = workspace();
+        let handle = issue(Target::current(root.path()).unwrap(), "r_private").unwrap();
+        let args = json!({"clientMode":"thin","afterPush":handle});
+        let runner = SequenceRunner::new(vec![
+            process(preview_envelope("thin", None), true),
+            process(Value::Null, false),
+        ]);
+        let invoke = |preview| {
+            execute_with_resolved_runner(
+                &prepared(root.path(), args.clone(), preview),
+                &runner,
+                CancellationToken::new(),
+                &tool(root.path()),
+            )
+        };
+        let preview = invoke(true);
+        assert!(preview.ok, "{preview:?}");
+        assert_eq!(preview.next[0]["args"]["args"], args);
+        assert!(!format!("{preview:?}").contains("r_private"));
+        assert!(!invoke(false).ok);
+        assert!(!invoke(false).ok);
+        let calls = runner.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        for cmd in calls.iter() {
+            assert!(cmd
+                .args
+                .windows(2)
+                .any(|pair| pair == ["--after-push", "r_private"]));
+            assert!(!cmd.args.contains(&handle));
+        }
+        for bad in [
+            json!({"clientMode":"thick","afterPush":handle}),
+            json!({"clientMode":"thin","afterPush":" "}),
+        ] {
+            assert!(
+                parse_launch_arguments(bad.as_object().unwrap(), &context(root.path())).is_err()
+            );
         }
     }
 

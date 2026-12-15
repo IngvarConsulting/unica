@@ -11,14 +11,11 @@
 //! базы с записью о прошлом обмене и отказывает `non_fast_forward`, если база
 //! ушла вперёд, или `untracked_base`, если памяти о базе нет. Превью зовёт
 //! `push --dry-run`: раннер выбирает для каждого набора режим, не запуская
-//! конфигуратор. Применение повторяет превью и требует тот же состав наборов
-//! и те же режимы: иной режим значит, что исходники изменились между превью и
-//! применением.
+//! конфигуратор. Исполнение сверяет фактический состав с запросом.
 //!
-//! Состояние базы после импорта Unica не проверяет — оно засвидетельствовано
-//! провайдером, и ответ называет это прямо. Набор, который раннер пропустил
-//! по своей памяти, загружен не был, и поколение базы для него не сверялось:
-//! такой ответ называет состояние базы непроверенным, а не импортом. Проза
+//! Состояние базы подтверждает раннер. Обычный пропуск по памяти не
+//! подтверждает поколение. При prepareLaunch требуется отдельное
+//! подтверждение раннера даже при пропуске загрузки. Проза
 //! шагов и предупреждений раннера наружу не идёт. Запись в базу другой
 //! рабочей копии, которую раннер 0.14 больше не отказывает, ответ называет
 //! своим предупреждением `infobase_of_another_copy`.
@@ -69,6 +66,7 @@ const STEPS_MAX: usize = 64;
 
 #[derive(Debug, Clone)]
 struct ImportArguments {
+    prepare_launch: bool,
     /// Один объявленный набор; `None` — все наборы `v8project.yaml`.
     source_set: Option<String>,
     full_rebuild: bool,
@@ -107,6 +105,13 @@ pub(super) fn prepare(request: &InvocationRequest) -> Preparation {
 
 impl PreparedSourceImport {
     fn parse(request: &InvocationRequest) -> Result<Self, DomainResult> {
+        Self::parse_for(
+            request,
+            crate::application::v13::tool_catalog::PINNED_RUNNER.linked_launch,
+        )
+    }
+
+    fn parse_for(request: &InvocationRequest, linked_launch: bool) -> Result<Self, DomainResult> {
         let arguments = request.arguments();
         let args = arguments
             .get("args")
@@ -128,10 +133,9 @@ impl PreparedSourceImport {
                     format!("workspace discovery failed: {error}"),
                 )
             })?;
-        if let Some(unknown) = args
-            .keys()
-            .find(|k| !["sourceSet", "full", "force", "noApply"].contains(&k.as_str()))
-        {
+        if let Some(unknown) = args.keys().find(|k| {
+            !["sourceSet", "full", "force", "noApply", "prepareLaunch"].contains(&k.as_str())
+        }) {
             return Err(reject(
                 RefusalCode::BadValue,
                 format!("push does not accept `{unknown}`; use its published argsSchema"),
@@ -144,6 +148,22 @@ impl PreparedSourceImport {
         };
         let mut public = args.clone();
         public.remove("force");
+        let prepare_launch = match public.remove("prepareLaunch") {
+            None => false,
+            Some(_) if !linked_launch => {
+                return Err(reject(
+                    RefusalCode::UnsupportedOperation,
+                    "this runner cannot prepare a linked launch",
+                ))
+            }
+            Some(Value::Bool(value)) => value,
+            _ => {
+                return Err(reject(
+                    RefusalCode::BadValue,
+                    "prepareLaunch must be boolean",
+                ))
+            }
+        };
         if public.get("noApply").is_some_and(|v| v != false) {
             return Err(reject(RefusalCode::UnsupportedOperation, "push noApply is not supported by this adapter; default push applies the database configuration"));
         }
@@ -153,6 +173,18 @@ impl PreparedSourceImport {
         }
         let mut arguments = parse_import_arguments(&public)?;
         arguments.force = force;
+        if prepare_launch
+            && (dry_run
+                || force
+                || arguments.full_rebuild
+                || arguments.source_set.as_deref() != Some("main"))
+        {
+            return Err(reject(
+                RefusalCode::BadValue,
+                "prepareLaunch requires dryRun:false and sourceSet main without force or full",
+            ));
+        }
+        arguments.prepare_launch = prepare_launch;
         // Перезапись базы исполняется только с согласия человека. Вопрос
         // задаётся до допуска: вызов, ушедший в фоновую задачу, спросить уже
         // не может. Превью ничего не меняет и не спрашивает.
@@ -279,6 +311,7 @@ fn parse_import_arguments(args: &Map<String, Value>) -> Result<ImportArguments, 
         }
     };
     Ok(ImportArguments {
+        prepare_launch: false,
         source_set,
         full_rebuild,
         force: false,
@@ -297,6 +330,20 @@ struct StableInputs {
     /// Наборы внешних обработок и отчётов: раннер готовит их к упаковке и в
     /// базу не грузит, их шаг всегда пропущен.
     external: Vec<String>,
+}
+
+impl StableInputs {
+    fn target(&self, root: &Path) -> super::v13_launch_receipt::Target {
+        super::v13_launch_receipt::Target::new(
+            root,
+            self.config_sha256.clone(),
+            self.local_config_sha256.clone(),
+        )
+    }
+
+    fn matches_target(&self, root: &Path) -> bool {
+        super::v13_launch_receipt::Target::current(root) == Some(self.target(root))
+    }
 }
 
 fn capture_inputs(prepared: &PreparedSourceImport) -> Result<StableInputs, DomainResult> {
@@ -536,6 +583,31 @@ fn planned_steps(envelope: &Value, external: &[String]) -> Result<Vec<PlannedSte
     Ok(planned)
 }
 
+fn named_file_origin(root: &Path) -> bool {
+    use super::runner::{origin_kind, OriginKind};
+    use super::v13_workspace_bootstrap::read_yaml_config;
+    if !matches!(origin_kind(root), Ok(OriginKind::File)) {
+        return false;
+    }
+    let mut named = false;
+    for file in [CONFIG_NAME, LOCAL_CONFIG_NAME] {
+        match read_yaml_config(root, file) {
+            Err(_) => return false,
+            Ok(None) => continue,
+            Ok(Some(layer)) => {
+                if layer.get("infobase").is_some() {
+                    return false;
+                }
+                named |= layer
+                    .get("infobases")
+                    .and_then(|bases| bases.get(INFOBASE_NAME))
+                    .is_some();
+            }
+        }
+    }
+    named
+}
+
 fn execute_with_resolved_runner(
     prepared: &PreparedSourceImport,
     runner: &dyn ProcessRunner,
@@ -551,20 +623,43 @@ fn execute_with_resolved_runner(
         Err(result) => return result,
     };
     if !prepared.dry_run {
-        // Исполнение не повторяет preview раннера: входы прочитаны один раз,
-        // а исполненный план сверяется с аргументами вызова. Только запись в
-        // файловую базу без согласия писать в базу другой копии сначала
-        // сверяется с превью: раннер предупреждает о такой базе уже в нём.
-        if super::v13_infobase_another_copy::needs_preview(
-            &prepared.context.workspace_root,
-            &prepared.call,
-        ) {
+        // Для связанного запуска нужен единственный владелец даже при
+        // согласии записать в базу другой копии обычным push.
+        let linked = prepared.arguments.prepare_launch;
+        if linked
+            && (!named_file_origin(&prepared.context.workspace_root)
+                || before.declared != ["main"]
+                || !before.external.is_empty())
+        {
+            return reject(RefusalCode::InvalidState, "prepareLaunch requires a named file infobase origin and a single main Designer configuration");
+        }
+        if linked
+            || super::v13_infobase_another_copy::needs_preview(
+                &prepared.context.workspace_root,
+                &prepared.call,
+            )
+        {
             // A lost preview is not evidence that the selected base is ours.
             let preview = match invoke_runner(prepared, &before, tool, runner, &cancellation, true)
             {
                 Ok(preview) => preview,
                 Err(refusal) => return refusal,
             };
+            if linked
+                && (preview["data"]["ok"] != true
+                    || preview["data"].get("launch_receipt").is_some())
+            {
+                return reject(
+                    RefusalCode::InvalidResult,
+                    "the owner preview did not confirm a valid plan",
+                );
+            }
+            if linked && super::v13_infobase_exports::another_copy_warning(&preview).is_some() {
+                return reject(
+                    RefusalCode::InvalidState,
+                    "prepareLaunch requires sole ownership of the file infobase",
+                );
+            }
             if let Some(refusal) =
                 super::v13_infobase_another_copy::refusal_for(OPERATION, &preview, &prepared.call)
             {
@@ -573,6 +668,16 @@ fn execute_with_resolved_runner(
             if let Err(refusal) = validate_preview(prepared, &before, &preview) {
                 return refusal;
             }
+        }
+        if linked
+            && (!before.matches_target(&prepared.context.workspace_root)
+                || super::v13_infobase_sessions::terminates_sessions(&prepared.call)
+                || super::v13_infobase_sessions::restarts_server(&prepared.call))
+        {
+            return reject(
+                RefusalCode::InvalidState,
+                "prepareLaunch requires an unchanged target without session cleanup",
+            );
         }
         return apply(prepared, &before, tool, runner, &cancellation);
     }
@@ -756,7 +861,35 @@ fn apply(
         note_runner_warnings(&mut result, &applied);
         return result;
     }
+    let receipt = if prepared.arguments.prepare_launch {
+        let root = &prepared.context.workspace_root;
+        let ticket = applied["data"]["launch_receipt"].as_str().filter(|_| {
+            applied["data"]["ok"] == true
+                && dispatched
+                && inputs.matches_target(root)
+                && super::v13_infobase_exports::another_copy_warning(&applied).is_none()
+        });
+        let Some(handle) =
+            ticket.and_then(|ticket| super::v13_launch_receipt::issue(inputs.target(root), ticket))
+        else {
+            return unconfirmed_push(&performed);
+        };
+        Some(handle)
+    } else {
+        None
+    };
     if !anything_changed {
+        if let Some(handle) = receipt {
+            let mut result = DomainResult::success("push loaded nothing and the runner verified the applied version for one thin launch");
+            result.data = Some(json!({
+                "op":OPERATION,"dryRun":false,"providerDispatched":dispatched,
+                "full":false,"force":false,"generationProtection":true,
+                "generationChecked":true,"steps":public_steps(&performed),
+                "targetStateAttestedBy":"provider","launchReceipt":handle
+            }));
+            note_runner_warnings(&mut result, &applied);
+            return result;
+        }
         let mut result = nothing_loaded(prepared, &performed, &applied, dispatched);
         note_runner_warnings(&mut result, &applied);
         super::v13_infobase_sessions::note_terminated(&mut result, &applied);
@@ -818,6 +951,12 @@ fn apply(
         "steps": public_steps(&performed),
         "targetStateAttestedBy": "provider",
     }));
+    if let (Some(handle), Some(data)) = (receipt, result.data.as_mut()) {
+        data["launchReceipt"] = json!(handle);
+        if loaded.is_empty() {
+            data["generationChecked"] = json!(true);
+        }
+    }
     // Изменилась база, а не файл рабочего пространства: путь сюда не кладётся.
     // Пропущенный набор, который ничего не применил, в `changed` не попадает.
     result.changed.extend(
@@ -1050,6 +1189,20 @@ fn check_plan(
     Ok(())
 }
 
+fn unconfirmed_push(steps: &[PlannedStep]) -> DomainResult {
+    let mut result = reject(
+        RefusalCode::InvalidResult,
+        "push did not confirm a linked launch; inspect the infobase before any further action",
+    );
+    result.changed.extend(
+        steps
+            .iter()
+            .filter(|s| s.changed_infobase())
+            .map(changed_entry),
+    );
+    result
+}
+
 fn invoke_runner(
     prepared: &PreparedSourceImport,
     inputs: &StableInputs,
@@ -1079,6 +1232,12 @@ fn invoke_runner(
     // скрытые синонимы прежнего словаря.
     if let Some(source_set) = &prepared.arguments.source_set {
         args.push(source_set.clone());
+    }
+    if prepared.arguments.prepare_launch {
+        args.splice(2..2, ["--infobase".to_string(), INFOBASE_NAME.to_string()]);
+        if !dry_run {
+            args.push("--prepare-launch".to_string());
+        }
     }
     if prepared.arguments.full_rebuild {
         args.push("--full".to_string());
@@ -1124,6 +1283,20 @@ fn invoke_runner(
     )
     .map_err(|error| runner_start_rejection(Some(OPERATION.to_string()), &error, &tool.program))?;
     parse_runner_output(output).map_err(|(rejection, envelope)| {
+        if prepared.arguments.prepare_launch && !dry_run {
+            // A failed receipt can accompany a completed, applied push.
+            if envelope["data"]["ok"] == true && envelope["data"]["provider_dispatched"] == true {
+                if let Ok(steps)=planned_steps(&envelope, &inputs.external) {
+                    if steps.iter().all(|s| s.mode == StepMode::Skipped || s.applied) {
+                        return unconfirmed_push(&steps);
+                    }
+                }
+            }
+            if envelope.is_null() { return rejection; }
+            let mut result=reject(RefusalCode::ProviderFailed,"the runner could not prepare a linked launch; check the infobase before any further action");
+            note_unapplied_load(prepared, inputs, &mut result, &envelope);
+            return result;
+        }
         let mut result = exchange_refusal(prepared, inputs, rejection, &envelope["error"]);
         note_unapplied_load(prepared, inputs, &mut result, &envelope);
         note_runner_warnings(&mut result, &envelope);
@@ -1545,6 +1718,7 @@ pub(super) mod tests {
         PreparedSourceImport {
             call: super::super::v13_infobase_another_copy::with_consent(&Map::new()),
             arguments: ImportArguments {
+                prepare_launch: false,
                 source_set: source_set.map(str::to_string),
                 full_rebuild,
                 force: false,
@@ -1595,6 +1769,105 @@ pub(super) mod tests {
             "warnings": [],
             "steps": []
         })
+    }
+
+    // rule: INV.WIRE.SOURCE-IMPORT-APPLIES-THE-PREVIEWED-MODES
+    #[test]
+    fn linked_push_requires_supported_explicit_protected_main_execution() {
+        let root = workspace();
+        let parse = |args: Value, dry: bool, linked: bool| {
+            let req = InvocationRequest::new(
+                ToolIdentity::Run,
+                json!({"op":"push","args":args,"dryRun":dry}),
+                root.path().display().to_string(),
+                5000,
+            )
+            .unwrap();
+            PreparedSourceImport::parse_for(&req, linked)
+        };
+        let good = json!({"sourceSet":"main","prepareLaunch":true});
+        assert!(
+            parse(good.clone(), false, true)
+                .unwrap()
+                .arguments
+                .prepare_launch
+        );
+        assert!(parse(good.clone(), false, false).is_err());
+        assert!(parse(good.clone(), true, true).is_err());
+        for args in [
+            json!({"prepareLaunch":true}),
+            json!({"sourceSet":"ext","prepareLaunch":true}),
+            json!({"sourceSet":"main","prepareLaunch":true,"force":true}),
+            json!({"sourceSet":"main","prepareLaunch":true,"full":true}),
+            json!({"sourceSet":"main","prepareLaunch":true,"noApply":true}),
+            json!({"sourceSet":"main","prepareLaunch":"true"}),
+        ] {
+            assert!(parse(args, false, true).is_err());
+        }
+        let request = parse(good, false, true).unwrap();
+        let runner = SequenceRunner::new(vec![]);
+        assert!(!run(root.path(), &request, &runner).ok);
+        assert_eq!(runner.call_count(), 0);
+    }
+
+    // rule: INV.WIRE.SOURCE-IMPORT-APPLIES-THE-PREVIEWED-MODES
+    #[test]
+    fn linked_push_checks_skipped_once_and_reports_only_real_changes() {
+        let root = workspace();
+        fs::write(root.path().join(CONFIG_NAME),
+            "format: DESIGNER\ninfobases:\n  origin:\n    connection: 'File=build/ib'\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: main\n").unwrap();
+        let mut request = prepared(root.path(), Some("main"), false, false);
+        request.arguments.prepare_launch = true;
+        let mut foreign = envelope(&[("main", json!("skipped"))], false);
+        foreign["warnings"] = json!([
+            "push writes the infobase '/x/ib' of another working copy: it is held by /y (pid 1)"
+        ]);
+        let runner = SequenceRunner::new(vec![process(foreign, true)]);
+        let refusal = run(root.path(), &request, &runner);
+        assert!(!refusal.ok && refusal.human_choice.is_none());
+        assert_eq!(runner.call_count(), 1);
+        for (mode, applied, issued, success) in [
+            ("skipped", false, true, true),
+            ("skipped", true, true, true),
+            ("full", true, true, true),
+            ("full", true, false, true),
+            ("full", true, false, false),
+        ] {
+            let preview = envelope(&[("main", json!("skipped"))], false);
+            let mut response = envelope(&[("main", json!(mode))], true);
+            response["data"]["steps"][0]["applied"] = json!(applied);
+            if issued {
+                response["data"]["launch_receipt"] = json!("r_private");
+            }
+            if !success {
+                response["ok"] = json!(false);
+                response["error"] = json!({"code":"non_fast_forward"});
+            }
+            let runner =
+                SequenceRunner::new(vec![process(preview, true), process(response, success)]);
+            let result = run(root.path(), &request, &runner);
+            assert_eq!(runner.call_count(), 2, "{result:?}");
+            assert!(!runner.joined_args(0).contains("--prepare-launch"));
+            assert!(runner.joined_args(1).contains("push main --prepare-launch"));
+            assert_eq!(result.ok, issued, "{result:?}");
+            assert!(!format!("{result:?}").contains("r_private"));
+            assert_eq!(result.changed.len(), usize::from(applied));
+            if applied && mode == "skipped" {
+                assert_eq!(result.changed[0]["appliedEarlierLoad"], true);
+            }
+            if issued {
+                let data = result.data.unwrap();
+                assert!(data["launchReceipt"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty()));
+                if !applied {
+                    assert_eq!(data["generationChecked"], true);
+                    assert!(result.next.is_empty());
+                }
+            } else {
+                assert!(result.next.is_empty() && result.human_choice.is_none());
+            }
+        }
     }
 
     fn full() -> Value {

@@ -201,10 +201,10 @@ fn dictionary_for(cwd: &Path, runner: &RunnerContract) -> DomainResult {
             let mut entry = json!({
                 "op": operation.name(),
                 "description": operation.description(),
-                "argsSchema": operation.args_schema(),
+                "argsSchema": operation.args_schema_for(runner),
                 "execution": operation.execution(),
                 "effects": operation.effects(),
-                "support": {"adapter":format!("v8-runner/{}", runner.version), "state": if operation.support_reason().is_some() {"limited"} else {"supported"}, "reason":operation.support_reason(), "supportedInfobases":["origin"], "supportedArgs": operation.args_schema()},
+                "support": {"adapter":format!("v8-runner/{}", runner.version), "state": if operation.support_reason().is_some() {"limited"} else {"supported"}, "reason":operation.support_reason(), "supportedInfobases":["origin"], "supportedArgs": operation.args_schema_for(runner)},
                 "terminal": operation.terminal,
                 "rejectsSessions": operation.rejects_sessions,
                 "previewRequired": false,
@@ -368,6 +368,28 @@ mod medium_tests {
             fs::write(bin.join(format!("v8-runner{suffix}")), b"unverified binary").unwrap();
             assert_debug_server_calls_are_unavailable(cwd);
         });
+    }
+
+    // rule: INV.WIRE.RUN-NAMES-ARE-LAYER-AND-DIRECTION
+    #[test]
+    fn linked_arguments_follow_the_verified_contract_not_the_version_number() {
+        for linked_launch in [false, true] {
+            let contract = RunnerContract {
+                linked_launch,
+                ..PINNED_RUNNER
+            };
+            let result = dictionary_for(Path::new("/workspace-does-not-exist"), &contract);
+            let data = result.data.unwrap();
+            for row in data["operations"].as_array().unwrap() {
+                for (op, key) in [("push", "prepareLaunch"), ("launch", "afterPush")] {
+                    assert_eq!(
+                        row["argsSchema"]["properties"][key].is_object(),
+                        linked_launch && row["op"] == op
+                    );
+                    assert_eq!(row["argsSchema"], row["support"]["supportedArgs"]);
+                }
+            }
+        }
     }
 
     fn assert_debug_server_calls_are_unavailable(cwd: &Path) {
