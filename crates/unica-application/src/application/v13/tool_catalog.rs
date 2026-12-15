@@ -1802,6 +1802,52 @@ mod tests {
         v13_run_dictionary_has_twelve_directional_runtime_intents();
     }
 
+    /// rule: INV.WIRE.SOURCE-IMPORT-APPLIES-THE-PREVIEWED-MODES
+    /// rule: INV.WIRE.TERMINAL-RUN-HAS-NO-FENCE
+    #[test]
+    fn linked_schemas_constrain_main_and_thin_without_widening_ordinary_calls() {
+        let catalog = catalog_for(SurfaceRelease::V13).unwrap();
+        for linked_launch in [false, true] {
+            let contract = super::RunnerContract {
+                linked_launch,
+                ..super::PINNED_RUNNER
+            };
+            let schema = |name: &str| {
+                catalog
+                    .run_dictionary
+                    .iter()
+                    .find(|op| op.name() == name)
+                    .unwrap()
+                    .args_schema_for(&contract)
+                    .unwrap()
+            };
+            let push = jsonschema::validator_for(&schema("push")).unwrap();
+            let launch = jsonschema::validator_for(&schema("launch")).unwrap();
+            assert_eq!(
+                push.is_valid(&json!({"sourceSet":"main","prepareLaunch":true})),
+                linked_launch
+            );
+            assert_eq!(launch.is_valid(&json!({"clientMode":"thin","afterPush":"u_123","debugUrl":"http://127.0.0.1:4567"})),linked_launch);
+            assert!(push.is_valid(&json!({"sourceSet":"other","full":true})));
+            assert!(launch.is_valid(&json!({"clientMode":"designer"})));
+            for invalid in [
+                json!({"prepareLaunch":true}),
+                json!({"prepareLaunch":true,"sourceSet":"ext"}),
+                json!({"prepareLaunch":true,"sourceSet":"main","force":true}),
+                json!({"delete":"test","prepareLaunch":false}),
+            ] {
+                assert!(!push.is_valid(&invalid));
+            }
+            for invalid in [
+                json!({"clientMode":"thin","afterPush":" "}),
+                json!({"clientMode":"web","afterPush":"u_123"}),
+                json!({"clientMode":"thin","afterPush":"x","raw":true}),
+            ] {
+                assert!(!launch.is_valid(&invalid));
+            }
+        }
+    }
+
     /// rule: INV.WIRE.TERMINAL-RUN-HAS-NO-FENCE
     #[test]
     fn interactive_login_is_discoverable_only_for_the_supported_thin_client() {

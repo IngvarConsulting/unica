@@ -1283,25 +1283,56 @@ fn invoke_runner(
     )
     .map_err(|error| runner_start_rejection(Some(OPERATION.to_string()), &error, &tool.program))?;
     parse_runner_output(output).map_err(|(rejection, envelope)| {
-        if prepared.arguments.prepare_launch && !dry_run {
-            // A failed receipt can accompany a completed, applied push.
-            if envelope["data"]["ok"] == true && envelope["data"]["provider_dispatched"] == true {
-                if let Ok(steps)=planned_steps(&envelope, &inputs.external) {
-                    if steps.iter().all(|s| s.mode == StepMode::Skipped || s.applied) {
-                        return unconfirmed_push(&steps);
-                    }
-                }
-            }
-            if envelope.is_null() { return rejection; }
-            let mut result=reject(RefusalCode::ProviderFailed,"the runner could not prepare a linked launch; check the infobase before any further action");
-            note_unapplied_load(prepared, inputs, &mut result, &envelope);
-            return result;
-        }
-        let mut result = exchange_refusal(prepared, inputs, rejection, &envelope["error"]);
+        let mut result = if prepared.arguments.prepare_launch && !envelope.is_null() {
+            linked_refusal(prepared, inputs, &envelope, dry_run)
+        } else {
+            exchange_refusal(prepared, inputs, rejection, &envelope["error"])
+        };
         note_unapplied_load(prepared, inputs, &mut result, &envelope);
         note_runner_warnings(&mut result, &envelope);
         result
     })
+}
+
+fn linked_refusal(
+    prepared: &PreparedSourceImport,
+    inputs: &StableInputs,
+    envelope: &Value,
+    dry_run: bool,
+) -> DomainResult {
+    // A failed receipt can accompany a completed, applied push.
+    if !dry_run && envelope["data"]["ok"] == true && envelope["data"]["provider_dispatched"] == true
+    {
+        if let Ok(steps) = planned_steps(envelope, &inputs.external) {
+            if steps
+                .iter()
+                .all(|s| s.mode == StepMode::Skipped || s.applied)
+            {
+                return unconfirmed_push(&steps);
+            }
+        }
+    }
+    let error = &envelope["error"];
+    // A lost binding uses the same code as a generation conflict.
+    // Never offer a destructive recovery on that code alone.
+    let code = error["code"].as_str().unwrap_or("provider_failed");
+    let typed = runner_rejection(
+        Some(OPERATION.to_string()),
+        code,
+        error["layer"].as_str(),
+        "The runner could not prepare a linked launch. Check the infobase before continuing.",
+    );
+    let diverged = code == "untracked_base"
+        || (code == "non_fast_forward"
+            && error["next"]["source_set"] == "main"
+            && error["base_generation"].is_string()
+            && error["local_generation"].is_string()
+            && error["base_generation"] != error["local_generation"]);
+    if diverged {
+        exchange_refusal(prepared, inputs, typed, error)
+    } else {
+        runner_envelope_refusal(typed, envelope)
+    }
 }
 
 fn selected_source_set(prepared: &PreparedSourceImport, inputs: &StableInputs, name: &str) -> bool {
@@ -1808,6 +1839,38 @@ pub(super) mod tests {
         let runner = SequenceRunner::new(vec![]);
         assert!(!run(root.path(), &request, &runner).ok);
         assert_eq!(runner.call_count(), 0);
+    }
+
+    // rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
+    #[test]
+    fn linked_push_distinguishes_busy_diverged_and_unconfirmed_base() {
+        let root = workspace();
+        fs::write(root.path().join(CONFIG_NAME),
+            "format: DESIGNER\ninfobases:\n  origin:\n    connection: 'File=build/ib'\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: main\n").unwrap();
+        let mut request = prepared(root.path(), Some("main"), false, false);
+        request.arguments.prepare_launch = true;
+        let refused = |error: Value| {
+            let preview = envelope(&[("main", json!("skipped"))], false);
+            let runner = SequenceRunner::new(vec![
+                process(preview, true),
+                process(json!({"ok":false,"command":"push","error":error}), false),
+            ]);
+            let result = run(root.path(), &request, &runner);
+            assert_eq!(runner.call_count(), 2);
+            assert!(!result.ok && result.changed.is_empty());
+            result
+        };
+        let busy = refused(json!({"code":"infobase_busy"}));
+        assert_eq!(busy.diagnostics[0]["code"], "concurrent_change");
+        let moved = refused(
+            json!({"code":"non_fast_forward","base_generation":"b","local_generation":"a","next":{"source_set":"main"}}),
+        );
+        assert_eq!(moved.diagnostics[0]["code"], "invalid_state");
+        assert_eq!(moved.data.unwrap()["baseGeneration"], "b");
+        assert_eq!(moved.next.len(), 2);
+        let lost = refused(json!({"code":"non_fast_forward","message":"r_private"}));
+        assert!(lost.next.is_empty() && lost.human_choice.is_none());
+        assert!(!format!("{lost:?}").contains("r_private"));
     }
 
     // rule: INV.WIRE.SOURCE-IMPORT-APPLIES-THE-PREVIEWED-MODES

@@ -993,8 +993,12 @@ fn parse_runner_output(
         // Runner errors may contain its command line and private capture paths.
         // The typed code supplies the continuation; raw provider text is private.
         if prepared.arguments.after_push.is_some() {
-            return Err(reject(RefusalCode::ProviderFailed,
-                "the runner refused the linked launch or could not confirm it; check the client and infobase before any further action"));
+            return Err(runner_rejection(
+                Some(OPERATION.to_string()),
+                code,
+                envelope["error"]["layer"].as_str(),
+                "The runner could not confirm this launch. Check the client and infobase before continuing.",
+            ));
         }
         let message = "v8-runner refused the launch".to_string();
         return Err(runner_envelope_refusal(
@@ -1195,6 +1199,21 @@ mod medium_tests {
             dry_run,
             context,
         }
+    }
+
+    // rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
+    #[test]
+    fn linked_launch_reports_busy_without_issuing_another_attempt() {
+        let root = workspace();
+        let prepared = prepared(
+            root.path(),
+            json!({"clientMode":"thin","afterPush":"u_once"}),
+            false,
+        );
+        let result=parse_runner_output(process(json!({"command":"launch","ok":false,"error":{"code":"infobase_busy","message":"r_private"}}),false),&prepared).err().unwrap();
+        assert_eq!(result.diagnostics[0]["code"], "concurrent_change");
+        assert!(!format!("{result:?}").contains("r_private"));
+        assert!(result.next.is_empty());
     }
 
     // rule: INV.WIRE.TERMINAL-RUN-HAS-NO-FENCE
