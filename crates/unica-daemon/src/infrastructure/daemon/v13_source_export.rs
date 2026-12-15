@@ -48,7 +48,7 @@ use unica_execution_contract::invocation::{
 use unica_redaction::redactor;
 use unica_refusal::RefusalCode;
 use unica_work_control::cancellation::CancellationToken;
-use unica_workspace::paths::normalize_path_identity;
+use unica_workspace::paths::{normalize_path_identity, same_host_path};
 
 pub(super) const OPERATION: &str = "pull";
 /// Перевыгрузка набора в записываемом формате через временную файловую базу
@@ -746,9 +746,15 @@ fn execute_with_resolved_runner(
             )
         }
     };
-    // Существование цели снимается до запуска: после записи раннером оно
-    // уже не говорит, создана цель или обновлена.
-    let existed_before = selected_target_exists(prepared, &root);
+    // Согласованную цель определяет текущий вызов. Существование цели
+    // снимается до записи раннером, чтобы различать создание и обновление.
+    let selected = select_source_set(&root, &prepared.arguments, true);
+    let existed_before = selected.as_ref().map(|(_, directory)| directory.is_dir());
+    let expected_target = selected.as_ref().and_then(|(name, directory)| {
+        normalize_path_identity(directory)
+            .ok()
+            .map(|path| (name.as_str(), path))
+    });
     // Запись в базу другой копии — по согласию человека: исполнение над
     // файловой базой сначала сверяется с превью раннера.
     if !prepared.dry_run
@@ -767,8 +773,8 @@ fn execute_with_resolved_runner(
     }
     let choice_snapshot = (!prepared.dry_run && prepared.arguments.extension.is_some())
         .then(|| {
-            let (_, directory) = selected_source_set(&root, &prepared.arguments)?;
-            let target = unica_workspace::paths::host_path_relative_to(&directory, &root)
+            let (_, directory) = selected.as_ref()?;
+            let target = unica_workspace::paths::host_path_relative_to(directory, &root)
                 .filter(|path| !path.as_os_str().is_empty())?;
             let snapshot = choice_warnings::ChoiceSnapshot::capture(&root, &target, &cancellation);
             Some((target, snapshot))
@@ -781,7 +787,23 @@ fn execute_with_resolved_runner(
         Ok(envelope) => envelope,
         Err(result) => return result,
     };
-    let mut plan = match validate_envelope(prepared, &inputs, &root, &envelope, !prepared.dry_run) {
+    let validated = validate_envelope(prepared, &inputs, &root, &envelope, !prepared.dry_run)
+        .and_then(|plan| {
+            let (source_set, target) = expected_target.ok_or_else(|| {
+                reject(
+                    RefusalCode::InvalidResult,
+                    "v8-runner reported success but pull could not verify the selected source set's directory in v8project.yaml",
+                )
+            })?;
+            if plan.source_set != source_set || !same_host_path(&plan.target_absolute, &target) {
+                return Err(reject(
+                    RefusalCode::InvalidResult,
+                    "v8-runner returned a different export target than the selected source set's directory in v8project.yaml",
+                ));
+            }
+            Ok(plan)
+        });
+    let mut plan = match validated {
         Ok(plan) => plan,
         Err(mut result) => {
             // Раннер завершился, но его ответ не принят: он мог уже писать.
@@ -969,29 +991,34 @@ fn parse_runner_output(output: ProcessOutput) -> Result<Value, (DomainResult, Va
         .map_err(|result| (result, envelope))
 }
 
-/// Цель выбранного набора по `v8project.yaml` до запуска раннера: `None`, если
-/// набор не определить (тогда решает ответ раннера).
-fn selected_target_exists(prepared: &PreparedSourceExport, root: &Path) -> Option<bool> {
-    let (_, directory) = selected_source_set(root, &prepared.arguments)?;
-    Some(directory.is_dir())
-}
-
 /// Выбранный набор по `v8project.yaml`: его имя и каталог. Без `sourceSet` —
 /// набор конфигурации. `None`, если набор не определить.
 fn selected_source_set(root: &Path, arguments: &ExportArguments) -> Option<(String, PathBuf)> {
+    select_source_set(root, arguments, false)
+}
+
+fn select_source_set(
+    root: &Path,
+    arguments: &ExportArguments,
+    require_unique: bool,
+) -> Option<(String, PathBuf)> {
     let text = std::fs::read_to_string(root.join(CONFIG_NAME)).ok()?;
     let document: serde_yaml::Value = serde_yaml::from_str(&text).ok()?;
-    let entry = document
+    let mut entries = document
         .get("source-set")?
         .as_sequence()?
         .iter()
-        .find(|entry| match &arguments.source_set {
+        .filter(|entry| match &arguments.source_set {
             Some(name) => entry.get("name").and_then(serde_yaml::Value::as_str) == Some(name),
             None => entry
                 .get("type")
                 .and_then(serde_yaml::Value::as_str)
                 .is_some_and(|kind| kind.eq_ignore_ascii_case("CONFIGURATION")),
-        })?;
+        });
+    let entry = entries.next()?;
+    if require_unique && entries.next().is_some() {
+        return None;
+    }
     let name = entry.get("name").and_then(serde_yaml::Value::as_str)?;
     let path = entry.get("path").and_then(serde_yaml::Value::as_str)?;
     Some((name.to_string(), root.join(path)))
@@ -2213,7 +2240,11 @@ mod medium_tests {
     #[test]
     fn an_up_to_date_set_is_answered_without_a_change() {
         let root = workspace();
-        fs::create_dir(root.path().join("main")).unwrap();
+        let target = root.path().join("main");
+        fs::create_dir(&target).unwrap();
+        let source = target.join("Configuration.xml");
+        let original = b"<fixture/>";
+        fs::write(&source, original).unwrap();
         let mut unchanged = envelope(root.path(), "main", "INCREMENTAL", None, true);
         unchanged["data"]["up_to_date"] = json!(true);
         let runner = SequenceRunner::new(vec![process(unchanged, true)]);
@@ -2232,6 +2263,8 @@ mod medium_tests {
         assert_eq!(result.data.as_ref().unwrap()["state"], "unchanged");
         assert!(result.changed.is_empty(), "{result:?}");
         assert!(result.summary.contains("up to date"), "{}", result.summary);
+        assert_eq!(fs::read(&source).unwrap().as_slice(), original.as_slice());
+        assert_eq!(runner.call_count(), 1);
     }
 
     /// Unica не хранит прежние исходники: отказ раннера при исполнении
@@ -2656,6 +2689,231 @@ mod medium_tests {
             .unwrap()
             .contains("nothing was written"));
     }
+
+    fn pull_result_for_another_declared_path(dry_run: bool) -> (DomainResult, usize) {
+        let root = workspace();
+        let main = root.path().join("main");
+        let sales = root.path().join("Sales");
+        fs::create_dir(&main).unwrap();
+        fs::create_dir(&sales).unwrap();
+        fs::write(main.join("main.fixture"), "regular main input").unwrap();
+        fs::write(sales.join("sales.fixture"), "regular extension input").unwrap();
+
+        let mut envelope = envelope(root.path(), "main", "INCREMENTAL", None, !dry_run);
+        envelope["data"]["target_path"] = json!(normalize_path_identity(&sales).unwrap());
+        let runner = SequenceRunner::new(vec![process(envelope, true)]);
+        let request = prepared(
+            root.path(),
+            ExportMode::Incremental,
+            Some("main"),
+            None,
+            dry_run,
+        );
+        let result = run(root.path(), &request, &runner);
+        assert_eq!(
+            fs::read_to_string(main.join("main.fixture")).unwrap(),
+            "regular main input"
+        );
+        assert_eq!(
+            fs::read_to_string(sales.join("sales.fixture")).unwrap(),
+            "regular extension input"
+        );
+        (result, runner.call_count())
+    }
+
+    /// rule: INV.WIRE.SOURCE-EXPORT-TARGET-STAYS-INSIDE-THE-WORKSPACE
+    #[test]
+    fn pull_preview_refuses_another_declared_sets_path() {
+        let (result, count) = pull_result_for_another_declared_path(true);
+        assert!(!result.ok, "{result:?}");
+        assert_eq!(
+            result.diagnostics[0]["code"], "invalid_result",
+            "{result:?}"
+        );
+        assert!(result.warnings.is_empty(), "{result:?}");
+        assert!(result.changed.is_empty(), "{result:?}");
+        assert_eq!(count, 1);
+    }
+
+    /// rule: INV.WIRE.SOURCE-EXPORT-TARGET-STAYS-INSIDE-THE-WORKSPACE
+    #[test]
+    fn pull_apply_refuses_another_declared_sets_path() {
+        let (result, count) = pull_result_for_another_declared_path(false);
+        assert!(!result.ok, "{result:?}");
+        assert_eq!(
+            result.diagnostics[0]["code"], "invalid_result",
+            "{result:?}"
+        );
+        assert_eq!(
+            result.warnings[0]["code"], "partial_export_possible",
+            "{result:?}"
+        );
+        assert!(result.changed.is_empty(), "{result:?}");
+        assert_eq!(count, 1);
+    }
+
+    /// rule: INV.WIRE.SOURCE-EXPORT-TARGET-STAYS-INSIDE-THE-WORKSPACE
+    #[test]
+    fn pull_checks_the_current_project_target_for_named_and_default_calls() {
+        let root = workspace();
+        let root = root.path();
+        let config_path = root.join(CONFIG_NAME);
+        let original = fs::read_to_string(&config_path).unwrap();
+        let preview_path = root.join("Sources/initial");
+        let current_path = root.join("Sources/current");
+        fs::create_dir_all(&preview_path).unwrap();
+        fs::create_dir_all(&current_path).unwrap();
+
+        for source_set in [Some("main"), None] {
+            fs::write(
+                &config_path,
+                original.replace("path: main", "path: Sources/initial"),
+            )
+            .unwrap();
+            let reply_for_target = |target: &Path, dispatched| {
+                let mut reply = envelope(root, "main", "INCREMENTAL", None, dispatched);
+                reply["data"]["target_path"] = json!(normalize_path_identity(target).unwrap());
+                process(reply, true)
+            };
+            let runner = SequenceRunner::new(vec![
+                reply_for_target(&preview_path, false),
+                reply_for_target(&current_path, true),
+            ]);
+            let preview = run(
+                root,
+                &prepared(root, ExportMode::Incremental, source_set, None, true),
+                &runner,
+            );
+            assert!(preview.ok, "{preview:?}");
+            assert!(preview.rev.is_none());
+            assert_eq!(preview.data.unwrap()["plan"]["target"], "Sources/initial");
+
+            fs::write(
+                &config_path,
+                original.replace("path: main", "path: Sources/current"),
+            )
+            .unwrap();
+            let applied = run(
+                root,
+                &prepared(root, ExportMode::Incremental, source_set, None, false),
+                &runner,
+            );
+            assert!(applied.ok, "{applied:?}");
+            assert_eq!(applied.data.unwrap()["target"], "Sources/current");
+            assert_eq!(runner.call_count(), 2);
+            assert!(runner.joined_args(0).ends_with("--dry-run"));
+            assert!(!runner.joined_args(1).contains("--dry-run"));
+        }
+    }
+
+    /// rule: INV.WIRE.SOURCE-EXPORT-TARGET-STAYS-INSIDE-THE-WORKSPACE
+    #[test]
+    fn pull_preserves_the_runner_refusal_for_an_ambiguous_default_set() {
+        let workspace = workspace();
+        let root = workspace.path();
+        let config_path = root.join(CONFIG_NAME);
+        let config = fs::read_to_string(&config_path).unwrap();
+        fs::write(
+            config_path,
+            format!("{config}  - name: other\n    type: CONFIGURATION\n    path: another\n"),
+        )
+        .unwrap();
+        let mut reply = failure(
+            "invalid_config",
+            "pull requires exactly one configuration source-set when SET is omitted",
+        );
+        reply["data"]["provider_dispatched"] = json!(false);
+        let runner = SequenceRunner::new(vec![process(reply, false)]);
+        let result = run(
+            root,
+            &prepared(root, ExportMode::Incremental, None, None, true),
+            &runner,
+        );
+        assert!(!result.ok, "{result:?}");
+        assert!(
+            result.diagnostics[0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("requires exactly one configuration source-set"),
+            "{result:?}"
+        );
+        assert!(result.changed.is_empty(), "{result:?}");
+        assert!(result.warnings.is_empty(), "{result:?}");
+        assert_eq!(runner.call_count(), 1);
+    }
+
+    /// rule: INV.WIRE.SOURCE-EXPORT-TARGET-STAYS-INSIDE-THE-WORKSPACE
+    #[test]
+    fn pull_refuses_success_with_an_unproved_target_in_both_phases() {
+        let workspace = workspace();
+        let root = workspace.path();
+        let config_path = root.join(CONFIG_NAME);
+        let config = fs::read_to_string(&config_path).unwrap();
+        let ambiguous =
+            format!("{config}  - name: other\n    type: CONFIGURATION\n    path: another\n");
+        let missing_path = config.replace("    path: main\n", "");
+        assert_ne!(config, missing_path);
+        for (case, yaml, source_set) in [
+            ("ambiguous default", ambiguous, None),
+            ("missing path", missing_path, Some("main")),
+        ] {
+            fs::write(&config_path, yaml).unwrap();
+            for dry_run in [true, false] {
+                let reply = envelope(root, "main", "INCREMENTAL", None, !dry_run);
+                let runner = SequenceRunner::new(vec![process(reply, true)]);
+                let request = prepared(root, ExportMode::Incremental, source_set, None, dry_run);
+                let result = run(root, &request, &runner);
+                assert!(!result.ok, "{case} dry_run={dry_run}: {result:?}");
+                assert_eq!(
+                    result.diagnostics[0]["code"], "invalid_result",
+                    "{result:?}"
+                );
+                assert!(result.data.is_none(), "{result:?}");
+                assert!(result.changed.is_empty(), "{result:?}");
+                if dry_run {
+                    assert!(result.warnings.is_empty(), "{result:?}");
+                } else {
+                    assert_eq!(result.warnings[0]["code"], "partial_export_possible");
+                }
+                assert_eq!(runner.call_count(), 1);
+            }
+        }
+    }
+
+    /// rule: INV.WIRE.SOURCE-EXPORT-TARGET-STAYS-INSIDE-THE-WORKSPACE
+    #[test]
+    fn pull_rejects_mismatched_requested_mode_and_extension_in_both_phases() {
+        let root = workspace();
+        let root = root.path();
+        for dry_run in [true, false] {
+            for (field, wrong_value) in [("requested_mode", "FULL"), ("extension", "Other")] {
+                let mut reply = envelope(root, "Sales", "INCREMENTAL", Some("Sales"), !dry_run);
+                reply["data"][field] = json!(wrong_value);
+                let runner = SequenceRunner::new(vec![process(reply, true)]);
+                let request = prepared(
+                    root,
+                    ExportMode::Incremental,
+                    Some("Sales"),
+                    Some("Sales"),
+                    dry_run,
+                );
+                let result = run(root, &request, &runner);
+                assert_eq!(
+                    result.diagnostics[0]["code"], "invalid_result",
+                    "{field}: {result:?}"
+                );
+                assert!(result.data.is_none(), "{field}: {result:?}");
+                assert!(result.changed.is_empty(), "{field}: {result:?}");
+                assert_eq!(
+                    result.warnings.len(),
+                    usize::from(!dry_run),
+                    "{field}: {result:?}"
+                );
+                assert_eq!(runner.call_count(), 1);
+            }
+        }
+    }
+
     /// Общий декодер различает запрошенный и случившийся режимы. Публичный
     /// guarded pull принимает только force/full; историческая incremental
     /// ветка проверяется здесь на своей границе декодирования конверта.
@@ -2705,18 +2963,19 @@ mod medium_tests {
     #[test]
     fn an_export_target_inside_the_workspace_is_recognised_in_any_host_spelling() {
         let root = workspace();
-        let request = prepared(root.path(), ExportMode::Incremental, None, None, false);
-        let inputs = capture_inputs(&request).unwrap();
         let plain = normalize_path_identity(root.path()).unwrap();
         let extended = unica_workspace::test_support::extended_length_spelling_for_test(&plain);
-        for (target, identity) in [
-            (extended.join("main"), plain.clone()),
-            (plain.join("main"), extended.clone()),
+        for (target, workspace) in [
+            (extended.join("main"), &plain),
+            (plain.join("main"), &extended),
         ] {
+            let request = prepared(workspace, ExportMode::Incremental, None, None, false);
             let mut performed = envelope(root.path(), "main", "INCREMENTAL", None, true);
             performed["data"]["target_path"] = json!(target);
-            validate_envelope(&request, &inputs, &identity, &performed, true)
-                .unwrap_or_else(|result| panic!("{target:?} under {identity:?}: {result:?}"));
+            let runner = SequenceRunner::new(vec![process(performed, true)]);
+            let result = run(workspace, &request, &runner);
+            assert!(result.ok, "{target:?} under {workspace:?}: {result:?}");
+            assert_eq!(result.data.unwrap()["target"], "main");
         }
     }
     #[test]
