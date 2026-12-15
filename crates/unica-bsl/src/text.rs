@@ -2391,10 +2391,18 @@ mod tests {
 
     #[test]
     fn rejects_duplicate_new_methods_in_the_same_compilation_branch() {
-        let existing = "Function Target()\\n    Return 1;\\nEndFunction\\n";
-        let replacement = "Function Target()\\n    Return 2;\\nEndFunction\\n\\
-            Procedure NewHelper()\\nEndProcedure\\n\\
-            Procedure NewHelper()\\nEndProcedure\\n";
+        let existing = r#"Function Target()
+    Return 1;
+EndFunction
+"#;
+        let replacement = r#"Function Target()
+    Return 2;
+EndFunction
+Procedure NewHelper()
+EndProcedure
+Procedure NewHelper()
+EndProcedure
+"#;
         let pre = analyze_module(existing).unwrap().methods;
         let post = analyze_module(replacement).unwrap().methods;
 
@@ -2407,13 +2415,21 @@ mod tests {
 
     #[test]
     fn allows_same_name_methods_in_exclusive_preprocessor_branches() {
-        let existing = "Function Target()\\n    Return 1;\\nEndFunction\\n";
-        let replacement = "Function Target()\\n    Return 2;\\nEndFunction\\n\\
-            #Если Клиент Тогда\\n\\
-            Procedure NewHelper()\\nEndProcedure\\n\\
-            #Иначе\\n\\
-            Procedure NewHelper()\\nEndProcedure\\n\\
-            #КонецЕсли\\n";
+        let existing = r#"Function Target()
+    Return 1;
+EndFunction
+"#;
+        let replacement = r#"Function Target()
+    Return 2;
+EndFunction
+#Если Клиент Тогда
+Procedure NewHelper()
+EndProcedure
+#Иначе
+Procedure NewHelper()
+EndProcedure
+#КонецЕсли
+"#;
         let pre = analyze_module(existing).unwrap().methods;
         let post = analyze_module(replacement).unwrap().methods;
 
