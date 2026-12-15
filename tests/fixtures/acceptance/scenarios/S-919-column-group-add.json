@@ -8,7 +8,7 @@
     {
       "tool": "unica.view",
       "args": {
-        "at": "main:Catalog.Строки.Form.ФормаСписка.Item.Список.Item.Columns"
+        "at": "main:Catalog.Строки.Form.ФормаСписка.Item.Columns"
       },
       "expect": [
         "ok"
@@ -23,7 +23,7 @@
     {
       "tool": "unica.apply",
       "args": {
-        "at": "main:Catalog.Строки.Form.ФормаСписка.Item.Список.Item.Columns",
+        "at": "main:Catalog.Строки.Form.ФормаСписка.Item.Columns",
         "ops": [
           {
             "op": "item.add",
@@ -54,7 +54,7 @@
     {
       "tool": "unica.apply",
       "args": {
-        "at": "main:Catalog.Строки.Form.ФормаСписка.Item.Список.Item.Columns",
+        "at": "main:Catalog.Строки.Form.ФормаСписка.Item.Columns",
         "ops": [
           {
             "op": "item.add",
@@ -88,7 +88,7 @@
     {
       "tool": "unica.apply",
       "args": {
-        "at": "main:Catalog.Строки.Form.ФормаСписка.Item.Список.Item.Columns",
+        "at": "main:Catalog.Строки.Form.ФормаСписка.Item.Columns",
         "ops": [
           {
             "op": "item.add",
@@ -119,7 +119,7 @@
     {
       "tool": "unica.apply",
       "args": {
-        "at": "main:Catalog.Строки.Form.ФормаСписка.Item.Список.Item.Columns",
+        "at": "main:Catalog.Строки.Form.ФормаСписка.Item.Columns",
         "ops": [
           {
             "op": "item.add",
@@ -158,7 +158,7 @@
     {
       "tool": "unica.view",
       "args": {
-        "at": "main:Catalog.Строки.Form.ФормаСписка.Item.Список.Item.Columns.Item.Added"
+        "at": "main:Catalog.Строки.Form.ФормаСписка.Item.Added"
       },
       "expect": [
         "ok"

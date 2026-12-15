@@ -69,11 +69,11 @@ const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(10);
 // unit: ms
 // scope: connection
 // value: 2000
-// resource: Срок чтения рукопожатия с момента принятия соединения.
+// resource: Срок, в который клиент присылает рукопожатие: от принятия соединения, но не меньше 2 с с момента, когда демон готов его читать.
 // status: unproven
 // origin: коммит 38512f013 (feat(daemon): add one versioned user executor)
-// problem: неизвестно
-// on-reach: соединение закрывается без ответа ready
+// problem: Соединение на loopback, которое не присылает рукопожатие, держит слот приёма соединений (сверх их числа демон отвечает overloaded) и не даёт демону уйти по простою. Клиент Unica пишет рукопожатие сразу после connect; собственная задержка демона (запуск потока соединения, проверка хранилища) в срок молчания клиента не входит (#2969).
+// on-reach: соединение закрывается без ответа ready; клиент видит обрыв, а не несовместимость
 const HANDSHAKE_READ_TIMEOUT: Duration = Duration::from_secs(2);
 
 // resource-limit: daemon.session-read-poll
@@ -101,7 +101,6 @@ const SESSION_READ_TIMEOUT: Duration = Duration::from_secs(2);
 // problem: Ни один frontend не ждёт дольше: весь бюджет вызова не больше 7 с (комментарий в transport.rs).
 // on-reach: недочитанный за срок кадр закрывает сессию ошибкой чтения
 // decision: закреплено правилом INV.WIRE.DAEMON-REQUEST-FRAMING
-// decision-date: 2026-10-18
 // decision-source: arch/rules/runtime/daemon-request-framing.md
 const SESSION_FRAME_READ_TIMEOUT: Duration =
     Duration::from_millis(unica_execution::receipt_ledger::MAX_ORIGINAL_RESPONSE_BUDGET_MS);
@@ -136,7 +135,19 @@ const LSP_SESSION_STEP_BUDGET: Duration =
 pub fn run_daemon<H: InvocationHost<Request = V5InvocationRequest>, O: ObservationLifecycle>(
     config: DaemonServerConfig<H, O>,
 ) -> Result<(), String> {
-    run_daemon_configured(config, |runtime| runtime)
+    run_daemon_with_ready(config, |_| {})
+}
+
+/// Start maintenance for the instance that won the runtime authority and
+/// published its authenticated endpoint. Failed or losing startups do not run it.
+pub fn run_daemon_with_ready<
+    H: InvocationHost<Request = V5InvocationRequest>,
+    O: ObservationLifecycle,
+>(
+    config: DaemonServerConfig<H, O>,
+    on_ready: impl FnOnce(&str),
+) -> Result<(), String> {
+    run_daemon_configured_until(config, |runtime| runtime, || false, on_ready)
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -147,7 +158,12 @@ pub fn run_daemon_until_for_test<
     config: DaemonServerConfig<H, O>,
     stop: Arc<AtomicBool>,
 ) -> Result<(), String> {
-    run_daemon_configured_until(config, |runtime| runtime, || stop.load(Ordering::Acquire))
+    run_daemon_configured_until(
+        config,
+        |runtime| runtime,
+        || stop.load(Ordering::Acquire),
+        |_| {},
+    )
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -237,10 +253,11 @@ pub mod test_support {
         configure_runtime: impl FnOnce(V5ReceiptRuntime<H>) -> V5ReceiptRuntime<H>,
         stop_requested: impl Fn() -> bool,
     ) -> Result<(), String> {
-        super::run_daemon_configured_until(config, configure_runtime, stop_requested)
+        super::run_daemon_configured_until(config, configure_runtime, stop_requested, |_| {})
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn run_daemon_configured<
     H: InvocationHost<Request = V5InvocationRequest>,
     O: ObservationLifecycle,
@@ -248,7 +265,7 @@ fn run_daemon_configured<
     config: DaemonServerConfig<H, O>,
     configure_runtime: impl FnOnce(V5ReceiptRuntime<H>) -> V5ReceiptRuntime<H>,
 ) -> Result<(), String> {
-    run_daemon_configured_until(config, configure_runtime, || false)
+    run_daemon_configured_until(config, configure_runtime, || false, |_| {})
 }
 
 fn run_daemon_configured_until<
@@ -258,6 +275,7 @@ fn run_daemon_configured_until<
     config: DaemonServerConfig<H, O>,
     configure_runtime: impl FnOnce(V5ReceiptRuntime<H>) -> V5ReceiptRuntime<H>,
     stop_requested: impl Fn() -> bool,
+    on_ready: impl FnOnce(&str),
 ) -> Result<(), String> {
     if config.core_identity != CoreIdentity::production_v5() {
         return Err(
@@ -304,6 +322,8 @@ fn run_daemon_configured_until<
         .map_err(|error| state_io_error("inspect protocol-v5 listener", error))?
         .port();
     let record = V5EndpointRecord::new(config.core_identity.clone(), port)?;
+    unica_bootstrap::await_bootstrap_daemon_publication()
+        .map_err(|error| state_io_error("await Windows daemon publication permit", error))?;
     let published = state.publish_v5_endpoint_record(&record)?;
     // This process started: an earlier refusal no longer describes the state.
     let _ = state.remove_startup_failure();
@@ -316,6 +336,7 @@ fn run_daemon_configured_until<
         let _ = state.remove_v5_endpoint_if_owned(&published);
         return Err(error);
     }
+    on_ready(record.instance_id());
     // A losing startup process never opens or rewrites the observation state.
     // The writer begins only after the endpoint's second authority check.
     let authority = Arc::downgrade(&runtime);
@@ -430,7 +451,7 @@ fn run_daemon_configured_until<
         }
         runtime.hooks().listener_ownership_observed(no_active_work);
         if no_active_work {
-            if idle_since.elapsed() >= config.idle_grace {
+            if idle_since.elapsed() >= config.idle_grace && runtime.hooks().idle_exit_permitted() {
                 break;
             }
         } else {
@@ -618,6 +639,10 @@ fn handle_probe_connection<H: InvocationHost<Request = V5InvocationRequest>>(
             .port(),
     );
     runtime.ensure_named_authority_before(handshake_deadline)?;
+    // The limit is the client's silence: on a busy machine the handler's own
+    // start and the authority probe may outlast it, and a hello that already
+    // arrived must not be refused for the daemon's delay (#2969).
+    let handshake_deadline = handshake_deadline.max(Instant::now() + HANDSHAKE_READ_TIMEOUT);
     stream
         .set_nonblocking(false)
         .map_err(|error| state_io_error("configure protocol-v5 client stream", error))?;
@@ -1067,11 +1092,20 @@ fn serve_lsp_request(
         result.map_or_else(refused, |()| V5ServerResponse::LspAccepted {})
     };
     match request {
-        V5ClientRequest::LspOpen { workspace_folders } => {
+        V5ClientRequest::LspOpen {
+            workspace_folders,
+            diagnostics_refresh,
+            locale,
+        } => {
             if guard.owned.is_some() {
                 return refused(V5LspFailure::DuplicateRequest);
             }
-            match guard.lane.open(&workspace_folders, deadlines.operation) {
+            match guard.lane.open(
+                &workspace_folders,
+                diagnostics_refresh,
+                locale,
+                deadlines.operation,
+            ) {
                 Ok((session, opening)) => {
                     guard.owned = Some(session.clone());
                     V5ServerResponse::LspOpened {

@@ -34,7 +34,16 @@ pub fn parse_xdto_info_model(
     descriptor_bytes: &[u8],
     identity: &impl XdtoIdentity,
 ) -> Result<PackageModel, String> {
-    let expected_name = xdto_metadata_name(identity.metadata_path())?;
+    parse_xdto_model_at(package_bytes, descriptor_bytes, identity.metadata_path())
+}
+
+/// Read a package model whose bytes were admitted at a logical package address.
+pub fn parse_xdto_model_at(
+    package_bytes: &[u8],
+    descriptor_bytes: &[u8],
+    metadata_path: &str,
+) -> Result<PackageModel, String> {
+    let expected_name = xdto_metadata_name(metadata_path)?;
     let text = decode(package_bytes)?;
     let model = PackageModel::parse(&text).map_err(model_error)?;
     let descriptor = descriptor_identity(descriptor_bytes)?;

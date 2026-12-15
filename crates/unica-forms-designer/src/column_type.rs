@@ -68,10 +68,15 @@ fn container<'a, 'input>(
     child(parent, name)
 }
 
-fn with_namespaces(body: &str) -> String {
-    let mut opening = format!("<Type xmlns=\"{FORM}\"");
+fn with_namespaces(body: &str, parent: Option<Node<'_, '_>>) -> String {
+    let mut opening = String::from("<Type");
+    if parent.and_then(|node| node.lookup_namespace_uri(None)) != Some(FORM) {
+        opening.push_str(&format!(" xmlns=\"{FORM}\""));
+    }
     for (prefix, uri) in crate::codec::form_edit_emitter_namespaces() {
-        if body.contains(&format!("{prefix}:")) {
+        if body.contains(&format!("{prefix}:"))
+            && parent.and_then(|node| node.lookup_namespace_uri(Some(prefix))) != Some(uri)
+        {
             opening.push_str(&format!(" xmlns:{prefix}=\"{uri}\""));
         }
     }
@@ -79,13 +84,17 @@ fn with_namespaces(body: &str) -> String {
     body.replacen("<Type>", &opening, 1)
 }
 
-fn emit(type_name: &str) -> Result<String, ColumnTypeError> {
+fn emit_body(type_name: &str) -> Result<String, ColumnTypeError> {
     if type_name.trim().is_empty() {
-        return Err(invalid("column type must not be empty"));
+        return Err(invalid("form member type must not be empty"));
     }
     let mut lines = Vec::new();
     crate::codec::emit_form_type(&mut lines, type_name, "").map_err(invalid)?;
-    Ok(with_namespaces(&lines.join("\n")))
+    Ok(lines.join("\n"))
+}
+
+fn emit(type_name: &str) -> Result<String, ColumnTypeError> {
+    Ok(with_namespaces(&emit_body(type_name)?, None))
 }
 
 pub(crate) fn validate_type(type_name: &str) -> Result<(), ColumnTypeError> {
@@ -155,6 +164,10 @@ fn canonical_type(node: Node<'_, '_>) -> Result<(String, Vec<String>), ColumnTyp
     {
         return Err(invalid("existing column Type has an invalid shape"));
     }
+    canonical_type_contents(node)
+}
+
+fn canonical_type_contents(node: Node<'_, '_>) -> Result<(String, Vec<String>), ColumnTypeError> {
     let mut last_rank = 0;
     let mut children = Vec::new();
     for item in node.children().filter(Node::is_element) {
@@ -180,9 +193,46 @@ fn canonical_type(node: Node<'_, '_>) -> Result<(String, Vec<String>), ColumnTyp
     if children.is_empty() {
         return Err(invalid("existing column type is empty"));
     }
-    let normalized = with_namespaces(&format!("<Type>{}</Type>", children.join("")));
+    let normalized = with_namespaces(&format!("<Type>{}</Type>", children.join("")), None);
     children.sort();
     Ok((normalized, children))
+}
+
+/// Type identities used for completion. Storage qualifiers do not change BSL types.
+pub(crate) fn completion_attribute_type(attribute: Node<'_, '_>) -> Option<String> {
+    let ty = child(attribute, "Type").ok()?;
+    if ty.attributes().len() != 0 || !unica_xml_format::read::direct_text(ty).trim().is_empty() {
+        return None;
+    }
+    let mut names = Vec::new();
+    for member in ty.children().filter(Node::is_element) {
+        if member.tag_name().namespace() != Some(CORE) {
+            return None;
+        }
+        match member.tag_name().name() {
+            "NumberQualifiers" | "StringQualifiers" | "DateQualifiers" => continue,
+            "Type" | "TypeSet" => {}
+            _ => return None,
+        }
+        if member.attributes().len() != 0 || member.children().any(|child| child.is_element()) {
+            return None;
+        }
+        let qname =
+            canonical_qname(member, member.text()?.trim_matches([' ', '\t', '\r', '\n'])).ok()?;
+        if member.tag_name().name() == "TypeSet" && !qname.starts_with("cfg:DefinedType.") {
+            return None;
+        }
+        let name = match qname.as_str() {
+            "xs:string" => "String",
+            "xs:decimal" => "Number",
+            "xs:boolean" => "Boolean",
+            "xs:dateTime" => "Date",
+            "cfg:ValueTree" | "cfg:ValueTable" => return None,
+            value => crate::codec::form_type_display_name(value),
+        };
+        names.push(name.to_owned());
+    }
+    (!names.is_empty()).then(|| names.join(" | "))
 }
 
 fn supported_shape(node: Node<'_, '_>) -> Result<Vec<String>, ColumnTypeError> {
@@ -194,9 +244,43 @@ fn supported_shape(node: Node<'_, '_>) -> Result<Vec<String>, ColumnTypeError> {
     let emitted_doc = Document::parse(&emitted).map_err(|error| invalid(error.to_string()))?;
     let (_, emitted_shape) = canonical_type(emitted_doc.root_element())?;
     if shape != emitted_shape {
-        return Err(invalid("existing column type cannot be rewritten without losing unsupported content or qualifiers"));
+        return Err(invalid("existing form member type cannot be rewritten without losing unsupported content or qualifiers"));
     }
     Ok(shape)
+}
+
+/// Read a TypeDescription from a checked container (including ValueList Settings).
+/// Unlike the column writer, reading accepts an explicit empty description.
+pub(crate) fn read_type_description(node: Node<'_, '_>) -> Result<Option<String>, ColumnTypeError> {
+    if !unica_xml_format::read::direct_text(node).trim().is_empty() {
+        return Err(invalid("TypeDescription has mixed content"));
+    }
+    if !node.children().any(|child| child.is_element()) {
+        return Ok(None);
+    }
+    let (normalized, shape) = canonical_type_contents(node)?;
+    let document = Document::parse(&normalized).map_err(|error| invalid(error.to_string()))?;
+    let type_name = crate::codec::form_format_type(document.root_element());
+    let emitted = emit(&type_name)?;
+    let emitted = Document::parse(&emitted).map_err(|error| invalid(error.to_string()))?;
+    let (_, mut emitted_shape) = canonical_type(emitted.root_element())?;
+    // TypeDescription permits omitted qualifiers. The writer's defaults do
+    // not make a source description malformed when its qualifier is implicit.
+    for qualifier in [
+        "<v8:NumberQualifiers>",
+        "<v8:StringQualifiers>",
+        "<v8:DateQualifiers>",
+    ] {
+        if !shape.iter().any(|entry| entry.starts_with(qualifier)) {
+            emitted_shape.retain(|entry| !entry.starts_with(qualifier));
+        }
+    }
+    if shape != emitted_shape {
+        return Err(invalid(
+            "TypeDescription has invalid or unsupported type members or qualifiers",
+        ));
+    }
+    Ok(Some(type_name))
 }
 
 /// Share the strict parent-type evidence with read and staged operation admission.
@@ -225,13 +309,24 @@ pub(crate) fn observed_parent_type(column: Node<'_, '_>) -> Option<String> {
     Some(crate::codec::form_format_type(document.root_element()))
 }
 
-pub(crate) fn apply(
+#[cfg(test)]
+fn apply(
     xml: &mut String,
     attribute: &str,
     column: &str,
     type_name: &str,
 ) -> Result<(), ColumnTypeError> {
-    let replacement = emit(type_name)?;
+    apply_to_member(xml, attribute, Some(column), type_name)
+}
+
+pub(crate) fn apply_to_member(
+    xml: &mut String,
+    attribute: &str,
+    column: Option<&str>,
+    type_name: &str,
+) -> Result<(), ColumnTypeError> {
+    let body = emit_body(type_name)?;
+    let replacement = with_namespaces(&body, None);
     let replacement_doc =
         Document::parse(&replacement).map_err(|error| invalid(error.to_string()))?;
     let new_shape = supported_shape(replacement_doc.root_element())?;
@@ -245,18 +340,33 @@ pub(crate) fn apply(
     let attributes = container(root, "Attributes")?;
     let attribute_node = named(attributes, "Attribute", attribute)?;
     let attribute_type = child(attribute_node, "Type")?;
-    let shape = supported_shape(attribute_type)?;
-    if shape != vec!["<v8:Type>v8:ValueTable</v8:Type>".to_string()] {
-        return Err(invalid(
-            "column type changes require a ValueTable attribute",
-        ));
-    }
-    let columns = container(attribute_node, "Columns")?;
-    let column_node = named(columns, "Column", column)?;
-    let old_type = child(column_node, "Type")?;
+    let old_type = if let Some(column) = column {
+        if supported_shape(attribute_type)? != ["<v8:Type>v8:ValueTable</v8:Type>"] {
+            return Err(invalid(
+                "column type changes require a ValueTable attribute",
+            ));
+        }
+        let columns = crate::codec::form_columns(attribute_node)
+            .map_err(|issue| invalid(issue.write_refusal()))?
+            .ok_or_else(|| {
+                ColumnTypeError::Missing("Columns contains no declared target".into())
+            })?;
+        child(named(columns, "Column", column)?, "Type")?
+    } else {
+        attribute_type
+    };
     let old_shape = supported_shape(old_type)?;
     if old_shape == new_shape {
         return Ok(());
+    }
+    if column.is_none()
+        && attribute_node.children().any(|child| {
+            child.has_tag_name((FORM, "Columns")) && child.children().any(|node| node.is_element())
+        })
+    {
+        return Err(invalid(
+            "cannot change the type of an attribute with data columns",
+        ));
     }
     let range = old_type.range();
     let eol = if source.contains("\r\n") {
@@ -264,7 +374,9 @@ pub(crate) fn apply(
     } else {
         "\n"
     };
-    let replacement = replacement.replace('\n', eol);
+    let indent = crate::codec::form_edit_whitespace_indent_at(source, range.start);
+    let replacement =
+        with_namespaces(&body, old_type.parent_element()).replace('\n', &format!("{eol}{indent}"));
     drop(doc);
     xml.replace_range(range.start + offset..range.end + offset, &replacement);
     Ok(())
@@ -300,11 +412,14 @@ mod tests {
                 assert!(attributes[0].columns.is_empty());
             }
         }
+        let ambiguous = form(OLD).replace("</Attributes>", "</Attributes><Attributes/>");
+        assert!(crate::codec::parse_form_attributes_xml(&ambiguous)
+            .unwrap()
+            .is_empty());
         for xml in [
             form(OLD).replace(CORE, "urn:foreign"),
             form(OLD).replace("<Columns>", "<Columns xmlns=\"urn:foreign\">"),
             form(OLD).replace("</Columns>", "</Columns><Columns/>"),
-            form(OLD).replace("</Attributes>", "</Attributes><Attributes/>"),
             form(OLD).replacen(
                 "<v8:Type>v8:ValueTable</v8:Type>",
                 "<v8:Type>v8:ValueTable</v8:Type><v8:Unknown/>",
@@ -322,6 +437,50 @@ mod tests {
     }
 
     #[test]
+    fn changes_attribute_to_document_ref_without_touching_its_id_or_binding() {
+        let old = emit("string(10)").unwrap();
+        let before = format!(
+            r#"<Form xmlns="{FORM}"><ChildItems><InputField name="Field" id="7"><DataPath>Probe</DataPath></InputField></ChildItems><Attributes><Attribute name="Probe" id="3">{old}<SavedData>true</SavedData></Attribute><Attribute name="Other" id="4">{old}</Attribute></Attributes></Form>"#
+        );
+        let mut after = before.clone();
+        apply_to_member(&mut after, "Probe", None, "DocumentRef").unwrap();
+        let new = emit("DocumentRef")
+            .unwrap()
+            .replace(&format!(" xmlns=\"{FORM}\""), "");
+        assert!(new.contains("<v8:TypeSet>cfg:DocumentRef</v8:TypeSet>"));
+        assert_eq!(after, before.replacen(&old, &new, 1));
+    }
+
+    #[test]
+    fn writes_native_string_qualifiers_at_the_selected_member_depth() {
+        let xs = "http://www.w3.org/2001/XMLSchema";
+        let value = "<Type><v8:Type>xs:boolean</v8:Type></Type>";
+        for (column, depth) in [(None, 3), (Some("Value"), 5)] {
+            let indent = "\t".repeat(depth);
+            let fragment = format!("\r\n{indent}{value}\r\n");
+            let member = if column.is_none() {
+                format!("<Attribute name=\"Rows\">{fragment}</Attribute>")
+            } else {
+                format!("<Attribute name=\"Rows\"><Type><v8:Type>v8:ValueTable</v8:Type></Type><Columns><Column name=\"Value\">{fragment}</Column></Columns></Attribute>")
+            };
+            let before = format!("<Form xmlns=\"{FORM}\" xmlns:v8=\"{CORE}\" xmlns:xs=\"{xs}\"><Attributes>{member}</Attributes></Form>");
+            let mut edited = before.clone();
+            apply_to_member(&mut edited, "Rows", column, "String").unwrap();
+            let expected = [
+                "<Type>",
+                "\t<v8:Type>xs:string</v8:Type>",
+                "\t<v8:StringQualifiers>",
+                "\t\t<v8:Length>0</v8:Length>",
+                "\t\t<v8:AllowedLength>Variable</v8:AllowedLength>",
+                "\t</v8:StringQualifiers>",
+                "</Type>",
+            ]
+            .join(&format!("\r\n{indent}"));
+            assert_eq!(edited, before.replace(value, &expected));
+        }
+    }
+
+    #[test]
     fn adds_catalog_reference_without_changing_any_other_bytes() {
         let before = form(OLD);
         let mut after = before.clone();
@@ -332,7 +491,7 @@ mod tests {
             "DefinedType.Existing | CatalogRef.Additional",
         )
         .unwrap();
-        let replacement = emit("DefinedType.Existing | CatalogRef.Additional")
+        let replacement = emit_body("DefinedType.Existing | CatalogRef.Additional")
             .unwrap()
             .replace('\n', "\r\n");
         assert_eq!(after, before.replacen(OLD, &replacement, 1));

@@ -20,6 +20,46 @@
       },
       "expect": [
         "ok"
+      ],
+      "fileAssertions": [
+        {
+          "kind": "exists",
+          "path": "src/DefinedTypes/ТипВладельца.xml",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "xml",
+          "path": "src/Configuration.xml",
+          "select": ".//{*}Configuration/{*}ChildObjects/{*}DefinedType[.='ТипВладельца']",
+          "eq": [
+            "ТипВладельца"
+          ]
+        },
+        {
+          "kind": "xml",
+          "path": "src/DefinedTypes/ТипВладельца.xml",
+          "select": ".[@version='2.20']/{*}DefinedType/{*}Properties/{*}Name",
+          "eq": [
+            "ТипВладельца"
+          ]
+        }
       ]
     }
   ],

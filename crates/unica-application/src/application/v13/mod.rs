@@ -1,5 +1,6 @@
 pub mod apply;
 pub mod check;
+pub mod dependencies;
 pub mod diff;
 pub mod find;
 pub mod resolve;

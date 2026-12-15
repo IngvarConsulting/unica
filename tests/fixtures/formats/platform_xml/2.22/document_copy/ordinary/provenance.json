@@ -1,0 +1,14 @@
+{
+  "platform": "8.5.4.2028",
+  "format": "2.22",
+  "operation": "OrdinaryApplication; Orders → Форма документа, тип Обычная → сохранить → Скопировать (F9) → Orders1. Обе формы открыты, конфигурация выгружена через ibcmd.",
+  "unchangedContext": "../src",
+  "sha256": {
+    "source/Document.xml": "4f43b10d63e1df72768f2da7928bf2b2975dbe7d4b890f5d92ca836a3da33c77",
+    "source/Form.xml": "deea90fb75210224473a93c0327367ee54d5e9a1aed5de4eb19fe8a345c420f5",
+    "source/Form.bin": "46b313e95b7538583979a5115e35b33739abf4b3013e9dfdf7572c8afbf93d51",
+    "native_copy/Document.xml": "fe655f0ad252932d2b328400381db11da73f5f3a504e1c3ff285fe10bad07131",
+    "native_copy/Form.xml": "a55c06606121a2979d9cb2c2d1436102c0514830c2fd0f13e6a26e7a4bd89b49",
+    "native_copy/Form.bin": "640b7dcedd24a079e36a7c03f662f7baae16cd5cf1837a56bd189292a814b61d"
+  }
+}

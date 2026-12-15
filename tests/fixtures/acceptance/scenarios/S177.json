@@ -1,6 +1,6 @@
 {
   "area": "Роли и права",
-  "task": "Полный маршрут: найти роль, изучить, выдать право",
+  "task": "Разреши роли SalesReader изменять валюты, сохранив чтение и просмотр.",
   "wire": [
     {
       "tool": "unica.search",
@@ -10,12 +10,71 @@
       },
       "expect": [
         "ok"
-      ]
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/matches/0/at",
+          "eq": "main:Role.SalesReader"
+        },
+        {
+          "pointer": "/data/matches/0/kind",
+          "eq": "Role"
+        }
+      ],
+      "captures": {
+        "owner": {
+          "pointer": "/data/matches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.owner"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "main:Role.SalesReader.Right"
+        }
+      ],
+      "captures": {
+        "rights": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.rights"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Role.SalesReader.Right.Catalog_Валюты"
+        },
+        {
+          "pointer": "/data/items/0/props/allowedCount",
+          "eq": 2
+        }
+      ],
+      "captures": {
+        "right": {
+          "pointer": "/data/items/0/at"
+        }
+      }
     },
     {
       "tool": "unica.apply",
       "args": {
-        "at": "main:Role.SalesReader.Right.Catalog_Валюты",
+        "at": "$capture.right",
         "ops": [
           {
             "op": "right.set",
@@ -30,8 +89,86 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        },
+        {
+          "pointer": "/warnings",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Roles/SalesReader/Ext/Rights.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.2/roles}object[{http://v8.1c.ru/8.2/roles}name='Catalog.Валюты']/{http://v8.1c.ru/8.2/roles}right/{http://v8.1c.ru/8.2/roles}name",
+          "eq": [
+            "Read",
+            "View",
+            "Update"
+          ]
+        },
+        {
+          "path": "src/Roles/SalesReader/Ext/Rights.xml",
+          "kind": "xml",
+          "select": "./{*}object[{*}name='Catalog.Валюты']/{*}right[{*}name='Update']/{*}value",
+          "eq": [
+            "true"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.right"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/allowedCount",
+          "eq": 3
+        },
+        {
+          "pointer": "/data/props/deniedCount",
+          "eq": 0
+        }
       ]
     }
   ],
-  "id": "S177"
+  "id": "S177",
+  "journey": {
+    "client": "agent",
+    "request": "Разреши роли SalesReader изменять валюты, сохранив чтение и просмотр.",
+    "outcome": "Роль позволяет изменять валюты. Права на чтение и просмотр сохранились.",
+    "last": 6
+  }
 }

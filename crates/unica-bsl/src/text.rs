@@ -227,7 +227,10 @@ pub fn plan_code_postimage(
         )
         .at_path(&at_path)
     })?;
-    if !indexed.diagnostics.is_empty() {
+    let replaces_module = matches!(operation, CodePlanOperation::Replace(args)
+        if args.anchor.is_none()
+            && matches!(code_projection(&args.at), Some((_, CodeProjection::ModuleBody))));
+    if !indexed.diagnostics.is_empty() && !replaces_module {
         return Err(syntax_refusal(
             ApplyPlanErrorKind::InvalidSource,
             "original BSL module does not parse",
@@ -358,7 +361,6 @@ pub fn plan_code_postimage(
         .at_path(&text_path)
     })?;
     if !post.diagnostics.is_empty() {
-        // The source parsed before the patch: the sent text broke it.
         let (range, eol) = written;
         let sent = SentText::locate(postimage, range, content, eol);
         return Err(syntax_refusal(
@@ -2275,6 +2277,7 @@ mod tests {
             "Procedure Base()\n    Value = 1;\n    Value = 3; EndProcedure\n",
         ] {
             let operation = CodePlanOperation::Replace(CodeReplaceArgs {
+                if_rev: None,
                 at: unica_address::address::QualifiedAddress::parse(
                     "main:CommonModule.Sample.Method.Base.Body",
                 )

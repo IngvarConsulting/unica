@@ -1,0 +1,220 @@
+{
+  "id": "S-1921-cf-create",
+  "issue": 1921,
+  "area": "Создание и удаление объектов",
+  "task": "Создать корень пустой конфигурации в объявленном наборе Designer и открыть его после исполнения сохранённого плана.",
+  "workspace": "tests/fixtures/acceptance/workspace-source-create-cf",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": [
+        "ok"
+      ],
+      "captures": {
+        "recipe": {
+          "file": "v8project.yaml",
+          "kind": "sha256"
+        }
+      },
+      "assertions": [
+        {
+          "pointer": "/data/sourceSets/0/sourceState",
+          "eq": "declared"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "seed:Configuration"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/state",
+          "eq": "declared"
+        },
+        {
+          "pointer": "/data/can/0/op",
+          "eq": "configuration.create"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "seed:Configuration.Can.configuration.create"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/op",
+          "eq": "configuration.create"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "seed:Configuration",
+        "ops": [
+          {
+            "op": "configuration.create",
+            "args": {
+              "values": {
+                "name": "Seed",
+                "formatVersion": "2.20"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "awaitTask": true,
+      "captures": {
+        "plan": {
+          "pointer": "/data/executionToken"
+        }
+      },
+      "fileAssertions": [
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.recipe"
+        },
+        {
+          "path": "destination/Configuration.xml",
+          "kind": "exists",
+          "eq": false
+        }
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.plan"
+      },
+      "expect": [
+        "ok"
+      ],
+      "awaitTask": true,
+      "captures": {
+        "created": {
+          "file": "destination/Configuration.xml",
+          "kind": "sha256"
+        }
+      },
+      "fileAssertions": [
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.recipe"
+        },
+        {
+          "path": "destination/Configuration.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Configuration/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Name",
+          "eq": [
+            "Seed"
+          ]
+        }
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        },
+        {
+          "pointer": "/changed/0/at",
+          "eq": "seed:Configuration"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/sourceSets/0/sourceState",
+          "eq": "supported"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "seed:Configuration"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "seed:Configuration"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.plan"
+      },
+      "expect": [
+        "ok"
+      ],
+      "awaitTask": true,
+      "fileAssertions": [
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.recipe"
+        },
+        {
+          "path": "destination/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.created"
+        }
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        },
+        {
+          "pointer": "/changed/0/at",
+          "eq": "seed:Configuration"
+        }
+      ]
+    },
+    {
+      "tool": "unica.check",
+      "args": {},
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/discoveredReady",
+          "eq": true
+        }
+      ]
+    }
+  ]
+}

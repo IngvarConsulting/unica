@@ -1,6 +1,6 @@
 {
   "area": "Макеты",
-  "task": "Посмотреть макеты отчёта перед правкой",
+  "task": "Найди основную схему компоновки отчёта «Анализ версий объектов» среди его макетов.",
   "wire": [
     {
       "tool": "unica.view",
@@ -9,8 +9,40 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Report.АнализВерсийОбъектов.Template.ОсновнаяСхемаКомпоновкиДанных"
+        }
+      ],
+      "captures": {
+        "schema": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.schema"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/format",
+          "eq": "DataCompositionSchema"
+        }
       ]
     }
   ],
-  "id": "S200"
+  "id": "S200",
+  "journey": {
+    "client": "agent",
+    "request": "Найди основную схему компоновки отчёта «Анализ версий объектов» среди его макетов.",
+    "outcome": "Схема хранится в макете «ОсновнаяСхемаКомпоновкиДанных».",
+    "last": 2
+  }
 }

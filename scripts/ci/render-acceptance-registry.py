@@ -22,9 +22,10 @@ from __future__ import annotations
 import argparse
 import html
 import importlib.util
+import json
 import re
 import sys
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -93,11 +94,18 @@ ARGS_TITLES = {
 }
 
 
-def load_corpus() -> dict:
+def load_storage():
     spec = importlib.util.spec_from_file_location("acceptance_corpus", CORPUS_STORAGE)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.load()
+    return module
+
+
+storage = load_storage()
+
+
+def load_corpus() -> dict:
+    return storage.load()
 
 
 def _metadata_source(source: str, *, mask_strings: bool = False) -> str:
@@ -247,8 +255,10 @@ def step_wire(step: dict) -> str:
         parts.append(" ".join(f"`{op}`" for op in ops))
     if step.get("validators"):
         parts.append("валидаторы " + ", ".join(f"`{name}`" for name in step["validators"]))
-    if args.get("dryRun"):
-        parts.append("(превью)")
+    if tool == "apply":
+        parts.append("(применение)" if "executionToken" in args else "(предпросмотр)")
+    elif args.get("dryRun"):
+        parts.append("(предпросмотр)")
     if step.get("form"):
         parts.append("(как форма клиента)")
     return " ".join(parts)
@@ -278,6 +288,10 @@ def scenario_validators(scenario: dict) -> set[str]:
     return validators
 
 
+def cell(text: str) -> str:
+    return text.replace("|", "\\|").replace("\n", " ")
+
+
 def render(corpus: dict, registry: list[tuple[str, str, str, str]], implemented: set[str], profiles: list[str]) -> str:
     scenarios = corpus["scenarios"]
     steps = [step for scenario in scenarios for step in scenario["wire"]]
@@ -305,47 +319,66 @@ def render(corpus: dict, registry: list[tuple[str, str, str, str]], implemented:
 
     lines: list[str] = []
     out = lines.append
-    out("# Реестр приёмочных сценариев поверхности v0.13")
+    out("# Реестр приёмочных сценариев Unica")
     out("")
     out("<!-- Сгенерировано scripts/ci/render-acceptance-registry.py из корпуса")
     out("     tests/fixtures/acceptance/. Документ не хранится в репозитории:")
     out("     его публикует сборка сайта. -->")
     out("")
-    out(
-        f"Корпус держит **{len(scenarios)} сценариев** реальных задач разработчика конфигурации "
-        f"и **{len(steps)} шагов** канонических вызовов `unica.*`. Каждый шаг заморожен в одном из "
-        "классов ответа. Исходный профиль `tests/ci/test_acceptance_scenarios.py` исполняется "
-        "против собранного `target/debug/unica`; основное рабочее пространство — "
-        "`tests/fixtures/acceptance/workspace/`; сценарии форматных проб (выгрузка 2.21, без версии, "
-        "без файла поддержки) идут на выведенном из него пространстве "
-        "`tests/fixtures/acceptance/workspace-format/`, а сценарии ответа до допуска наборов — на пустом "
-        "`tests/fixtures/acceptance/workspace-bare/`. Профиль delivery использует отдельную "
-        "`tests/fixtures/acceptance/workspace-symbol/` с контрольным методом. "
-        "СКД, MXL и вставка BSL проверяются на отдельных `workspace-dcs/`, `workspace-mxl/` и `workspace-code/`; точное расположение узлов — на `workspace-resolve/`; "
-        "заимствованные объекты из выгрузки платформы — на `workspace-borrowed/`; "
-        "неоднозначное имя командной панели формы — на `workspace-form-names/`; "
-        "отображение команды формы из набора кнопки — на `workspace-form-command-representation/`; "
-        "агентные сценарии выбираются локальным набором `tests/agent_evaluation/`. "
-        "Источник истины — файлы корпуса; этот документ — его "
-        "рендер для людей, собранный вместе с сайтом."
-    )
+    counts = Counter(storage.kind(s) for s in scenarios)
+    manual = sorted((REPO_ROOT / "tests/fixtures/acceptance/designer").glob("*.md"))
+    out(f"В корпусе **{len(scenarios)} сценариев** и **{len(steps)} шагов**. "
+        "У каждой записи один основной вид. Для вывода о прохождении нужен результат запуска на конкретной версии.")
     out("")
-    source_count = sum(s.get("profile", "source") == "source" for s in scenarios)
-    delivery_count = sum(s.get("profile") == "delivery" for s in scenarios)
-    agent_count = sum(s.get("profile") == "agent-evaluation" for s in scenarios)
-    fault_count = sum(s.get("driver") == "analyzer-jsonl-fault" for s in scenarios)
-    delivery_failure_count = sum(s.get("driver") == "analyzer-delivery-failure" for s in scenarios)
-    runtime_fault_count = sum(s.get("profile") == "runtime-fault" for s in scenarios)
-    out(f"Профили исполнения: `source` — {source_count} сценария; `delivery/bsl-analyzer` — {delivery_count}; `agent-evaluation/codex` — {agent_count}; `fault-injection/analyzer-jsonl-fault` — {fault_count}; `fault-injection/analyzer-delivery-failure` — {delivery_failure_count}; `runtime-fault/pull-validation-fault` — {runtime_fault_count}. "
-        "Runtime-fault запускается явно на POSIX с настоящей локальной платформой 8.3.27 для аттестации; управляемый provider проверяет отказы pull. Отсутствие платформы означает отказ, а не skip. Этот профиль не входит в обычный CI. "
-        "Delivery-драйвер скачивает закреплённый движок с проверкой SHA256 и выполняет MCP на отдельной "
-        "синтетической фикстуре. Ошибка доставки или незавершённая задача проваливает прогон. "
-        "По решению владельца агентный профиль не входит в CI: его запускают локально при изменении проверяемых навыков или поверхности. "
-        "Профиль использует реальный Codex, закрытый аудит инструментов, "
-        "проверки итогового XML и независимый смысловой reviewer; отсутствие CLI или авторизации означает отказ прогона. "
-        "Fault-injection исполняет управляемый нативный producer повреждённого JSONL и аварийного завершения через настоящий процесс и публичный check, а также убирает его или подменяет его контрольную сумму в манифесте, проверяя отказ об отсутствующем движке; это не проверка опубликованного анализатора. "
-        "Драйвер analyzer-delivery-failure ставит пакет, который называет анализатор без его файла и без манифеста выпуска, и проверяет, что ветвь графа вызовов заказывает поставку и называет её провал типизированным отказом. "
-        "Этот medium-профиль обязателен в очереди и не скачивает движок. Runtime добавляется с исполняемым драйвером; неизвестный профиль не пропускается.")
+    out("| Вид проверки | Количество | Что проверяем |")
+    out("| --- | --- | --- |")
+    notes = {
+        "agent": "Вызовы, которые сделал бы агент по запросу разработчика.",
+        "designer": "Вызовы редактора при действии пользователя.",
+        "technical": "Отдельные контракты, отказы и изменения файлов.",
+        "smoke": "Задача для настоящего Codex и проверка проекта после его работы.",
+        "research": "Эксперименты в отдельном окружении.",
+    }
+    for key, label in storage.KINDS.items():
+        out(f"| {label} | {counts[key]} | {notes[key]} |")
+    out("")
+    out("В CI профиль `source` воспроизводит действия обоих клиентов через собранную Unica. "
+        "Модель и интерфейс не запускаются. Шаги за пределами указанного диапазона проверяют отдельные контракты.")
+    for key in ("agent", "designer"):
+        out("")
+        out("## " + storage.KINDS[key])
+        out("")
+        out("| Сценарий | Запрос или действие | Ожидаемый результат | Шаги |")
+        out("| --- | --- | --- |")
+        for scenario in scenarios:
+            if storage.kind(scenario) == key:
+                route = scenario["journey"]
+                out(f"| `{scenario['id']}` | {cell(route['request'])} | {cell(route['outcome'])} "
+                    f"| {route.get('first', 1)}–{route['last']} |")
+    out("")
+    out("## Ручная проверка перед выпуском")
+    out("")
+    out("Для Codex запустите задачу из `tests/agent_evaluation/`. Сверьте ответ, вызовы и состояние проекта. "
+        "В таблице шагов приведены проверки проекта после работы Codex.")
+    out("")
+    for scenario in scenarios:
+        if storage.kind(scenario) == "smoke":
+            out(f"- `{scenario['id']}` — {scenario['task']}")
+    out("")
+    out(f"Отдельно от JSON-корпуса описаны действия в самом Дизайнере ({len(manual)}).")
+    out("")
+    for path in manual:
+        out(path.read_text(encoding="utf-8").strip())
+        out("")
+    out("## Технические проверки")
+    out("")
+    execution_counts = Counter(s.get("profile", "source") for s in scenarios if storage.kind(s) == "technical")
+    out("Количество по профилям — " + ", ".join(
+        f"`{name}` — {count}" for name, count in sorted(execution_counts.items())) + ".")
+    out("")
+    out("Профиль `source` проверяет собранную Unica на копиях проектов. "
+        "Профиль `delivery` проверяет поставку, `fault-injection` воспроизводит отказы. "
+        "Успешный предпросмотр не подтверждает запись. Проверка XML не заменяет открытие формы в Дизайнере.")
     out("")
     out("## Классы ответа шага")
     out("")
@@ -377,53 +410,35 @@ def render(corpus: dict, registry: list[tuple[str, str, str, str]], implemented:
     out("")
     out("## Как предложить сценарий или операцию")
     out("")
-    out(
-        "Идеи новых задач приветствуются именно здесь: если в таблице покрытия ниже операция помечена "
-        "как непокрытая, или вы видите задачу разработчика, которую поверхность должна решать одним "
-        "проводом, а сценария нет, — это и есть предложение."
-    )
+    out("Для задачи клиента заполните `journey` по образцу из README корпуса. "
+        "Укажите запрос или действие, проверяемый результат и шаги клиента. "
+        "Отдельные технические проверки оставьте без `journey`.")
     out("")
-    out("1. Откройте issue по форме [«Новая операция»](https://github.com/IngvarConsulting/unica/issues/new?template=new_operation.yml) ")
-    out("   (она сама ставит метку `area:surface`): задача словами разработчика 1С и, если можете, провод ")
-    out("   вызовов, которым её должно быть можно решить. Этого достаточно: сценарий допишем вместе.")
-    out("2. Или добавьте сценарий сами. Каждый сценарий — отдельный файл ")
-    out("   `tests/fixtures/acceptance/scenarios/<id>.json`; новый получает идентификатор `S-<issue>-<slug>`: ")
-    out("   номер задачи и короткое имя латиницей через дефис. Сквозного номера нет, поэтому два ")
-    out("   изменения со своими сценариями не правят одни и те же строки. Сценарии `S001`–`S440` ")
-    out("   сохраняют свои номера; этот блок закрыт для новых. ")
-    out("   Файл держит один сценарий: область из списка ниже, задача одной фразой и провод шагов. ")
-    out("   Шаг — это `tool`, `args` и `expect`.")
-    out("3. Заморозьте шаги сценария в манифесте: ")
-    out("   `python scripts/ci/acceptance_corpus.py --freeze S-1489-required-attribute` пишет ")
-    out("   `tests/fixtures/acceptance/scenario-manifest/<id>.steps`. Тест корпуса сверяет каждый ")
-    out("   сценарий с его манифестом: пропавший сценарий или шаг без правки манифеста проваливает прогон.")
-    out("4. Прогоните `python -m unittest tests/ci/test_acceptance_scenarios.py` и заморозьте тот класс, ")
-    out("   которым поверхность действительно ответила. Умышленный отказ фиксируется с полем `refusal` — ")
-    out("   точным текстом `код: сообщение` ответа; шаг `check` с профилем — с полем `status` (`passed` или ")
-    out("   `failed`); пробел — с полем `gap` (причина); пробелов допускается не больше трёх, и каждый — ")
-    out("   заявка на починку поверхности, а не на переутверждение корпуса.")
+    out("### Исполняемый сценарий")
     out("")
-    out("```json")
-    out("{")
-    out('  "id": "S-1489-required-attribute",')
-    out('  "area": "Реквизиты и состав",')
-    out('  "task": "Сделать реквизит обязательным для заполнения",')
-    out('  "wire": [')
-    out("    {")
-    out('      "tool": "unica.apply",')
-    out('      "args": {')
-    out('        "at": "main:Catalog.Валюты.TabularSection.Представления.Attribute.КодЯзыка",')
-    out('        "ops": [{"op": "attribute.set", "args": {"values": {"required": true}}}],')
-    out('        "dryRun": true')
-    out("      },")
-    out('      "expect": ["ok"]')
-    out("    }")
-    out("  ]")
-    out("}")
-    out("```")
+    out("1. Если нужна новая операция, опишите задачу разработчика 1С в "
+        "[issue](https://github.com/IngvarConsulting/unica/issues/new?template=new_operation.yml).")
+    out("2. Сохраните сценарий в `tests/fixtures/acceptance/scenarios/<id>.json`. "
+        "Для нового идентификатора `S-<issue>-<slug>` используйте номер задачи и короткое имя латиницей. "
+        "Номера `S001`–`S440` закреплены за прежними сценариями. "
+        "Укажите область, задачу и шаги с полями `tool`, `args` и `expect`.")
+    out("3. Зафиксируйте шаги командой `python scripts/ci/acceptance_corpus.py --freeze <id>`. "
+        "Тест сверит их с манифестом `tests/fixtures/acceptance/scenario-manifest/<id>.steps`.")
+    out("4. Запустите соответствующий профиль по инструкции в `CONTRIBUTING.md`. "
+        "Проверяйте содержательный результат. Для отказа укажите точную причину в `refusal`, "
+        "для проверки `check` с профилем укажите `status` (`passed` или `failed`). "
+        "У каждого пробела должна быть причина в `gap` и задача на исправление. "
+        "В корпусе допускается не более трёх пробелов.")
     out("")
-    out("Адреса и аргументы в примере — реальные узлы фикстурного пространства; его состав описан в ")
-    out("`tests/fixtures/acceptance/README.md`.")
+    example = next((s for s in scenarios if s["id"] == "S133"), None)
+    if example:
+        out("Пример технической проверки предпросмотра команды из S133.")
+        out("")
+        out("```json")
+        out(json.dumps(example, ensure_ascii=False, indent=2))
+        out("```")
+        out("")
+    out("Состав проекта описан в `tests/fixtures/acceptance/README.md`.")
     out("")
     out("## Покрытие реестра `apply`")
     out("")
@@ -484,8 +499,8 @@ def render(corpus: dict, registry: list[tuple[str, str, str, str]], implemented:
     for name, items in areas.items():
         out(f"### {name}")
         out("")
-        out("| № | Задача | Профиль | Провод | Классы шагов |")
-        out("| --- | --- | --- | --- | --- |")
+        out("| № | Вид | Задача | Профиль | Вызовы | Классы шагов |")
+        out("| --- | --- | --- | --- | --- | --- |")
         for scenario in items:
             wire = "<br>".join(step_wire(step) for step in scenario["wire"])
             classes = "<br>".join(step_classes(step) for step in scenario["wire"])
@@ -493,7 +508,8 @@ def render(corpus: dict, registry: list[tuple[str, str, str, str]], implemented:
             execution = scenario.get("profile", "source")
             if scenario.get("driver"):
                 execution += "/" + scenario["driver"]
-            out(f"| {scenario['id']} | {task} | `{execution}` | {wire} | {classes} |")
+            kind = storage.KINDS[storage.kind(scenario)]
+            out(f"| {scenario['id']} | {kind} | {task} | `{execution}` | {wire} | {classes} |")
         out("")
     return "\n".join(line.rstrip() for line in lines).rstrip("\n") + "\n"
 

@@ -1,0 +1,122 @@
+{
+  "id": "S-2222-empty-template-collections",
+  "issue": 2222,
+  "area": "Навигация",
+  "task": "В макете СКД найти пустые коллекции вычисляемых полей, итогов, параметров и связей наборов. Открыть каждую коллекцию по полученному адресу.",
+  "workspace": "tests/fixtures/acceptance/workspace-dcs",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "cf:Report.F05Report.Template.F05Schema"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/2",
+          "eq": {
+            "at": "cf:Report.F05Report.Template.F05Schema.CalculatedField",
+            "count": 0
+          }
+        },
+        {
+          "pointer": "/data/branches/3",
+          "eq": {
+            "at": "cf:Report.F05Report.Template.F05Schema.Total",
+            "count": 0
+          }
+        },
+        {
+          "pointer": "/data/branches/4",
+          "eq": {
+            "at": "cf:Report.F05Report.Template.F05Schema.Parameter",
+            "count": 0
+          }
+        },
+        {
+          "pointer": "/data/branches/6",
+          "eq": {
+            "at": "cf:Report.F05Report.Template.F05Schema.Item",
+            "count": 0
+          }
+        }
+      ],
+      "captures": {
+        "computed": {
+          "pointer": "/data/branches/2/at"
+        },
+        "totals": {
+          "pointer": "/data/branches/3/at"
+        },
+        "parameters": {
+          "pointer": "/data/branches/4/at"
+        },
+        "links": {
+          "pointer": "/data/branches/6/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.computed"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": []
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.totals"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": []
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.parameters"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": []
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.links"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": []
+        }
+      ]
+    }
+  ]
+}

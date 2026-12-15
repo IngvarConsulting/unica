@@ -1,0 +1,229 @@
+{
+  "id": "S-3685-designer-add-attribute",
+  "issue": 3685,
+  "area": "Формы",
+  "task": "На форме элемента валюты нажать «Добавить реквизит» и снова открыть список реквизитов.",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Валюты.Form.ФормаЭлемента",
+        "limit": 50
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/can",
+          "contains": {
+            "op": "attribute.add",
+            "args": "items"
+          }
+        },
+        {
+          "pointer": "/data/branches/1/at",
+          "eq": "main:Catalog.Валюты.Form.ФормаЭлемента.Attribute"
+        },
+        {
+          "pointer": "/data/branches/1/count",
+          "eq": 1
+        }
+      ],
+      "captures": {
+        "attributes": {
+          "pointer": "/data/branches/1/at"
+        },
+        "form": {
+          "pointer": "/data/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.attributes",
+        "limit": 50
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Catalog.Валюты.Form.ФормаЭлемента.Attribute.Объект"
+        },
+        {
+          "pointer": "/cursor",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.form",
+        "ops": [
+          {
+            "op": "attribute.add",
+            "args": {
+              "items": [
+                {
+                  "name": "Реквизит1",
+                  "type": "string(10)"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        },
+        {
+          "pointer": "/warnings",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.form",
+        "limit": 50
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/1/at",
+          "eq": "main:Catalog.Валюты.Form.ФормаЭлемента.Attribute"
+        },
+        {
+          "pointer": "/data/branches/1/count",
+          "eq": 2
+        }
+      ],
+      "captures": {
+        "updated": {
+          "pointer": "/data/branches/1/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.updated",
+        "limit": 50
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Catalog.Валюты.Form.ФормаЭлемента.Attribute.Объект"
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "main:Catalog.Валюты.Form.ФормаЭлемента.Attribute.Реквизит1"
+        }
+      ],
+      "captures": {
+        "main": {
+          "pointer": "/data/items/0/at"
+        },
+        "added": {
+          "pointer": "/data/items/1/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.main",
+        "limit": 50
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/isMain",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/type",
+          "eq": "CatalogObject.Валюты"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.added",
+        "limit": 50
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/title",
+          "eq": "Реквизит1"
+        },
+        {
+          "pointer": "/data/props/type",
+          "eq": "string(10)"
+        },
+        {
+          "pointer": "/data/props/isMain",
+          "eq": false
+        }
+      ]
+    }
+  ],
+  "journey": {
+    "client": "designer",
+    "request": "На форме элемента валюты нажать «Добавить реквизит» и снова открыть список реквизитов.",
+    "outcome": "В списке появился Реквизит1 типа «Строка» длиной 10. Основным остался реквизит Объект.",
+    "last": 8
+  }
+}

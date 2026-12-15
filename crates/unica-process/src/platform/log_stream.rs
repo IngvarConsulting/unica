@@ -13,6 +13,11 @@ impl ProcessLog {
         File::create(path).map(|file| Self { file })
     }
 
+    #[cfg(windows)]
+    pub fn into_file(self) -> File {
+        self.file
+    }
+
     pub fn attach_stdout(self, command: &mut Command) {
         command.stdout(Stdio::from(self.file));
     }

@@ -2,13 +2,39 @@
   "id": "S306",
   "area": "Рабочее пространство",
   "workspace": "tests/fixtures/acceptance/workspace-format",
-  "task": "Открыть рабочее пространство с несколькими наборами конфигурации — неоднозначность названа, а не скрыта отказом",
+  "task": "Проверить, что при нескольких конфигурациях основной набор не выбран автоматически",
   "wire": [
     {
       "tool": "unica.view",
       "args": {},
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/sourceSets/0/name",
+          "eq": "newer"
+        },
+        {
+          "pointer": "/data/sourceSets/1/name",
+          "eq": "older"
+        },
+        {
+          "pointer": "/data/sourceSets/2/name",
+          "eq": "nosupport"
+        },
+        {
+          "pointer": "/data/sourceSets/3/name",
+          "eq": "unversioned"
+        },
+        {
+          "pointer": "/data/sourceSets/4/name",
+          "eq": "ext"
+        },
+        {
+          "pointer": "/data/effectiveSourceSet",
+          "eq": null
+        }
       ]
     }
   ]

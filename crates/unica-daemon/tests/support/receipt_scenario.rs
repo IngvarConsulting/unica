@@ -3335,6 +3335,8 @@ fn nonterminal_probe_task(
             poll_interval_ms: SCENARIO_TASK_POLL_INTERVAL_MS,
             version: 1,
             cancel_requested: false,
+            awaits_interrupted_work: false,
+            progress: None,
         }
     } else {
         V5DaemonTaskSnapshot::Queued {
@@ -3994,6 +3996,7 @@ fn completed_probe_task(key: &ReceiptKey, ok: bool) -> Result<V5DaemonTaskSnapsh
     )
     .map_err(|error| format!("construct completed protocol-v5 Task terminal: {error}"))?;
     Ok(V5DaemonTaskSnapshot::Completed {
+        choice_request: None,
         task_id: key.reserved_task_id(),
         invocation_id: key.invocation_id(),
         receipt_key_digest: receipt_key_digest(key),

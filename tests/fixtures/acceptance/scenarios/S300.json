@@ -12,6 +12,20 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "names"
+        },
+        {
+          "pointer": "/data/matches/0/at",
+          "eq": "main:Catalog.Валюты"
+        },
+        {
+          "pointer": "/data/matches/2",
+          "absent": true
+        }
       ]
     }
   ]

@@ -95,7 +95,7 @@ impl DeliveryDesk {
         self.request_with_poll_step(
             key,
             work,
-            window,
+            Some(window),
             cancellation,
             progress,
             DELIVERY_PROGRESS_STEP,
@@ -106,7 +106,7 @@ impl DeliveryDesk {
         &self,
         key: DeliveryWorkKey,
         work: W,
-        window: Duration,
+        window: Option<Duration>,
         cancellation: &CancellationToken,
         progress: &dyn ProgressSink,
         poll_step: Duration,
@@ -120,14 +120,18 @@ impl DeliveryDesk {
     {
         let artifact = key.artifact().to_string();
         let lease = self.join(key, work);
-        let wait_window = if lease.started_here() {
-            window
-        } else {
-            Duration::ZERO
-        };
-        let deadline = Instant::now() + wait_window;
+        let deadline = window.map(|window| {
+            Instant::now()
+                + if lease.started_here() {
+                    window
+                } else {
+                    Duration::ZERO
+                }
+        });
         loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
+            let remaining = deadline
+                .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+                .unwrap_or(poll_step);
             let cancelled_before_wait = cancellation.is_cancelled();
             let wait = if cancelled_before_wait {
                 Duration::ZERO
@@ -278,6 +282,32 @@ impl EngineOrder {
         cancellation: &CancellationToken,
         progress: &dyn ProgressSink,
     ) -> EngineDeliveryState {
+        self.deliver_with_wait(
+            desk,
+            || Some(synchronization_window()),
+            cancellation,
+            progress,
+        )
+    }
+
+    /// Wait for the verified artifact inside an explicit installation task.
+    /// A caller joining an existing download waits for that same result.
+    pub fn deliver_to_completion(
+        self,
+        desk: &DeliveryDesk,
+        cancellation: &CancellationToken,
+        progress: &dyn ProgressSink,
+    ) -> EngineDeliveryState {
+        self.deliver_with_wait(desk, || None, cancellation, progress)
+    }
+
+    fn deliver_with_wait(
+        self,
+        desk: &DeliveryDesk,
+        synchronization_window: impl FnOnce() -> Option<Duration>,
+        cancellation: &CancellationToken,
+        progress: &dyn ProgressSink,
+    ) -> EngineDeliveryState {
         let order = self;
         let artifact = order.artifact().to_owned();
         let prepared = match order.prepare() {
@@ -292,12 +322,13 @@ impl EngineOrder {
         let identity = prepared.identity().clone();
         let window = synchronization_window();
         let downloader = Arc::clone(&desk.downloader);
-        match desk.request(
+        match desk.request_with_poll_step(
             identity.clone(),
             move |delivery| prepared.acquire(delivery, downloader),
             window,
             cancellation,
             progress,
+            DELIVERY_PROGRESS_STEP,
         ) {
             EngineDeliveryState::Ready(ready) => {
                 debug_assert_eq!(ready.identity(), &identity);
@@ -591,7 +622,7 @@ mod tests {
                         release_rx.recv().unwrap();
                         ArtifactReady::new(key, absolute_install_root("pre-cancelled"))
                     },
-                    WIDE,
+                    Some(WIDE),
                     &cancelled,
                     progress.as_ref(),
                     Duration::from_secs(30),

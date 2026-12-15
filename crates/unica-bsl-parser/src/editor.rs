@@ -3,9 +3,19 @@
 //! cursor. Names compare case-insensitively, as the language does.
 
 use crate::{byte_range, ParsedModule};
+use bsl_syntax::ast::{AstNode, FunctionDef, ProcedureDef};
 use bsl_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 use std::collections::BTreeSet;
 use std::ops::Range;
+
+/// Primitive type established by a literal constructor argument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiteralKind {
+    Number,
+    String,
+    Date,
+    Boolean,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditorSymbolKind {
@@ -18,6 +28,7 @@ pub enum EditorSymbolKind {
 pub struct EditorParameter {
     pub name: String,
     pub range: Range<usize>,
+    pub declaration_range: Range<usize>,
     pub by_value: bool,
     pub default_value: Option<String>,
 }
@@ -29,6 +40,7 @@ pub struct EditorSymbol {
     /// The whole symbol: a method with its annotations, a region from its
     /// start marker to its end marker (or the end of the text when unclosed).
     pub range: Range<usize>,
+    pub declaration_range: Range<usize>,
     /// The name, or the start marker of an unnamed region.
     pub selection_range: Range<usize>,
     pub is_export: bool,
@@ -36,6 +48,34 @@ pub struct EditorSymbol {
     /// The `//` comment lines right above a method, without the slashes.
     pub description: Option<String>,
     pub children: Vec<EditorSymbol>,
+}
+
+impl EditorSymbol {
+    /// The editor label for a method, retaining by-value and default parameters.
+    pub fn signature_label(&self) -> String {
+        let parameters = self
+            .parameters
+            .iter()
+            .map(|parameter| {
+                let mut text = String::new();
+                if parameter.by_value {
+                    text.push_str("Знач ");
+                }
+                text.push_str(&parameter.name);
+                if let Some(default) = &parameter.default_value {
+                    text.push_str(" = ");
+                    text.push_str(default);
+                }
+                text
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut label = format!("{}({parameters})", self.name);
+        if self.is_export {
+            label.push_str(" Экспорт");
+        }
+        label
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +100,7 @@ pub enum TokenClass {
     Parameter,
     Variable,
     Property,
+    Namespace,
     Type,
     /// Preprocessor instructions and region markers.
     Directive,
@@ -84,8 +125,11 @@ pub struct CallSite {
     pub qualifier: Option<String>,
     pub name: String,
     pub name_range: Range<usize>,
+    pub is_constructor: bool,
     /// Zero-based: the commas of the argument list before the cursor.
     pub active_parameter: usize,
+    /// Parsed expressions through the cursor, preserving omitted arguments.
+    pub arguments: Vec<Option<crate::ExpressionFact>>,
 }
 
 impl ParsedModule<'_> {
@@ -166,7 +210,11 @@ impl ParsedModule<'_> {
     fn method_symbols(&self) -> Vec<EditorSymbol> {
         self.method_nodes()
             .map(|node| {
-                let name = direct_token(&node, SyntaxKind::IDENT);
+                let name = ProcedureDef::cast(node.clone())
+                    .and_then(|method| method.name_or_keyword())
+                    .or_else(|| {
+                        FunctionDef::cast(node.clone()).and_then(|method| method.name_or_keyword())
+                    });
                 let header = direct_token(&node, SyntaxKind::KW_PROCEDURE)
                     .or_else(|| direct_token(&node, SyntaxKind::KW_FUNCTION));
                 let range = byte_range(node.text_range());
@@ -180,6 +228,12 @@ impl ParsedModule<'_> {
                     } else {
                         EditorSymbolKind::Procedure
                     },
+                    declaration_range: header
+                        .as_ref()
+                        .map_or(range.start, |token| usize::from(token.text_range().start()))
+                        ..direct_token(&node, SyntaxKind::KW_END_PROCEDURE)
+                            .or_else(|| direct_token(&node, SyntaxKind::KW_END_FUNCTION))
+                            .map_or(range.end, |token| usize::from(token.text_range().end())),
                     selection_range: name
                         .or(header)
                         .map(|token| byte_range(token.text_range()))
@@ -194,7 +248,7 @@ impl ParsedModule<'_> {
             .collect()
     }
 
-    fn method_nodes(&self) -> impl Iterator<Item = SyntaxNode> {
+    pub(crate) fn method_nodes(&self) -> impl Iterator<Item = SyntaxNode> {
         self.parsed.syntax_node().descendants().filter(|node| {
             matches!(
                 node.kind(),
@@ -225,6 +279,7 @@ impl ParsedModule<'_> {
                 Some(EditorParameter {
                     name: name.text().to_owned(),
                     range: byte_range(name.text_range()),
+                    declaration_range: byte_range(param.text_range()),
                     by_value: direct_token(&param, SyntaxKind::KW_VAL).is_some(),
                     default_value,
                 })
@@ -276,6 +331,14 @@ impl ParsedModule<'_> {
     /// their method: parameters, then local and module variables. A name
     /// none of them declares (a global context member) is left uncoloured.
     pub fn classified_tokens(&self) -> Vec<ClassifiedToken> {
+        self.classified_tokens_with_namespaces(&BTreeSet::new())
+    }
+
+    /// Classify known, unshadowed namespace qualifiers alongside lexical tokens.
+    pub fn classified_tokens_with_namespaces(
+        &self,
+        namespaces: &BTreeSet<String>,
+    ) -> Vec<ClassifiedToken> {
         let root = self.parsed.syntax_node();
         let module_variables = declared_variables(&root, false);
         let mut scopes = self
@@ -309,9 +372,9 @@ impl ParsedModule<'_> {
                 Some((TokenClass::Directive, false))
             } else if kind.is_annotation() {
                 Some((TokenClass::Annotation, false))
-            } else if kind.is_keyword() {
+            } else if kind.is_keyword() && !crate::symbols::is_name(&token) {
                 Some((TokenClass::Keyword, false))
-            } else if kind == SyntaxKind::IDENT {
+            } else if crate::symbols::is_name(&token) {
                 // Methods do not nest: the last one starting before the
                 // token is the only one that can hold it.
                 let before = scopes.partition_point(|(method, _, _)| method.start <= range.start);
@@ -319,7 +382,14 @@ impl ParsedModule<'_> {
                     .checked_sub(1)
                     .map(|index| &scopes[index])
                     .filter(|(method, _, _)| range.end <= method.end);
-                classify_name(&token, scope, &module_variables)
+                classify_name(&token, scope, &module_variables).or_else(|| {
+                    let identifier = token.parent()?;
+                    let field = identifier.parent()?;
+                    (field.kind() == SyntaxKind::FIELD_EXPR
+                        && field.first_child().as_ref() == Some(&identifier)
+                        && namespaces.contains(&token.text().to_lowercase()))
+                    .then_some((TokenClass::Namespace, false))
+                })
             } else {
                 None
             };
@@ -354,26 +424,60 @@ impl ParsedModule<'_> {
             .min_by_key(|list| list.text_range().len())
             .and_then(|list| {
                 let call = list.parent()?;
-                if call.kind() != SyntaxKind::CALL_EXPR {
-                    return None;
+                let is_constructor = call.kind() == SyntaxKind::NEW_EXPR;
+                let (qualifier, name) = match call.kind() {
+                    SyntaxKind::CALL_EXPR => callee(&call.first_child()?)?,
+                    SyntaxKind::NEW_EXPR => (
+                        None,
+                        bsl_syntax::ast_utils::new_expr_type_name_token(&call)?,
+                    ),
+                    _ => return None,
+                };
+                let mut arguments = vec![None];
+                for part in list.children_with_tokens() {
+                    let range = byte_range(part.text_range());
+                    if range.start >= offset {
+                        break;
+                    }
+                    match part.kind() {
+                        SyntaxKind::COMMA => arguments.push(None),
+                        SyntaxKind::EXPR if range.end <= offset => {
+                            if let Some(node) = part.into_node() {
+                                *arguments.last_mut()? =
+                                    Some(crate::expression_facts::expression(node));
+                            }
+                        }
+                        _ => {}
+                    }
                 }
-                let active_parameter = list
-                    .children_with_tokens()
-                    .filter_map(|element| element.into_token())
-                    .filter(|token| {
-                        token.kind() == SyntaxKind::COMMA
-                            && usize::from(token.text_range().start()) < offset
-                    })
-                    .count();
-                let (qualifier, name) = callee(&call.first_child()?)?;
+                let active_parameter = arguments.len() - 1;
                 Some(CallSite {
                     qualifier,
                     name: name.text().to_owned(),
                     name_range: byte_range(name.text_range()),
+                    is_constructor,
                     active_parameter,
+                    arguments,
                 })
             })
     }
+}
+
+/// A segment of a receiver expression. Arguments are irrelevant to resolving
+/// the declared result of a function.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ReceiverSegment {
+    pub name: String,
+    pub call: bool,
+    /// The indices applied to this segment, in source order.
+    pub indices: Vec<ReceiverIndex>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ReceiverIndex {
+    String(String),
+    OtherLiteral,
+    Dynamic,
 }
 
 /// Where a completion is asked: the word being typed and what it follows.
@@ -386,6 +490,15 @@ pub struct CompletionSite {
     /// `None` for a plain name. An access whose receiver is not a chain of
     /// names (`Ф().`, `М[0].`) has an empty path.
     pub receiver: Option<Vec<String>>,
+    /// Start byte and segments of a receiver with a call or index.
+    pub call_receiver: Option<(usize, Vec<ReceiverSegment>)>,
+}
+
+/// Indentation of the typed terminator and its function declaration.
+pub struct FunctionEnd<'a> {
+    pub keyword: &'static str,
+    pub typed_indent: &'a str,
+    pub declaration_indent: &'a str,
 }
 
 /// Names the code at a point can use, as declared.
@@ -401,6 +514,64 @@ fn is_name_char(character: char) -> bool {
 }
 
 impl ParsedModule<'_> {
+    /// Find a statement boundary for analyzing an expression at a source line.
+    /// In a continued statement, use its entry scope. Keep contiguous
+    /// documentation comments attached to the original declaration.
+    pub fn expression_anchor(&self, line_start: usize) -> usize {
+        use SyntaxKind as K;
+
+        let root = self.parsed.syntax_node();
+        let mut node = root;
+        let mut continuation = None;
+        while let Some(child) = node.children().find(|child| {
+            let range = byte_range(child.text_range());
+            range.start < line_start && line_start < range.end
+        }) {
+            if matches!(
+                child.kind(),
+                K::ASSIGN_STMT
+                    | K::CALL_STMT
+                    | K::RETURN_STMT
+                    | K::RAISE_STMT
+                    | K::EXECUTE_STMT
+                    | K::ADD_HANDLER_STMT
+                    | K::REMOVE_HANDLER_STMT
+                    | K::EXPR
+                    | K::PARAM_LIST
+                    | K::ANNOTATION
+                    | K::PRE_EXPR
+            ) {
+                // Expressions and multiline headers belong to the nearest
+                // statement or method, not to the surrounding block.
+                continuation = child
+                    .ancestors()
+                    .find(|ancestor| {
+                        matches!(ancestor.kind(), K::FUNCTION_DEF | K::PROCEDURE_DEF)
+                            || ancestor
+                                .parent()
+                                .is_some_and(|parent| parent.kind() == K::STMT_LIST)
+                    })
+                    .map(|anchor| byte_range(anchor.text_range()).start);
+                break;
+            }
+            node = child;
+        }
+        let mut start = continuation.map_or(line_start, |offset| {
+            self.source[..offset]
+                .rfind(['\r', '\n'])
+                .map_or(0, |at| at + 1)
+        });
+        while let Some(prefix) = self.source.get(..start).filter(|prefix| !prefix.is_empty()) {
+            let previous = prefix.trim_end_matches(['\r', '\n']);
+            let previous_start = previous.rfind(['\r', '\n']).map_or(0, |at| at + 1);
+            if !previous[previous_start..].trim_start().starts_with("//") {
+                break;
+            }
+            start = previous_start;
+        }
+        start
+    }
+
     /// The completion site at `offset`; `None` inside a comment or a
     /// string, where code is not completed.
     pub fn completion_site(&self, offset: usize) -> Option<CompletionSite> {
@@ -423,10 +594,101 @@ impl ParsedModule<'_> {
         let receiver = before[..start]
             .strip_suffix('.')
             .map(|chain| receiver_path(chain).unwrap_or_default());
+        let call_receiver = if receiver.as_ref().is_some_and(Vec::is_empty) {
+            let dot = u32::try_from(start.checked_sub(1)?).ok()?;
+            let root = self.parsed.syntax_node();
+            root.token_at_offset(dot.into())
+                .find(|token| {
+                    token.kind() == SyntaxKind::DOT && token.text_range().start() == dot.into()
+                })
+                .and_then(previous_code)
+                .and_then(chain_ending_at)
+                .filter(|(_, segments)| {
+                    segments
+                        .iter()
+                        .any(|segment| segment.call || !segment.indices.is_empty())
+                })
+        } else {
+            None
+        };
         Some(CompletionSite {
             prefix_range: start..end,
             receiver,
+            call_receiver,
         })
+    }
+
+    /// The function terminator matching a prefix at the start of a statement line.
+    pub fn function_end(&self, prefix: Range<usize>) -> Option<FunctionEnd<'_>> {
+        let typed = self.source.get(prefix.clone())?;
+        if typed.is_empty() {
+            return None;
+        }
+        let typed = typed.to_lowercase();
+        let keyword = ["КонецФункции", "EndFunction"]
+            .into_iter()
+            .find(|keyword| keyword.to_lowercase().starts_with(&typed))?;
+        let before = &self.source[..prefix.start];
+        let typed_indent = before.rsplit(['\r', '\n']).next()?;
+        if !typed_indent.trim().is_empty() {
+            return None;
+        }
+        let method = self.enclosing_method(prefix.start)?;
+        let header = direct_token(&method, SyntaxKind::KW_FUNCTION)?;
+        let before_header = &self.source[..usize::from(header.text_range().start())];
+        let header_line = before_header.rsplit(['\r', '\n']).next()?;
+        let header_line = header_line.trim_start_matches('\u{feff}');
+        let declaration_indent = &header_line[..header_line.len() - header_line.trim_start().len()];
+        Some(FunctionEnd {
+            keyword,
+            typed_indent,
+            declaration_indent,
+        })
+    }
+
+    /// All explicit returns of a function, if each expression is a name
+    /// or a call chain. Complex values and bare returns are unknown.
+    pub fn return_receivers(&self, function: &EditorSymbol) -> Option<Vec<Vec<ReceiverSegment>>> {
+        let method = self
+            .method_nodes()
+            .find(|node| byte_range(node.text_range()) == function.range)?;
+        method
+            .descendants()
+            .filter(|node| node.kind() == SyntaxKind::RETURN_STMT)
+            .map(|statement| {
+                let expression = statement
+                    .children()
+                    .find(|node| node.kind() == SyntaxKind::EXPR)?;
+                let last = expression
+                    .descendants_with_tokens()
+                    .filter_map(|element| element.into_token())
+                    .filter(|token| !token.kind().is_trivia())
+                    .last()?;
+                let (start, segments) = chain_ending_at(last)?;
+                (start == usize::from(expression.text_range().start())).then_some(segments)
+            })
+            .collect()
+    }
+
+    /// Whether a name beginning at this position follows the constructor keyword.
+    pub fn follows_new_keyword(&self, offset: usize) -> bool {
+        let Some(before) = self.source.get(..offset) else {
+            return false;
+        };
+        if !before.ends_with(char::is_whitespace) {
+            return false;
+        }
+        let Ok(at) = u32::try_from(offset) else {
+            return false;
+        };
+        self.parsed
+            .syntax_node()
+            .token_at_offset(at.into())
+            .find(|token| {
+                token.text_range().start() < at.into() && token.text_range().end() <= at.into()
+            })
+            .and_then(previous_code)
+            .is_some_and(|token| token.kind() == SyntaxKind::KW_NEW)
     }
 
     fn in_text_token(&self, offset: usize) -> bool {
@@ -470,6 +732,65 @@ impl ParsedModule<'_> {
         names
     }
 
+    /// The document comment of the method containing the cursor.
+    pub fn method_description_at(&self, offset: usize) -> Option<String> {
+        let method = self.enclosing_method(offset)?;
+        description_above(self.source, usize::from(method.text_range().start()))
+    }
+
+    /// A comment attached to the explicit variable declaration at `name`.
+    pub fn variable_description(&self, name: &Range<usize>) -> Option<String> {
+        let root = self.parsed.syntax_node();
+        let token = root
+            .token_at_offset(u32::try_from(name.start).ok()?.into())
+            .right_biased()?;
+        let declaration = token
+            .parent()
+            .filter(|node| node.kind() == SyntaxKind::VAR_DEF)?;
+        let range = byte_range(declaration.text_range());
+        let trailing = self.source[range.end..].lines().next().unwrap_or_default();
+        trailing
+            .trim_start()
+            .strip_prefix("//")
+            .map(str::trim)
+            .filter(|description| !description.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                description_above(self.source, range.start).filter(|doc| !doc.trim().is_empty())
+            })
+    }
+
+    /// The collection of the enclosing row loop, stopping at its closing keyword.
+    pub fn active_loop_collection(
+        &self,
+        offset: usize,
+        variable: &str,
+    ) -> Option<(usize, Vec<String>)> {
+        let method = self.enclosing_method(offset)?;
+        method
+            .descendants()
+            .filter(|node| node.kind() == SyntaxKind::FOR_EACH_STMT)
+            .filter(|node| {
+                let range = byte_range(node.text_range());
+                range.start < offset
+                    && offset
+                        <= direct_token(node, SyntaxKind::KW_END_DO)
+                            .map_or(range.end, |token| usize::from(token.text_range().start()))
+                    && direct_token(node, SyntaxKind::IDENT)
+                        .is_some_and(|name| crate::symbols::same_name(name.text(), variable))
+            })
+            .last()
+            .and_then(|node| {
+                let collection = node
+                    .children()
+                    .find(|child| child.kind() == SyntaxKind::EXPR)?;
+                Some((
+                    usize::from(node.text_range().start()),
+                    receiver_path(collection.text().to_string().trim())?,
+                ))
+            })
+    }
+
     /// The collection the last `Для Каждого <variable> Из <collection>` loop
     /// before `offset` in its method walks, with the start of the loop;
     /// the path is empty when the collection is not a chain of names.
@@ -501,39 +822,174 @@ impl ParsedModule<'_> {
     /// Справочники.Валюты.СоздатьЭлемент();` gives `[Справочники, Валюты,
     /// СоздатьЭлемент]`. Any other value gives an empty path.
     pub fn assigned_call(&self, offset: usize, variable: &str) -> Option<(usize, Vec<String>)> {
-        let variable = variable.to_lowercase();
-        self.enclosing_method(offset)?
-            .descendants()
-            .filter(|node| node.kind() == SyntaxKind::ASSIGN_STMT)
-            .filter(|node| usize::from(node.text_range().end()) <= offset)
-            .filter(|node| {
-                node.first_child().is_some_and(|target| {
-                    target.kind() == SyntaxKind::IDENT
-                        && target.text().to_string().trim().to_lowercase() == variable
-                })
-            })
-            .last()
-            .map(|node| {
-                // The value is the call itself, not a call inside it.
-                let path = node
-                    .children()
-                    .find(|child| child.kind() == SyntaxKind::EXPR)
-                    .and_then(|value| {
-                        value
-                            .descendants()
-                            .find(|child| child.kind() != SyntaxKind::EXPR)
-                            .filter(|child| child.kind() == SyntaxKind::CALL_EXPR)
-                    })
-                    .and_then(|call| call.first_child())
-                    .and_then(|callee| {
-                        receiver_path(self.source[byte_range(callee.text_range())].trim())
-                    })
-                    .unwrap_or_default();
-                (usize::from(node.text_range().start()), path)
-            })
+        self.latest_assignment(offset, variable)
+            .map(|node| self.assignment_call(&node))
     }
 
-    fn enclosing_method(&self, offset: usize) -> Option<SyntaxNode> {
+    /// The last call assignment visible in the cursor's statement lists.
+    pub fn visible_assigned_call(
+        &self,
+        offset: usize,
+        variable: &str,
+    ) -> Option<(usize, Vec<String>)> {
+        let node = self.visible_assignment_node(offset, variable)?;
+        Some(self.assignment_call(&node))
+    }
+
+    /// Right-hand expression from the most recent visible assignment.
+    /// An unrecognized expression still supersedes earlier type facts.
+    pub fn visible_assigned_receiver(
+        &self,
+        offset: usize,
+        variable: &str,
+    ) -> Option<(usize, Vec<ReceiverSegment>)> {
+        let node = self.visible_assignment_node(offset, variable)?;
+        let at = usize::from(node.text_range().start());
+        let chain = node
+            .children()
+            .find(|child| child.kind() == SyntaxKind::EXPR)
+            .and_then(|expr| {
+                let last = expr.last_token()?;
+                let last = if last.kind().is_trivia() {
+                    previous_code(last)?
+                } else {
+                    last
+                };
+                let (start, chain) = chain_ending_at(last)?;
+                (start == usize::from(expr.text_range().start())).then_some(chain)
+            })
+            .unwrap_or_default();
+        Some((at, chain))
+    }
+
+    fn assignment_call(&self, node: &SyntaxNode) -> (usize, Vec<String>) {
+        let path = node
+            .children()
+            .find(|child| child.kind() == SyntaxKind::EXPR)
+            .and_then(|value| {
+                value
+                    .descendants()
+                    .find(|child| child.kind() != SyntaxKind::EXPR)
+                    .filter(|child| child.kind() == SyntaxKind::CALL_EXPR)
+            })
+            .and_then(|call| call.first_child())
+            .and_then(|callee| receiver_path(self.source[byte_range(callee.text_range())].trim()))
+            .unwrap_or_default();
+        (usize::from(node.text_range().start()), path)
+    }
+
+    pub fn assigned_constructor(&self, offset: usize, variable: &str) -> Option<String> {
+        let assignment = self.latest_assignment(offset, variable)?;
+        constructor_name(&assignment)
+    }
+
+    /// The last assignment visible in the cursor's statement lists. The offset
+    /// invalidates facts for a prior value even if the new type is unknown.
+    pub fn visible_assignment(
+        &self,
+        offset: usize,
+        variable: &str,
+    ) -> Option<(usize, Option<String>)> {
+        let node = self.visible_assignment_node(offset, variable)?;
+        Some((
+            usize::from(node.text_range().start()),
+            constructor_name(&node),
+        ))
+    }
+
+    /// For the assignment or constructor starting at this byte, the literal names string and
+    /// the following positional value types. Omitted or computed slots stay unknown.
+    pub fn constructor_field_arguments(
+        &self,
+        assignment_offset: usize,
+    ) -> Option<(String, Vec<Option<LiteralKind>>)> {
+        let root = self.parsed.syntax_node();
+        let at = u32::try_from(assignment_offset).ok()?.into();
+        if at >= root.text_range().end() {
+            return None;
+        }
+        let node = root
+            .token_at_offset(at)
+            .right_biased()?
+            .parent()?
+            .ancestors()
+            .find(|node| {
+                matches!(node.kind(), SyntaxKind::ASSIGN_STMT | SyntaxKind::NEW_EXPR)
+                    && node.text_range().start() == at
+            })?;
+        let constructor = if node.kind() == SyntaxKind::NEW_EXPR {
+            node
+        } else {
+            assignment_expression(&node)?
+        };
+        if constructor.kind() != SyntaxKind::NEW_EXPR {
+            return None;
+        }
+        let names = crate::symbols::first_string_argument(&constructor)?;
+        let arguments = constructor
+            .children()
+            .find(|node| node.kind() == SyntaxKind::ARG_LIST)?;
+        let mut values = Vec::new();
+        for element in arguments.children_with_tokens() {
+            match element.kind() {
+                SyntaxKind::COMMA => values.push(None),
+                SyntaxKind::EXPR => {
+                    if let Some(slot) = values.last_mut() {
+                        *slot = literal_kind(&element.into_node()?);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Some((names, values))
+    }
+
+    /// First visible rebinding after a value was captured by another variable.
+    pub fn visible_rebinding_after(
+        &self,
+        offset: usize,
+        variable: &str,
+        after: usize,
+    ) -> Option<usize> {
+        self.assignments(offset, variable)?
+            .find(|node| {
+                usize::from(node.text_range().start()) > after
+                    && crate::symbols::statement_list_visible(node, offset)
+            })
+            .map(|node| usize::from(node.text_range().start()))
+    }
+
+    fn visible_assignment_node(&self, offset: usize, variable: &str) -> Option<SyntaxNode> {
+        self.assignments(offset, variable)?
+            .filter(|node| crate::symbols::statement_list_visible(node, offset))
+            .last()
+    }
+
+    fn latest_assignment(&self, offset: usize, variable: &str) -> Option<SyntaxNode> {
+        self.assignments(offset, variable)?.last()
+    }
+
+    fn assignments(
+        &self,
+        offset: usize,
+        variable: &str,
+    ) -> Option<impl Iterator<Item = SyntaxNode>> {
+        let variable = variable.to_lowercase();
+        Some(
+            self.enclosing_method(offset)?
+                .descendants()
+                .filter(|node| node.kind() == SyntaxKind::ASSIGN_STMT)
+                .filter(move |node| usize::from(node.text_range().end()) <= offset)
+                .filter(move |node| {
+                    node.first_child().is_some_and(|target| {
+                        target.kind() == SyntaxKind::IDENT
+                            && target.text().to_string().trim().to_lowercase() == variable
+                    })
+                }),
+        )
+    }
+
+    pub(crate) fn enclosing_method(&self, offset: usize) -> Option<SyntaxNode> {
         self.method_nodes().find(|method| {
             let range = byte_range(method.text_range());
             range.start <= offset && offset <= range.end
@@ -541,11 +997,119 @@ impl ParsedModule<'_> {
     }
 }
 
-/// `А.Б.В` as `[А, Б, В]`, read backwards from the end of `chain`; `None`
-/// when the last segment is not a name (`Ф()`, `М[0]`, nothing).
+fn assignment_expression(assignment: &SyntaxNode) -> Option<SyntaxNode> {
+    assignment
+        .children()
+        .find(|child| child.kind() == SyntaxKind::EXPR)?
+        .descendants()
+        .find(|node| node.kind() != SyntaxKind::EXPR)
+}
+
+fn constructor_name(assignment: &SyntaxNode) -> Option<String> {
+    bsl_syntax::ast_utils::new_expr_type_name_token(&assignment_expression(assignment)?)
+        .map(|token| token.text().to_owned())
+}
+
+fn literal_kind(expression: &SyntaxNode) -> Option<LiteralKind> {
+    let value = expression
+        .descendants()
+        .find(|node| node.kind() != SyntaxKind::EXPR)?;
+    if value.kind() != SyntaxKind::LITERAL {
+        return None;
+    }
+    let kind = value.first_token()?.kind();
+    if kind == SyntaxKind::DATE {
+        Some(LiteralKind::Date)
+    } else if kind.is_number_literal() {
+        Some(LiteralKind::Number)
+    } else if kind.is_string_literal() {
+        Some(LiteralKind::String)
+    } else if kind.is_boolean_literal() {
+        Some(LiteralKind::Boolean)
+    } else {
+        None
+    }
+}
+
+fn previous_code(token: SyntaxToken) -> Option<SyntaxToken> {
+    std::iter::successors(token.prev_token(), SyntaxToken::prev_token)
+        .find(|token| !token.kind().is_trivia())
+}
+
+pub(crate) fn chain_ending_at(mut token: SyntaxToken) -> Option<(usize, Vec<ReceiverSegment>)> {
+    let mut segments = Vec::new();
+    loop {
+        let mut indices = Vec::new();
+        while token.kind() == SyntaxKind::R_BRACKET {
+            let index = token
+                .parent()
+                .filter(|node| node.kind() == SyntaxKind::INDEX_EXPR)?;
+            let open = direct_token(&index, SyntaxKind::L_BRACKET)?;
+            let last = previous_code(token)?;
+            if last.text_range().start() <= open.text_range().start() {
+                return None;
+            }
+            let key = if previous_code(last.clone())? == open {
+                match last.kind() {
+                    SyntaxKind::STRING => last
+                        .text()
+                        .strip_prefix('"')
+                        .and_then(|text| text.strip_suffix('"'))
+                        .map(|text| ReceiverIndex::String(text.replace("\"\"", "\"")))
+                        .unwrap_or(ReceiverIndex::Dynamic),
+                    kind if kind.is_number_literal()
+                        || kind.is_boolean_literal()
+                        || matches!(
+                            kind,
+                            SyntaxKind::DATE | SyntaxKind::KW_NULL | SyntaxKind::KW_UNDEFINED
+                        ) =>
+                    {
+                        ReceiverIndex::OtherLiteral
+                    }
+                    _ => ReceiverIndex::Dynamic,
+                }
+            } else {
+                ReceiverIndex::Dynamic
+            };
+            indices.push(key);
+            token = previous_code(open)?;
+        }
+        let call = token.kind() == SyntaxKind::R_PAREN;
+        if call {
+            let mut depth = 1;
+            while depth != 0 {
+                token = previous_code(token)?;
+                match token.kind() {
+                    SyntaxKind::R_PAREN => depth += 1,
+                    SyntaxKind::L_PAREN => depth -= 1,
+                    _ => {}
+                }
+            }
+            token = previous_code(token)?;
+        }
+        if !crate::symbols::is_name(&token) {
+            return None;
+        }
+        indices.reverse();
+        segments.push(ReceiverSegment {
+            name: token.text().to_owned(),
+            call,
+            indices,
+        });
+        let start = usize::from(token.text_range().start());
+        match previous_code(token) {
+            Some(dot) if dot.kind() == SyntaxKind::DOT => token = previous_code(dot)?,
+            _ => {
+                segments.reverse();
+                return Some((start, segments));
+            }
+        }
+    }
+}
+
 fn receiver_path(chain: &str) -> Option<Vec<String>> {
     let mut segments = Vec::new();
-    let mut rest = chain;
+    let mut rest = chain.trim_end();
     loop {
         let start = rest
             .char_indices()
@@ -563,7 +1127,7 @@ fn receiver_path(chain: &str) -> Option<Vec<String>> {
         }
         segments.push(name.to_owned());
         match rest[..start].strip_suffix('.') {
-            Some(before) => rest = before,
+            Some(before) => rest = before.trim_end(),
             None => break,
         }
     }
@@ -612,6 +1176,7 @@ fn region(
     EditorSymbol {
         name: name.unwrap_or_default(),
         kind: EditorSymbolKind::Region,
+        declaration_range: range.clone(),
         range,
         selection_range: name_range.unwrap_or(start),
         is_export: false,
@@ -804,14 +1369,17 @@ fn classify_name(
 
 /// `Имя` of a plain call, or `Квалификатор.Имя` when the qualifier is a
 /// plain name. Any other callee (`А.Б.В()`, `Ф()()`) has no signature here.
-fn callee(node: &SyntaxNode) -> Option<(Option<String>, SyntaxToken)> {
+pub(crate) fn callee(node: &SyntaxNode) -> Option<(Option<String>, SyntaxToken)> {
     match node.kind() {
         SyntaxKind::IDENT => Some((None, direct_token(node, SyntaxKind::IDENT)?)),
         SyntaxKind::FIELD_EXPR => {
             let qualifier = node
                 .first_child()
                 .filter(|q| q.kind() == SyntaxKind::IDENT)?;
-            let name = direct_token(node, SyntaxKind::IDENT)?;
+            let name = node
+                .children_with_tokens()
+                .filter_map(|element| element.into_token())
+                .find(crate::symbols::is_name)?;
             Some((Some(qualifier.text().to_string()), name))
         }
         _ => None,
@@ -855,6 +1423,19 @@ mod tests {
 
     fn at(text: &str) -> usize {
         MODULE.find(text).unwrap()
+    }
+
+    #[test]
+    fn receiver_preserves_indices_on_the_segment_they_follow() {
+        let source = "Procedure P()\n X = Factory()[I[J]].Rows[0][1].Field;\nEndProcedure";
+        let at = source.find("Field").unwrap();
+        let parsed = crate::parse(source);
+        let (_, chain) = parsed.completion_site(at).unwrap().call_receiver.unwrap();
+        let parts: Vec<_> = chain
+            .iter()
+            .map(|s| (s.name.as_str(), s.call, s.indices.len()))
+            .collect();
+        assert_eq!(parts, [("Factory", true, 1), ("Rows", false, 2)]);
     }
 
     #[test]
@@ -973,6 +1554,35 @@ mod tests {
     }
 
     #[test]
+    fn keyword_tokens_can_name_object_members() {
+        let text = r#"Процедура Тест(Запрос)
+    Выполнить("А = 1");
+    Запрос.Выполнить();
+    Объект.Выполнить = Истина;
+КонецПроцедуры"#;
+        let parsed = parse(text);
+        let classes: Vec<_> = parsed
+            .classified_tokens()
+            .into_iter()
+            .filter(|token| &text[token.range.clone()] == "Выполнить")
+            .map(|token| token.class)
+            .collect();
+        assert_eq!(
+            classes,
+            [
+                TokenClass::Keyword,
+                TokenClass::Method,
+                TokenClass::Property
+            ],
+        );
+
+        let offset = text.find("Запрос.Выполнить(").unwrap() + "Запрос.Выполнить(".len();
+        let call = parsed.call_at(offset).unwrap();
+        assert_eq!(call.name, "Выполнить");
+        assert_eq!(call.qualifier.as_deref(), Some("Запрос"));
+    }
+
+    #[test]
     fn the_call_around_a_cursor_names_its_callee_and_argument() {
         let parsed = parse(MODULE);
         let first = at("а, Б.Поле");
@@ -1005,6 +1615,25 @@ mod tests {
         let parsed = parse(text);
         let call = parsed.call_at(text.find(", ").unwrap() + 2).unwrap();
         assert_eq!((call.name.as_str(), call.active_parameter), ("Сложить", 1));
+    }
+
+    #[test]
+    fn a_dot_on_the_next_line_retains_its_named_receiver() {
+        for text in [
+            "Процедура П()
+    ЮТТесты.Добав
+КонецПроцедуры",
+            "Процедура П()
+    ЮТТесты
+        .Добав
+КонецПроцедуры",
+        ] {
+            let offset = text.find("Добав").unwrap() + "Добав".len();
+            let parsed = parse(text);
+            let site = parsed.completion_site(offset).unwrap();
+            assert_eq!(site.receiver, Some(vec!["ЮТТесты".to_owned()]));
+            assert_eq!(&text[site.prefix_range], "Добав");
+        }
     }
 
     #[test]

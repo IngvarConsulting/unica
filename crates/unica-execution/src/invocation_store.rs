@@ -42,10 +42,12 @@ pub enum ToolIdentity {
     Run,
     #[serde(rename = "unica.docs")]
     Docs,
+    #[serde(rename = "unica.dependencies.install")]
+    DependenciesInstall,
 }
 
 impl ToolIdentity {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::View,
         Self::Apply,
         Self::Resolve,
@@ -54,6 +56,7 @@ impl ToolIdentity {
         Self::Diff,
         Self::Run,
         Self::Docs,
+        Self::DependenciesInstall,
     ];
 
     pub const fn catalog_name(self) -> &'static str {
@@ -66,6 +69,7 @@ impl ToolIdentity {
             Self::Diff => "diff",
             Self::Run => "run",
             Self::Docs => "docs",
+            Self::DependenciesInstall => "dependencies.install",
         }
     }
 
@@ -79,6 +83,7 @@ impl ToolIdentity {
             "unica.diff" => Some(Self::Diff),
             "unica.run" => Some(Self::Run),
             "unica.docs" => Some(Self::Docs),
+            "unica.dependencies.install" => Some(Self::DependenciesInstall),
             _ => None,
         }
     }

@@ -250,7 +250,7 @@ pub fn parse_symbol(info: &Value, fresh: bool) -> Option<ProviderSymbol> {
 /// no walk for: no walk is not a proven zero.
 pub fn parse_references(answer: &Value) -> Result<ProviderPlaces, ProviderFailure> {
     match answer.get("outcome").and_then(Value::as_str) {
-        Some("resolved") => {}
+        Some("resolved" | "partial") => {}
         Some("not_found") => {
             return Ok(ProviderPlaces {
                 places: Vec::new(),
@@ -272,7 +272,8 @@ pub fn parse_references(answer: &Value) -> Result<ProviderPlaces, ProviderFailur
         .iter()
         .filter_map(|reference| code_place(&reference["location"]))
         .collect();
-    let complete = answer["total_is_lower_bound"] == false
+    let complete = answer["outcome"] == "resolved"
+        && answer["total_is_lower_bound"] == false
         && answer["histogram_truncated"] != true
         && answer["total"].as_u64() == Some(references.len() as u64)
         && places.len() == references.len()
@@ -385,12 +386,12 @@ mod tests {
         CallDirection, ProviderPlace, SymbolKind, SymbolPosition, SymbolRange,
     };
 
-    /// Answers recorded from `bsl-analyzer 0.2.86` on a small synthetic
+    /// Answers recorded from `bsl-analyzer 0.4.8` on a small synthetic
     /// workspace: the manager module of `Справочник.Валюты` with a function
     /// `Ф` and a procedure `Вызов` that calls it.
     fn recorded(key: &str) -> Value {
         let all: Value =
-            serde_json::from_str(include_str!("../tests/fixtures/symbols-0.2.86.json")).unwrap();
+            serde_json::from_str(include_str!("../tests/fixtures/symbols-0.4.8.json")).unwrap();
         all[key]["answer"].clone()
     }
 
@@ -434,6 +435,11 @@ mod tests {
         let references = parse_references(&recorded("references_at")).unwrap();
         assert!(references.complete);
         assert_eq!(references.places, [at(22, 8, 9), at(29, 13, 14)]);
+        let mut partial = recorded("references_at");
+        partial["outcome"] = "partial".into();
+        let found = parse_references(&partial).unwrap();
+        assert!(!found.complete);
+        assert_eq!(found.places, references.places);
         let walkless = parse_references(&recorded("references_unsupported")).unwrap();
         assert!(!walkless.complete, "no walk is not a proven zero");
 

@@ -9,6 +9,20 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "TabularSection"
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 3
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Document.АктОбУничтоженииПерсональныхДанных.TabularSection.КатегорииДанных"
+        }
       ]
     }
   ],

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:types="http://v8.1c.ru/8.1/data/enterprise/current-config"
+      xmlns:other="urn:unica-acceptance:unrelated" version="2.20">
+  <UseForFoldersAndItems>Items</UseForFoldersAndItems>
+  <ChildItems><InputField name="NameField" id="10"/></ChildItems>
+  <Attributes>
+    <Attribute name="Object" id="1">
+      <Type><v8:Type>types:CatalogObject.Goods</v8:Type></Type>
+      <MainAttribute>1</MainAttribute>
+    </Attribute>
+  </Attributes>
+</Form>

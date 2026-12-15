@@ -1,12 +1,37 @@
 {
   "area": "Поддержка поставщика",
-  "task": "Проверить поддержку всего проекта",
+  "task": "Проверить готовность проекта и количество объектов на замке",
   "wire": [
     {
       "tool": "unica.check",
       "args": {},
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/ready",
+          "eq": true
+        },
+        {
+          "pointer": "/data/status",
+          "eq": "passed"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Configuration"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/support/objects/locked",
+          "eq": 1
+        }
       ]
     }
   ],

@@ -5,9 +5,9 @@ use crate::infrastructure::daemon::lsp_workspaces::ProductLspWorkspaces;
 use crate::infrastructure::daemon::protocol::InvocationRequest;
 use std::fs;
 use std::time::Duration;
+use unica_editor_analysis::UnicaLspHost;
 use unica_execution::clock::TokioClock;
 use unica_execution::invocation_store::ToolIdentity;
-use unica_lsp::UnicaLspHost;
 use unica_lsp_contract::host::{LspCallContext, LspClientChannel, LspHost};
 use unica_lsp_contract::protocol::{
     V5LspCall, V5LspFailure, V5LspOutcome, V5LspSessionId, V5LspWorkspaceFolder,
@@ -225,4 +225,109 @@ fn a_replaced_root_is_temporarily_unavailable_while_a_call_holds_the_old_actor()
     assert!(stale.upgrade().is_none());
     assert!(admit_editor_folder(root, &runtime.workspace_actors, soon())
         .is_some_and(|editor| Arc::ptr_eq(&editor.actor, &next.actor)));
+}
+
+/// Набор получает строку профиля по версии своего корня; корень другой
+/// версии или без неё остаётся в профиле 2.20.
+#[test]
+fn a_source_set_is_admitted_with_the_profile_of_its_root_version() {
+    let temporary = tempfile::tempdir().unwrap();
+    // Admission receives a physical root: the retained read refuses a path
+    // through a link, as macOS's /var -> /private/var temporary directory is.
+    let root = unica_workspace::paths::normalize_path_identity(temporary.path()).unwrap();
+    let descriptor = |version: &str| {
+        format!(
+            "\u{feff}<MetaDataObject xmlns=\"http://v8.1c.ru/8.3/MDClasses\" version=\"{version}\"><Configuration/></MetaDataObject>"
+        )
+    };
+    for (version, expected) in [
+        ("2.20", "platform-xml-8.3.27-format-2.20"),
+        ("2.21", "platform-xml-8.5.1-format-2.21"),
+        ("2.22", "platform-xml-8.5.4-format-2.22"),
+        ("2.23", "platform-xml-8.3.27-format-2.20"),
+        ("2.21.0", "platform-xml-8.3.27-format-2.20"),
+    ] {
+        fs::write(
+            root.as_path().join("Configuration.xml"),
+            descriptor(version),
+        )
+        .unwrap();
+        for kind in [SourceSetKind::Configuration, SourceSetKind::Extension] {
+            assert_eq!(
+                platform_xml_source_profile(kind, root.as_path()).canonical_id(),
+                expected,
+                "{version} {kind:?}"
+            );
+        }
+    }
+    fs::remove_file(root.as_path().join("Configuration.xml")).unwrap();
+    assert_eq!(
+        platform_xml_source_profile(SourceSetKind::Configuration, root.as_path()),
+        SourceProfile::platform_xml_8_3_27_format_2_20()
+    );
+}
+
+/// rule: INV.APP.ACTOR-AUTHENTICATED-SOURCE-IDENTITY
+/// rule: INV.SOURCE.WRITABLE-PROFILE
+#[test]
+fn medium_workspace_alias_keeps_the_profile_but_refuses_a_linked_source_root() {
+    use unica_work_control::cancellation::CancellationToken;
+    use unica_workspace::test_support::{canonical_path, native::create_directory_alias};
+
+    let workspace = configuration_with_extension();
+    let root = canonical_path(workspace.path());
+    let configuration = root.join("src/Configuration.xml");
+    let original = br#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.22"><Configuration uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Store</Name><Comment/></Properties><ChildObjects/></Configuration></MetaDataObject>"#;
+    fs::write(&configuration, original).unwrap();
+    let aliases = tempfile::tempdir().unwrap();
+    let alias = canonical_path(aliases.path()).join("project");
+    create_directory_alias(&root, &alias).unwrap();
+    let runtime = super::super::super::V5CanonicalInvocationRuntime::new(
+        Arc::new(crate::infrastructure::daemon::v13_service::CanonicalV13ReadService::default()),
+        Arc::new(TokioClock),
+    );
+
+    for hint in [&root, &alias] {
+        let request = InvocationRequest::new(
+            ToolIdentity::Apply,
+            serde_json::json!({"at":"main:Configuration","ops":[{"op":"props.set","args":{"values":{"Comment":"preview"}}}]}),
+            hint.to_string_lossy(),
+            7_000,
+        )
+        .unwrap();
+        let plan = runtime
+            .bind(request)
+            .unwrap()
+            .prepare()
+            .unwrap()
+            .execute(CancellationToken::new())
+            .unwrap();
+        assert!(plan.ok, "{plan:?}");
+        assert_eq!(plan.data.unwrap()["mode"], "preview");
+        assert_eq!(fs::read(&configuration).unwrap(), original);
+    }
+
+    create_directory_alias(&root.join("src"), &root.join("linked-source")).unwrap();
+    let project_file = root.join("v8project.yaml");
+    let yaml = fs::read_to_string(&project_file).unwrap();
+    fs::write(
+        &project_file,
+        yaml.replace("    path: src\n", "    path: linked-source\n"),
+    )
+    .unwrap();
+    let rejected = admit_workspace_actor(
+        &alias,
+        &runtime.workspace_actors,
+        &mut |_| false,
+        |_| false,
+        |_| {},
+    );
+    assert!(matches!(
+        rejected.err(),
+        Some(WorkspaceAdmissionError::Unadmitted {
+            cause: UnadmittedCause::SourceRootUnreadable { source_set, .. },
+            ..
+        }) if source_set == "main"
+    ));
+    assert_eq!(fs::read(&configuration).unwrap(), original);
 }

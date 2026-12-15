@@ -22,7 +22,11 @@ pub struct PlatformType {
     pub id: TypeId,
     pub ru: String,
     pub en: String,
+    #[serde(default)]
+    pub description: Option<String>,
     pub properties: Vec<Property>,
+    /// Names of properties listed as enumeration values in the help.
+    pub enum_values: Vec<String>,
     pub methods: Vec<Method>,
     pub events: Vec<Method>,
     pub constructors: Vec<Signature>,
@@ -37,16 +41,28 @@ pub type TypeId = String;
 pub struct Property {
     pub ru: String,
     pub en: String,
+    #[serde(default)]
+    pub description: Option<String>,
     /// Empty when the help names no type: unknown, not guessed.
     pub types: Vec<TypeRef>,
-    pub read_only: bool,
+    /// The read/write mode explicitly stated in the help.
+    #[serde(default)]
+    pub access: Option<PropertyAccess>,
     pub contexts: Vec<Context>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PropertyAccess {
+    ReadOnly,
+    ReadWrite,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Method {
     pub ru: String,
     pub en: String,
+    #[serde(default)]
+    pub description: Option<String>,
     /// One per syntax variant, in the order of the help.
     pub variants: Vec<Signature>,
     pub contexts: Vec<Context>,
@@ -73,6 +89,10 @@ pub struct Param {
     pub types: Vec<TypeRef>,
     /// The default the help states, as text.
     pub default: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description_ru: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description_en: String,
 }
 
 /// A type the help names, by its page.

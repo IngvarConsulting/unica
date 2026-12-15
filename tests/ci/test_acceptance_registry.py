@@ -55,7 +55,7 @@ class AcceptanceRegistryDocumentTests(unittest.TestCase):
     ROLE_REGISTRATIONS = declared_registrations("RoleOperation", "Role")
     # Runs of one family in the composition table of `apply.rs`, in order.
     FAMILY_RUNS = [
-        "Metadata", "Properties", "Metadata", "Form", "Metadata", "Form", "Role", "Dcs", "Mxl",
+        "Metadata", "Properties", "Metadata", "Form", "Metadata", "Form", "Role", "Dcs", "Metadata", "Mxl",
         "Xdto", "Subsystem", "Support", "Interface", "Code", "Event",
     ]
 
@@ -93,6 +93,52 @@ class AcceptanceRegistryDocumentTests(unittest.TestCase):
             args = skeleton.lower()
             self.assertIn(operation, implemented)
             self.assertIn(f"| `{operation}` | `{args}` | ", rendered)
+
+    def test_registry_identifies_apply_phases(self):
+        module = self.renderer()
+        self.assertIn("(предпросмотр)", module.step_wire({"tool": "unica.apply", "args": {"ops": []}}))
+        self.assertIn("(применение)", module.step_wire({
+            "tool": "unica.apply", "args": {"executionToken": "$executionToken"},
+        }))
+
+    def test_registry_separates_manual_cases_and_codex_from_technical_calls(self):
+        module = self.renderer()
+        corpus = load_acceptance_corpus()
+        agents = {s["id"] for s in select_profile(corpus, "agent-evaluation")["scenarios"]}
+        manual = list((REPO_ROOT / "tests/fixtures/acceptance/designer").glob("*.md"))
+        self.assertTrue(manual)
+        rendered = module.render_document()
+        page = module.render_html(rendered)
+        labels = {"agent": "Агент", "designer": "Дизайнер"}
+        kinds = {}
+        for scenario in corpus["scenarios"]:
+            identifier = scenario["id"]
+            if identifier in agents:
+                label = "Ручной прогон Codex"
+            elif scenario.get("profile", "").startswith("research-"):
+                label = "Исследование"
+            elif "journey" in scenario:
+                route = scenario["journey"]
+                label = labels[route["client"]]
+                self.assertIn(module.cell(route["outcome"]), rendered)
+                self.assertIn(module.cell(route["request"]), rendered)
+            else:
+                label = "Техническая проверка"
+            kinds[identifier] = label
+        for label in set(kinds.values()):
+            self.assertIn(f"| {label} | {list(kinds.values()).count(label)} |", rendered)
+        checks = rendered.split("## Покрытие профилей `check`\n", 1)[1].split("\n## ", 1)[0]
+        self.assertEqual(
+            [module.table_cells(row)[0] for row in checks.splitlines() if row.startswith("| `")],
+            [f"`{name}`" for name in module.load_check_validators()],
+        )
+        for path in manual:
+            self.assertIn(path.read_text(encoding="utf-8").strip(), rendered)
+        for scenario in corpus["scenarios"]:
+            identifier = scenario["id"]
+            kind = kinds[identifier]
+            self.assertIn(f'<tr id="{identifier}"><td>{identifier}</td><td>{kind}</td>', page)
+            self.assertEqual(page.count(f'id="{identifier}"'), 1)
 
     SOURCE_ROWS = declared_rows("Code", "Subsystem", "Interface")
     SOURCE_REGISTRATIONS = (
@@ -283,6 +329,9 @@ class AcceptanceRegistryDocumentTests(unittest.TestCase):
             ("item.remove", "Form", "FormItem", "Target"),
             ("attribute.add", "Metadata", "MetadataAttributeContainer", "Items"),
             ("attribute.add", "Form", "Form", "Items"),
+            ("attribute.set", "Form", "FormAttribute", "Values"),
+            ("attribute.remove", "Metadata", "MetadataAttribute", "Target"),
+            ("attribute.remove", "Form", "FormAttribute", "Target"),
         ]
         catalog, form = "main:Catalog.X", "main:Catalog.X.Form.Y"
         scenarios = [
@@ -316,12 +365,18 @@ class AcceptanceRegistryDocumentTests(unittest.TestCase):
                 publish(token="$capture.remove"),
             ]},
         ]
+        scenarios.extend([
+            {"id": "J", "wire": [preview(["ok"], catalog + ".Attribute.Z", "attribute.remove"), publish()]},
+            {"id": "K", "wire": [preview(["ok"], form + ".Attribute.Z", "attribute.remove"), publish()]},
+        ])
         self.assertEqual(apply_operation_cases(scenarios, registry), {
             ("props.set", "Properties"): ["A"],
             ("attribute.add", "Metadata"): ["A"],
             ("attribute.add", "Form"): ["B", "C"],
             ("item.remove", "Form"): ["F"],
             ("field.add", "Dcs"): ["H"],
+            ("attribute.remove", "Metadata"): ["J"],
+            ("attribute.remove", "Form"): ["K"],
         })
         self.assertTrue(pins_published_file({"path": "a", "kind": "sha256", "eq": "0" * 64}))
         self.assertTrue(names_form("main:CommonForm.Main"))
@@ -330,6 +385,9 @@ class AcceptanceRegistryDocumentTests(unittest.TestCase):
         nested = [{"id": "E", "wire": [preview(["ok"], "main:Catalog.X.Form.Y.Attribute.Z", "attribute.add")]}]
         with self.assertRaises(ValueError):
             apply_operation_cases(nested, registry)
+        nested_remove = [{"id": "L", "wire": [preview(["ok"], form + ".Attribute.Rows.Column.Z", "attribute.remove")]}]
+        with self.assertRaises(ValueError):
+            apply_operation_cases(nested_remove, registry)
         with self.assertRaises(ValueError):
             apply_operation_cases(scenarios, registry + [("attribute.add", "Xdto", "XdtoType", "Items")])
 
@@ -344,8 +402,8 @@ class AcceptanceRegistryDocumentTests(unittest.TestCase):
                 [row for row in registry if row[1] == "Metadata"],
                 [row for row in self.CONTEXT_ROWS if row[1] == "Metadata"],
             )
-            self.assertEqual(len(registry), 130)
-            self.assertEqual(len({row[0] for row in registry}), 126)
+            self.assertEqual(len(registry), 144)
+            self.assertEqual(len({row[0] for row in registry}), 137)
             registration = f"({operation}::ObjectBorrow),"
             self.assertEqual(original.count(registration), 1)
             replacements = {
@@ -502,7 +560,7 @@ class AcceptanceRegistryDocumentTests(unittest.TestCase):
             '(unica_metadata::apply_operations::MetadataOperation::ObjectCreate),\n'
             '("probe.add", Probe, Subsystem, Items),\n'
             '(FormOperation::Add), (FormOperation::Set), (FormOperation::Remove),\n'
-            '(FormOperation::AttributeAdd), (FormOperation::ColumnAdd),\n'
+            '(FormOperation::AttributeAdd), (FormOperation::AttributeSet), (FormOperation::AttributeRemove), (FormOperation::ColumnAdd),\n'
             '(unica_metadata::apply_operations::MetadataOperation::AttributeRemove),\n'
             '(unica_metadata::apply_operations::MetadataOperation::CommandAdd),\n'
             '(unica_metadata::apply_operations::MetadataOperation::CommandSet), (unica_metadata::apply_operations::MetadataOperation::CommandRemove),\n'
@@ -533,9 +591,11 @@ class AcceptanceRegistryDocumentTests(unittest.TestCase):
             ("object.create", "Metadata", "Configuration", "Values"),
             ("probe.add", "Probe", "Subsystem", "Items"),
             ("form.add", "Form", "MetadataForms", "Items"),
-            ("form.set", "Form", "MetadataForms", "Values"),
+            ("form.set", "Form", "FormSlots", "Values"),
             ("form.remove", "Form", "Form", "Target"),
             ("attribute.add", "Form", "Form", "Items"),
+            ("attribute.set", "Form", "FormAttribute", "Values"),
+            ("attribute.remove", "Form", "FormAttribute", "Target"),
             ("column.add", "Form", "FormAttribute", "Items"),
             ("attribute.remove", "Metadata", "MetadataAttribute", "Target"),
             ("command.add", "Metadata", "MetadataCommands", "Items"),
@@ -566,8 +626,8 @@ class AcceptanceRegistryDocumentTests(unittest.TestCase):
             self.assertLessEqual(migrated_names, implemented)
         self.assertIn(("content.set", "Metadata", "ExchangePlan", "Items"), registry)
         self.assertIn("content.set", implemented)
-        self.assertEqual(len(registry), 130)
-        self.assertEqual(len({entry[0] for entry in registry}), 126)
+        self.assertEqual(len(registry), 144)
+        self.assertEqual(len({entry[0] for entry in registry}), 137)
 
     def test_dcs_rows_keep_their_declared_metadata_and_family_order(self) -> None:
         module = self.renderer()

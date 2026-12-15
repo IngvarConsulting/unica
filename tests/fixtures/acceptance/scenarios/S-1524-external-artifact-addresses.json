@@ -244,7 +244,32 @@
       "assertions": [
         {
           "pointer": "/data/can",
-          "eq": []
+          "eq": [
+            {
+              "op": "props.set",
+              "args": "values"
+            },
+            {
+              "op": "attribute.add",
+              "args": "items"
+            },
+            {
+              "op": "tabularSection.add",
+              "args": "items"
+            },
+            {
+              "op": "form.add",
+              "args": "items"
+            },
+            {
+              "op": "form.set",
+              "args": "values"
+            },
+            {
+              "op": "template.add",
+              "args": "items"
+            }
+          ]
         }
       ]
     },
@@ -544,12 +569,8 @@
         "at": "$capture.epfOwner",
         "ops": [
           {
-            "op": "props.set",
-            "args": {
-              "values": {
-                "Comment": "must not publish"
-              }
-            }
+            "op": "object.remove",
+            "args": {}
           }
         ]
       },
@@ -780,7 +801,32 @@
       "assertions": [
         {
           "pointer": "/data/can",
-          "eq": []
+          "eq": [
+            {
+              "op": "props.set",
+              "args": "values"
+            },
+            {
+              "op": "attribute.add",
+              "args": "items"
+            },
+            {
+              "op": "tabularSection.add",
+              "args": "items"
+            },
+            {
+              "op": "form.add",
+              "args": "items"
+            },
+            {
+              "op": "form.set",
+              "args": "values"
+            },
+            {
+              "op": "template.add",
+              "args": "items"
+            }
+          ]
         }
       ]
     },
@@ -1080,12 +1126,8 @@
         "at": "$capture.erfOwner",
         "ops": [
           {
-            "op": "props.set",
-            "args": {
-              "values": {
-                "Comment": "must not publish"
-              }
-            }
+            "op": "object.remove",
+            "args": {}
           }
         ]
       },

@@ -14,18 +14,23 @@ pub enum OperationApplicability {
     FormItem,
     FormItemContainer,
     MetadataForms,
+    /// An owner with forms, or the configuration root with its form slots.
+    FormSlots,
 }
 impl OperationApplicability {
     pub const fn shape(self) -> &'static str {
         match self {
             Self::MetadataForms => "`Kind.Name` of a kind with forms",
+            Self::FormSlots => {
+                "`Kind.Name` of a kind with forms, or `Configuration` of a configuration"
+            }
             Self::Form => "`Kind.Name.Form.F`",
-            Self::FormAttribute => "`Kind.Name.Form.F.Attribute.A` of an existing ValueTable",
+            Self::FormAttribute => "`Kind.Name.Form.F.Attribute.A`",
             Self::FormProperties => {
                 "`Kind.Name.Form.F` or `Kind.Name.Form.F.Attribute.A.Column.C` of a ValueTable"
             }
             Self::FormItemContainer => "`Kind.Name.Form.F[.Item.I…]`",
-            Self::FormItem => "`Kind.Name.Form.F.Item.I[.Item.J…]`",
+            Self::FormItem => "`Kind.Name.Form.F.Item.I`",
             Self::FormEvent => "`Kind.Name.Form.F[.Item.I…].Event.E`",
         }
     }
@@ -33,11 +38,26 @@ impl OperationApplicability {
         let segments = site.segments();
         match self {
             Self::MetadataForms => site.metadata_owner_with(MetaCollection::Forms),
+            Self::FormSlots => {
+                site.metadata_owner_with(MetaCollection::Forms)
+                    || (site.route() == RouteClass::Configuration
+                        && site.source().kind()
+                            == unica_source_contract::SourceSetKind::Configuration)
+            }
             Self::FormAttribute => site.route() == RouteClass::Form && is_form_attribute(segments),
             Self::FormProperties => {
-                site.route() == RouteClass::Form && (site.owned_form() || is_form_column(segments))
+                site.route() == RouteClass::Form
+                    && (site
+                        .form_items(segments)
+                        .is_some_and(|items| items.is_empty())
+                        || is_form_column(segments))
             }
-            Self::Form => site.route() == RouteClass::Form && site.owned_form(),
+            Self::Form => {
+                site.route() == RouteClass::Form
+                    && site
+                        .form_items(segments)
+                        .is_some_and(|items| items.is_empty())
+            }
             Self::FormItemContainer => site.form_items(segments).is_some(),
             Self::FormItem => site
                 .form_items(segments)
@@ -57,7 +77,7 @@ trait SiteExt {
     fn form_items<'s>(&self, segments: &'s [AddressSegment]) -> Option<&'s [AddressSegment]>;
 }
 impl SiteExt for OperationSite<'_> {
-    /// Цепочка элементов формы объекта: `Owner.X.Form.F[.Item.A[.Item.B…]]`
+    /// Адрес формы или одного именованного элемента: `Owner.X.Form.F[.Item.A]`
     /// даёт сегменты `Item` после формы (пустые у самой формы). `None` —
     /// `segments` не такой адрес или маршрут не формы.
     fn form_items<'s>(&self, segments: &'s [AddressSegment]) -> Option<&'s [AddressSegment]> {
@@ -67,7 +87,8 @@ impl SiteExt for OperationSite<'_> {
                     && owner.name().is_some()
                     && form.kind() == NodeKind::Form
                     && form.name().is_some()
-                    && metadata_collection_matches(owner.kind(), MetaCollection::Forms)
+                    && has_forms(owner.kind())
+                    && items.len() <= 1
                     && items
                         .iter()
                         .all(|item| item.kind() == NodeKind::Item && item.name().is_some()) =>
@@ -79,10 +100,17 @@ impl SiteExt for OperationSite<'_> {
     }
 }
 
+fn has_forms(kind: NodeKind) -> bool {
+    matches!(
+        kind,
+        NodeKind::ExternalDataProcessor | NodeKind::ExternalReport
+    ) || metadata_collection_matches(kind, MetaCollection::Forms)
+}
+
 /// Exact data-column address; visual columns use Item and are a different profile.
 pub fn is_form_column(segments: &[AddressSegment]) -> bool {
     matches!(segments, [owner, form, attribute, column]
-        if owner.name().is_some() && metadata_collection_matches(owner.kind(), MetaCollection::Forms)
+        if owner.name().is_some() && has_forms(owner.kind())
         && form.kind() == NodeKind::Form && form.name().is_some()
         && attribute.kind() == NodeKind::Attribute && attribute.name().is_some()
         && column.kind() == NodeKind::Column && column.name().is_some())
@@ -91,7 +119,7 @@ pub fn is_form_column(segments: &[AddressSegment]) -> bool {
 /// A data attribute of an owned form; an Item is a visual element.
 pub fn is_form_attribute(segments: &[AddressSegment]) -> bool {
     matches!(segments, [owner, form, attribute]
-        if owner.name().is_some() && metadata_collection_matches(owner.kind(), MetaCollection::Forms)
+        if owner.name().is_some() && has_forms(owner.kind())
         && form.kind() == NodeKind::Form && form.name().is_some()
         && attribute.kind() == NodeKind::Attribute && attribute.name().is_some())
 }

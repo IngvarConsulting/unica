@@ -757,10 +757,12 @@ pub enum V5ToolIdentity {
     Run,
     #[serde(rename = "unica.docs")]
     Docs,
+    #[serde(rename = "unica.dependencies.install")]
+    DependenciesInstall,
 }
 
 impl V5ToolIdentity {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::View,
         Self::Apply,
         Self::Resolve,
@@ -769,6 +771,7 @@ impl V5ToolIdentity {
         Self::Diff,
         Self::Run,
         Self::Docs,
+        Self::DependenciesInstall,
     ];
 
     pub const fn wire_name(self) -> &'static str {
@@ -781,6 +784,7 @@ impl V5ToolIdentity {
             Self::Diff => "unica.diff",
             Self::Run => "unica.run",
             Self::Docs => "unica.docs",
+            Self::DependenciesInstall => "unica.dependencies.install",
         }
     }
 
@@ -893,7 +897,6 @@ impl ReceiptKey {
 // problem: неизвестно
 // on-reach: frontend урезает бюджет до 7000 мс; квитанция с большим бюджетом отвергается (ResponseBudgetTooLarge); недочитанный за срок кадр закрывает сессию
 // decision: закреплено правилом
-// decision-date: 2026-09-22
 // decision-source: arch/rules/runtime/daemon-protocol.md
 pub const MAX_ORIGINAL_RESPONSE_BUDGET_MS: u64 = 7_000;
 // resource-limit: receipt.result-entitlement-bytes
@@ -908,7 +911,6 @@ pub const MAX_ORIGINAL_RESPONSE_BUDGET_MS: u64 = 7_000;
 // on-reach: терминал больше резерва не переносится в задание; вызов получает result_too_large
 // issue: #1119
 // decision: закреплено правилом INV.APP.RECEIPT-RESULT-RESERVATION
-// decision-date: 2026-09-22
 // decision-source: arch/rules/runtime/receipt-result-reservation.md
 // review: #1119 PR9
 pub const MAX_RECEIPT_ENTITLEMENT_BYTES: u64 =

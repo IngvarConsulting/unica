@@ -40,7 +40,7 @@
       "expect": [
         "refused"
       ],
-      "refusal": "bad_value: apply operation `item.remove` does not apply to Form `main:Catalog.Валюты.Form.ФормаЭлемента`; it addresses `Kind.Name.Form.F.Item.I[.Item.J…]`",
+      "refusal": "bad_value: apply operation `item.remove` does not apply to Form `main:Catalog.Валюты.Form.ФормаЭлемента`; it addresses `Kind.Name.Form.F.Item.I`",
       "assertions": [
         {
           "pointer": "/at",

@@ -8,7 +8,7 @@
     {
       "tool": "unica.view",
       "args": {
-        "at": "main:Document.Order.Form.Main.Item.Rows.Item.Group"
+        "at": "main:Document.Order.Form.Main.Item.Group"
       },
       "expect": [
         "ok"
@@ -18,7 +18,13 @@
           "pointer": "/data/props/tag",
           "eq": "[ColumnGroup]"
         }
-      ]
+      ],
+      "captures": {
+        "unchanged1": {
+          "file": "src/Documents/Order/Forms/Main/Ext/Form.xml",
+          "kind": "sha256"
+        }
+      }
     },
     {
       "tool": "unica.apply",
@@ -48,7 +54,7 @@
         {
           "kind": "sha256",
           "path": "src/Documents/Order/Forms/Main/Ext/Form.xml",
-          "eq": "4a6aa1dc8ee0740e48e3cf4cdff6f4cc0bf7262e72622be28c29e112034dad65"
+          "eq": "$capture.unchanged1"
         }
       ],
       "refusal": "bad_value: `after` names a sibling inside the addressed container; `Missing` is not there"
@@ -56,7 +62,7 @@
     {
       "tool": "unica.apply",
       "args": {
-        "at": "main:Document.Order.Form.Main.Item.Rows.Item.Group",
+        "at": "main:Document.Order.Form.Main.Item.Group",
         "ops": [
           {
             "op": "item.add",
@@ -81,7 +87,7 @@
         {
           "kind": "sha256",
           "path": "src/Documents/Order/Forms/Main/Ext/Form.xml",
-          "eq": "4a6aa1dc8ee0740e48e3cf4cdff6f4cc0bf7262e72622be28c29e112034dad65"
+          "eq": "$capture.unchanged1"
         }
       ],
       "refusal": "bad_value: `after` names a sibling inside the addressed container; `Last` is not there"
@@ -114,7 +120,7 @@
         {
           "kind": "sha256",
           "path": "src/Documents/Order/Forms/Main/Ext/Form.xml",
-          "eq": "4a6aa1dc8ee0740e48e3cf4cdff6f4cc0bf7262e72622be28c29e112034dad65"
+          "eq": "$capture.unchanged1"
         }
       ]
     },
@@ -180,7 +186,7 @@
     {
       "tool": "unica.view",
       "args": {
-        "at": "main:Document.Order.Form.Main.Item.Rows.Item.AddedField"
+        "at": "main:Document.Order.Form.Main.Item.AddedField"
       },
       "expect": [
         "ok"
@@ -188,7 +194,7 @@
       "assertions": [
         {
           "pointer": "/data/at",
-          "eq": "main:Document.Order.Form.Main.Item.Rows.Item.AddedField"
+          "eq": "main:Document.Order.Form.Main.Item.AddedField"
         },
         {
           "pointer": "/data/props/tag",

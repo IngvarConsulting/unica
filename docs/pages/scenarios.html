@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Что умеет Unica</title>
-<meta name="description" content="Каталог задач разработчика 1С, которые Unica проходит цепочкой вызовов: формы, роли, СКД, макеты, код, поддержка поставщика.">
+<meta name="description" content="Запросы к агенту, действия в Дизайнере и технические проверки Unica. Для каждой задачи показаны вызовы и ожидаемые ответы.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Unica">
 <meta property="og:title" content="Что умеет Unica">
-<meta property="og:description" content="Каталог задач разработчика 1С, которые Unica проходит цепочкой вызовов: формы, роли, СКД, макеты, код, поддержка поставщика.">
+<meta property="og:description" content="Запросы к агенту, действия в Дизайнере и технические проверки Unica. Для каждой задачи показаны вызовы и ожидаемые ответы.">
 <meta property="og:url" content="https://ingvarconsulting.github.io/unica/scenarios.html">
 <meta property="og:image" content="https://ingvarconsulting.github.io/unica/assets/og-scenarios.png">
 <meta property="og:image:type" content="image/png">
@@ -70,67 +70,45 @@
 
 <main>
   <div class="wrap hero">
-    <p class="eyebrow">Каталог задач</p>
-    <h1>Что Unica уже <span>умеет</span></h1>
+    <p class="eyebrow">Примеры работы</p>
+    <h1>Что умеет <span>Unica</span></h1>
     <p class="page-lede">
-      Каждая строка — задача разработчика 1С, которую Unica проходит цепочкой вызовов
-      <code>unica.*</code>. Тот же список гоняет приёмочный тест на каждом прогоне,
-      поэтому здесь нет ничего, что не работает сегодня.
+      Найдите задачу для агента или Дизайнера. В каждом примере показано,
+      что вы получите на данных учебного проекта.
     </p>
-    <div class="cta">
-      <a class="btn btn-primary" href="index.html#install">Установить Unica</a>
-      <a class="btn btn-ghost" href="architecture.html">Как это устроено</a>
-      <p class="cta-note"><b>{{scenarios_total}}</b> сценариев</p>
-    </div>
   </div>
-
-  <section>
+  <section class="examples">
     <div class="wrap">
-      <h2>Каталог</h2>
-
-      <div class="catalog-controls">
-        <label class="search">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-          <input type="search" id="search" placeholder="Например: реквизит, роль, СКД, форма" aria-label="Поиск по задачам" autocomplete="off">
-        </label>
+      <div id="catalog-bar" hidden>
+        <div class="catalog-switch" role="group" aria-label="Режим каталога">
+          <button type="button" id="tasks" aria-pressed="true">Задачи <span>{{journeys_total}}</span></button>
+          <button type="button" id="checks" aria-pressed="false">Все проверки <span>{{scenarios_total}}</span></button>
+        </div>
+        <div class="catalog-controls">
+          <label class="search">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input type="search" id="search" placeholder="Найти задачу или результат" aria-label="Поиск по задачам" autocomplete="off">
+          </label>
+          <select id="area" aria-label="Область"></select>
+          <select id="scenario-kind" aria-label="Участник или вид проверки"></select>
+          <select id="tool" aria-label="Инструмент" hidden></select>
+          <button class="row-button" type="button" id="order" hidden>По номеру ↑</button>
+        </div>
+        <div class="catalog-info">
+          <span id="shown" role="status"></span>
+          <button type="button" id="reset" hidden>Сбросить фильтры</button>
+        </div>
+      </div>
+      <div id="catalog">
+        <!-- repeat: journeys -->
+        <article class="example">
+          <div class="example-meta"><strong>{{client}}</strong> {{area}}</div>
+          <div><h3>{{request}}</h3><p>{{outcome}}</p></div>
+        </article>
+        <!-- /repeat -->
       </div>
 
-      <!-- На телефоне шапка таблицы скрыта, а сортировка и отбор живут в ней.
-           Эти кнопки — те же самые: класс `col-sort` подхватывается тем же
-           обработчиком, поэтому состояние у них общее с шапкой. -->
-      <div class="toolbar">
-        <button class="col-sort" type="button" data-sort="id">ID<span class="sort-mark" aria-hidden="true"></span></button>
-        <button class="col-sort col-filter area-filter" type="button">Область<svg class="filter-icon" viewBox="0 0 24 24" aria-hidden="true"><path class="off" d="M4 4h16v2.172a2 2 0 0 1-.586 1.414l-4.414 4.414v7l-6 2v-8.5l-4.48-4.928a2 2 0 0 1-.52-1.345v-2.227"/><g class="on"><path d="M11.18 20.274l-2.18.726v-8.5l-4.48-4.928a2 2 0 0 1-.52-1.345v-2.227h16v2.172a2 2 0 0 1-.586 1.414l-4.414 4.414v3"/><path d="M15 19l2 2l4-4"/></g></svg></button>
-        <button class="col-sort col-filter tool-filter" type="button">Инструменты<svg class="filter-icon" viewBox="0 0 24 24" aria-hidden="true"><path class="off" d="M4 4h16v2.172a2 2 0 0 1-.586 1.414l-4.414 4.414v7l-6 2v-8.5l-4.48-4.928a2 2 0 0 1-.52-1.345v-2.227"/><g class="on"><path d="M11.18 20.274l-2.18.726v-8.5l-4.48-4.928a2 2 0 0 1-.52-1.345v-2.227h16v2.172a2 2 0 0 1-.586 1.414l-4.414 4.414v3"/><path d="M15 19l2 2l4-4"/></g></svg></button>
-      </div>
-
-      <div class="table-wrap">
-      <table class="catalog-table">
-        <!-- Ширины заданы явно: иначе таблица пересчитывает их по строкам,
-             и колонки прыгают при каждом отборе. -->
-        <colgroup>
-          <col class="c-id"><col class="c-area"><col class="c-task"><col class="c-mode"><col class="c-tools"><col class="c-open">
-        </colgroup>
-        <thead><tr>
-          <th class="id-col"><button class="col-sort" type="button" data-sort="id">ID<span class="sort-mark" aria-hidden="true"></span></button></th>
-          <th><button class="col-sort col-filter area-filter" type="button">Область<svg class="filter-icon" viewBox="0 0 24 24" aria-hidden="true"><path class="off" d="M4 4h16v2.172a2 2 0 0 1-.586 1.414l-4.414 4.414v7l-6 2v-8.5l-4.48-4.928a2 2 0 0 1-.52-1.345v-2.227"/><g class="on"><path d="M11.18 20.274l-2.18.726v-8.5l-4.48-4.928a2 2 0 0 1-.52-1.345v-2.227h16v2.172a2 2 0 0 1-.586 1.414l-4.414 4.414v3"/><path d="M15 19l2 2l4-4"/></g></svg></button></th>
-          <th>Задача</th>
-          <th class="mode-col">Режим</th>
-          <th><button class="col-sort col-filter tool-filter" type="button">Инструменты<svg class="filter-icon" viewBox="0 0 24 24" aria-hidden="true"><path class="off" d="M4 4h16v2.172a2 2 0 0 1-.586 1.414l-4.414 4.414v7l-6 2v-8.5l-4.48-4.928a2 2 0 0 1-.52-1.345v-2.227"/><g class="on"><path d="M11.18 20.274l-2.18.726v-8.5l-4.48-4.928a2 2 0 0 1-.52-1.345v-2.227h16v2.172a2 2 0 0 1-.586 1.414l-4.414 4.414v3"/><path d="M15 19l2 2l4-4"/></g></svg></button></th>
-          <th></th>
-        </tr></thead>
-        <!-- Итог отбора стоит между шапкой и первой строкой: там его ищут,
-             когда таблица вдруг стала короче. Без отбора строки нет. -->
-        <tbody id="shown-row" hidden><tr><td class="catalog-count" id="shown" colspan="6"></td></tr></tbody>
-        <tbody id="catalog">
-          <!-- repeat: scenarios -->
-          <tr><td class="addr-cell id-col">{{id}}</td><td>{{area}}</td><td>{{task}}</td><td class="mode-col"><span class="mode mode-{{mode_key}}">{{mode}}</span></td><td class="addr-cell">{{tools}}</td><td></td></tr>
-          <!-- /repeat -->
-        </tbody>
-      </table>
-      </div>
-
-      <div class="legend">
+      <div class="legend" id="classes" hidden>
         <h3>Классы ответа в цепочках</h3>
         <ul>
           <!-- repeat: classes -->
@@ -142,9 +120,9 @@
       <div class="contrib">
         <h3>Для контрибьютора</h3>
         <p>
-          Каталог порождается из приёмочного корпуса: каждый сценарий — цепочка вызовов с
-          замороженным классом ответа на каждом шаге. Не нашли своей задачи — заведите сценарий:
-          опишите её и цепочку, которой она должна проходить.
+          Каталог собирается из приёмочных сценариев. Чтобы добавить задачу, опишите
+          исходные данные, действие и ожидаемый результат. Укажите, какими вызовами
+          Unica его можно проверить.
         </p>
         <a class="btn btn-ghost" href="https://github.com/IngvarConsulting/unica/issues/new?template=new_operation.yml" target="_blank" rel="noopener noreferrer">Добавить сценарий</a>
         <a class="btn btn-ghost" href="acceptance-scenarios.html">Реестр и покрытие операций</a>
@@ -152,29 +130,7 @@
     </div>
   </section>
 
-  <dialog id="area-dialog">
-    <div class="dialog-head" tabindex="-1">
-      <div>
-        <h3>Область</h3>
-        <p class="dialog-area">Показать сценарии одной области</p>
-      </div>
-      <button class="dialog-close" id="area-close" type="button" aria-label="Закрыть">✕</button>
-    </div>
-    <div class="tool-list" id="area-list"></div>
-  </dialog>
-
-  <dialog id="tool-dialog">
-    <div class="dialog-head" tabindex="-1">
-      <div>
-        <h3>Инструмент</h3>
-        <p class="dialog-area">Показать сценарии, где он встречается в цепочке</p>
-      </div>
-      <button class="dialog-close" id="tool-close" type="button" aria-label="Закрыть">✕</button>
-    </div>
-    <div class="tool-list" id="tool-list"></div>
-  </dialog>
-
-  <dialog id="details">
+  <dialog id="details" aria-labelledby="details-task">
     <div class="dialog-head" tabindex="-1">
       <div>
         <p class="dialog-id" id="details-id"></p>
@@ -183,6 +139,8 @@
       </div>
       <button class="dialog-close" id="details-close" type="button" aria-label="Закрыть">✕</button>
     </div>
+    <p id="details-result"></p>
+    <p id="details-note"></p>
     <div id="details-wire"></div>
     <dl class="dialog-legend" id="details-legend"></dl>
   </dialog>
@@ -208,29 +166,29 @@
 
 <script type="application/json" id="scenario-data">{{scenarios_json}}</script>
 <script>
-  // Каталог перерисовывается на клиенте: отбор, сортировка и окно деталей.
-  // Без скрипта таблица остаётся той, что собрана на сборке, — читать можно.
+  // Без JavaScript в документе остаются запросы и ожидаемые результаты.
   const scenarios = JSON.parse(document.getElementById('scenario-data').textContent);
   const body = document.getElementById('catalog');
   const shown = document.getElementById('shown');
-  const shownRow = document.getElementById('shown-row');
   const dialog = document.getElementById('details');
-  const toolDialog = document.getElementById('tool-dialog');
-  const areaDialog = document.getElementById('area-dialog');
+  const byId = id => document.getElementById(id);
+  const search = byId('search');
+  const area = byId('area');
+  const kind = byId('scenario-kind');
+  const tool = byId('tool');
+  const order = byId('order');
+  const tasks = byId('tasks');
+  const checks = byId('checks');
+  const reset = byId('reset');
+  const journeys = scenarios.filter(s => s.journey);
+  const kinds = new Map(scenarios.map(s => [s.kind, s.kind_label]));
+  const toolsOf = s => [...new Set(s.wire.map(step => step.tool))];
+  const number = s => Number(s.id.match(/\d+/)[0]);
+  const fold = s => s.toLowerCase().replace(/ё/g, 'е');
+  let showChecks = false;
+  let descending = false;
 
-  // Очень короткие подписи: в окне выбора нужно узнать инструмент, а не изучить его.
-  const ABOUT = {
-    'unica.view': 'смотрит проект и объекты',
-    'unica.resolve': 'адрес в файл и файл в адрес — аварийный выход',
-    'unica.search': 'ищет по коду',
-    'unica.diff': 'сравнивает два объекта',
-    'unica.check': 'гоняет проверки объекта',
-    'unica.apply': 'вносит правки',
-    'unica.run': 'запускает 1С',
-    'unica.docs': 'ищет в документации',
-  };
-
-  const MODE = { write: 'запись', plan: 'план', read: 'чтение' };
+  const MODE = { write: 'запись', plan: 'план', read: 'чтение', run: 'запуск', reject: 'отказ', external: 'поставщик' };
   const CLASS_NOTE = {
     ok: 'инструмент ответил результатом',
     task: 'работа ушла в фоновую задачу, вернулась квитанция',
@@ -242,96 +200,76 @@
     failed: 'задача завершилась отказом',
   };
 
-  let sortKey = 'id';
-  let sortDown = false;
-  let toolFilter = '';
-  let areaFilter = '';
-  let query = '';
+  function options(select, first, values, selected) {
+    select.replaceChildren(new Option(first, ''));
+    for (const value of values) {
+      select.add(new Option(select === kind ? kinds.get(value) : value, value));
+    }
+    if (values.includes(selected)) select.value = selected;
+  }
 
-  // Состояние отбора живёт в адресе: ссылку «все сценарии про роли» можно
-  // переслать, а обновление страницы не сбрасывает поиск.
+  function configure(all, params) {
+    showChecks = all;
+    tasks.setAttribute('aria-pressed', String(!all));
+    checks.setAttribute('aria-pressed', String(all));
+    tool.hidden = order.hidden = byId('classes').hidden = !all;
+    const rows = all ? scenarios : journeys;
+    const areas = [...new Set(rows.map(s => s.area))].sort((a, b) => a.localeCompare(b, 'ru'));
+    options(area, 'Все области', areas, params.get('area'));
+    options(kind, all ? 'Все виды проверок' : 'Агент и Дизайнер',
+      [...new Set(rows.map(s => s.kind))], params.get('kind'));
+    options(tool, 'Все инструменты', all ? [...new Set(rows.flatMap(toolsOf))].sort() : [], params.get('tool'));
+    descending = all && params.get('sort') === '-id';
+    search.value = params.get('q') || '';
+  }
+
   function readHash() {
     const params = new URLSearchParams(location.hash.slice(1));
-    query = params.get('q') || '';
-    areaFilter = params.get('area') || '';
-    toolFilter = params.get('tool') || '';
-    // Сортировка осталась только по номеру: областей восемнадцать, и отбор
-    // по одной полезнее, чем порядок по всем.
-    sortDown = params.get('sort') === '-id';
-    sortKey = 'id';
+    // До разделения каталога ссылки с фильтрами охватывали весь корпус.
+    const legacy = !params.has('view') && ['q', 'area', 'tool', 'kind', 'sort'].some(key => params.has(key));
+    const all = params.get('view') === 'checks' || legacy;
+    configure(all, params);
+    render();
   }
 
-  function writeHash() {
+  function filters() {
     const params = new URLSearchParams();
-    if (query) params.set('q', query);
-    if (areaFilter) params.set('area', areaFilter);
-    if (toolFilter) params.set('tool', toolFilter);
-    if (sortKey !== 'id' || sortDown) params.set('sort', (sortDown ? '-' : '') + sortKey);
-    const next = params.toString();
-    history.replaceState(null, '', next ? '#' + next : location.pathname + location.search);
+    params.set('view', showChecks ? 'checks' : 'tasks');
+    if (search.value.trim()) params.set('q', search.value.trim());
+    if (area.value) params.set('area', area.value);
+    if (kind.value) params.set('kind', kind.value);
+    if (tool.value) params.set('tool', tool.value);
+    if (showChecks && descending) params.set('sort', '-id');
+    return params;
   }
 
-  const fold = (text) => text.toLowerCase().replace(/ё/g, 'е');
-
-  // Лесенка вместо стрелки: растущие столбики — по возрастанию, убывающие —
-  // по убыванию, вразнобой — «сейчас сортируем не по этой колонке».
-  const SVG_NS = 'http://www.w3.org/2000/svg';
-  const LADDER = { asc: [4, 8, 12], desc: [12, 8, 4], none: [7, 4, 10] };
-
-  function ladder(state) {
-    const svg = document.createElementNS(SVG_NS, 'svg');
-    svg.setAttribute('viewBox', '0 0 14 14');
-    LADDER[state].forEach((height, index) => {
-      const bar = document.createElementNS(SVG_NS, 'rect');
-      bar.setAttribute('x', index * 4.75);
-      bar.setAttribute('y', 14 - height);
-      bar.setAttribute('width', '3.2');
-      bar.setAttribute('height', height);
-      bar.setAttribute('rx', '1');
-      svg.append(bar);
-    });
-    return svg;
+  function update() {
+    history.replaceState(null, '', '#' + filters().toString());
+    render();
   }
 
-  const number = (id) => { const found = /(\d+)/.exec(id); return found ? Number(found[1]) : 0; };
-  const toolsOf = (scenario) => [...new Set(scenario.wire.map((step) => step.tool))];
-  const allTools = [...new Set(scenarios.flatMap(toolsOf))].sort();
-
-  function cell(text, className) {
-    const td = document.createElement('td');
-    if (className) td.className = className;
-    td.textContent = text;
-    return td;
-  }
-
-  function modeCell(scenario) {
-    const td = document.createElement('td');
-    td.className = 'mode-col';
-    const mark = document.createElement('span');
-    mark.className = 'mode mode-' + scenario.mode;
-    mark.textContent = MODE[scenario.mode] || scenario.mode;
-    td.append(mark);
-    return td;
-  }
-
-  function row(scenario) {
-    const tr = document.createElement('tr');
-    tr.append(
-      cell(scenario.id, 'addr-cell id-col'),
-      cell(scenario.area),
-      cell(scenario.task),
-      modeCell(scenario),
-      cell(toolsOf(scenario).join(' · '), 'addr-cell'),
-    );
-    const action = document.createElement('td');
+  function row(s) {
+    const article = document.createElement('article');
+    article.className = 'example';
+    const meta = document.createElement('div');
+    meta.className = 'example-meta';
+    meta.append(tinted(s.kind_label, 'example-client'), s.area);
+    const text = document.createElement('div');
+    const title = document.createElement('h3');
+    title.textContent = showChecks ? s.check : s.task;
+    const description = document.createElement('p');
+    description.textContent = showChecks
+      ? [s.id, s.profile, MODE[s.mode], ...toolsOf(s)].join(' · ')
+      : s.journey.outcome;
+    text.append(title, description);
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'row-button';
-    button.textContent = 'Цепочка';
-    button.addEventListener('click', () => openDetails(scenario));
-    action.append(button);
-    tr.append(action);
-    return tr;
+    button.textContent = showChecks ? 'Цепочка' : 'Как проверяем';
+    button.setAttribute('aria-label', button.textContent + ' · ' + title.textContent);
+    button.addEventListener('click', () => openDetails(s));
+    article.append(meta, text, button);
+    return article;
   }
 
   const TOKEN = /"(?:\\.|[^"\\])*"(\s*:)?|\b(?:true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
@@ -362,13 +300,18 @@
   }
 
   function openDetails(scenario) {
-    document.getElementById('details-id').textContent = scenario.id;
-    document.getElementById('details-task').textContent = scenario.task;
-    document.getElementById('details-area').textContent = [scenario.area,
-      (scenario.profile || 'source') + (scenario.driver ? '/' + scenario.driver : ''),
-      scenario.workspace].filter(Boolean).join(' · ');
+    const route = scenario.journey;
+    const start = showChecks ? 0 : (route.first || 1) - 1;
+    const steps = showChecks ? scenario.wire : scenario.wire.slice(start, route.last);
+    byId('details-id').textContent = scenario.id;
+    byId('details-task').textContent = showChecks ? scenario.check : scenario.task;
+    byId('details-area').textContent = [scenario.kind_label, scenario.area].join(' · ');
+    byId('details-result').textContent = route ? route.outcome : '';
+    byId('details-note').textContent = showChecks
+      ? [scenario.profile, scenario.driver, scenario.workspace].filter(Boolean).join(' · ')
+      : 'Воспроизводим вызовы на собранной Unica без запуска модели и интерфейса. Ниже показаны запросы и ожидаемые ответы.';
     const wire = document.getElementById('details-wire');
-    wire.replaceChildren(...scenario.wire.map((step, index) => {
+    wire.replaceChildren(...steps.map((step, index) => {
       const block = document.createElement('div');
       block.className = 'step';
 
@@ -381,6 +324,9 @@
       tool.className = 'step-tool';
       tool.textContent = step.tool;
       head.append(order, tool);
+      if (showChecks && route && (index + 1 < (route.first || 1) || index + 1 > route.last)) {
+        head.append(tinted('Техническая проверка', 'catalog-kind'));
+      }
 
       const ask = document.createElement('p');
       ask.className = 'step-label';
@@ -405,6 +351,7 @@
       // фрагмент ответа.
       const seen = {};
       for (const key of ['status', 'validators', 'diagnostic', 'refusal', 'gap', 'knownGap', 'assertions', 'fileAssertions', 'captures']) {
+        if (!showChecks && key === 'fileAssertions') continue;
         if (step[key] !== undefined) seen[key] = step[key];
       }
       const payload = Object.keys(seen).length ? document.createElement('pre') : null;
@@ -417,7 +364,7 @@
     // Легенда только для классов этой цепочки: обычно одна-две строки,
     // а не шесть подряд.
     const legend = document.getElementById('details-legend');
-    const seenClasses = [...new Set(scenario.wire.flatMap((step) => step.expect))];
+    const seenClasses = [...new Set(steps.flatMap((step) => step.expect))];
     legend.replaceChildren(...seenClasses.flatMap((expected) => {
       const dt = document.createElement('dt');
       const mark = document.createElement('span');
@@ -429,148 +376,42 @@
       return [dt, dd];
     }));
     dialog.showModal();
+    dialog.scrollTop = 0;
     dialog.querySelector('.dialog-head').focus();
   }
 
-  function toolRow(tool) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'tool-row' + (toolFilter === tool ? ' is-active' : '');
-    const name = document.createElement('span');
-    name.className = 'tool-name';
-    name.textContent = tool || 'Любой';
-    const about = document.createElement('span');
-    about.className = 'tool-about';
-    about.textContent = tool
-      ? (ABOUT[tool] || '')
-      : 'без отбора, весь каталог';
-    const count = document.createElement('span');
-    count.className = 'tool-count';
-    count.textContent = tool
-      ? scenarios.filter((scenario) => toolsOf(scenario).includes(tool)).length
-      : scenarios.length;
-    button.append(name, about, count);
-    button.addEventListener('click', () => {
-      toolFilter = tool;
-      toolDialog.close();
-      writeHash();
-      render();
-    });
-    return button;
-  }
-
-  // Области идут по убыванию числа сценариев: крупные разделы сверху, как в
-  // окне инструментов. Пустая строка — «любая», то есть без отбора.
-  const areaCounts = new Map();
-  for (const scenario of scenarios) areaCounts.set(scenario.area, (areaCounts.get(scenario.area) || 0) + 1);
-  const allAreas = [...areaCounts.keys()].sort((a, b) => areaCounts.get(b) - areaCounts.get(a) || a.localeCompare(b, 'ru'));
-
-  function areaRow(area) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'tool-row area-row' + (areaFilter === area ? ' is-active' : '');
-    const name = document.createElement('span');
-    name.className = 'area-name';
-    name.textContent = area || 'Любая';
-    const count = document.createElement('span');
-    count.className = 'tool-count';
-    count.textContent = area ? areaCounts.get(area) : scenarios.length;
-    button.append(name, count);
-    button.addEventListener('click', () => {
-      areaFilter = area;
-      areaDialog.close();
-      writeHash();
-      render();
-    });
-    return button;
-  }
-
-  function openAreas() {
-    document.getElementById('area-list').replaceChildren(areaRow(''), ...allAreas.map(areaRow));
-    areaDialog.showModal();
-    areaDialog.querySelector('.dialog-head').focus();
-  }
-
-  function openTools() {
-    document.getElementById('tool-list').replaceChildren(
-      toolRow(''), ...allTools.map(toolRow),
-    );
-    toolDialog.showModal();
-    toolDialog.querySelector('.dialog-head').focus();
-  }
-
-  function matches(scenario) {
-    if (toolFilter && !toolsOf(scenario).includes(toolFilter)) return false;
-    if (areaFilter && scenario.area !== areaFilter) return false;
-    if (!query) return true;
-    const haystack = fold(scenario.id + ' ' + scenario.area + ' ' + scenario.task + ' ' + toolsOf(scenario).join(' '));
-    return fold(query).split(/\s+/).filter(Boolean).every((word) => haystack.includes(word));
-  }
-
   function render() {
-    const rows = scenarios.filter(matches);
-    const direction = sortDown ? -1 : 1;
-    rows.sort((a, b) => direction * (number(a.id) - number(b.id) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)));
-    body.replaceChildren(...rows.map(row));
-
-    for (const header of document.querySelectorAll('.col-sort[data-sort]')) {
-      const active = header.dataset.sort === sortKey;
-      header.classList.toggle('is-sorted', active);
-      header.querySelector('.sort-mark')
-        .replaceChildren(ladder(active ? (sortDown ? 'desc' : 'asc') : 'none'));
-    }
-    // Заголовок колонки с отбором подсвечивается, имя колонки не меняется:
-    // что именно выбрано, говорит строка счётчика над таблицей.
-    for (const button of document.querySelectorAll('.tool-filter')) {
-      button.classList.toggle('is-active', Boolean(toolFilter));
-    }
-    for (const button of document.querySelectorAll('.area-filter')) {
-      button.classList.toggle('is-active', Boolean(areaFilter));
-    }
-
-    // Строка нужна, только когда отбор сузил каталог: без него она
-    // повторила бы число, уже названное в шапке страницы.
-    const narrowed = Boolean(toolFilter || areaFilter || query);
-    const parts = [areaFilter, toolFilter, query && `«${query}»`].filter(Boolean);
-    shown.textContent = narrowed
-      ? (rows.length ? `${rows.length} из ${scenarios.length}` : 'Ничего не нашлось') + ' · ' + parts.join(' · ')
-      : '';
-    shownRow.hidden = !narrowed;
-  }
-
-  const searchBox = document.getElementById('search');
-  searchBox.addEventListener('input', () => {
-    query = searchBox.value.trim();
-    writeHash();
-    render();
-  });
-  for (const button of document.querySelectorAll('.area-filter')) {
-    button.addEventListener('click', openAreas);
-  }
-  document.getElementById('area-close').addEventListener('click', () => areaDialog.close());
-  areaDialog.addEventListener('click', (event) => { if (event.target === areaDialog) areaDialog.close(); });
-
-  for (const header of document.querySelectorAll('.col-sort[data-sort]')) {
-    header.addEventListener('click', () => {
-      const key = header.dataset.sort;
-      if (key === sortKey) sortDown = !sortDown;
-      else { sortKey = key; sortDown = false; }
-      writeHash();
-      render();
+    const words = fold(search.value).split(/\s+/).filter(Boolean);
+    const source = showChecks ? scenarios : journeys;
+    const rows = source.filter(s => {
+      if (kind.value && s.kind !== kind.value) return false;
+      if (area.value && s.area !== area.value) return false;
+      if (tool.value && !toolsOf(s).includes(tool.value)) return false;
+      if (!words.length) return true;
+      const fields = [s.id, s.area, s.kind_label, s.task, s.journey?.outcome];
+      if (showChecks) fields.push(s.check, ...toolsOf(s));
+      const haystack = fold(fields.join(' '));
+      return words.every(word => haystack.includes(word));
     });
+    rows.sort((a, b) => (descending ? -1 : 1) * (number(a) - number(b)));
+    body.replaceChildren(...rows.map(row));
+    order.textContent = descending ? 'По номеру ↓' : 'По номеру ↑';
+    reset.hidden = !(kind.value || area.value || tool.value || words.length);
+    shown.textContent = rows.length ? 'Показано ' + rows.length + ' из ' + source.length
+      : 'Ничего не найдено. Измените запрос или сбросьте фильтры.';
   }
 
-  for (const button of document.querySelectorAll('.tool-filter')) {
-    button.addEventListener('click', openTools);
-  }
-  document.getElementById('tool-close').addEventListener('click', () => toolDialog.close());
-  toolDialog.addEventListener('click', (event) => { if (event.target === toolDialog) toolDialog.close(); });
-  document.getElementById('details-close').addEventListener('click', () => dialog.close());
-  dialog.addEventListener('click', (event) => { if (event.target === dialog) dialog.close(); });
+  tasks.addEventListener('click', () => { configure(false, filters()); update(); });
+  checks.addEventListener('click', () => { configure(true, filters()); update(); });
+  reset.addEventListener('click', () => { configure(showChecks, new URLSearchParams()); update(); });
+  order.addEventListener('click', () => { descending = !descending; update(); });
+  search.addEventListener('input', update);
+  for (const select of [area, kind, tool]) select.addEventListener('change', update);
+  byId('details-close').addEventListener('click', () => dialog.close());
+  dialog.addEventListener('click', event => { if (event.target === dialog) dialog.close(); });
+  window.addEventListener('hashchange', readHash);
   readHash();
-  searchBox.value = query;
-  window.addEventListener('hashchange', () => { readHash(); searchBox.value = query; render(); });
-  render();
+  byId('catalog-bar').hidden = false;
 </script>
 
 </body>

@@ -147,7 +147,7 @@
           {
             "op": "event.bind",
             "args": {
-              "at": "main:Catalog.Валюты.Form.ФормаЭлемента.Item.ГруппаКомментарий.Item.ПолеКомментарий.Event.OnChange",
+              "at": "main:Catalog.Валюты.Form.ФормаЭлемента.Item.ПолеКомментарий.Event.OnChange",
               "values": {
                 "handler": "ПолеКомментарийПриИзменении"
               }

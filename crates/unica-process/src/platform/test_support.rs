@@ -20,6 +20,35 @@ pub fn unix_runtime_authority_tests_supported() -> bool {
     cfg!(unix)
 }
 
+/// Runs this exact test in a child with a smaller file descriptor limit on Unix.
+/// The child and hosts without this facility run the test body in place.
+pub fn rerun_test_with_open_file_limit(
+    test_name: &str,
+    limit: u32,
+) -> std::io::Result<Option<std::process::Output>> {
+    #[cfg(unix)]
+    {
+        const CHILD: &str = "UNICA_TEST_OPEN_FILE_LIMIT_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            return std::process::Command::new("sh")
+                .args([
+                    "-c",
+                    r#"ulimit -n "$1" && shift && exec "$@""#,
+                    "unica-fd-test",
+                ])
+                .arg(limit.to_string())
+                .arg(std::env::current_exe()?)
+                .args(["--exact", test_name, "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .map(Some);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (test_name, limit);
+    Ok(None)
+}
+
 // Unix process-authority faults. Callers skip these scenarios through
 // `unix_runtime_authority_tests_supported`; other hosts keep them inert.
 pub fn inject_unix_waitid_error_for_test() {
@@ -195,6 +224,42 @@ pub fn fixture_executable_path(directory: &Path, stem: &str) -> PathBuf {
 #[cfg(not(windows))]
 pub fn fixture_executable_path(directory: &Path, stem: &str) -> PathBuf {
     directory.join(stem)
+}
+
+#[cfg(unix)]
+/// Waits for a detached direct child, with no other owner collecting its status.
+pub fn wait_for_detached_child_exit(pid: u32, timeout: Duration) -> bool {
+    use std::time::Instant;
+
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    if pid <= 0 {
+        return false;
+    }
+    let deadline = Instant::now() + timeout;
+    loop {
+        let mut status = 0;
+        // SAFETY: the positive PID selects only the caller's detached child.
+        let result = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        if result == pid {
+            return true;
+        }
+        if result == -1 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
+        {
+            return false;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(25)));
+    }
+}
+
+#[cfg(not(unix))]
+pub fn wait_for_detached_child_exit(pid: u32, timeout: Duration) -> bool {
+    wait_for_process_exit(pid, timeout)
 }
 
 #[cfg(unix)]

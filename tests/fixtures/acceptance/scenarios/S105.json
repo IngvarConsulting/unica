@@ -20,6 +20,46 @@
       },
       "expect": [
         "ok"
+      ],
+      "fileAssertions": [
+        {
+          "kind": "exists",
+          "path": "src/Enums/СтатусыЗаказа.xml",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "xml",
+          "path": "src/Configuration.xml",
+          "select": ".//{*}Configuration/{*}ChildObjects/{*}Enum[.='СтатусыЗаказа']",
+          "eq": [
+            "СтатусыЗаказа"
+          ]
+        },
+        {
+          "kind": "xml",
+          "path": "src/Enums/СтатусыЗаказа.xml",
+          "select": ".[@version='2.20']/{*}Enum/{*}Properties/{*}Name",
+          "eq": [
+            "СтатусыЗаказа"
+          ]
+        }
       ]
     }
   ],

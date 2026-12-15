@@ -131,9 +131,12 @@ fn compile_registration_with_declarations(entry: &str, metadata: &str, form: &st
             pub const fn bind<T: 'static>(_: &'static TypedOperationBundle<T>) -> Self {{ Self }}
         }}
         enum OperationApplicability {{
-            Configuration, ExtensionRoot, Metadata, MetadataOrCommonTemplate, Role, RoleRight, SupportRule, MetadataAttributeContainer,
-            CatalogTabularAttribute,
-            MetadataAttribute, MetadataCommands, MetadataCommand, MetadataForms,
+            Configuration, ExtensionRoot, Metadata, MetadataWithHelp, MetadataRelations, RemovableObject, RenamableCatalog, Role, RoleRight, SupportRule, MetadataAttributeContainer,
+            CatalogTabularAttribute, ObjectCopyCollection,
+            DeclaredConfigurationRoot, DeclaredExtensionRoot, DeclaredExternalRoot,
+            ExternalDataSourceRoot, ExternalDataCube, ExternalDataTable,
+            MetadataDimensionsOrExternalCube, MetadataResourcesOrExternalCube,
+            MetadataAttribute, MetadataCommands, MetadataCommand, MetadataForms, FormSlots,
             Form, FormAttribute, FormProperties, FormItemContainer, FormItem, FormEvent,
             MetadataTabularSections, MetadataTabularSection,
             MetadataDimensions, MetadataDimension, MetadataResources, MetadataResource,
@@ -231,7 +234,7 @@ fn typed_contextual_registrations_compile_and_migrated_raw_tuples_are_rejected()
             (MetadataOperation::CommandSet), (MetadataOperation::CommandRemove),
             (FormOperation::Add), (FormOperation::Set), (FormOperation::Remove),
             (FormOperation::ItemAdd), (FormOperation::ItemRemove), (FormOperation::ItemMove),
-            (FormOperation::AttributeAdd), (FormOperation::ColumnAdd), (FormOperation::CommandAdd),
+            (FormOperation::AttributeAdd), (FormOperation::AttributeSet), (FormOperation::AttributeRemove), (FormOperation::ColumnAdd), (FormOperation::CommandAdd),
             (FormOperation::EventBind),
             (MetadataOperation::ObjectCreate)"#,
     );
@@ -258,7 +261,7 @@ fn typed_contextual_registrations_compile_and_migrated_raw_tuples_are_rejected()
         ("Metadata", "command.set", "MetadataCommand", "Values"),
         ("Metadata", "command.remove", "MetadataCommand", "Target"),
         ("Form", "form.add", "MetadataForms", "Items"),
-        ("Form", "form.set", "MetadataForms", "Values"),
+        ("Form", "form.set", "FormSlots", "Values"),
         ("Form", "form.remove", "Form", "Target"),
         ("Form", "item.add", "FormItemContainer", "Items"),
         ("Form", "item.remove", "FormItem", "Target"),
@@ -308,7 +311,7 @@ fn inline_metadata_member_registrations_require_their_typed_variants() {
         (
             "DimensionAdd",
             "dimension.add",
-            "MetadataDimensions",
+            "MetadataDimensionsOrExternalCube",
             "Items",
         ),
         (
@@ -323,7 +326,12 @@ fn inline_metadata_member_registrations_require_their_typed_variants() {
             "MetadataDimension",
             "Target",
         ),
-        ("ResourceAdd", "resource.add", "MetadataResources", "Items"),
+        (
+            "ResourceAdd",
+            "resource.add",
+            "MetadataResourcesOrExternalCube",
+            "Items",
+        ),
         ("ResourceSet", "resource.set", "MetadataResource", "Values"),
         (
             "ResourceRemove",
@@ -385,16 +393,21 @@ fn remaining_metadata_registrations_require_their_typed_variants() {
     let operations = [
         ("ObjectBorrow", "object.borrow", "ExtensionRoot", "From"),
         ("ObjectCreate", "object.create", "Configuration", "Values"),
+        ("ObjectRemove", "object.remove", "RemovableObject", "Target"),
+        ("RelationAdd", "relation.add", "MetadataRelations", "Values"),
         (
-            "ObjectRemove",
-            "object.remove",
-            "MetadataOrCommonTemplate",
-            "Target",
+            "RelationRemove",
+            "relation.remove",
+            "MetadataRelations",
+            "Values",
         ),
-        ("RelationAdd", "relation.add", "Metadata", "Values"),
-        ("RelationRemove", "relation.remove", "Metadata", "Values"),
-        ("RelationReplace", "relation.replace", "Metadata", "Values"),
-        ("HelpCreate", "help.create", "Metadata", "Values"),
+        (
+            "RelationReplace",
+            "relation.replace",
+            "MetadataRelations",
+            "Values",
+        ),
+        ("HelpCreate", "help.create", "MetadataWithHelp", "Values"),
         ("TemplateAdd", "template.add", "MetadataTemplates", "Items"),
         ("TemplateSet", "template.set", "MetadataTemplate", "Values"),
         (
@@ -494,7 +507,7 @@ fn raw_metadata_guards_follow_literals_while_the_form_family_requires_typed_regi
         ),
         (
             "Metadata",
-            "MetadataResources",
+            "MetadataResourcesOrExternalCube",
             "ResourceAdd",
             "resource.add",
         ),
@@ -502,12 +515,17 @@ fn raw_metadata_guards_follow_literals_while_the_form_family_requires_typed_regi
         ("Metadata", "Configuration", "ObjectCreate", "object.create"),
         (
             "Metadata",
-            "MetadataOrCommonTemplate",
+            "RemovableObject",
             "ObjectRemove",
             "object.remove",
         ),
-        ("Metadata", "Metadata", "RelationAdd", "relation.add"),
-        ("Metadata", "Metadata", "HelpCreate", "help.create"),
+        (
+            "Metadata",
+            "MetadataRelations",
+            "RelationAdd",
+            "relation.add",
+        ),
+        ("Metadata", "MetadataWithHelp", "HelpCreate", "help.create"),
         (
             "Metadata",
             "MetadataTemplate",

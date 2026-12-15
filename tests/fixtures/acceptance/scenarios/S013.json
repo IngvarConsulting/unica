@@ -9,6 +9,20 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "Resource"
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:InformationRegister.АдминистративнаяИерархия.Resource.Наименование"
+        }
       ]
     }
   ],

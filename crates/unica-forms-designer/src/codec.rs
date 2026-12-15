@@ -1,4 +1,5 @@
 //! Designer form parser, validator, compiler and in-memory editor.
+use crate::dialect::root_version::{self, RootVersionReport};
 use crate::event_context::context_from_root;
 use crate::root::{form_edit_opening_tag_end, require_form_root, FORM_LOGFORM_NS};
 use roxmltree::Document;
@@ -12,18 +13,28 @@ use unica_forms::facts::*;
 use unica_metadata::support_state::ObjectSupportData as DomainObjectSupportData;
 use unica_operation_contract::input::*;
 use unica_source_contract::discovery::ProjectDiscoveryRead;
+use unica_source_contract::format_identity::PlatformLine;
 use unica_source_contract::ScriptVariant;
-use unica_source_designer::format_profile::{
-    classify_root_version, format_compatibility_warning, FormatCompatibility,
-};
+use unica_source_designer::layout::{form_command_bar_name, form_root_namespaces};
 use unica_source_designer::read::{path_exists, read_string, read_utf8_sig_snapshot};
 use unica_source_designer::roots::root_version_literal;
 use unica_xml_format::text::*;
 use unica_xml_format::text::{form_edit_line_indent, form_edit_line_indent_at};
 
+mod attribute_properties;
+pub(crate) mod attribute_remove;
+mod command_composition;
 mod command_properties;
 mod conditional_appearance;
+mod description_keys;
 mod dynamic_list;
+mod empty_branches;
+mod item_properties;
+mod runtime_properties;
+
+fn xml_trim(value: &str) -> &str {
+    value.trim_matches([' ', '\t', '\r', '\n'])
+}
 
 pub const FORM_V8_NS: &str = "http://v8.1c.ru/8.1/data/core";
 
@@ -564,7 +575,7 @@ impl<'reader> HandlerSignatureCheck<'reader> {
             .or_insert_with(|| {
                 let mut context = context.clone();
                 context.metadata_owner = metadata_owner;
-                form_owner_event_parameters_8_3_27(&context, owner, data_path)
+                form_owner_event_parameters(&context, owner, data_path)
             })
     }
 }
@@ -608,9 +619,10 @@ pub fn form_validate_events(
     root: roxmltree::Node<'_, '_>,
     signatures: Option<HandlerSignatureCheck<'_>>,
     metadata_owner: Option<unica_address::address::NodeKind>,
+    platform_line: Option<PlatformLine>,
     report: &mut FormValidationReporter,
 ) {
-    form_validate_events_inner(root, signatures, metadata_owner, report);
+    form_validate_events_inner(root, signatures, metadata_owner, platform_line, report);
 }
 
 /// Определяет необходимость модуля теми же правилами, что проверка событий.
@@ -618,6 +630,7 @@ pub fn form_validate_events(
 pub fn form_validation_requires_module(
     text: &str,
     metadata_owner: Option<unica_address::address::NodeKind>,
+    platform_line: Option<PlatformLine>,
 ) -> bool {
     let Ok(document) = Document::parse(text.trim_start_matches('\u{feff}')) else {
         return false;
@@ -630,6 +643,7 @@ pub fn form_validation_requires_module(
         root,
         None,
         metadata_owner,
+        platform_line,
         // Без предела ошибок обход видит каждую привязку при любом maxErrors проверки.
         &mut FormValidationReporter::new("", usize::MAX, false),
     )
@@ -639,6 +653,7 @@ fn form_validate_events_inner(
     root: roxmltree::Node<'_, '_>,
     signatures: Option<HandlerSignatureCheck<'_>>,
     metadata_owner: Option<unica_address::address::NodeKind>,
+    platform_line: Option<PlatformLine>,
     report: &mut FormValidationReporter,
 ) -> bool {
     struct EventValidationState<'report, 'reader> {
@@ -702,8 +717,14 @@ fn form_validate_events_inner(
                 .then(|| form_validation_child_text(owner_node, "DataPath"))
                 .flatten();
             let owner_events = check.owner_events(&self.context, owner, data_path.as_deref());
-            let message = match foreign_handler_signature_8_3_27(owner_events, binding.name, &parameters.iter().map(|parameter| (parameter.0.as_str(),parameter.1)).collect::<Vec<_>>())
-            {
+            let message = match foreign_handler_signature(
+                owner_events,
+                binding.name,
+                &parameters
+                    .iter()
+                    .map(|parameter| (parameter.0.as_str(), parameter.1))
+                    .collect::<Vec<_>>(),
+            ) {
                 None => return,
                 Some(HandlerSignatureFinding::ForeignEvent {
                     bound_ru,
@@ -800,7 +821,7 @@ fn form_validate_events_inner(
     let base_form = form_validation_child(root, "BaseForm");
     // Вид владельца формы выбирает его каталог событий, как при планировании
     // привязки: иначе итоговая проверка отвергла бы принятое событие.
-    let mut context = context_from_root(root);
+    let mut context = context_from_root(root, platform_line);
     context.metadata_owner = metadata_owner;
     let mut state = EventValidationState {
         context,
@@ -1341,73 +1362,164 @@ fn form_info_binding(
 /// Typed counterpart of [`form_build_tree`]. The report collapsed deep pages
 /// behind `-Expand`; data has no reason to hide them, so the whole tree is
 /// always walked.
-fn form_info_tree(child_items: roxmltree::Node<'_, '_>) -> Vec<FormInfoElement> {
+fn form_info_tree(
+    child_items: roxmltree::Node<'_, '_>,
+    parent_context: item_properties::OwnerContext,
+) -> Vec<FormInfoElement> {
+    let context = parent_context.and_then(|()| item_properties::owner_context(child_items));
     child_items
         .children()
         .filter(|child| {
             child.is_element() && !form_skip_elements().contains(&child.tag_name().name())
         })
-        .map(form_info_element)
+        .map(|child| form_info_element(child, context))
         .collect()
 }
 
 /// Элементы владельца, как их адресует `view`: его автоматическая командная
 /// панель (у формы и таблицы), затем `ChildItems`. Панель — место кнопок,
-/// которые добавляет `item.add` по её адресу (#1355); остальные
-/// companions (`ContextMenu`, `ExtendedTooltip`, …) в дерево не входят.
-fn form_info_children(owner: roxmltree::Node<'_, '_>) -> Vec<FormInfoElement> {
-    form_child(owner, "AutoCommandBar")
-        .filter(|bar| bar.attribute("name").is_some_and(|name| !name.is_empty()))
-        .map(form_info_element)
+/// которые добавляет `item.add` по её адресу (#1355). Именованное
+/// контекстное меню также представлено в дереве элементов.
+fn form_info_children(
+    owner: roxmltree::Node<'_, '_>,
+    context: item_properties::OwnerContext,
+) -> Vec<FormInfoElement> {
+    ["AutoCommandBar", "ContextMenu"]
         .into_iter()
+        .filter_map(|role| form_child(owner, role))
+        .filter(|item| item.attribute("name").is_some_and(|name| !name.is_empty()))
+        .map(|item| form_info_element(item, context))
         .chain(
             form_child(owner, "ChildItems")
-                .map(form_info_tree)
+                .map(|items| form_info_tree(items, context))
                 .unwrap_or_default(),
         )
         .collect()
 }
 
-fn form_info_element(child: roxmltree::Node<'_, '_>) -> FormInfoElement {
+fn form_info_element(
+    child: roxmltree::Node<'_, '_>,
+    parent_context: item_properties::OwnerContext,
+) -> FormInfoElement {
     let name = child.attribute("name").unwrap_or("").to_string();
     let mut binding_limits = Vec::new();
     let data_path = form_info_binding_property(child, "DataPath", &mut binding_limits);
     let command_name = form_info_binding_property(child, "CommandName", &mut binding_limits);
+    let context = parent_context.and_then(|()| item_properties::owner_context(child));
+    let (observed_kind, observed_properties, property_limits) = match context {
+        Ok(()) => item_properties::read(child),
+        Err(reason) => (
+            None,
+            BTreeMap::new(),
+            vec![format!("Item properties are unreadable: {reason}")],
+        ),
+    };
+    let vertical_stretch = match observed_properties.get("VerticalStretch") {
+        Some(unica_forms::item_properties::ItemPropertyValue::Flag(value))
+            if child.has_tag_name((FORM_LOGFORM_NS, "InputField")) =>
+        {
+            Some(*value)
+        }
+        _ => None,
+    };
     FormInfoElement {
         tag: form_element_tag(child),
         event_kind: FormElementKind::from_xml_tag(child.tag_name().name()),
-        title: form_title_differs(child, &name),
+        title: context
+            .is_ok()
+            .then(|| form_title_differs(child, &name))
+            .flatten(),
+        localized: if context.is_ok() {
+            form_localized_properties(
+                child,
+                &[
+                    ("Title", "title"),
+                    ("ToolTip", "tooltip"),
+                    ("InputHint", "inputHint"),
+                ],
+            )
+        } else {
+            Default::default()
+        },
         name,
         binding: form_info_binding(data_path.as_deref(), command_name.as_deref()),
         data_path,
         command_name,
         binding_limits,
+        observed_kind,
+        observed_properties,
+        property_limits,
         visible: form_child_text(child, "Visible").as_deref() != Some("false"),
         enabled: form_child_text(child, "Enabled").as_deref() != Some("false"),
         read_only: form_child_text(child, "ReadOnly").as_deref() == Some("true"),
+        vertical_stretch,
         events: form_child(child, "Events")
             .map(form_info_events_section)
             .unwrap_or_default(),
-        children: form_info_children(child),
+        children: form_info_children(child, context),
     }
 }
 
-fn form_info_attributes(attrs: roxmltree::Node<'_, '_>) -> Vec<FormInfoAttribute> {
-    form_children(attrs, "Attribute")
+pub(crate) fn form_columns<'a, 'input>(
+    attribute: roxmltree::Node<'a, 'input>,
+) -> Result<Option<roxmltree::Node<'a, 'input>>, unica_forms::FormColumnsIssue> {
+    use unica_forms::FormColumnsIssue;
+    let mut declarations = attribute
+        .children()
+        .filter(|node| node.has_tag_name("Columns"));
+    let Some(columns) = declarations.next() else {
+        return Ok(None);
+    };
+    if declarations.next().is_some() {
+        return Err(FormColumnsIssue::Duplicate);
+    }
+    if !columns.has_tag_name((FORM_LOGFORM_NS, "Columns")) {
+        return Err(FormColumnsIssue::ForeignNamespace);
+    }
+    match columns
+        .attribute(("http://www.w3.org/2001/XMLSchema-instance", "nil"))
+        .map(|value| value.trim_matches([' ', '\t', '\r', '\n']))
+    {
+        None | Some("0" | "false") => Ok(Some(columns)),
+        Some("1" | "true") => Err(FormColumnsIssue::Nil),
+        Some(_) => Err(FormColumnsIssue::InvalidNil),
+    }
+}
+
+fn form_info_attributes(
+    root: roxmltree::Node<'_, '_>,
+    attribute_limits: &mut Vec<String>,
+) -> Vec<FormInfoAttribute> {
+    let attributes = attribute_properties::declarations(root, attribute_limits)
         .into_iter()
         .map(|attr| {
-            let type_name = crate::column_add::observed_value_table_type(attr).or_else(|| {
-                form_child(attr, "Type")
-                    .map(form_format_type)
-                    .and_then(form_info_optional)
-                    // The display formatter alone does not prove the table's
-                    // namespace or complete type shape for column creation.
-                    .filter(|type_name| type_name != "ValueTable")
+            let mut properties = attribute_properties::read_common(attr);
+            let is_main = attribute_properties::read_main(attr, &mut properties.property_limits);
+            (attr, properties, is_main)
+        })
+        .collect::<Vec<_>>();
+    // A damaged marker can designate another main attribute. Only a single
+    // true marker with every other declaration known non-main proves ownership.
+    let unique_main = attribute_limits.is_empty()
+        && attributes
+            .iter()
+            .filter(|(_, _, main)| *main != Some(false))
+            .count()
+            == 1;
+    attributes
+        .into_iter()
+        .map(|(attr, mut data_properties, is_main)| {
+            let limits = &mut data_properties.property_limits;
+            let type_name = attribute_properties::read_type(attr, limits);
+            let dynamic_list = (type_name.is_some() && dynamic_list::is_dynamic_list(attr))
+                .then(|| dynamic_list::read(attr));
+            let is_value_list = type_name.as_deref().is_some_and(|shown| {
+                attribute_properties::is_value_list(attr, shown == "ValueList", limits)
             });
-            let dynamic_list =
-                dynamic_list::is_dynamic_list(attr).then(|| dynamic_list::read(attr));
             let type_name = if dynamic_list.is_some() {
                 Some("DynamicList".to_string())
+            } else if is_value_list {
+                Some("ValueList".to_string())
             } else {
                 type_name
             };
@@ -1416,32 +1528,57 @@ fn form_info_attributes(attrs: roxmltree::Node<'_, '_>) -> Vec<FormInfoAttribute
             let main_table = (type_name.as_deref() == Some("DynamicList"))
                 .then(|| form_child(attr, "Settings").and_then(|s| form_child_text(s, "MainTable")))
                 .flatten();
-            let columns = if matches!(type_name.as_deref(), Some("ValueTable") | Some("ValueTree"))
-            {
-                form_child(attr, "Columns")
+            let column_block = form_columns(attr);
+            let columns_issue = column_block.as_ref().err().copied();
+            let value_collection = matches!(type_name.as_deref(), Some("ValueTable" | "ValueTree"));
+            let columns = if value_collection {
+                column_block
+                    .ok()
+                    .flatten()
                     .map(|columns| {
                         form_children(columns, "Column")
                             .into_iter()
-                            .map(|column| FormInfoColumn {
-                                parent_type: crate::column_type::observed_parent_type(column),
-                                name: column.attribute("name").unwrap_or("").to_string(),
-                                type_name: form_child(column, "Type")
-                                    .map(form_format_type)
-                                    .and_then(form_info_optional),
-                            })
+                            .map(|column| attribute_properties::read_column(column, None))
                             .collect()
                     })
                     .unwrap_or_default()
             } else {
                 Vec::new()
             };
+            let saved_data = attribute_properties::read_saved_data(attr, limits);
+            let use_always = attribute_properties::read_fields(attr, "UseAlways", limits);
+            let save = attribute_properties::read_fields(attr, "Save", limits);
+            let value_list = if is_value_list {
+                attribute_properties::read_value_list(attr, limits)
+            } else {
+                None
+            };
+            let additional_columns = attribute_properties::read_additional_columns(
+                attr,
+                unique_main && is_main == Some(true),
+                limits,
+            );
             FormInfoAttribute {
+                localized: form_localized_properties(attr, &[("Title", "title")]),
                 name: attr.attribute("name").unwrap_or("").to_string(),
+                completion_type: if dynamic_list.is_some() || is_value_list {
+                    type_name.clone()
+                } else {
+                    crate::column_type::completion_attribute_type(attr)
+                },
                 type_name,
-                is_main: form_child_text(attr, "MainAttribute").as_deref() == Some("true"),
+                is_main,
                 main_table,
                 dynamic_list,
+                known_empty_columns: value_collection && empty_branches::columns(attr),
+                columns_issue,
                 columns,
+                additional_columns,
+                data_properties,
+                saved_data,
+                use_always,
+                save,
+                value_list,
             }
         })
         .collect()
@@ -1467,13 +1604,16 @@ fn form_info_commands(commands: roxmltree::Node<'_, '_>) -> Vec<FormInfoCommand>
         .collect()
 }
 
-fn form_event_evidence_from_root(root: roxmltree::Node<'_, '_>) -> FormEventEvidence {
+fn form_event_evidence_from_root(
+    root: roxmltree::Node<'_, '_>,
+    platform_line: Option<PlatformLine>,
+) -> FormEventEvidence {
     FormEventEvidence {
-        context: context_from_root(root),
+        context: context_from_root(root, platform_line),
         events: form_child(root, "Events")
             .map(form_info_events_section)
             .unwrap_or_default(),
-        elements: form_info_children(root),
+        elements: form_info_children(root, item_properties::owner_context(root)),
         commands: form_child(root, "Commands")
             .map(form_info_commands)
             .unwrap_or_default(),
@@ -1486,17 +1626,18 @@ pub fn parse_form_attributes_xml(text: &str) -> Result<Vec<FormInfoAttribute>, S
         .map_err(|error| format!("Form XML parse error: {error}"))?;
     let root = doc.root_element();
     require_form_root(root)?;
-    Ok(form_child(root, "Attributes")
-        .map(form_info_attributes)
-        .unwrap_or_default())
+    Ok(form_info_attributes(root, &mut Vec::new()))
 }
 
-pub fn parse_form_event_evidence_xml(text: &str) -> Result<FormEventEvidence, String> {
+pub fn parse_form_event_evidence_xml(
+    text: &str,
+    platform_line: Option<PlatformLine>,
+) -> Result<FormEventEvidence, String> {
     let doc = Document::parse(text.trim_start_matches('\u{feff}'))
         .map_err(|err| format!("Form XML parse error: {err}"))?;
     let root = doc.root_element();
     require_form_root(root)?;
-    Ok(form_event_evidence_from_root(root))
+    Ok(form_event_evidence_from_root(root, platform_line))
 }
 
 /// The address kinds a form reader accepts: a nested `Catalog.X.Form.Y` and a
@@ -1508,6 +1649,7 @@ pub fn parse_form_info_xml(
     form_name: String,
     object_context: String,
     support: DomainObjectSupportData,
+    platform_line: Option<PlatformLine>,
 ) -> Result<FormInfoData, String> {
     let doc = Document::parse(text.trim_start_matches('\u{feff}'))
         .map_err(|err| format!("Form XML parse error: {err}"))?;
@@ -1542,10 +1684,14 @@ pub fn parse_form_info_xml(
     } else {
         Vec::new()
     };
-    let event_evidence = form_event_evidence_from_root(root);
+    let event_evidence = form_event_evidence_from_root(root, platform_line);
+    let mut attribute_limits = Vec::new();
+    let attributes = form_info_attributes(root, &mut attribute_limits);
+    let mut limits = Vec::new();
     Ok(FormInfoData {
         name: form_name,
         title: form_title,
+        localized: form_localized_properties(root, &[("Title", "title")]),
         object_context: (!object_context.is_empty()).then_some(object_context),
         is_extension,
         base_form_version: base_form
@@ -1553,18 +1699,21 @@ pub fn parse_form_info_xml(
         support,
         support_details: None,
         properties,
+        known_empty_branches: empty_branches::form(root),
+        runtime_properties: runtime_properties::read(root),
         events: event_evidence.events,
         auto_command_bar,
         command_bar_location,
         elements: event_evidence.elements,
-        attributes: form_child(root, "Attributes")
-            .map(form_info_attributes)
-            .unwrap_or_default(),
+        attributes,
+        attribute_limits,
         parameters: form_child(root, "Parameters")
             .map(form_info_parameters)
             .unwrap_or_default(),
         commands: event_evidence.commands,
-        conditional_appearance: conditional_appearance::read(root),
+        conditional_appearance: conditional_appearance::read(root, &mut limits),
+        limits,
+        command_composition: command_composition::read(root),
         event_context: event_evidence.context,
     })
 }
@@ -1676,6 +1825,96 @@ pub fn form_validation_child_text(
     form_validation_child(node, local_name)
         .map(form_ml_text)
         .filter(|value| !value.is_empty())
+}
+
+/// Preserve the XML language order and distinguish an empty text from an absent property.
+fn form_localized_properties(
+    node: roxmltree::Node<'_, '_>,
+    names: &[(&str, &str)],
+) -> FormLocalizedProperties {
+    let mut report = FormLocalizedProperties::default();
+    for &(xml_name, name) in names {
+        let mut properties = node
+            .children()
+            .filter(|child| child.is_element() && child.tag_name().name() == xml_name);
+        let Some(property) = properties.next() else {
+            continue;
+        };
+        let items = (properties.next().is_none()
+            && property.has_tag_name((FORM_LOGFORM_NS, xml_name)))
+        .then(|| form_localized_value(property));
+        match items {
+            Some(Ok(Some(nstr))) => {
+                report.localized_properties.insert(name.to_owned(), nstr);
+            }
+            Some(Ok(None)) => {}
+            _ => report.localized_limits.push(format!(
+                "{name} is unreadable: malformed multilingual value"
+            )),
+        }
+    }
+    report
+}
+
+pub(crate) fn form_localized_value(
+    node: roxmltree::Node<'_, '_>,
+) -> Result<Option<String>, String> {
+    let has_text = |node: roxmltree::Node<'_, '_>| {
+        node.children().any(|child| {
+            child.is_text() && child.text().is_some_and(|text| !text.trim().is_empty())
+        })
+    };
+    let malformed = || "malformed multilingual value".to_owned();
+    if has_text(node)
+        || node.attributes().any(|attribute| {
+            !(node.tag_name().name() == "Title"
+                && attribute.namespace().is_none()
+                && attribute.name() == "formatted"
+                && matches!(attribute.value(), "true" | "false" | "1" | "0"))
+        })
+    {
+        return Err(malformed());
+    }
+    let mut values = Vec::new();
+    for item in node.children().filter(roxmltree::Node::is_element) {
+        if !item.has_tag_name((FORM_V8_NS, "item"))
+            || item.attributes().len() != 0
+            || has_text(item)
+        {
+            return Err(malformed());
+        }
+        let children = item
+            .children()
+            .filter(roxmltree::Node::is_element)
+            .collect::<Vec<_>>();
+        let (Some(lang), Some(content)) = (
+            children
+                .iter()
+                .find(|child| child.has_tag_name((FORM_V8_NS, "lang"))),
+            children
+                .iter()
+                .find(|child| child.has_tag_name((FORM_V8_NS, "content"))),
+        ) else {
+            return Err(malformed());
+        };
+        if children.len() != 2
+            || [lang, content].iter().any(|child| {
+                child.attributes().len() != 0 || child.children().any(|child| child.is_element())
+            })
+        {
+            return Err(malformed());
+        }
+        values.push(unica_metadata::LocalizedItem::new(
+            unica_xml_format::read::direct_text(*lang),
+            unica_xml_format::read::direct_text(*content),
+        ));
+    }
+    if values.is_empty() {
+        return Ok(None);
+    }
+    unica_metadata::format_nstr(&values)
+        .map(Some)
+        .ok_or_else(|| "translations cannot be represented as NStr".to_owned())
 }
 
 pub fn form_ml_text(node: roxmltree::Node<'_, '_>) -> String {
@@ -2058,6 +2297,25 @@ pub fn form_command_lines(commands: roxmltree::Node<'_, '_>) -> Vec<String> {
         .collect()
 }
 
+pub(crate) fn form_type_display_name(qname: &str) -> &str {
+    match qname {
+        "xs:binary" | "xs:base64Binary" => "binary",
+        "v8:ValueTable" => "ValueTable",
+        "v8:ValueTree" => "ValueTree",
+        "v8:ValueListType" => "ValueList",
+        "v8:TypeDescription" => "TypeDescription",
+        "v8:Universal" => "Universal",
+        "v8:FixedArray" => "FixedArray",
+        "v8:FixedStructure" => "FixedStructure",
+        "v8ui:FormattedString" => "FormattedString",
+        "v8ui:Picture" => "Picture",
+        "v8ui:Color" => "Color",
+        "v8ui:Font" => "Font",
+        other if other.starts_with("cfg:") => &other[4..],
+        other => other,
+    }
+}
+
 pub fn form_format_type(type_node: roxmltree::Node<'_, '_>) -> String {
     let mut parts = Vec::new();
     for type_item in form_children(type_node, "Type") {
@@ -2108,20 +2366,7 @@ pub fn form_format_type(type_node: roxmltree::Node<'_, '_>) -> String {
                 Some("Time") => "time".to_string(),
                 _ => "dateTime".to_string(),
             },
-            "xs:binary" | "xs:base64Binary" => "binary".to_string(),
-            "v8:ValueTable" => "ValueTable".to_string(),
-            "v8:ValueTree" => "ValueTree".to_string(),
-            "v8:ValueListType" => "ValueList".to_string(),
-            "v8:TypeDescription" => "TypeDescription".to_string(),
-            "v8:Universal" => "Universal".to_string(),
-            "v8:FixedArray" => "FixedArray".to_string(),
-            "v8:FixedStructure" => "FixedStructure".to_string(),
-            "v8ui:FormattedString" => "FormattedString".to_string(),
-            "v8ui:Picture" => "Picture".to_string(),
-            "v8ui:Color" => "Color".to_string(),
-            "v8ui:Font" => "Font".to_string(),
-            other if other.starts_with("cfg:") => other[4..].to_string(),
-            other => other.to_string(),
+            other => form_type_display_name(other).to_owned(),
         };
         parts.push(part);
     }
@@ -2715,7 +2960,6 @@ pub fn form_compile_catalog_list_definition(meta: &FormCompileObjectMeta) -> Val
     if meta.hierarchical {
         if let Some(object) = table.as_object_mut() {
             object.insert("initialTreeView".to_string(), json!("ExpandTopLevel"));
-            object.insert("enableStartDrag".to_string(), json!(true));
             object.insert("enableDrag".to_string(), json!(true));
         }
     }
@@ -3087,7 +3331,12 @@ pub fn form_add_metadata_xml(
     } else {
         ""
     };
-    format!(
+    let format_properties: String =
+        crate::dialect::descriptor_properties_after_use_purposes(format_version)
+            .iter()
+            .map(|property| format!("\t\t\t{property}\r\n"))
+            .collect();
+    let descriptor = format!(
         concat!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n",
             "<MetaDataObject xmlns=\"http://v8.1c.ru/8.3/MDClasses\"",
@@ -3124,6 +3373,7 @@ pub fn form_add_metadata_xml(
             "\t\t\t\t<v8:Value xsi:type=\"app:ApplicationUsePurpose\">PlatformApplication</v8:Value>\r\n",
             "\t\t\t\t<v8:Value xsi:type=\"app:ApplicationUsePurpose\">MobilePlatformApplication</v8:Value>\r\n",
             "\t\t\t</UsePurposes>\r\n",
+            "{format_properties}",
             "{extended_presentation}",
             "\t\t</Properties>\r\n",
             "\t</Form>\r\n",
@@ -3134,30 +3384,11 @@ pub fn form_add_metadata_xml(
         form_name = unica_xml_format::text::escape_xml(form_name),
         synonym = unica_xml_format::text::escape_xml(synonym),
         extended_presentation = extended_presentation,
+        format_properties = format_properties,
         lang = unica_xml_format::text::escape_xml(lang),
-    )
+    );
+    unica_source_designer::layout::declare_format_namespaces(descriptor, format_version)
 }
-
-/// Namespace declarations of a `Form.xml` root as 8.3.27 exports them.
-const FORM_ROOT_NAMESPACES: &str = concat!(
-    "xmlns=\"http://v8.1c.ru/8.3/xcf/logform\"",
-    " xmlns:app=\"http://v8.1c.ru/8.2/managed-application/core\"",
-    " xmlns:cfg=\"http://v8.1c.ru/8.1/data/enterprise/current-config\"",
-    " xmlns:dcscor=\"http://v8.1c.ru/8.1/data-composition-system/core\"",
-    " xmlns:dcssch=\"http://v8.1c.ru/8.1/data-composition-system/schema\"",
-    " xmlns:dcsset=\"http://v8.1c.ru/8.1/data-composition-system/settings\"",
-    " xmlns:ent=\"http://v8.1c.ru/8.1/data/enterprise\"",
-    " xmlns:lf=\"http://v8.1c.ru/8.2/managed-application/logform\"",
-    " xmlns:style=\"http://v8.1c.ru/8.1/data/ui/style\"",
-    " xmlns:sys=\"http://v8.1c.ru/8.1/data/ui/fonts/system\"",
-    " xmlns:v8=\"http://v8.1c.ru/8.1/data/core\"",
-    " xmlns:v8ui=\"http://v8.1c.ru/8.1/data/ui\"",
-    " xmlns:web=\"http://v8.1c.ru/8.1/data/ui/colors/web\"",
-    " xmlns:win=\"http://v8.1c.ru/8.1/data/ui/colors/windows\"",
-    " xmlns:xr=\"http://v8.1c.ru/8.3/xcf/readable\"",
-    " xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"",
-    " xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\""
-);
 
 /// `Form.xml` of an object form borrowed into an extension, byte for byte
 /// as 8.3.27 exports it (#1982): the own part and `BaseForm` hold only the
@@ -3166,9 +3397,10 @@ const FORM_ROOT_NAMESPACES: &str = concat!(
 /// into `callType="Before"` interceptors of the extension.
 pub fn borrowed_form_content_xml(format_version: &str) -> String {
     let version = unica_xml_format::text::escape_xml(format_version);
+    let namespaces = form_root_namespaces(format_version);
     [
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>".to_string(),
-        format!("<Form {FORM_ROOT_NAMESPACES} version=\"{version}\">"),
+        format!("<Form {namespaces} version=\"{version}\">"),
         "\t<AutoCommandBar name=\"\" id=\"-1\"/>".to_string(),
         "\t<Attributes/>".to_string(),
         format!("\t<BaseForm version=\"{version}\">"),
@@ -3202,12 +3434,21 @@ pub fn form_add_content_xml_with_variant(
     format_version: &str,
     script_variant: ScriptVariant,
 ) -> Result<String, String> {
-    let ns = FORM_ROOT_NAMESPACES;
+    let ns = form_root_namespaces(format_version);
     let names = FormEmissionContext::with_script_variant(script_variant);
-    let command_bar = names.select("ФормаКоманднаяПанель", "FormCommandBar");
+    let command_bar = form_command_bar_name(script_variant);
     if matches!(purpose, "List" | "Choice") {
         let list_name = names.select("Список", "List");
         let main_table = format!("{object_type}.{object_name}");
+        // A new dynamic list carries the settings the Designer writes for its
+        // own new list form, through the same emitter as a compiled one.
+        let mut settings = Vec::new();
+        emit_form_dynamic_list_attribute_settings(
+            &mut settings,
+            &Map::from_iter([("mainTable".to_string(), Value::String(main_table))]),
+            "\t\t\t",
+        );
+        let settings: String = settings.iter().map(|line| format!("{line}\r\n")).collect();
         return Ok(format!(
             concat!(
                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n",
@@ -3219,9 +3460,7 @@ pub fn form_add_content_xml_with_variant(
                 "\t\t\t\t<v8:Type>cfg:DynamicList</v8:Type>\r\n",
                 "\t\t\t</Type>\r\n",
                 "\t\t\t<MainAttribute>true</MainAttribute>\r\n",
-                "\t\t\t<Settings xsi:type=\"DynamicList\">\r\n",
-                "\t\t\t\t<MainTable>{main_table}</MainTable>\r\n",
-                "\t\t\t</Settings>\r\n",
+                "{settings}",
                 "\t\t</Attribute>\r\n",
                 "\t</Attributes>\r\n",
                 "</Form>"
@@ -3229,7 +3468,7 @@ pub fn form_add_content_xml_with_variant(
             ns = ns,
             command_bar = command_bar,
             format_version = unica_xml_format::text::escape_xml(format_version),
-            main_table = unica_xml_format::text::escape_xml(&main_table),
+            settings = settings,
             list_name = list_name,
         ));
     }
@@ -3608,14 +3847,16 @@ pub fn form_edit_apply_definition(
     form_path: &Path,
     form_root_start: usize,
     lang: Option<&str>,
+    platform_line: Option<PlatformLine>,
 ) -> Result<FormEditApplied, String> {
     form_edit_apply_definition_with_variant(
         xml_text,
         defn,
         form_path,
         form_root_start,
-        lang,
+        FormTextMode::Legacy(lang),
         ScriptVariant::Russian,
+        platform_line,
     )
 }
 
@@ -3624,8 +3865,9 @@ pub fn form_edit_apply_definition_with_variant(
     defn: &Value,
     form_path: &Path,
     form_root_start: usize,
-    lang: Option<&str>,
+    lang: FormTextMode<'_>,
     script_variant: ScriptVariant,
+    platform_line: Option<PlatformLine>,
 ) -> Result<FormEditApplied, String> {
     // The fragments are built with LF. A platform export ends every line
     // with CRLF, so in such a form each bare LF after the edit is a new one
@@ -3639,6 +3881,7 @@ pub fn form_edit_apply_definition_with_variant(
         form_root_start,
         lang,
         script_variant,
+        platform_line,
     )?;
     if crlf_only && has_bare_lf(xml_text) {
         *xml_text = xml_text.replace("\r\n", "\n").replace('\n', "\r\n");
@@ -3661,8 +3904,9 @@ fn form_edit_apply_definition_lf(
     defn: &Value,
     form_path: &Path,
     form_root_start: usize,
-    lang: Option<&str>,
+    lang: FormTextMode<'_>,
     script_variant: ScriptVariant,
+    platform_line: Option<PlatformLine>,
 ) -> Result<FormEditApplied, String> {
     if let Some(values) = defn.get("rootProperties").and_then(Value::as_object) {
         crate::form_root_properties::set_root_properties(xml_text, values, lang)?;
@@ -3685,7 +3929,12 @@ fn form_edit_apply_definition_lf(
     }
     let planned_removals = form_edit_plan_removals(defn, xml_text)?;
     form_edit_validate_removal_definition_conflicts(defn, &planned_removals)?;
-    let planned_events = form_edit_plan_events(defn, xml_text, form_metadata_owner(form_path))?;
+    let planned_events = form_edit_plan_events(
+        defn,
+        xml_text,
+        form_metadata_owner(form_path),
+        platform_line,
+    )?;
     form_edit_apply_planned_removals(xml_text, &planned_removals);
     let form_name = form_edit_form_name(form_path);
     let mut elem_ids = FormEmissionContext {
@@ -3986,7 +4235,21 @@ fn form_edit_plan_removals(
             }
         };
 
-        let range = xml_element_line_range(xml_text, target.range());
+        let child_items = target
+            .parent_element()
+            .expect("public item is in ChildItems");
+        let remove_container = child_items.parent_element() != Some(root)
+            && child_items.attributes().len() == 0
+            && child_items.children().all(|node| {
+                node == target
+                    || (node.is_text() && node.text().is_some_and(|text| text.trim().is_empty()))
+            });
+        let element = if remove_container {
+            child_items
+        } else {
+            target
+        };
+        let range = xml_element_line_range(xml_text, element.range());
         if let Some(existing) = planned
             .iter()
             .find(|existing: &&FormEditPlannedRemoval| ranges_overlap(&existing.range, &range))
@@ -4324,13 +4587,14 @@ pub fn form_edit_plan_events(
     definition: &Value,
     xml_text: &str,
     metadata_owner: Option<unica_address::address::NodeKind>,
+    platform_line: Option<PlatformLine>,
 ) -> Result<Vec<FormEditPlannedEvent>, String> {
     let document = Document::parse(xml_text)
         .map_err(|err| format!("[ERROR] XML parse error while planning events: {err}"))?;
     let root = document.root_element();
     let direct_main_count = form_edit_direct_main_attribute_count(root);
     form_edit_validate_projected_main_attribute_count(direct_main_count, definition)?;
-    let mut context = context_from_root(root);
+    let mut context = context_from_root(root, platform_line);
     context.metadata_owner = metadata_owner;
     let context = form_project_event_context(context, direct_main_count, definition);
     let mut planner = FormEditEventPlanner::new(context.clone());
@@ -5187,7 +5451,7 @@ pub fn form_edit_validate_element_name_tree(
     names: &mut HashSet<String>,
 ) -> Result<(), String> {
     if let Some(name) = form_edit_element_display_name(element) {
-        if !names.insert(name.clone()) {
+        if !names.insert(name.to_lowercase()) {
             return Err(format!(
                 "[ERROR] Element '{name}' already exists in edit definition -- element names must be unique"
             ));
@@ -5319,10 +5583,14 @@ pub fn form_edit_element_name_exists(xml_text: &str, name: &str) -> bool {
     let Ok(doc) = Document::parse(xml_text) else {
         return false;
     };
+    let key = name.to_lowercase();
     doc.descendants().any(|node| {
         node.is_element()
-            && FormElementKind::from_xml_tag(node.tag_name().name()).is_some()
-            && node.attribute("name") == Some(name)
+            && (FormElementKind::from_xml_tag(node.tag_name().name()).is_some()
+                || matches!(node.tag_name().name(), "ColumnGroup" | "ContextMenu"))
+            && node
+                .attribute("name")
+                .is_some_and(|name| name.to_lowercase() == key)
     })
 }
 
@@ -5391,7 +5659,7 @@ fn form_edit_expected_element_fingerprint(
     xml_text: &str,
     element: &Value,
     in_command_bar: bool,
-    lang: Option<&str>,
+    lang: FormTextMode<'_>,
     script_variant: ScriptVariant,
 ) -> Result<FormEditElementFingerprint, String> {
     let mut lines = Vec::new();
@@ -5437,9 +5705,9 @@ fn form_edit_elements_match_target(
             let Some(child_items) = form_child(target, "ChildItems") else {
                 return false;
             };
-            (child_items, None)
+            (child_items, after_name.filter(|name| !name.is_empty()))
         } else if let Some(after_name) = after_name.filter(|name| !name.is_empty()) {
-            let Some(after) = form_edit_find_placement_element(root, after_name)
+            let Some(after) = form_edit_find_after(root, into_name, after_name)
                 .ok()
                 .flatten()
             else {
@@ -5482,10 +5750,13 @@ fn form_edit_elements_match_target(
                 })
         },
         |predecessor| {
-            child_names
+            let key = predecessor.to_lowercase();
+            let mut matches = child_names
                 .iter()
-                .position(|name| *name == predecessor)
-                .map(|index| index + 1)
+                .enumerate()
+                .filter(|(_, name)| name.to_lowercase() == key);
+            let (index, _) = matches.next()?;
+            matches.next().is_none().then_some(index + 1)
         },
     ) else {
         return false;
@@ -5505,7 +5776,7 @@ fn form_edit_elements_are_idempotent_noop(
     elements: &[Value],
     into_name: Option<&str>,
     after_name: Option<&str>,
-    lang: Option<&str>,
+    lang: FormTextMode<'_>,
     script_variant: ScriptVariant,
 ) -> Result<bool, String> {
     let document =
@@ -5741,6 +6012,21 @@ pub fn form_edit_target_child_items_range(
     let doc = Document::parse(xml_text).map_err(|err| format!("[ERROR] XML parse error: {err}"))?;
     let root = doc.root_element();
     let root_child_items = form_child(root, "ChildItems");
+    if let Some(after_name) = after_name.filter(|name| !name.is_empty()) {
+        let Some(after_element) = form_edit_find_after(root, into_name, after_name)? else {
+            return Err(format!("[ERROR] Element '{after_name}' not found"));
+        };
+        let child_items = after_element
+            .parent_element()
+            .filter(|node| node.has_tag_name((FORM_LOGFORM_NS, "ChildItems")))
+            .ok_or_else(|| {
+                format!("No parent <ChildItems> section found for form element '{after_name}'")
+            })?;
+        return Ok(FormEditInsertTarget::AfterElement {
+            child_indent: form_edit_child_indent_for_section(xml_text, child_items.range()),
+            pos: after_element.range().end,
+        });
+    }
     if let Some(into_name) = into_name.filter(|name| !name.is_empty()) {
         let Some(target) = form_edit_find_placement_element(root, into_name)? else {
             return Err(format!("[ERROR] Target group '{into_name}' not found"));
@@ -5760,21 +6046,6 @@ pub fn form_edit_target_child_items_range(
             element_indent,
             child_items_indent,
             child_indent,
-        });
-    }
-    if let Some(after_name) = after_name.filter(|name| !name.is_empty()) {
-        let Some(after_element) = form_edit_find_placement_element(root, after_name)? else {
-            return Err(format!("[ERROR] Element '{after_name}' not found"));
-        };
-        let child_items = after_element
-            .parent_element()
-            .filter(|node| node.has_tag_name((FORM_LOGFORM_NS, "ChildItems")))
-            .ok_or_else(|| {
-                format!("No parent <ChildItems> section found for form element '{after_name}'")
-            })?;
-        return Ok(FormEditInsertTarget::AfterElement {
-            child_indent: form_edit_child_indent_for_section(xml_text, child_items.range()),
-            pos: after_element.range().end,
         });
     }
     let Some(child_items) = root_child_items else {
@@ -5806,6 +6077,42 @@ pub fn form_edit_target_child_items_range(
     })
 }
 
+fn form_edit_find_after<'a, 'input>(
+    root: roxmltree::Node<'a, 'input>,
+    into: Option<&str>,
+    name: &str,
+) -> Result<Option<roxmltree::Node<'a, 'input>>, String> {
+    let Some(into) = into else {
+        return form_edit_find_placement_element(root, name);
+    };
+    let owner = if into.is_empty() {
+        Some(root)
+    } else {
+        form_edit_find_placement_element(root, into)?
+    };
+    let key = name.to_lowercase();
+    let mut matches = owner
+        .and_then(|owner| {
+            owner
+                .children()
+                .find(|child| child.has_tag_name((FORM_LOGFORM_NS, "ChildItems")))
+        })
+        .into_iter()
+        .flat_map(|items| items.children())
+        .filter(|node| {
+            node.is_element()
+                && node.tag_name().namespace() == Some(FORM_LOGFORM_NS)
+                && node
+                    .attribute("name")
+                    .is_some_and(|value| value.to_lowercase() == key)
+        });
+    let first = matches.next();
+    if matches.next().is_some() {
+        return Err(format!("form sibling {name:?} is ambiguous"));
+    }
+    Ok(first)
+}
+
 fn form_edit_placement_is_command_bar(
     root: roxmltree::Node<'_, '_>,
     into_name: Option<&str>,
@@ -5820,7 +6127,9 @@ fn form_edit_placement_container<'a, 'input>(
     into_name: Option<&str>,
     after_name: Option<&str>,
 ) -> Result<Option<roxmltree::Node<'a, 'input>>, String> {
-    let container = if let Some(name) = into_name.filter(|name| !name.is_empty()) {
+    let container = if into_name == Some("") {
+        Some(root)
+    } else if let Some(name) = into_name {
         form_edit_find_placement_element(root, name)?
     } else if let Some(name) = after_name.filter(|name| !name.is_empty()) {
         form_edit_find_placement_element(root, name)?
@@ -6205,7 +6514,7 @@ pub fn emit_form_edit_attribute_item(
     name: &str,
     id: usize,
     indent: &str,
-    lang: Option<&str>,
+    lang: FormTextMode<'_>,
 ) -> Result<(), String> {
     lines.push(format!(
         "{indent}<Attribute name=\"{}\" id=\"{id}\">",
@@ -6251,7 +6560,7 @@ pub fn emit_form_command(
     name: &str,
     id: usize,
     indent: &str,
-    lang: Option<&str>,
+    lang: FormTextMode<'_>,
 ) -> Result<(), String> {
     lines.push(format!(
         "{indent}<Command name=\"{}\" id=\"{id}\">",
@@ -6351,7 +6660,89 @@ enum FormEditElementDefinitionKind {
     AutoCommandBar,
 }
 
+/// Element kinds of the form description that the compiler does not emit.
+const FORM_COMPILE_UNSUPPORTED_ELEMENT_KINDS: [&str; 17] = [
+    "radio",
+    "picture",
+    "picField",
+    "calendar",
+    "columnGroup",
+    "spreadsheet",
+    "formattedDoc",
+    "progressBar",
+    "trackBar",
+    "chart",
+    "ganttChart",
+    "graphicalSchema",
+    "planner",
+    "periodField",
+    "dendrogram",
+    "popup",
+    "buttonGroup",
+];
+
+/// Top-level keys of the form description that the compiler writes.
+const FORM_COMPILE_ROOT_KEYS: [&str; 7] = [
+    "title",
+    "properties",
+    "events",
+    "elements",
+    "attributes",
+    "parameters",
+    "commands",
+];
+
+/// Top-level keys the form description documents but the compiler does not write.
+const FORM_COMPILE_UNSUPPORTED_ROOT_KEYS: [&str; 4] = [
+    "excludedCommands",
+    "mobileCommandBarContent",
+    "commandInterface",
+    "conditionalAppearance",
+];
+
+/// A top-level key the compiler would skip is refused: skipping `elements`
+/// under another name leaves an empty form behind a successful call.
+fn form_compile_validate_root_keys(defn: &Value) -> Result<(), String> {
+    let Some(root) = defn.as_object() else {
+        return Ok(());
+    };
+    for key in root.keys() {
+        if FORM_COMPILE_ROOT_KEYS.contains(&key.as_str()) {
+            continue;
+        }
+        if FORM_COMPILE_UNSUPPORTED_ROOT_KEYS.contains(&key.as_str()) {
+            return Err(format!(
+                "form description key `{key}` is not supported by the form compiler"
+            ));
+        }
+        return Err(format!(
+            "unknown form description key `{key}`; expected one of: {}",
+            FORM_COMPILE_ROOT_KEYS.join(", ")
+        ));
+    }
+    Ok(())
+}
+
 impl FormEditElementDefinitionKind {
+    /// The description key that names the kind.
+    const fn dsl_key(self) -> &'static str {
+        match self {
+            Self::Table => "table",
+            Self::Label => "label",
+            Self::LabelField => "labelField",
+            Self::Button => "button",
+            Self::CommandBar => "cmdBar",
+            Self::Pages => "pages",
+            Self::Page => "page",
+            Self::Group => "group",
+            Self::CheckBox => "check",
+            Self::InputField => "input",
+            Self::HtmlDocumentField => "html",
+            Self::TextDocumentField => "textDoc",
+            Self::AutoCommandBar => "autoCmdBar",
+        }
+    }
+
     fn from_object(object: &Map<String, Value>) -> Result<Self, String> {
         // `commandBar` is also a nested Table property, and `group` is also a
         // Page layout property. Prefer unambiguous primary discriminators before
@@ -6388,6 +6779,16 @@ impl FormEditElementDefinitionKind {
         match primary_candidates.as_slice() {
             [(kind, _label)] => Ok(*kind),
             [] => {
+                // A kind the compiler does not emit would otherwise fall back to an
+                // input field by its `name` and lose every key of its own.
+                if let Some(kind) = FORM_COMPILE_UNSUPPORTED_ELEMENT_KINDS
+                    .iter()
+                    .find(|kind| object.contains_key(**kind))
+                {
+                    return Err(format!(
+                        "form element kind `{kind}` is not supported by the form compiler"
+                    ));
+                }
                 let command_bar =
                     object.contains_key("cmdBar") || object.contains_key("commandBar");
                 let group = object.contains_key("group");
@@ -6486,7 +6887,7 @@ fn form_validate_requested_text_document_bindings(
             .filter(|path| !path.is_empty())
             .ok_or_else(|| {
                 format!(
-                    "TextDocumentField '{name}' requires non-empty path bound to a TextDocument attribute"
+                    "TextDocumentField '{name}' requires non-empty path bound to a String or TextDocument attribute"
                 )
             })?;
         let path = strip_form_binding_prefixes(path);
@@ -6532,24 +6933,32 @@ fn form_validate_requested_text_document_bindings(
         let valid = attribute
             .and_then(|node| form_child(node, "Type"))
             .is_some_and(|type_node| {
-                let types = type_node
-                    .descendants()
-                    .filter(|node| node.has_tag_name((FORM_V8_NS, "Type")))
-                    .collect::<Vec<_>>();
-                !types.is_empty()
-                    && types.iter().all(|node| {
-                        node.text()
-                            .and_then(|value| value.trim().split_once(':'))
-                            .is_some_and(|(prefix, local)| {
-                                local == "TextDocument"
-                                    && node.lookup_namespace_uri(Some(prefix))
-                                        == Some("http://v8.1c.ru/8.1/data/txtedt")
-                            })
+                let mut atoms = type_node
+                    .children()
+                    .filter(|node| {
+                        node.tag_name().namespace() == Some(FORM_V8_NS)
+                            && matches!(node.tag_name().name(), "Type" | "TypeSet" | "TypeId")
                     })
+                    .map(|node| {
+                        if node.tag_name().name() != "Type" {
+                            return None;
+                        }
+                        let (prefix, local) = node.text()?.trim().split_once(':')?;
+                        let namespace = node.lookup_namespace_uri(Some(prefix))?;
+                        Some((namespace, local))
+                    });
+                let binding_type = atoms.next().flatten();
+                matches!(
+                    binding_type,
+                    Some(
+                        ("http://www.w3.org/2001/XMLSchema", "string")
+                            | ("http://v8.1c.ru/8.1/data/txtedt", "TextDocument")
+                    )
+                ) && atoms.all(|other| other == binding_type)
             });
         if !valid {
             return Err(format!(
-                "TextDocumentField '{name}' path '{path}' requires a TextDocument attribute"
+                "TextDocumentField '{name}' path '{path}' requires a String or TextDocument attribute"
             ));
         }
     }
@@ -6572,6 +6981,8 @@ pub fn form_compile_xml(
     if contains_text_document_field(defn) {
         return Err("unknown element key `textDoc`".to_string());
     }
+    form_compile_validate_root_keys(defn)?;
+    description_keys::check_root_item_keys(defn)?;
     if let Some(attributes) = defn.get("attributes").and_then(Value::as_array) {
         form_edit_validate_attribute_columns(attributes)?;
     }
@@ -6587,6 +6998,11 @@ pub fn form_compile_xml(
             main_attribute_provenance: MainAttributeProvenance::Missing,
             main_attribute_name: None,
             metadata_owner: None,
+            // Линия набора записана в самом формате выгрузки, который
+            // компилируется: 2.20 — 8.3.27, дальше линия своего выпуска.
+            platform_line: unica_source_contract::format_identity::export_format_line(
+                format_version,
+            ),
         },
         0,
         defn,
@@ -6597,7 +7013,7 @@ pub fn form_compile_xml(
         form_edit_validate_new_element_event_tree(elements, &context)?;
     }
 
-    let lang = Some(LEGACY_FORM_TEXT_LANGUAGE);
+    let lang = FormTextMode::Legacy(Some(LEGACY_FORM_TEXT_LANGUAGE));
     let mut ids = FormEmissionContext::new();
     let mut lines = Vec::<String>::new();
     lines.push("<?xml version=\"1.0\" encoding=\"UTF-8\"?>".to_string());
@@ -6692,7 +7108,10 @@ pub fn form_compile_xml(
 
     lines.push("</Form>".to_string());
     Ok((
-        format!("{}\n", lines.join("\n")),
+        unica_source_designer::layout::declare_format_namespaces(
+            format!("{}\n", lines.join("\n")),
+            format_version,
+        ),
         FormCompileStats {
             element_ids: ids.next,
             attributes,
@@ -7188,6 +7607,22 @@ pub fn form_element_has_command_bar(element: &Value) -> bool {
     false
 }
 
+/// The canonical operations take complete NStr values. The independent form
+/// compiler and editor DSL still interpret strings as literal captions.
+#[derive(Clone, Copy)]
+pub enum FormTextMode<'a> {
+    Legacy(Option<&'a str>),
+    NStr(Option<&'a str>),
+}
+
+impl<'a> FormTextMode<'a> {
+    fn default_language(self) -> Option<&'a str> {
+        match self {
+            Self::Legacy(language) | Self::NStr(language) => language,
+        }
+    }
+}
+
 /// Language of multilingual values written by the pre-v0.13 form commands
 /// (`unica.form.add`, `unica.form.compile`, `unica.form.edit`). They take no
 /// source-set language profile and keep `ru`; the v0.13 form operations
@@ -7198,46 +7633,65 @@ pub const LEGACY_FORM_TEXT_LANGUAGE: &str = "ru";
 /// [`form_edit_apply_definition`].
 pub const FORM_TEXT_LANGUAGE_REQUIRED: &str = "a plain-string form text needs the default language";
 
-/// Writes `text` as a multilingual `tag` in the `lang` language
-/// (`LanguageCode`); an empty `text` writes the empty element. A non-empty
-/// `text` without a language fails with [`FORM_TEXT_LANGUAGE_REQUIRED`].
+/// Emits the complete NStr value, or the separate form compiler's plain text
+/// in `lang`. An empty `text` emits the empty property.
 pub fn emit_form_mltext(
     lines: &mut Vec<String>,
     indent: &str,
     tag: &str,
     text: &str,
-    lang: Option<&str>,
+    lang: FormTextMode<'_>,
 ) -> Result<(), String> {
     if text.is_empty() {
         lines.push(format!("{indent}<{tag}/>"));
         return Ok(());
     }
-    let lang = lang
-        .filter(|lang| !lang.is_empty())
-        .ok_or_else(|| FORM_TEXT_LANGUAGE_REQUIRED.to_string())?;
-    lines.push(format!("{indent}<{tag}>"));
-    lines.push(format!("{indent}\t<v8:item>"));
-    lines.push(format!(
-        "{indent}\t\t<v8:lang>{}</v8:lang>",
-        unica_xml_format::text::escape_xml(lang)
-    ));
-    lines.push(format!(
-        "{indent}\t\t<v8:content>{}</v8:content>",
-        unica_xml_format::text::escape_xml(text)
-    ));
-    lines.push(format!("{indent}\t</v8:item>"));
-    lines.push(format!("{indent}</{tag}>"));
+    let values = match lang {
+        FormTextMode::NStr(_) => unica_metadata::parse_nstr(text)?,
+        FormTextMode::Legacy(lang) => {
+            let lang = lang
+                .filter(|lang| !lang.is_empty())
+                .ok_or_else(|| FORM_TEXT_LANGUAGE_REQUIRED.to_string())?;
+            vec![unica_metadata::LocalizedItem::new(lang, text)]
+        }
+    };
+    emit_form_localized_items(lines, indent, tag, &values);
     Ok(())
 }
 
-/// Writes a multilingual `tag` from `value`: a plain string in the `lang`
-/// language, a language-to-text object as given.
+pub(crate) fn emit_form_localized_items(
+    lines: &mut Vec<String>,
+    indent: &str,
+    tag: &str,
+    values: &[unica_metadata::LocalizedItem],
+) {
+    if values.is_empty() {
+        lines.push(format!("{indent}<{tag}/>"));
+        return;
+    }
+    lines.push(format!("{indent}<{tag}>"));
+    for value in values {
+        lines.push(format!("{indent}\t<v8:item>"));
+        lines.push(format!(
+            "{indent}\t\t<v8:lang>{}</v8:lang>",
+            unica_xml_format::text::escape_xml(&value.language)
+        ));
+        lines.push(format!(
+            "{indent}\t\t<v8:content>{}</v8:content>",
+            unica_xml_format::text::escape_xml(&value.content).replace('\r', "&#13;")
+        ));
+        lines.push(format!("{indent}\t</v8:item>"));
+    }
+    lines.push(format!("{indent}</{tag}>"));
+}
+
+/// Emits NStr or text and language maps from the separate form compiler DSL.
 pub fn emit_form_mltext_value(
     lines: &mut Vec<String>,
     indent: &str,
     tag: &str,
     value: &Value,
-    lang: Option<&str>,
+    lang: FormTextMode<'_>,
 ) -> Result<(), String> {
     if let Some(text) = value.as_str() {
         if text.is_empty() {
@@ -7262,20 +7716,11 @@ pub fn emit_form_mltext_value(
         return Ok(());
     }
 
-    lines.push(format!("{indent}<{tag}>"));
-    for (language, text) in texts {
-        lines.push(format!("{indent}\t<v8:item>"));
-        lines.push(format!(
-            "{indent}\t\t<v8:lang>{}</v8:lang>",
-            unica_xml_format::text::escape_xml(language)
-        ));
-        lines.push(format!(
-            "{indent}\t\t<v8:content>{}</v8:content>",
-            unica_xml_format::text::escape_xml(text)
-        ));
-        lines.push(format!("{indent}\t</v8:item>"));
-    }
-    lines.push(format!("{indent}</{tag}>"));
+    let values = texts
+        .into_iter()
+        .map(|(language, text)| unica_metadata::LocalizedItem::new(language, text))
+        .collect::<Vec<_>>();
+    emit_form_localized_items(lines, indent, tag, &values);
     Ok(())
 }
 
@@ -7283,7 +7728,7 @@ pub fn emit_form_element_tooltip(
     lines: &mut Vec<String>,
     element: &Map<String, Value>,
     indent: &str,
-    lang: Option<&str>,
+    lang: FormTextMode<'_>,
 ) -> Result<(), String> {
     if let Some(tooltip) = element.get("tooltip") {
         emit_form_mltext_value(lines, indent, "ToolTip", tooltip, lang)?;
@@ -7352,68 +7797,8 @@ fn form_root_xml_property(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub fn form_8_3_27_enum_values_for_test(xml_name: &str) -> Option<&'static [&'static str]> {
-    form_8_3_27_enum_values(xml_name)
-}
-
-fn form_8_3_27_enum_values(xml_name: &str) -> Option<&'static [&'static str]> {
-    match xml_name {
-        "TableRepresentation" => Some(&["List", "HierarchicalList", "Tree"]),
-        "FormChildrenGroup" => Some(&[
-            "Horizontal",
-            "Vertical",
-            "HorizontalIfPossible",
-            "AlwaysHorizontal",
-        ]),
-        "UsualGroupBehavior" => Some(&["Usual", "Collapsible", "PopUp", "Auto"]),
-        "UsualGroupRepresentation" => Some(&[
-            "None",
-            "StrongSeparation",
-            "WeakSeparation",
-            "NormalSeparation",
-            "GroupBox",
-            "Line",
-            "Margin",
-        ]),
-        "PagesRepresentation" => Some(&[
-            "None",
-            "TabsOnTop",
-            "TabsOnBottom",
-            "TabsOnLeftHorizontal",
-            "TabsOnRightHorizontal",
-            "Swipe",
-            "Auto",
-        ]),
-        "CurrentRowUse" => Some(&["Use", "DontUse", "Auto"]),
-        "InitialTreeView" => Some(&["NoExpand", "ExpandTopLevel", "ExpandAllLevels"]),
-        "ChoiceFoldersAndItems" => Some(&["Items", "Folders", "FoldersAndItems"]),
-        "UpdateOnDataChange" => Some(&["Auto", "DontUpdate"]),
-        "CheckBoxType" => Some(&["Auto", "CheckBox", "Tumbler", "Switcher"]),
-        "FormElementTitleLocation" => Some(&["None", "Auto", "Left", "Top", "Right", "Bottom"]),
-        "ManagedFormButtonType" => Some(&[
-            "CommandBarButton",
-            "UsualButton",
-            "Hyperlink",
-            "CommandBarHyperlink",
-        ]),
-        "ButtonRepresentation" => Some(&["Text", "Picture", "PictureAndText", "Auto"]),
-        // `logform:FormCommand.Representation` is `DefaultRepresentation`,
-        // not the button set: 8.3.27 refuses `PictureAndText` on a command.
-        "DefaultRepresentation" => Some(&["Text", "Picture", "TextPicture", "Auto"]),
-        "ButtonLocationInCommandBar" => Some(&[
-            "Auto",
-            "InAdditionalSubmenu",
-            "InCommandBar",
-            "InCommandBarAndInAdditionalSubmenu",
-        ]),
-        // Свойства корня формы: перечисления общей таблицы 8.3.27.
-        _ => unica_forms::root_properties::root_property(xml_name).and_then(|(_, property)| {
-            match property.value {
-                unica_forms::root_properties::RootValue::Choice(choices) => Some(choices),
-                _ => None,
-            }
-        }),
-    }
+pub fn form_enum_values_for_test(xml_name: &str) -> Option<&'static [&'static str]> {
+    crate::dialect::enum_values(xml_name)
 }
 
 fn form_compile_validate_element_properties(defn: &Value) -> Result<(), String> {
@@ -7443,7 +7828,7 @@ fn form_compile_validate_commands(defn: &Value) -> Result<(), String> {
 }
 
 fn form_command_representation_error(name: &str, value: &str) -> String {
-    let allowed = form_8_3_27_enum_values("DefaultRepresentation")
+    let allowed = crate::dialect::enum_values("DefaultRepresentation")
         .expect("form command representation has an 8.3.27 contract");
     format!(
         "Command '{name}': Representation '{value}' is not valid for 8.3.27; expected one of {}",
@@ -7619,7 +8004,7 @@ fn form_compile_validate_element_enum(
     let text = value
         .as_str()
         .ok_or_else(|| format!("form element property {json_name} must be a string"))?;
-    let allowed = form_8_3_27_enum_values(xml_name)
+    let allowed = crate::dialect::enum_values(xml_name)
         .ok_or_else(|| format!("missing 8.3.27 enum contract for {json_name}"))?;
     if !allowed.contains(&text) {
         return Err(format!(
@@ -7642,7 +8027,7 @@ fn form_compile_validate_normalized_element_enum(
     let text = value
         .as_str()
         .ok_or_else(|| format!("form element property {json_name} must be a string"))?;
-    let allowed = form_8_3_27_enum_values(contract_name)
+    let allowed = crate::dialect::enum_values(contract_name)
         .ok_or_else(|| format!("missing 8.3.27 enum contract for {json_name}"))?;
     let normalized = normalize(text);
     if normalized.is_none_or(|value| !allowed.contains(&value)) {
@@ -7732,7 +8117,7 @@ pub fn emit_form_element(
     element: &Value,
     indent: &str,
     ids: &mut FormEmissionContext,
-    lang: Option<&str>,
+    lang: FormTextMode<'_>,
 ) -> Result<(), String> {
     emit_form_element_with_context(lines, element, indent, ids, false, lang)
 }
@@ -7743,12 +8128,13 @@ fn emit_form_element_with_context(
     indent: &str,
     ids: &mut FormEmissionContext,
     in_command_bar: bool,
-    lang: Option<&str>,
+    lang: FormTextMode<'_>,
 ) -> Result<(), String> {
     let Some(object) = element.as_object() else {
-        return Ok(());
+        return Err("a form element must be an object".to_string());
     };
     let kind = FormEditElementDefinitionKind::from_object(object)?;
+    description_keys::check_element_keys(kind.dsl_key(), kind.name(object)?, object)?;
     form_edit_validate_element_event_payload_types(object, kind, kind.name(object)?)?;
     match kind {
         FormEditElementDefinitionKind::Table => {
@@ -7832,7 +8218,7 @@ pub fn emit_form_group(
     name: &str,
     indent: &str,
     ids: &mut FormEmissionContext,
-    lang: Option<&str>,
+    lang: FormTextMode<'_>,
 ) -> Result<(), String> {
     let id = ids.allocate()?;
     lines.push(format!(
@@ -7911,7 +8297,7 @@ pub fn emit_form_pages(
     name: &str,
     indent: &str,
     ids: &mut FormEmissionContext,
-    lang: Option<&str>,
+    lang: FormTextMode<'_>,
 ) -> Result<(), String> {
     let id = ids.allocate()?;
     lines.push(format!(
@@ -7957,7 +8343,7 @@ pub fn emit_form_page(
     name: &str,
     indent: &str,
     ids: &mut FormEmissionContext,
-    lang: Option<&str>,
+    lang: FormTextMode<'_>,
 ) -> Result<(), String> {
     let id = ids.allocate()?;
     lines.push(format!(
@@ -8003,7 +8389,7 @@ pub fn emit_form_children(
     element: &Map<String, Value>,
     indent: &str,
     ids: &mut FormEmissionContext,
-    lang: Option<&str>,
+    lang: FormTextMode<'_>,
 ) -> Result<(), String> {
     let Some(children) = element.get("children").and_then(Value::as_array) else {
         return Ok(());
@@ -8129,7 +8515,7 @@ pub fn emit_form_check(
     name: &str,
     indent: &str,
     ids: &mut FormEmissionContext,
-    lang: Option<&str>,
+    lang: FormTextMode<'_>,
 ) -> Result<(), String> {
     let id = ids.allocate()?;
     lines.push(format!(
@@ -8197,7 +8583,7 @@ pub fn emit_form_input(
     name: &str,
     indent: &str,
     ids: &mut FormEmissionContext,
-    lang: Option<&str>,
+    lang: FormTextMode<'_>,
 ) -> Result<(), String> {
     let id = ids.allocate()?;
     lines.push(format!(
@@ -8288,13 +8674,13 @@ pub fn emit_form_input(
     ] {
         emit_form_binding_path_property(lines, element, json_key, xml_tag, &inner);
     }
-    for (key, tag) in [
-        ("horizontalStretch", "HorizontalStretch"),
-        ("verticalStretch", "VerticalStretch"),
-    ] {
-        if element.get(key).and_then(Value::as_bool) == Some(true) {
-            lines.push(format!("{inner}<{tag}>true</{tag}>"));
-        }
+    if element.get("horizontalStretch").and_then(Value::as_bool) == Some(true) {
+        lines.push(format!(
+            "{inner}<HorizontalStretch>true</HorizontalStretch>"
+        ));
+    }
+    if let Some(value) = element.get("verticalStretch").and_then(Value::as_bool) {
+        lines.push(format!("{inner}<VerticalStretch>{value}</VerticalStretch>"));
     }
     if let Some(value) = element.get("horizontalAlign").and_then(Value::as_str) {
         lines.push(format!(
@@ -8334,7 +8720,7 @@ pub fn emit_form_button(
     indent: &str,
     ids: &mut FormEmissionContext,
     in_command_bar: bool,
-    lang: Option<&str>,
+    lang: FormTextMode<'_>,
 ) -> Result<(), String> {
     let id = ids.allocate()?;
     lines.push(format!(
@@ -8463,7 +8849,7 @@ pub fn emit_form_command_bar_element(
     name: &str,
     indent: &str,
     ids: &mut FormEmissionContext,
-    lang: Option<&str>,
+    lang: FormTextMode<'_>,
 ) -> Result<(), String> {
     let id = ids.allocate()?;
     lines.push(format!(
@@ -8518,7 +8904,7 @@ pub fn emit_form_label_decoration(
     name: &str,
     indent: &str,
     ids: &mut FormEmissionContext,
-    lang: Option<&str>,
+    lang: FormTextMode<'_>,
 ) -> Result<(), String> {
     let id = ids.allocate()?;
     lines.push(format!(
@@ -8588,16 +8974,16 @@ fn emit_form_decoration_title(
     element: &Map<String, Value>,
     name: &str,
     indent: &str,
-    lang: Option<&str>,
+    lang: FormTextMode<'_>,
 ) -> Result<(), String> {
     // A decoration without an explicit title takes its own name, the way the
     // platform does; writing nothing left the element unlabelled (#450 review).
     let fallback;
-    let title = match element.get("title") {
-        Some(title) => title,
+    let (title, lang) = match element.get("title") {
+        Some(title) => (title, lang),
         None => {
             fallback = Value::String(name.to_string());
-            &fallback
+            (&fallback, FormTextMode::Legacy(lang.default_language()))
         }
     };
     let formatted = title
@@ -8628,7 +9014,7 @@ fn emit_form_document_field(
     name: &str,
     indent: &str,
     ids: &mut FormEmissionContext,
-    lang: Option<&str>,
+    lang: FormTextMode<'_>,
     field_tag: &str,
 ) -> Result<(), String> {
     let id = ids.allocate()?;
@@ -8715,7 +9101,7 @@ pub fn emit_form_label_field(
     name: &str,
     indent: &str,
     ids: &mut FormEmissionContext,
-    lang: Option<&str>,
+    lang: FormTextMode<'_>,
 ) -> Result<(), String> {
     let id = ids.allocate()?;
     lines.push(format!(
@@ -8760,7 +9146,7 @@ pub fn emit_form_table(
     name: &str,
     indent: &str,
     ids: &mut FormEmissionContext,
-    lang: Option<&str>,
+    lang: FormTextMode<'_>,
 ) -> Result<(), String> {
     let id = ids.allocate()?;
     lines.push(format!(
@@ -9187,7 +9573,7 @@ pub fn emit_form_attributes(
     attrs: Option<&Value>,
     indent: &str,
     ids: &mut FormEmissionContext,
-    lang: Option<&str>,
+    lang: FormTextMode<'_>,
 ) -> Result<(), String> {
     let Some(attrs) = attrs.and_then(Value::as_array) else {
         return Ok(());
@@ -9254,7 +9640,7 @@ pub fn emit_form_attribute_columns(
     lines: &mut Vec<String>,
     columns: Option<&Value>,
     indent: &str,
-    lang: Option<&str>,
+    lang: FormTextMode<'_>,
 ) -> Result<(), String> {
     emit_form_attribute_columns_with_ids(lines, columns, indent, |index| Ok(index + 1), lang)
 }
@@ -9264,7 +9650,7 @@ fn emit_form_compile_attribute_columns(
     columns: Option<&Value>,
     indent: &str,
     ids: &mut FormEmissionContext,
-    lang: Option<&str>,
+    lang: FormTextMode<'_>,
 ) -> Result<(), String> {
     emit_form_attribute_columns_with_ids(lines, columns, indent, |_| ids.allocate(), lang)
 }
@@ -9274,7 +9660,7 @@ fn emit_form_attribute_columns_with_ids(
     columns: Option<&Value>,
     indent: &str,
     mut next_id: impl FnMut(usize) -> Result<usize, String>,
-    lang: Option<&str>,
+    lang: FormTextMode<'_>,
 ) -> Result<(), String> {
     let Some(columns) = columns else {
         return Ok(());
@@ -9331,10 +9717,11 @@ pub fn emit_form_dynamic_list_attribute_settings(
     } else {
         "false"
     };
+    // The Designer reads a new dynamic list dynamically: `true` unless set.
     let dynamic_data_read = if settings
         .get("dynamicDataRead")
         .and_then(Value::as_bool)
-        .unwrap_or(false)
+        .unwrap_or(true)
     {
         "true"
     } else {
@@ -9436,7 +9823,7 @@ pub fn emit_form_commands(
     cmds: Option<&Value>,
     indent: &str,
     ids: &mut FormEmissionContext,
-    lang: Option<&str>,
+    lang: FormTextMode<'_>,
 ) -> Result<(), String> {
     let Some(cmds) = cmds.and_then(Value::as_array) else {
         return Ok(());
@@ -9943,6 +10330,7 @@ pub fn validate_form_image(
     form_path: &Path,
     text: &str,
     signatures: HandlerSignatures,
+    platform_line: Option<PlatformLine>,
 ) -> Result<FormValidationRun, String> {
     validate_form_image_inner(
         args,
@@ -9951,6 +10339,7 @@ pub fn validate_form_image(
         form_metadata_owner(form_path),
         (signatures == HandlerSignatures::Check)
             .then(|| HandlerSignatureCheck::new(reader, form_path)),
+        platform_line,
         || form_is_config_context(reader, form_path),
     )
 }
@@ -9960,6 +10349,8 @@ pub struct FormValidationContext<'a> {
     pub config_context: bool,
     pub metadata_owner: Option<unica_address::address::NodeKind>,
     pub module: Option<&'a str>,
+    /// Линия набора: по ней выбирается каталог возможных событий.
+    pub platform_line: Option<PlatformLine>,
 }
 
 /// Проверяет сохранённые исходники; путь служит только для имени результата.
@@ -9978,6 +10369,7 @@ pub fn validate_form_image_with_context(
             context.module,
             context.metadata_owner,
         )),
+        context.platform_line,
         || context.config_context,
     )
 }
@@ -9988,6 +10380,7 @@ fn validate_form_image_inner(
     text: &str,
     metadata_owner: Option<unica_address::address::NodeKind>,
     signature_check: Option<HandlerSignatureCheck<'_>>,
+    platform_line: Option<PlatformLine>,
     config_context: impl FnOnce() -> bool,
 ) -> Result<FormValidationRun, String> {
     let form_path = form_path.to_path_buf();
@@ -10023,10 +10416,10 @@ fn validate_form_image_inner(
 
     let has_base_form = form_validation_child(root, "BaseForm").is_some();
     let version_literal = root_version_literal(source, root);
-    match classify_root_version(version_literal.as_deref()) {
-        Ok(FormatCompatibility::Supported { .. }) => report.ok("Export format: 2.20"),
-        Ok(compatibility) => report.warn(format_compatibility_warning(&compatibility)),
-        Err(error) => report.error(error.to_string()),
+    match root_version::report(version_literal.as_deref()) {
+        RootVersionReport::Ok(line) => report.ok(line),
+        RootVersionReport::Warn(line) => report.warn(line),
+        RootVersionReport::Error(line) => report.error(line),
     }
 
     if !report.stopped {
@@ -10173,7 +10566,7 @@ fn validate_form_image_inner(
         if let Some(element) = form_validation_child(*cmd, "Representation") {
             let representation = form_ml_text(element);
             let representation = representation.trim();
-            if form_8_3_27_enum_values("DefaultRepresentation")
+            if crate::dialect::enum_values("DefaultRepresentation")
                 .is_some_and(|allowed| !allowed.contains(&representation))
             {
                 report.error(form_command_representation_error(cmd_name, representation));
@@ -10206,7 +10599,13 @@ fn validate_form_image_inner(
         form_validate_button_commands(&elements, &cmd_map, &mut report);
     }
     if !report.stopped {
-        form_validate_events(root, signature_check, metadata_owner, &mut report);
+        form_validate_events(
+            root,
+            signature_check,
+            metadata_owner,
+            platform_line,
+            &mut report,
+        );
     }
     if !report.stopped {
         form_validate_command_actions(&cmd_nodes, &mut report);
@@ -10450,5 +10849,115 @@ pub fn form_validation_require_valid(
             Err(format!("form validation failed: {details}"))
         }
         Err(error) => Err(format!("form validation failed: {error}")),
+    }
+}
+
+#[cfg(test)]
+mod export_format_descriptor_tests {
+    const MD: &str = "http://v8.1c.ru/8.3/MDClasses";
+
+    fn document(xml: &str) -> roxmltree::Document<'_> {
+        roxmltree::Document::parse(xml.trim_start_matches('\u{feff}')).unwrap()
+    }
+
+    /// The root declarations and the property names of a form descriptor.
+    fn shape(xml: &str) -> (Vec<(Option<String>, String)>, Vec<String>) {
+        let document = document(xml);
+        let root = document.root_element();
+        let mut declared: Vec<_> = root
+            .namespaces()
+            .map(|namespace| {
+                (
+                    namespace.name().map(str::to_owned),
+                    namespace.uri().to_owned(),
+                )
+            })
+            .collect();
+        declared.sort();
+        let properties = root
+            .descendants()
+            .find(|node| node.has_tag_name((MD, "Properties")))
+            .unwrap()
+            .children()
+            .filter(|node| node.is_element())
+            .map(|node| node.tag_name().name().to_owned())
+            .collect();
+        (declared, properties)
+    }
+
+    /// rule: INV.SOURCE.WRITABLE-PROFILE
+    #[test]
+    fn a_new_form_descriptor_has_the_shape_of_its_set_format() {
+        for (version, corpus) in [
+            (
+                "2.20",
+                include_str!(
+                    "../../../tests/fixtures/formats/platform_xml/2.20/all_kinds/src/DataProcessors/Обработка/Forms/Форма.xml"
+                ),
+            ),
+            (
+                "2.21",
+                include_str!(
+                    "../../../tests/fixtures/formats/platform_xml/2.21/all_kinds/src/DataProcessors/Обработка/Forms/Форма.xml"
+                ),
+            ),
+            (
+                "2.22",
+                include_str!(
+                    "../../../tests/fixtures/formats/platform_xml/2.22/all_kinds/src/DataProcessors/Обработка/Forms/Форма.xml"
+                ),
+            ),
+        ] {
+            let written = super::form_add_metadata_xml(
+                "Форма",
+                "Форма",
+                "DataProcessor",
+                version,
+                "00000000-0000-4000-8000-000000000003",
+                "ru",
+            );
+            assert_eq!(shape(&written), shape(corpus), "{version}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod export_format_content_tests {
+    /// The start tag of the `Form` root, as written.
+    fn root(xml: &str) -> &str {
+        let start = xml.find("<Form ").unwrap();
+        &xml[start..start + xml[start..].find('>').unwrap()]
+    }
+
+    /// rule: INV.SOURCE.WRITABLE-PROFILE
+    #[test]
+    fn a_new_form_content_declares_the_namespaces_of_its_set_format() {
+        for (version, corpus) in [
+            (
+                "2.20",
+                include_str!(
+                    "../../../tests/fixtures/formats/platform_xml/2.20/all_kinds/src/Catalogs/Валюты/Forms/ФормаЭлемента/Ext/Form.xml"
+                ),
+            ),
+            (
+                "2.21",
+                include_str!(
+                    "../../../tests/fixtures/formats/platform_xml/2.21/all_kinds/src/Catalogs/Валюты/Forms/ФормаЭлемента/Ext/Form.xml"
+                ),
+            ),
+            (
+                "2.22",
+                include_str!(
+                    "../../../tests/fixtures/formats/platform_xml/2.22/all_kinds/src/Catalogs/Валюты/Forms/ФормаЭлемента/Ext/Form.xml"
+                ),
+            ),
+        ] {
+            let added = super::form_add_content_xml("Catalog", "Валюты", "Item", version).unwrap();
+            assert_eq!(root(&added), root(corpus), "{version}");
+            let borrowed = super::borrowed_form_content_xml(version);
+            assert_eq!(root(&borrowed), root(corpus), "{version}");
+            let (compiled, _) = super::form_compile_xml(&serde_json::json!({}), version).unwrap();
+            assert_eq!(root(&compiled), root(corpus), "{version}");
+        }
     }
 }

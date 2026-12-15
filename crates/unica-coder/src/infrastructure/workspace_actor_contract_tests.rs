@@ -11,7 +11,7 @@ fn plan_events(
     admission: &ApplyAdmission,
     targets: &[String],
 ) -> Result<(ApplyStagedState, PlannedApplyEffects), ApplyPlanError> {
-    use super::native_operations::event_implementation::plan_event_implement_batch;
+    use super::native_operations::event_implementation::plan_event_implement_batch_owned_for_test;
     use unica_bsl::profile::PlatformProfile;
     use unica_metadata::event_input::EventImplementArgs;
     let operations = targets
@@ -21,17 +21,16 @@ fn plan_events(
             call_type: None,
         })
         .collect::<Vec<_>>();
-    let mut state = admission
+    let state = admission
         .staged_state()
         .expect("actor admission did not produce a plannable staged state");
-    let effects = plan_event_implement_batch(
-        &mut state.proposal(),
+    plan_event_implement_batch_owned_for_test(
+        state,
         "main",
         unica_source_contract::SourceSetKind::Configuration,
         PlatformProfile::v8_3_27(),
         &operations,
-    )?;
-    Ok((state, effects))
+    )
 }
 /// Каталог состояния поставщика: у привязанной к актору работы он свой на область.
 fn index_state_root(
@@ -589,7 +588,6 @@ fn prepared_apply_effects_are_retained_from_planner_to_result() {
     unica_workspace::actor::event_contract_tests::prepared_apply_effects_are_retained_from_planner_to_result(policies(), plan_events);
 }
 
-/// rule: INV.CACHE.REPORTED-EFFECTS
 /// rule: INV.CACHE.RETAINED-APPLY-EFFECT-RESULT
 /// rule: INV.SOURCE.RETAINED-APPLY-WRITE-FREE
 #[test]
@@ -746,6 +744,18 @@ fn external_cache_parent_components_publish_without_creating_cancelled_directori
     unica_workspace::actor::cache_authority_contract_tests::external_cache_parent_components_publish_without_creating_cancelled_directories(policies());
 }
 
+/// rule: INV.APP.RETAINED-SOURCE-SELECTION-FINALITY
+#[test]
+fn source_create_accepts_only_the_exact_preview_tree() {
+    unica_workspace::actor::cache_authority_contract_tests::source_create_accepts_only_the_exact_preview_tree(policies());
+}
+
+/// rule: INV.APP.RETAINED-SOURCE-SELECTION-FINALITY
+#[test]
+fn source_create_rejects_changed_inputs_and_competing_plans() {
+    unica_workspace::actor::cache_authority_contract_tests::source_create_rejects_changed_inputs_and_competing_plans(policies());
+}
+
 #[test]
 fn external_cache_route_rejects_links_including_components_cancelled_by_parent() {
     if let Err(skip) = unica_workspace::actor::cache_authority_contract_tests::external_cache_route_rejects_links_including_components_cancelled_by_parent(policies()) {
@@ -858,4 +868,16 @@ fn native_path_identities_do_not_share_actor_state() {
     if let Err(skip) = unica_workspace::actor::index_contract_tests::native_path_identities_do_not_share_actor_state() {
         unica_process::test_support::skip_named_host_capability(skip.capability, skip.reason);
     }
+}
+
+/// rule: INV.APP.RETAINED-SOURCE-SELECTION-FINALITY
+#[test]
+fn apply_selection_presence_markers_bind_identity_but_not_unread_bytes() {
+    unica_workspace::actor::policy_contract_tests::apply_selection_presence_markers_bind_identity_but_not_unread_bytes(policies());
+}
+
+/// rule: INV.CACHE.RETAINED-APPLY-REVISION-ROLLBACK
+#[test]
+fn retained_rollback_cleans_new_directories_without_deleting_foreign_children() {
+    unica_workspace::compile_transaction::nested_rollback_contract_tests::retained_rollback_cleans_new_directories_without_deleting_foreign_children(policies());
 }

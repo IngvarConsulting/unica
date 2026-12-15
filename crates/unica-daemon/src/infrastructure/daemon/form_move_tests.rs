@@ -82,7 +82,7 @@ fn canonical_form_move_composes_tabs_events_and_preserves_atomic_noops() {
             {"op":"attribute.add","args":{"items":[{"name":"Text","type":"String"}]}},
             {"op":"item.add","args":{"items":[{"name":"Existing","type":"Group"}]}},
             {"op":"item.add","args":{"at":format!("{at}.Item.Existing"),"items":[{"name":"Input","type":"InputField","path":"Text"}]}},
-            {"op":"event.bind","args":{"at":format!("{at}.Item.Existing.Item.Input.Event.OnChange"),"values":{"handler":"InputПриИзменении"}}}
+            {"op":"event.bind","args":{"at":format!("{at}.Item.Input.Event.OnChange"),"values":{"handler":"InputПриИзменении"}}}
         ]),
     );
     let form_path = source.join("Documents/Order/Forms/Main/Ext/Form.xml");
@@ -102,20 +102,20 @@ fn canonical_form_move_composes_tabs_events_and_preserves_atomic_noops() {
         serde_json::json!([
             {"op":"item.add","args":{"items":[{"name":"Tabs","type":"Pages"}]}},
             {"op":"item.add","args":{"at":format!("{at}.Item.Tabs"),"items":[{"name":"Primary","type":"Page"},{"name":"Secondary","type":"Page"}]}},
-            {"op":"item.add","args":{"at":format!("{at}.Item.Tabs.Item.Secondary"),"items":[{"name":"Stationary","type":"Group"}]}},
+            {"op":"item.add","args":{"at":format!("{at}.Item.Secondary"),"items":[{"name":"Stationary","type":"Group"}]}},
             {"op":"item.move","args":{"at":format!("{at}.Item.Existing"),"values":{"into":"Primary"}}},
-            {"op":"event.bind","args":{"at":format!("{at}.Item.Tabs.Item.Primary.Item.Existing.Item.Input.Event.StartChoice"),"values":{"handler":"MovedInputChoice"}}}
+            {"op":"event.bind","args":{"at":format!("{at}.Item.Input.Event.StartChoice"),"values":{"handler":"MovedInputChoice"}}}
         ]),
     );
     let old_item = call(
         ToolIdentity::View,
-        serde_json::json!({"at":format!("{at}.Item.Existing")}),
+        serde_json::json!({"at":format!("{at}.Item.Tabs.Item.Primary.Item.Existing")}),
     );
     assert!(
         !old_item.ok,
         "old item path survived publication: {old_item:?}"
     );
-    let moved_item_at = format!("{at}.Item.Tabs.Item.Primary.Item.Existing");
+    let moved_item_at = format!("{at}.Item.Existing");
     let moved_item = call(ToolIdentity::View, serde_json::json!({"at":moved_item_at}));
     assert!(
         moved_item.ok,
@@ -192,7 +192,7 @@ fn canonical_form_move_composes_tabs_events_and_preserves_atomic_noops() {
     let refused = call(
         ToolIdentity::Apply,
         serde_json::json!({"at":at,"ops":[
-            {"op":"item.move","args":{"at":format!("{at}.Item.Tabs.Item.Primary.Item.Existing"),"values":{"into":"Secondary"}}},
+            {"op":"item.move","args":{"at":format!("{at}.Item.Existing"),"values":{"into":"Secondary"}}},
             {"op":"item.move","args":{"at":format!("{at}.Item.Missing"),"values":{"into":"Secondary"}}}
         ]}),
     );
@@ -214,11 +214,11 @@ fn canonical_form_move_composes_tabs_events_and_preserves_atomic_noops() {
     // source bytes when the element already occupies the requested position.
     let no_bom = after.trim_start_matches('\u{feff}');
     std::fs::write(&form_path, no_bom).unwrap();
-    let item_at = "main:Document.Order.Form.Main.Item.Tabs.Item.Primary.Item.Existing";
+    let item_at = "main:Document.Order.Form.Main.Item.Existing";
     let item_view = call(ToolIdentity::View, serde_json::json!({"at":item_at}));
     assert!(item_view.ok, "{item_view:?}");
     for wrong_at in [
-        "main:Document.Order.Form.Main.Item.Existing",
+        "main:Document.Order.Form.Main.Item.Missing",
         "main:Document.Order.Form.Main.Item.Tabs.Item.Secondary.Item.Existing",
     ] {
         let refused = call(
@@ -230,15 +230,17 @@ fn canonical_form_move_composes_tabs_events_and_preserves_atomic_noops() {
         assert!(!refused.ok, "incorrect source path accepted: {refused:?}");
         assert_eq!(std::fs::read(&form_path).unwrap(), no_bom.as_bytes());
     }
-    let stale = call(
+    let stable = call(
         ToolIdentity::Apply,
         serde_json::json!({"at":at,"ops":[
-            {"op":"item.move","args":{"at":format!("{at}.Item.Tabs.Item.Primary.Item.Existing"),"values":{"into":"Secondary"}}},
+            {"op":"item.move","args":{"at":format!("{at}.Item.Existing"),"values":{"into":"Secondary"}}},
             {"op":"item.move","args":{"at":item_at,"values":{"into":"Primary"}}}
         ]}),
     );
-    assert!(!stale.ok, "stale source path accepted: {stale:?}");
-    assert_eq!(stale.at.as_deref(), Some("ops[1].args.at"));
+    assert!(
+        stable.ok,
+        "the same address must work after a staged move: {stable:?}"
+    );
     assert_eq!(std::fs::read(&form_path).unwrap(), no_bom.as_bytes());
     for args in [
         serde_json::json!({"values":{}}),
@@ -254,7 +256,7 @@ fn canonical_form_move_composes_tabs_events_and_preserves_atomic_noops() {
         assert_eq!(std::fs::read(&form_path).unwrap(), no_bom.as_bytes());
     }
     // The root must be requested explicitly. The second move addresses the
-    // new path, proving that each operation observes preceding staged moves.
+    // same address, proving that each operation observes preceding staged moves.
     apply_pair(
         at,
         serde_json::json!([
@@ -286,7 +288,7 @@ fn canonical_form_move_composes_tabs_events_and_preserves_atomic_noops() {
         ToolIdentity::Apply,
         serde_json::json!({"at":at,"ops":[
             {"op":"item.move","args":{"at":item_at,"values":{"into":"Secondary"}}},
-            {"op":"item.move","args":{"at":format!("{at}.Item.Tabs.Item.Secondary.Item.Existing"),"values":{"into":"Primary"}}}
+            {"op":"item.move","args":{"at":format!("{at}.Item.Existing"),"values":{"into":"Primary"}}}
         ]}),
     );
     assert!(restored.ok, "{restored:?}");
@@ -390,8 +392,8 @@ fn column_group_and_its_columns_are_addressable_through_the_wire() {
     std::fs::write(&form_path, &with_columns).unwrap();
 
     let form_at = "main:Document.Order.Form.Main";
-    let first_at = format!("{form_at}.Item.Rows.Item.First");
-    let column_at = format!("{first_at}.Item.Column");
+    let first_at = format!("{form_at}.Item.First");
+    let column_at = format!("{form_at}.Item.Column");
     let first = call(ToolIdentity::View, serde_json::json!({"at":first_at}));
     assert!(first.ok, "ColumnGroup is absent from view: {first:?}");
     assert_eq!(
@@ -439,13 +441,11 @@ fn column_group_and_its_columns_are_addressable_through_the_wire() {
             before
         );
     }
-    let added = call(
-        ToolIdentity::Apply,
-        serde_json::json!({"at":format!("{form_at}.Item.Rows"),"ops":[{"op":"item.add","args":{"items":[
-            {"name":"AddedField","type":"InputField","path":"Объект.Ref","readOnly":true,"after":"First"},
-            {"name":"AddedCheck","type":"CheckBox","path":"Объект.Posted","readOnly":true,"after":"AddedField"}
-        ]}}]}),
-    );
+    let add_items = serde_json::json!({"at":format!("{form_at}.Item.Rows"),"ops":[{"op":"item.add","args":{"items":[
+        {"name":"AddedField","type":"InputField","path":"Объект.Ref","readOnly":true,"after":"First"},
+        {"name":"AddedCheck","type":"CheckBox","path":"Объект.Posted","readOnly":true,"after":"AddedField"}
+    ]}}]});
+    let added = call(ToolIdentity::Apply, add_items.clone());
     assert!(added.ok, "{added:?}");
     assert_eq!(
         unica_workspace::test_support::tree_snapshot(&source),
@@ -456,6 +456,13 @@ fn column_group_and_its_columns_are_addressable_through_the_wire() {
         serde_json::json!({"executionToken":added.data.as_ref().unwrap()["executionToken"]}),
     );
     assert!(published.ok, "{published:?}");
+    let published_tree = unica_workspace::test_support::tree_snapshot(&source);
+    let repeated = call(ToolIdentity::Apply, add_items);
+    assert!(repeated.ok && repeated.changed.is_empty(), "{repeated:?}");
+    assert_eq!(
+        unica_workspace::test_support::tree_snapshot(&source),
+        published_tree
+    );
     let text = std::fs::read_to_string(&form_path).unwrap();
     let document = roxmltree::Document::parse(text.trim_start_matches('\u{feff}')).unwrap();
     let original = roxmltree::Document::parse(with_columns.trim_start_matches('\u{feff}')).unwrap();
@@ -490,7 +497,7 @@ fn column_group_and_its_columns_are_addressable_through_the_wire() {
     assert_eq!(names, ["First", "AddedField", "AddedCheck", "Second"]);
     let added_view = call(
         ToolIdentity::View,
-        serde_json::json!({"at":format!("{form_at}.Item.Rows.Item.AddedField")}),
+        serde_json::json!({"at":format!("{form_at}.Item.AddedField")}),
     );
     assert!(added_view.ok, "{added_view:?}");
 
@@ -510,11 +517,14 @@ fn column_group_and_its_columns_are_addressable_through_the_wire() {
         serde_json::json!({"executionToken":moved.data.as_ref().unwrap()["executionToken"]}),
     );
     assert!(published.ok, "{published:?}");
-    let old = call(ToolIdentity::View, serde_json::json!({"at":column_at}));
-    assert!(!old.ok, "the old column path survived: {old:?}");
-    let new_at = format!("{form_at}.Item.Rows.Item.Second.Item.Column");
+    assert_eq!(column_at, format!("{form_at}.Item.Column"));
+    let new_at = format!("{form_at}.Item.Column");
     let new = call(ToolIdentity::View, serde_json::json!({"at":new_at}));
-    assert!(new.ok, "the new column path is absent: {new:?}");
+    assert!(new.ok, "the column address is absent after move: {new:?}");
+    assert_eq!(
+        new.data.as_ref().unwrap()["props"]["parentAt"],
+        format!("{form_at}.Item.Second")
+    );
     let xml = std::fs::read_to_string(&form_path).unwrap();
     let doc = roxmltree::Document::parse(xml.trim_start_matches('\u{feff}')).unwrap();
     let first = doc

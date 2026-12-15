@@ -19,7 +19,7 @@ import unittest
 from collections.abc import Callable
 from pathlib import Path
 
-from tests.ci.test_release_channel import write_payload
+from tests.ci.test_release_channel import MARKETPLACE, write_payload
 from tests.ci.test_unica_workflow import PUBLISH_WORKFLOW, REPO_ROOT, job, load, step_by_id
 
 # Размер тестов модуля (scripts/ci/python_sizes.py).
@@ -46,11 +46,18 @@ exit 64
 """
 
 
-def write_plugin(root: Path, version: str) -> None:
+def write_plugin(root: Path, version: str, *, dsh: bool = True) -> None:
     for manifest in (".codex-plugin", ".claude-plugin", ".zcode-plugin"):
         path = root / "plugins" / "unica" / manifest / "plugin.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"name": "unica", "version": version}), encoding="utf-8")
+    if dsh:
+        plugin = root / "plugins/unica"
+        package = {"name": "@ingvarconsulting/unica", "version": version, "description": "Unica",
+                   "dsh": {"bundle": {"patch": "./dsh/cordis.patch.yml"}}}
+        (plugin / "package.json").write_text(json.dumps(package), encoding="utf-8")
+        (plugin / "dsh").mkdir()
+        (plugin / "dsh/cordis.patch.yml").write_text("[]\n", encoding="utf-8")
 
 
 class PublishChannelTests(unittest.TestCase):
@@ -78,7 +85,7 @@ class PublishChannelTests(unittest.TestCase):
             "GIT_COMMITTER_EMAIL": "test@example.invalid",
         }
         seed = self.root / "seed"
-        write_plugin(seed, "0.12.3")
+        write_plugin(seed, "0.12.3", dsh=False)
         write_payload(seed, "v0.12.3")
         self.git("init", "-q", "-b", "main", cwd=seed)
         self.git("add", "-A", cwd=seed)
@@ -111,6 +118,19 @@ class PublishChannelTests(unittest.TestCase):
 
     def branches(self) -> set[str]:
         return {line.strip().removeprefix("* ") for line in self.marketplace("branch").splitlines()}
+
+    def assert_dsh_release(self, branch: str, tag: str) -> None:
+        index = self.catalog(branch, "index.json")
+        plugin, = index["plugins"]
+        version, = plugin["versions"]
+        self.assertEqual(index["format"], 1)
+        self.assertEqual(index["title"], "Unica (next)" if branch == "next" else "Unica")
+        self.assertEqual(plugin["name"], "@ingvarconsulting/unica")
+        self.assertEqual(version["version"], tag.removeprefix("v"))
+        commit = self.marketplace("rev-parse", f"candidate-{tag}^{{commit}}").strip()
+        self.assertEqual(version["source"], {"type": "git", "url": MARKETPLACE, "commit": commit,
+                                              "path": "plugins/unica"})
+        self.assertEqual(self.catalog(commit, "plugins/unica/package.json")["version"], version["version"])
 
     def run_step(self, step: tuple[str, str], tag: str, channel: str) -> subprocess.CompletedProcess:
         self.runs += 1
@@ -213,6 +233,7 @@ class PublishChannelTests(unittest.TestCase):
         self.assertEqual(self.served("main"), ("unica", "v0.12.3", "v0.12.3"))
         self.assertEqual(self.served("next"), ("unica-next", "v0.13.0-rc.3", "v0.13.0-rc.3"))
         self.assertEqual(self.plugin_version("next"), "0.13.0-rc.3")
+        self.assert_dsh_release("next", "v0.13.0-rc.3")
         # Канал рождается копией основного, а не пустым: до первого кандидата
         # его подписчики получают действующий стабильный выпуск.
         history = self.marketplace("log", "--format=%s", "next").splitlines()
@@ -227,6 +248,13 @@ class PublishChannelTests(unittest.TestCase):
         self.assertEqual(self.served("next"), ("unica-next", "v0.13.0", "v0.13.0"))
         # next carries the bytes it serves, so its tree passes the same checks as main.
         self.assertEqual(self.plugin_version("next"), "0.13.0")
+        for branch, name in (("main", "unica"), ("next", "unica-next")):
+            with self.subTest(branch=branch):
+                catalog = json.loads(self.marketplace("show", f"{branch}:.zcode-plugin/marketplace.json"))
+                self.assertEqual(catalog["name"], name)
+                self.assertEqual(catalog["plugins"][0]["source"]["ref"], "v0.13.0")
+        self.assert_dsh_release("main", "v0.13.0")
+        self.assert_dsh_release("next", "v0.13.0")
 
     def test_a_stable_release_opens_the_next_channel_when_none_exists(self) -> None:
         """rule: INV.PKG.NEXT-CHANNEL-NOT-OLDER"""
@@ -243,6 +271,8 @@ class PublishChannelTests(unittest.TestCase):
 
         self.assertEqual(self.served("main"), ("unica", "v0.13.1", "v0.13.1"))
         self.assertEqual(self.served("next"), ("unica-next", "v0.14.0-rc.1", "v0.14.0-rc.1"))
+        self.assert_dsh_release("main", "v0.13.1")
+        self.assert_dsh_release("next", "v0.14.0-rc.1")
 
     def test_a_candidate_older_than_a_served_release_is_refused(self) -> None:
         self.release("v0.13.0", "stable")
@@ -304,6 +334,8 @@ class PublishChannelTests(unittest.TestCase):
         # catalog that names it.
         self.assertEqual(self.served("next"), ("unica-next", "v0.13.0-rc.3", "v0.13.0-rc.3"))
         self.assertEqual(self.served("main"), ("unica", "v0.12.3", "v0.12.3"))
+        self.assert_dsh_release("next", "v0.13.0-rc.3")
+        self.assertNotIn("index.json", self.marketplace("ls-tree", "--name-only", "main").splitlines())
         self.assertNotIn("v0.13.0", self.tags())
 
         flag.unlink()
@@ -472,8 +504,12 @@ class PublishChannelTests(unittest.TestCase):
         staging_sha = output.split("staging_sha=", 1)[1].split()[0]
         self.assertEqual(self.marketplace("show", f"{staging_sha}:checks/verify.txt"), "v2")
         self.assertNotIn("checks/retired.txt", self.marketplace("ls-tree", "-r", "--name-only", staging_sha))
+        self.assert_dsh_release("next", "v0.13.0-rc.3")
+        anchored = self.run_step(ANCHOR_STEP, "v0.13.0-rc.4", "next")
+        self.assertEqual(anchored.returncode, 0, anchored.stderr)
         promoted = self.run_step(PROMOTE_STEP, "v0.13.0-rc.4", "next")
         self.assertEqual(promoted.returncode, 0, promoted.stderr)
+        self.assert_dsh_release("next", "v0.13.0-rc.4")
 
         # A stable release stages on main only, so promote alone brings next along.
         self.change_main("update checks again", checks("v3", retired=True))

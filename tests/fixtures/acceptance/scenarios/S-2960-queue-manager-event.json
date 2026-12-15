@@ -1,0 +1,77 @@
+{
+  "id": "S-2960-queue-manager-event",
+  "issue": 2960,
+  "area": "Модули и события",
+  "task": "Посмотреть событие менеджера очереди в наборе формата 2.22: событие показано с обработчиком и подписью своей линии, и его можно реализовать.",
+  "workspace": "tests/fixtures/acceptance/workspace-all-kinds",
+  "formats": [
+    "2.22"
+  ],
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Queue.Probe.Module.Manager.Event"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "Event"
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Queue.Probe.Module.Manager.Event.MessageProcessing"
+        }
+      ],
+      "captures": {
+        "event": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.event"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "Event"
+        },
+        {
+          "pointer": "/data/title",
+          "eq": "MessageProcessing"
+        },
+        {
+          "pointer": "/data/props/state",
+          "eq": "available"
+        },
+        {
+          "pointer": "/data/props/signature",
+          "eq": "Процедура ОбработкаСообщений(Сообщения, Отказ, ДополнительнаяИнформация)"
+        },
+        {
+          "pointer": "/data/can/0/op",
+          "eq": "event.implement"
+        }
+      ]
+    }
+  ],
+  "journey": {
+    "client": "agent",
+    "request": "Какую процедуру создать для обработки сообщений очереди Probe и можно ли её добавить?",
+    "outcome": "Событие доступно для реализации. Обработчику передаются Сообщения, Отказ и ДополнительнаяИнформация.",
+    "last": 2
+  }
+}

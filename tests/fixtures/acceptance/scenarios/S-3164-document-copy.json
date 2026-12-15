@@ -1,0 +1,392 @@
+{
+  "id": "S-3164-document-copy",
+  "issue": 3164,
+  "area": "Создание и удаление объектов",
+  "task": "Скопировать зарегистрированный документ Orders под именем OrdersCopy. Прочитать контракт коллекции и оба документа, проверить отказ при незарегистрированном источнике и занятом имени, публикацию регистрации и модулей по токену, внутреннюю и внешнюю ссылки.",
+  "workspace": "tests/fixtures/acceptance/workspace-all-kinds",
+  "formats": [
+    "2.22"
+  ],
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/can",
+          "contains": {
+            "op": "object.copy",
+            "args": "values"
+          }
+        }
+      ],
+      "captures": {
+        "configuration": {
+          "file": "src/Configuration.xml",
+          "kind": "sha256"
+        },
+        "original": {
+          "file": "src/Documents/Orders.xml",
+          "kind": "sha256"
+        },
+        "external": {
+          "file": "src/Documents/Приход.xml",
+          "kind": "sha256"
+        },
+        "Other": {
+          "file": "src/Documents/Orders/Commands/Other/Ext/CommandModule.bsl",
+          "kind": "sha256"
+        },
+        "Probe": {
+          "file": "src/Documents/Orders/Commands/Probe/Ext/CommandModule.bsl",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Can.object.copy"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/op",
+          "eq": "object.copy"
+        },
+        {
+          "pointer": "/data/props/contract/argsSchema/required",
+          "eq": [
+            "values"
+          ]
+        },
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/additionalProperties",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/required",
+          "sameItems": [
+            "from",
+            "name"
+          ]
+        },
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/from/type",
+          "eq": "string"
+        },
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/name/type",
+          "eq": "string"
+        },
+        {
+          "pointer": "/data/props/contract/exampleArgs",
+          "eq": {
+            "values": {
+              "from": "main:Document.Source",
+              "name": "Copy"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Document",
+        "ops": [
+          {
+            "op": "object.copy",
+            "args": {
+              "values": {
+                "from": "main:Document.MissingDocument",
+                "name": "OrdersCopy"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "not_found: the configuration does not register Document.MissingDocument",
+      "fileAssertions": [
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.configuration"
+        },
+        {
+          "path": "src/Documents/Orders.xml",
+          "kind": "sha256",
+          "eq": "$capture.original"
+        },
+        {
+          "path": "src/Documents/OrdersCopy.xml",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "src/Documents/OrdersCopy",
+          "kind": "exists",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Document",
+        "ops": [
+          {
+            "op": "object.copy",
+            "args": {
+              "values": {
+                "from": "main:Document.Orders",
+                "name": "oRDers"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "invalid_state: the name or path for Document.oRDers is already occupied",
+      "fileAssertions": [
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.configuration"
+        },
+        {
+          "path": "src/Documents/Orders.xml",
+          "kind": "sha256",
+          "eq": "$capture.original"
+        },
+        {
+          "path": "src/Documents/OrdersCopy.xml",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "src/Documents/OrdersCopy",
+          "kind": "exists",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Document",
+        "ops": [
+          {
+            "op": "object.copy",
+            "args": {
+              "values": {
+                "from": "main:Document.Orders",
+                "name": "OrdersCopy"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "awaitTask": true,
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.configuration"
+        },
+        {
+          "path": "src/Documents/Orders.xml",
+          "kind": "sha256",
+          "eq": "$capture.original"
+        },
+        {
+          "path": "src/Documents/OrdersCopy.xml",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "src/Documents/OrdersCopy",
+          "kind": "exists",
+          "eq": false
+        }
+      ],
+      "captures": {
+        "copyPlan": {
+          "pointer": "/data/executionToken"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.copyPlan"
+      },
+      "expect": [
+        "ok"
+      ],
+      "awaitTask": true,
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Documents/Orders.xml",
+          "kind": "sha256",
+          "eq": "$capture.original"
+        },
+        {
+          "path": "src/Documents/Приход.xml",
+          "kind": "sha256",
+          "eq": "$capture.external"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "xml",
+          "select": "./{*}Configuration/{*}ChildObjects/{*}Document",
+          "eq": [
+            "Приход",
+            "Orders",
+            "OrdersCopy"
+          ]
+        },
+        {
+          "path": "src/Documents/OrdersCopy.xml",
+          "kind": "xml",
+          "select": "./{*}Document/{*}Properties/{*}Name",
+          "eq": [
+            "OrdersCopy"
+          ]
+        },
+        {
+          "path": "src/Documents/OrdersCopy.xml",
+          "kind": "xml",
+          "select": "./{*}Document/{*}ChildObjects/{*}Attribute/{*}Properties/{*}Name",
+          "eq": [
+            "Status"
+          ]
+        },
+        {
+          "path": "src/Documents/OrdersCopy.xml",
+          "kind": "xml",
+          "select": "./{*}Document/{*}ChildObjects/{*}Command/{*}Properties/{*}Name",
+          "eq": [
+            "Probe",
+            "Other"
+          ]
+        },
+        {
+          "path": "src/Documents/OrdersCopy.xml",
+          "kind": "xml",
+          "select": "./{*}Document/{*}Properties/{*}InputByString/{*}Field",
+          "eq": [
+            "Document.OrdersCopy.StandardAttribute.Number"
+          ]
+        },
+        {
+          "path": "src/Documents/OrdersCopy.xml",
+          "kind": "xml",
+          "select": "./{*}Document/{*}Properties/{*}RegisterRecords/{*}Item",
+          "eq": [
+            "AccumulationRegister.Остатки"
+          ]
+        },
+        {
+          "path": "src/Documents/OrdersCopy.xml",
+          "kind": "xml",
+          "select": "./{*}Document/{*}InternalInfo/{*}GeneratedType/{*}TypeId",
+          "notEq": {
+            "$reference": {
+              "path": "src/Documents/Orders.xml",
+              "select": "./{*}Document/{*}InternalInfo/{*}GeneratedType/{*}TypeId"
+            }
+          }
+        },
+        {
+          "path": "src/Documents/OrdersCopy.xml",
+          "kind": "xml",
+          "select": "./{*}Document/{*}InternalInfo/{*}GeneratedType/{*}ValueId",
+          "notEq": {
+            "$reference": {
+              "path": "src/Documents/Orders.xml",
+              "select": "./{*}Document/{*}InternalInfo/{*}GeneratedType/{*}ValueId"
+            }
+          }
+        },
+        {
+          "path": "src/Documents/Orders/Commands/Other/Ext/CommandModule.bsl",
+          "kind": "sha256",
+          "eq": "$capture.Other"
+        },
+        {
+          "path": "src/Documents/Orders/Commands/Probe/Ext/CommandModule.bsl",
+          "kind": "sha256",
+          "eq": "$capture.Probe"
+        },
+        {
+          "path": "src/Documents/OrdersCopy/Commands/Other/Ext/CommandModule.bsl",
+          "kind": "sha256",
+          "eq": "$capture.Other"
+        },
+        {
+          "path": "src/Documents/OrdersCopy/Commands/Probe/Ext/CommandModule.bsl",
+          "kind": "sha256",
+          "eq": "$capture.Probe"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.Orders"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Document.Orders"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.OrdersCopy"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Document.OrdersCopy"
+        }
+      ]
+    }
+  ]
+}

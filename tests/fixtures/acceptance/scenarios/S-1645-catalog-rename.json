@@ -1,0 +1,124 @@
+{
+  "id": "S-1645-catalog-rename",
+  "issue": 1645,
+  "area": "Изменение объектов",
+  "task": "Переименовать справочник с сохранением UUID и исправлением точной ссылки в реквизите документа.",
+  "workspace": "tests/fixtures/acceptance/workspace-metadata-members",
+  "wire": [
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Configuration",
+        "ops": [
+          {"op": "object.create", "args": {"values": {"kind": "Catalog", "name": "СтарыйСклад"}}},
+          {"op": "object.create", "args": {"values": {"kind": "Catalog", "name": "СтарыйСкладскойУчасток"}}},
+          {"op": "object.create", "args": {"values": {"kind": "Document", "name": "Orders"}}},
+          {"op": "attribute.add", "args": {
+            "at": "main:Document.Orders",
+            "items": [
+              {"name": "Warehouse", "type": {"variants": [{"kind": "reference", "metadataPath": "Catalog.СтарыйСклад"}]}},
+              {"name": "WarehouseArea", "type": {"variants": [{"kind": "reference", "metadataPath": "Catalog.СтарыйСкладскойУчасток"}]}}
+            ]
+          }}
+        ]
+      },
+      "expect": ["ok"],
+      "awaitTask": true,
+      "captures": {
+        "setup": {"pointer": "/data/executionToken"}
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"executionToken": "$capture.setup"},
+      "expect": ["ok"],
+      "awaitTask": true,
+      "captures": {
+        "configuration": {"file": "src/Configuration.xml", "kind": "sha256"},
+        "catalog": {"file": "src/Catalogs/СтарыйСклад.xml", "kind": "sha256"},
+        "document": {"file": "src/Documents/Orders.xml", "kind": "sha256"},
+        "typeId": {
+          "file": "src/Catalogs/СтарыйСклад.xml", "kind": "xml",
+          "select": ".//{http://v8.1c.ru/8.3/xcf/readable}GeneratedType[@name='CatalogRef.СтарыйСклад']/{http://v8.1c.ru/8.3/xcf/readable}TypeId"
+        },
+        "valueId": {
+          "file": "src/Catalogs/СтарыйСклад.xml", "kind": "xml",
+          "select": ".//{http://v8.1c.ru/8.3/xcf/readable}GeneratedType[@name='CatalogRef.СтарыйСклад']/{http://v8.1c.ru/8.3/xcf/readable}ValueId"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at": "main:Catalog.СтарыйСклад.Can.object.rename"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/props/op", "eq": "object.rename"}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Catalog.СтарыйСклад",
+        "ops": [
+          {"op": "object.rename", "args": {"values": {"newName": "НовыйСклад"}}}
+        ]
+      },
+      "expect": ["ok"],
+      "awaitTask": true,
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "preview"}
+      ],
+      "fileAssertions": [
+        {"path": "src/Configuration.xml", "kind": "sha256", "eq": "$capture.configuration"},
+        {"path": "src/Catalogs/СтарыйСклад.xml", "kind": "sha256", "eq": "$capture.catalog"},
+        {"path": "src/Documents/Orders.xml", "kind": "sha256", "eq": "$capture.document"},
+        {"path": "src/Catalogs/НовыйСклад.xml", "kind": "exists", "eq": false}
+      ],
+      "captures": {
+        "renamePlan": {"pointer": "/data/executionToken"}
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"executionToken": "$capture.renamePlan"},
+      "expect": ["ok"],
+      "awaitTask": true,
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "published"},
+        {"pointer": "/changed/0/at", "eq": "main:Catalog.НовыйСклад"}
+      ],
+      "fileAssertions": [
+        {"path": "src/Catalogs/СтарыйСклад", "kind": "exists", "eq": false},
+        {"path": "src/Catalogs/СтарыйСклад.xml", "kind": "exists", "eq": false},
+        {
+          "path": "src/Configuration.xml", "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Configuration/{http://v8.1c.ru/8.3/MDClasses}ChildObjects/{http://v8.1c.ru/8.3/MDClasses}Catalog",
+          "sameItems": ["Items", "НовыйСклад", "СтарыйСкладскойУчасток"]
+        },
+        {
+          "path": "src/Catalogs/НовыйСклад.xml", "kind": "xml",
+          "select": ".//{http://v8.1c.ru/8.3/xcf/readable}GeneratedType[@name='CatalogRef.НовыйСклад']/{http://v8.1c.ru/8.3/xcf/readable}TypeId",
+          "eq": "$capture.typeId"
+        },
+        {
+          "path": "src/Catalogs/НовыйСклад.xml", "kind": "xml",
+          "select": ".//{http://v8.1c.ru/8.3/xcf/readable}GeneratedType[@name='CatalogRef.НовыйСклад']/{http://v8.1c.ru/8.3/xcf/readable}ValueId",
+          "eq": "$capture.valueId"
+        },
+        {
+          "path": "src/Documents/Orders.xml", "kind": "xml",
+          "select": ".//{http://v8.1c.ru/8.3/MDClasses}Attribute/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Type/{http://v8.1c.ru/8.1/data/core}Type",
+          "sameItems": ["cfg:CatalogRef.НовыйСклад", "cfg:CatalogRef.СтарыйСкладскойУчасток"]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at": "main:Catalog.НовыйСклад"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "main:Catalog.НовыйСклад"}
+      ]
+    }
+  ]
+}

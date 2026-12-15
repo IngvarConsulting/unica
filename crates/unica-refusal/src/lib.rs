@@ -50,6 +50,8 @@ impl std::fmt::Display for Outcome {
 pub enum RefusalCode {
     /// `concurrent_change`
     ConcurrentChange,
+    /// `conflict`
+    Conflict,
     /// `source_selection_changed`
     SourceSelectionChanged,
     /// `deadline_exceeded`
@@ -139,6 +141,7 @@ impl RefusalCode {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ConcurrentChange => "concurrent_change",
+            Self::Conflict => "conflict",
             Self::SourceSelectionChanged => "source_selection_changed",
             Self::DeadlineExceeded => "deadline_exceeded",
             Self::TaskTransportFailed => "task_transport_failed",
@@ -195,6 +198,7 @@ impl RefusalCode {
     pub const fn outcome(self) -> Outcome {
         match self {
             Self::ConcurrentChange => Outcome::RetryAsIs,
+            Self::Conflict => Outcome::FixCall,
             Self::SourceSelectionChanged => Outcome::RetryAsIs,
             Self::DeadlineExceeded => Outcome::RetryAsIs,
             Self::TaskTransportFailed => Outcome::RetryAsIs,
@@ -247,8 +251,9 @@ impl RefusalCode {
     }
 
     /// Весь словарь — для проверок полноты и порождения ведомостей.
-    pub const ALL: [Self; 42] = [
+    pub const ALL: [Self; 43] = [
         Self::ConcurrentChange,
+        Self::Conflict,
         Self::SourceSelectionChanged,
         Self::DeadlineExceeded,
         Self::TaskTransportFailed,
@@ -342,6 +347,8 @@ pub enum RefusalDetail {
     /// Точка входа, к которой обращается поставщик, не ответила или назвалась
     /// чужим ключом.
     EndpointUnreachable,
+    /// Точка входа ответила, но не подтвердила связь с выбранной ИБ.
+    EndpointTargetUnverified,
     /// Демон занят: очередь, ёмкость рабочего пространства или владельца.
     BackendBusy,
     /// Демон несовместим: протокол, ядро, права.
@@ -364,6 +371,7 @@ impl RefusalDetail {
             Self::CachePoisoned => "cache_poisoned",
             Self::CredentialsRejected => "credentials_rejected",
             Self::EndpointUnreachable => "endpoint_unreachable",
+            Self::EndpointTargetUnverified => "endpoint_target_unverified",
             Self::BackendBusy => "backend_busy",
             Self::BackendIncompatible => "backend_incompatible",
             Self::BackendBroken => "backend_broken",
@@ -381,7 +389,8 @@ impl RefusalDetail {
             | Self::WrongSourceKind
             | Self::CachePoisoned
             | Self::CredentialsRejected
-            | Self::EndpointUnreachable => RefusalCode::ProviderUnavailable,
+            | Self::EndpointUnreachable
+            | Self::EndpointTargetUnverified => RefusalCode::ProviderUnavailable,
             Self::BackendBusy | Self::BackendIncompatible | Self::BackendBroken => {
                 RefusalCode::TaskBackendFailed
             }
@@ -396,7 +405,9 @@ impl RefusalDetail {
             Self::ProviderAbsent | Self::BackendIncompatible => Outcome::NeedsHuman,
             // Настройку подключения правит человек: ни повтор, ни правка
             // аргументов вызова её не меняют.
-            Self::CredentialsRejected | Self::EndpointUnreachable => Outcome::NeedsHuman,
+            Self::CredentialsRejected
+            | Self::EndpointUnreachable
+            | Self::EndpointTargetUnverified => Outcome::NeedsHuman,
             Self::DeliveryInProgress | Self::DependencyPending => Outcome::RetryAsIs,
             Self::WrongSourceKind => Outcome::FixCall,
             Self::BackendBusy => Outcome::RetryAsIs,
@@ -411,7 +422,7 @@ impl RefusalDetail {
     }
 
     /// Все уточнения — для проверок полноты.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::SourceUnreadable,
         Self::SourceTemporarilyUnavailable,
         Self::ProviderAbsent,
@@ -421,6 +432,7 @@ impl RefusalDetail {
         Self::CachePoisoned,
         Self::CredentialsRejected,
         Self::EndpointUnreachable,
+        Self::EndpointTargetUnverified,
         Self::BackendBusy,
         Self::BackendIncompatible,
         Self::BackendBroken,

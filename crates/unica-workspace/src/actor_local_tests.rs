@@ -3,6 +3,200 @@ use super::*;
 use std::sync::mpsc;
 use std::thread;
 
+/// rule: INV.WIRE.APPLY-REQUIRES-THE-FENCE
+#[test]
+fn completed_creation_receipt_crosses_only_its_own_live_source_profile() {
+    let (_workspace, _registry, _actor, _receipt) = verified_creation_receipt();
+}
+
+fn verified_creation_receipt() -> (
+    tempfile::TempDir,
+    WorkspaceActorRegistry<()>,
+    Arc<WorkspaceActor>,
+    SavedSourceCreationReceipt,
+) {
+    let registry = WorkspaceActorRegistry::<()>::default();
+    let original = tempfile::tempdir().unwrap();
+    let sibling = tempfile::tempdir().unwrap();
+    let source = original.path().join("src");
+    let other = original.path().join("other");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    std::fs::create_dir(sibling.path().join("src")).unwrap();
+    let initial_profile = SourceProfile::platform_xml_8_3_27_format_2_20();
+    let published_profile = SourceProfile::platform_xml_for_export_format("2.22").unwrap();
+    let get = |root: &Path, name, path: &Path, provider, profile| {
+        registry
+            .get_or_create(
+                &context(root),
+                [WorkspaceSourceSetInput::new(
+                    name,
+                    path,
+                    SourceSetKind::Extension,
+                    SourceFormat::PlatformXml,
+                    profile,
+                )],
+                provider,
+            )
+            .unwrap()
+    };
+    let old = get(
+        original.path(),
+        "Delivery",
+        &source,
+        "product",
+        initial_profile,
+    );
+    let new = get(
+        original.path(),
+        "Delivery",
+        &source,
+        "product",
+        published_profile,
+    );
+    let target = old.source_roots.iter().next().unwrap();
+    let scope = || CreatedSourceReceiptScope {
+        workspace: RetainedDirectoryCapability::open(old.identity.workspace_root())
+            .unwrap()
+            .identity(),
+        source_root: target.1.identity(),
+        source: target.0.clone(),
+    };
+    let entry = |state, creation_scope| {
+        Arc::new(SavedApplyPlan {
+            diff_layout: std::sync::OnceLock::new(),
+            execution_lane: DeadlineLock::fail_closed("saved apply execution lane is poisoned"),
+            state: Mutex::new(state),
+            creation_scope,
+        })
+    };
+    let receipt = DomainResult::success("published");
+    let insert = |token: &str, state, scope| {
+        old.saved_apply_plans
+            .lock()
+            .unwrap()
+            .entries
+            .insert(token.to_owned(), entry(state, scope));
+    };
+    insert(
+        "published",
+        SavedApplyState::Completed(SavedApplyOutcome {
+            result: receipt.clone(),
+            authority: FactualOutcomeAuthority::CommittedWorkspaceApply,
+        }),
+        Some(scope()),
+    );
+    insert(
+        "ordinary",
+        SavedApplyState::Completed(SavedApplyOutcome {
+            result: receipt,
+            authority: FactualOutcomeAuthority::CommittedWorkspaceApply,
+        }),
+        None,
+    );
+    insert("running", SavedApplyState::Running, Some(scope()));
+
+    let proof = registry.source_creation_receipt(&new, "published").unwrap();
+    let alive = CancellationToken::new();
+    let deadline = ProviderDeadline::no_deadline();
+    let replay = proof.replay(deadline, &alive).unwrap();
+    assert!(replay.ok);
+    assert_eq!(replay.summary, "published");
+    for unrelated in [
+        get(
+            sibling.path(),
+            "Delivery",
+            &sibling.path().join("src"),
+            "product",
+            published_profile,
+        ),
+        get(
+            original.path(),
+            "Delivery",
+            &source,
+            "other-provider",
+            published_profile,
+        ),
+        get(
+            original.path(),
+            "Different",
+            &source,
+            "product",
+            published_profile,
+        ),
+        get(
+            original.path(),
+            "Delivery",
+            &other,
+            "product",
+            published_profile,
+        ),
+    ] {
+        assert!(registry
+            .source_creation_receipt(&unrelated, "published")
+            .is_none());
+    }
+    for absent in ["missing", "ordinary"] {
+        assert!(registry.source_creation_receipt(&new, absent).is_none());
+    }
+    let running = registry.source_creation_receipt(&new, "running").unwrap();
+    assert!(matches!(
+        running.replay(deadline, &alive),
+        Err(SavedApplyExecutionError::Unavailable(_))
+    ));
+    let lane = running.entry.execution_lane.hold_for_test();
+    let (waiting, entered) = mpsc::channel();
+    let reader = running.clone();
+    let thread = thread::spawn(move || {
+        crate::deadline_lock::set_before_wait_hook_for_test(move || waiting.send(()).unwrap());
+        reader.replay(
+            ProviderDeadline::from_budget(Duration::from_secs(10)),
+            &CancellationToken::new(),
+        )
+    });
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    *running.entry.state.lock().unwrap() = SavedApplyState::Completed(SavedApplyOutcome {
+        result: DomainResult::success("completed after replay started"),
+        authority: FactualOutcomeAuthority::CommittedWorkspaceApply,
+    });
+    drop(lane);
+    assert_eq!(
+        thread.join().unwrap().unwrap().summary,
+        "completed after replay started"
+    );
+    assert_eq!(std::fs::read_dir(&source).unwrap().count(), 0);
+    (original, registry, new, proof)
+}
+
+/// rule: INV.WIRE.APPLY-REQUIRES-THE-FENCE
+#[test]
+fn completed_creation_receipt_refuses_a_replaced_destination() {
+    use crate::platform::testing::{
+        attempt_retained_directory_replacement_for_test, RetainedDirectoryReplacementOutcome,
+    };
+    use unica_process::test_support::{skip_without_host_capability, HostCapability};
+
+    let (original, registry, new, proof) = verified_creation_receipt();
+    let source = original.path().join("src");
+    let displaced = original.path().join("displaced");
+    if attempt_retained_directory_replacement_for_test(&source, &displaced).unwrap()
+        == RetainedDirectoryReplacementOutcome::PreventedByRetainedHandle
+    {
+        skip_without_host_capability(
+            HostCapability::RenameUnderOpenHandle,
+            "replaying a receipt after replacement requires renaming the retained destination",
+        );
+        return;
+    }
+    std::fs::create_dir(&source).unwrap();
+    assert!(
+        matches!(proof.replay(ProviderDeadline::no_deadline(), &CancellationToken::new()), Err(SavedApplyExecutionError::Publication(error)) if error.kind() == ApplyPublicationErrorKind::ContainmentIdentity)
+    );
+    assert!(registry
+        .source_creation_receipt(&new, "published")
+        .is_none());
+}
+
 /// rule: INV.APP.DAEMON-ACTOR-CAPACITY
 #[test]
 fn replaced_named_root_outweighs_unavailable_root_in_any_iteration_order() {
@@ -753,6 +947,97 @@ fn an_open_editor_buffer_keeps_its_idle_actor() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// Stores a finished plan the way an executed preview leaves it, at the
+/// retention clock's present.
+fn save_completed_plan(actor: &WorkspaceActor<(), ()>) -> String {
+    let token = uuid::Uuid::new_v4().to_string();
+    let mut plans = actor.saved_apply_plans.lock().unwrap();
+    plans.last_saved = Some(actor_retention_now());
+    plans.entries.insert(
+        token.clone(),
+        Arc::new(SavedApplyPlan {
+            diff_layout: std::sync::OnceLock::new(),
+            execution_lane: DeadlineLock::fail_closed("saved apply execution lane is poisoned"),
+            state: Mutex::new(SavedApplyState::Completed(SavedApplyOutcome {
+                result: DomainResult::success("applied"),
+                authority: FactualOutcomeAuthority::Cancellable,
+            })),
+            creation_scope: None,
+        }),
+    );
+    token
+}
+
+/// rule: INV.RUNTIME.DAEMON-ACTIVE-OWNERS
+#[test]
+fn a_saved_plan_keeps_its_idle_actor_only_for_the_plan_term() {
+    let root = temp_root("saved-plan-term");
+    let source = root.join("src");
+    std::fs::create_dir_all(&source).unwrap();
+    let registry = idle_registry_for_test(Duration::ZERO);
+    let admit = |at: Instant| {
+        super::with_actor_retention_time_for_test(at, || {
+            registry
+                .get_or_create(&context(&root), [source_input("main", &source)], "p")
+                .unwrap()
+        })
+    };
+    let at = |at: Instant, check: &dyn Fn()| super::with_actor_retention_time_for_test(at, check);
+    let saved_at = Instant::now();
+    let actor = admit(saved_at);
+    let token = super::with_actor_retention_time_for_test(saved_at, || save_completed_plan(&actor));
+    let weak = Arc::downgrade(&actor);
+    drop(actor);
+
+    let last_moment = saved_at + SAVED_APPLY_PLAN_TERM - Duration::from_millis(1);
+    at(last_moment, &|| {
+        assert!(
+            registry.has_retained_work(),
+            "a plan within its term holds the listener"
+        );
+        registry.evict_idle_warm_actors().unwrap();
+    });
+    assert!(
+        weak.upgrade().is_some(),
+        "a plan within its term keeps its actor"
+    );
+
+    // A later admission of the workspace restarts the term.
+    let readmitted_at = saved_at + SAVED_APPLY_PLAN_TERM / 2;
+    drop(admit(readmitted_at));
+    at(last_moment + SAVED_APPLY_PLAN_TERM / 2, &|| {
+        assert!(
+            registry.has_retained_work(),
+            "the term runs from the latest admission"
+        );
+    });
+
+    let expired = readmitted_at + SAVED_APPLY_PLAN_TERM;
+    at(expired, &|| {
+        assert!(
+            !registry.has_retained_work(),
+            "a plan past its term must not hold the listener"
+        );
+        registry.evict_idle_warm_actors().unwrap();
+    });
+    assert!(
+        weak.upgrade().is_none(),
+        "a plan past its term leaves with its actor"
+    );
+    let fresh = admit(expired);
+    assert!(
+        !fresh
+            .saved_apply_plans
+            .lock()
+            .unwrap()
+            .entries
+            .contains_key(&token),
+        "the token of an expired plan must not reach a later actor"
+    );
+    drop(fresh);
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[test]
 fn daemon_actor_registry_admits_live_identities_and_releases_only_unowned_actors() {
     let parent = temp_root("live-admissions");
@@ -896,4 +1181,156 @@ pub(crate) fn apply_publication_result_exposes_the_effect_receipt_accessor() {
     let _total_effects_accessor: for<'a> fn(
         &'a super::ApplyPublicationResult,
     ) -> &'a ApplyEffectReceipt = super::ApplyPublicationResult::effects;
+}
+
+/// rule: INV.RUNTIME.SOURCE-SET-WRITE-EXCLUSION
+#[test]
+fn actors_of_one_workspace_root_share_the_lane_a_runtime_writer_takes_before_them() {
+    let root = temp_root("source-write-lane-shared");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("ext")).unwrap();
+    let other = temp_root("source-write-lane-other");
+    std::fs::create_dir_all(other.join("src")).unwrap();
+    let registry = WorkspaceActorRegistry::<()>::default();
+
+    // A runtime writer may take the lane before any actor of the root exists.
+    let writer = registry.source_write_lane(&root).unwrap();
+    let main = registry
+        .get_or_create(
+            &context(&root),
+            [source_input("main", root.join("src"))],
+            "p",
+        )
+        .unwrap();
+    let extension = registry
+        .get_or_create(
+            &context(&root),
+            [source_input("ext", root.join("ext"))],
+            "p",
+        )
+        .unwrap();
+    let foreign = registry
+        .get_or_create(
+            &context(&other),
+            [source_input("main", other.join("src"))],
+            "p",
+        )
+        .unwrap();
+
+    assert!(Arc::ptr_eq(&writer.lane, &main.mutation_lane));
+    assert!(Arc::ptr_eq(&writer.lane, &extension.mutation_lane));
+    assert!(!Arc::ptr_eq(&writer.lane, &foreign.mutation_lane));
+    assert!(writer.same_lane(&registry.source_write_lane(&root).unwrap()));
+    assert!(!writer.same_lane(&registry.source_write_lane(&other).unwrap()));
+
+    drop((main, extension, foreign));
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(other);
+}
+
+/// rule: INV.RUNTIME.SOURCE-SET-WRITE-EXCLUSION
+#[test]
+fn a_runtime_writer_waits_for_an_actor_publication_and_reports_deadline_or_cancellation() {
+    let root = temp_root("source-write-lane-wait");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    let registry = WorkspaceActorRegistry::<()>::default();
+    let actor = registry
+        .get_or_create(
+            &context(&root),
+            [source_input("main", root.join("src"))],
+            "p",
+        )
+        .unwrap();
+    let writer = registry.source_write_lane(&root).unwrap();
+
+    let publication = actor.hold_mutation_lane_for_test();
+    let ran = std::cell::Cell::new(false);
+    let deadline = writer
+        .hold(
+            ProviderDeadline::from_budget(Duration::from_millis(40)),
+            &CancellationToken::new(),
+            || ran.set(true),
+        )
+        .unwrap_err();
+    assert!(!deadline.is_cancelled());
+    let cancellation = CancellationToken::new();
+    cancellation.cancel();
+    let cancelled = writer
+        .hold(ProviderDeadline::no_deadline(), &cancellation, || {
+            ran.set(true)
+        })
+        .unwrap_err();
+    assert!(cancelled.is_cancelled());
+    assert!(
+        !ran.get(),
+        "the writer ran while an actor publication held the lane"
+    );
+
+    let (released, waiting) = mpsc::channel();
+    let waiter = {
+        let writer = writer.clone();
+        thread::spawn(move || {
+            writer
+                .hold(
+                    ProviderDeadline::no_deadline(),
+                    &CancellationToken::new(),
+                    || released.send(()).unwrap(),
+                )
+                .unwrap()
+        })
+    };
+    assert!(waiting.recv_timeout(Duration::from_millis(100)).is_err());
+    drop(publication);
+    waiting.recv_timeout(Duration::from_secs(10)).unwrap();
+    waiter.join().unwrap();
+
+    // While the writer holds the lane, an actor publication cannot start.
+    writer
+        .hold(
+            ProviderDeadline::no_deadline(),
+            &CancellationToken::new(),
+            || {
+                assert!(actor.mutation_lane.is_held_for_test());
+            },
+        )
+        .unwrap();
+    drop(actor);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// rule: INV.RUNTIME.SOURCE-SET-WRITE-EXCLUSION
+#[test]
+fn a_panicking_runtime_writer_releases_the_lane_without_poisoning_the_actor() {
+    let root = temp_root("source-write-lane-panic");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    let registry = WorkspaceActorRegistry::<()>::default();
+    let actor = registry
+        .get_or_create(
+            &context(&root),
+            [source_input("main", root.join("src"))],
+            "p",
+        )
+        .unwrap();
+    let writer = registry.source_write_lane(&root).unwrap();
+
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        writer.hold(
+            ProviderDeadline::no_deadline(),
+            &CancellationToken::new(),
+            || panic!("runner adapter failed"),
+        )
+    }));
+    assert!(panicked.is_err());
+
+    let _publication = actor
+        .mutation_lane
+        .acquire_before(
+            ProviderDeadline::from_budget(Duration::from_secs(5)),
+            &CancellationToken::new(),
+            "publication after a runtime writer panic",
+        )
+        .expect("the lane stays usable for actor publications");
+    drop(_publication);
+    drop(actor);
+    let _ = std::fs::remove_dir_all(root);
 }

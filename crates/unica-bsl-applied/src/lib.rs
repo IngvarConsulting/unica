@@ -190,8 +190,13 @@ fn property(name: &str, types: Vec<TypeRef>, read_only: bool) -> Property {
     Property {
         ru: name.to_string(),
         en: name.to_string(),
+        description: None,
         types,
-        read_only,
+        access: Some(if read_only {
+            unica_bsl_types::PropertyAccess::ReadOnly
+        } else {
+            unica_bsl_types::PropertyAccess::ReadWrite
+        }),
         contexts: Vec::new(),
     }
 }
@@ -384,6 +389,13 @@ impl Builder<'_> {
                     .map(|(_, texts)| self.resolve_all(texts))
                     .unwrap_or_default(),
                 default: param.default.clone(),
+                description_ru: documented
+                    .parameter_descriptions
+                    .iter()
+                    .find(|(name, _)| name.to_lowercase() == param.name.to_lowercase())
+                    .map(|(_, description)| description.clone())
+                    .unwrap_or_default(),
+                description_en: String::new(),
             })
             .collect();
         let returns = if facts.function {
@@ -395,6 +407,7 @@ impl Builder<'_> {
             method: Method {
                 ru: facts.name.clone(),
                 en: facts.name.clone(),
+                description: None,
                 variants: vec![Signature {
                     name: String::new(),
                     params,

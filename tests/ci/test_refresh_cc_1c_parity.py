@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -38,6 +37,7 @@ class RefreshFixture:
         baseline_scope: str | None = None,
         validation_owner: str | None = None,
         validation_donor_skill: str | None = None,
+        checkout_crlf: bool = False,
     ) -> None:
         self.repo_root = root / "unica"
         self.upstream = self.repo_root / ".build" / "skill-upstreams" / "cc-1c-skills"
@@ -70,6 +70,13 @@ class RefreshFixture:
         self._git("config", "user.name", "CI")
         self._write_upstream_case("print('v1')\n")
         self.initial_commit = self.commit("initial")
+        if checkout_crlf:
+            donor_script = (
+                f".claude/skills/{self.donor_skill}/scripts/{self.donor_skill}.py"
+            )
+            self._git("config", "--local", "core.autocrlf", "true")
+            (self.upstream / donor_script).unlink()
+            self._git("checkout-index", "--", donor_script)
         self._write_accepted_snapshot(self.initial_commit)
 
     def _git(self, *arguments: str) -> str:
@@ -156,22 +163,24 @@ class RefreshFixture:
         return self.commit("symlink")
 
     def _write_accepted_snapshot(self, commit: str) -> None:
-        case_source = self.upstream / "tests" / "skills" / "cases" / self.case_scope
-        script_source = self.upstream / ".claude" / "skills" / self.donor_skill / "scripts"
-        shutil.copytree(case_source, self.snapshot / "cases" / self.case_scope)
-        shutil.copytree(script_source, self.snapshot / "skills" / self.donor_skill / "scripts")
-        if self.validation_donor_skill is not None:
-            validation_source = (
-                self.upstream
-                / ".claude"
-                / "skills"
-                / self.validation_donor_skill
-                / "scripts"
+        case_dir = f"cases/{self.case_scope}"
+        paths = {
+            f"tests/skills/{case_dir}/{name}": f"{case_dir}/{name}"
+            for name in ("_skill.json", "basic.json")
+        }
+        for skill in (self.donor_skill, self.validation_donor_skill):
+            if skill is not None:
+                script = f"skills/{skill}/scripts/{skill}.py"
+                paths[f".claude/{script}"] = script
+
+        for upstream_path, local_path in paths.items():
+            blob = subprocess.check_output(
+                ["git", "show", f"{commit}:{upstream_path}"], cwd=self.upstream
             )
-            shutil.copytree(
-                validation_source,
-                self.snapshot / "skills" / self.validation_donor_skill / "scripts",
-            )
+            destination = self.snapshot / local_path
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(blob)
+
         provenance = self.provenance(commit)
         self.provenance_path.write_text(
             json.dumps(provenance, indent=2) + "\n",
@@ -180,25 +189,6 @@ class RefreshFixture:
         baseline = self.baseline(commit)
         (self.fixtures_root / "donor-baseline.json").write_text(
             json.dumps(baseline, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        relation = {
-            "caseId": self.case_id,
-            "relation": "exact",
-            "contentDigest": contract.case_content_digest(
-                self.snapshot, self.case_id
-            ),
-        }
-        (self.fixtures_root / "donor-relations.json").write_text(
-            json.dumps(
-                {
-                    "schemaVersion": 1,
-                    "upstreamId": "cc-1c-skills",
-                    "relations": {self.case_id: relation},
-                },
-                indent=2,
-            )
-            + "\n",
             encoding="utf-8",
         )
 
@@ -420,6 +410,7 @@ class RefreshCc1cParityTests(unittest.TestCase):
             baseline_scope="meta-compile",
             validation_owner="meta-info",
             validation_donor_skill="meta-validate",
+            checkout_crlf=True,
         )
         target = fixture.change_unrelated()
 
@@ -430,6 +421,8 @@ class RefreshCc1cParityTests(unittest.TestCase):
         self.assertEqual(review["selectedSkills"], ["meta-add"])
         self.assertEqual(review["selectedCaseScopes"], ["meta-compile"])
         self.assertEqual(review["affectedSkills"], ["meta-add", "meta-info"])
+        self.assertEqual(review["changedCases"], [])
+        self.assertEqual(review["unchangedCases"], [fixture.case_id])
         candidate_root = fixture.repo_root / review["candidatePath"]
         baseline = contract.load_json(candidate_root / "donor-baseline.json")
         self.assertEqual(
@@ -463,18 +456,7 @@ class RefreshCc1cParityTests(unittest.TestCase):
         )
         self.assertEqual(accepted["scopes"], baseline["scopes"])
 
-    def test_prepare_carries_only_unchanged_content_relations(self) -> None:
-        fixture = self.fixture()
-        target = fixture.change_unrelated()
-
-        result = fixture.prepare(target)
-
-        self.assertEqual(result.returncode, 0, result.stderr)
-        review = fixture.load_review()
-        self.assertEqual(review["carriedRelations"], [fixture.case_id])
-        self.assertEqual(review["needsReview"], [])
-
-    def test_prepare_invalidates_relation_when_script_changes(self) -> None:
+    def test_prepare_marks_a_case_changed_when_its_script_changes(self) -> None:
         fixture = self.fixture()
         target = fixture.change_script()
 
@@ -482,9 +464,8 @@ class RefreshCc1cParityTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         review = fixture.load_review()
-        self.assertEqual(review["carriedRelations"], [])
-        self.assertEqual(review["needsReview"], [fixture.case_id])
         self.assertEqual(review["changedCases"], [fixture.case_id])
+        self.assertEqual(review["unchangedCases"], [])
 
     def test_prepare_is_dry_and_rejects_unknown_selected_skill(self) -> None:
         fixture = self.fixture()
@@ -515,7 +496,7 @@ class RefreshCc1cParityTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         review = fixture.load_review()
         self.assertEqual(review["removedCases"], [fixture.case_id])
-        self.assertEqual(review["needsReview"], [fixture.case_id])
+        self.assertEqual(review["reviewStatus"], "needs-review")
 
     def test_apply_rejects_unresolved_review(self) -> None:
         fixture = self.fixture()
@@ -525,7 +506,7 @@ class RefreshCc1cParityTests(unittest.TestCase):
         result = fixture.apply()
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("unresolved donor relations", result.stderr)
+        self.assertIn("unreviewed donor refresh", result.stderr)
 
     def test_apply_rejects_target_that_moved_after_review(self) -> None:
         fixture = self.fixture()
@@ -542,26 +523,12 @@ class RefreshCc1cParityTests(unittest.TestCase):
         self.assertIn("target ref moved", result.stderr)
         self.assertNotEqual(target, fixture._git("rev-parse", "main"))
 
-    def test_apply_updates_snapshot_manifest_provenance_relations_and_review(self) -> None:
+    def test_apply_updates_snapshot_manifest_provenance_and_review(self) -> None:
         fixture = self.fixture()
         target = fixture.change_script()
         before = fixture.snapshot_digest()
         self.assertEqual(fixture.prepare(target).returncode, 0)
         review = fixture.load_review()
-        candidate_snapshot = (
-            fixture.repo_root / review["candidatePath"] / "cc-1c-skills"
-        )
-        relation = {
-            "caseId": fixture.case_id,
-            "relation": "exact",
-            "contentDigest": contract.case_content_digest(
-                candidate_snapshot, fixture.case_id
-            ),
-        }
-        review["caseDecisions"][fixture.case_id] = {
-            "status": "reviewed",
-            "relation": relation,
-        }
         review["reviewStatus"] = "reviewed"
         fixture.write_review(review)
 
@@ -573,17 +540,8 @@ class RefreshCc1cParityTests(unittest.TestCase):
             fixture.fixtures_root / "donor-baseline.json"
         )
         provenance = contract.load_json(fixture.provenance_path)
-        relations = contract.load_json(
-            fixture.fixtures_root / "donor-relations.json"
-        )
         self.assertEqual(
             contract.validate_baseline(fixture.snapshot, baseline, provenance),
-            [],
-        )
-        self.assertEqual(
-            contract.validate_relations(
-                fixture.repo_root, fixture.snapshot, relations
-            ),
             [],
         )
         self.assertEqual(

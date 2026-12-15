@@ -14,7 +14,6 @@ use unica_refusal::{RefusalCode, RefusalDetail};
 // problem: неизвестно
 // on-reach: waitMs больше 7000 отвергается; по истечении ожидания возвращается текущее состояние задания
 // decision: закреплено правилом CTR.WIRE.COMPATIBILITY-TASK-TOOLS
-// decision-date: 2026-09-22
 // decision-source: arch/rules/mcp/compatibility-task-observation.md
 pub(crate) const DEFAULT_TASK_RESULT_WAIT_MS: u64 = 7_000;
 
@@ -73,9 +72,16 @@ impl TaskToolError {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompatibilityProjection {
+    /// The initial modern receipt offers its result even if the Task already ended.
+    Handoff,
     State,
     TerminalResult,
 }
+
+/// The status of a working Task whose cancel interrupted the v8-runner and
+/// waits for the answer of its Designer agent.
+pub const CANCEL_WAITS_FOR_AGENT: &str =
+    "cancelling: the Designer agent is finishing its current request; cancel again to stop waiting";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompatibilityTaskSnapshot {
@@ -89,6 +95,9 @@ pub struct CompatibilityTaskSnapshot {
     pub(crate) updated_at_epoch_ms: u64,
     pub(crate) ttl_ms: u64,
     pub(crate) poll_interval_ms: u64,
+    /// Live state, not stored: the cancel waits for an interrupted process.
+    pub(crate) awaits_interrupted_work: bool,
+    pub(crate) progress: Option<Value>,
 }
 
 impl CompatibilityTaskSnapshot {
@@ -114,7 +123,20 @@ impl CompatibilityTaskSnapshot {
             updated_at_epoch_ms,
             ttl_ms,
             poll_interval_ms,
+            awaits_interrupted_work: false,
+            progress: None,
         }
+    }
+
+    pub fn with_progress(mut self, progress: Option<Value>) -> Self {
+        self.progress = progress;
+        self
+    }
+
+    /// The cancel of the working Task waits for a process it interrupted.
+    pub fn with_awaiting_interrupted_work(mut self, awaits: bool) -> Self {
+        self.awaits_interrupted_work = awaits;
+        self
     }
 }
 
@@ -273,8 +295,15 @@ pub fn project_task_snapshot(
             "pollIntervalMs": snapshot.poll_interval_ms
         }
     });
+    if let Some(mut progress) = snapshot.progress.clone() {
+        progress["taskId"] = json!(snapshot.task_id.to_string());
+        data["progress"] = progress;
+    }
     if snapshot.cancel_requested {
         data["task"]["cancelRequested"] = json!(true);
+        if snapshot.awaits_interrupted_work && snapshot.status == InvocationStatus::Working {
+            data["task"]["statusMessage"] = json!(CANCEL_WAITS_FOR_AGENT);
+        }
     }
     let mut result = DomainResult::success(summary);
     result.ok = ok;
@@ -290,15 +319,21 @@ pub fn project_task_snapshot(
         }
         result.diagnostics = vec![diagnostic];
     }
-    if matches!(
+    let working = matches!(
         snapshot.status,
         InvocationStatus::Queued | InvocationStatus::Working
-    ) {
+    );
+    if working || projection == CompatibilityProjection::Handoff {
+        let wait_ms = if working {
+            snapshot.poll_interval_ms.min(DEFAULT_TASK_RESULT_WAIT_MS)
+        } else {
+            0
+        };
         result.next.push(json!({
             "tool": "unica.task.result",
             "args": {
                 "taskId": snapshot.task_id.to_string(),
-                "waitMs": snapshot.poll_interval_ms.min(DEFAULT_TASK_RESULT_WAIT_MS)
+                "waitMs": wait_ms
             }
         }));
     }
@@ -495,6 +530,32 @@ mod tests {
 
     /// rule: CTR.WIRE.COMPATIBILITY-TASK-TOOLS
     #[test]
+    fn working_result_projects_the_latest_retry_observation() {
+        let working = snapshot(InvocationStatus::Working);
+        let progress = json!({
+            "taskId": "old-leader-id",
+            "revision": 4,
+            "stepIndex": 4,
+            "retryOfStepIndex": 3,
+            "phase": {"id": "update_db", "params": {"sourceSet": "main"}},
+            "percent": 12,
+        });
+        let result = project_task_snapshot(
+            &working.with_progress(Some(progress.clone())),
+            CompatibilityProjection::TerminalResult,
+        )
+        .unwrap();
+        let data = result.data.unwrap();
+        assert_eq!(
+            data["progress"]["retryOfStepIndex"],
+            progress["retryOfStepIndex"]
+        );
+        assert_eq!(data["progress"]["percent"], progress["percent"]);
+        assert_eq!(data["task"]["taskId"], data["progress"]["taskId"]);
+    }
+
+    /// rule: CTR.WIRE.COMPATIBILITY-TASK-TOOLS
+    #[test]
     fn compatibility_receipt_is_closed_and_terminal_result_reuses_domain_json() {
         let working = project_task_snapshot(
             &snapshot(InvocationStatus::Working),
@@ -555,6 +616,7 @@ mod tests {
             page: None,
             source_text: None,
             source_text_read_hint: None,
+            human_choice: None,
         };
         let mut completed = snapshot(InvocationStatus::Completed);
         completed.result = Some(subject.clone());
@@ -567,6 +629,25 @@ mod tests {
             project_task_snapshot(&completed, CompatibilityProjection::State).unwrap(),
             subject,
             "get projects state while result projects the subject payload"
+        );
+    }
+
+    /// A cancel that waits for an interrupted runner says so, as the
+    /// native `statusMessage` does; a plain cancel request adds nothing.
+    /// rule: CTR.WIRE.COMPATIBILITY-TASK-TOOLS
+    #[test]
+    fn a_cancel_that_waits_for_the_agent_says_so_in_the_task_state() {
+        let mut state = snapshot(InvocationStatus::Working);
+        state.cancel_requested = true;
+        let plain = project_task_snapshot(&state, CompatibilityProjection::State).unwrap();
+        assert!(plain.data.as_ref().unwrap()["task"]
+            .get("statusMessage")
+            .is_none());
+        let waiting = state.with_awaiting_interrupted_work(true);
+        let projected = project_task_snapshot(&waiting, CompatibilityProjection::State).unwrap();
+        assert_eq!(
+            projected.data.as_ref().unwrap()["task"]["statusMessage"],
+            super::CANCEL_WAITS_FOR_AGENT
         );
     }
 

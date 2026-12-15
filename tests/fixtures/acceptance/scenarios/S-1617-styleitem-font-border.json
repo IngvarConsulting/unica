@@ -4,6 +4,12 @@
   "area": "Метаданные",
   "task": "Прочитать оба варианта Font и Border через возвращенные адреса элементов стиля с сохранением явных false и отсутствующих свойств без записи исходников",
   "workspace": "tests/fixtures/acceptance/workspace-styleitem-values",
+  "journey": {
+    "client": "agent",
+    "request": "Сравни оформление AbsoluteFont и StyleFont. Какой из шрифтов изменится вместе с основным стилем?",
+    "outcome": "AbsoluteFont задан явно как Arial 16. StyleFont ссылается на NormalTextFont.",
+    "last": 4
+  },
   "wire": [
     {
       "tool": "unica.view",
@@ -21,17 +27,29 @@
             {
               "at": "main:StyleItem.AbsoluteFont",
               "kind": "StyleItem",
-              "title": "AbsoluteFont"
+              "title": "AbsoluteFont",
+              "props": {
+                "synonym": "ru = 'Шрифт команд сборка и доставка'",
+                "children": 0
+              }
             },
             {
               "at": "main:StyleItem.SingleBorder",
               "kind": "StyleItem",
-              "title": "SingleBorder"
+              "title": "SingleBorder",
+              "props": {
+                "synonym": "ru = 'Рамка одинарная ЭПД'",
+                "children": 0
+              }
             },
             {
               "at": "main:StyleItem.StyleFont",
               "kind": "StyleItem",
-              "title": "StyleFont"
+              "title": "StyleFont",
+              "props": {
+                "synonym": "ru = 'Важная надпись шрифт'",
+                "children": 0
+              }
             }
           ]
         }

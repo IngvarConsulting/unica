@@ -1,0 +1,173 @@
+{
+  "id": "S-3152-configuration-settings-storages",
+  "issue": 3152,
+  "area": "Свойства конфигурации",
+  "workspace": "tests/fixtures/acceptance/workspace-configuration-remove-references",
+  "task": "Прочитать назначения хранилищ в корне конфигурации, открыть одно хранилище по выданному адресу, изменить шесть назначений и очистить два с сохранением остальных.",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {"at":"main:Configuration.Relation"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer":"/data/total","eq":1},
+        {"pointer":"/data/items","eq":[
+          {"relation":"reportsVariantsStorage","at":"main:SettingsStorage.Probe","kind":"SettingsStorage"}
+        ]}
+      ],
+      "captures": {
+        "storageAt": {"pointer":"/data/items/0/at"},
+        "before": {"file":"src/Configuration.xml","kind":"sha256"},
+        "probe": {"file":"src/SettingsStorages/Probe.xml","kind":"sha256"},
+        "empty": {"file":"src/SettingsStorages/Empty.xml","kind":"sha256"}
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at":"$capture.storageAt"},
+      "expect": ["ok"],
+      "assertions": [{"pointer":"/data/kind","eq":"SettingsStorage"}]
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at":"main:Configuration.Can.props.set"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer":"/data/props/contract/argsSchema/properties/values/properties/commonSettingsStorage/type","eq":"string"},
+        {"pointer":"/data/props/contract/argsSchema/properties/values/properties/reportsUserSettingsStorage/type","eq":"string"},
+        {"pointer":"/data/props/contract/argsSchema/properties/values/properties/reportsVariantsStorage/type","eq":"string"},
+        {"pointer":"/data/props/contract/argsSchema/properties/values/properties/formDataSettingsStorage/type","eq":"string"},
+        {"pointer":"/data/props/contract/argsSchema/properties/values/properties/dynamicListsUserSettingsStorage/type","eq":"string"},
+        {"pointer":"/data/props/contract/argsSchema/properties/values/properties/urlExternalDataStorage/type","eq":"string"}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"at":"main:Configuration","ops":[{"op":"props.set","args":{"values":{"reportsVariantsStorage":"main:Role.Reader"}}}]},
+      "expect": ["refused"],
+      "refusal": "bad_value: ReportsVariantsStorage expects an object in source set `main` of kind SettingsStorage",
+      "assertions": [{"pointer":"/diagnostics/0/code","eq":"bad_value"}],
+      "fileAssertions": [
+        {"kind":"sha256","path":"src/Configuration.xml","eq":"$capture.before"},
+        {"kind":"sha256","path":"src/SettingsStorages/Probe.xml","eq":"$capture.probe"},
+        {"kind":"sha256","path":"src/SettingsStorages/Empty.xml","eq":"$capture.empty"}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Configuration",
+        "ops": [{"op":"props.set","args":{"values":{
+          "commonSettingsStorage": "main:SettingsStorage.Probe",
+          "reportsUserSettingsStorage": "main:SettingsStorage.Probe",
+          "reportsVariantsStorage": "main:SettingsStorage.Empty",
+          "formDataSettingsStorage": "main:SettingsStorage.Empty",
+          "dynamicListsUserSettingsStorage": "main:SettingsStorage.Probe",
+          "urlExternalDataStorage": "main:SettingsStorage.Empty"
+        }}}]
+      },
+      "expect": ["ok"],
+      "awaitTask": true,
+      "assertions": [{"pointer":"/data/mode","eq":"preview"}],
+      "captures": {"update":{"pointer":"/data/executionToken"}},
+      "fileAssertions": [
+        {"kind":"sha256","path":"src/Configuration.xml","eq":"$capture.before"},
+        {"kind":"sha256","path":"src/SettingsStorages/Probe.xml","eq":"$capture.probe"},
+        {"kind":"sha256","path":"src/SettingsStorages/Empty.xml","eq":"$capture.empty"}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"executionToken":"$capture.update"},
+      "expect": ["ok"],
+      "awaitTask": true,
+      "assertions": [{"pointer":"/data/mode","eq":"published"}],
+      "fileAssertions": [
+        {"kind":"sha256","path":"src/SettingsStorages/Probe.xml","eq":"$capture.probe"},
+        {"kind":"sha256","path":"src/SettingsStorages/Empty.xml","eq":"$capture.empty"},
+        {"kind":"xml","path":"src/Configuration.xml","select":"./{*}Configuration/{*}Properties/{*}CommonSettingsStorage","eq":["SettingsStorage.Probe"]},
+        {"kind":"xml","path":"src/Configuration.xml","select":"./{*}Configuration/{*}Properties/{*}ReportsUserSettingsStorage","eq":["SettingsStorage.Probe"]},
+        {"kind":"xml","path":"src/Configuration.xml","select":"./{*}Configuration/{*}Properties/{*}ReportsVariantsStorage","eq":["SettingsStorage.Empty"]},
+        {"kind":"xml","path":"src/Configuration.xml","select":"./{*}Configuration/{*}Properties/{*}FormDataSettingsStorage","eq":["SettingsStorage.Empty"]},
+        {"kind":"xml","path":"src/Configuration.xml","select":"./{*}Configuration/{*}Properties/{*}DynamicListsUserSettingsStorage","eq":["SettingsStorage.Probe"]},
+        {"kind":"xml","path":"src/Configuration.xml","select":"./{*}Configuration/{*}Properties/{*}URLExternalDataStorage","eq":["SettingsStorage.Empty"]}
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at":"main:Configuration.Relation"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer":"/data/total","eq":6},
+        {"pointer":"/data/items","sameItems":[
+          {"relation":"commonSettingsStorage","at":"main:SettingsStorage.Probe","kind":"SettingsStorage"},
+          {"relation":"reportsUserSettingsStorage","at":"main:SettingsStorage.Probe","kind":"SettingsStorage"},
+          {"relation":"reportsVariantsStorage","at":"main:SettingsStorage.Empty","kind":"SettingsStorage"},
+          {"relation":"formDataSettingsStorage","at":"main:SettingsStorage.Empty","kind":"SettingsStorage"},
+          {"relation":"dynamicListsUserSettingsStorage","at":"main:SettingsStorage.Probe","kind":"SettingsStorage"},
+          {"relation":"urlExternalDataStorage","at":"main:SettingsStorage.Empty","kind":"SettingsStorage"}
+        ]}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Configuration",
+        "ops": [{"op":"props.set","args":{"values":{
+          "reportsVariantsStorage": "",
+          "urlExternalDataStorage": ""
+        }}}]
+      },
+      "expect": ["ok"],
+      "awaitTask": true,
+      "assertions": [{"pointer":"/data/mode","eq":"preview"}],
+      "captures": {"clear":{"pointer":"/data/executionToken"}},
+      "fileAssertions": [
+        {"kind":"sha256","path":"src/SettingsStorages/Probe.xml","eq":"$capture.probe"},
+        {"kind":"sha256","path":"src/SettingsStorages/Empty.xml","eq":"$capture.empty"}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"executionToken":"$capture.clear"},
+      "expect": ["ok"],
+      "awaitTask": true,
+      "assertions": [{"pointer":"/data/mode","eq":"published"}],
+      "fileAssertions": [
+        {"kind":"sha256","path":"src/SettingsStorages/Probe.xml","eq":"$capture.probe"},
+        {"kind":"sha256","path":"src/SettingsStorages/Empty.xml","eq":"$capture.empty"},
+        {"kind":"xml","path":"src/Configuration.xml","select":"./{*}Configuration/{*}Properties/{*}CommonSettingsStorage","eq":["SettingsStorage.Probe"]},
+        {"kind":"xml","path":"src/Configuration.xml","select":"./{*}Configuration/{*}Properties/{*}ReportsUserSettingsStorage","eq":["SettingsStorage.Probe"]},
+        {"kind":"xml","path":"src/Configuration.xml","select":"./{*}Configuration/{*}Properties/{*}ReportsVariantsStorage","eq":[""]},
+        {"kind":"xml","path":"src/Configuration.xml","select":"./{*}Configuration/{*}Properties/{*}FormDataSettingsStorage","eq":["SettingsStorage.Empty"]},
+        {"kind":"xml","path":"src/Configuration.xml","select":"./{*}Configuration/{*}Properties/{*}DynamicListsUserSettingsStorage","eq":["SettingsStorage.Probe"]},
+        {"kind":"xml","path":"src/Configuration.xml","select":"./{*}Configuration/{*}Properties/{*}URLExternalDataStorage","eq":[""]}
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at":"main:Configuration.Relation"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer":"/data/total","eq":4},
+        {"pointer":"/data/items","sameItems":[
+          {"relation":"commonSettingsStorage","at":"main:SettingsStorage.Probe","kind":"SettingsStorage"},
+          {"relation":"reportsUserSettingsStorage","at":"main:SettingsStorage.Probe","kind":"SettingsStorage"},
+          {"relation":"formDataSettingsStorage","at":"main:SettingsStorage.Empty","kind":"SettingsStorage"},
+          {"relation":"dynamicListsUserSettingsStorage","at":"main:SettingsStorage.Probe","kind":"SettingsStorage"}
+        ]}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"at":"main:SettingsStorage.Empty","ops":[{"op":"object.remove"}]},
+      "expect": ["refused"],
+      "refusal": "invalid_state: `main:SettingsStorage.Empty` is referenced by other metadata: `main:Configuration` → FormDataSettingsStorage; remove these references first",
+      "assertions": [{"pointer":"/diagnostics/0/code","eq":"invalid_state"}],
+      "fileAssertions": [
+        {"kind":"sha256","path":"src/SettingsStorages/Probe.xml","eq":"$capture.probe"},
+        {"kind":"sha256","path":"src/SettingsStorages/Empty.xml","eq":"$capture.empty"}
+      ]
+    }
+  ]
+}

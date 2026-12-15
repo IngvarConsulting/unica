@@ -271,7 +271,7 @@ fn canonical_form_lifecycle_preserves_companions_and_removes_the_entire_resource
         serde_json::json!([{"op":"item.move","args":{"values":{"into":"Container"}}}]),
     );
     image = assert_exact_effects(&source, &image, &[], &[content], &[]);
-    let moved_at = format!("{form_at}.Item.Container.Item.Marker");
+    let moved_at = format!("{form_at}.Item.Marker");
     let viewed = call(ToolIdentity::View, serde_json::json!({"at":moved_at}));
     assert!(viewed.ok, "moved item is unreadable: {viewed:?}");
     let xml = std::fs::read_to_string(source.join(content)).unwrap();

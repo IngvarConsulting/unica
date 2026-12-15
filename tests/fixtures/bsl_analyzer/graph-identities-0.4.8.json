@@ -1,0 +1,501 @@
+{
+  "resolve_common": {
+    "freshness": {
+      "completeness": {
+        "reasons": [],
+        "status": "complete"
+      },
+      "revision": null,
+      "source": "name-dictionary",
+      "stale": null,
+      "topology_fingerprint": null
+    },
+    "result": {
+      "candidates": [
+        {
+          "address": {
+            "graph_id": "method/common/Общий/Утилита",
+            "location": {
+              "enclosing_range": {
+                "end_character": 14,
+                "end_line": 1,
+                "start_character": 0,
+                "start_line": 0
+              },
+              "path": "CommonModules/Общий/Ext/Module.bsl",
+              "position_encoding": "utf-16",
+              "range": {
+                "end_character": 17,
+                "end_line": 0,
+                "start_character": 10,
+                "start_line": 0
+              },
+              "root_id": "",
+              "schema_version": "1"
+            },
+            "symbol": "Общий.Утилита"
+          },
+          "category": "module_method",
+          "display": "Утилита",
+          "id": "method/common/Общий/Утилита",
+          "match": "exact",
+          "provider": "module_members"
+        }
+      ],
+      "providers": [
+        {
+          "provider": "module_index",
+          "state": "answered"
+        },
+        {
+          "provider": "metadata_listing",
+          "state": "answered"
+        },
+        {
+          "provider": "platform",
+          "state": "answered"
+        },
+        {
+          "provider": "module_members",
+          "state": "answered"
+        },
+        {
+          "provider": "graph",
+          "state": "answered"
+        }
+      ],
+      "query": "Утилита",
+      "total": 1,
+      "total_exact": true,
+      "truncated": false
+    }
+  },
+  "resolve_object": {
+    "freshness": {
+      "completeness": {
+        "reasons": [],
+        "status": "complete"
+      },
+      "revision": null,
+      "source": "name-dictionary",
+      "stale": null,
+      "topology_fingerprint": null
+    },
+    "result": {
+      "candidates": [
+        {
+          "address": {
+            "graph_id": "method/object/Catalog/Валюты/ПриЗаписи",
+            "location": {
+              "enclosing_range": {
+                "end_character": 14,
+                "end_line": 2,
+                "start_character": 0,
+                "start_line": 0
+              },
+              "path": "Catalogs/Валюты/Ext/ObjectModule.bsl",
+              "position_encoding": "utf-16",
+              "range": {
+                "end_character": 19,
+                "end_line": 0,
+                "start_character": 10,
+                "start_line": 0
+              },
+              "root_id": "",
+              "schema_version": "1"
+            },
+            "symbol": "Справочник.Валюты.ПриЗаписи"
+          },
+          "category": "module_method",
+          "display": "ПриЗаписи",
+          "id": "method/object/Catalog/Валюты/ПриЗаписи",
+          "match": "exact",
+          "provider": "module_members"
+        },
+        {
+          "address": {
+            "syntax_help": {
+              "name": "ПриЗаписиПерепроводить",
+              "type_name": "Расширение формы документа"
+            }
+          },
+          "category": "platform_member",
+          "display": "ПриЗаписиПерепроводить",
+          "match": "prefix",
+          "provider": "platform"
+        },
+        {
+          "address": {
+            "syntax_help": {
+              "name": "ПриЗаписиПерепроводить",
+              "type_name": "Расширение формы клиентского приложения для документа"
+            }
+          },
+          "category": "platform_member",
+          "display": "ПриЗаписиПерепроводить",
+          "match": "prefix",
+          "provider": "platform"
+        },
+        {
+          "address": {
+            "syntax_help": {
+              "name": "РазмещениеКопийДанныхВХранилищеПриЗаписиВБазуДанных",
+              "type_name": "РежимРазмещенияКопийДанныхВХранилищеДвоичныхДанных"
+            }
+          },
+          "category": "platform_member",
+          "display": "РазмещениеКопийДанныхВХранилищеПриЗаписиВБазуДанных",
+          "match": "substring",
+          "provider": "platform"
+        }
+      ],
+      "providers": [
+        {
+          "provider": "module_index",
+          "state": "answered"
+        },
+        {
+          "provider": "metadata_listing",
+          "state": "answered"
+        },
+        {
+          "provider": "platform",
+          "state": "answered"
+        },
+        {
+          "provider": "module_members",
+          "state": "answered"
+        },
+        {
+          "provider": "graph",
+          "state": "answered"
+        }
+      ],
+      "query": "ПриЗаписи",
+      "total": 4,
+      "total_exact": true,
+      "truncated": false
+    }
+  },
+  "resolve_file": {
+    "freshness": {
+      "completeness": {
+        "reasons": [],
+        "status": "complete"
+      },
+      "revision": null,
+      "source": "name-dictionary",
+      "stale": null,
+      "topology_fingerprint": null
+    },
+    "result": {
+      "candidates": [
+        {
+          "address": {
+            "graph_id": "method/file/Catalogs/Валюты/Forms/Форма/Ext/Form/Module.bsl::ПриОткрытии",
+            "location": {
+              "path": "Catalogs/Валюты/Forms/Форма/Ext/Form/Module.bsl",
+              "position_encoding": "utf-16",
+              "root_id": "",
+              "schema_version": "1"
+            }
+          },
+          "category": "module_method",
+          "display": "ПриОткрытии",
+          "id": "method/file/Catalogs/Валюты/Forms/Форма/Ext/Form/Module.bsl::ПриОткрытии",
+          "match": "name",
+          "provider": "graph"
+        },
+        {
+          "address": {
+            "syntax_help": {
+              "name": "ВосстанавливатьЗначенияПриОткрытии",
+              "type_name": "Расширение формы обработки"
+            }
+          },
+          "category": "platform_member",
+          "display": "ВосстанавливатьЗначенияПриОткрытии",
+          "match": "substring",
+          "provider": "platform"
+        },
+        {
+          "address": {
+            "syntax_help": {
+              "name": "ВосстанавливатьЗначенияПриОткрытии",
+              "type_name": "Расширение формы отчета"
+            }
+          },
+          "category": "platform_member",
+          "display": "ВосстанавливатьЗначенияПриОткрытии",
+          "match": "substring",
+          "provider": "platform"
+        },
+        {
+          "address": {
+            "syntax_help": {
+              "name": "РежимАвтоКомпоновкиРезультатаПриОткрытии"
+            }
+          },
+          "category": "platform_member",
+          "display": "РежимАвтоКомпоновкиРезультатаПриОткрытии",
+          "match": "substring",
+          "provider": "platform"
+        },
+        {
+          "address": {
+            "syntax_help": {
+              "name": "РежимБлокировкиПриОткрытииОкна",
+              "type_name": "ФормаКлиентскогоПриложения"
+            }
+          },
+          "category": "platform_member",
+          "display": "РежимБлокировкиПриОткрытииОкна",
+          "match": "substring",
+          "provider": "platform"
+        },
+        {
+          "address": {
+            "syntax_help": {
+              "name": "РежимБлокировкиПриОткрытииОкнаФормы"
+            }
+          },
+          "category": "platform_member",
+          "display": "РежимБлокировкиПриОткрытииОкнаФормы",
+          "match": "substring",
+          "provider": "platform"
+        }
+      ],
+      "providers": [
+        {
+          "provider": "module_index",
+          "state": "answered"
+        },
+        {
+          "provider": "metadata_listing",
+          "state": "answered"
+        },
+        {
+          "provider": "platform",
+          "state": "answered"
+        },
+        {
+          "provider": "module_members",
+          "state": "answered"
+        },
+        {
+          "provider": "graph",
+          "state": "answered"
+        }
+      ],
+      "query": "ПриОткрытии",
+      "total": 6,
+      "total_exact": true,
+      "truncated": false
+    }
+  },
+  "resolve_manager": {
+    "freshness": {
+      "completeness": {
+        "reasons": [],
+        "status": "complete"
+      },
+      "revision": null,
+      "source": "name-dictionary",
+      "stale": null,
+      "topology_fingerprint": null
+    },
+    "result": {
+      "candidates": [
+        {
+          "address": {
+            "graph_id": "method/manager/Catalog/Валюты/Одноимённый",
+            "location": {
+              "enclosing_range": {
+                "end_character": 14,
+                "end_line": 1,
+                "start_character": 0,
+                "start_line": 0
+              },
+              "path": "Catalogs/Валюты/Ext/ManagerModule.bsl",
+              "position_encoding": "utf-16",
+              "range": {
+                "end_character": 21,
+                "end_line": 0,
+                "start_character": 10,
+                "start_line": 0
+              },
+              "root_id": "",
+              "schema_version": "1"
+            },
+            "symbol": "Справочник.Валюты.Одноимённый"
+          },
+          "category": "module_method",
+          "display": "Одноимённый",
+          "id": "method/manager/Catalog/Валюты/Одноимённый",
+          "match": "exact",
+          "provider": "module_members"
+        }
+      ],
+      "providers": [
+        {
+          "provider": "module_index",
+          "state": "answered"
+        },
+        {
+          "provider": "metadata_listing",
+          "state": "answered"
+        },
+        {
+          "provider": "platform",
+          "state": "answered"
+        },
+        {
+          "provider": "module_members",
+          "state": "answered"
+        },
+        {
+          "provider": "graph",
+          "state": "answered"
+        }
+      ],
+      "query": "Одноимённый",
+      "total": 1,
+      "total_exact": true,
+      "truncated": false
+    }
+  },
+  "callers_mixed": {
+    "freshness": {
+      "completeness": {
+        "reasons": [],
+        "status": "complete"
+      },
+      "drift_watch": "watching",
+      "revision": 1,
+      "source": "graph",
+      "stale": false,
+      "topology_fingerprint": "6c4a94254543657b"
+    },
+    "reload": "none",
+    "result": {
+      "by_kind": {
+        "call": 2
+      },
+      "by_provenance": {
+        "resolved": 2
+      },
+      "confidence": "resolved_only",
+      "connectors_dropped": false,
+      "dropped_count": 0,
+      "edges": [
+        {
+          "crosses_client_to_server": true,
+          "from": "method/object/Catalog/Валюты/ПриЗаписи",
+          "kind": "call",
+          "provenance": "resolved"
+        },
+        {
+          "crosses_client_to_server": true,
+          "from": "method/file/Catalogs/Валюты/Forms/Форма/Ext/Form/Module.bsl::ПриОткрытии",
+          "kind": "call",
+          "provenance": "resolved"
+        }
+      ],
+      "in_total": 2,
+      "nodes": [
+        {
+          "dispatch": [
+            "client"
+          ],
+          "id": "method/file/Catalogs/Валюты/Forms/Форма/Ext/Form/Module.bsl::ПриОткрытии",
+          "is_export": false,
+          "kind": "method",
+          "location": {
+            "enclosing_range": {
+              "end_character": 14,
+              "end_line": 2,
+              "start_character": 0,
+              "start_line": 0
+            },
+            "path": "Catalogs/Валюты/Forms/Форма/Ext/Form/Module.bsl",
+            "position_encoding": "utf-16",
+            "range": {
+              "end_character": 21,
+              "end_line": 0,
+              "start_character": 10,
+              "start_line": 0
+            },
+            "root_id": "",
+            "schema_version": "1"
+          },
+          "module": "Catalogs/Валюты/Forms/Форма/Ext/Form/Module.bsl",
+          "name": "ПриОткрытии",
+          "signature": "Процедура ПриОткрытии(Отказ)"
+        },
+        {
+          "dispatch": [
+            "client"
+          ],
+          "id": "method/object/Catalog/Валюты/ПриЗаписи",
+          "is_export": true,
+          "kind": "method",
+          "location": {
+            "enclosing_range": {
+              "end_character": 14,
+              "end_line": 2,
+              "start_character": 0,
+              "start_line": 0
+            },
+            "path": "Catalogs/Валюты/Ext/ObjectModule.bsl",
+            "position_encoding": "utf-16",
+            "range": {
+              "end_character": 19,
+              "end_line": 0,
+              "start_character": 10,
+              "start_line": 0
+            },
+            "root_id": "",
+            "schema_version": "1"
+          },
+          "module": "Справочник.Валюты.МодульОбъекта",
+          "name": "ПриЗаписи",
+          "signature": "Процедура ПриЗаписи(Отказ) Экспорт"
+        }
+      ],
+      "returned": 2,
+      "root": {
+        "dispatch": [
+          "server"
+        ],
+        "id": "method/common/Общий/Утилита",
+        "is_export": true,
+        "kind": "method",
+        "location": {
+          "enclosing_range": {
+            "end_character": 14,
+            "end_line": 1,
+            "start_character": 0,
+            "start_line": 0
+          },
+          "path": "CommonModules/Общий/Ext/Module.bsl",
+          "position_encoding": "utf-16",
+          "range": {
+            "end_character": 17,
+            "end_line": 0,
+            "start_character": 10,
+            "start_line": 0
+          },
+          "root_id": "",
+          "schema_version": "1"
+        },
+        "module": "ОбщийМодуль.Общий",
+        "name": "Утилита",
+        "signature": "Процедура Утилита() Экспорт"
+      },
+      "total": 2
+    },
+    "revision": 1,
+    "stale": false
+  },
+  "_note": "Четыре вида узлов bsl-analyzer 0.4.8. Общий модуль, модуль объекта, модуль формы и модуль менеджера. Ответы инструмента graph в профиле workspace на синтетической конфигурации, 12.12.2026."
+}

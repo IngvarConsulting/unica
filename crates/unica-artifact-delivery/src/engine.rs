@@ -80,7 +80,7 @@ fn next_step(tool: &str, target: &str, stage: EngineStage, install_mode: Install
             "from the checkout root run: python3.12 scripts/ci/build-unica-tools.py --dev --target {target} (Windows: py -3.12); then restart the Unica daemon and repeat the call"
         ),
         (EngineStage::Delivery, InstallMode::Marketplace) => format!(
-            "it is delivered by the next call that needs {tool}; reinstall the Unica plugin if it never arrives"
+            "install {tool} with unica.dependencies.install"
         ),
         (EngineStage::Target, InstallMode::Marketplace) => {
             format!("Unica does not ship {tool} for {target}; use a supported platform")
@@ -196,7 +196,7 @@ mod tests {
             .contains("build-unica-tools.py"));
         assert!(engine(EngineStage::Delivery, InstallMode::Marketplace)
             .next_step
-            .contains("delivered"));
+            .contains("unica.dependencies.install"));
         assert!(engine(EngineStage::Checksum, InstallMode::Marketplace)
             .next_step
             .contains("reinstall"));

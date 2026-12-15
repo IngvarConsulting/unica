@@ -1,0 +1,292 @@
+{
+  "loading": {
+    "detail": "call graph is still indexing; retry shortly",
+    "indexing": {
+      "schema_version": "1",
+      "targets": [
+        {
+          "kind": "graph",
+          "pass_id": null,
+          "phase": null,
+          "progress": null,
+          "reason_code": "initializing",
+          "state": "waiting"
+        }
+      ]
+    },
+    "status": "loading"
+  },
+  "callers": {
+    "freshness": {
+      "completeness": {
+        "reasons": [],
+        "status": "complete"
+      },
+      "drift_watch": "watching",
+      "revision": 1,
+      "source": "graph",
+      "stale": false,
+      "topology_fingerprint": "6c4a94254543657b"
+    },
+    "reload": "none",
+    "result": {
+      "by_kind": {
+        "call": 1
+      },
+      "by_provenance": {
+        "resolved": 1
+      },
+      "confidence": "resolved_only",
+      "connectors_dropped": false,
+      "dropped_count": 0,
+      "edges": [
+        {
+          "from": "method/common/Вызывающий/Источник",
+          "kind": "call",
+          "provenance": "resolved"
+        }
+      ],
+      "in_total": 1,
+      "nodes": [
+        {
+          "dispatch": [
+            "server"
+          ],
+          "id": "method/common/Вызывающий/Источник",
+          "is_export": true,
+          "kind": "method",
+          "location": {
+            "enclosing_range": {
+              "end_character": 14,
+              "end_line": 2,
+              "start_character": 0,
+              "start_line": 0
+            },
+            "path": "CommonModules/Вызывающий/Ext/Module.bsl",
+            "position_encoding": "utf-16",
+            "range": {
+              "end_character": 18,
+              "end_line": 0,
+              "start_character": 10,
+              "start_line": 0
+            },
+            "root_id": "",
+            "schema_version": "1"
+          },
+          "module": "ОбщийМодуль.Вызывающий",
+          "name": "Источник",
+          "signature": "Процедура Источник() Экспорт"
+        }
+      ],
+      "returned": 1,
+      "root": {
+        "dispatch": [
+          "server"
+        ],
+        "id": "method/common/Вызываемый/Цель",
+        "is_export": true,
+        "kind": "method",
+        "location": {
+          "enclosing_range": {
+            "end_character": 14,
+            "end_line": 1,
+            "start_character": 0,
+            "start_line": 0
+          },
+          "path": "CommonModules/Вызываемый/Ext/Module.bsl",
+          "position_encoding": "utf-16",
+          "range": {
+            "end_character": 14,
+            "end_line": 0,
+            "start_character": 10,
+            "start_line": 0
+          },
+          "root_id": "",
+          "schema_version": "1"
+        },
+        "module": "ОбщийМодуль.Вызываемый",
+        "name": "Цель",
+        "signature": "Процедура Цель() Экспорт"
+      },
+      "total": 1
+    },
+    "revision": 1,
+    "stale": false
+  },
+  "callees": {
+    "freshness": {
+      "completeness": {
+        "reasons": [],
+        "status": "complete"
+      },
+      "drift_watch": "watching",
+      "revision": 1,
+      "source": "graph",
+      "stale": false,
+      "topology_fingerprint": "6c4a94254543657b"
+    },
+    "reload": "none",
+    "result": {
+      "by_kind": {
+        "call": 1
+      },
+      "by_provenance": {
+        "resolved": 1
+      },
+      "confidence": "resolved_only",
+      "connectors_dropped": false,
+      "dropped_count": 0,
+      "edges": [
+        {
+          "kind": "call",
+          "provenance": "resolved",
+          "to": "method/common/Вызываемый/Цель"
+        }
+      ],
+      "nodes": [
+        {
+          "dispatch": [
+            "server"
+          ],
+          "id": "method/common/Вызываемый/Цель",
+          "is_export": true,
+          "kind": "method",
+          "location": {
+            "enclosing_range": {
+              "end_character": 14,
+              "end_line": 1,
+              "start_character": 0,
+              "start_line": 0
+            },
+            "path": "CommonModules/Вызываемый/Ext/Module.bsl",
+            "position_encoding": "utf-16",
+            "range": {
+              "end_character": 14,
+              "end_line": 0,
+              "start_character": 10,
+              "start_line": 0
+            },
+            "root_id": "",
+            "schema_version": "1"
+          },
+          "module": "ОбщийМодуль.Вызываемый",
+          "name": "Цель",
+          "signature": "Процедура Цель() Экспорт"
+        }
+      ],
+      "out_total": 1,
+      "returned": 1,
+      "root": {
+        "dispatch": [
+          "server"
+        ],
+        "id": "method/common/Вызывающий/Источник",
+        "is_export": true,
+        "kind": "method",
+        "location": {
+          "enclosing_range": {
+            "end_character": 14,
+            "end_line": 2,
+            "start_character": 0,
+            "start_line": 0
+          },
+          "path": "CommonModules/Вызывающий/Ext/Module.bsl",
+          "position_encoding": "utf-16",
+          "range": {
+            "end_character": 18,
+            "end_line": 0,
+            "start_character": 10,
+            "start_line": 0
+          },
+          "root_id": "",
+          "schema_version": "1"
+        },
+        "module": "ОбщийМодуль.Вызывающий",
+        "name": "Источник",
+        "signature": "Процедура Источник() Экспорт"
+      },
+      "total": 1
+    },
+    "revision": 1,
+    "stale": false
+  },
+  "not_found": {
+    "freshness": {
+      "completeness": {
+        "reasons": [],
+        "status": "complete"
+      },
+      "drift_watch": "watching",
+      "revision": 1,
+      "source": "graph",
+      "stale": false,
+      "topology_fingerprint": "6c4a94254543657b"
+    },
+    "reload": "none",
+    "result": {
+      "error": "not_found",
+      "id": "method/common/Нет/Нет"
+    },
+    "revision": 1,
+    "stale": false
+  },
+  "resolve_exact": {
+    "freshness": {
+      "completeness": {
+        "reasons": [],
+        "status": "complete"
+      },
+      "revision": null,
+      "source": "name-dictionary",
+      "stale": null,
+      "topology_fingerprint": null
+    },
+    "result": {
+      "candidates": [
+        {
+          "address": {
+            "graph_id": "method/common/Вызываемый/Цель",
+            "location": {
+              "path": "CommonModules/Вызываемый/Ext/Module.bsl",
+              "position_encoding": "utf-16",
+              "root_id": "",
+              "schema_version": "1"
+            }
+          },
+          "category": "module_method",
+          "display": "Цель",
+          "id": "method/common/Вызываемый/Цель",
+          "match": "exact",
+          "provider": "graph"
+        }
+      ],
+      "providers": [
+        {
+          "provider": "module_index",
+          "state": "answered"
+        },
+        {
+          "provider": "metadata_listing",
+          "state": "answered"
+        },
+        {
+          "provider": "platform",
+          "state": "answered"
+        },
+        {
+          "provider": "module_members",
+          "state": "answered"
+        },
+        {
+          "provider": "graph",
+          "state": "answered"
+        }
+      ],
+      "query": "method/common/Вызываемый/Цель",
+      "total": 1,
+      "total_exact": true,
+      "truncated": false
+    }
+  },
+  "_note": "Ответы bsl-analyzer 0.4.8 на запросы graph в профиле workspace, 12.12.2026. В синтетической конфигурации процедура одного общего модуля вызывает процедуру другого."
+}

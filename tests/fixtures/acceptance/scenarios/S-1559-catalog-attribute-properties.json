@@ -4,6 +4,12 @@
   "area": "Метаданные",
   "task": "Прочитать три enum-свойства прямого реквизита табличной части справочника, следуя выданным адресам; сохранить строки 10/200 переменной длины, соседей и исходники. Повреждённый Indexing ограничивает один факт в корне, коллекции и детали. Локализованный ToolTip соседнего реквизита сохраняется при чтении.",
   "workspace": "tests/fixtures/acceptance/catalog-attribute-properties",
+  "journey": {
+    "client": "agent",
+    "request": "Какие колонки табличной части «Представления» справочника Items индексируются?",
+    "outcome": "«Код языка» индексируется, «Параметры прописи» не индексируются.",
+    "last": 5
+  },
   "wire": [
     {
       "tool": "unica.view",
@@ -27,31 +33,25 @@
           "eq": "ForItem"
         }
       ],
-      "fileAssertions": [
-        {
-          "kind": "sha256",
-          "path": "src/Catalogs/Damaged.xml",
-          "eq": "33cd8747cf28ea3d88d5efbb77944cecf221bb5f7ca35db9c81d1707f00c46dc"
-        },
-        {
-          "kind": "sha256",
-          "path": "src/Catalogs/Items.xml",
-          "eq": "347baca42eaff89b90ff2c1b0513b38ac9b9f8bb49888b86960c6950693dbb1f"
-        },
-        {
-          "kind": "sha256",
-          "path": "src/Configuration.xml",
-          "eq": "230f40d5e7226cd5a952964a0aa01bfaac902429b0ed1cde77ec3a86d82c8875"
-        },
-        {
-          "kind": "sha256",
-          "path": "v8project.yaml",
-          "eq": "a46c93996285f20e794252620feb3b21579d5c2ea9cd74eb4530b7c8444295f4"
-        }
-      ],
       "captures": {
         "section": {
           "pointer": "/data/items/0/at"
+        },
+        "unchanged1": {
+          "file": "src/Catalogs/Damaged.xml",
+          "kind": "sha256"
+        },
+        "unchanged2": {
+          "file": "src/Catalogs/Items.xml",
+          "kind": "sha256"
+        },
+        "unchanged3": {
+          "file": "src/Configuration.xml",
+          "kind": "sha256"
+        },
+        "unchanged4": {
+          "file": "v8project.yaml",
+          "kind": "sha256"
         }
       }
     },
@@ -85,22 +85,22 @@
         {
           "kind": "sha256",
           "path": "src/Catalogs/Damaged.xml",
-          "eq": "33cd8747cf28ea3d88d5efbb77944cecf221bb5f7ca35db9c81d1707f00c46dc"
+          "eq": "$capture.unchanged1"
         },
         {
           "kind": "sha256",
           "path": "src/Catalogs/Items.xml",
-          "eq": "347baca42eaff89b90ff2c1b0513b38ac9b9f8bb49888b86960c6950693dbb1f"
+          "eq": "$capture.unchanged2"
         },
         {
           "kind": "sha256",
           "path": "src/Configuration.xml",
-          "eq": "230f40d5e7226cd5a952964a0aa01bfaac902429b0ed1cde77ec3a86d82c8875"
+          "eq": "$capture.unchanged3"
         },
         {
           "kind": "sha256",
           "path": "v8project.yaml",
-          "eq": "a46c93996285f20e794252620feb3b21579d5c2ea9cd74eb4530b7c8444295f4"
+          "eq": "$capture.unchanged4"
         }
       ],
       "captures": {
@@ -159,22 +159,22 @@
         {
           "kind": "sha256",
           "path": "src/Catalogs/Damaged.xml",
-          "eq": "33cd8747cf28ea3d88d5efbb77944cecf221bb5f7ca35db9c81d1707f00c46dc"
+          "eq": "$capture.unchanged1"
         },
         {
           "kind": "sha256",
           "path": "src/Catalogs/Items.xml",
-          "eq": "347baca42eaff89b90ff2c1b0513b38ac9b9f8bb49888b86960c6950693dbb1f"
+          "eq": "$capture.unchanged2"
         },
         {
           "kind": "sha256",
           "path": "src/Configuration.xml",
-          "eq": "230f40d5e7226cd5a952964a0aa01bfaac902429b0ed1cde77ec3a86d82c8875"
+          "eq": "$capture.unchanged3"
         },
         {
           "kind": "sha256",
           "path": "v8project.yaml",
-          "eq": "a46c93996285f20e794252620feb3b21579d5c2ea9cd74eb4530b7c8444295f4"
+          "eq": "$capture.unchanged4"
         }
       ],
       "captures": {
@@ -217,7 +217,7 @@
         },
         {
           "pointer": "/data/props/synonym",
-          "eq": "Код языка"
+          "eq": "ru = 'Код языка'"
         },
         {
           "pointer": "/data/props/type/variants/0/length",
@@ -240,22 +240,22 @@
         {
           "kind": "sha256",
           "path": "src/Catalogs/Damaged.xml",
-          "eq": "33cd8747cf28ea3d88d5efbb77944cecf221bb5f7ca35db9c81d1707f00c46dc"
+          "eq": "$capture.unchanged1"
         },
         {
           "kind": "sha256",
           "path": "src/Catalogs/Items.xml",
-          "eq": "347baca42eaff89b90ff2c1b0513b38ac9b9f8bb49888b86960c6950693dbb1f"
+          "eq": "$capture.unchanged2"
         },
         {
           "kind": "sha256",
           "path": "src/Configuration.xml",
-          "eq": "230f40d5e7226cd5a952964a0aa01bfaac902429b0ed1cde77ec3a86d82c8875"
+          "eq": "$capture.unchanged3"
         },
         {
           "kind": "sha256",
           "path": "v8project.yaml",
-          "eq": "a46c93996285f20e794252620feb3b21579d5c2ea9cd74eb4530b7c8444295f4"
+          "eq": "$capture.unchanged4"
         }
       ]
     },
@@ -290,7 +290,7 @@
         },
         {
           "pointer": "/data/props/synonym",
-          "eq": "Параметры прописи"
+          "eq": "ru = 'Параметры прописи'"
         },
         {
           "pointer": "/data/props/type/variants/0/length",
@@ -302,34 +302,29 @@
         },
         {
           "pointer": "/data/props/ToolTip",
-          "eq": [
-            {
-              "language": "ru",
-              "content": "Настройки представления суммы прописью"
-            }
-          ]
+          "eq": "ru = 'Настройки представления суммы прописью'"
         }
       ],
       "fileAssertions": [
         {
           "kind": "sha256",
           "path": "src/Catalogs/Damaged.xml",
-          "eq": "33cd8747cf28ea3d88d5efbb77944cecf221bb5f7ca35db9c81d1707f00c46dc"
+          "eq": "$capture.unchanged1"
         },
         {
           "kind": "sha256",
           "path": "src/Catalogs/Items.xml",
-          "eq": "347baca42eaff89b90ff2c1b0513b38ac9b9f8bb49888b86960c6950693dbb1f"
+          "eq": "$capture.unchanged2"
         },
         {
           "kind": "sha256",
           "path": "src/Configuration.xml",
-          "eq": "230f40d5e7226cd5a952964a0aa01bfaac902429b0ed1cde77ec3a86d82c8875"
+          "eq": "$capture.unchanged3"
         },
         {
           "kind": "sha256",
           "path": "v8project.yaml",
-          "eq": "a46c93996285f20e794252620feb3b21579d5c2ea9cd74eb4530b7c8444295f4"
+          "eq": "$capture.unchanged4"
         }
       ]
     },
@@ -351,22 +346,22 @@
         {
           "kind": "sha256",
           "path": "src/Catalogs/Damaged.xml",
-          "eq": "33cd8747cf28ea3d88d5efbb77944cecf221bb5f7ca35db9c81d1707f00c46dc"
+          "eq": "$capture.unchanged1"
         },
         {
           "kind": "sha256",
           "path": "src/Catalogs/Items.xml",
-          "eq": "347baca42eaff89b90ff2c1b0513b38ac9b9f8bb49888b86960c6950693dbb1f"
+          "eq": "$capture.unchanged2"
         },
         {
           "kind": "sha256",
           "path": "src/Configuration.xml",
-          "eq": "230f40d5e7226cd5a952964a0aa01bfaac902429b0ed1cde77ec3a86d82c8875"
+          "eq": "$capture.unchanged3"
         },
         {
           "kind": "sha256",
           "path": "v8project.yaml",
-          "eq": "a46c93996285f20e794252620feb3b21579d5c2ea9cd74eb4530b7c8444295f4"
+          "eq": "$capture.unchanged4"
         }
       ]
     },
@@ -396,22 +391,22 @@
         {
           "kind": "sha256",
           "path": "src/Catalogs/Damaged.xml",
-          "eq": "33cd8747cf28ea3d88d5efbb77944cecf221bb5f7ca35db9c81d1707f00c46dc"
+          "eq": "$capture.unchanged1"
         },
         {
           "kind": "sha256",
           "path": "src/Catalogs/Items.xml",
-          "eq": "347baca42eaff89b90ff2c1b0513b38ac9b9f8bb49888b86960c6950693dbb1f"
+          "eq": "$capture.unchanged2"
         },
         {
           "kind": "sha256",
           "path": "src/Configuration.xml",
-          "eq": "230f40d5e7226cd5a952964a0aa01bfaac902429b0ed1cde77ec3a86d82c8875"
+          "eq": "$capture.unchanged3"
         },
         {
           "kind": "sha256",
           "path": "v8project.yaml",
-          "eq": "a46c93996285f20e794252620feb3b21579d5c2ea9cd74eb4530b7c8444295f4"
+          "eq": "$capture.unchanged4"
         }
       ],
       "captures": {
@@ -442,22 +437,22 @@
         {
           "kind": "sha256",
           "path": "src/Catalogs/Damaged.xml",
-          "eq": "33cd8747cf28ea3d88d5efbb77944cecf221bb5f7ca35db9c81d1707f00c46dc"
+          "eq": "$capture.unchanged1"
         },
         {
           "kind": "sha256",
           "path": "src/Catalogs/Items.xml",
-          "eq": "347baca42eaff89b90ff2c1b0513b38ac9b9f8bb49888b86960c6950693dbb1f"
+          "eq": "$capture.unchanged2"
         },
         {
           "kind": "sha256",
           "path": "src/Configuration.xml",
-          "eq": "230f40d5e7226cd5a952964a0aa01bfaac902429b0ed1cde77ec3a86d82c8875"
+          "eq": "$capture.unchanged3"
         },
         {
           "kind": "sha256",
           "path": "v8project.yaml",
-          "eq": "a46c93996285f20e794252620feb3b21579d5c2ea9cd74eb4530b7c8444295f4"
+          "eq": "$capture.unchanged4"
         }
       ],
       "captures": {
@@ -504,22 +499,22 @@
         {
           "kind": "sha256",
           "path": "src/Catalogs/Damaged.xml",
-          "eq": "33cd8747cf28ea3d88d5efbb77944cecf221bb5f7ca35db9c81d1707f00c46dc"
+          "eq": "$capture.unchanged1"
         },
         {
           "kind": "sha256",
           "path": "src/Catalogs/Items.xml",
-          "eq": "347baca42eaff89b90ff2c1b0513b38ac9b9f8bb49888b86960c6950693dbb1f"
+          "eq": "$capture.unchanged2"
         },
         {
           "kind": "sha256",
           "path": "src/Configuration.xml",
-          "eq": "230f40d5e7226cd5a952964a0aa01bfaac902429b0ed1cde77ec3a86d82c8875"
+          "eq": "$capture.unchanged3"
         },
         {
           "kind": "sha256",
           "path": "v8project.yaml",
-          "eq": "a46c93996285f20e794252620feb3b21579d5c2ea9cd74eb4530b7c8444295f4"
+          "eq": "$capture.unchanged4"
         }
       ],
       "captures": {
@@ -559,7 +554,7 @@
         },
         {
           "pointer": "/data/props/synonym",
-          "eq": "Код языка"
+          "eq": "ru = 'Код языка'"
         },
         {
           "pointer": "/data/props/type/variants/0/length",
@@ -570,22 +565,22 @@
         {
           "kind": "sha256",
           "path": "src/Catalogs/Damaged.xml",
-          "eq": "33cd8747cf28ea3d88d5efbb77944cecf221bb5f7ca35db9c81d1707f00c46dc"
+          "eq": "$capture.unchanged1"
         },
         {
           "kind": "sha256",
           "path": "src/Catalogs/Items.xml",
-          "eq": "347baca42eaff89b90ff2c1b0513b38ac9b9f8bb49888b86960c6950693dbb1f"
+          "eq": "$capture.unchanged2"
         },
         {
           "kind": "sha256",
           "path": "src/Configuration.xml",
-          "eq": "230f40d5e7226cd5a952964a0aa01bfaac902429b0ed1cde77ec3a86d82c8875"
+          "eq": "$capture.unchanged3"
         },
         {
           "kind": "sha256",
           "path": "v8project.yaml",
-          "eq": "a46c93996285f20e794252620feb3b21579d5c2ea9cd74eb4530b7c8444295f4"
+          "eq": "$capture.unchanged4"
         }
       ]
     }

@@ -1,6 +1,6 @@
 {
   "area": "Навигация и чтение",
-  "task": "Найти справочник валют по имени и открыть его свойства",
+  "task": "Найди справочник «Валюты» и проверь, ведётся ли в нём иерархия.",
   "wire": [
     {
       "tool": "unica.search",
@@ -10,17 +10,48 @@
       },
       "expect": [
         "ok"
-      ]
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/matches/0/at",
+          "eq": "main:Catalog.Валюты"
+        },
+        {
+          "pointer": "/data/matches/0/kind",
+          "eq": "Catalog"
+        }
+      ],
+      "captures": {
+        "owner": {
+          "pointer": "/data/matches/0/at"
+        }
+      }
     },
     {
       "tool": "unica.view",
       "args": {
-        "at": "main:Catalog.Валюты"
+        "at": "$capture.owner"
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Catalog.Валюты"
+        },
+        {
+          "pointer": "/data/props/Hierarchical",
+          "eq": false
+        }
       ]
     }
   ],
-  "id": "S001"
+  "id": "S001",
+  "journey": {
+    "client": "agent",
+    "request": "Найди справочник «Валюты» и проверь, ведётся ли в нём иерархия.",
+    "outcome": "Найден справочник «Валюты». Иерархия выключена.",
+    "last": 2
+  }
 }

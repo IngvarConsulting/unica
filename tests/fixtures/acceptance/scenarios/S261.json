@@ -1,6 +1,6 @@
 {
   "area": "Код BSL",
-  "task": "Найти все внешние адреса, зашитые в код",
+  "task": "Найти вхождения https в тексте модулей",
   "wire": [
     {
       "tool": "unica.search",
@@ -9,6 +9,16 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "literal"
+        },
+        {
+          "pointer": "/data/matches/0/snippet",
+          "contains": "https://"
+        }
       ]
     }
   ],

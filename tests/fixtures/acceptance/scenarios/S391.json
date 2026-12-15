@@ -49,6 +49,11 @@
           "kind": "exists",
           "path": "src/Documents/Реализация.xml",
           "eq": false
+        },
+        {
+          "kind": "exists",
+          "path": "src/ChartsOfCalculationTypes/ВидыРасчётов.xml",
+          "eq": false
         }
       ]
     },
@@ -72,6 +77,22 @@
           "path": "src/Documents/Реализация.xml",
           "select": ".//{*}Document/{*}Properties/{*}RegisterRecords/{*}Item",
           "eq": []
+        },
+        {
+          "kind": "xml",
+          "path": "src/Configuration.xml",
+          "select": ".//{*}Configuration/{*}ChildObjects/{*}ChartOfCalculationTypes[.='ВидыРасчётов']",
+          "eq": [
+            "ВидыРасчётов"
+          ]
+        },
+        {
+          "kind": "xml",
+          "path": "src/ChartsOfCalculationTypes/ВидыРасчётов.xml",
+          "select": ".[@version='2.20']/{*}ChartOfCalculationTypes/{*}Properties/{*}Name",
+          "eq": [
+            "ВидыРасчётов"
+          ]
         }
       ]
     },

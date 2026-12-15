@@ -18,6 +18,10 @@
           "pointer": "/data/can",
           "eq": [
             {
+              "op": "object.remove",
+              "args": "at"
+            },
+            {
               "op": "supportRule.set",
               "args": "values"
             }

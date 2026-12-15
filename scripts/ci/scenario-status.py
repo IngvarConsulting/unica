@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import html
 import importlib.util
 import json
 import sys
@@ -19,18 +20,23 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 CORPUS_STORAGE = Path(__file__).with_name("acceptance_corpus.py")
 
 
-def load_corpus(root: Path | None = None) -> dict:
-    """Весь корпус тем же загрузчиком, что и приёмочный тест: закрытый блок
-    `S###` и сценарии по одному в файле."""
+def load_storage():
     spec = importlib.util.spec_from_file_location("acceptance_corpus", CORPUS_STORAGE)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.load(module.ROOT if root is None else root)
+    return module
 
-# Режим сценария по его цепочке: пишет ли он файлы, только строит план или
-# ничего не меняет. Каталог называется «что умеет», и без этой метки
-# сценарий с превью читается как сценарий с записью.
-MODE_LABEL = {"write": "запись", "plan": "план", "read": "чтение"}
+
+storage = load_storage()
+
+
+def load_corpus(root: Path | None = None) -> dict:
+    """Весь корпус тем же загрузчиком, что и приёмочный тест: закрытый блок
+    `S###` и сценарии по одному в файле."""
+    return storage.load(storage.ROOT if root is None else root)
+
+MODE_LABEL = {"write": "запись", "plan": "план", "read": "чтение",
+              "run": "запуск", "reject": "отказ", "external": "поставщик"}
 
 # Классы ответа, которые замораживает приёмочный корпус, и их смысл словами.
 # Порядок — от обычного к редкому; класс без сценариев в легенду не попадает.
@@ -47,10 +53,24 @@ CLASS_NOTES = (
 
 
 def scenario_mode(scenario: dict) -> str:
-    applies = [step for step in scenario["wire"] if step["tool"] in ("unica.apply", "unica.run")]
-    if any(not (step.get("args") or {}).get("dryRun", False) for step in applies):
+    steps = storage.journey_steps(scenario) if "journey" in scenario else scenario["wire"]
+    changes = [step for step in steps if step["tool"] in ("unica.apply", "unica.run")]
+    successes = [step for step in changes if step["expect"] == ["ok"]]
+    if any(step["tool"] == "unica.apply" and "executionToken" in step["args"] for step in successes):
         return "write"
-    return "plan" if applies else "read"
+    if any(step["tool"] == "unica.run" and not step["args"].get("dryRun") for step in successes):
+        return "run"
+    if any("provider" in step["expect"] for step in changes):
+        return "external"
+    if any(step not in successes for step in changes):
+        return "reject"
+    return "plan" if changes else "read"
+
+
+def description(scenario: dict) -> dict:
+    kind = storage.kind(scenario)
+    return {"kind": kind, "kind_label": storage.KINDS[kind],
+            "task": scenario.get("journey", {}).get("request", scenario["task"])}
 
 
 def build(corpus: dict) -> dict[str, object]:
@@ -82,7 +102,7 @@ def build(corpus: dict) -> dict[str, object]:
             {
                 "id": scenario["id"],
                 "area": scenario["area"],
-                "task": scenario["task"],
+                **description(scenario),
                 "tools": " · ".join(tools),
                 "mode": MODE_LABEL[mode],
                 "mode_key": mode,
@@ -95,13 +115,14 @@ def build(corpus: dict) -> dict[str, object]:
     order = {scenario["id"]: index for index, scenario in enumerate(scenarios)}
     rows.sort(key=lambda row: (row["area"], order[row["id"]]))
 
-    # Полные цепочки уезжают на страницу отдельным блоком: таблица показывает
-    # задачу, а окно деталей — вызовы с аргументами и ожидаемым классом ответа.
+    # В подробностях доступны и запрос клиента, и исходная техническая проверка.
     detailed = [
         {
             "id": scenario["id"],
             "area": scenario["area"],
-            "task": scenario["task"],
+            **description(scenario),
+            "journey": scenario.get("journey"),
+            "check": scenario["task"],
             "workspace": scenario.get("workspace", ""),
             "mode": scenario_mode(scenario),
             "profile": scenario.get("profile", "source"),
@@ -126,7 +147,14 @@ def build(corpus: dict) -> dict[str, object]:
     ]
     # `</` внутри тега script закрыл бы его раньше времени; `\/` — законный JSON.
     blob = json.dumps(detailed, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+    journeys = [
+        {"area": html.escape(row["area"]), "client": row["kind_label"],
+         "request": html.escape(row["task"]), "outcome": html.escape(row["journey"]["outcome"])}
+        for row in detailed if row["journey"]
+    ]
     return {
+        "journeys": journeys,
+        "journeys_total": str(len(journeys)),
         "scenarios_total": f"{len(scenarios)}",
         "steps_total": f"{steps}",
         "gap_steps_total": str(sum("gap" in step.get("expect", []) for scenario in scenarios for step in scenario["wire"])),

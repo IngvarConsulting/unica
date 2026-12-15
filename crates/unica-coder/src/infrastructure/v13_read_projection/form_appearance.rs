@@ -1,17 +1,8 @@
 use super::*;
 
-fn limits(value: &Value) -> Vec<String> {
-    value
-        .get("limits")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_string)
-        .collect()
-}
+use super::form_settings::read_limits;
 
-fn owner(address: &QualifiedAddress, value: &Value) -> NodeView {
+pub(super) fn owner(address: &QualifiedAddress, value: &Value) -> NodeView {
     let count = value["rules"].as_array().map_or(0, Vec::len);
     NodeView::new(
         address.to_string(),
@@ -26,12 +17,12 @@ fn owner(address: &QualifiedAddress, value: &Value) -> NodeView {
         ]),
     )
     .with_branches(vec![BranchRef::new(format!("{address}.Item"), count)])
-    .with_limits(limits(value))
+    .with_limits(read_limits(value))
 }
 
 fn rule(address: &QualifiedAddress, value: &Value) -> NodeView {
     let mut props = Map::new();
-    let mut limits = limits(value);
+    let mut limits = read_limits(value);
     if let Some(enabled) = value.get("use").and_then(Value::as_bool) {
         props.insert("use".into(), json!(enabled));
     }
@@ -66,15 +57,6 @@ pub(super) fn project(
         .get("conditionalAppearance")
         .filter(|v| v.is_object())
         .ok_or_else(missing)?;
-    if suffix.len() == 1 && suffix[0].name().is_none() {
-        let child = address
-            .member("ConditionalAppearance")
-            .map_err(|_| missing())?;
-        return Ok(NodeViewData::Collection(CollectionView::new(
-            NodeView::new(address.to_string(), "Setting", "Setting", Map::new()),
-            vec![serde_json::to_value(owner(&child, value)).expect("node serializes")],
-        )));
-    }
     if suffix[0].name() != Some("ConditionalAppearance") {
         return Err(missing());
     }
@@ -108,7 +90,7 @@ pub(super) fn project(
             "ConditionalAppearance",
             Map::new(),
         )
-        .with_limits(limits(value)),
+        .with_limits(read_limits(value)),
         items,
     )))
 }

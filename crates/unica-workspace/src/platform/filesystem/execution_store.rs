@@ -66,6 +66,44 @@ pub(crate) fn check_durability_support() -> io::Result<()> {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+enum PublicationDomain {
+    ExecutionStore,
+    RetainedHistory,
+}
+
+impl PublicationDomain {
+    fn check(self, directory: &RetainedDirectoryCapability) -> io::Result<()> {
+        match self {
+            Self::ExecutionStore => check_durability_support(),
+            #[cfg(windows)]
+            Self::RetainedHistory => {
+                super::windows_history::verify_local_ntfs(&directory.retained.directory)
+            }
+            #[cfg(not(windows))]
+            Self::RetainedHistory => {
+                let _ = directory;
+                check_durability_support()
+            }
+        }
+    }
+
+    fn flush(self, directory: &RetainedDirectoryCapability) -> io::Result<()> {
+        directory.validate_named_identity()?;
+        #[cfg(windows)]
+        if matches!(self, Self::RetainedHistory) {
+            super::windows_history::flush_directory(
+                &directory.retained.directory,
+                &directory.path,
+            )?;
+            return directory.validate_named_identity();
+        }
+        self.check(directory)?;
+        super::sync_directory(&directory.retained.directory)?;
+        directory.validate_named_identity()
+    }
+}
+
 pub(crate) fn verify_owner_only_directory(
     directory: &RetainedDirectoryCapability,
 ) -> io::Result<()> {
@@ -79,7 +117,22 @@ pub(crate) fn create_owner_only_directory(
     parent: &RetainedDirectoryCapability,
     name: &OsStr,
 ) -> io::Result<RetainedDirectoryCapability> {
-    check_durability_support()?;
+    create_private_directory(parent, name, PublicationDomain::ExecutionStore)
+}
+
+pub(crate) fn create_history_directory(
+    parent: &RetainedDirectoryCapability,
+    name: &OsStr,
+) -> io::Result<RetainedDirectoryCapability> {
+    create_private_directory(parent, name, PublicationDomain::RetainedHistory)
+}
+
+fn create_private_directory(
+    parent: &RetainedDirectoryCapability,
+    name: &OsStr,
+    domain: PublicationDomain,
+) -> io::Result<RetainedDirectoryCapability> {
+    domain.check(parent)?;
     parent.validate_named_identity()?;
     let directory = super::create_owner_only_directory_child(&parent.retained.directory, name)?;
     let identity = super::file_identity(&directory)?;
@@ -99,11 +152,11 @@ pub(crate) fn create_owner_only_directory(
 }
 
 pub(crate) fn flush_directory(directory: &RetainedDirectoryCapability) -> io::Result<()> {
-    check_durability_support()?;
-    directory.validate_named_identity()?;
-    // The support check excludes the old non-Unix successful no-op.
-    super::sync_directory(&directory.retained.directory)?;
-    directory.validate_named_identity()
+    PublicationDomain::ExecutionStore.flush(directory)
+}
+
+pub(crate) fn flush_history_directory(directory: &RetainedDirectoryCapability) -> io::Result<()> {
+    PublicationDomain::RetainedHistory.flush(directory)
 }
 
 /// A unique private file. Only the streaming writer is exposed, never its
@@ -114,12 +167,28 @@ pub(crate) struct Stage {
     name: OsString,
     file: File,
     identity: FileIdentity,
+    domain: PublicationDomain,
     write_failure: Option<io::Error>,
 }
 
 impl Stage {
     pub(crate) fn create(parent: &RetainedDirectoryCapability, name: &OsStr) -> io::Result<Self> {
-        check_durability_support()?;
+        Self::create_in(parent, name, PublicationDomain::ExecutionStore)
+    }
+
+    pub(crate) fn create_history(
+        parent: &RetainedDirectoryCapability,
+        name: &OsStr,
+    ) -> io::Result<Self> {
+        Self::create_in(parent, name, PublicationDomain::RetainedHistory)
+    }
+
+    fn create_in(
+        parent: &RetainedDirectoryCapability,
+        name: &OsStr,
+        domain: PublicationDomain,
+    ) -> io::Result<Self> {
+        domain.check(parent)?;
         if !is_stage_name(name) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -134,6 +203,7 @@ impl Stage {
             name: name.to_os_string(),
             file,
             identity,
+            domain,
             write_failure: None,
         })
     }
@@ -150,6 +220,7 @@ impl Stage {
             name: self.name,
             file: self.file,
             identity: self.identity,
+            domain: self.domain,
         })
     }
 
@@ -238,6 +309,7 @@ pub(crate) struct SealedStage {
     name: OsString,
     file: File,
     identity: FileIdentity,
+    domain: PublicationDomain,
 }
 
 impl SealedStage {
@@ -248,7 +320,7 @@ impl SealedStage {
     ) -> Result<RetainedRegularFileCapability, PublicationFailure> {
         let mut certainty = PublicationCertainty::NeverPublished;
         let outcome = (|| {
-            check_durability_support()?;
+            self.domain.check(&self.parent)?;
             if destination == self.name || is_stage_name(destination) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -298,7 +370,7 @@ impl SealedStage {
             run_hook(PublicationPoint::BeforeFileSync)?;
             self.file.sync_all()?;
             run_hook(PublicationPoint::BeforeDirectorySync)?;
-            flush_directory(&self.parent)?;
+            self.domain.flush(&self.parent)?;
             published.validate_named_identity()?;
             run_hook(PublicationPoint::AfterDirectorySync)?;
             Ok(published)
@@ -379,7 +451,7 @@ fn open_existing_lock(parent: &File, name: &OsStr) -> io::Result<File> {
 }
 
 #[cfg(windows)]
-fn open_existing_lock(parent: &File, name: &OsStr) -> io::Result<File> {
+pub(crate) fn open_existing_lock(parent: &File, name: &OsStr) -> io::Result<File> {
     use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL, SYNCHRONIZE,

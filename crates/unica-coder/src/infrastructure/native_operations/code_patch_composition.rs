@@ -108,11 +108,13 @@ pub(crate) fn plan_code_batch(
     }
     let mut provisional_effects = Vec::new();
     let mut support_warnings = Vec::new();
+    let mut external_module = None;
     for (op_index, operation) in operations.iter().enumerate() {
         plan_one_code_operation(
             staged,
             &mut provisional_effects,
             &mut support_warnings,
+            &mut external_module,
             authority,
             operation,
             first_index + op_index,
@@ -138,6 +140,7 @@ fn plan_one_code_operation(
     staged: &mut ApplyProposal<'_>,
     effects: &mut Vec<(PathBuf, DomainEvent)>,
     support_warnings: &mut Vec<CodeSupportWarning>,
+    external_module: &mut Option<PathBuf>,
     authority: &dyn ApplySourceAuthority,
     operation: &CodePlanOperation,
     op_index: usize,
@@ -181,63 +184,117 @@ fn plan_one_code_operation(
         )
         .at_path(&at_path)
     })?;
-    let identity = platform_xml_module_identity(&relative).map_err(|_| {
-        ApplyPlanError::new(
-            ApplyPlanErrorKind::InvalidSource,
-            "module layout does not round-trip through the Platform XML mapper",
-        )
-        .at_path(&at_path)
-    })?;
-    if identity.address != target {
-        return Err(ApplyPlanError::new(
-            ApplyPlanErrorKind::Postcondition,
-            "module layout identity does not match its logical target",
-        )
-        .at_path(&at_path));
-    }
+    let (relative, configuration_identity) = if authority.source_kind().is_external() {
+        let owner = crate::infrastructure::external_artifact_inventory::staged_write_owner(
+            staged, authority, &target, &at_path,
+        )?;
+        let map_owner_error = |message| {
+            ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(&at_path)
+        };
+        let owner_plan = owner
+            .module_owner_plan(&target, capability.route_kind(), authority.source_kind())
+            .map_err(map_owner_error)?;
+        unica_source_designer::event_owner::prove_observed_owner_plan(
+            &owner_plan,
+            Some(authority.expected_format()),
+            |relative| {
+                staged
+                    .read(relative)
+                    .map_err(|error| staged_code_error(error, &at_path))
+            },
+            |error| error.at_path(&at_path),
+        )?;
+        let relative = owner.physical_path(&relative).map_err(map_owner_error)?;
+        let physical = staged
+            .retained_relative_path(&relative)
+            .map_err(|error| staged_code_error(error, &at_path))?;
+        if external_module
+            .get_or_insert_with(|| physical.clone())
+            .as_path()
+            != physical.as_path()
+        {
+            return Err(bad_code_arg(
+                &at_path,
+                "an external code apply plan can edit only one physical BSL module",
+            ));
+        }
+        (physical, None)
+    } else {
+        let identity = platform_xml_module_identity(&relative).map_err(|_| {
+            ApplyPlanError::new(
+                ApplyPlanErrorKind::InvalidSource,
+                "module layout does not round-trip through the Platform XML mapper",
+            )
+            .at_path(&at_path)
+        })?;
+        if identity.address != target {
+            return Err(ApplyPlanError::new(
+                ApplyPlanErrorKind::Postcondition,
+                "module layout identity does not match its logical target",
+            )
+            .at_path(&at_path));
+        }
 
-    let owner_bytes = prove_staged_code_owner(
-        staged,
-        authority.source_kind(),
-        authority.expected_format(),
-        &identity,
-        &at_path,
-    )?;
-    let support_lock = prove_staged_code_support(
-        staged,
-        authority.support_policy_mode(),
-        &owner_bytes,
-        &at_path,
-    )?;
-    // The common gate handles configuration and top-level owner locks.
-    // A nested owner can independently be locked while its parent is editable.
-    if matches!(support_lock, Some(CodeSupportLock::Owner { evidence_index }) if evidence_index + 1 == owner_bytes.len())
-        && identity.descriptors.len() > 1
-    {
-        let owner = identity
-            .address
-            .as_str()
-            .rsplit_once('.')
-            .expect("module owner")
-            .0;
-        support_warnings.push(CodeSupportWarning {
-            owner: format!("{}:{owner}", authority.source_set_name()),
-            paths: vec![
-                relative.clone(),
-                identity
-                    .descriptors
-                    .last()
-                    .expect("owner descriptor")
-                    .clone(),
-            ],
-        });
-    }
+        let owner_bytes = prove_staged_code_owner(
+            staged,
+            authority.source_kind(),
+            authority.expected_format(),
+            &identity,
+            &at_path,
+        )?;
+        let support_lock = prove_staged_code_support(
+            staged,
+            authority.support_policy_mode(),
+            &owner_bytes,
+            &at_path,
+        )?;
+        // The common gate handles configuration and top-level owner locks.
+        // A nested owner can independently be locked while its parent is editable.
+        if matches!(support_lock, Some(CodeSupportLock::Owner { evidence_index }) if evidence_index + 1 == owner_bytes.len())
+            && identity.descriptors.len() > 1
+        {
+            let owner = identity
+                .address
+                .as_str()
+                .rsplit_once('.')
+                .expect("module owner")
+                .0;
+            support_warnings.push(CodeSupportWarning {
+                owner: format!("{}:{owner}", authority.source_set_name()),
+                paths: vec![
+                    relative.clone(),
+                    identity
+                        .descriptors
+                        .last()
+                        .expect("owner descriptor")
+                        .clone(),
+                ],
+            });
+        }
+        (relative, Some(identity))
+    };
     let before = staged
         .read(&relative)
         .map_err(|error| staged_code_error(error, &at_path))?;
+    if let CodePlanOperation::Replace(replacement) = operation {
+        if let Some(expected) = &replacement.if_rev {
+            // Earlier operations can stage changes to this module. The
+            // editor read the original text shared by this whole plan.
+            let original = staged.original_image(&relative).unwrap_or_default();
+            if unica_source_contract::read::module_text_revision(original) != *expected {
+                return Err(ApplyPlanError::new(
+                    ApplyPlanErrorKind::Conflict,
+                    "the module text changed since it was read; read its Body again",
+                )
+                .at_path(format!("ops[{op_index}].args.ifRev")));
+            }
+        }
+    }
     let postimage =
         plan_code_postimage(before.as_deref().unwrap_or_default(), operation, op_index)?;
-    stage_borrowed_module_state(staged, effects, authority, &identity, &at_path)?;
+    if let Some(identity) = &configuration_identity {
+        stage_borrowed_module_state(staged, effects, authority, identity, &at_path)?;
+    }
     if postimage.no_op {
         return Ok(());
     }

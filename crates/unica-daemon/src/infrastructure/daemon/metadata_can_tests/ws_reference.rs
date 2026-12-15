@@ -22,9 +22,11 @@ fn ws_reference_url_can_preview_publication_preserve_every_neighbor_and_noop() {
         BTreeSet::from(["LocationURL", "locationURL", "Comment", "comment"])
     );
     let initial = view(&runtime, &fixture, AT);
-    assert!(initial["can"].as_array().unwrap().iter().all(|v| !matches!(
+    let operations = initial["can"].as_array().unwrap();
+    assert!(operations.iter().any(|v| v["op"] == "object.remove"));
+    assert!(operations.iter().all(|v| !matches!(
         v["op"].as_str(),
-        Some("object.create" | "object.remove" | "relation.add" | "attribute.add")
+        Some("object.create" | "relation.add" | "attribute.add")
     )));
     assert_eq!(
         view(&runtime, &fixture, &format!("{AT}.Props.LocationURL"))["props"]["LocationURL"],
@@ -347,6 +349,11 @@ fn mixed_url_comment_and_extension_contract() {
     )
     .unwrap();
     let at = "ext:WSReference.Probe";
+    assert!(view(&runtime, &extension, at)["can"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|op| op["op"] != "object.remove"));
     let can = contract(&runtime, &extension, at, "props.set");
     let keys = can["argsSchema"]["properties"]["values"]["properties"]
         .as_object()

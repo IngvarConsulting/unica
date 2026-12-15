@@ -26,7 +26,7 @@
       "case": "nested-column",
       "owner": "column",
       "elementKind": "input",
-      "ownerAt": "main:Document.Заказ.Form.ФормаДокумента.Item.Товары.Item.Количество",
+      "ownerAt": "main:Document.Заказ.Form.ФормаДокумента.Item.Количество",
       "event": "OnChange",
       "handler": "ОбщийОбработчик"
     },

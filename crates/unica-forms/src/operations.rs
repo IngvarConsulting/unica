@@ -49,12 +49,14 @@ macro_rules! form_operations {
 
 form_operations!(
     Add => ("form.add", MetadataForms, Items),
-    Set => ("form.set", MetadataForms, Values),
+    Set => ("form.set", FormSlots, Values),
     Remove => ("form.remove", Form, Target),
     ItemAdd => ("item.add", FormItemContainer, Items),
     ItemRemove => ("item.remove", FormItem, Target),
     ItemMove => ("item.move", FormItem, Values),
     AttributeAdd => ("attribute.add", Form, Items),
+    AttributeSet => ("attribute.set", FormAttribute, Values),
+    AttributeRemove => ("attribute.remove", FormAttribute, Target),
     ColumnAdd => ("column.add", FormAttribute, Items),
     CommandAdd => ("command.add", Form, Items),
     EventBind => ("event.bind", FormEvent, Values),
@@ -70,6 +72,13 @@ impl FormOperation {
         self,
         at: &unica_address::address::QualifiedAddress,
     ) -> OperationContract {
+        use unica_address::address::NodeKind;
+        if self == Self::Add
+            && matches!(at.segments(), [owner]
+                if matches!(owner.kind(), NodeKind::ExternalDataProcessor | NodeKind::ExternalReport))
+        {
+            return crate::contracts::external_form_add();
+        }
         if self == Self::PropsSet && crate::applicability::is_form_column(at.segments()) {
             crate::contracts::form_column_type_set()
         } else {
@@ -84,6 +93,8 @@ impl FormOperation {
             | Self::ItemRemove
             | Self::ItemMove
             | Self::AttributeAdd
+            | Self::AttributeSet
+            | Self::AttributeRemove
             | Self::ColumnAdd
             | Self::CommandAdd
             | Self::EventBind
@@ -93,12 +104,17 @@ impl FormOperation {
 
     pub fn admits_form_item(self, role: Option<FormItemRole>) -> bool {
         match self {
-            Self::ItemAdd => role != Some(FormItemRole::Leaf),
-            Self::ItemRemove | Self::ItemMove => role != Some(FormItemRole::AutoCommandBar),
+            Self::ItemAdd => !matches!(role, Some(FormItemRole::Leaf | FormItemRole::ContextMenu)),
+            Self::ItemRemove | Self::ItemMove => !matches!(
+                role,
+                Some(FormItemRole::AutoCommandBar | FormItemRole::ContextMenu)
+            ),
             Self::Add
             | Self::Set
             | Self::Remove
             | Self::AttributeAdd
+            | Self::AttributeSet
+            | Self::AttributeRemove
             | Self::ColumnAdd
             | Self::CommandAdd
             | Self::EventBind
@@ -140,7 +156,45 @@ impl unica_operations::FamilyOperation for FormOperation {
         self.applicability().shape()
     }
     fn matches(self, site: &unica_source_contract::context::OperationSite<'_>) -> bool {
+        if site.source().kind().is_external() {
+            let Some(owner) = site.segments().first() else {
+                return false;
+            };
+            if owner.name().is_none()
+                || owner.kind() != unica_metadata::source_creation::anchor(site.source().kind())
+            {
+                return false;
+            }
+            if matches!(self, Self::Add | Self::Set) {
+                return site.segments().len() == 1;
+            }
+            if self == Self::Remove {
+                return matches!(site.segments(), [_, form] if form.kind() == unica_address::address::NodeKind::Form && form.name().is_some());
+            }
+            if self.content_resource().is_none() {
+                return false;
+            }
+        }
+        if !site.source().kind().is_external()
+            && site.segments().first().is_some_and(|owner| {
+                matches!(
+                    owner.kind(),
+                    unica_address::address::NodeKind::ExternalDataProcessor
+                        | unica_address::address::NodeKind::ExternalReport
+                )
+            })
+        {
+            return false;
+        }
         self.applicability().matches(site)
+    }
+    fn accepts_source(self, source: unica_source_contract::context::SourceSetTraits) -> bool {
+        source.is_writable()
+            || ((matches!(self, Self::Add | Self::Set | Self::Remove)
+                || self.content_resource().is_some())
+                && source.kind().is_external()
+                && source.exact_writable_profile()
+                    == Some(unica_source_contract::format_identity::INITIAL_DESIGNER_PROFILE))
     }
     fn contract(self) -> Option<unica_operation_contract::OperationContract> {
         Some(self.contract())
@@ -153,10 +207,11 @@ impl unica_operations::FamilyOperation for FormOperation {
         site: &unica_source_contract::context::OperationSite<'_>,
     ) -> Option<unica_operation_contract::OperationContract> {
         Some(match self {
-            Self::Set => crate::contracts::form_set(
+            Self::Set => crate::contracts::form_set_in(
                 site.segments()
                     .first()
                     .map(|segment| segment.kind().as_str()),
+                site.source().classification_profile().semantic_line(),
             ),
             _ => self.contract_for_address(site.at()),
         })
@@ -215,7 +270,7 @@ mod tests {
             (
                 FormOperation::Set,
                 "form.set",
-                OperationApplicability::MetadataForms,
+                OperationApplicability::FormSlots,
                 OperationSkeleton::Values,
             ),
             (
@@ -247,6 +302,18 @@ mod tests {
                 "attribute.add",
                 OperationApplicability::Form,
                 OperationSkeleton::Items,
+            ),
+            (
+                FormOperation::AttributeSet,
+                "attribute.set",
+                OperationApplicability::FormAttribute,
+                OperationSkeleton::Values,
+            ),
+            (
+                FormOperation::AttributeRemove,
+                "attribute.remove",
+                OperationApplicability::FormAttribute,
+                OperationSkeleton::Target,
             ),
             (
                 FormOperation::ColumnAdd,
@@ -330,7 +397,7 @@ mod tests {
         );
         for input in [
             json!({"items":[{"name":"Value","type":"CatalogRef.Items"}]}),
-            json!({"items":[{"name":"Value","type":"string(40)","title":"Value"}]}),
+            json!({"items":[{"name":"Value","type":"string(40)","title":"en = 'Value'"}]}),
         ] {
             assert!(contract.normalize(&input, "args").is_ok());
         }

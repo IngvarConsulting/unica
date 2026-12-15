@@ -97,9 +97,28 @@
       ],
       "captures": {
         "crmInterface": {
-          "pointer": "/data/branches/0/at"
+          "pointer": "/data/branches/2/at"
         }
-      }
+      },
+      "assertions": [
+        {
+          "pointer": "/data/branches",
+          "eq": [
+            {
+              "at": "main:Subsystem.CRMИМаркетинг.Relation",
+              "count": 0
+            },
+            {
+              "at": "main:Subsystem.CRMИМаркетинг.Subsystem",
+              "count": 0
+            },
+            {
+              "at": "main:Subsystem.CRMИМаркетинг.Interface",
+              "count": 1
+            }
+          ]
+        }
+      ]
     },
     {
       "tool": "unica.view",
@@ -516,9 +535,28 @@
       ],
       "captures": {
         "processInterface": {
-          "pointer": "/data/branches/0/at"
+          "pointer": "/data/branches/2/at"
         }
-      }
+      },
+      "assertions": [
+        {
+          "pointer": "/data/branches",
+          "eq": [
+            {
+              "at": "main:Subsystem.ОписаниеПроцессов.Relation",
+              "count": 0
+            },
+            {
+              "at": "main:Subsystem.ОписаниеПроцессов.Subsystem",
+              "count": 0
+            },
+            {
+              "at": "main:Subsystem.ОписаниеПроцессов.Interface",
+              "count": 1
+            }
+          ]
+        }
+      ]
     },
     {
       "tool": "unica.view",
@@ -537,7 +575,16 @@
         },
         {
           "pointer": "/data/branches",
-          "absent": true
+          "eq": [
+            {
+              "at": "main:Subsystem.ОписаниеПроцессов.Interface.Group",
+              "count": 0
+            },
+            {
+              "at": "main:Subsystem.ОписаниеПроцессов.Interface.Subsystem",
+              "count": 0
+            }
+          ]
         }
       ],
       "fileAssertions": [

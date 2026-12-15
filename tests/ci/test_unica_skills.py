@@ -381,25 +381,19 @@ def prompt_frontmatter(document: str) -> dict[str, str]:
     return fields
 
 
-# Их предмет поверхность не создаёт: корень конфигурации и расширения,
-# перехват метода, дескриптор внешней обработки или отчёта.
-# Скилл остаётся справочником формата и обязан назвать пробел вслух.
+# Специализированные шаблоны перехвата метода остаются справочником формата.
 SKILLS_WITHOUT_A_CANONICAL_ENTRY = {
-    "cf-init",
-    "cfe-init",
     "cfe-patch-method",
-    "epf-init",
-    "erf-init",
 }
 
 IN_SCOPE_TOOLS = {
     "cf-edit": "unica.apply",
-    "cf-init": "unica.check",
+    "cf-init": "unica.apply",
     "cfe-borrow": "unica.apply",
-    "cfe-init": "unica.check",
+    "cfe-init": "unica.apply",
     "cfe-patch-method": "unica.check",
-    "epf-init": "unica.check",
-    "erf-init": "unica.check",
+    "epf-init": "unica.apply",
+    "erf-init": "unica.apply",
     "meta-add": "unica.apply",
     "meta-edit": "unica.apply",
     "meta-info": "unica.view",
@@ -809,6 +803,10 @@ REPLACED_RUNTIME_SKILLS = {
 }
 
 TASK_EXAMPLE_ARGUMENT_KEYS = {
+    "cf-init": ["at", "ops", "name", "formatVersion", "executionToken"],
+    "cfe-init": ["at", "ops", "name", "parent", "executionToken"],
+    "epf-init": ["at", "ops", "name", "formatVersion", "executionToken"],
+    "erf-init": ["at", "ops", "name", "formatVersion", "executionToken"],
     "cfe-borrow": ["at", "ops"],
     "cf-edit": ["at", "ops"],
     "meta-add": ["at", "ops"],

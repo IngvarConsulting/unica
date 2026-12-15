@@ -12,6 +12,7 @@ pub struct SourceSetTraits {
     kind: SourceSetKind,
     exact_writable_profile: Option<SourceProfile>,
     classification_profile: SourceProfile,
+    declared_platform_xml: bool,
 }
 
 impl SourceSetTraits {
@@ -25,7 +26,23 @@ impl SourceSetTraits {
             kind,
             exact_writable_profile,
             classification_profile,
+            declared_platform_xml: false,
         }
+    }
+
+    /// An explicitly declared Designer set, before its first root descriptor.
+    /// The structural route does not give ordinary operations write admission.
+    pub const fn for_declared_platform_xml(kind: SourceSetKind) -> Self {
+        Self {
+            kind,
+            exact_writable_profile: None,
+            classification_profile: crate::format_identity::INITIAL_DESIGNER_PROFILE,
+            declared_platform_xml: true,
+        }
+    }
+
+    pub const fn is_declared_platform_xml(self) -> bool {
+        self.declared_platform_xml
     }
 
     pub const fn kind(self) -> SourceSetKind {

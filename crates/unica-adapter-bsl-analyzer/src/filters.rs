@@ -15,6 +15,7 @@ use unica_diagnostics::model::BSL_ANALYZER_PROVIDER;
 struct TomlConfig {
     #[serde(default)]
     analysis: TomlAnalysis,
+    extends: Option<toml::Value>,
 }
 #[derive(Default, Deserialize)]
 struct TomlAnalysis {
@@ -42,16 +43,34 @@ pub fn cli_filter_errors(
     explicit_config: Option<&Path>,
     whole_module_scope: bool,
 ) -> Vec<DiagnosticError> {
+    cli_filter_errors_with_scope(source, explicit_config, whole_module_scope, false)
+}
+
+pub(crate) fn cli_filter_errors_with_scope(
+    source: &Path,
+    explicit_config: Option<&Path>,
+    whole_module_scope: bool,
+    composed: bool,
+) -> Vec<DiagnosticError> {
+    let config_at = |directory: &Path| {
+        [
+            "bsl-analyzer.toml",
+            ".bsl-analyzer.json",
+            ".bsl-language-server.json",
+        ]
+        .into_iter()
+        .map(|name| directory.join(name))
+        .find(|path| path.exists())
+    };
     let read = || -> Result<(bool, bool), ()> {
         let path = explicit_config.map(Path::to_path_buf).or_else(|| {
-            [
-                "bsl-analyzer.toml",
-                ".bsl-analyzer.json",
-                ".bsl-language-server.json",
-            ]
-            .into_iter()
-            .map(|name| source.join(name))
-            .find(|path| path.exists())
+            if composed {
+                // CLI 0.4.7 discovers its nearest settings file upwards from
+                // the selected source directory. It also resolves TOML extends.
+                source.ancestors().find_map(config_at)
+            } else {
+                config_at(source)
+            }
         });
         let Some(path) = path else {
             return Ok((false, false));
@@ -62,6 +81,9 @@ pub fn cli_filter_errors(
             .is_some_and(|extension| extension == "toml")
         {
             let config: TomlConfig = toml::from_str(&text).map_err(|_| ())?;
+            if composed && config.extends.is_some() {
+                return Err(());
+            }
             Ok((
                 config.analysis.diff_base.is_some(),
                 !config.analysis.ignored_authors.is_empty(),
@@ -188,6 +210,29 @@ mod tests {
         let invalid = cli_filter_errors(root.path(), Some(&override_path), false);
         assert_eq!(invalid[0].code, "analysis_config_unproven");
         assert!(!invalid[0].message.contains("private"));
+    }
+
+    #[test]
+    fn composed_scope_does_not_override_ancestor_diff_or_inherited_settings() {
+        let project = tempfile::tempdir().unwrap();
+        let extension = project.path().join("ext");
+        std::fs::create_dir(&extension).unwrap();
+        std::fs::write(
+            project.path().join("bsl-analyzer.toml"),
+            "[analysis]\ndiff_base='HEAD'\n",
+        )
+        .unwrap();
+        let errors = |module| cli_filter_errors_with_scope(&extension, None, module, true);
+        assert_eq!(errors(false)[0].code, "analysis_scope_unproven");
+        assert!(errors(true).is_empty());
+
+        std::fs::write(
+            extension.join("bsl-analyzer.toml"),
+            "extends=['../bsl-analyzer.toml']\n",
+        )
+        .unwrap();
+        assert_eq!(errors(false)[0].code, "analysis_config_unproven");
+        assert_eq!(errors(true)[0].code, "analysis_config_unproven");
     }
 
     /// rule: INV.APP.DIAGNOSTIC-SUPPRESSION-EVIDENCE

@@ -1,0 +1,6 @@
+{
+  "profile": "source",
+  "emptyDirectories": [
+    "destination"
+  ]
+}

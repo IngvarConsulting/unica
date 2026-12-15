@@ -1,0 +1,67 @@
+{
+  "id": "S-3483-cfe-file-import",
+  "issue": 3483,
+  "area": "Создание и удаление объектов",
+  "task": "Распаковать CFE в пустой объявленный набор и увидеть имя и версию из метаданных до публикации.",
+  "workspace": "tests/fixtures/acceptance/workspace-cfe-file-import",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {"at": "Delivery:Configuration.Can.extension.import"},
+      "expect": ["ok"],
+      "captures": {
+        "recipe": {"file": "v8project.yaml", "kind": "sha256"},
+        "package": {"file": "imports/Delivery-18.0.cfe", "kind": "sha256"}
+      },
+      "assertions": [
+        {"pointer": "/data/props/op", "eq": "extension.import"}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "Delivery:Configuration",
+        "ops": [
+          {
+            "op": "extension.import",
+            "args": {"values": {"input": "imports/Delivery-18.0.cfe", "parent": "main:Configuration"}}
+          }
+        ]
+      },
+      "expect": ["ok"],
+      "awaitTask": true,
+      "captures": {"plan": {"pointer": "/data/executionToken"}},
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "preview"},
+        {"pointer": "/data/extensionImport/name", "eq": "First"},
+        {"pointer": "/data/extensionImport/version", "eq": "1.2.3"},
+        {"pointer": "/data/extensionImport/formatVersion", "eq": "2.22"}
+      ],
+      "fileAssertions": [
+        {"path": "destination/Configuration.xml", "kind": "exists", "eq": false}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"executionToken": "$capture.plan"},
+      "expect": ["ok"],
+      "awaitTask": true,
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "published"},
+        {"pointer": "/changed/0/at", "eq": "Delivery:Configuration"}
+      ],
+      "fileAssertions": [
+        {"path": "v8project.yaml", "kind": "sha256", "eq": "$capture.recipe"},
+        {"path": "imports/Delivery-18.0.cfe", "kind": "sha256", "eq": "$capture.package"},
+        {
+          "path": "destination/Configuration.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Configuration/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Name",
+          "eq": ["First"]
+        },
+        {"path": "destination/CommonModules/Probe/Ext/Module.bsl", "kind": "exists", "eq": true},
+        {"path": "destination/CommonPictures/Mark/Ext/Picture/Picture.svg", "kind": "exists", "eq": true}
+      ]
+    }
+  ]
+}

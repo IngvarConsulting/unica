@@ -17,7 +17,40 @@ pub trait ServiceEnvironment: Send + Sync {
     fn workspace_policies(&self) -> WorkspacePolicies;
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BslDiagnosticModel {
+    pub configuration: std::path::PathBuf,
+    pub configuration_identity: unica_source_contract::read::FileIdentity,
+    pub extensions: Vec<BslDiagnosticExtension>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BslDiagnosticExtension {
+    pub name: String,
+    pub root: std::path::PathBuf,
+    pub identity: unica_source_contract::read::FileIdentity,
+    pub depends_on: Vec<String>,
+}
+
 pub trait BslBackend: Send + Sync + 'static {
+    fn diagnostic_model(
+        &self,
+        _context: &WorkspaceContext,
+        _source_root: &Path,
+        _checkpoint: &mut dyn FnMut() -> Result<(), String>,
+    ) -> Result<Option<BslDiagnosticModel>, String> {
+        Ok(None)
+    }
+
+    fn start_diagnostics(
+        &self,
+        context: &WorkspaceContext,
+        source_root: &Path,
+        _model: &BslDiagnosticModel,
+        cancellation: &CancellationToken,
+    ) -> Result<PersistentMcpSession, String> {
+        self.start(context, source_root, cancellation)
+    }
     fn start(
         &self,
         context: &WorkspaceContext,

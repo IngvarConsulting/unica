@@ -1,0 +1,9 @@
+{
+  "profile": "source",
+  "emptyDirectories": [
+    "destination"
+  ],
+  "formats": [
+    "2.20"
+  ]
+}

@@ -518,7 +518,7 @@ class UnicaWorkflowGuardrailTests(unittest.TestCase):
         # Изменение метки не должно создавать новый suite этого workflow:
         # ruleset смотрит на последний suite головы PR и перестаёт видеть
         # обязательный `Unica CI`, если тот suite состоит из skipped-джоб.
-        self.assertEqual(set(on["pull_request"]["types"]), {"opened", "synchronize", "reopened", "ready_for_review", "milestoned"})
+        self.assertEqual(set(on["pull_request"]["types"]), {"opened", "synchronize", "reopened", "ready_for_review", "milestoned", "edited"})
         self.assertNotIn("paths", on["pull_request"])
         self.assertNotIn("label ignored", "\n".join(strings(self.release)))
         # Имена — обязательные проверки ruleset.
@@ -738,8 +738,9 @@ class UnicaWorkflowGuardrailTests(unittest.TestCase):
         # Джоба другой ОС линтует везде, где идёт.
         os_clippy = step_by_id(other, "clippy")
         self.assertNotIn("if", other)
-        # Матрица — один macOS; Windows только в `large`.
-        for profile, runners in (("main", ["macos-15"]), ("large", ["macos-15", "windows-latest"])):
+        # Матрица — один macOS; Windows в `large` и в выпуске по тегу (профиль пуст).
+        for profile, runners in (("main", ["macos-15"]), ("large", ["macos-15", "windows-latest"]),
+                                 ("", ["macos-15", "windows-latest"])):
             with self.subTest(profile=profile):
                 self.assertEqual(matrix_values(other, profile)["runner"], runners)
         # Ни одна ОС не рекомендательная: красная джоба красит прогон.
@@ -786,9 +787,10 @@ class UnicaWorkflowGuardrailTests(unittest.TestCase):
         # Маршрут считается для своей ОС.
         classify = step_by_id(lint, "classify")
         self.assertIn(lint["runs-on"], classify["run"])
-        toolchain = steps_using(lint, "dtolnay/rust-toolchain")
+        # Версию и clippy задаёт rust-toolchain.toml; своё действие ставит их.
+        toolchain = steps_using(lint, "$/.github/actions/rust-toolchain")
         self.assertEqual(len(toolchain), 1)
-        self.assertEqual(toolchain[0]["with"], {"toolchain": "stable", "components": "clippy"})
+        self.assertNotIn("with", toolchain[0])
         # Кэш только читается: ключ Windows пишет ночной `large`.
         cache = steps_using(lint, "Swatinem/rust-cache")
         self.assertEqual(len(cache), 1)
@@ -958,12 +960,12 @@ class UnicaWorkflowGuardrailTests(unittest.TestCase):
             # nextest ставится до восстановления: rust-cache исключает уже
             # лежащие в ~/.cargo/bin файлы из записи и не подменяет их.
             order = steps(found)
-            nextest = next(step for step in steps_using(found, "./.github/actions/install-nextest"))
+            nextest = next(step for step in steps_using(found, "$/.github/actions/install-nextest"))
             self.assertLess(order.index(nextest), order.index(cache[0]))
         # CI sets no `CARGO_TARGET_DIR`: the archive goes to `<root>/target`.
         with mock.patch.dict(os.environ):
             os.environ.pop("CARGO_TARGET_DIR", None)
-            for lane in ("ordinary", "receipt", "vendor"):
+            for lane in lanes.LANES:
                 archive = lanes.archive_command(lane, Path("tests.tar.zst"))
                 self.assertEqual(Path(archive[archive.index("--target-dir") + 1]), lanes.ROOT / "target")
         script_text = CLIPPY_SCRIPT.read_text(encoding="utf-8")
@@ -981,7 +983,7 @@ class UnicaWorkflowGuardrailTests(unittest.TestCase):
         installed = {tool.split("@", 1)[0] for step in steps_using(gate, "taiki-e/install-action")
                      for tool in step["with"]["tool"].split(",")}
         self.assertEqual(installed, {"zizmor", "clippy-sarif", "sarif-fmt"})
-        self.assertEqual(len(steps_using(gate, "./.github/actions/install-nextest")), 1)
+        self.assertEqual(len(steps_using(gate, "$/.github/actions/install-nextest")), 1)
 
     def test_release_assessment_uses_affected_mechanism_contour(self) -> None:
         assessment = job(self.release, "release-assessment")
@@ -1059,7 +1061,10 @@ class UnicaWorkflowGuardrailTests(unittest.TestCase):
                 found = job(self.release, job_id)
                 self.assertIn("alpha-tag", needs(found))
                 self.assertEqual(steps_using(found, "actions/checkout")[0]["with"]["ref"], sha)
-        self.assertIn("needs.alpha-tag.outputs.sha", script(job(self.release, "package-thin")))
+        package = step_by_id(job(self.release, "package-thin"), "thin-package")
+        self.assertEqual(package["env"]["SOURCE_COMMIT"], sha)
+        self.assertIn('--source-commit "$SOURCE_COMMIT"', package["run"])
+        self.assertNotIn("${{", package["run"])
         # Второго прогона нет: от alpha не зависит ни один вызов workflow.
         self.assertNotIn("gh workflow run", all_scripts(self.release))
         self.assertNotIn("gh workflow run", (REPO_ROOT / "scripts/ci/release-alpha.py").read_text(encoding="utf-8"))

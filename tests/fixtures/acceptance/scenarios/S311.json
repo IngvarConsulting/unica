@@ -1,6 +1,6 @@
 {
   "area": "Документация и стандарты",
-  "task": "Спросить документацию из каталога, который ещё не рабочая область",
+  "task": "Проверить обработку запроса к справке «как устроена конфигурация 1С» для источника platform-help",
   "workspace": "tests/fixtures/acceptance/workspace-bare",
   "wire": [
     {
@@ -23,6 +23,12 @@
       },
       "expect": [
         "unsupported"
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "unsupported_source"
+        }
       ]
     }
   ],

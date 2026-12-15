@@ -10,6 +10,16 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/equal",
+          "eq": true
+        },
+        {
+          "pointer": "/data/changes",
+          "eq": []
+        }
       ]
     }
   ],

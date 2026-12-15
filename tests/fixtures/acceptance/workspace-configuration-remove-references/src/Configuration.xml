@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"
+                xmlns:xr="http://v8.1c.ru/8.3/xcf/readable"
+                xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.20">
+  <Configuration uuid="786c75c4-d44c-43c0-bc47-05787a814ca0">
+    <Properties>
+      <Name>ConfigurationRemoveReferences</Name>
+      <DefaultRoles>
+        <xr:Item xsi:type="xr:MDObjectRef">Role.SalesReader</xr:Item>
+      </DefaultRoles>
+      <ReportsVariantsStorage>SettingsStorage.Probe</ReportsVariantsStorage>
+      <DefaultReportForm>CommonForm.MainA</DefaultReportForm>
+      <DefaultReportVariantForm>CommonForm.VariantA</DefaultReportVariantForm>
+      <DefaultReportSettingsForm>CommonForm.SettingsA</DefaultReportSettingsForm>
+      <DefaultLanguage>Language.Русский</DefaultLanguage>
+    </Properties>
+    <ChildObjects>
+      <Role>SalesReader</Role>
+      <Role>Reader</Role>
+      <CommonForm>MainA</CommonForm>
+      <CommonForm>SettingsA</CommonForm>
+      <CommonForm>VariantA</CommonForm>
+      <SettingsStorage>Probe</SettingsStorage>
+      <SettingsStorage>Empty</SettingsStorage>
+      <Language>Русский</Language>
+      <Language>English</Language>
+    </ChildObjects>
+  </Configuration>
+</MetaDataObject>
