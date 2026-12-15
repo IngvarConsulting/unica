@@ -2357,6 +2357,69 @@ mod medium_tests {
         assert!(result.changed.is_empty());
     }
 
+    /// The runner identifies a file base's holder by the directory of --config.
+    /// Observe it in the child process, after the runner adapter has run.
+    /// rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
+    #[test]
+    fn pull_identifies_the_working_copy_by_its_own_project_file() {
+        let stand = tempfile::tempdir().unwrap();
+        super::super::server::actor_capacity_tests::install_runner_probe(
+            stand.path(),
+            r#"
+use std::{env, fs, path::Path};
+fn main() {
+    let args: Vec<_> = env::args().collect();
+    let config = args.windows(2).find(|pair| pair[0] == "--config").unwrap();
+    let project = Path::new(&config[1]).canonicalize().unwrap();
+    assert_eq!(project, Path::new("v8project.yaml").canonicalize().unwrap());
+    assert!(args.iter().any(|arg| arg == "pull"));
+    assert!(args.iter().any(|arg| arg == "--dry-run"));
+    let owner = Path::new("../owner").canonicalize().unwrap();
+    let reply = if project.parent() == Some(&owner) { "own.json" } else { "other.json" };
+    println!("{}", fs::read_to_string(reply).unwrap());
+}
+"#,
+        );
+        let base = stand.path().join("owner/build/ib");
+        fs::create_dir_all(&base).unwrap();
+        for copy in ["owner", "other"] {
+            let root = stand.path().join(copy);
+            fs::create_dir_all(root.join("main")).unwrap();
+            fs::write(
+                root.join(CONFIG_NAME),
+                "format: DESIGNER\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: main\n",
+            ).unwrap();
+            fs::write(
+                root.join(LOCAL_CONFIG_NAME),
+                format!(
+                    "infobases:\n  origin:\n    connection: 'File={}'\n",
+                    base.display()
+                ),
+            )
+            .unwrap();
+            let mut preview = envelope(&root, "main", "INCREMENTAL", None, false);
+            fs::write(root.join("own.json"), preview.to_string()).unwrap();
+            preview["warning_details"] = json!([{"code": "infobase_of_another_copy"}]);
+            fs::write(root.join("other.json"), preview.to_string()).unwrap();
+
+            let mut pull = prepared(&root, ExportMode::Incremental, Some("main"), None, true);
+            pull.context.cwd = root.join("main");
+            let result = pull.execute(CancellationToken::new());
+            assert!(result.ok, "{result:?}");
+            if copy == "owner" {
+                assert!(
+                    result
+                        .warnings
+                        .iter()
+                        .all(|w| w["code"] != "infobase_of_another_copy"),
+                    "{result:?}"
+                );
+            } else {
+                super::super::v13_source_import::tests::assert_another_copy_is_named(&result);
+            }
+        }
+    }
+
     /// Живые конверты раннера 0.14.0: `pull` копии в базу другой рабочей копии
     /// идёт с предупреждением раннера. Ответ называет его своим предупреждением
     /// и выходом к своей базе, без прозы раннера. Проверяется путь
