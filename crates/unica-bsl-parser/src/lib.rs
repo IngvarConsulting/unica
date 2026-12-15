@@ -129,6 +129,8 @@ pub struct RegionMarker {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConditionalBranch {
     pub range: Range<usize>,
+    /// Full enclosing `#If` block; all sibling arms share this range.
+    pub group_range: Range<usize>,
     pub guard: String,
 }
 
@@ -363,12 +365,14 @@ impl ParsedModule<'_> {
         nodes.sort_by_key(|node| node.syntax().text_range().start());
         let mut branches = Vec::new();
         for node in nodes {
+            let group_range = byte_range(node.syntax().text_range());
             let mut prior = Vec::<String>::new();
             if let Some(condition) = node.condition() {
                 let guard = normalize_guard(condition.syntax());
                 if let Some(range) = node_range(node.then_body_nodes()) {
                     branches.push(ConditionalBranch {
                         range,
+                        group_range: group_range.clone(),
                         guard: guard.clone(),
                     });
                 }
@@ -384,7 +388,11 @@ impl ParsedModule<'_> {
                     };
                     let guard = format!("Not ({}) And {current}", prior.join(" Or "));
                     if let Some(range) = node_range(clause.body_nodes()) {
-                        branches.push(ConditionalBranch { range, guard });
+                        branches.push(ConditionalBranch {
+                            range,
+                            group_range: group_range.clone(),
+                            guard,
+                        });
                     }
                     prior.push(condition);
                 }
@@ -392,7 +400,11 @@ impl ParsedModule<'_> {
             if let Some(clause) = node.else_clause() {
                 let guard = format!("Not ({})", prior.join(" Or "));
                 if let Some(range) = node_range(clause.body_nodes()) {
-                    branches.push(ConditionalBranch { range, guard });
+                    branches.push(ConditionalBranch {
+                        range,
+                        group_range: group_range.clone(),
+                        guard,
+                    });
                 }
             }
         }
@@ -532,6 +544,8 @@ mod tests {
         assert!(parsed.errors().is_empty(), "{:?}", parsed.errors());
         let branches = parsed.conditional_branches();
         assert_eq!(branches.len(), 3);
+        assert!(branches.iter().all(|branch| branch.group_range == branches[0].group_range));
+        assert_ne!(branches[0].range, branches[1].range);
         assert_eq!(branches[0].guard, "Server");
         assert_eq!(branches[1].guard, "Not (Server) And Client");
         assert_eq!(branches[2].guard, "Not (Server Or Client)");
