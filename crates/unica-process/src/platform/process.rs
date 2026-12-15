@@ -1121,7 +1121,7 @@ pub enum ProcessLineReply {
 // origin: #1734
 // problem: неизвестно
 // on-reach: ответ отвергается: «process stdin reply must be one LF-terminated UTF-8 line of at most 4096 bytes»
-const STREAM_REPLY_LIMIT: usize = 4096;
+pub const STREAM_REPLY_LIMIT: usize = 4096;
 
 /// Only the pipe writer runs off-thread. ManagedChild remains the sole owner
 /// of process polling, cancellation, deadlines and process-tree cleanup.
@@ -1200,6 +1200,9 @@ enum LineStreamInput {
 enum LineStreamKind {
     Observe,
     Controlled,
+    /// Wait for the next frame, but return to the process owner after each
+    /// one, including progress events that need no reply.
+    JsonLines,
 }
 
 impl LineStreamInput {
@@ -1917,13 +1920,32 @@ impl ManagedChild {
         max_line_bytes: usize,
         on_line: &mut dyn FnMut(usize, &[u8]) -> ProcessLineReply,
     ) -> Result<ManagedLineOutput, String> {
+        self.wait_for_replies(
+            StreamFraming::Lines {
+                max_bytes: max_line_bytes,
+            },
+            on_line,
+        )
+    }
+
+    pub(crate) fn wait_for_jsonl_output(
+        &mut self,
+        max_bytes: usize,
+        on_line: &mut dyn FnMut(usize, &[u8]) -> ProcessLineReply,
+    ) -> Result<ManagedLineOutput, String> {
+        self.wait_for_replies(StreamFraming::JsonLines { max_bytes }, on_line)
+    }
+
+    fn wait_for_replies(
+        &mut self,
+        framing: StreamFraming,
+        on_line: &mut dyn FnMut(usize, &[u8]) -> ProcessLineReply,
+    ) -> Result<ManagedLineOutput, String> {
         let stdin = self
             .take_stdin()
             .ok_or("process_failed: process stdin is unavailable")?;
         self.wait_for_line_output_inner(
-            StreamFraming::Lines {
-                max_bytes: max_line_bytes,
-            },
+            framing,
             on_line,
             LineStreamInput::Replies(LineReplyWriter::start(stdin)),
         )
@@ -2025,6 +2047,11 @@ impl ManagedChild {
         let mut leader_status = None;
         let mut stdout_eof = false;
         let mut protected_finish: Option<(Duration, Duration)> = None;
+        let kind = if matches!(framing, StreamFraming::JsonLines { .. }) {
+            LineStreamKind::JsonLines
+        } else {
+            input.kind()
+        };
 
         loop {
             let reply_write_error = input.poll().err();
@@ -2037,19 +2064,14 @@ impl ManagedChild {
                 || input.is_writing()
                 || reply_write_error.is_some()
                 || (input.is_controlled() && deadline_expired);
-            // An observer drain already waited up to one poll interval.
-            let drain_waited = !skip_drain && !input.is_controlled();
             let drained = if skip_drain {
                 LineDrain::Pending
             } else {
-                drain_replied_line_messages(
-                    &stdout,
-                    on_line,
-                    &mut first_line_error,
-                    false,
-                    input.kind(),
-                )
+                drain_replied_line_messages(&stdout, on_line, &mut first_line_error, false, kind)
             };
+            // Observers and JSONL already waited for input. Sleeping after
+            // every progress message can starve a later stdin request.
+            let sleep_before_poll = skip_drain || matches!(kind, LineStreamKind::Controlled);
             let reply = match drained {
                 LineDrain::Pending => ProcessLineReply::Continue,
                 LineDrain::End => {
@@ -2221,7 +2243,7 @@ impl ManagedChild {
                     continue;
                 }
             }
-            if !drain_waited {
+            if sleep_before_poll {
                 clock.sleep(PROCESS_POLL_INTERVAL);
             }
         }
@@ -3825,6 +3847,8 @@ enum StreamFraming {
     /// LF-terminated lines of at most `max_bytes`; an unterminated tail is
     /// still a line.
     Lines { max_bytes: usize },
+    /// A protocol frame is complete only after its LF, even if it parses as JSON.
+    JsonLines { max_bytes: usize },
     /// `delimiter`-terminated records of any length; an unterminated tail is
     /// an error, never a record.
     Records { delimiter: u8 },
@@ -3883,7 +3907,9 @@ where
     R: Read + Send + 'static,
 {
     let (delimiter, max_bytes) = match framing {
-        StreamFraming::Lines { max_bytes } => (b'\n', Some(max_bytes)),
+        StreamFraming::Lines { max_bytes } | StreamFraming::JsonLines { max_bytes } => {
+            (b'\n', Some(max_bytes))
+        }
         StreamFraming::Records { delimiter } => (delimiter, None),
         StreamFraming::Chunks => return start_chunk_reader(pipe),
     };
@@ -3944,7 +3970,9 @@ where
             } else if !line.is_empty() {
                 let message = match framing {
                     StreamFraming::Lines { .. } => LineMessage::Line(line_number, line),
-                    StreamFraming::Records { .. } => LineMessage::Unterminated(line_number),
+                    StreamFraming::Records { .. } | StreamFraming::JsonLines { .. } => {
+                        LineMessage::Unterminated(line_number)
+                    }
                     StreamFraming::Chunks => {
                         unreachable!("byte streams are read by start_chunk_reader")
                     }
@@ -3999,7 +4027,7 @@ fn drain_finishing_line_messages(
         receiver,
         &mut |number, bytes| match kind {
             LineStreamKind::Observe => on_line(number, bytes),
-            LineStreamKind::Controlled => ProcessLineReply::Continue,
+            LineStreamKind::Controlled | LineStreamKind::JsonLines => ProcessLineReply::Continue,
         },
         first_error,
         true,
@@ -4017,7 +4045,7 @@ fn drain_replied_line_messages(
     let Some(receiver) = receiver else {
         return match kind {
             LineStreamKind::Observe => LineDrain::End,
-            LineStreamKind::Controlled => LineDrain::Disconnected,
+            LineStreamKind::Controlled | LineStreamKind::JsonLines => LineDrain::Disconnected,
         };
     };
     // An observer waits for the next line within one poll interval instead
@@ -4027,7 +4055,7 @@ fn drain_replied_line_messages(
     loop {
         let wait = if wait_for_end {
             Some(READER_WAIT_LIMIT)
-        } else if matches!(kind, LineStreamKind::Observe) {
+        } else if matches!(kind, LineStreamKind::Observe | LineStreamKind::JsonLines) {
             Some(observe_slice_end.saturating_duration_since(Instant::now()))
         } else {
             None
@@ -4039,7 +4067,9 @@ fn drain_replied_line_messages(
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     return match kind {
                         LineStreamKind::Observe => LineDrain::End,
-                        LineStreamKind::Controlled => LineDrain::Disconnected,
+                        LineStreamKind::Controlled | LineStreamKind::JsonLines => {
+                            LineDrain::Disconnected
+                        }
                     };
                 }
             }
@@ -4050,7 +4080,9 @@ fn drain_replied_line_messages(
                 Err(TryRecvError::Disconnected) => {
                     return match kind {
                         LineStreamKind::Observe => LineDrain::End,
-                        LineStreamKind::Controlled => LineDrain::Disconnected,
+                        LineStreamKind::Controlled | LineStreamKind::JsonLines => {
+                            LineDrain::Disconnected
+                        }
                     };
                 }
             }
@@ -4084,12 +4116,12 @@ fn drain_replied_line_messages(
                 });
             }
         }
-        if matches!(kind, LineStreamKind::Controlled) && first_error.is_some() {
-            return LineDrain::Reply(ProcessLineReply::Stop);
-        }
         // Controlled callbacks yield after every line, including the queued
         // tail after leader exit, so each line remains inside its deadline.
-        if matches!(kind, LineStreamKind::Controlled) {
+        if !matches!(kind, LineStreamKind::Observe) {
+            if first_error.is_some() {
+                return LineDrain::Reply(ProcessLineReply::Stop);
+            }
             return LineDrain::Reply(ProcessLineReply::Continue);
         }
     }
@@ -4554,6 +4586,25 @@ mod medium_tests {
                 helper_frame(br#"{"event":"ready"}"#);
                 helper_expect_line_reply(b"{\"decision\":\"commit\"}\n");
                 helper_frame(br#"{"event":"terminal"}"#);
+                std::process::exit(0);
+            }
+            "controlled_jsonl" => {
+                // Even a short burst fits in a pipe but not in the peer's
+                // five-second response window at one frame per poll.
+                for _ in 0..240 {
+                    helper_frame(br#"{"event":"agent"}"#);
+                }
+                helper_frame(br#"{"phase":"request"}"#);
+                helper_expect_line_reply(b"{\"complete\":false}\n");
+                std::io::stderr()
+                    .write_all(&vec![b'x'; 256 * 1024])
+                    .unwrap();
+                helper_frame(br#"{"phase":"terminal"}"#);
+                std::process::exit(0);
+            }
+            "controlled_unterminated" => {
+                std::io::stdout().write_all(b"{}").unwrap();
+                std::io::stdout().flush().unwrap();
                 std::process::exit(0);
             }
             "controlled_empty_eof" => std::process::exit(0),
@@ -7501,6 +7552,42 @@ mod medium_tests {
         assert!(output.status_success, "{output:?}");
         assert!(!output.cancelled);
         assert_eq!(managed.state, ChildState::Reaped);
+    }
+
+    #[test]
+    fn controlled_jsonl_drains_stderr_between_request_and_answer() {
+        let mut child = controlled_helper("controlled_jsonl", CancellationToken::new());
+        let mut frames = Vec::new();
+        let result = child
+            .wait_for_jsonl_output(1024, &mut |_, line| {
+                if line.starts_with(b"{") {
+                    frames.push(line.to_vec());
+                }
+                if line == br#"{"phase":"request"}"# {
+                    ProcessLineReply::Reply(b"{\"complete\":false}\n".to_vec())
+                } else {
+                    ProcessLineReply::Continue
+                }
+            })
+            .unwrap();
+        assert!(result.status_success && result.line_error.is_none());
+        assert_eq!(frames.len(), 242);
+        assert_eq!(frames[241], br#"{"phase":"terminal"}"#);
+    }
+
+    #[test]
+    fn controlled_jsonl_never_delivers_an_unterminated_final_frame() {
+        let mut child = controlled_helper("controlled_unterminated", CancellationToken::new());
+        let result = child
+            .wait_for_jsonl_output(1024, &mut |_, line| {
+                assert_ne!(line, b"{}");
+                ProcessLineReply::Continue
+            })
+            .unwrap();
+        assert_eq!(
+            result.line_error.unwrap().1,
+            super::STREAM_RECORD_UNTERMINATED_ERROR
+        );
     }
 
     #[test]

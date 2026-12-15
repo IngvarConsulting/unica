@@ -3051,9 +3051,8 @@ async fn a_model_cannot_confirm_a_destructive_call_and_the_doors_confirmation_re
     client.shutdown().await;
 }
 
-/// The pinned runner of a workspace whose infobase this copy does not
-/// remember: a plain `push` is refused `untracked_base`, `push --force`
-/// loads the set. Each call is logged in the workspace.
+/// Preview plans the load without reading the generation. Execution sees
+/// that the base moved ahead. Only an explicit overwrite loads the set.
 const DIVERGED_BASE_RUNNER: &str = r##"
 use std::{env, fs, io::Write};
 fn main() {
@@ -3064,12 +3063,22 @@ fn main() {
     if !args.iter().any(|arg| arg == "push") {
         std::process::exit(9);
     }
-    if args.iter().any(|arg| arg == "--force") {
-        println!("{}", fs::read_to_string(cwd.join("probe-force.json")).unwrap().lines().map(str::trim).collect::<String>());
-        return;
+    let forced = args.iter().any(|arg| arg == "--force");
+    let preview = args.iter().any(|arg| arg == "--dry-run");
+    if !forced && preview && cwd.join("probe-untracked.json").exists() {
+        println!("{}", fs::read_to_string(cwd.join("probe-untracked.json")).unwrap().lines().map(str::trim).collect::<String>());
+        std::process::exit(3);
     }
-    println!("{}", fs::read_to_string(cwd.join("probe-untracked.json")).unwrap().lines().map(str::trim).collect::<String>());
-    std::process::exit(3);
+    let answer = match (forced, preview) {
+        (false, true) => "probe-preview.json",
+        (false, false) => "probe-diverged.json",
+        (true, true) => "probe-force-preview.json",
+        (true, false) => "probe-force.json",
+    };
+    println!("{}", fs::read_to_string(cwd.join(answer)).unwrap().lines().map(str::trim).collect::<String>());
+    if !forced && !preview {
+        std::process::exit(3);
+    }
 }
 "##;
 
@@ -3261,14 +3270,16 @@ async fn a_push_task_asks_about_the_diverged_base_when_its_result_is_read() {
 }
 
 /// The workspace of a diverged base: its runner refuses a plain `push` with
-/// `untracked_base` and loads the set on `push --force`.
+/// `non_fast_forward` and loads the set on `push --force`.
 fn diverged_base_workspace(root: &std::path::Path) -> std::path::PathBuf {
     let workspace = diverged_base_of_another_copy(root);
     // Without the runner's warning: the infobase is this copy's own.
-    let force = workspace.join("probe-force.json");
-    let mut envelope: Value = serde_json::from_slice(&std::fs::read(&force).unwrap()).unwrap();
-    envelope["warnings"] = json!([]);
-    std::fs::write(&force, envelope.to_string()).unwrap();
+    for name in ["probe-force-preview.json", "probe-force.json"] {
+        let force = workspace.join(name);
+        let mut envelope: Value = serde_json::from_slice(&std::fs::read(&force).unwrap()).unwrap();
+        envelope["warnings"] = json!([]);
+        std::fs::write(&force, envelope.to_string()).unwrap();
+    }
     workspace
 }
 
@@ -3287,16 +3298,21 @@ fn diverged_base_of_another_copy(root: &std::path::Path) -> std::path::PathBuf {
     )
     .unwrap();
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    std::fs::copy(
-        fixtures.join("v8_runner_017/push-untracked-base-preview.json"),
-        workspace.join("probe-untracked.json"),
-    )
-    .unwrap();
-    std::fs::copy(
-        fixtures.join("v8_runner_015/push-other-copy-force-apply.json"),
-        workspace.join("probe-force.json"),
-    )
-    .unwrap();
+    for (source, target) in [
+        ("push-full-preview.json", "probe-preview.json"),
+        ("push-non-fast-forward-apply.json", "probe-diverged.json"),
+        (
+            "push-other-copy-force-preview.json",
+            "probe-force-preview.json",
+        ),
+        ("push-other-copy-force-apply.json", "probe-force.json"),
+    ] {
+        std::fs::copy(
+            fixtures.join("v8_runner_015").join(source),
+            workspace.join(target),
+        )
+        .unwrap();
+    }
     std::fs::canonicalize(workspace).unwrap()
 }
 
@@ -3452,6 +3468,7 @@ fn main() {
     }
     let forced = args.windows(2).any(|pair| pair[0] == "--sessions" && pair[1] == "force");
     let answer = match mode {
+        _ if args.iter().any(|arg| arg == "--dry-run") => "probe-preview.json",
         "free" => "probe-loaded.json",
         "cluster" if forced => "probe-loaded-forced.json",
         "restart" if forced && cwd.join("restarted.marker").exists() => "probe-loaded.json",
@@ -3460,7 +3477,7 @@ fn main() {
         _ => "probe-sessions.json",
     };
     println!("{}", fs::read_to_string(cwd.join(answer)).unwrap().lines().map(str::trim).collect::<String>());
-    if !answer.starts_with("probe-loaded") {
+    if answer != "probe-preview.json" && !answer.starts_with("probe-loaded") {
         std::process::exit(3);
     }
 }
@@ -3527,6 +3544,11 @@ fn busy_base_workspace(root: &std::path::Path, mode: &str) -> std::path::PathBuf
             "message": "the sessions were ended, but the update failed again",
             "next": {"command": "standalone restart"}
         })),
+    )
+    .unwrap();
+    std::fs::copy(
+        fixtures.join("v8_runner_015/push-after-edit-preview.json"),
+        workspace.join("probe-preview.json"),
     )
     .unwrap();
     std::fs::copy(
@@ -3649,6 +3671,37 @@ async fn push_and_answer(client: &mut McpClient, choice: &str) -> (Value, Value)
         None => answered,
     };
     (asked, done)
+}
+
+/// Without exchange history the preview itself refuses the push. Only the
+/// overwrite chosen by the person may reach execution.
+/// rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
+/// rule: INV.MCP.HUMAN-CHOICE
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_push_refused_by_untracked_preview_only_writes_after_the_persons_choice() {
+    use crate::infrastructure::daemon::server::actor_capacity_tests::canonical_v13_service;
+
+    let root = tempfile::tempdir().unwrap();
+    let workspace = diverged_base_workspace(root.path());
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/v8_runner_017/push-untracked-base-preview.json"),
+        workspace.join("probe-untracked.json"),
+    )
+    .unwrap();
+    let daemon = LiveDaemon::start(canonical_v13_service());
+    let mut client = forms_client(&daemon, &workspace).await;
+    let (asked, done) = push_and_answer(&mut client, "overwrite").await;
+    assert_eq!(
+        asked["params"]["_meta"]["unica/question"]["code"],
+        "source.base_divergence"
+    );
+    assert_eq!(done["result"]["structuredContent"]["ok"], true, "{done}");
+    let writes = runner_writes(&workspace);
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    assert!(writes[0].ends_with("push main --force"), "{writes:?}");
+    client.shutdown().await;
+    daemon.finish();
 }
 
 /// A `push` the runner refuses because sessions hold the infobase asks the
