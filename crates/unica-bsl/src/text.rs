@@ -1456,30 +1456,60 @@ pub fn relocate_selected_method(
 }
 
 /// A whole-method replacement may declare methods besides the one it
-/// addresses, but never one the rest of the module already defines: the
-/// result would carry two methods with one name, which no repeat can undo.
-///
-/// Same-named methods in `#Если … #Иначе` branches are legitimate and the
-/// parser does not tell them apart from duplicates, so twins already in the
-/// module or wholly inside the replacement stay allowed; only a name whose
-/// count grows while the rest of the module also declares it is refused.
+/// addresses, but it must not introduce two declarations that can coexist
+/// in one compilation branch or collide with a method elsewhere in the module.
 pub fn reject_redeclared_methods(
     replacement: &str,
     pre: &[Method],
     post: &[Method],
 ) -> Result<(), String> {
-    let Ok(declared) = analyze_module(replacement) else {
+    if replacement.len() > u32::MAX as usize {
         return Ok(());
-    };
+    }
+    let parsed = unica_bsl_parser::parse(replacement);
+    if !parsed.errors().is_empty() {
+        return Ok(());
+    }
+    let branches = parsed.conditional_branches();
+    let mut declared = parsed
+        .methods()
+        .into_iter()
+        .filter_map(|method| {
+            method.name.map(|name| Method {
+                name,
+                start: method.range.start,
+                end: method.range.end,
+                body_bounds: method
+                    .direct_declaration_end
+                    .zip(method.direct_closing_start),
+            })
+        })
+        .collect::<Vec<_>>();
+    declared.sort_by_key(|method| method.start);
+
+    for (index, method) in declared.iter().enumerate() {
+        let folded = method.name.to_lowercase();
+        for duplicate in declared.iter().skip(index + 1).filter(|candidate| {
+            candidate.name.to_lowercase() == folded
+        }) {
+            if !methods_are_mutually_exclusive(method.start, duplicate.start, &branches) {
+                return Err(format!(
+                    "replacement declares method `{}` more than once in the same compilation branch",
+                    method.name
+                ));
+            }
+        }
+    }
+
     let count = |methods: &[Method], folded: &str| {
         methods
             .iter()
             .filter(|candidate| candidate.name.to_lowercase() == folded)
             .count()
     };
-    for method in &declared.methods {
+    for method in &declared {
         let folded = method.name.to_lowercase();
-        let in_text = count(&declared.methods, &folded);
+        let in_text = count(&declared, &folded);
         let after = count(post, &folded);
         if after > in_text && after > count(pre, &folded) {
             return Err(format!(
@@ -1489,6 +1519,23 @@ pub fn reject_redeclared_methods(
         }
     }
     Ok(())
+}
+
+fn methods_are_mutually_exclusive(
+    left_start: usize,
+    right_start: usize,
+    branches: &[unica_bsl_parser::ConditionalBranch],
+) -> bool {
+    branches.iter().any(|left_branch| {
+        left_branch.range.start <= left_start
+            && left_start < left_branch.range.end
+            && branches.iter().any(|right_branch| {
+                right_branch.range.start <= right_start
+                    && right_start < right_branch.range.end
+                    && left_branch.group_range == right_branch.group_range
+                    && left_branch.range != right_branch.range
+            })
+    })
 }
 
 #[derive(Debug)]
@@ -2340,6 +2387,40 @@ mod tests {
                 "replace {name}"
             );
         }
+    }
+
+    #[test]
+    fn rejects_duplicate_new_methods_in_the_same_compilation_branch() {
+        let existing = "Function Target()\\n    Return 1;\\nEndFunction\\n";
+        let replacement = "Function Target()\\n    Return 2;\\nEndFunction\\n\\
+            Procedure NewHelper()\\nEndProcedure\\n\\
+            Procedure NewHelper()\\nEndProcedure\\n";
+        let pre = analyze_module(existing).unwrap().methods;
+        let post = analyze_module(replacement).unwrap().methods;
+
+        let error = reject_redeclared_methods(replacement, &pre, &post).unwrap_err();
+        assert_eq!(
+            error,
+            "replacement declares method `NewHelper` more than once in the same compilation branch"
+        );
+    }
+
+    #[test]
+    fn allows_same_name_methods_in_exclusive_preprocessor_branches() {
+        let existing = "Function Target()\\n    Return 1;\\nEndFunction\\n";
+        let replacement = "Function Target()\\n    Return 2;\\nEndFunction\\n\\
+            #Если Клиент Тогда\\n\\
+            Procedure NewHelper()\\nEndProcedure\\n\\
+            #Иначе\\n\\
+            Procedure NewHelper()\\nEndProcedure\\n\\
+            #КонецЕсли\\n";
+        let pre = analyze_module(existing).unwrap().methods;
+        let post = analyze_module(replacement).unwrap().methods;
+
+        assert_eq!(
+            reject_redeclared_methods(replacement, &pre, &post),
+            Ok(())
+        );
     }
 
     #[test]
