@@ -19,7 +19,6 @@ mod v13_call_graph;
 #[cfg(test)]
 mod v13_can_honesty_tests;
 mod v13_client_run;
-mod v13_launch_receipt;
 mod v13_debug_server;
 mod v13_dependencies;
 mod v13_documentation;
@@ -30,6 +29,7 @@ mod v13_infobase_check;
 mod v13_infobase_create;
 mod v13_infobase_exports;
 mod v13_infobase_sessions;
+mod v13_launch_receipt;
 mod v13_read_modes;
 mod v13_run_dictionary;
 mod v13_search_admission;
