@@ -246,23 +246,12 @@
           "eq": "TwoColumnsEqualWidth"
         },
         {
-          "pointer": "/data/props/homePage/left/0/form",
-          "eq": "main:CommonForm.ОбщаяФорма"
-        },
-        {
-          "pointer": "/data/props/homePage/left/0/roles/0/visible",
-          "eq": true
+          "pointer": "/data/props/homePage/left",
+          "eq": "$capture.left"
         },
         {
           "pointer": "/data/props/homePage/right",
-          "eq": [
-            {
-              "form": "main:DataProcessor.Обработка.Form.Форма",
-              "height": 10,
-              "common": true,
-              "roles": []
-            }
-          ]
+          "eq": "$capture.right"
         }
       ],
       "captures": {
