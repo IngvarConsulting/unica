@@ -152,16 +152,7 @@ impl PreparedYaxunit {
             }
             Err(absence) => return missing_runner_rejection(Some(OP.into()), absence),
         };
-        let command = ProcessCommand {
-            program: runner.tool.program.clone(),
-            args: self.argv.clone(),
-            cwd: self.root.clone(),
-            env: vec![],
-            env_remove: vec![],
-            capture_limits: Some((RUNNER_OUTPUT_LIMIT, RUNNER_OUTPUT_LIMIT)),
-            timeout: None,
-            cancellation,
-        };
+        let command = self.command(runner.tool.program.clone(), cancellation);
         let output = match super::runner_progress::run_source(
             &BreakawayProcessRunner,
             command,
@@ -173,6 +164,25 @@ impl PreparedYaxunit {
             }
         };
         self.result(&output)
+    }
+
+    fn command(&self, program: PathBuf, cancellation: CancellationToken) -> ProcessCommand {
+        ProcessCommand {
+            program,
+            args: self.argv.clone(),
+            cwd: self.root.clone(),
+            env: vec![],
+            env_remove: vec![],
+            capture_limits: Some((RUNNER_OUTPUT_LIMIT, RUNNER_OUTPUT_LIMIT)),
+            timeout: None,
+            // Scoped test preparation applies the database configuration in
+            // this same process. Preserve its actual answer after dispatch.
+            cancellation: if self.dry_run || self.argv.iter().any(|arg| arg == "--no-push") {
+                cancellation
+            } else {
+                cancellation.protect_process_on_spawn()
+            },
+        }
     }
 
     fn result(&self, output: &ProcessOutput) -> DomainResult {
@@ -363,6 +373,43 @@ mod tests {
         )
         .unwrap();
         parse(&request, request.arguments()).unwrap()
+    }
+
+    /// rule: INV.RUNTIME.RUNNER-MUTATION-CANCELLATION
+    #[test]
+    fn yaxunit_protects_only_dispatched_test_preparation() {
+        let workspace = tempfile::tempdir().unwrap();
+        let mut test = prepare_call(workspace.path(), json!({"mode":"all"}));
+        let command = |test: &PreparedYaxunit, token: &CancellationToken| {
+            test.command("v8-runner".into(), token.clone()).cancellation
+        };
+        let early = CancellationToken::new();
+        let dispatch = command(&test, &early);
+        early.cancel();
+        assert!(dispatch.spawn_with_gate(|| Ok(())).is_err());
+        assert!(!early.protected_process_started());
+
+        let late = CancellationToken::new();
+        let (_, child) = command(&test, &late).spawn_with_gate(|| Ok(())).unwrap();
+        late.cancel();
+        assert!(late.protected_process_started());
+        assert!(!child.is_cancelled());
+
+        test.dry_run = true;
+        let preview = CancellationToken::new();
+        let (_, child) = command(&test, &preview).spawn_with_gate(|| Ok(())).unwrap();
+        preview.cancel();
+        assert!(!preview.protected_process_started());
+        assert!(child.is_cancelled());
+
+        test.dry_run = false;
+        test.argv = ["test", "--no-push", "yaxunit", "all"]
+            .map(String::from)
+            .to_vec();
+        let read = CancellationToken::new();
+        let (_, child) = command(&test, &read).spawn_with_gate(|| Ok(())).unwrap();
+        read.cancel();
+        assert!(child.is_cancelled());
     }
 
     fn passing_report(names: &[&str]) -> Value {

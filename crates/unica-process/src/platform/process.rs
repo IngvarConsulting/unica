@@ -1200,6 +1200,9 @@ enum LineStreamInput {
 enum LineStreamKind {
     Observe,
     Controlled,
+    /// Wait for the next frame, but return to the process owner after each
+    /// one, including progress events that need no reply.
+    JsonLines,
 }
 
 impl LineStreamInput {
@@ -2044,6 +2047,11 @@ impl ManagedChild {
         let mut leader_status = None;
         let mut stdout_eof = false;
         let mut protected_finish: Option<(Duration, Duration)> = None;
+        let kind = if matches!(framing, StreamFraming::JsonLines { .. }) {
+            LineStreamKind::JsonLines
+        } else {
+            input.kind()
+        };
 
         loop {
             let reply_write_error = input.poll().err();
@@ -2056,19 +2064,14 @@ impl ManagedChild {
                 || input.is_writing()
                 || reply_write_error.is_some()
                 || (input.is_controlled() && deadline_expired);
-            // An observer drain already waited up to one poll interval.
-            let drain_waited = !skip_drain && !input.is_controlled();
             let drained = if skip_drain {
                 LineDrain::Pending
             } else {
-                drain_replied_line_messages(
-                    &stdout,
-                    on_line,
-                    &mut first_line_error,
-                    false,
-                    input.kind(),
-                )
+                drain_replied_line_messages(&stdout, on_line, &mut first_line_error, false, kind)
             };
+            // Observers and JSONL already waited for input. Sleeping after
+            // every progress message can starve a later stdin request.
+            let sleep_before_poll = skip_drain || matches!(kind, LineStreamKind::Controlled);
             let reply = match drained {
                 LineDrain::Pending => ProcessLineReply::Continue,
                 LineDrain::End => {
@@ -2240,7 +2243,7 @@ impl ManagedChild {
                     continue;
                 }
             }
-            if !drain_waited {
+            if sleep_before_poll {
                 clock.sleep(PROCESS_POLL_INTERVAL);
             }
         }
@@ -4024,7 +4027,7 @@ fn drain_finishing_line_messages(
         receiver,
         &mut |number, bytes| match kind {
             LineStreamKind::Observe => on_line(number, bytes),
-            LineStreamKind::Controlled => ProcessLineReply::Continue,
+            LineStreamKind::Controlled | LineStreamKind::JsonLines => ProcessLineReply::Continue,
         },
         first_error,
         true,
@@ -4042,7 +4045,7 @@ fn drain_replied_line_messages(
     let Some(receiver) = receiver else {
         return match kind {
             LineStreamKind::Observe => LineDrain::End,
-            LineStreamKind::Controlled => LineDrain::Disconnected,
+            LineStreamKind::Controlled | LineStreamKind::JsonLines => LineDrain::Disconnected,
         };
     };
     // An observer waits for the next line within one poll interval instead
@@ -4052,7 +4055,7 @@ fn drain_replied_line_messages(
     loop {
         let wait = if wait_for_end {
             Some(READER_WAIT_LIMIT)
-        } else if matches!(kind, LineStreamKind::Observe) {
+        } else if matches!(kind, LineStreamKind::Observe | LineStreamKind::JsonLines) {
             Some(observe_slice_end.saturating_duration_since(Instant::now()))
         } else {
             None
@@ -4064,7 +4067,9 @@ fn drain_replied_line_messages(
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     return match kind {
                         LineStreamKind::Observe => LineDrain::End,
-                        LineStreamKind::Controlled => LineDrain::Disconnected,
+                        LineStreamKind::Controlled | LineStreamKind::JsonLines => {
+                            LineDrain::Disconnected
+                        }
                     };
                 }
             }
@@ -4075,7 +4080,9 @@ fn drain_replied_line_messages(
                 Err(TryRecvError::Disconnected) => {
                     return match kind {
                         LineStreamKind::Observe => LineDrain::End,
-                        LineStreamKind::Controlled => LineDrain::Disconnected,
+                        LineStreamKind::Controlled | LineStreamKind::JsonLines => {
+                            LineDrain::Disconnected
+                        }
                     };
                 }
             }
@@ -4109,12 +4116,12 @@ fn drain_replied_line_messages(
                 });
             }
         }
-        if matches!(kind, LineStreamKind::Controlled) && first_error.is_some() {
-            return LineDrain::Reply(ProcessLineReply::Stop);
-        }
         // Controlled callbacks yield after every line, including the queued
         // tail after leader exit, so each line remains inside its deadline.
-        if matches!(kind, LineStreamKind::Controlled) {
+        if !matches!(kind, LineStreamKind::Observe) {
+            if first_error.is_some() {
+                return LineDrain::Reply(ProcessLineReply::Stop);
+            }
             return LineDrain::Reply(ProcessLineReply::Continue);
         }
     }
@@ -4582,6 +4589,11 @@ mod medium_tests {
                 std::process::exit(0);
             }
             "controlled_jsonl" => {
+                // Even a short burst fits in a pipe but not in the peer's
+                // five-second response window at one frame per poll.
+                for _ in 0..240 {
+                    helper_frame(br#"{"event":"agent"}"#);
+                }
                 helper_frame(br#"{"phase":"request"}"#);
                 helper_expect_line_reply(b"{\"complete\":false}\n");
                 std::io::stderr()
@@ -7559,8 +7571,8 @@ mod medium_tests {
             })
             .unwrap();
         assert!(result.status_success && result.line_error.is_none());
-        assert_eq!(frames.len(), 2);
-        assert_eq!(frames[1], br#"{"phase":"terminal"}"#);
+        assert_eq!(frames.len(), 242);
+        assert_eq!(frames[241], br#"{"phase":"terminal"}"#);
     }
 
     #[test]
