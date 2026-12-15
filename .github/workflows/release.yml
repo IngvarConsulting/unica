@@ -2059,6 +2059,8 @@ jobs:
   # тоже результат, и страница обязана его показать; не источник только отменённый.
   # Источник — main, релизная линия или тег; прогон другой ветки сайта не трогает.
   pages-build:
+    outputs:
+      artifact_name: ${{ steps.pages_artifact.outputs.name }}
     name: Собрать сайт
     # `alpha-tag` называет версию, чьи тесты дал этот прогон: alpha ставится
     # служебным коммитом поверх проверенного среза и своего прогона не имеет.
@@ -2201,8 +2203,11 @@ jobs:
             --out .build/status.json
           python scripts/ci/build-site.py --pages-only --status .build/status.json --out .build/site
 
+      - id: pages_artifact
+        run: echo "name=github-pages-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
+          name: ${{ steps.pages_artifact.outputs.name }}
           path: .build/site
 
   # Вручную поставленный тег alpha сайт собирает, но не выкладывает: его дерево
@@ -2231,8 +2236,12 @@ jobs:
       - id: deployment
         continue-on-error: true
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: ${{ needs.pages-build.outputs.artifact_name }}
       - if: steps.deployment.outcome == 'failure'
         run: sleep 90
       - id: redeployment
         if: steps.deployment.outcome == 'failure'
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: ${{ needs.pages-build.outputs.artifact_name }}
