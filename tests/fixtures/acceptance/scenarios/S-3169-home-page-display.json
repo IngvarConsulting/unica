@@ -1,0 +1,473 @@
+{
+  "id": "S-3169-home-page-display",
+  "issue": 3169,
+  "area": "Интерфейс конфигурации",
+  "workspace": "tests/fixtures/acceptance/workspace-borrowed",
+  "task": "Размести команды основного раздела под двумя колонками начальной страницы. Сохрани формы и их видимость по ролям.",
+  "journey": {
+    "client": "agent",
+    "request": "Размести команды основного раздела под двумя колонками начальной страницы. Сохрани формы и их видимость по ролям.",
+    "outcome": "Команды отображаются снизу. Обе формы и видимость по ролям сохранены.",
+    "first": 5,
+    "last": 8
+  },
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Configuration.Can.homePage.set"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/mainSectionCommandInterface/enum",
+          "eq": [
+            "DontUse",
+            "Top",
+            "Bottom"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Configuration"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/homePage",
+          "eq": null
+        }
+      ],
+      "captures": {
+        "owner": {
+          "pointer": "/data/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.owner",
+        "ops": [
+          {
+            "op": "homePage.set",
+            "args": {
+              "values": {
+                "template": "TwoColumnsEqualWidth",
+                "left": [
+                  {
+                    "form": "CommonForm.ОбщаяФорма",
+                    "height": 15,
+                    "common": false,
+                    "roles": [
+                      {
+                        "role": "Role.SalesReader",
+                        "visible": true
+                      }
+                    ]
+                  }
+                ],
+                "right": [
+                  {
+                    "form": "DataProcessor.Обработка.Form.Форма"
+                  }
+                ],
+                "mainSectionCommandInterface": "Top"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/cf/Ext/HomePageWorkArea.xml",
+          "kind": "exists",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Configuration"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/homePage/mainSectionCommandInterface",
+          "eq": "Top"
+        },
+        {
+          "pointer": "/data/props/homePage/template",
+          "eq": "TwoColumnsEqualWidth"
+        },
+        {
+          "pointer": "/data/props/homePage/left/0/form",
+          "eq": "main:CommonForm.ОбщаяФорма"
+        },
+        {
+          "pointer": "/data/props/homePage/left/0/roles/0/visible",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/homePage/right",
+          "eq": [
+            {
+              "form": "main:DataProcessor.Обработка.Form.Форма",
+              "height": 10,
+              "common": true,
+              "roles": []
+            }
+          ]
+        }
+      ],
+      "captures": {
+        "previous0": {
+          "file": "src/cf/Ext/HomePageWorkArea.xml",
+          "kind": "sha256"
+        },
+        "current": {
+          "pointer": "/data/at"
+        },
+        "left": {
+          "pointer": "/data/props/homePage/left"
+        },
+        "right": {
+          "pointer": "/data/props/homePage/right"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.current",
+        "ops": [
+          {
+            "op": "homePage.set",
+            "args": {
+              "values": {
+                "template": "TwoColumnsEqualWidth",
+                "left": "$capture.left",
+                "right": "$capture.right",
+                "mainSectionCommandInterface": "Bottom"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/cf/Ext/HomePageWorkArea.xml",
+          "kind": "sha256",
+          "eq": "$capture.previous0"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.current"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/homePage/mainSectionCommandInterface",
+          "eq": "Bottom"
+        },
+        {
+          "pointer": "/data/props/homePage/template",
+          "eq": "TwoColumnsEqualWidth"
+        },
+        {
+          "pointer": "/data/props/homePage/left/0/form",
+          "eq": "main:CommonForm.ОбщаяФорма"
+        },
+        {
+          "pointer": "/data/props/homePage/left/0/roles/0/visible",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/homePage/right",
+          "eq": [
+            {
+              "form": "main:DataProcessor.Обработка.Form.Форма",
+              "height": 10,
+              "common": true,
+              "roles": []
+            }
+          ]
+        }
+      ],
+      "captures": {
+        "previous1": {
+          "file": "src/cf/Ext/HomePageWorkArea.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.owner",
+        "ops": [
+          {
+            "op": "homePage.set",
+            "args": {
+              "values": {
+                "template": "OneColumn",
+                "left": [
+                  {
+                    "form": "CommonForm.ОбщаяФорма",
+                    "height": 15,
+                    "common": false,
+                    "roles": [
+                      {
+                        "role": "Role.SalesReader",
+                        "visible": false
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/cf/Ext/HomePageWorkArea.xml",
+          "kind": "sha256",
+          "eq": "$capture.previous1"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.owner"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/homePage/mainSectionCommandInterface",
+          "eq": "Bottom"
+        },
+        {
+          "pointer": "/data/props/homePage/template",
+          "eq": "OneColumn"
+        },
+        {
+          "pointer": "/data/props/homePage/left/0/form",
+          "eq": "main:CommonForm.ОбщаяФорма"
+        },
+        {
+          "pointer": "/data/props/homePage/left/0/roles/0/visible",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/homePage/right",
+          "eq": []
+        }
+      ],
+      "captures": {
+        "previous2": {
+          "file": "src/cf/Ext/HomePageWorkArea.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.owner",
+        "ops": [
+          {
+            "op": "homePage.set",
+            "args": {
+              "values": {
+                "template": "OneColumn",
+                "left": [
+                  {
+                    "form": "CommonForm.ОбщаяФорма",
+                    "height": 15,
+                    "common": false,
+                    "roles": [
+                      {
+                        "role": "Role.SalesReader",
+                        "visible": false
+                      }
+                    ]
+                  }
+                ],
+                "mainSectionCommandInterface": "DontUse"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/cf/Ext/HomePageWorkArea.xml",
+          "kind": "sha256",
+          "eq": "$capture.previous2"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.owner"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/homePage/mainSectionCommandInterface",
+          "eq": "DontUse"
+        },
+        {
+          "pointer": "/data/props/homePage/template",
+          "eq": "OneColumn"
+        },
+        {
+          "pointer": "/data/props/homePage/left/0/form",
+          "eq": "main:CommonForm.ОбщаяФорма"
+        },
+        {
+          "pointer": "/data/props/homePage/left/0/roles/0/visible",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/homePage/right",
+          "eq": []
+        }
+      ]
+    }
+  ]
+}

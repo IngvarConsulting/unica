@@ -356,9 +356,18 @@ pub struct CfInterfaceData {
     pub subsystem_order: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum MainSectionCommandInterface {
+    #[default]
+    DontUse,
+    Top,
+    Bottom,
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CfHomePageData {
+    pub main_section_command_interface: MainSectionCommandInterface,
     pub template: String,
     pub left: Vec<CfHomePageItemData>,
     pub right: Vec<CfHomePageItemData>,
