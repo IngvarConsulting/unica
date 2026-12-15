@@ -43,6 +43,7 @@ const PROFILE: &[(&str, &[(&str, Fact)])] = &[
         &[
             ("Synonym", Fact::Localized),
             ("AvailabilityForChoice", Fact::Boolean),
+            ("AvailabilityForAppearance", Fact::Boolean),
         ],
     ),
     (

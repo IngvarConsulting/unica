@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::Arc;
 use unica_address::source_target::MetadataAddress;
+use unica_metadata::read_codec::ReadFinding;
 use unica_metadata::{MetaPredefinedItemsData, MetadataKind};
 use unica_refusal::{RefusalCode, RefusalDetail};
 use unica_source_contract::SourceSetKind;
@@ -411,6 +412,60 @@ impl ProviderReadAuthority {
                         payload["unreadable"] = json!([finding]);
                     }
                 }
+            }
+        }
+        Ok(payload)
+    }
+
+    pub(crate) fn common_picture_payload(
+        &self,
+        target: &MetadataAddress,
+        checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
+    ) -> Result<Value, ViewError> {
+        let mut payload = self.identity_metadata_payload(target)?;
+        let relative = self.attached_resource_relative(target, "Picture.xml")?;
+        let picture = match self.read_optional_relative_with_checkpoint(&relative, checkpoint) {
+            Ok(Some(bytes)) => crate::infrastructure::family_codecs::metadata_read_codec()
+                .common_picture_descriptor(&bytes),
+            Ok(None) => Err("local companion Picture.xml is absent".to_string()),
+            Err(error) if error.detail() == Some(RefusalDetail::SourceUnreadable) => {
+                Err("local companion Picture.xml could not be read".to_string())
+            }
+            Err(error) => return Err(error),
+        };
+        checkpoint()?;
+        let unreadable = match picture {
+            Ok(picture) => {
+                let mut facts = serde_json::Map::new();
+                if let Some(reference) = picture.reference {
+                    facts.insert("Abs".to_string(), json!(reference));
+                }
+                if let Some(flag) = picture.load_transparent {
+                    facts.insert("LoadTransparent".to_string(), json!(flag));
+                }
+                if !facts.is_empty() {
+                    let property = json!({"key":"Picture", "value":facts});
+                    if let Some(properties) = payload["properties"].as_array_mut() {
+                        properties.push(property);
+                    } else {
+                        payload["properties"] = json!([property]);
+                    }
+                }
+                picture.unreadable
+            }
+            Err(message) => vec![ReadFinding {
+                field: "properties.Picture".to_string(),
+                message,
+            }],
+        };
+        if !unreadable.is_empty() {
+            let findings = unreadable
+                .into_iter()
+                .map(|finding| json!({"field":finding.field, "message":finding.message}));
+            if let Some(unreadable) = payload["unreadable"].as_array_mut() {
+                unreadable.extend(findings);
+            } else {
+                payload["unreadable"] = Value::Array(findings.collect());
             }
         }
         Ok(payload)

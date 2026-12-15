@@ -1,0 +1,748 @@
+{
+  "id": "S-1618-commonpicture-descriptor",
+  "issue": 1618,
+  "area": "Метаданные",
+  "workspace": "tests/fixtures/acceptance/workspace-common-picture-descriptor",
+  "task": "Найти общие картинки по адресам поиска в наборе и сверить AvailabilityForAppearance и явные поля XML-описания PNG и ZIP. Проверить независимость фактов при отсутствии или порче отдельных полей и XML, разделение наборов и неизменность источников.",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/effectiveSourceSet",
+          "eq": "main"
+        }
+      ],
+      "captures": {
+        "xml0": {
+          "file": "extension/CommonPictures/AppStore/Ext/Picture.xml",
+          "kind": "sha256"
+        },
+        "xml1": {
+          "file": "extension/CommonPictures/AppStore.xml",
+          "kind": "sha256"
+        },
+        "xml2": {
+          "file": "extension/Configuration.xml",
+          "kind": "sha256"
+        },
+        "xml3": {
+          "file": "src/CommonPictures/AppStore/Ext/Picture.xml",
+          "kind": "sha256"
+        },
+        "xml4": {
+          "file": "src/CommonPictures/AppStore.xml",
+          "kind": "sha256"
+        },
+        "xml5": {
+          "file": "src/CommonPictures/BadFlag/Ext/Picture.xml",
+          "kind": "sha256"
+        },
+        "xml6": {
+          "file": "src/CommonPictures/BadFlag.xml",
+          "kind": "sha256"
+        },
+        "xml7": {
+          "file": "src/CommonPictures/BadReference/Ext/Picture.xml",
+          "kind": "sha256"
+        },
+        "xml8": {
+          "file": "src/CommonPictures/BadReference.xml",
+          "kind": "sha256"
+        },
+        "xml9": {
+          "file": "src/CommonPictures/BrokenXml/Ext/Picture.xml",
+          "kind": "sha256"
+        },
+        "xml10": {
+          "file": "src/CommonPictures/BrokenXml.xml",
+          "kind": "sha256"
+        },
+        "xml11": {
+          "file": "src/CommonPictures/DirectBank16/Ext/Picture.xml",
+          "kind": "sha256"
+        },
+        "xml12": {
+          "file": "src/CommonPictures/DirectBank16.xml",
+          "kind": "sha256"
+        },
+        "xml13": {
+          "file": "src/CommonPictures/FutureCompanion/Ext/Picture.xml",
+          "kind": "sha256"
+        },
+        "xml14": {
+          "file": "src/CommonPictures/FutureCompanion.xml",
+          "kind": "sha256"
+        },
+        "xml15": {
+          "file": "src/CommonPictures/MissingCompanion.xml",
+          "kind": "sha256"
+        },
+        "xml16": {
+          "file": "src/CommonPictures/MissingFlag/Ext/Picture.xml",
+          "kind": "sha256"
+        },
+        "xml17": {
+          "file": "src/CommonPictures/MissingFlag.xml",
+          "kind": "sha256"
+        },
+        "xml18": {
+          "file": "src/CommonPictures/NoReference/Ext/Picture.xml",
+          "kind": "sha256"
+        },
+        "xml19": {
+          "file": "src/CommonPictures/NoReference.xml",
+          "kind": "sha256"
+        },
+        "xml20": {
+          "file": "src/Configuration.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:CommonPicture"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:CommonPicture.AppStore"
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "main:CommonPicture.BadFlag"
+        },
+        {
+          "pointer": "/data/items/2/at",
+          "eq": "main:CommonPicture.BadReference"
+        },
+        {
+          "pointer": "/data/items/3/at",
+          "eq": "main:CommonPicture.BrokenXml"
+        },
+        {
+          "pointer": "/data/items/4/at",
+          "eq": "main:CommonPicture.DirectBank16"
+        },
+        {
+          "pointer": "/data/items/5/at",
+          "eq": "main:CommonPicture.FutureCompanion"
+        },
+        {
+          "pointer": "/data/items/6/at",
+          "eq": "main:CommonPicture.MissingCompanion"
+        },
+        {
+          "pointer": "/data/items/7/at",
+          "eq": "main:CommonPicture.MissingFlag"
+        },
+        {
+          "pointer": "/data/items/8/at",
+          "eq": "main:CommonPicture.NoReference"
+        }
+      ],
+      "captures": {
+        "picture0": {
+          "pointer": "/data/items/0/at"
+        },
+        "picture1": {
+          "pointer": "/data/items/1/at"
+        },
+        "picture2": {
+          "pointer": "/data/items/2/at"
+        },
+        "picture3": {
+          "pointer": "/data/items/3/at"
+        },
+        "picture4": {
+          "pointer": "/data/items/4/at"
+        },
+        "picture5": {
+          "pointer": "/data/items/5/at"
+        },
+        "picture6": {
+          "pointer": "/data/items/6/at"
+        },
+        "picture7": {
+          "pointer": "/data/items/7/at"
+        },
+        "picture8": {
+          "pointer": "/data/items/8/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.picture0"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:CommonPicture.AppStore"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "CommonPicture"
+        },
+        {
+          "pointer": "/data/props/Synonym",
+          "eq": "ru = 'AppStore'"
+        },
+        {
+          "pointer": "/data/props/AvailabilityForChoice",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/Picture",
+          "eq": {
+            "Abs": "Picture.png",
+            "LoadTransparent": false
+          }
+        },
+        {
+          "pointer": "/data/props/AvailabilityForAppearance",
+          "eq": false
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.picture1"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:CommonPicture.BadFlag"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "CommonPicture"
+        },
+        {
+          "pointer": "/data/props/Synonym",
+          "eq": "ru = 'BadFlag'"
+        },
+        {
+          "pointer": "/data/props/AvailabilityForChoice",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/Picture",
+          "eq": {
+            "Abs": "Picture.png"
+          }
+        },
+        {
+          "pointer": "/data/props/AvailabilityForAppearance",
+          "absent": true
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "properties.Picture.LoadTransparent не прочитано: Picture.LoadTransparent is malformed"
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "properties.AvailabilityForAppearance не прочитано: CommonPicture contains a malformed AvailabilityForAppearance"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.picture2"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:CommonPicture.BadReference"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "CommonPicture"
+        },
+        {
+          "pointer": "/data/props/Synonym",
+          "eq": "ru = 'BadReference'"
+        },
+        {
+          "pointer": "/data/props/AvailabilityForChoice",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/Picture",
+          "eq": {
+            "LoadTransparent": true
+          }
+        },
+        {
+          "pointer": "/data/props/AvailabilityForAppearance",
+          "eq": false
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "properties.Picture.Abs не прочитано: Picture.Abs is malformed"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.picture3"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:CommonPicture.BrokenXml"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "CommonPicture"
+        },
+        {
+          "pointer": "/data/props/Synonym",
+          "eq": "ru = 'BrokenXml'"
+        },
+        {
+          "pointer": "/data/props/AvailabilityForChoice",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/Picture",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/AvailabilityForAppearance",
+          "eq": false
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "properties.Picture не прочитано: Picture.xml is not valid XML"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.picture4"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:CommonPicture.DirectBank16"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "CommonPicture"
+        },
+        {
+          "pointer": "/data/props/Synonym",
+          "eq": "ru = 'DirectBank16'"
+        },
+        {
+          "pointer": "/data/props/AvailabilityForChoice",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/Picture",
+          "eq": {
+            "Abs": "Picture.zip",
+            "LoadTransparent": false
+          }
+        },
+        {
+          "pointer": "/data/props/AvailabilityForAppearance",
+          "eq": false
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.picture5"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:CommonPicture.FutureCompanion"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "CommonPicture"
+        },
+        {
+          "pointer": "/data/props/Synonym",
+          "eq": "ru = 'FutureCompanion'"
+        },
+        {
+          "pointer": "/data/props/AvailabilityForChoice",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/Picture",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/AvailabilityForAppearance",
+          "eq": false
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "properties.Picture не прочитано: formatVersionUnverified: Picture.xml format 2.30 has no verified dialect. Closest dialect: 2.22"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.picture6"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:CommonPicture.MissingCompanion"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "CommonPicture"
+        },
+        {
+          "pointer": "/data/props/Synonym",
+          "eq": "ru = 'MissingCompanion'"
+        },
+        {
+          "pointer": "/data/props/AvailabilityForChoice",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/Picture",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/AvailabilityForAppearance",
+          "eq": true
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "properties.Picture не прочитано: local companion Picture.xml is absent"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.picture7"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:CommonPicture.MissingFlag"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "CommonPicture"
+        },
+        {
+          "pointer": "/data/props/Synonym",
+          "eq": "ru = 'MissingFlag'"
+        },
+        {
+          "pointer": "/data/props/AvailabilityForChoice",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/Picture",
+          "eq": {
+            "Abs": "Picture.png"
+          }
+        },
+        {
+          "pointer": "/data/props/AvailabilityForAppearance",
+          "absent": true
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.picture8"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:CommonPicture.NoReference"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "CommonPicture"
+        },
+        {
+          "pointer": "/data/props/Synonym",
+          "eq": "ru = 'NoReference'"
+        },
+        {
+          "pointer": "/data/props/AvailabilityForChoice",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/Picture",
+          "eq": {
+            "LoadTransparent": false
+          }
+        },
+        {
+          "pointer": "/data/props/AvailabilityForAppearance",
+          "eq": false
+        },
+        {
+          "pointer": "/data/limits",
+          "contains": "properties.Picture.Abs не прочитано: Picture.Abs is absent"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:CommonPicture.AppStore.Props.Picture"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Picture",
+          "eq": {
+            "Abs": "Picture.png",
+            "LoadTransparent": false
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:CommonPicture.FutureCompanion.Props.Picture"
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "not_found: node `main:CommonPicture.FutureCompanion` has no property `Picture`",
+      "assertions": [
+        {
+          "pointer": "/data",
+          "absent": true
+        },
+        {
+          "pointer": "/next/0/args/at",
+          "eq": "main:CommonPicture.FutureCompanion"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "other:CommonPicture"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "other:CommonPicture.AppStore"
+        }
+      ],
+      "captures": {
+        "otherPicture": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.otherPicture"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "other:CommonPicture.AppStore"
+        },
+        {
+          "pointer": "/data/props/AvailabilityForAppearance",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/AvailabilityForChoice",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/Picture",
+          "eq": {
+            "Abs": "Picture.zip",
+            "LoadTransparent": true
+          }
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "extension/CommonPictures/AppStore/Ext/Picture.xml",
+          "eq": "$capture.xml0"
+        },
+        {
+          "kind": "sha256",
+          "path": "extension/CommonPictures/AppStore.xml",
+          "eq": "$capture.xml1"
+        },
+        {
+          "kind": "sha256",
+          "path": "extension/Configuration.xml",
+          "eq": "$capture.xml2"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/CommonPictures/AppStore/Ext/Picture.xml",
+          "eq": "$capture.xml3"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/CommonPictures/AppStore.xml",
+          "eq": "$capture.xml4"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/CommonPictures/BadFlag/Ext/Picture.xml",
+          "eq": "$capture.xml5"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/CommonPictures/BadFlag.xml",
+          "eq": "$capture.xml6"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/CommonPictures/BadReference/Ext/Picture.xml",
+          "eq": "$capture.xml7"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/CommonPictures/BadReference.xml",
+          "eq": "$capture.xml8"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/CommonPictures/BrokenXml/Ext/Picture.xml",
+          "eq": "$capture.xml9"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/CommonPictures/BrokenXml.xml",
+          "eq": "$capture.xml10"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/CommonPictures/DirectBank16/Ext/Picture.xml",
+          "eq": "$capture.xml11"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/CommonPictures/DirectBank16.xml",
+          "eq": "$capture.xml12"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/CommonPictures/FutureCompanion/Ext/Picture.xml",
+          "eq": "$capture.xml13"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/CommonPictures/FutureCompanion.xml",
+          "eq": "$capture.xml14"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/CommonPictures/MissingCompanion.xml",
+          "eq": "$capture.xml15"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/CommonPictures/MissingFlag/Ext/Picture.xml",
+          "eq": "$capture.xml16"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/CommonPictures/MissingFlag.xml",
+          "eq": "$capture.xml17"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/CommonPictures/NoReference/Ext/Picture.xml",
+          "eq": "$capture.xml18"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/CommonPictures/NoReference.xml",
+          "eq": "$capture.xml19"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Configuration.xml",
+          "eq": "$capture.xml20"
+        }
+      ]
+    }
+  ]
+}

@@ -32,8 +32,22 @@ impl CodeOperation {
         let source = json!({"type":"string","pattern":r"[\s\S]"});
         let mut fields = vec![("at", text(true)), ("text", source.clone())];
         let mut required = vec!["text"];
+        let module_insert = self == Self::Insert && !addressed;
         if !addressed {
-            fields.push(("selector", object(&[("anchor", source)], &["anchor"])));
+            let anchor = object(&[("anchor", source)], &["anchor"]);
+            let selector = if module_insert {
+                let region = object(
+                    &[
+                        ("at", text(true)),
+                        ("edge", json!({"type":"string","enum":["start","end"]})),
+                    ],
+                    &["at", "edge"],
+                );
+                json!({"type":"object","anyOf":[anchor, object(&[("region", region)], &["region"])]})
+            } else {
+                anchor
+            };
+            fields.push(("selector", selector));
         }
         if self == Self::Insert && (method || !addressed) {
             fields.push((
@@ -57,9 +71,10 @@ impl CodeOperation {
             }
         }
         let mut schema = object(&fields, &required);
-        if self == Self::Insert && !addressed {
+        if module_insert {
             schema["anyOf"] = json!([
-                {"required":["selector","position"]},
+                {"required":["selector","position"], "properties":{"selector":{"required":["anchor"]}}},
+                {"required":["selector"], "properties":{"selector":{"required":["region"]}}, "not":{"required":["position"]}},
                 {"not":{"anyOf":[{"required":["selector"]},{"required":["position"]}]}}
             ]);
         }
@@ -70,6 +85,44 @@ impl CodeOperation {
             }
             _ => json!({"text":"// sample\n"}),
         };
-        contract(schema, self.applicability().shape(), "Insert or replace BSL source at the addressed module or projection.", "Module insertion without selector appends at the tail; an exact unique anchor inside one existing method requires before/after. Method insertion requires before/after. Addressed Body/Method replacement has no selector. Method.Body does not support insertion. Example anchors are templates: read the existing text before use. An args.at override changes the target; read Can at that target to obtain its contextual schema.", example, "skills/code-patch/SKILL.md")
+        contract(schema, self.applicability().shape(), "Insert or replace BSL source at the addressed module or projection.", "Module insertion without selector appends at the tail. An exact unique anchor inside one method requires before/after. To insert inside a named region, pass its full logical address in selector.region.at and use selector.region.edge: start or end. Method insertion requires before/after. Addressed Body/Method replacement has no selector. Method.Body does not support insertion. Example anchors are templates: read the existing text before use. An args.at override changes the target; read Can at that target to obtain its contextual schema.", example, "skills/code-patch/SKILL.md")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_module_insert_publishes_the_region_selector() {
+        let module = QualifiedAddress::parse("main:CommonModule.Sample").unwrap();
+        let body = QualifiedAddress::parse("main:CommonModule.Sample.Body").unwrap();
+        let insert = CodeOperation::Insert.contract(Some(&module));
+        let region = json!({"at":"main:CommonModule.Sample.Region.Api","edge":"start"});
+
+        for args in [
+            json!({"text":"// add"}),
+            json!({"text":"// add","selector":{"anchor":"// existing"},"position":"after"}),
+            json!({"text":"// add","selector":{"region":region}}),
+        ] {
+            assert!(insert.normalize(&args, "args").is_ok(), "{args}");
+        }
+        for args in [
+            json!({"text":"// add","selector":{"anchor":"// existing"}}),
+            json!({"text":"// add","selector":{"region":region},"position":"before"}),
+            json!({"text":"// add","selector":{"anchor":"// existing","region":region}}),
+            json!({"text":"// add","selector":{"region":{"at":region["at"]}}}),
+            json!({"text":"// add","selector":{"region":{"at":region["at"],"edge":"before"}}}),
+            json!({"text":"// add","selector":{"region":{"at":region["at"],"edge":"end","extra":true}}}),
+        ] {
+            assert!(insert.normalize(&args, "args").is_err(), "{args}");
+        }
+        let region_args = json!({"text":"// add","selector":{"region":region}});
+        for contract in [
+            CodeOperation::Insert.contract(Some(&body)),
+            CodeOperation::Replace.contract(Some(&module)),
+        ] {
+            assert!(contract.normalize(&region_args, "args").is_err());
+        }
     }
 }

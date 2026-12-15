@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use unica_address::address::{NodeKind, QualifiedAddress};
 use unica_bsl::profile::PlatformProfile;
+use unica_metadata::{
+    metadata_kind_collections, metadata_kind_has_help, MetaCollection, MetadataKind,
+};
 use unica_refusal::{RefusalCode, RefusalDetail};
 use unica_source_contract::read::{
     FileIdentity, SourceDirectory, SourceEntry, SourceFile, SOURCE_TREE_TRAVERSAL_MAX_DEPTH,
@@ -139,6 +142,9 @@ enum AttachedPathResource {
     RoleModule,
     WsDefinition,
     JobSchedule,
+    Help,
+    HelpPage,
+    Predefined,
 }
 
 impl AttachedPathResource {
@@ -160,6 +166,26 @@ impl AttachedPathResource {
             ["websocketclients", _, "ext", "module.bsl"] => Some(Self::RoleModule),
             ["wsreferences", _, "ext", "wsdefinition.xml"] => Some(Self::WsDefinition),
             ["scheduledjobs", _, "ext", "schedule.xml"] => Some(Self::JobSchedule),
+            ["ext", "help.xml"] => Some(Self::Help),
+            ["ext", "help", file] if file.ends_with(".html") => Some(Self::HelpPage),
+            [collection, _, "ext", "help.xml"]
+                if native_metadata_kind(collection).is_some_and(metadata_kind_has_help) =>
+            {
+                Some(Self::Help)
+            }
+            [collection, _, "ext", "help", file]
+                if native_metadata_kind(collection).is_some_and(metadata_kind_has_help)
+                    && file.ends_with(".html") =>
+            {
+                Some(Self::HelpPage)
+            }
+            [collection, _, "ext", "predefined.xml"]
+                if native_metadata_kind(collection).is_some_and(|kind| {
+                    metadata_kind_collections(kind).contains(&MetaCollection::PredefinedItems)
+                }) =>
+            {
+                Some(Self::Predefined)
+            }
             ["commonforms", _, "ext", "form.xml"] => Some(Self::Form),
             ["commonforms", _, "ext", "form", "module.bsl"] => Some(Self::FormModule),
             [_, _, "forms", _, "ext", "form.xml"] => Some(Self::Form),
@@ -174,6 +200,10 @@ impl AttachedPathResource {
             _ => None,
         }
     }
+}
+
+fn native_metadata_kind(collection: &str) -> Option<MetadataKind> {
+    MetadataKind::parse(metadata_kind_by_directory(collection)?.tag).ok()
 }
 
 /// One admitted source-set root. The directory is read through the retained
@@ -1035,9 +1065,6 @@ impl WorkspaceFindDirectoryBuilder {
         cancellation: &CancellationToken,
         located: &mut Option<FindDocument>,
     ) -> Result<(), FindBuildError> {
-        if resource == AttachedPathResource::RoleModule {
-            return self.locate_role_module_path(source, tail, deadline, cancellation, located);
-        }
         let (address_suffix, file_suffix, kind) = match resource {
             AttachedPathResource::WsDefinition => {
                 (".Definition", "/Ext/WSDefinition.xml", "Definition")
@@ -1045,7 +1072,21 @@ impl WorkspaceFindDirectoryBuilder {
             AttachedPathResource::JobSchedule => (".Schedule", "/Ext/Schedule.xml", "Schedule"),
             AttachedPathResource::Form => ("", "/Ext/Form.xml", "Form"),
             AttachedPathResource::FormModule => (".Module.Form", "/Ext/Form/Module.bsl", "Module"),
-            AttachedPathResource::RoleModule => unreachable!("ветка обработана выше"),
+            AttachedPathResource::RoleModule => {
+                return self.locate_role_module_path(source, tail, deadline, cancellation, located);
+            }
+            AttachedPathResource::Help
+            | AttachedPathResource::HelpPage
+            | AttachedPathResource::Predefined => {
+                return self.locate_owner_resource(
+                    source,
+                    tail,
+                    resource,
+                    deadline,
+                    cancellation,
+                    located,
+                );
+            }
         };
         let uses_descriptor_owner = matches!(
             resource,
@@ -1105,6 +1146,70 @@ impl WorkspaceFindDirectoryBuilder {
         if let Some(descriptor) = descriptor_witness {
             document = document.with_owner_descriptor(descriptor);
         }
+        add_path_match(located, document)
+    }
+
+    fn locate_owner_resource(
+        &self,
+        source: &LayoutFindSource<'_>,
+        tail: &[&str],
+        resource: AttachedPathResource,
+        deadline: ProviderDeadline,
+        cancellation: &CancellationToken,
+        located: &mut Option<FindDocument>,
+    ) -> Result<(), FindBuildError> {
+        let root_help = tail.first() == Some(&"ext");
+        let descriptor_query = if root_help {
+            "Configuration.xml".to_owned()
+        } else {
+            format!("{}/{}.xml", tail[0], tail[1])
+        };
+        let Some(owner) = self.locate_path(
+            std::slice::from_ref(source),
+            &descriptor_query,
+            deadline,
+            cancellation,
+        )?
+        else {
+            return Ok(());
+        };
+        let descriptor = owner.placed_path().ok_or_else(unsafe_layout_entry)?;
+        let ext = if root_help {
+            PathBuf::from("Ext")
+        } else {
+            Path::new(descriptor).with_extension("").join("Ext")
+        };
+
+        find_checkpoint(deadline, cancellation)?;
+        let relative = match resource {
+            AttachedPathResource::Help => ext.join("Help.xml"),
+            AttachedPathResource::Predefined => ext.join("Predefined.xml"),
+            AttachedPathResource::HelpPage => {
+                let folded_name = tail.last().ok_or_else(unsafe_layout_entry)?;
+                let Some(name) = locate_help_page(
+                    source.root,
+                    &ext.join("Help.xml"),
+                    folded_name,
+                    deadline,
+                    cancellation,
+                )?
+                else {
+                    return Ok(());
+                };
+                ext.join("Help").join(name)
+            }
+            _ => unreachable!("resource does not resolve to its owner"),
+        };
+
+        find_checkpoint(deadline, cancellation)?;
+        match source.root.open_relative_regular_nofollow(&relative) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(child_read_error(error)),
+        }
+        let document = FindDocument::new(owner.at(), owner.kind(), owner.at(), Vec::new())
+            .with_path(path_text(&relative))
+            .with_attached_owner_descriptor(descriptor);
         add_path_match(located, document)
     }
 
@@ -2612,6 +2717,55 @@ fn form_descriptor_location(document: FindDocument) -> Result<FindDocument, Find
         result = result.with_owner_descriptor(descriptor);
     }
     Ok(result)
+}
+
+fn locate_help_page(
+    root: &SourceDirectory,
+    descriptor: &Path,
+    folded_name: &str,
+    deadline: ProviderDeadline,
+    cancellation: &CancellationToken,
+) -> Result<Option<String>, FindBuildError> {
+    let Some(stamp) = root
+        .relative_file_stamp(descriptor)
+        .map_err(child_read_error)?
+    else {
+        return Ok(None);
+    };
+    let mut bytes = Vec::new();
+    let mut interrupted = None;
+    let observed = root.visit_relative_regular_chunks(
+        descriptor,
+        || {
+            find_checkpoint(deadline, cancellation).map_err(|error| {
+                interrupted = Some(error);
+                io::Error::other("help descriptor read interrupted")
+            })
+        },
+        |chunk| {
+            bytes.try_reserve(chunk.len()).map_err(io::Error::other)?;
+            bytes.extend_from_slice(chunk);
+            Ok(())
+        },
+    );
+    if let Some(error) = interrupted {
+        return Err(error);
+    }
+    observed.map_err(child_read_error)?;
+    find_checkpoint(deadline, cancellation)?;
+    let page = unica_metadata_designer::help::declared_help_page(&bytes, folded_name);
+    find_checkpoint(deadline, cancellation)?;
+    if root
+        .relative_file_stamp(descriptor)
+        .map_err(child_read_error)?
+        != Some(stamp)
+    {
+        return Err(FindBuildError::new(
+            RefusalCode::ConcurrentChange,
+            "help descriptor changed during path lookup",
+        ));
+    }
+    Ok(page)
 }
 
 fn find_document(

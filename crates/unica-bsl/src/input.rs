@@ -13,6 +13,19 @@ pub enum CodePosition {
 pub enum CodeSelector {
     Method(String),
     Anchor(String),
+    Region(RegionSelector),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RegionEdge {
+    Start,
+    End,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegionSelector {
+    pub(crate) names: Vec<String>,
+    pub(crate) edge: RegionEdge,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,33 +124,38 @@ pub fn parse_code_plan_operation(
             let addressed_method = method.is_some();
             let selector = object
                 .get("selector")
-                .map(|value| parse_code_anchor(value, &format!("{base}.selector")))
+                .map(|value| parse_insert_selector(value, &at, &format!("{base}.selector")))
                 .transpose()?
-                .map(CodeSelector::Anchor)
                 .or(method);
             let position_path = format!("{base}.position");
-            let position = match (selector.is_some(), object.get("position")) {
-                (true, Some(value)) => Some(parse_code_position(value, &position_path)?),
-                (true, None) if addressed_method => {
-                    return Err(bad_code_arg(
+            let position =
+                match (&selector, object.get("position")) {
+                    (Some(CodeSelector::Region(_)), None) => None,
+                    (Some(CodeSelector::Region(_)), Some(_)) => return Err(bad_code_arg(
                         position_path,
-                        "code.insert at a method needs `position`: before or after it",
-                    ))
-                }
-                (true, None) => {
-                    return Err(bad_code_arg(
-                        position_path,
-                        "position is required when selector is present",
-                    ))
-                }
-                (false, Some(_)) => {
-                    return Err(bad_code_arg(
-                        position_path,
-                        "position is unavailable without selector",
-                    ))
-                }
-                (false, None) => None,
-            };
+                        "position is unavailable with selector.region; use selector.region.edge",
+                    )),
+                    (Some(_), Some(value)) => Some(parse_code_position(value, &position_path)?),
+                    (Some(_), None) if addressed_method => {
+                        return Err(bad_code_arg(
+                            position_path,
+                            "code.insert at a method needs `position`: before or after it",
+                        ))
+                    }
+                    (Some(_), None) => {
+                        return Err(bad_code_arg(
+                            position_path,
+                            "position is required when selector is present",
+                        ))
+                    }
+                    (None, Some(_)) => {
+                        return Err(bad_code_arg(
+                            position_path,
+                            "position is unavailable without selector",
+                        ))
+                    }
+                    (None, None) => None,
+                };
             Ok(CodePlanOperation::Insert(CodeInsertArgs {
                 at,
                 text,
@@ -184,6 +202,71 @@ pub fn parse_code_plan_operation(
         }
         _ => unreachable!("closed operation checked above"),
     }
+}
+
+fn parse_insert_selector(
+    value: &Value,
+    module: &QualifiedAddress,
+    path: &str,
+) -> Result<CodeSelector, ApplyPlanError> {
+    let Some(selector) = value.as_object().filter(|map| map.contains_key("region")) else {
+        return parse_code_anchor(value, path).map(CodeSelector::Anchor);
+    };
+    if selector.len() != 1 {
+        return Err(bad_code_arg(
+            path,
+            "selector must contain exactly one of anchor or region",
+        ));
+    }
+    let region_path = format!("{path}.region");
+    let region = selector["region"]
+        .as_object()
+        .ok_or_else(|| bad_code_arg(&region_path, "region must be an object with at and edge"))?;
+    if let Some(extra) = region
+        .keys()
+        .find(|key| !["at", "edge"].contains(&key.as_str()))
+    {
+        return Err(bad_code_arg(
+            format!("{region_path}.{extra}"),
+            "unknown region selector argument",
+        ));
+    }
+    let at_path = format!("{region_path}.at");
+    let at = non_empty_code_string(region.get("at"), &at_path, "region at")?;
+    let at = QualifiedAddress::parse(at)
+        .map_err(|_| bad_code_arg(&at_path, "region at must be a qualified logical address"))?;
+    let names = at
+        .segments()
+        .strip_prefix(module.segments())
+        .filter(|suffix| {
+            at.source_set() == module.source_set()
+                && at.line_range().is_none()
+                && unica_address::module_routes::module_route(module).is_some()
+                && !suffix.is_empty()
+                && suffix
+                    .iter()
+                    .all(|segment| segment.kind() == NodeKind::Region && segment.name().is_some())
+        })
+        .ok_or_else(|| {
+            bad_code_arg(
+                &at_path,
+                "region at must name an exact Region in the addressed module",
+            )
+        })?
+        .iter()
+        .filter_map(|segment| segment.name().map(str::to_owned))
+        .collect();
+    let edge = match region.get("edge").and_then(Value::as_str) {
+        Some("start") => RegionEdge::Start,
+        Some("end") => RegionEdge::End,
+        _ => {
+            return Err(bad_code_arg(
+                format!("{region_path}.edge"),
+                "region edge must be start or end",
+            ))
+        }
+    };
+    Ok(CodeSelector::Region(RegionSelector { names, edge }))
 }
 
 #[derive(Debug)]

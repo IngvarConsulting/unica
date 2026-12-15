@@ -1221,6 +1221,113 @@ fn resolve_scheduled_job_schedule_uses_its_local_resource_and_registered_owner()
     }
 }
 
+/// rule: INV.SOURCE.RESOLVED-RESOURCE-IDENTITY
+/// rule: INV.SOURCE.SOURCE-PATH-RESOLUTION
+#[test]
+fn resolve_owner_resources_require_native_layout_and_registration() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path().canonicalize().unwrap();
+    let src = root.join("src");
+    const CONFIG: &str = include_str!(
+        "../../../../../../tests/fixtures/acceptance/workspace-predefined-data-update/src/Configuration.xml"
+    );
+    const CATALOG: &str = include_str!(
+        "../../../../../../tests/fixtures/acceptance/workspace-predefined-data-update/src/Catalogs/Codes.xml"
+    );
+    const COMMAND_GROUP: &[u8] = include_bytes!(
+        "../../../../../../tests/fixtures/formats/platform_xml/2.20/all_kinds/src/CommandGroups/Probe.xml"
+    );
+    const EXT: &str = "Catalogs/Codes/Ext";
+    const PAGE: &str = "Catalogs/Codes/Ext/Help/pt_BR.html";
+    const ORPHAN: &str = "Catalogs/Orphan/Ext/Help.xml";
+    const MISSING_OWNER: &str = "Catalogs/Missing/Ext/Help.xml";
+    const FOREIGN_PAGE: &str = "Catalogs/Codes/Ext/Help/de.html";
+    const EXTRA_DIRECTORY: &str = "Catalogs/Codes/Ext/Help/assets/pt_BR.html";
+    const GROUP_HELP: &str = "CommandGroups/Probe/Ext/Help.xml";
+    const GROUP_PAGE: &str = "CommandGroups/Probe/Ext/Help/pt_BR.html";
+
+    std::fs::write(
+        root.join("v8project.yaml"),
+        "format: DESIGNER\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(src.join(format!("{EXT}/Help/assets"))).unwrap();
+    std::fs::create_dir_all(src.join("Catalogs/Orphan/Ext")).unwrap();
+    std::fs::create_dir_all(src.join("Catalogs/Missing/Ext")).unwrap();
+    std::fs::create_dir_all(src.join("CommandGroups/Probe/Ext/Help")).unwrap();
+    let configuration = CONFIG.replacen(
+        "</ChildObjects>",
+        "<CommandGroup>Probe</CommandGroup></ChildObjects>",
+        1,
+    );
+    std::fs::write(src.join("Configuration.xml"), configuration).unwrap();
+    std::fs::write(src.join("Catalogs/Codes.xml"), CATALOG).unwrap();
+    std::fs::write(src.join("CommandGroups/Probe.xml"), COMMAND_GROUP).unwrap();
+    let orphan = CATALOG
+        .replace("<Name>Codes</Name>", "<Name>Orphan</Name>")
+        .replace(
+            "80a1f025-dc0f-4114-80a2-3cd8b590f192",
+            "80a1f025-dc0f-4114-80a2-3cd8b590f193",
+        );
+    std::fs::write(src.join("Catalogs/Orphan.xml"), orphan).unwrap();
+
+    let descriptor = format!(
+        r#"<Help xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" xmlns:other="urn:other" version="2.20">{}<Page>pt_BR</Page><Page>ru</Page><other:Page>de</other:Page></Help>"#,
+        " ".repeat(65_536),
+    );
+    for path in [
+        format!("{EXT}/Help.xml").as_str(),
+        ORPHAN,
+        MISSING_OWNER,
+        GROUP_HELP,
+    ] {
+        std::fs::write(src.join(path), &descriptor).unwrap();
+    }
+    for path in [PAGE, FOREIGN_PAGE, EXTRA_DIRECTORY, GROUP_PAGE] {
+        std::fs::write(src.join(path), "<html></html>").unwrap();
+    }
+
+    let found = single_path(&root, PAGE);
+    assert_eq!(found["at"], "main:Catalog.Codes");
+    assert_eq!(found["path"], PAGE);
+    assert_eq!(found["lines"], json!({ "state": "notLineBased" }));
+    let owner = single_path(&root, "CommandGroups/Probe.xml");
+    assert_eq!(owner["at"], "main:CommandGroup.Probe");
+    let items = resolve_paths_items(
+        &root,
+        &[
+            ORPHAN,
+            MISSING_OWNER,
+            FOREIGN_PAGE,
+            EXTRA_DIRECTORY,
+            GROUP_HELP,
+            GROUP_PAGE,
+        ],
+    );
+    for item in &items {
+        assert_eq!(item["code"], "not_found", "{items:?}");
+    }
+    assert!(
+        items[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not registered"),
+        "{items:?}"
+    );
+
+    #[cfg(unix)]
+    {
+        let outside = root.join("outside.html");
+        std::fs::write(&outside, "<html></html>").unwrap();
+        let link = format!("{EXT}/Help/ru.html");
+        std::os::unix::fs::symlink(outside, src.join(&link)).unwrap();
+        let items = resolve_paths_items(&root, &[PAGE, &link]);
+        assert_eq!(items[0]["at"], "main:Catalog.Codes");
+        assert!(items[1].get("at").is_none(), "{items:?}");
+        assert!(items[1].get("code").is_some(), "{items:?}");
+    }
+}
+
 /// rule: INV.WIRE.RESOLVE-PATH-BATCH
 #[test]
 fn resolve_paths_translates_paths_and_lines_in_input_order() {
