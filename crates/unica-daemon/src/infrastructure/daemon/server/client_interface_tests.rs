@@ -185,6 +185,36 @@ fn panels_and_home_page_publish_the_platform_bytes_and_read_back() {
 }
 
 #[test]
+fn home_page_display_keeps_commands_and_survives_layout_replacement() {
+    let root = workspace();
+    let runtime = runtime();
+    let ext = root.path().join("src/cf/Ext");
+    let commands = ext.join("MainSectionCommandInterface.xml");
+    let original = r#"<CommandInterface xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" version="2.20"><CommandsVisibility/></CommandInterface>"#;
+    std::fs::write(&commands, original).unwrap();
+    let set = |values| {
+        apply(
+            &runtime,
+            root.path(),
+            "main:Configuration",
+            json!([{"op":"homePage.set","args":{"values":values}}]),
+        )
+    };
+    set(json!({"template":"OneColumn","mainSectionCommandInterface":"Top"}));
+    set(json!({"template":"TwoColumnsEqualWidth","left":[{"form":"CommonForm.ОбщаяФорма"}]}));
+    let mut page = root_props(&runtime, root.path())["homePage"].clone();
+    assert_eq!(page["mainSectionCommandInterface"], "Top");
+    assert_eq!(set(page.clone()), 0);
+    page["mainSectionCommandInterface"] = json!("DontUse");
+    set(page.clone());
+    assert_eq!(root_props(&runtime, root.path())["homePage"], page);
+    assert!(!std::fs::read_to_string(ext.join("HomePageWorkArea.xml"))
+        .unwrap()
+        .contains("MACommandInterfaceDisplays"));
+    assert_eq!(std::fs::read_to_string(commands).unwrap(), original);
+}
+
+#[test]
 fn layouts_the_platform_drops_or_refuses_are_refused_before_writing() {
     let root = workspace();
     let runtime = runtime();
@@ -224,6 +254,12 @@ fn layouts_the_platform_drops_or_refuses_are_refused_before_writing() {
             "homePage.set",
             json!({"template":"OneColumn","right":[{"form":"CommonForm.ОбщаяФорма"}]}),
             "ops[0].args.values.right",
+            "bad_value",
+        ),
+        (
+            "homePage.set",
+            json!({"template":"OneColumn","mainSectionCommandInterface":"Side"}),
+            "ops[0].args.values.mainSectionCommandInterface",
             "bad_value",
         ),
         // The published schema is the parser's: a misspelled key is refused,
