@@ -162,13 +162,16 @@ impl PreparedYaxunit {
             timeout: None,
             cancellation,
         };
-        let output =
-            match super::runner_progress::run(&BreakawayProcessRunner, command, !self.dry_run) {
-                Ok(output) => output,
-                Err(error) => {
-                    return runner_start_rejection(Some(OP.into()), &error, &runner.tool.program)
-                }
-            };
+        let output = match super::runner_progress::run_source(
+            &BreakawayProcessRunner,
+            command,
+            !self.dry_run,
+        ) {
+            Ok(output) => output,
+            Err(error) => {
+                return runner_start_rejection(Some(OP.into()), &error, &runner.tool.program)
+            }
+        };
         self.result(&output)
     }
 

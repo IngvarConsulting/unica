@@ -351,6 +351,7 @@ impl RunOperation {
 /// Capabilities of the exact provider version verified by the Unica adapter.
 pub struct RunnerContract {
     pub version: &'static str,
+    pub project_history: bool,
     pub interactive_login: bool,
     pub debug_server_start_v2: bool,
     pub read_only_snapshots: bool,
@@ -362,6 +363,8 @@ pub const YAXUNIT_RUNNER_VERSION: &str = PINNED_RUNNER.version;
 
 pub const PINNED_RUNNER: RunnerContract = RunnerContract {
     version: "0.19.14",
+    // The release pinned in tools.lock.json predates the combined CLI stream.
+    project_history: false,
     interactive_login: true,
     debug_server_start_v2: true,
     read_only_snapshots: true,

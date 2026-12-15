@@ -559,15 +559,19 @@ fn execute_with_resolved_runner(
             &prepared.context.workspace_root,
             &prepared.call,
         ) {
-            if let Ok(preview) = invoke_runner(prepared, &before, tool, runner, &cancellation, true)
+            // A lost preview is not evidence that the selected base is ours.
+            let preview = match invoke_runner(prepared, &before, tool, runner, &cancellation, true)
             {
-                if let Some(refusal) = super::v13_infobase_another_copy::refusal_for(
-                    OPERATION,
-                    &preview,
-                    &prepared.call,
-                ) {
-                    return refusal;
-                }
+                Ok(preview) => preview,
+                Err(refusal) => return refusal,
+            };
+            if let Some(refusal) =
+                super::v13_infobase_another_copy::refusal_for(OPERATION, &preview, &prepared.call)
+            {
+                return refusal;
+            }
+            if let Err(refusal) = validate_preview(prepared, &before, &preview) {
+                return refusal;
             }
         }
         return apply(prepared, &before, tool, runner, &cancellation);
@@ -1098,7 +1102,7 @@ fn invoke_runner(
             cancellation,
         )?;
     }
-    let output = super::runner_progress::run(
+    let output = super::runner_progress::run_source(
         runner,
         ProcessCommand {
             program: tool.program.clone(),
@@ -2914,6 +2918,45 @@ pub(super) mod tests {
             .as_str()
             .unwrap()
             .contains("unknown field `shared`"));
+    }
+
+    /// rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
+    #[test]
+    fn missing_owner_preview_does_not_start_a_file_database_write() {
+        let root = workspace();
+        let mut request = prepared(root.path(), Some("main"), false, false);
+        request.call = Map::new();
+        let mut lost = process(Value::Null, true);
+        lost.stdout_truncated = true;
+        let runner = SequenceRunner::new(vec![
+            lost,
+            process(envelope(&[("main", full())], true), true),
+        ]);
+        let result = run(root.path(), &request, &runner);
+        assert_eq!(runner.call_count(), 1);
+        assert!(runner.joined_args(0).ends_with("push main --dry-run"));
+        assert_eq!(result.diagnostics[0]["code"], "invalid_result");
+    }
+
+    /// rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
+    #[test]
+    fn owner_preview_checks_the_set_and_never_substitutes_for_execution() {
+        let root = workspace();
+        let mut request = prepared(root.path(), Some("main"), false, false);
+        request.call = Map::new();
+        for set in ["main", "ext-sales"] {
+            let runner = SequenceRunner::new(vec![
+                process(envelope(&[(set, json!("skipped"))], false), true),
+                process(envelope(&[("main", full())], true), true),
+            ]);
+            let result = run(root.path(), &request, &runner);
+            assert_eq!(result.ok, set == "main", "{result:?}");
+            assert_eq!(runner.call_count(), if result.ok { 2 } else { 1 });
+            assert!(runner.joined_args(0).ends_with("push main --dry-run"));
+            if result.ok {
+                assert!(runner.joined_args(1).ends_with("push main"));
+            }
+        }
     }
 
     /// rule: INV.RUNTIME.RUNNER-MUTATION-CANCELLATION

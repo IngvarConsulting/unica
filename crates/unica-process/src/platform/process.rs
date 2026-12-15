@@ -1121,7 +1121,7 @@ pub enum ProcessLineReply {
 // origin: #1734
 // problem: неизвестно
 // on-reach: ответ отвергается: «process stdin reply must be one LF-terminated UTF-8 line of at most 4096 bytes»
-const STREAM_REPLY_LIMIT: usize = 4096;
+pub const STREAM_REPLY_LIMIT: usize = 4096;
 
 /// Only the pipe writer runs off-thread. ManagedChild remains the sole owner
 /// of process polling, cancellation, deadlines and process-tree cleanup.
@@ -1917,13 +1917,32 @@ impl ManagedChild {
         max_line_bytes: usize,
         on_line: &mut dyn FnMut(usize, &[u8]) -> ProcessLineReply,
     ) -> Result<ManagedLineOutput, String> {
+        self.wait_for_replies(
+            StreamFraming::Lines {
+                max_bytes: max_line_bytes,
+            },
+            on_line,
+        )
+    }
+
+    pub(crate) fn wait_for_jsonl_output(
+        &mut self,
+        max_bytes: usize,
+        on_line: &mut dyn FnMut(usize, &[u8]) -> ProcessLineReply,
+    ) -> Result<ManagedLineOutput, String> {
+        self.wait_for_replies(StreamFraming::JsonLines { max_bytes }, on_line)
+    }
+
+    fn wait_for_replies(
+        &mut self,
+        framing: StreamFraming,
+        on_line: &mut dyn FnMut(usize, &[u8]) -> ProcessLineReply,
+    ) -> Result<ManagedLineOutput, String> {
         let stdin = self
             .take_stdin()
             .ok_or("process_failed: process stdin is unavailable")?;
         self.wait_for_line_output_inner(
-            StreamFraming::Lines {
-                max_bytes: max_line_bytes,
-            },
+            framing,
             on_line,
             LineStreamInput::Replies(LineReplyWriter::start(stdin)),
         )
@@ -3825,6 +3844,8 @@ enum StreamFraming {
     /// LF-terminated lines of at most `max_bytes`; an unterminated tail is
     /// still a line.
     Lines { max_bytes: usize },
+    /// A protocol frame is complete only after its LF, even if it parses as JSON.
+    JsonLines { max_bytes: usize },
     /// `delimiter`-terminated records of any length; an unterminated tail is
     /// an error, never a record.
     Records { delimiter: u8 },
@@ -3883,7 +3904,9 @@ where
     R: Read + Send + 'static,
 {
     let (delimiter, max_bytes) = match framing {
-        StreamFraming::Lines { max_bytes } => (b'\n', Some(max_bytes)),
+        StreamFraming::Lines { max_bytes } | StreamFraming::JsonLines { max_bytes } => {
+            (b'\n', Some(max_bytes))
+        }
         StreamFraming::Records { delimiter } => (delimiter, None),
         StreamFraming::Chunks => return start_chunk_reader(pipe),
     };
@@ -3944,7 +3967,9 @@ where
             } else if !line.is_empty() {
                 let message = match framing {
                     StreamFraming::Lines { .. } => LineMessage::Line(line_number, line),
-                    StreamFraming::Records { .. } => LineMessage::Unterminated(line_number),
+                    StreamFraming::Records { .. } | StreamFraming::JsonLines { .. } => {
+                        LineMessage::Unterminated(line_number)
+                    }
                     StreamFraming::Chunks => {
                         unreachable!("byte streams are read by start_chunk_reader")
                     }
@@ -4554,6 +4579,20 @@ mod medium_tests {
                 helper_frame(br#"{"event":"ready"}"#);
                 helper_expect_line_reply(b"{\"decision\":\"commit\"}\n");
                 helper_frame(br#"{"event":"terminal"}"#);
+                std::process::exit(0);
+            }
+            "controlled_jsonl" => {
+                helper_frame(br#"{"phase":"request"}"#);
+                helper_expect_line_reply(b"{\"complete\":false}\n");
+                std::io::stderr()
+                    .write_all(&vec![b'x'; 256 * 1024])
+                    .unwrap();
+                helper_frame(br#"{"phase":"terminal"}"#);
+                std::process::exit(0);
+            }
+            "controlled_unterminated" => {
+                std::io::stdout().write_all(b"{}").unwrap();
+                std::io::stdout().flush().unwrap();
                 std::process::exit(0);
             }
             "controlled_empty_eof" => std::process::exit(0),
@@ -7501,6 +7540,42 @@ mod medium_tests {
         assert!(output.status_success, "{output:?}");
         assert!(!output.cancelled);
         assert_eq!(managed.state, ChildState::Reaped);
+    }
+
+    #[test]
+    fn controlled_jsonl_drains_stderr_between_request_and_answer() {
+        let mut child = controlled_helper("controlled_jsonl", CancellationToken::new());
+        let mut frames = Vec::new();
+        let result = child
+            .wait_for_jsonl_output(1024, &mut |_, line| {
+                if line.starts_with(b"{") {
+                    frames.push(line.to_vec());
+                }
+                if line == br#"{"phase":"request"}"# {
+                    ProcessLineReply::Reply(b"{\"complete\":false}\n".to_vec())
+                } else {
+                    ProcessLineReply::Continue
+                }
+            })
+            .unwrap();
+        assert!(result.status_success && result.line_error.is_none());
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[1], br#"{"phase":"terminal"}"#);
+    }
+
+    #[test]
+    fn controlled_jsonl_never_delivers_an_unterminated_final_frame() {
+        let mut child = controlled_helper("controlled_unterminated", CancellationToken::new());
+        let result = child
+            .wait_for_jsonl_output(1024, &mut |_, line| {
+                assert_ne!(line, b"{}");
+                ProcessLineReply::Continue
+            })
+            .unwrap();
+        assert_eq!(
+            result.line_error.unwrap().1,
+            super::STREAM_RECORD_UNTERMINATED_ERROR
+        );
     }
 
     #[test]
