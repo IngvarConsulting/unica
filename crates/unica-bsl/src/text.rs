@@ -1489,9 +1489,10 @@ pub fn reject_redeclared_methods(
 
     for (index, method) in declared.iter().enumerate() {
         let folded = method.name.to_lowercase();
-        for duplicate in declared.iter().skip(index + 1).filter(|candidate| {
-            candidate.name.to_lowercase() == folded
-        }) {
+        for duplicate in declared.iter().skip(index + 1) {
+            if duplicate.name.to_lowercase() != folded {
+                continue;
+            }
             if !methods_are_mutually_exclusive(method.start, duplicate.start, &branches) {
                 return Err(format!(
                     "replacement declares method `{}` more than once in the same compilation branch",
