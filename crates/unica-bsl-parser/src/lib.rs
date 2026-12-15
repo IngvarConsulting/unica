@@ -544,7 +544,8 @@ mod tests {
         assert!(parsed.errors().is_empty(), "{:?}", parsed.errors());
         let branches = parsed.conditional_branches();
         assert_eq!(branches.len(), 3);
-        assert!(branches.iter().all(|branch| branch.group_range == branches[0].group_range));
+        let group_range = branches[0].group_range.clone();
+        assert!(branches.iter().all(|branch| branch.group_range == group_range));
         assert_ne!(branches[0].range, branches[1].range);
         assert_eq!(branches[0].guard, "Server");
         assert_eq!(branches[1].guard, "Not (Server) And Client");
