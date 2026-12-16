@@ -5,7 +5,7 @@ Split out of `test_acceptance_scenarios.py`, whose helpers it uses.
 
 # The helpers stay in `test_acceptance_scenarios`: tests elsewhere patch them
 # there by module path, so they keep one home.
-from tests.ci.acceptance_profiles import DBGS_PROFILE, WEB_DEBUG_PROFILE
+from tests.ci.acceptance_profiles import DBGS_PROFILE, STANDALONE_PROFILE, WEB_DEBUG_PROFILE
 from tests.ci.test_acceptance_scenarios import *  # noqa: F401,F403
 # Their own tests run in their own module, not again here.
 del AcceptanceCorpusRunTests, AcceptanceCorpusScheduleTests  # noqa: F821
@@ -86,6 +86,17 @@ class AcceptanceCorpusShapeTests(unittest.TestCase):
         with self.assertRaises(storage.CorpusError):
             storage.validate_journey({**case, "journey": {**case["journey"], "last": len(steps) - 1}})
 
+    def test_standalone_reconnect_checks_the_original_server_and_url(self):
+        scenario, = select_profile(self.corpus, STANDALONE_PROFILE)["scenarios"]
+        first, repeated = scenario["wire"][4:6]
+        data = {"action": "already_running", "pid": 42, "httpReady": True, "url": "http://127.0.0.1:8080/"}
+        context = {"captures": capture_values(first, {"data": data}, None, {})}
+        self.assertEqual(content_mismatches(repeated, {"data": data}, "ok", "", context=context), [])
+        for change in ({"pid": 43}, {"url": "http://127.0.0.1:8081/"}, {"action": "started"}, {"httpReady": False}):
+            with self.subTest(change=change):
+                wrong = {"data": {**data, **change}}
+                self.assertTrue(content_mismatches(repeated, wrong, "ok", "", context=context))
+
     def test_all_scenarios_have_an_executable_profile(self) -> None:
         source = {s["id"] for s in select_profile(self.corpus, "source")["scenarios"]}
         delivery = {s["id"] for s in select_profile(self.corpus, "delivery")["scenarios"]}
@@ -98,7 +109,10 @@ class AcceptanceCorpusShapeTests(unittest.TestCase):
         covered = source | delivery | agent | fault | native_dbgs
         web_debug = {s["id"] for s in select_profile(self.corpus, WEB_DEBUG_PROFILE)["scenarios"]}
         self.assertFalse(web_debug & covered)
-        self.assertEqual(covered | web_debug, {s["id"] for s in self.corpus["scenarios"]})
+        standalone = {s["id"] for s in select_profile(self.corpus, STANDALONE_PROFILE)["scenarios"]}
+        self.assertEqual(standalone, {"S-3725-standalone"})
+        self.assertFalse(standalone & (covered | web_debug))
+        self.assertEqual(covered | web_debug | standalone, {s["id"] for s in self.corpus["scenarios"]})
         # The closed S### block keeps its profiles; a per-file scenario
         # declares its own and is admitted by select_profile, so two added
         # scenarios never edit these sets.

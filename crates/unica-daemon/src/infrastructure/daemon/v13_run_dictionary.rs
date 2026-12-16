@@ -48,9 +48,13 @@ pub(super) fn execute_run_dictionary(request: &InvocationRequest) -> Option<Doma
                 .iter()
                 .any(|operation| operation.name() == op)
             {
+                if super::v13_standalone::is_operation(op) {
+                    return reject_unavailable_run_before_admission(request);
+                }
                 // Delivery may still be pending. Each handler verifies the installed bytes before use.
                 reject_unavailable_run_for(request, || {
-                    declared_runner(Path::new(request.workspace_hint()), &PINNED_RUNNER).is_some()
+                    declared_runner(Path::new(request.workspace_hint()), &PINNED_RUNNER)
+                        .map(|_| &PINNED_RUNNER)
                 })
             } else {
                 Some(reject_run_operation(
@@ -69,12 +73,13 @@ pub(super) fn reject_unavailable_run_before_admission(
     reject_unavailable_run_for(request, || {
         declared_runner(Path::new(request.workspace_hint()), &PINNED_RUNNER)
             .is_some_and(DeclaredTool::available)
+            .then_some(&PINNED_RUNNER)
     })
 }
 
-fn reject_unavailable_run_for(
+fn reject_unavailable_run_for<'a>(
     request: &InvocationRequest,
-    compatible_runner: impl FnOnce() -> bool,
+    compatible_runner: impl FnOnce() -> Option<&'a RunnerContract>,
 ) -> Option<DomainResult> {
     if request.tool() != ToolIdentity::Run {
         return None;
@@ -103,8 +108,8 @@ fn reject_unavailable_run_for(
     let requires_verified_runner = matches!(
         op.as_str(),
         "debug-server.start" | "debug-server.stop" | "fetch" | "fetch.accept" | "test.yaxunit"
-    );
-    let runner = (requires_verified_runner && compatible_runner()).then_some(&PINNED_RUNNER);
+    ) || super::v13_standalone::is_operation(op);
+    let runner = requires_verified_runner.then(compatible_runner).flatten();
     match run_dictionary(runner)
         .into_iter()
         .find(|operation| operation.name() == op)
@@ -143,6 +148,13 @@ pub(super) fn installed_debug_server_runner(cwd: &Path) -> Option<BundledTool> {
     debug_server_for(cwd, &PINNED_RUNNER)?.verified_tool()
 }
 
+pub(super) fn standalone_runner(cwd: &Path, runner: &RunnerContract) -> Option<DeclaredTool> {
+    if !runner.managed_standalone {
+        return None;
+    }
+    declared_runner(cwd, runner)
+}
+
 pub(super) fn installed_snapshot_runner(cwd: &Path) -> Option<BundledTool> {
     if !PINNED_RUNNER.read_only_snapshots {
         return None;
@@ -176,28 +188,7 @@ fn dictionary_for(cwd: &Path, runner: &RunnerContract) -> DomainResult {
         // An unavailable operation is not listed; its call keeps its refusal.
         .filter(|operation| operation.implemented)
         .map(|operation| {
-            let dry_run_required = matches!(
-                operation.intent,
-                RunIntent::WebPublish
-                    | RunIntent::InfobaseCheck
-                    | RunIntent::Yaxunit
-                    | RunIntent::InfobaseCreate
-                    | RunIntent::SourceImport
-                    | RunIntent::SourceExport
-                    | RunIntent::SourceReexport
-                    | RunIntent::SourceFetch
-                    | RunIntent::SourceFetchDrop
-                    | RunIntent::SourceFetchAccept
-                    | RunIntent::ArtifactBuild
-                    | RunIntent::CfExport
-                    | RunIntent::CfImport
-                    | RunIntent::InfobaseExport
-                    | RunIntent::InfobaseImport
-                    | RunIntent::ExtensionList
-                    | RunIntent::ConfigurationApply
-                    | RunIntent::ConfigurationReset
-                    | RunIntent::ExtensionActivate
-            );
+            let dry_run_required = !operation.terminal;
             let mut entry = json!({
                 "op": operation.name(),
                 "description": operation.description(),
@@ -244,6 +235,72 @@ mod medium_tests {
     use sha2::{Digest, Sha256};
     use std::fs;
 
+    fn check_standalone_capability(cwd: &Path, available: bool) {
+        for enabled in [false, true] {
+            let contract = RunnerContract {
+                managed_standalone: enabled,
+                ..PINNED_RUNNER
+            };
+            let dictionary = dictionary_for(cwd, &contract);
+            let rows = dictionary.data.unwrap();
+            assert_eq!(
+                standalone_runner(cwd, &contract)
+                    .and_then(DeclaredTool::verified_tool)
+                    .is_some(),
+                enabled && available
+            );
+            for op in [
+                "standalone.start",
+                "standalone.restart",
+                "standalone.status",
+                "standalone.stop",
+            ] {
+                let row = rows["operations"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|row| row["op"] == op);
+                assert_eq!(row.is_some(), enabled && available, "{op}");
+                let req = InvocationRequest::new(
+                    ToolIdentity::Run,
+                    json!({"op":op}),
+                    cwd.to_string_lossy(),
+                    7000,
+                )
+                .unwrap();
+                let refused = reject_unavailable_run_for(&req, || {
+                    declared_runner(cwd, &contract)
+                        .is_some_and(DeclaredTool::available)
+                        .then_some(&contract)
+                });
+                assert_eq!(refused.is_none(), enabled && available, "{op}");
+                if let Some(row) = row {
+                    let status = op == "standalone.status";
+                    assert_eq!(
+                        row["execution"],
+                        if status { "terminal" } else { "previewApply" }
+                    );
+                    assert_eq!(row["dryRunRequired"], !status);
+                    assert_eq!(
+                        row["effects"],
+                        if status {
+                            json!([])
+                        } else {
+                            json!(["standaloneServer"])
+                        }
+                    );
+                    assert_eq!(row["support"]["supportedInfobases"], json!(["origin"]));
+                    assert_eq!(row["support"]["supportedArgs"], row["argsSchema"]);
+                    assert_eq!(row["argsSchema"]["additionalProperties"], false);
+                    assert_eq!(
+                        row["argsSchema"]["properties"]["debug"].is_object(),
+                        matches!(op, "standalone.start" | "standalone.restart")
+                    );
+                }
+            }
+        }
+    }
+
     /// rule: INV.RUNTIME.RUNNER-ONE-CAPABILITIES
     #[test]
     fn debug_server_start_v2_requires_the_matching_installed_provider() {
@@ -275,6 +332,7 @@ mod medium_tests {
                     installed.map(|tool| tool.program),
                     available.then(|| binary.clone())
                 );
+                check_standalone_capability(cwd, available);
                 let dictionary = run_dictionary_result(cwd);
                 let operations = dictionary.data.as_ref().unwrap()["operations"]
                     .as_array()
@@ -441,6 +499,32 @@ mod medium_tests {
 #[cfg(test)]
 mod runner_one_tests {
     use super::*;
+    /// rule: INV.RUNTIME.RUNNER-ONE-CAPABILITIES
+    #[test]
+    fn standalone_without_a_compatible_runner_refuses_before_workspace_admission() {
+        for op in [
+            "standalone.start",
+            "standalone.status",
+            "standalone.stop",
+            "standalone.restart",
+        ] {
+            let request = InvocationRequest::new(
+                ToolIdentity::Run,
+                json!({"op":op}),
+                "/workspace-does-not-exist",
+                7000,
+            )
+            .unwrap();
+            let refusal = reject_unavailable_run_for(&request, || None).unwrap();
+            assert_eq!(refusal.diagnostics[0]["code"], "unsupported_operation");
+            assert!(
+                refusal.summary.contains("managed standalone"),
+                "{}",
+                refusal.summary
+            );
+        }
+    }
+
     /// rule: INV.RUNTIME.RUNNER-ONE-CAPABILITIES
     #[test]
     fn development_cycle_admits_the_explicit_compatibility_subset() {

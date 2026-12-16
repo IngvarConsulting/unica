@@ -4224,3 +4224,62 @@ async fn request_id_reuse_over_child_stdio_requires_complete_frame() {
         "the held flush ended only when the transport closed"
     );
 }
+
+/// rule: CTR.WIRE.NATIVE-TASK-PROJECTION
+#[tokio::test]
+async fn standalone_restart_repeated_task_reads_keep_the_new_address_without_replay() {
+    use unica_execution_contract::invocation::{DomainResult, InvocationStatus, TaskId};
+
+    let task = TaskId::new();
+    let executions = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&executions);
+    let call: Arc<CanonicalCallHandler> = Arc::new(move |_, args, _, _, _| {
+        assert_eq!(args["op"], "standalone.restart");
+        assert_eq!(args["dryRun"], false);
+        assert_eq!(args["args"]["debug"], false);
+        observed.fetch_add(1, Ordering::SeqCst);
+        Ok(CanonicalCallOutcome::Task(canonical_snapshot(
+            task,
+            InvocationStatus::Working,
+            None,
+        )))
+    });
+    let receipt = json!({"op":"standalone.restart","infobase":"origin","action":"started",
+        "state":"started_by_this_copy","stoppedPid":47,"pid":48,"ready":true,"httpReady":true,
+        "url":"http://127.0.0.1:8083/","staleRecord":false});
+    let mut result = DomainResult::success("standalone server state reported");
+    result.data = Some(receipt.clone());
+    let get: Arc<CanonicalTaskHandler> = Arc::new(move |_, _| {
+        Ok(canonical_snapshot(
+            task,
+            InvocationStatus::Completed,
+            Some(result.clone()),
+        ))
+    });
+    let server = UnicaServer::with_canonical_v13_tasks(call, Arc::clone(&get), get);
+    let (mut client, _) = spawn_unica_server(server);
+    client
+        .send(json!({
+            "jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"unica.run","arguments":{"op":"standalone.restart","dryRun":false,
+                      "args":{"debug":false}},"_meta":modern_tasks_meta()}
+        }))
+        .await;
+    let accepted = client.receive().await;
+    assert_eq!(accepted["result"]["taskId"], task.to_string(), "{accepted}");
+    for id in [2, 3] {
+        client
+            .send(json!({
+                "jsonrpc":"2.0","id":id,"method":"tasks/get",
+                "params":{"taskId":task.to_string(),"_meta":modern_tasks_meta()}
+            }))
+            .await;
+        let reply = client.receive().await;
+        assert_eq!(
+            reply["result"]["result"]["structuredContent"]["data"], receipt,
+            "{reply}"
+        );
+    }
+    assert_eq!(executions.load(Ordering::SeqCst), 1);
+    client.shutdown().await;
+}
