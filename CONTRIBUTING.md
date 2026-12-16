@@ -160,11 +160,11 @@ rust-analyzer --version
 ## Spec Kit
 
 Для работы над спецификациями Unica в Codex установите
-[Spec Kit](https://github.com/github/spec-kit/tree/v1.4.8) через uv.
-Если `specify --version` уже показывает 1.4.8, пропустите установку CLI.
+[Spec Kit](https://github.com/github/spec-kit/tree/v1.5.1) через uv.
+Если `specify --version` уже показывает 1.5.1, пропустите установку CLI.
 
 ```sh
-uv tool install specify-cli --from git+https://github.com/github/spec-kit.git@v1.4.8
+uv tool install specify-cli --from git+https://github.com/github/spec-kit.git@v1.5.1
 ```
 
 В корне каждой новой рабочей копии подключите навыки и проверьте их состояние.
