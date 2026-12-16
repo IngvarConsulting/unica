@@ -41,3 +41,24 @@ description: "Запуск, статус, перезапуск и останов
 - This skill is for local autonomous debugging, not for production deployment.
 - Do not create a legacy web server deployment skill surface. If a task requires a missing runtime operation, report it as a Unica MCP contract gap.
 - Keep credentials out of versioned files and final output.
+
+## Запуск в системном браузере
+
+Если пользователь явно выбрал системный браузер для уже настроенной публикации,
+проверь план запуска веб-клиента. Для встроенного браузера используй адрес из
+`standalone.status` и пропусти `launch`.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "tools/call",
+  "params": {
+    "name": "unica.run",
+    "arguments": {
+      "op": "launch",
+      "dryRun": true,
+      "args": {"clientMode": "web"}
+    }
+  }
+}
+```
