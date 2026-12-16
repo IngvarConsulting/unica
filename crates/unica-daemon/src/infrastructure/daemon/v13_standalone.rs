@@ -234,12 +234,25 @@ impl PreparedStandalone {
     fn refusal(&self, error: &Value, data: &Value) -> DomainResult {
         let code = error["code"].as_str().unwrap_or("provider_failed");
         let foreign = data["state"] == "foreign" && data["infobase"] == "origin";
+        let pid = |key: &str| {
+            data[key]
+                .as_u64()
+                .and_then(|id| u32::try_from(id).ok())
+                .and_then(NonZeroU32::new)
+        };
+        let owned_pid = if data["state"] == "started_by_this_copy" && data["infobase"] == "origin" {
+            pid("pid")
+        } else {
+            None
+        };
         let message = match code {
             "workspace_busy" | "infobase_busy" if foreign =>
                 "Another process owns the infobase or its port. Release it with its owner before starting the server.",
             "workspace_busy" | "infobase_busy" =>
                 "The workspace or infobase is busy. Check standalone.status and wait for the other operation to finish.",
             "invalid_argument" => "Check the managed file infobase and requested debug mode. A mode change requires standalone.restart.",
+            "environment_unavailable" if owned_pid.is_some() =>
+                "This working copy has a running server. Check standalone.managed.db-path and name against its original settings, and verify process access.",
             "environment_unavailable" => "Check the server installation, current user's process access and local ports.",
             "cancelled" => "The request was cancelled. Check standalone.status before retrying.",
             _ => "The standalone operation failed. Check standalone.status and the local server log.",
@@ -253,13 +266,13 @@ impl PreparedStandalone {
         if foreign {
             let details = result.data.get_or_insert_with(|| json!({}));
             details["state"] = json!("foreign");
-            if let Some(pid) = data["occupant_pid"]
-                .as_u64()
-                .and_then(|pid| u32::try_from(pid).ok())
-                .and_then(NonZeroU32::new)
-            {
-                details["occupantPid"] = json!(pid);
+            if let Some(id) = pid("occupant_pid") {
+                details["occupantPid"] = json!(id);
             }
+        } else if let Some(id) = owned_pid {
+            let details = result.data.get_or_insert_with(|| json!({}));
+            details["state"] = json!("started_by_this_copy");
+            details["pid"] = json!(id);
         }
         result
     }
@@ -303,7 +316,7 @@ impl PreparedStandalone {
         });
         for (name, pid) in [
             ("pid", data.pid),
-            ("occupantPid", data.occupant_pid),
+            ("occupantPid", data.occupant_pid.and_then(NonZeroU32::new)),
             ("stoppedPid", data.stopped_pid),
         ] {
             if let Some(pid) = pid {
@@ -344,7 +357,8 @@ struct Receipt {
     state: String,
     action: String,
     pid: Option<NonZeroU32>,
-    occupant_pid: Option<NonZeroU32>,
+    // A listener without an identifiable owner is reported as PID zero.
+    occupant_pid: Option<u32>,
     stopped_pid: Option<NonZeroU32>,
     ready: bool,
     http_ready: bool,

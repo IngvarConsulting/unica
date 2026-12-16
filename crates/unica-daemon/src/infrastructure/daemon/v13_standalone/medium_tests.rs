@@ -268,6 +268,57 @@ fn http_readiness_is_independent_and_foreign_servers_are_never_advertised() {
 }
 
 #[test]
+fn an_occupied_port_without_a_known_pid_still_reports_foreign() {
+    let dir = project();
+    for (command, action, args) in [
+        ("status", "reported", json!({"op": STATUS})),
+        (
+            "stop",
+            "nothing_to_stop",
+            json!({"op": STOP, "dryRun": false}),
+        ),
+    ] {
+        let mut runner = provider(command, action);
+        runner.response["data"] = json!({
+            "ok": true, "infobase": "origin", "action": action, "state": "foreign",
+            "occupant_pid": 0, "http": ADDRESS, "ready": false, "http_ready": false
+        });
+        let result = invoke(dir.path(), args, &runner, CancellationToken::new());
+        assert!(result.ok, "{result:?}");
+        let data = result.data.unwrap();
+        assert_eq!(data["state"], "foreign");
+        assert!(data["diagnostic"].is_string());
+        for hidden in ["pid", "occupantPid", "url", "debugUrl"] {
+            assert!(data.get(hidden).is_none());
+        }
+    }
+}
+
+#[test]
+fn target_mismatch_preserves_the_owned_pid_without_exposing_the_old_address() {
+    let dir = project();
+    let mut runner = provider("status", "reported");
+    runner.response["ok"] = json!(false);
+    runner.response["data"]["ok"] = json!(false);
+    runner.response["error"] = json!({"code": "environment_unavailable", "message": "secret"});
+    let result = invoke(
+        dir.path(),
+        json!({"op": STATUS}),
+        &runner,
+        CancellationToken::new(),
+    );
+    assert!(!result.ok);
+    assert!(result.summary.contains("standalone.managed.db-path"));
+    assert!(!format!("{result:?}").contains("secret"));
+    let data = result.data.unwrap();
+    assert_eq!(data["state"], "started_by_this_copy");
+    assert_eq!(data["pid"], 79);
+    for hidden in ["url", "debugUrl", "gate", "connection"] {
+        assert!(data.get(hidden).is_none());
+    }
+}
+
+#[test]
 fn refusal_exposes_no_runner_text_or_foreign_address() {
     let dir = project();
     let mut runner = provider("restart", "reported");
