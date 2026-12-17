@@ -12106,7 +12106,7 @@ fn module_check_names_why_the_analyzer_gave_no_result() {
             (
                 AnalyzerRunFailureKind::EngineMissing,
                 Some("provider_absent"),
-                "bsl-analyzer is not available for darwin-arm64: its file is not on this machine; build it from third-party/tools.lock.json",
+                "bsl-analyzer is not available for darwin-arm64: its file is not on this machine; from the checkout root run: python3.12 scripts/ci/build-unica-tools.py --dev --target darwin-arm64",
             ),
             (
                 AnalyzerRunFailureKind::StartFailed,
@@ -12168,7 +12168,7 @@ fn module_check_names_why_the_analyzer_gave_no_result() {
                 ),
                 "{kind:?}"
             );
-            assert!(message.contains(cause), "{kind:?}");
+            assert!(message.contains(cause), "{kind:?}: {message}");
             assert!(!checked_text_leaks(&checked), "{kind:?}");
         }
 }
