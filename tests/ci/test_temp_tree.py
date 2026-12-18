@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -53,8 +54,17 @@ class DaemonCleanupTests(unittest.TestCase):
             finally:
                 server.close()
         self.assertFalse(root.exists())
-        with self.assertRaises(ProcessLookupError):
+        try:
             os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        status = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)],
+                                text=True, capture_output=True, check=False)
+        if not status.stdout.strip():
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+        else:
+            self.assertTrue(status.stdout.strip().startswith("Z"), status.stdout)
 
 
 class RemoveTreeTests(unittest.TestCase):
@@ -161,11 +171,89 @@ class RemoveTreeTests(unittest.TestCase):
     def test_live_holder_blocks_removal_until_exit_or_timeout(self):
         with mock.patch.object(temp_tree, "stop_holders", return_value=[4242]), \
              mock.patch.object(temp_tree.os, "kill") as probe, \
+             mock.patch.object(temp_tree.subprocess, "run", side_effect=OSError), \
              mock.patch.object(temp_tree.shutil, "rmtree") as remove:
             with self.assertRaisesRegex(TimeoutError, "4242"):
                 temp_tree.remove_tree("held", timeout=0)
             probe.assert_called_once_with(4242, 0)
             remove.assert_not_called()
+
+    @unittest.skipIf(os.name == "nt", "Unix daemon ownership")
+    def test_replaced_tree_does_not_authorize_its_target(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw).resolve()
+            other = root / "other"
+            record = other / "state/daemon-p5-abc/endpoint.json"
+            record.parent.mkdir(parents=True)
+            record.write_text('{"pid":35}')
+            alias = root / "alias"
+            alias.symlink_to(other, target_is_directory=True)
+            process = ["unica", "--daemon", "--state-root", str(other / "state"), "--core-identity", "abc"]
+            with mock.patch.object(temp_tree, "_processes", return_value=[(35, process)]), \
+                 mock.patch.object(temp_tree.os, "kill") as kill:
+                with self.assertRaises(OSError):
+                    temp_tree.remove_tree(alias, timeout=0)
+                kill.assert_not_called()
+            self.assertTrue(record.is_file())
+
+    @unittest.skipIf(os.name == "nt", "Unix daemon ownership")
+    def test_unverified_daemon_prevents_removal_without_signalling(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw).resolve() / "tree"
+            record = root / "state/daemon-p5-abc/endpoint.json"
+            record.parent.mkdir(parents=True)
+            daemon = ["unica", "--daemon", "--state-root", str(root / "state"), "--core-identity", "abc"]
+            other = Path(raw) / "other.json"
+            other.write_text('{"pid":35}')
+            with mock.patch.object(temp_tree, "_processes", return_value=[(35, daemon)]), \
+                 mock.patch.object(temp_tree.os, "kill") as kill:
+                for kind in ("missing", "stale", "symlink", "oversize", "fifo"):
+                    with self.subTest(kind=kind):
+                        record.unlink(missing_ok=True)
+                        if kind == "stale":
+                            record.write_text('{"pid":91}')
+                        elif kind == "symlink":
+                            record.symlink_to(other)
+                        elif kind == "oversize":
+                            record.write_text('{"pid":35}' + ' ' * 16384)
+                        elif kind == "fifo":
+                            os.mkfifo(record)
+                        with self.assertRaisesRegex(TimeoutError, "35"):
+                            temp_tree.remove_tree(root, timeout=0)
+                        kill.assert_not_called()
+                        self.assertTrue(root.exists())
+
+    @unittest.skipIf(os.name == "nt", "Unix daemon ownership")
+    def test_cleanup_waits_for_publication_and_rechecks_the_process(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw).resolve() / "tree"
+            record = root / "state/daemon-p5-abc/endpoint.json"
+            record.parent.mkdir(parents=True)
+            daemon = ["unica", "--daemon", "--state-root", str(root / "state"), "--core-identity", "abc"]
+
+            def publish(_delay):
+                kill.assert_not_called()
+                record.write_text('{"pid":36}')
+
+            with mock.patch.object(temp_tree, "_processes", side_effect=[[(35, daemon)], [(36, daemon)]]), \
+                 mock.patch.object(temp_tree.time, "sleep", side_effect=publish), \
+                 mock.patch.object(temp_tree.os, "kill", side_effect=[None, ProcessLookupError]) as kill:
+                temp_tree.remove_tree(root)
+                self.assertEqual(kill.call_args_list, [mock.call(36, temp_tree.signal.SIGTERM), mock.call(36, 0)])
+            self.assertFalse(root.exists())
+
+    @unittest.skipIf(os.name == "nt", "Unix process lifetime")
+    def test_unreaped_process_does_not_hold_the_tree(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw) / "test"
+            root.mkdir()
+            with mock.patch.object(temp_tree, "stop_holders", return_value=[4242]), \
+                 mock.patch.object(temp_tree.os, "kill"), \
+                 mock.patch.object(temp_tree.subprocess, "run") as ps:
+                ps.return_value.stdout = "4242 Z+\n"
+                ps.return_value.returncode = 0
+                temp_tree.remove_tree(root, timeout=0)
+            self.assertFalse(root.exists())
 
     def test_a_read_only_file_is_removed(self):
         with tempfile.TemporaryDirectory() as raw:

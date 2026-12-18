@@ -70,9 +70,37 @@ def _processes() -> list[tuple[int, str | list[str]]]:
     return found
 
 
-def _holds_tree(pid: int, command: str | list[str], root: Path) -> bool:
+# MAX_V5_ENDPOINT_RECORD_BYTES in unica-daemon-protocol.
+_ENDPOINT_LIMIT = 16 * 1024
+
+
+def _endpoint_pid(record: Path) -> int | None:
+    # Only an ordinary file in the daemon's own directory proves ownership.
+    # A FIFO must not block cleanup before it can check its deadline.
+    try:
+        if record.parent.is_symlink() or not stat.S_ISREG(record.lstat().st_mode):
+            return None
+        flags = os.O_RDONLY
+        if os.name == "posix":
+            flags |= os.O_NONBLOCK | os.O_NOFOLLOW
+        fd = os.open(record, flags)
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None
+            raw = stream.read(_ENDPOINT_LIMIT + 1)
+        if len(raw) > _ENDPOINT_LIMIT:
+            return None
+        pid = json.loads(raw)["pid"]
+        return pid if type(pid) is int and pid > 0 else None
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        return None
+
+
+def _holds_tree(pid: int, command: str | list[str], root: Path) -> bool | None:
+    """None means a matching daemon has not proved its ownership yet."""
     if isinstance(command, str):  # Windows command line from Win32_Process
         return os.path.normcase(str(root)) in os.path.normcase(command)
+
     def inside(argument: str) -> bool:
         path = Path(argument)
         return path.is_absolute() and path.resolve().is_relative_to(root)
@@ -96,28 +124,70 @@ def _holds_tree(pid: int, command: str | list[str], root: Path) -> bool:
         return False
     state = Path(command[3])
     record = state / f"daemon-p5-{command[5]}" / "endpoint.json"
-    try:
-        return json.loads(record.read_bytes())["pid"] == pid
-    except (OSError, ValueError, TypeError, KeyError):
-        return False
+    return True if _endpoint_pid(record) == pid else None
 
 
-def stop_holders(path: Path | str) -> list[int]:
-    """Остановить процессы теста, исключая текущий процесс и родителя."""
-    root = Path(path).resolve()
+def _tree_root(path: Path | str) -> Path:
+    root = Path(path)
+    if root.is_symlink():
+        raise OSError(f"вместо временного каталога обнаружена ссылка: {root}")
+    return root.resolve()
+
+
+def stop_holders(path: Path | str, *, deadline: float | None = None) -> list[int]:
+    """Остановить подтверждённые процессы теста, исключая себя и родителя."""
+    root = _tree_root(path)
     own = {os.getpid(), os.getppid()}
     stopped = []
-    for pid, command in _processes():
-        if pid in own or not _holds_tree(pid, command, root):
-            continue
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except OSError as error:
-            if os.name == "nt" or isinstance(error, ProcessLookupError):
+    while True:
+        pending = []
+        for pid, command in _processes():
+            if pid <= 0 or pid in own or pid in stopped:
                 continue
-            raise
-        stopped.append(pid)
-    return stopped
+            holds = _holds_tree(pid, command, root)
+            if holds is None:
+                pending.append(pid)
+            elif holds:
+                if _tree_root(path) != root:
+                    raise OSError(f"временный каталог подменён: {path}")
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except OSError as error:
+                    if os.name == "nt" or isinstance(error, ProcessLookupError):
+                        continue
+                    raise
+                stopped.append(pid)
+        if not pending or deadline is None:
+            return stopped
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"не подтверждены владельцы временного каталога {path}: {pending}")
+        time.sleep(0.05)
+
+
+def _still_running(pids: set[int]) -> set[int]:
+    present = set()
+    for pid in pids:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            continue
+        present.add(pid)
+    if not present:
+        return present
+    # A zombie has already released its files. Only its parent can reap it.
+    try:
+        result = subprocess.run(
+            ["ps", "-p", ",".join(map(str, present)), "-o", "pid=,stat="],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return present
+    if result.returncode == 0:
+        for line in result.stdout.splitlines():
+            fields = line.split()
+            if len(fields) == 2 and fields[0].isdigit() and fields[1].startswith("Z"):
+                present.discard(int(fields[0]))
+    return present
 
 
 def _writable_and_retry(function, path, _error) -> None:
@@ -128,21 +198,15 @@ def _writable_and_retry(function, path, _error) -> None:
 
 def remove_tree(path: Path | str, timeout: float = 30.0) -> None:
     """Остановить держащие `path` процессы и удалить его, повторяя, пока они не выйдут."""
-    stopped = set(stop_holders(path))
     deadline = time.monotonic() + timeout
+    stopped = set(stop_holders(path, deadline=deadline))
     # Unix can unlink the entire tree while the daemon still owns its files.
     # A missing endpoint alone is not evidence that the process exited.
     if os.name != "nt":
-        while stopped:
-            for pid in tuple(stopped):
-                try:
-                    os.kill(pid, 0)
-                except ProcessLookupError:
-                    stopped.remove(pid)
-            if stopped:
-                if time.monotonic() >= deadline:
-                    raise TimeoutError(f"процессы временного каталога {path} не завершились: {sorted(stopped)}")
-                time.sleep(0.05)
+        while stopped := _still_running(stopped):
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"процессы временного каталога {path} не завершились: {sorted(stopped)}")
+            time.sleep(0.05)
     while True:
         try:
             shutil.rmtree(path, onexc=_writable_and_retry)
