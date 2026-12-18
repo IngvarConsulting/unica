@@ -218,42 +218,6 @@ impl RunOperation {
     }
 
     pub fn args_schema_for(&self, runner: &RunnerContract) -> Option<Value> {
-        let mut schema = self.base_args_schema(runner)?;
-        if runner.linked_launch {
-            match self.intent {
-                RunIntent::SourceImport => {
-                    schema["properties"]["prepareLaunch"] = json!({
-                        "type":"boolean", "default":false,
-                        "description":"With dryRun:false, verify main on the named file infobase origin and return data.launchReceipt for one direct thin launch within five minutes. Never retry an uncertain push."
-                    });
-                    schema["allOf"] = json!([{
-                        "if":{"required":["prepareLaunch"]},
-                        "then":{"not":{"required":["delete"]}}
-                    },{
-                        "if":{"required":["prepareLaunch"],"properties":{"prepareLaunch":{"const":true}}},
-                        "then":{"required":["sourceSet"],"properties":{"sourceSet":{"const":"main"},"force":{"const":false},"full":{"const":false}}}
-                    }]);
-                }
-                RunIntent::ClientRun => {
-                    schema["properties"]["afterPush"] = json!({
-                        "type":"string","minLength":1,"pattern":r"\S",
-                        "description":"Use data.launchReceipt from this workspace and infobase. Preview preserves it. One execution attempt within five minutes. Never retry without it."
-                    });
-                    schema["allOf"]
-                        .as_array_mut()
-                        .expect("launch conditions")
-                        .push(json!({
-                            "if":{"required":["afterPush"]},
-                            "then":{"properties":{"clientMode":{"const":"thin"}}}
-                        }));
-                }
-                _ => {}
-            }
-        }
-        Some(schema)
-    }
-
-    fn base_args_schema(&self, runner: &RunnerContract) -> Option<Value> {
         match self.intent {
             RunIntent::ExtensionCheck => Some(json!({
                 "type": "object",
@@ -392,7 +356,6 @@ impl RunOperation {
 pub struct RunnerContract {
     pub version: &'static str,
     pub project_history: bool,
-    pub linked_launch: bool,
     pub interactive_login: bool,
     pub debug_server_start_v2: bool,
     pub read_only_snapshots: bool,
@@ -406,7 +369,6 @@ pub const PINNED_RUNNER: RunnerContract = RunnerContract {
     version: "0.19.14",
     // The release pinned in tools.lock.json predates the combined CLI stream.
     project_history: false,
-    linked_launch: false,
     interactive_login: true,
     debug_server_start_v2: true,
     read_only_snapshots: true,
@@ -1805,47 +1767,25 @@ mod tests {
     /// rule: INV.WIRE.SOURCE-IMPORT-APPLIES-THE-PREVIEWED-MODES
     /// rule: INV.WIRE.TERMINAL-RUN-HAS-NO-FENCE
     #[test]
-    fn linked_schemas_constrain_main_and_thin_without_widening_ordinary_calls() {
+    fn push_and_launch_accept_only_their_own_arguments() {
         let catalog = catalog_for(SurfaceRelease::V13).unwrap();
-        for linked_launch in [false, true] {
-            let contract = super::RunnerContract {
-                linked_launch,
-                ..super::PINNED_RUNNER
-            };
-            let schema = |name: &str| {
-                catalog
-                    .run_dictionary
-                    .iter()
-                    .find(|op| op.name() == name)
-                    .unwrap()
-                    .args_schema_for(&contract)
-                    .unwrap()
-            };
-            let push = jsonschema::validator_for(&schema("push")).unwrap();
-            let launch = jsonschema::validator_for(&schema("launch")).unwrap();
-            assert_eq!(
-                push.is_valid(&json!({"sourceSet":"main","prepareLaunch":true})),
-                linked_launch
-            );
-            assert_eq!(launch.is_valid(&json!({"clientMode":"thin","afterPush":"u_123","debugUrl":"http://127.0.0.1:4567"})),linked_launch);
-            assert!(push.is_valid(&json!({"sourceSet":"other","full":true})));
-            assert!(launch.is_valid(&json!({"clientMode":"designer"})));
-            for invalid in [
-                json!({"prepareLaunch":true}),
-                json!({"prepareLaunch":true,"sourceSet":"ext"}),
-                json!({"prepareLaunch":true,"sourceSet":"main","force":true}),
-                json!({"delete":"test","prepareLaunch":false}),
-            ] {
-                assert!(!push.is_valid(&invalid));
-            }
-            for invalid in [
-                json!({"clientMode":"thin","afterPush":" "}),
-                json!({"clientMode":"web","afterPush":"u_123"}),
-                json!({"clientMode":"thin","afterPush":"x","raw":true}),
-            ] {
-                assert!(!launch.is_valid(&invalid));
-            }
-        }
+        let schema = |name: &str| {
+            catalog
+                .run_dictionary
+                .iter()
+                .find(|op| op.name() == name)
+                .unwrap()
+                .args_schema()
+                .unwrap()
+        };
+        let push = jsonschema::validator_for(&schema("push")).unwrap();
+        let launch = jsonschema::validator_for(&schema("launch")).unwrap();
+        assert!(push.is_valid(&json!({"sourceSet":"main"})));
+        assert!(push.is_valid(&json!({"sourceSet":"other","full":true})));
+        assert!(launch.is_valid(&json!({"clientMode":"designer"})));
+        assert!(launch.is_valid(&json!({"clientMode":"thin"})));
+        assert!(!push.is_valid(&json!({"sourceSet":"main","prepareLaunch":true})));
+        assert!(!launch.is_valid(&json!({"clientMode":"thin","afterPush":"x"})));
     }
 
     /// rule: INV.WIRE.TERMINAL-RUN-HAS-NO-FENCE
