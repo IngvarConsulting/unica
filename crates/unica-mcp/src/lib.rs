@@ -824,16 +824,50 @@ fn v13_tool_definition(name: &str, description: Option<&str>, schema: Value) -> 
     if description.is_none() {
         tool.description = None;
     }
-    match name {
-        "view" | "resolve" | "search" | "check" | "diff" | "docs" | "task.get" => {
-            tool.annotations = Some(rmcp::model::ToolAnnotations::new().read_only(true));
+    tool.annotations = Some(match name {
+        "view" | "resolve" | "search" | "check" | "diff" | "task.get" => {
+            rmcp::model::ToolAnnotations::new()
+                .read_only(true)
+                .open_world(false)
         }
-        // Reading a failed task can execute the action chosen by the user.
-        "dependencies.install" | "task.result" => {
-            tool.annotations = Some(rmcp::model::ToolAnnotations::new().read_only(false));
-        }
-        _ => {}
-    }
+        // Standard documentation may query the configured external standard server.
+        "docs" => rmcp::model::ToolAnnotations::new()
+            .read_only(true)
+            .open_world(true),
+        // apply changes workspace source files, but does not contact an external service.
+        // Its idempotency hint is handled separately by issue #3530.
+        "apply" => rmcp::model::ToolAnnotations::new()
+            .read_only(false)
+            .destructive(true)
+            .open_world(false),
+        // Runtime operations may change an infobase or another external system.
+        "run" => rmcp::model::ToolAnnotations::new()
+            .read_only(false)
+            .destructive(true)
+            .idempotent(false)
+            .open_world(true),
+        // Installation downloads a release and prunes old entries from the managed cache.
+        // Repeating a completed installation with the same inputs is a no-op.
+        "dependencies.install" => rmcp::model::ToolAnnotations::new()
+            .read_only(false)
+            .destructive(true)
+            .idempotent(true)
+            .open_world(true),
+        // Resolving a failed task may execute the user's selected run/apply action.
+        "task.result" => rmcp::model::ToolAnnotations::new()
+            .read_only(false)
+            .destructive(true)
+            .idempotent(false)
+            .open_world(true),
+        // Cancellation can interrupt already-running destructive work. The request itself
+        // targets the local daemon's task handle and is idempotent for the same task.
+        "task.cancel" => rmcp::model::ToolAnnotations::new()
+            .read_only(false)
+            .destructive(true)
+            .idempotent(true)
+            .open_world(false),
+        _ => unreachable!("V13 tool `{name}` has no MCP annotation policy"),
+    });
     if returns_source_text(name) {
         // `view` отдаёт исходный текст в пределах бюджета клиента, а
         // `task.result` — тот же сохранённый ответ, переданный в задание.
