@@ -73,17 +73,28 @@ def _processes() -> list[tuple[int, str | list[str]]]:
 def _holds_tree(pid: int, command: str | list[str], root: Path) -> bool:
     if isinstance(command, str):  # Windows command line from Win32_Process
         return os.path.normcase(str(root)) in os.path.normcase(command)
+    def inside(argument: str) -> bool:
+        path = Path(argument)
+        return path.is_absolute() and path.resolve().is_relative_to(root)
+
+    # Keep argv boundaries from /proc. A workspace mentioned in an
+    # unrelated argument does not make the process ours.
     binary = Path(command[0]).name
-    if binary == "bsl-analyzer" and command[1:2] == ["serve"]:
-        return any(Path(arg).is_absolute() and Path(arg).resolve().is_relative_to(root)
-                   for arg in command[2:])
-    if (binary != "unica" or len(command) < 6
-            or command[1:3] != ["--daemon", "--state-root"]
-            or command[4] != "--core-identity" or not re.fullmatch("[0-9a-f]+", command[5])):
+    if binary == "bsl-analyzer":
+        if command[1:2] == ["serve"]:
+            return len(command) > 2 and inside(command[2])
+        return (len(command) > 6 and
+                command[1:6] == ["mcp", "serve", "--profile", "workspace", "--source-dir"]
+                and inside(command[6]))
+    if binary != "unica":
+        return False
+    if command[1:3] == ["--workspace-service", "--core-identity"]:
+        return len(command) > 5 and command[4] == "--workspace-root" and inside(command[5])
+    if (len(command) < 6 or command[1:3] != ["--daemon", "--state-root"]
+            or command[4] != "--core-identity" or not re.fullmatch("[0-9a-f]+", command[5])
+            or not inside(command[3])):
         return False
     state = Path(command[3])
-    if not state.is_absolute() or not state.resolve().is_relative_to(root):
-        return False
     record = state / f"daemon-p5-{command[5]}" / "endpoint.json"
     try:
         return json.loads(record.read_bytes())["pid"] == pid

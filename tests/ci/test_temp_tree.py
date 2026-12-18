@@ -112,6 +112,23 @@ class RemoveTreeTests(unittest.TestCase):
                 self.assertEqual(temp_tree.stop_holders(raw), [4242, 4343])
             self.assertEqual([call.args[0] for call in kill.call_args_list], [4242, 4343])
 
+    def test_linux_services_require_their_own_workspace_argument(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw).resolve() / "with spaces"
+            neighbour = root.with_name(root.name + "-extra")
+            analyzer = ["bsl-analyzer", "mcp", "serve", "--profile", "workspace", "--source-dir"]
+            service = ["unica", "--workspace-service", "--core-identity", "abc", "--workspace-root"]
+            processes = [
+                (41, [*analyzer, str(root / "src"), "--cache-dir", str(neighbour)]),
+                (42, [*service, str(root), "--source-root", str(root / "src")]),
+                (43, [*analyzer, str(neighbour), "--cache-dir", str(root)]),
+                (44, [*service, str(neighbour), "--source-root", str(root / "src")]),
+            ]
+            with mock.patch.object(temp_tree, "_processes", return_value=processes), \
+                 mock.patch.object(temp_tree.os, "kill") as kill:
+                self.assertEqual(temp_tree.stop_holders(root), [41, 42])
+                self.assertEqual([call.args[0] for call in kill.call_args_list], [41, 42])
+
     @unittest.skipIf(os.name == "nt", "Unix daemon ownership")
     def test_cleanup_rejects_neighbour_unrelated_command_and_wrong_pid(self):
         with tempfile.TemporaryDirectory() as raw:
