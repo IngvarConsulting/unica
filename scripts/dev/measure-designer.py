@@ -3,12 +3,10 @@
 
 python scripts/dev/measure-designer.py --plugin PLUGIN --platform 8.5.4.2028 --work NEW_DIRECTORY --blocks 2
 
-Requires an interactive Windows desktop, Git, 1C and a plugin with linked launch.
+Requires an interactive Windows desktop, Git, 1C and a Unica plugin.
 The directory must not exist. Keep the generated project and file database private.
-One warm-up per path precedes balanced blocks of four cycles. Times are milliseconds.
+One warm-up precedes blocks of two cycles. Times are milliseconds.
 Only Unica operates the agent. Its bundled runner supplies read-only observations.
-A launches normally, B uses the same push and launch operations with prepareLaunch
-and afterPush. The two paths also differ in validation before the client starts.
 See CONTRIBUTING.md for the timing boundaries.
 """
 
@@ -217,13 +215,11 @@ def partial(data):
             "expected exactly one changed main file")
 
 
-def update(host, linked=False, *, warm=False):
+def update(host, *, warm=False):
     start = CLOCK()
     args = {"sourceSet": "main"}
     preview = host.run("push", args, dry=True)
     partial(preview["plan"])
-    if linked:
-        args = {**args, "prepareLaunch": True}
     planned = CLOCK()
     data = host.run("push", args)
     done = CLOCK()
@@ -234,10 +230,7 @@ def update(host, linked=False, *, warm=False):
     if not warm:
         require(agent.get("heldByUnica") is True and agent.get("reused") is True
                 and agent.get("holders") == 1, "daemon did not retain the same agent")
-    receipt = data.get("launchReceipt")
-    require((isinstance(receipt, str) and bool(receipt)) if linked else receipt is None,
-            "unexpected launch receipt")
-    return receipt, ms(start, planned), ms(planned, done)
+    return ms(start, planned), ms(planned, done)
 
 
 @contextmanager
@@ -282,57 +275,45 @@ def observe(path, expected, deadline):
     raise RuntimeError("no fresh response from the module")
 
 
-def cycle(host, work, read_status, index, linked):
+def cycle(host, work, read_status, index):
     marker = f"F5{2 * index:06d}"
     edit(work, marker)
-    receipt, preview, push = update(host, linked)
+    preview, push = update(host)
     read_status(True)
     enter, answer = work / "enter.txt", work / "answer.txt"
     enter.unlink(missing_ok=True)
     answer.unlink(missing_ok=True)
     args = {"clientMode": "thin"}
-    if linked:
-        args["afterPush"] = receipt
     start = CLOCK()
     launched = host.run("launch", args)
     returned = CLOCK()
     with thin_client(launched["pid"]):
-        read_status(linked)
+        read_status(False)
         checked = CLOCK()
         require(not enter.exists() and not answer.exists(), "client entered before status check")
         entered = observe(enter, marker, start + LIMIT)
         ready = observe(answer, marker, start + LIMIT)
     exited = CLOCK()
-    read_status(linked)
+    read_status(False)
     edit(work, f"F5{2 * index + 1:06d}")
-    _, next_preview, next_push = update(host)
+    next_preview, next_push = update(host)
     read_status(True)
-    return dict(index=index, linked=linked, attached=linked, preview=preview, push=push,
+    return dict(index=index, preview=preview, push=push,
                 launch=ms(start, returned), status=ms(returned, checked),
                 enter=ms(start, entered), tail=ms(returned, ready), ready=ms(start, ready),
                 exit=ms(ready, exited), next_preview=next_preview, next_push=next_push,
                 ready_plus_push=round(ms(start, ready) + next_push, 3))
 
 
-def schedule(blocks):
-    return "AB" + "".join("ABBA" if i % 2 == 0 else "BAAB" for i in range(blocks))
-
-
 def summary(rows):
     measured = [r for r in rows if not r["warmup"]]
-    ordinary = [r for r in measured if not r["linked"]]
-    linked = [r for r in measured if r["linked"]]
-    require(ordinary and len(ordinary) == len(linked), "unbalanced observations")
+    require(measured, "no measured observations")
     result = {}
     for key in ("preview", "push", "launch", "status", "enter", "tail", "ready",
                 "exit", "next_preview", "next_push", "ready_plus_push"):
-        groups = {}
-        for name, group in [("ordinary", ordinary), ("linked", linked)]:
-            values = [r[key] for r in group]
-            groups[name] = dict(median=round(statistics.median(values), 3),
-                                min=min(values), max=max(values))
-        groups["delta"] = round(groups["linked"]["median"] - groups["ordinary"]["median"], 3)
-        result[key] = groups
+        values = [r[key] for r in measured]
+        result[key] = dict(median=round(statistics.median(values), 3),
+                           min=min(values), max=max(values))
     return result
 
 
@@ -349,9 +330,6 @@ def measure(plugin, work, platform, blocks):
     env["UNICA_PLUGIN_ROOT"] = str(plugin)
     rows = []
     with session(binary, project, env) as host:
-        catalog = json.dumps(host.call("run", {}))
-        require('"prepareLaunch"' in catalog and '"afterPush"' in catalog,
-                "plugin does not advertise linked launch")
         print("Creating synthetic database", file=sys.stderr, flush=True)
         host.run("infobase.create", {}, dry=True)
         host.run("infobase.create", {})
@@ -367,14 +345,14 @@ def measure(plugin, work, platform, blocks):
                     "agent, keeper or holder changed")
 
         with (work / "cycles.jsonl").open("x", encoding="utf8") as stream:
-            for index, mode in enumerate(schedule(blocks), start=2):
-                row = cycle(host, work, read_status, index, mode == "B")
-                row["warmup"] = index < 4
+            for index in range(2, 3 + 2 * blocks):
+                row = cycle(host, work, read_status, index)
+                row["warmup"] = index == 2
                 rows.append(row)
                 print(json.dumps(row), file=stream, flush=True)
-                print(mode, row["ready"], row["next_push"], file=sys.stderr, flush=True)
-    return dict(platform=platform, sha256=hashes, per_mode=blocks * 2,
-                warmups=2, order=schedule(blocks)[2:], milliseconds=summary(rows))
+                print(index, row["ready"], row["next_push"], file=sys.stderr, flush=True)
+    return dict(platform=platform, sha256=hashes, cycles=blocks * 2,
+                warmups=1, milliseconds=summary(rows))
 
 
 def main():

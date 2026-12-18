@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import importlib.util
-import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -45,7 +44,7 @@ class DesignerTests(unittest.TestCase):
             {"task": {"taskId": "t", "status": "working"}},
             {"op": "launch", "dryRun": False, "pid": 25},
         ])
-        args = {"clientMode": "thin", "afterPush": "once"}
+        args = {"clientMode": "thin"}
         self.assertEqual(client.run("launch", args)["pid"], 25)
         self.assertEqual(client.call.call_args_list, [
             call("run", {"op": "launch", "args": args, "dryRun": False}),
@@ -61,17 +60,16 @@ class DesignerTests(unittest.TestCase):
                 bench.update(host)
             host.run.assert_called_once_with("push", {"sourceSet": "main"}, dry=True)
 
-    def test_reject_unapplied_unheld_or_missing_confirmation(self):
-        for result in (push(), push(launchReceipt=""),
-                       push(launchReceipt="x", appliesDatabaseConfiguration=False),
-                       push(launchReceipt="x", steps=[dict(STEP, files=2)]),
-                       *(push(launchReceipt="x", agent=dict(AGENT, **change))
+    def test_reject_unapplied_or_unheld_push(self):
+        for result in (push(appliesDatabaseConfiguration=False),
+                       push(steps=[dict(STEP, files=2)]),
+                       *(push(agent=dict(AGENT, **change))
                          for change in [dict(reused=False), dict(kept=False),
                                         dict(heldByUnica=False), dict(holders=2)])):
             host = Mock()
             host.run.side_effect = [{"plan": {"steps": [STEP]}}, result]
             with self.assertRaises(RuntimeError):
-                bench.update(host, linked=True)
+                bench.update(host)
             self.assertEqual(host.run.call_count, 2)
 
     def test_unreachable_keeper_is_not_a_disconnected_agent(self):
@@ -86,37 +84,38 @@ class DesignerTests(unittest.TestCase):
             self.assertNotEqual(bench.identity(state(**changes), False), original)
         self.assertEqual(bench.identity(state(attached=True), True), original)
 
-    def test_scenario_uses_only_the_matched_receipt_and_waits_for_exit(self):
-        for linked in (False, True):
-            host = Mock()
-            events = []
-            host.run.side_effect = self.replies(linked, events)
+    def test_push_failure_stops_before_launch(self):
+        host = Mock()
+        host.run.side_effect = [{"plan": {"steps": [STEP]}}, RuntimeError("push failed")]
+        with patch.object(bench, "edit"), self.assertRaisesRegex(RuntimeError, "push failed"):
+            bench.cycle(host, Path("."), Mock(), 2)
+        self.assertEqual([c.args[0] for c in host.run.call_args_list], ["push", "push"])
 
-            @contextmanager
-            def client(pid):
-                self.assertEqual(pid, 17)
-                yield
-                events.append("exit")
+    def test_scenario_launches_after_update_and_waits_for_exit(self):
+        host = Mock()
+        events = []
+        host.run.side_effect = self.replies(events)
 
-            with (tempfile.TemporaryDirectory() as directory,
-                  patch.object(bench, "thin_client", client),
-                  patch.object(bench, "edit"),
-                  patch.object(bench, "observe", side_effect=lambda *args: bench.CLOCK())):
-                read = Mock()
-                row = bench.cycle(host, Path(directory), read, 2, linked)
-            self.assertEqual(read.call_args_list, [call(True), call(linked), call(linked), call(True)])
-            self.assertEqual(events, ["preview", "push", "launch", "exit", "preview", "push"])
-            self.assertNotIn("ticket", json.dumps(row))
-            self.assertEqual(row["attached"], linked)
+        @contextmanager
+        def client(pid):
+            self.assertEqual(pid, 17)
+            yield
+            events.append("exit")
 
-    def replies(self, linked, events):
+        with (tempfile.TemporaryDirectory() as directory,
+              patch.object(bench, "thin_client", client),
+              patch.object(bench, "edit"),
+              patch.object(bench, "observe", side_effect=lambda *args: bench.CLOCK())):
+            read = Mock()
+            bench.cycle(host, Path(directory), read, 2)
+        self.assertEqual(read.call_args_list, [call(True), call(False), call(False), call(True)])
+        self.assertEqual(events, ["preview", "push", "launch", "exit", "preview", "push"])
+
+    def replies(self, events):
         def run(op, args, dry=False):
             if op == "launch":
                 events.append("launch")
-                expected = {"clientMode": "thin"}
-                if linked:
-                    expected["afterPush"] = "ticket"
-                self.assertEqual(args, expected)
+                self.assertEqual(args, {"clientMode": "thin"})
                 return {"pid": 17}
             self.assertEqual(op, "push")
             if dry:
@@ -124,9 +123,6 @@ class DesignerTests(unittest.TestCase):
                 self.assertEqual(args, {"sourceSet": "main"})
                 return {"plan": {"steps": [STEP]}}
             events.append("push")
-            if linked and "exit" not in events:
-                self.assertEqual(args, {"sourceSet": "main", "prepareLaunch": True})
-                return push(launchReceipt="ticket")
             self.assertEqual(args, {"sourceSet": "main"})
             return push()
         return run
@@ -155,14 +151,11 @@ class DesignerTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "different version"):
                 bench.observe(marker, "new", bench.CLOCK() + 1)
 
-    def test_balanced_summary_excludes_both_warmups(self):
-        self.assertEqual(bench.schedule(2), "ABABBABAAB")
+    def test_summary_excludes_the_warmup(self):
         fields = ("preview", "push", "launch", "status", "enter", "tail", "ready",
                   "exit", "next_preview", "next_push", "ready_plus_push")
-        rows = [dict(linked=mode == "B", warmup=i < 2, **dict.fromkeys(fields, value))
-                for i, (mode, value) in enumerate(zip(bench.schedule(1), [90, 80, 1, 4, 6, 3]))]
-        summary = bench.summary(rows)["ready"]
-        self.assertEqual(summary["ordinary"], dict(min=1, median=2, max=3))
-        self.assertEqual(summary["delta"], 3)
+        rows = [dict(warmup=i == 0, **dict.fromkeys(fields, value))
+                for i, value in enumerate([90, 1, 3])]
+        self.assertEqual(bench.summary(rows)["ready"], dict(min=1, median=2, max=3))
         with self.assertRaises(RuntimeError):
-            bench.summary(rows[:-1])
+            bench.summary(rows[:1])
