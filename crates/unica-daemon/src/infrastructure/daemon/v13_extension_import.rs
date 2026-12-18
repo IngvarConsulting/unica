@@ -245,25 +245,55 @@ fn convert_extension_package(
     collected.map_err(|_| invalid_export())
 }
 
+// A converter can append command arguments, a structured error or command
+// output. Preserve the explanation, never the tail of a redacted value.
+fn conversion_message(message: &str) -> String {
+    let redacted = unica_redaction::redactor(message);
+    let cutoff = [
+        redacted.find(['/', '\\', '{', '[', '"', '\r', '\n']),
+        redacted.find("<redacted>"),
+        redacted.find("--c"),
+    ]
+    .into_iter()
+    .flatten()
+    .min();
+    let Some(index) = cutoff else {
+        return redacted;
+    };
+    let prefix = &redacted[..index];
+    // Drop the entire path token, including a possible drive or URI prefix.
+    let prefix = if redacted[index..].starts_with(['/', '\\']) {
+        &prefix[..prefix.rfind(char::is_whitespace).unwrap_or(0)]
+    } else {
+        prefix.trim_end()
+    };
+    if prefix.is_empty() {
+        "<redacted>".to_owned()
+    } else {
+        format!("{prefix} <redacted>")
+    }
+}
+
 fn conversion_refusal(receipt: &Value) -> ApplyPlanError {
     let data = &receipt["data"];
     let error = &receipt["error"];
     if receipt["command"] != "convert"
         || receipt["ok"] != false
         || data["ok"] != false
+        || error.get("layer").is_some_and(|layer| !layer.is_string())
         || data["direction"] != "PACKAGE_TO_DESIGNER"
     {
         return invalid_export();
     }
+    let kind_matches = |expected: &str| error.get("kind").is_none_or(|kind| kind == expected);
     let failure = match (
         error["code"].as_str(),
         data["provider_dispatched"].as_bool(),
     ) {
-        (Some("environment_unavailable"), Some(false)) => {
+        (Some("environment_unavailable"), Some(false)) if kind_matches("environment") => {
             let Some(message) = error["message"].as_str().filter(|s| !s.trim().is_empty()) else {
                 return invalid_export();
             };
-            let redacted = unica_redaction::redactor(message);
             // Older runners identify the layer in the text, which can include
             // a private path. Classify it before hiding the path and its tail.
             let layer = error["layer"].as_str().or_else(|| {
@@ -274,16 +304,9 @@ fn conversion_refusal(receipt: &Value) -> ApplyPlanError {
                 )
                 .map(|layer| layer.as_str())
             });
-            let safe = match redacted.find(['/', '\\']) {
-                Some(index) => {
-                    let end = redacted[..index].rfind(char::is_whitespace).unwrap_or(0);
-                    format!("{} <redacted>", &redacted[..end])
-                }
-                None => redacted,
-            };
-            ApplyPlanError::provider_environment(safe, layer)
+            ApplyPlanError::provider_environment(conversion_message(message), layer)
         }
-        (Some("platform_failure"), Some(true)) => ApplyPlanError::new(
+        (Some("platform_failure"), Some(true)) if kind_matches("platform") => ApplyPlanError::new(
             ApplyPlanErrorKind::ProviderUnavailable,
             "the 1C platform failed to convert the CFE to Designer XML",
         ),
@@ -364,7 +387,7 @@ mod tests {
     fn refused() -> Value {
         json!({"command":"convert","ok":false,
           "data":{"ok":false,"direction":"PACKAGE_TO_DESIGNER","provider_dispatched":false},
-          "error":{"code":"environment_unavailable","layer":"platform",
+          "error":{"code":"environment_unavailable","kind":"environment","layer":"platform",
                    "message":"no matching platform, password=private-value"}})
     }
 
@@ -397,6 +420,7 @@ mod tests {
     fn legacy_conversion_uses_the_cause_before_hiding_paths() {
         let mut receipt = refused();
         receipt["error"].as_object_mut().unwrap().remove("layer");
+        receipt["error"].as_object_mut().unwrap().remove("kind");
         receipt["error"]["message"] =
             json!("agent rejected the credentials of user 'Admin' (password=private/value)");
         let result = apply_plan_error_result(&conversion_refusal(&receipt));
@@ -411,10 +435,33 @@ mod tests {
         assert!(!serde_json::to_string(&result).unwrap().contains("/private"));
     }
 
+    /// rule: INV.SAFETY.RUNTIME-SECRET-REDACTION
+    #[test]
+    fn conversion_never_forwards_private_runner_payloads() {
+        for suffix in [
+            r#"details={"password":"private-value"}"#,
+            r#"Pwd="first;private-value""#,
+            "--c private-value",
+            "--c=private-value",
+            "\nstdout: private-value",
+            "\rstderr: private-value",
+            r"C:\private-value\input.cfe",
+        ] {
+            let mut receipt = refused();
+            receipt["error"]["message"] =
+                json!(format!("utility 'ibcmd' not found in 8.5.4; {suffix}"));
+            let result = apply_plan_error_result(&conversion_refusal(&receipt));
+            let wire = serde_json::to_string(&result).unwrap();
+            assert!(wire.contains("utility 'ibcmd' not found in 8.5.4"));
+            assert!(!wire.contains("private-value"), "{suffix}");
+        }
+    }
+
     #[test]
     fn failed_platform_dispatch_is_distinct_from_an_invalid_export() {
         let mut receipt = refused();
         receipt["error"]["code"] = json!("platform_failure");
+        receipt["error"]["kind"] = json!("platform");
         receipt["error"]["message"] = json!("failed in /private/project/input.cfe");
         assert_eq!(
             conversion_refusal(&receipt).kind(),
@@ -436,6 +483,8 @@ mod tests {
             ("/data/direction", json!("DESIGNER_TO_PACKAGE")),
             ("/data/provider_dispatched", json!(true)),
             ("/error/code", json!("unknown")),
+            ("/error/kind", json!("platform")),
+            ("/error/layer", json!({})),
             ("/error/message", Value::Null),
         ] {
             let mut receipt = refused();
