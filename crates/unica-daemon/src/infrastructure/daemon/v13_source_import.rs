@@ -1600,9 +1600,7 @@ pub(super) mod tests {
                 root.path().display().to_string(),
                 5000,
             ).unwrap();
-            let error = PreparedSourceImport::parse(&request)
-                .err()
-                .expect("unsupported argument");
+            let error = PreparedSourceImport::parse(&request).expect_err("unsupported argument");
             assert_eq!(error.diagnostics[0]["code"], "bad_value");
         }
     }
