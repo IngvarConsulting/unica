@@ -1,0 +1,15 @@
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">
+  <Configuration>
+    <Properties>
+      <ObjectBelonging>Adopted</ObjectBelonging><Name>Discount</Name>
+      <NamePrefix>Ск_</NamePrefix>
+      <ConfigurationExtensionPurpose>Customization</ConfigurationExtensionPurpose>
+      <KeepMappingToExtendedConfigurationObjectsByIDs>false</KeepMappingToExtendedConfigurationObjectsByIDs>
+    </Properties>
+    <ChildObjects>
+      <CommonModule>Calc</CommonModule>
+      <Catalog>Items</Catalog>
+      <EventSubscription>Audit</EventSubscription>
+    </ChildObjects>
+  </Configuration>
+</MetaDataObject>
