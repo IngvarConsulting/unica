@@ -229,8 +229,11 @@ impl CanonicalInvocationService for CanonicalV13ReadService {
                 | ToolIdentity::Diff
         ) && !(invocation.tool() == ToolIdentity::View
             && result.ok
-            && result.source_text.is_some()
-            && result.data.as_ref().and_then(|data| data["kind"].as_str()) == Some("Body"))
+            && match result.data.as_ref().and_then(|data| data["kind"].as_str()) {
+                Some("Body") => result.source_text.is_some(),
+                Some("Relations" | "ChangeControl") => true,
+                _ => false,
+            })
         {
             result.rev = None;
         }
@@ -296,6 +299,7 @@ pub(super) use apply_tool::with_argument_dictionary;
 #[cfg(test)]
 pub(super) use apply_tool::with_unknown_argument_contract;
 mod check_tool;
+mod module_relations;
 pub(super) mod reference_search;
 mod resolve_tool;
 mod search_tool;

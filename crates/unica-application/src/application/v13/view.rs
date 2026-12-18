@@ -324,6 +324,30 @@ impl<A: ViewReadAuthority> ViewService<A> {
         }
     }
 
+    /// A question spanning several admitted sets has its own content revision.
+    /// Its cursor still belongs to the selected source and the original address.
+    pub fn view_relations(
+        &self,
+        request: ViewRequest,
+        owner: &QualifiedAddress,
+        revision: String,
+        complete: bool,
+        items: Vec<Value>,
+    ) -> DomainResult {
+        let page = || {
+            request.validate_selector()?;
+            let mut snapshot = self.authority.snapshot(owner)?;
+            snapshot.revision = revision;
+            let binding = request.binding(&request.at, &snapshot);
+            let node = json!({
+                "at": request.at(), "kind": "Relations",
+                "props": {"sourceCoverage": {"complete":complete}}
+            });
+            self.page_result(node, items, &request, binding)
+        };
+        page().unwrap_or_else(|error| error_result(Some(request.at()), error))
+    }
+
     pub fn view_saved_collection(
         &self,
         request: ViewRequest,

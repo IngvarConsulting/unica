@@ -849,7 +849,7 @@ fn v13_tool_definition(name: &str, description: Option<&str>, schema: Value) -> 
 
 /// Инструменты, чей ответ может нести исходный текст BSL.
 fn returns_source_text(name: &str) -> bool {
-    matches!(name, "view" | "task.result")
+    matches!(name, "view" | "apply" | "task.result")
 }
 
 /// Ключ `_meta`, которым клиент без `initialize` (протокол 2026-07-28)

@@ -145,6 +145,35 @@ pub fn cfe_patch_mark_extended_property(
                 format!("{} has no metadata object", path.display()),
             )
         })?;
+    // A borrowed CommonModule can be exported without InternalInfo.
+    // Supply only the missing container, never repair an invalid one.
+    if object.has_tag_name((CFE_PATCH_MD_NAMESPACE, "CommonModule"))
+        && property == "Module"
+        && !object
+            .children()
+            .any(|n| n.is_element() && n.tag_name().name() == "InternalInfo")
+    {
+        let props = cfe_patch_exact_md_child(object, "Properties", module_path, path)?;
+        let belonging = cfe_patch_exact_md_child(props, "ObjectBelonging", module_path, path)?;
+        if belonging.text() != Some("Adopted")
+            || props.lookup_namespace_uri(None) != Some(CFE_PATCH_MD_NAMESPACE)
+            || object.lookup_namespace_uri(None) != Some(CFE_PATCH_MD_NAMESPACE)
+        {
+            return Err(cfe_patch_precondition_error(
+                module_path,
+                "missing InternalInfo on an unsupported owner",
+            ));
+        }
+        let at = props.range().start;
+        let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+        let indent = form_edit_line_indent_at(text, at);
+        let image = format!(
+            "{bom}{}<InternalInfo/>{newline}{indent}{}",
+            &text[..at],
+            &text[at..]
+        );
+        return cfe_patch_mark_extended_property(module_path, path, image.as_bytes(), property);
+    }
     let internal_info = cfe_patch_exact_md_child(object, "InternalInfo", module_path, path)?;
     let states = read_property_states(internal_info)
         .map_err(|error| cfe_patch_precondition_error(module_path, error))?;

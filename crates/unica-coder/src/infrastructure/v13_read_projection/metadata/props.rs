@@ -124,17 +124,16 @@ pub(super) fn metadata_property_props(
 
 pub fn borrowing_props(borrowing: &unica_metadata::borrowing::MetaBorrowing) -> Map<String, Value> {
     let mut props = Map::new();
+    let borrowed = borrowing.is_borrowed();
     props.insert(
         "belonging".into(),
-        json!(if borrowing.extends.is_some() {
-            "borrowed"
-        } else {
-            "own"
-        }),
+        json!(if borrowed { "borrowed" } else { "own" }),
     );
-    if let Some(parent_id) = &borrowing.extends {
-        if safe_prop("parentId", &json!(parent_id)) {
-            props.insert("parentId".into(), json!(parent_id));
+    if borrowed {
+        if let Some(parent_id) = &borrowing.extends {
+            if safe_prop("parentId", &json!(parent_id)) {
+                props.insert("parentId".into(), json!(parent_id));
+            }
         }
         props.insert("parentStatus".into(), json!("unavailable"));
         let overrides = borrowing.overrides.join(", ");

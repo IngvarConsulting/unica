@@ -158,6 +158,54 @@ impl CanonicalV13ReadService {
                 )
             }
         };
+        if address
+            .segments()
+            .last()
+            .is_some_and(|part| part.kind() == NodeKind::Relations)
+        {
+            if property.is_some()
+                || operation.is_some()
+                || arguments
+                    .keys()
+                    .any(|k| !matches!(k.as_str(), "at" | "limit" | "cursor"))
+            {
+                return error_result(
+                    Some(at.into()),
+                    RefusalCode::BadValue,
+                    "Relations accepts at, limit and cursor",
+                );
+            }
+            return self.module_relations(invocation, cancellation, address, request);
+        }
+        if address
+            .segments()
+            .last()
+            .is_some_and(|s| s.kind() == NodeKind::ChangeControl)
+        {
+            if property.is_some()
+                || operation.is_some()
+                || arguments.len() != 1
+                || address.segments().len() < 3
+            {
+                return error_result(
+                    Some(at.to_string()),
+                    RefusalCode::BadValue,
+                    "ChangeControl requires one extension method address",
+                );
+            }
+            let owner = address.prefix(address.segments().len() - 1);
+            return match self.control_snapshot(invocation, cancellation, &owner, None) {
+                Ok(snapshot) => {
+                    let mut result = DomainResult::success("controlled method compared");
+                    result.at = Some(at.to_owned());
+                    result.data =
+                        Some(json!({"at":at,"kind":"ChangeControl","props":snapshot.props()}));
+                    result.rev = Some(snapshot.rev);
+                    enforce_view_result_limit(result, at)
+                }
+                Err(result) => *result,
+            };
+        }
         invocation.open_reference_index(&address);
         let sources = match invocation.read_sources() {
             Ok(sources) => sources,

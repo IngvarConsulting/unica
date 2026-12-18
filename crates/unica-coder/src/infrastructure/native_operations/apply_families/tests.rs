@@ -1070,6 +1070,7 @@ fn taking_support_off_replaces_an_unreadable_marker_in_the_same_plan() {
             },
             None,
             None,
+            None,
         )
         .unwrap_or_else(|error| panic!("{policy}: {error}"));
         assert_eq!(
@@ -1876,6 +1877,7 @@ fn object_removal_reports_each_scanned_file_without_changing_the_plan() {
             remove_support: false,
         },
         Some(&|done, total| reports.borrow_mut().push((done, total))),
+        None,
         None,
     )
     .unwrap();

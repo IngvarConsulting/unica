@@ -612,10 +612,18 @@ fn method_projections(
             .iter()
             .find(|annotation| annotation.is_compiler_directive)
             .map(|annotation| annotation.text.clone());
-        let extension = annotations
+        let mut hooks = annotations
             .iter()
-            .find(|annotation| annotation.is_annotation)
-            .and_then(|annotation| extension_projection(annotation, extension_targets));
+            .filter(|a| a.is_annotation && a.extension_kind.is_some());
+        let mut extension = hooks
+            .next()
+            .and_then(|a| extension_projection(a, extension_targets));
+        if let Some(hook) = &mut extension {
+            if hooks.next().is_some() {
+                hook.argument_bytes = None;
+                hook.target_at = None;
+            }
+        }
         let guard = accumulated_guard(header_line, compilation);
         let contexts = base_contexts.map(|base| {
             let mut contexts = directive_contexts(directive.as_deref(), base);
@@ -699,6 +707,10 @@ fn method_projections(
                 to_line: closing_line,
                 text_from_line,
                 declaration_line: header_line,
+                name_line: node
+                    .name_range
+                    .as_ref()
+                    .map(|range| lines.line_of(range.start as u32)),
                 name_column: node
                     .name_range
                     .as_ref()
@@ -747,6 +759,7 @@ fn extension_projection(
             .map(|(_, at)| (*at).to_string())
     });
     Some(ExtensionProjection {
+        argument_bytes: annotation.target_range.clone(),
         kind,
         directive,
         target_at,

@@ -2069,6 +2069,7 @@ pub fn plan_hidden_v13_apply(
         },
         None,
         None,
+        None,
     )
 }
 
@@ -2099,6 +2100,7 @@ pub fn plan_hidden_v13_apply_with_person_chosen_support(
             support: vec![change],
             remove_support: false,
         },
+        None,
         None,
         None,
     )
@@ -2134,6 +2136,7 @@ pub fn plan_hidden_v13_apply_with_person_choices(
     chosen: PersonChosenChanges<'_>,
     observe_removal_scan: Option<&dyn Fn(usize, usize)>,
     cache: Option<&crate::infrastructure::v13_large_configuration::RegistrationCache>,
+    control: Option<&unica_bsl::change_control::Prepared>,
 ) -> Result<(ApplyStagedState, PlannedApplyEffects), ApplyPlanError> {
     plan_apply(
         request,
@@ -2142,6 +2145,7 @@ pub fn plan_hidden_v13_apply_with_person_choices(
         chosen,
         observe_removal_scan,
         cache,
+        control,
     )
 }
 
@@ -2152,6 +2156,7 @@ fn plan_apply(
     chosen: PersonChosenChanges<'_>,
     observe_removal_scan: Option<&dyn Fn(usize, usize)>,
     cache: Option<&crate::infrastructure::v13_large_configuration::RegistrationCache>,
+    control: Option<&unica_bsl::change_control::Prepared>,
 ) -> Result<(ApplyStagedState, PlannedApplyEffects), ApplyPlanError> {
     let PersonChosenChanges {
         mode_raise,
@@ -2474,6 +2479,7 @@ fn plan_apply(
                     &authority,
                     &operations,
                     cursor,
+                    control,
                 )?;
                 code_support_warnings.extend(planned.support_warnings);
                 provisional.extend(batch_effects_as_provisional(
