@@ -263,14 +263,25 @@ fn conversion_refusal(receipt: &Value) -> ApplyPlanError {
             let Some(message) = error["message"].as_str().filter(|s| !s.trim().is_empty()) else {
                 return invalid_export();
             };
-            // Conversion runs in a private project. A provider can include
-            // its scratch paths even in an error about platform selection.
-            let safe = if message.contains(['/', '\\']) {
-                "CFE conversion environment is unavailable".to_owned()
-            } else {
-                unica_redaction::redactor(message)
+            let redacted = unica_redaction::redactor(message);
+            // Older runners identify the layer in the text, which can include
+            // a private path. Classify it before hiding the path and its tail.
+            let layer = error["layer"].as_str().or_else(|| {
+                super::v13_infobase_exports::map_runner_detail(
+                    "environment_unavailable",
+                    None,
+                    message,
+                )
+                .map(|layer| layer.as_str())
+            });
+            let safe = match redacted.find(['/', '\\']) {
+                Some(index) => {
+                    let end = redacted[..index].rfind(char::is_whitespace).unwrap_or(0);
+                    format!("{} <redacted>", &redacted[..end])
+                }
+                None => redacted,
             };
-            ApplyPlanError::provider_environment(safe, error["layer"].as_str())
+            ApplyPlanError::provider_environment(safe, layer)
         }
         (Some("platform_failure"), Some(true)) => ApplyPlanError::new(
             ApplyPlanErrorKind::ProviderUnavailable,
@@ -376,6 +387,25 @@ mod tests {
 
         receipt["error"]["message"] = json!("failed in /private/project/input.cfe");
         receipt["error"]["layer"] = json!("agent_endpoint");
+        let result = apply_plan_error_result(&conversion_refusal(&receipt));
+        assert_eq!(result.diagnostics[0]["detailCode"], "endpoint_unreachable");
+        assert!(!serde_json::to_string(&result).unwrap().contains("/private"));
+    }
+
+    /// rule: INV.RUNTIME.RUNNER-ENVIRONMENT-LAYER
+    #[test]
+    fn legacy_conversion_uses_the_cause_before_hiding_paths() {
+        let mut receipt = refused();
+        receipt["error"].as_object_mut().unwrap().remove("layer");
+        receipt["error"]["message"] =
+            json!("agent rejected the credentials of user 'Admin' (password=private/value)");
+        let result = apply_plan_error_result(&conversion_refusal(&receipt));
+        assert_eq!(result.diagnostics[0]["detailCode"], "credentials_rejected");
+        let text = result.diagnostics[0]["message"].as_str().unwrap();
+        assert!(text.contains("rejected the credentials of user"));
+        assert!(!text.contains("private"));
+
+        receipt["error"]["message"] = json!("connection to /private/path is unreachable: timeout");
         let result = apply_plan_error_result(&conversion_refusal(&receipt));
         assert_eq!(result.diagnostics[0]["detailCode"], "endpoint_unreachable");
         assert!(!serde_json::to_string(&result).unwrap().contains("/private"));

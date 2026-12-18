@@ -37,6 +37,7 @@
       "assertions": [
         {"pointer":"/at","eq":"ops[0].args.values.baseline"},
         {"pointer":"/diagnostics/0/detailCode","eq":"provider_absent"},
+        {"pointer":"/data/executionToken","absent":true},
         {"pointer":"/data/layer","eq":"runner_environment"},
         {"pointer":"/data/runnerCode","eq":"environment_unavailable"}
       ],
@@ -53,6 +54,7 @@
       "assertions": [
         {"pointer":"/at","eq":"ops[0].args.values.input"},
         {"pointer":"/diagnostics/0/detailCode","eq":"provider_absent"},
+        {"pointer":"/data/executionToken","absent":true},
         {"pointer":"/data/layer","eq":"runner_environment"},
         {"pointer":"/data/runnerCode","eq":"environment_unavailable"}
       ],
