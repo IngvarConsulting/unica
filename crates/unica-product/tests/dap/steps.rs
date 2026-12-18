@@ -90,6 +90,10 @@ impl Peer {
                         .descendants()
                         .any(|node| node.has_tag_name("id") && node.text() == Some(TARGET)));
                     seen.send(action.text().unwrap().to_owned()).unwrap();
+                    if action.text() == Some("Continue") {
+                        // #3361: dbgs took 5.013–5.103 s to acknowledge a single Continue.
+                        thread::sleep(Duration::from_millis(5103));
+                    }
                     "<response/>".into()
                 }
                 _ => registration_response(command),
@@ -249,6 +253,31 @@ fn module(kind_fields: &str, object: &str, property: &str, presentation: &str) -
 
 fn frame(module: &str, line: u32) -> String {
     format!("<callStack>{module}<lineNo>{line}</lineNo></callStack>")
+}
+
+#[test]
+fn continue_after_next_waits_for_the_dbgs_reply_without_resending() {
+    let root = step_workspace();
+    let peer = Peer::start("ManagedClient");
+    let mut dap = Dap::open(root.path(), peer.address.port());
+    let cfg = module("", PROBE, COMMON_ROLE, "UnVuKCk=");
+    let source = Some("main:CommonModule.Probe");
+    peer.stop(&[frame(&cfg, 4)]);
+    let id = dap.stopped_stack("pause", &[(source, 4)]);
+    dap.request("next", json!({"threadId": id}));
+    assert_eq!(peer.actions.recv_timeout(TIMEOUT).unwrap(), "Step");
+    peer.stop(&[frame(&cfg, 5)]);
+    assert_eq!(dap.stopped_stack("step", &[(source, 5)]), id);
+
+    let reply = dap.request("continue", json!({"threadId": id}));
+    assert_eq!(reply["allThreadsContinued"], false);
+    assert_eq!(peer.actions.recv_timeout(TIMEOUT).unwrap(), "Continue");
+    let continued = dap.receive(|msg| msg["event"] == "continued");
+    assert_eq!(continued["body"]["threadId"], id);
+    peer.stop(&[frame(&cfg, 6)]);
+    assert_eq!(dap.stopped_stack("pause", &[(source, 6)]), id);
+    dap.request("disconnect", json!({}));
+    assert!(peer.actions.try_recv().is_err());
 }
 
 #[test]
