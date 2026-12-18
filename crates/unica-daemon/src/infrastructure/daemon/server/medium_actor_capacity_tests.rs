@@ -14393,6 +14393,32 @@ fn v5_run_dictionary_returns_directly_before_workspace_actor_admission() {
             "missing catalog entry {conditional}"
         );
     }
+    for op in [
+        "standalone.start",
+        "standalone.status",
+        "standalone.restart",
+        "standalone.stop",
+    ] {
+        assert_eq!(
+            expected.remove(op).is_some(),
+            crate::application::v13::tool_catalog::PINNED_RUNNER.managed_standalone
+        );
+        let request = InvocationRequest::new(
+            ToolIdentity::Run,
+            serde_json::json!({"op":op}),
+            workspace.path().to_string_lossy(),
+            7_000,
+        )
+        .unwrap();
+        let bound =
+            crate::infrastructure::plugin_runtime::with_plugin_root_for_test(plugin.path(), || {
+                runtime.bind(request)
+            });
+        let Err(V5CanonicalPrepareError::Direct(refusal)) = bound else {
+            panic!("a missing runner must refuse {op} before admission")
+        };
+        assert_eq!(refusal.diagnostics[0]["code"], "unsupported_operation");
+    }
     assert_eq!(
         published.keys().collect::<Vec<_>>(),
         expected.keys().collect::<Vec<_>>()
