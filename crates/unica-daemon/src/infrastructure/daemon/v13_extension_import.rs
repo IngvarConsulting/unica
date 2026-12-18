@@ -226,10 +226,13 @@ fn convert_extension_package(
             INPUT,
         ));
     }
-    if !response.status_success || response.stdout_truncated || response.stdout_had_invalid_utf8 {
+    if response.stdout_truncated || response.stdout_had_invalid_utf8 {
         return Err(invalid_export());
     }
     let receipt: Value = serde_json::from_str(&response.stdout).map_err(|_| invalid_export())?;
+    if !response.status_success {
+        return Err(conversion_refusal(&receipt));
+    }
     if receipt["ok"] != true
         || receipt["command"] != "convert"
         || receipt["data"]["direction"] != "PACKAGE_TO_DESIGNER"
@@ -240,6 +243,42 @@ fn convert_extension_package(
     let collected = read_export_tree(&output, cancellation);
     check_cancelled(cancellation)?;
     collected.map_err(|_| invalid_export())
+}
+
+fn conversion_refusal(receipt: &Value) -> ApplyPlanError {
+    let data = &receipt["data"];
+    let error = &receipt["error"];
+    if receipt["command"] != "convert"
+        || receipt["ok"] != false
+        || data["ok"] != false
+        || data["direction"] != "PACKAGE_TO_DESIGNER"
+    {
+        return invalid_export();
+    }
+    let failure = match (
+        error["code"].as_str(),
+        data["provider_dispatched"].as_bool(),
+    ) {
+        (Some("environment_unavailable"), Some(false)) => {
+            let Some(message) = error["message"].as_str().filter(|s| !s.trim().is_empty()) else {
+                return invalid_export();
+            };
+            // Conversion runs in a private project. A provider can include
+            // its scratch paths even in an error about platform selection.
+            let safe = if message.contains(['/', '\\']) {
+                "CFE conversion environment is unavailable".to_owned()
+            } else {
+                unica_redaction::redactor(message)
+            };
+            ApplyPlanError::provider_environment(safe, error["layer"].as_str())
+        }
+        (Some("platform_failure"), Some(true)) => ApplyPlanError::new(
+            ApplyPlanErrorKind::ProviderUnavailable,
+            "the 1C platform failed to convert the CFE to Designer XML",
+        ),
+        _ => return invalid_export(),
+    };
+    failure.at_path(INPUT)
 }
 
 fn check_cancelled(cancellation: &CancellationToken) -> Result<(), ApplyPlanError> {
@@ -304,4 +343,78 @@ fn read_export_tree(
         }
     }
     Ok(files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::v13_service::apply_plan_error_result;
+    use super::*;
+
+    fn refused() -> Value {
+        json!({"command":"convert","ok":false,
+          "data":{"ok":false,"direction":"PACKAGE_TO_DESIGNER","provider_dispatched":false},
+          "error":{"code":"environment_unavailable","layer":"platform",
+                   "message":"no matching platform, password=private-value"}})
+    }
+
+    /// rule: INV.RUNTIME.RUNNER-ENVIRONMENT-LAYER
+    /// rule: INV.WIRE.V13-REFUSAL-CHANNEL
+    #[test]
+    fn conversion_keeps_the_environment_layer_and_protects_private_details() {
+        let mut receipt = refused();
+        let result = apply_plan_error_result(&conversion_refusal(&receipt));
+        assert_eq!(result.diagnostics[0]["code"], "provider_unavailable");
+        assert_eq!(result.diagnostics[0]["detailCode"], "provider_absent");
+        assert_eq!(
+            result.data,
+            Some(json!({"layer":"runner_environment","runnerCode":"environment_unavailable"}))
+        );
+        let message = result.diagnostics[0]["message"].as_str().unwrap();
+        assert!(message.contains("check the installed 1C platform"));
+        assert!(message.contains("no matching platform"));
+        assert!(!message.contains("private-value"));
+
+        receipt["error"]["message"] = json!("failed in /private/project/input.cfe");
+        receipt["error"]["layer"] = json!("agent_endpoint");
+        let result = apply_plan_error_result(&conversion_refusal(&receipt));
+        assert_eq!(result.diagnostics[0]["detailCode"], "endpoint_unreachable");
+        assert!(!serde_json::to_string(&result).unwrap().contains("/private"));
+    }
+
+    #[test]
+    fn failed_platform_dispatch_is_distinct_from_an_invalid_export() {
+        let mut receipt = refused();
+        receipt["error"]["code"] = json!("platform_failure");
+        receipt["error"]["message"] = json!("failed in /private/project/input.cfe");
+        assert_eq!(
+            conversion_refusal(&receipt).kind(),
+            ApplyPlanErrorKind::InvalidSource
+        );
+        receipt["data"]["provider_dispatched"] = json!(true);
+        let failure = conversion_refusal(&receipt);
+        assert_eq!(failure.kind(), ApplyPlanErrorKind::ProviderUnavailable);
+        assert!(!failure.to_string().contains("/private"));
+        assert!(failure.environment_failure().is_none());
+    }
+
+    #[test]
+    fn inconsistent_conversion_receipts_never_claim_a_missing_platform() {
+        for (pointer, value) in [
+            ("/command", json!("push")),
+            ("/ok", json!(true)),
+            ("/data/ok", json!(true)),
+            ("/data/direction", json!("DESIGNER_TO_PACKAGE")),
+            ("/data/provider_dispatched", json!(true)),
+            ("/error/code", json!("unknown")),
+            ("/error/message", Value::Null),
+        ] {
+            let mut receipt = refused();
+            *receipt.pointer_mut(pointer).unwrap() = value;
+            assert_eq!(
+                conversion_refusal(&receipt).kind(),
+                ApplyPlanErrorKind::InvalidSource,
+                "{pointer}"
+            );
+        }
+    }
 }

@@ -1,0 +1,77 @@
+{
+  "id": "S-3692-cfe-conversion",
+  "issue": 3692,
+  "area": "Создание и удаление объектов",
+  "task": "Различить отказ среды при проверке установленной и новой версии расширения, сохранив исходники.",
+  "workspace": "tests/fixtures/acceptance/workspace-cfe-file-import",
+  "wire": [
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "Delivery:Configuration",
+        "ops": [{"op":"extension.import","args":{"values":{"input":"imports/Delivery-18.0.cfe","parent":"main:Configuration"}}}]
+      },
+      "expect": ["ok"],
+      "awaitTask": true,
+      "captures": {"plan": {"pointer":"/data/executionToken"}}
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"executionToken":"$capture.plan"},
+      "expect": ["ok"],
+      "awaitTask": true,
+      "assertions": [{"pointer":"/data/mode","eq":"published"}],
+      "captures": {
+        "extension": {"pointer":"/changed/0/at"},
+        "installed": {"file":"destination/Configuration.xml","kind":"sha256"}
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at":"$capture.extension",
+        "ops":[{"op":"extension.update","args":{"values":{"baseline":"imports/Unavailable.cfe","input":"imports/Delivery-2.0.cfe"}}}]
+      },
+      "expect": ["provider"],
+      "awaitTask": true,
+      "assertions": [
+        {"pointer":"/at","eq":"ops[0].args.values.baseline"},
+        {"pointer":"/diagnostics/0/detailCode","eq":"provider_absent"},
+        {"pointer":"/data/layer","eq":"runner_environment"},
+        {"pointer":"/data/runnerCode","eq":"environment_unavailable"}
+      ],
+      "fileAssertions": [{"path":"destination/Configuration.xml","kind":"sha256","eq":"$capture.installed"}]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at":"$capture.extension",
+        "ops":[{"op":"extension.update","args":{"values":{"input":"imports/Unavailable.cfe"}}}]
+      },
+      "expect": ["provider"],
+      "awaitTask": true,
+      "assertions": [
+        {"pointer":"/at","eq":"ops[0].args.values.input"},
+        {"pointer":"/diagnostics/0/detailCode","eq":"provider_absent"},
+        {"pointer":"/data/layer","eq":"runner_environment"},
+        {"pointer":"/data/runnerCode","eq":"environment_unavailable"}
+      ],
+      "fileAssertions": [{"path":"destination/Configuration.xml","kind":"sha256","eq":"$capture.installed"}]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at":"$capture.extension",
+        "ops":[{"op":"extension.update","args":{"values":{"baseline":"imports/Delivery-18.0.cfe","input":"imports/Delivery-2.0.cfe"}}}]
+      },
+      "expect": ["ok"],
+      "awaitTask": true,
+      "assertions": [
+        {"pointer":"/data/mode","eq":"preview"},
+        {"pointer":"/data/extensionUpdate/previousVersion","eq":"1.2.3"},
+        {"pointer":"/data/extensionUpdate/version","eq":"2.0.0"}
+      ],
+      "fileAssertions": [{"path":"destination/Configuration.xml","kind":"sha256","eq":"$capture.installed"}]
+    }
+  ]
+}

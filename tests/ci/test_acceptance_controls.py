@@ -18,7 +18,9 @@ class AwaitTaskControlTests(unittest.TestCase):
     def test_only_explicit_terminal_apply_steps_can_await_a_task(self):
         step = {"tool": "unica.apply", "args": {}, "expect": ["ok"], "awaitTask": True}
         validate_controls(step)
-        for change in [{"awaitTask": 1}, {"awaitTask": "true"},
+        validate_controls({**step, "expect": ["provider"]})
+        for change in [{"expect": ["ok", "provider"]}, {"expect": ["task"]},
+                       {"awaitTask": 1}, {"awaitTask": "true"},
                        {"tool": "unica.view"}, {"expect": ["ok", "task"]}]:
             with self.subTest(change=change), self.assertRaises(ValueError):
                 validate_controls({**step, **change})

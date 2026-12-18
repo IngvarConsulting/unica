@@ -110,7 +110,14 @@ pub enum FormatReexportKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderEnvironmentFailure {
+    /// An older provider can report an environment failure without naming the layer.
+    pub layer: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApplyPlanError {
+    environment_failure: Option<Box<ProviderEnvironmentFailure>>,
     kind: ApplyPlanErrorKind,
     path: Option<String>,
     message: String,
@@ -138,11 +145,24 @@ impl ApplyPlanError {
             message: message.into(),
             next: None,
             diagnostics: Vec::new(),
+            environment_failure: None,
             support_lock: None,
             read_only_mode: None,
             support_state_unreadable: false,
             format_reexport: None,
         }
+    }
+
+    pub fn provider_environment(message: String, layer: Option<&str>) -> Self {
+        let mut error = Self::new(ApplyPlanErrorKind::ProviderUnavailable, message);
+        error.environment_failure = Some(Box::new(ProviderEnvironmentFailure {
+            layer: layer.map(str::to_owned),
+        }));
+        error
+    }
+
+    pub fn environment_failure(&self) -> Option<&ProviderEnvironmentFailure> {
+        self.environment_failure.as_deref()
     }
 
     pub fn with_support_state_unreadable(mut self) -> Self {

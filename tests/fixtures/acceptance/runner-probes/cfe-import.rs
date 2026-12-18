@@ -17,6 +17,12 @@ fn main() {
     assert_eq!(copy.file_name().unwrap(), "input.cfe");
     let tree = Path::new(&args[8]);
     let package = fs::read_to_string(copy).unwrap();
+    if package.trim_end() == "no-platform" {
+        println!(
+            r#"{{"ok":false,"command":"convert","data":{{"ok":false,"direction":"PACKAGE_TO_DESIGNER","provider_dispatched":false}},"error":{{"code":"environment_unavailable","kind":"environment","layer":"platform","message":"no matching platform"}}}}"#
+        );
+        std::process::exit(1);
+    }
     if package == "broken-package" {
         fs::create_dir(tree).unwrap();
     } else {
