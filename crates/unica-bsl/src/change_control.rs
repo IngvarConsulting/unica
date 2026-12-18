@@ -78,8 +78,12 @@ fn layers(body: &str, start: usize) -> Result<Layers> {
     let mut original = 0;
     let mut edited = 0;
     let mut first = 0;
-    let mut line = 0;
-    for entry in body.split_inclusive('\n').map(Some).chain([None]) {
+    for (line, entry) in body
+        .split_inclusive('\n')
+        .map(Some)
+        .chain([None])
+        .enumerate()
+    {
         let change = entry.and_then(marker);
         if change.is_some() || entry.is_none() {
             let count = line - first;
@@ -140,7 +144,6 @@ fn layers(body: &str, start: usize) -> Result<Layers> {
                 edited += 1;
             }
         }
-        line += 1;
     }
     if role != Role::Shared {
         return Err("unclosed control directive");
@@ -156,7 +159,7 @@ struct Edit {
 
 fn edits(a: &str, b: &str) -> Vec<Edit> {
     fn range(h: diffy::HunkRange) -> Range<usize> {
-        let start = if h.len() == 0 {
+        let start = if h.is_empty() {
             h.start()
         } else {
             h.start() - 1

@@ -64,7 +64,7 @@ fn read_source<'s, 'a>(
     Ok(Source {
         reader,
         objects,
-        by_name: kind == SourceSetKind::Extension && maps_by_name(&bytes),
+        by_name: kind == SourceSetKind::Extension && metadata_read_codec().maps_by_name(&bytes),
     })
 }
 
@@ -249,7 +249,7 @@ impl Control {
         } else {
             identity.role.as_str()
         };
-        if !unica_metadata_designer::module_identity::is_extended(&xml, property) {
+        if !metadata_read_codec().is_extended(&xml, property) {
             return Err(ApplyPlanError::new(
                 ApplyPlanErrorKind::InvalidSource,
                 "the controlled module has no verified Extended property state",

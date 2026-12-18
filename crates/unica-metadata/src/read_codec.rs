@@ -28,8 +28,46 @@ use std::path::{Path, PathBuf};
 use unica_address::source_target::MetadataAddress;
 use unica_source_contract::SourceSetKind;
 
+/// Идентичность владельца модуля и его связь с основной конфигурацией.
+pub struct ModuleOwner {
+    pub uuid: uuid::Uuid,
+    pub parent: Option<uuid::Uuid>,
+    pub adopted: bool,
+}
+
+/// Идентификатор порождённого типа и его возможный источник события.
+pub type GeneratedSource = (uuid::Uuid, Option<crate::MetaEventSource>);
+
 /// Разбор дескрипторов метаданных для чтения.
 pub trait MetadataReadCodec: Send + Sync {
+    /// Привязка по имени явно разрешена расширением.
+    fn maps_by_name(&self, descriptor: &[u8]) -> bool;
+
+    /// Владелец модуля с подтверждённым видом и именем.
+    fn module_owner(
+        &self,
+        descriptor: &[u8],
+        kind: MetadataKind,
+        name: &str,
+    ) -> Option<ModuleOwner>;
+
+    /// Все порождённые типы владельца для проверки однозначности источника события.
+    fn generated_sources(
+        &self,
+        descriptor: &[u8],
+        kind: &str,
+        name: &str,
+    ) -> Option<Vec<GeneratedSource>>;
+
+    /// Источники событий, входящие в определяемый тип.
+    fn defined_type_event_sources(
+        &self,
+        descriptor: &[u8],
+    ) -> Result<Vec<crate::MetaEventSource>, String>;
+
+    /// Для свойства модуля установлен режим расширения.
+    fn is_extended(&self, descriptor: &[u8], property: &str) -> bool;
+
     /// Проверяет формат макета и его регистрацию у выбранного внешнего объекта.
     fn external_template_matches_owner(
         &self,

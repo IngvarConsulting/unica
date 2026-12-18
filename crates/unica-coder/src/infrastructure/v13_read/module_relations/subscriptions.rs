@@ -4,9 +4,6 @@ use unica_metadata::{
     EventHandlerFacts, EventHandlerMethodKind, EventSourceClass, MetaEventSource,
     MetaInfoPropertyValue,
 };
-use unica_metadata_designer::{
-    module_identity::generated_sources, xml_model::parse_defined_type_event_sources,
-};
 
 pub(super) fn collect(
     sources: &Sources<'_, '_>,
@@ -251,7 +248,7 @@ fn expand(
                 return false;
             };
             ev.observe(&bytes);
-            let Ok(members) = parse_defined_type_event_sources(&bytes) else {
+            let Ok(members) = metadata_read_codec().defined_type_event_sources(&bytes) else {
                 return false;
             };
             pending.extend(members);
@@ -357,7 +354,7 @@ fn type_index(base: &Source<'_, '_>, ev: &mut Evidence) -> Result<Option<TypeInd
             let Ok(bytes) = base.reader.read.metadata_descriptor(&path) else {
                 return Ok(None);
             };
-            let Some(claims) = generated_sources(&bytes, kind, name) else {
+            let Some(claims) = metadata_read_codec().generated_sources(&bytes, kind, name) else {
                 return Ok(None);
             };
             for (id, source) in claims {

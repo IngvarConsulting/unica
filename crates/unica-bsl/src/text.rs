@@ -2048,6 +2048,33 @@ pub mod test_support {
         args
     }
 }
+
+pub(crate) fn validate_control_text(
+    module: &str,
+    start: usize,
+    text: &str,
+    eol: &str,
+) -> Result<(), ApplyPlanError> {
+    let parsed = analyze_module(module)
+        .map_err(|message| ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message))?;
+    if parsed.diagnostics.is_empty() {
+        return Ok(());
+    }
+    let line = if eol == "\r\n" {
+        LineEnding::CrLf
+    } else {
+        LineEnding::Lf
+    };
+    Err(syntax_refusal(
+        ApplyPlanErrorKind::BadValue,
+        "text makes the BSL module unparsable",
+        module,
+        &parsed.diagnostics,
+        SentText::locate(module, start..start + text.len(), text, line),
+    )
+    .at_path("ops[0].args.text"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::test_support::arguments;
@@ -2389,30 +2416,4 @@ mod tests {
 
         assert_eq!(hash(rebuilt.as_bytes()), hash(after.as_bytes()));
     }
-}
-
-pub(crate) fn validate_control_text(
-    module: &str,
-    start: usize,
-    text: &str,
-    eol: &str,
-) -> Result<(), ApplyPlanError> {
-    let parsed = analyze_module(module)
-        .map_err(|message| ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message))?;
-    if parsed.diagnostics.is_empty() {
-        return Ok(());
-    }
-    let line = if eol == "\r\n" {
-        LineEnding::CrLf
-    } else {
-        LineEnding::Lf
-    };
-    Err(syntax_refusal(
-        ApplyPlanErrorKind::BadValue,
-        "text makes the BSL module unparsable",
-        module,
-        &parsed.diagnostics,
-        SentText::locate(module, start..start + text.len(), text, line),
-    )
-    .at_path("ops[0].args.text"))
 }

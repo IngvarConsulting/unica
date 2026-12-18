@@ -1,10 +1,11 @@
 //! Explicit cross-set navigation. A link needs both an owner proof and an
 //! unambiguous declaration. A partial answer contains only proved links.
 use super::*;
+use crate::infrastructure::family_codecs::metadata_read_codec;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
-use unica_metadata_designer::module_identity::{maps_by_name, module_owner, ModuleOwner};
+use unica_metadata::read_codec::ModuleOwner;
 use unica_source_contract::{read::module_text_revision, ProjectSourceMap};
 
 pub mod control;
@@ -92,7 +93,7 @@ impl<'s, 'a> Source<'s, 'a> {
                 .read
                 .read_relative_whole(std::path::Path::new("Configuration.xml"))?;
             evidence.observe(&xml);
-            maps_by_name(&xml)
+            metadata_read_codec().maps_by_name(&xml)
         } else {
             false
         };
@@ -123,7 +124,7 @@ impl<'s, 'a> Source<'s, 'a> {
         if let Some(inputs) = &mut evidence.inputs {
             inputs.descriptor(self, &path, &xml)?;
         }
-        module_owner(&xml, MetadataKind::parse(kind).ok()?, name)
+        metadata_read_codec().module_owner(&xml, MetadataKind::parse(kind).ok()?, name)
     }
 
     fn module(&self, at: &QualifiedAddress, evidence: &mut Evidence) -> Result<Module, ViewError> {
@@ -477,7 +478,11 @@ fn find_hooks(
                         if let Some(inputs) = &mut ev.inputs {
                             inputs.descriptor(set, &target, &xml)?;
                         }
-                        module_owner(&xml, MetadataKind::parse(child_kind).ok()?, child_name)
+                        metadata_read_codec().module_owner(
+                            &xml,
+                            MetadataKind::parse(child_kind).ok()?,
+                            child_name,
+                        )
                     };
                     let Some(child_ext) = child_info(ext, name, evidence) else {
                         evidence.complete = false;

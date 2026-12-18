@@ -35,11 +35,7 @@ pub fn maps_by_name(bytes: &[u8]) -> bool {
         })
 }
 
-pub struct ModuleOwner {
-    pub uuid: uuid::Uuid,
-    pub parent: Option<uuid::Uuid>,
-    pub adopted: bool,
-}
+pub use unica_metadata::read_codec::ModuleOwner;
 
 pub fn module_owner(bytes: &[u8], kind: MetadataKind, name: &str) -> Option<ModuleOwner> {
     let (_, doc) = unica_xml_format::read::parse_metadata_image(bytes).ok()?;
