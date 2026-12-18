@@ -2,19 +2,20 @@
 
 Демон Unica переживает процесс, который его поднял, держит файлы своего
 состояния открытыми и, пока хранит квитанции, не выходит и по паузе простоя.
-Windows не удаляет открытый файл и файл только для чтения. Поэтому перед
-удалением останавливаются процессы, чья командная строка называет этот
-каталог (демон с `--state-root` внутри и запущенные им движки), с файлов
-снимается «только чтение», а само удаление повторяется до срока. Каталог, который так и не
-удалился, — ошибка с именем каталога и причиной, а не тихий остаток в TEMP.
+В Unix удаление открытых файлов оставляет процесс живым. Поэтому перед
+удалением проверяем владельца демона и ждём завершения. В Windows открытые
+файлы могут мешать удалению, поэтому повторяем его до истечения срока.
 """
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
 import signal
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Iterator
@@ -22,7 +23,27 @@ from contextlib import contextmanager
 from pathlib import Path
 
 
-def _processes() -> list[tuple[int, str]]:
+def _mac_daemons() -> list[tuple[int, list[str]]]:
+    # macOS has no /proc. ps prints argv without quoting, so accept only
+    # the daemon's fixed argument layout and verify its endpoint below.
+    output = subprocess.run(
+        ["ps", "-axww", "-o", "pid=,ucomm=,command="],
+        capture_output=True, check=True, timeout=10,
+    ).stdout
+    found = []
+    for line in os.fsdecode(output).splitlines():
+        match = re.fullmatch(
+            r"\s*(\d+)\s+unica\s+(.*/unica) --daemon --state-root (.+) "
+            r"--core-identity ([0-9a-f]+) --idle-grace-ms (\d+)", line,
+        )
+        if match:
+            pid, binary, state, identity, grace = match.groups()
+            found.append((int(pid), [binary, "--daemon", "--state-root", state,
+                                     "--core-identity", identity, "--idle-grace-ms", grace]))
+    return found
+
+
+def _processes() -> list[tuple[int, str | list[str]]]:
     """(pid, командная строка) всех видимых процессов."""
     if os.name == "nt":
         # The daemon keeps its endpoint file open without read sharing, so the
@@ -36,33 +57,54 @@ def _processes() -> list[tuple[int, str]]:
             if pid.strip().isdigit() and command.strip():
                 found.append((int(pid), command))
         return found
+    if sys.platform == "darwin":
+        return _mac_daemons()
     found = []
     for entry in Path("/proc").glob("[0-9]*"):
         try:
-            command = (entry / "cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
+            args = os.fsdecode((entry / "cmdline").read_bytes()).rstrip("\0").split("\0")
         except OSError:
             continue
-        if command.strip():
-            found.append((int(entry.name), command))
+        if args[0]:
+            found.append((int(entry.name), args))
     return found
 
 
-def stop_holders(path: Path | str) -> list[int]:
-    """Остановить процессы, чья командная строка называет каталог под `path`.
+def _holds_tree(pid: int, command: str | list[str], root: Path) -> bool:
+    if isinstance(command, str):  # Windows command line from Win32_Process
+        return os.path.normcase(str(root)) in os.path.normcase(command)
+    binary = Path(command[0]).name
+    if binary == "bsl-analyzer" and command[1:2] == ["serve"]:
+        return any(Path(arg).is_absolute() and Path(arg).resolve().is_relative_to(root)
+                   for arg in command[2:])
+    if (binary != "unica" or len(command) < 6
+            or command[1:3] != ["--daemon", "--state-root"]
+            or command[4] != "--core-identity" or not re.fullmatch("[0-9a-f]+", command[5])):
+        return False
+    state = Path(command[3])
+    if not state.is_absolute() or not state.resolve().is_relative_to(root):
+        return False
+    record = state / f"daemon-p5-{command[5]}" / "endpoint.json"
+    try:
+        return json.loads(record.read_bytes())["pid"] == pid
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
 
-    Это демон с `--state-root` внутри и движки, которых он запустил на рабочей
-    области теста. Свой процесс и родитель не трогаются.
-    """
-    root = os.path.normcase(str(Path(path).resolve()))
+
+def stop_holders(path: Path | str) -> list[int]:
+    """Остановить процессы теста, исключая текущий процесс и родителя."""
+    root = Path(path).resolve()
     own = {os.getpid(), os.getppid()}
     stopped = []
     for pid, command in _processes():
-        if pid in own or root not in os.path.normcase(command):
+        if pid in own or not _holds_tree(pid, command, root):
             continue
         try:
             os.kill(pid, signal.SIGTERM)
-        except OSError:
-            continue
+        except OSError as error:
+            if os.name == "nt" or isinstance(error, ProcessLookupError):
+                continue
+            raise
         stopped.append(pid)
     return stopped
 
@@ -75,8 +117,21 @@ def _writable_and_retry(function, path, _error) -> None:
 
 def remove_tree(path: Path | str, timeout: float = 30.0) -> None:
     """Остановить держащие `path` процессы и удалить его, повторяя, пока они не выйдут."""
-    stop_holders(path)
+    stopped = set(stop_holders(path))
     deadline = time.monotonic() + timeout
+    # Unix can unlink the entire tree while the daemon still owns its files.
+    # A missing endpoint alone is not evidence that the process exited.
+    if os.name != "nt":
+        while stopped:
+            for pid in tuple(stopped):
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    stopped.remove(pid)
+            if stopped:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"процессы временного каталога {path} не завершились: {sorted(stopped)}")
+                time.sleep(0.05)
     while True:
         try:
             shutil.rmtree(path, onexc=_writable_and_retry)

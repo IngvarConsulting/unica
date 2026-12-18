@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import json
 import os
+import shutil
 import stat
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -21,6 +24,37 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("run_unittest_for_temp", REPO_ROOT / "scripts/ci/run-unittest.py")
 run_unittest = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(run_unittest)
+
+
+MEDIUM = ("DaemonCleanupTests",)
+
+
+@unittest.skipUnless(sys.platform in ("darwin", "linux"), "Unix daemon cleanup")
+class DaemonCleanupTests(unittest.TestCase):
+    def test_preview_daemon_exits_before_its_test_tree_is_discarded(self):
+        from tests.ci import test_acceptance_scenarios as harness
+
+        harness.ensure_binary(REPO_ROOT)
+        corpus = harness.load_acceptance_corpus()
+        step = next(s for s in corpus["scenarios"] if s["id"] == "S104")["wire"][0]
+        with temp_tree.temp_tree("unica preview ") as raw:
+            root = Path(raw).resolve()
+            state = root / "state"
+            state.mkdir()
+            workspace = root / "workspace"
+            shutil.copytree(REPO_ROOT / corpus["workspace"], workspace)
+            server = harness.AcceptanceServer(workspace, state, corpus["protocolVersion"])
+            try:
+                reply = harness.call_step(server, step, step["args"], "S104")
+                self.assertEqual(harness.tool_result(reply)["data"]["mode"], "preview")
+                endpoint, = state.glob("daemon-p5-*/endpoint.json")
+                pid = json.loads(endpoint.read_bytes())["pid"]
+                os.kill(pid, 0)
+            finally:
+                server.close()
+        self.assertFalse(root.exists())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
 
 
 class RemoveTreeTests(unittest.TestCase):
@@ -56,9 +90,65 @@ class RemoveTreeTests(unittest.TestCase):
                 (4444, f"unica.exe --daemon --state-root {root.parent / 'elsewhere' / 'state'}"),
                 (os.getpid(), f"python -m unittest {root}"),
             ]
-            with mock.patch.object(temp_tree, "_processes", return_value=processes),                  mock.patch.object(temp_tree.os, "kill") as kill:
+            with mock.patch.object(temp_tree, "_processes", return_value=processes), \
+                 mock.patch.object(temp_tree.os, "kill") as kill:
                 self.assertEqual(temp_tree.stop_holders(raw), [4242, 4343])
             self.assertEqual([call.args[0] for call in kill.call_args_list], [4242, 4343])
+
+    def test_unix_cleanup_matches_daemon_endpoint_and_analyzer_workspace(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw).resolve()
+            record = root / "state/daemon-p5-abc/endpoint.json"
+            record.parent.mkdir(parents=True)
+            record.write_text('{"pid":4242}')
+            processes = [
+                (4242, ["unica", "--daemon", "--state-root", str(root / "state"), "--core-identity", "abc"]),
+                (4343, ["bsl-analyzer", "serve", str(root / "workspace" / "src")]),
+                (4444, ["unica", "--daemon", "--state-root", str(root.parent / "elsewhere" / "state"), "--core-identity", "abc"]),
+                (os.getpid(), f"python -m unittest {root}"),
+            ]
+            with mock.patch.object(temp_tree, "_processes", return_value=processes), \
+                 mock.patch.object(temp_tree.os, "kill") as kill:
+                self.assertEqual(temp_tree.stop_holders(raw), [4242, 4343])
+            self.assertEqual([call.args[0] for call in kill.call_args_list], [4242, 4343])
+
+    @unittest.skipIf(os.name == "nt", "Unix daemon ownership")
+    def test_cleanup_rejects_neighbour_unrelated_command_and_wrong_pid(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw).resolve() / "with spaces"
+            state = root / "state"
+            record = state / "daemon-p5-abc/endpoint.json"
+            record.parent.mkdir(parents=True)
+            record.write_text('{"pid":35}')
+            neighbour = root.with_name(root.name + "-extra") / "state"
+            (neighbour / "daemon-p5-abc").mkdir(parents=True)
+            (neighbour / "daemon-p5-abc/endpoint.json").write_text('{"pid":31}')
+            (root / "alias").symlink_to(neighbour, target_is_directory=True)
+
+            def daemon(directory):
+                return ["/bin/unica", "--daemon", "--state-root", str(directory), "--core-identity", "abc"]
+
+            processes = [
+                (31, daemon(neighbour)),
+                (31, daemon(root / "alias")),
+                (32, ["cat", str(state)]),
+                (33, daemon(state)),
+                (34, ["echo", *daemon(state)]),
+            ]
+            with mock.patch.object(temp_tree, "_processes", return_value=processes), \
+                 mock.patch.object(temp_tree.os, "kill") as kill:
+                self.assertEqual(temp_tree.stop_holders(root), [])
+                kill.assert_not_called()
+
+    @unittest.skipIf(os.name == "nt", "Unix process lifetime")
+    def test_live_holder_blocks_removal_until_exit_or_timeout(self):
+        with mock.patch.object(temp_tree, "stop_holders", return_value=[4242]), \
+             mock.patch.object(temp_tree.os, "kill") as probe, \
+             mock.patch.object(temp_tree.shutil, "rmtree") as remove:
+            with self.assertRaisesRegex(TimeoutError, "4242"):
+                temp_tree.remove_tree("held", timeout=0)
+            probe.assert_called_once_with(4242, 0)
+            remove.assert_not_called()
 
     def test_a_read_only_file_is_removed(self):
         with tempfile.TemporaryDirectory() as raw:
