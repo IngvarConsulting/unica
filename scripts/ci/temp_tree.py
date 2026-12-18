@@ -190,16 +190,19 @@ def _still_running(pids: set[int]) -> set[int]:
     return present
 
 
-def _writable_and_retry(function, path, _error) -> None:
+def _writable_and_retry(function, path, error) -> None:
     """Windows не удаляет файл только для чтения (`.git`, бинарь движка): снять атрибут и повторить."""
+    if os.path.islink(path):
+        raise error
     os.chmod(path, stat.S_IWRITE)
     function(path)
 
 
 def remove_tree(path: Path | str, timeout: float = 30.0) -> None:
     """Остановить держащие `path` процессы и удалить его, повторяя, пока они не выйдут."""
+    root = _tree_root(path)
     deadline = time.monotonic() + timeout
-    stopped = set(stop_holders(path, deadline=deadline))
+    stopped = set(stop_holders(root, deadline=deadline))
     # Unix can unlink the entire tree while the daemon still owns its files.
     # A missing endpoint alone is not evidence that the process exited.
     if os.name != "nt":
@@ -208,8 +211,10 @@ def remove_tree(path: Path | str, timeout: float = 30.0) -> None:
                 raise TimeoutError(f"процессы временного каталога {path} не завершились: {sorted(stopped)}")
             time.sleep(0.05)
     while True:
+        if _tree_root(path) != root:
+            raise OSError(f"временный каталог подменён: {path}")
         try:
-            shutil.rmtree(path, onexc=_writable_and_retry)
+            shutil.rmtree(root, onexc=_writable_and_retry)
             return
         except FileNotFoundError:
             return

@@ -197,6 +197,28 @@ class RemoveTreeTests(unittest.TestCase):
             self.assertTrue(record.is_file())
 
     @unittest.skipIf(os.name == "nt", "Unix daemon ownership")
+    def test_link_substituted_after_stop_cannot_change_target_permissions(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw) / "tree"
+            other = Path(raw) / "other"
+            root.mkdir()
+            other.mkdir()
+            mode = other.stat().st_mode
+
+            def replace_root(*args, **kwargs):
+                root.rmdir()
+                root.symlink_to(other, target_is_directory=True)
+                return []
+
+            with mock.patch.object(temp_tree, "stop_holders", side_effect=replace_root):
+                with self.assertRaises(OSError):
+                    temp_tree.remove_tree(root, timeout=0)
+            with self.assertRaises(PermissionError):
+                temp_tree._writable_and_retry(os.unlink, root, PermissionError())
+            self.assertEqual(other.stat().st_mode, mode)
+            self.assertTrue(root.is_symlink())
+
+    @unittest.skipIf(os.name == "nt", "Unix daemon ownership")
     def test_unverified_daemon_prevents_removal_without_signalling(self):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw).resolve() / "tree"
