@@ -1207,6 +1207,14 @@ fn name_search_interruption(
 
 pub(super) fn apply_plan_error_result(error: &ApplyPlanError) -> DomainResult {
     let at = error.path().map(str::to_string);
+    if let Some(environment) = error.environment_failure() {
+        return super::v13_infobase_exports::runner_rejection(
+            at,
+            "environment_unavailable",
+            environment.layer.as_deref(),
+            error.to_string(),
+        );
+    }
     let code = match error.kind() {
         ApplyPlanErrorKind::BadValue => RefusalCode::BadValue,
         ApplyPlanErrorKind::Conflict => RefusalCode::Conflict,
