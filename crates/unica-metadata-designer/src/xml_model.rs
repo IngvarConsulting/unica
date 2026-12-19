@@ -16,9 +16,9 @@ const XCF_READABLE_NS: &str = "http://v8.1c.ru/8.3/xcf/readable";
 
 /// Заимствование по дескриптору объекта.
 ///
-/// Признак — `ExtendedConfigurationObject`, а не `ObjectBelonging>Adopted`:
-/// корень `Configuration` самого расширения тоже `Adopted`, и читать его как
-/// заимствованный объект — дефект (замер дампа `PrintWebDAV` 11.09.2026).
+/// У общего модуля ObjectBelonging сохраняется и без привязки по UUID.
+/// У корня Configuration самого расширения тоже бывает Adopted, поэтому
+/// трактовку общего модуля на другие виды объектов не распространяем.
 pub fn parse_meta_borrowing(bytes: &[u8]) -> Result<MetaBorrowing, String> {
     let (_, document) = unica_xml_format::read::parse_metadata_image(bytes)?;
     let Some(object) = document
@@ -28,11 +28,28 @@ pub fn parse_meta_borrowing(bytes: &[u8]) -> Result<MetaBorrowing, String> {
     else {
         return Ok(MetaBorrowing::default());
     };
-    let extends = unica_xml_format::read::child_element(object, "Properties")
-        .and_then(|properties| {
-            unica_xml_format::read::child_direct_text(properties, "ExtendedConfigurationObject")
-        })
-        .filter(|value| !value.trim().is_empty());
+    let (object_belonging, extends) = if object.has_tag_name((MD_CLASSES_NS, "CommonModule")) {
+        let properties = crate::common_module_read::container(&document)?;
+        let observe = |name| {
+            crate::info_projection::observe_meta_borrowing_property(
+                properties,
+                unica_metadata::MetadataKind::CommonModule,
+                name,
+            )
+            .map_err(|error| error.message)
+        };
+        (
+            observe("ObjectBelonging")?,
+            observe("ExtendedConfigurationObject")?,
+        )
+    } else {
+        let extends = unica_xml_format::read::child_element(object, "Properties")
+            .and_then(|properties| {
+                unica_xml_format::read::child_direct_text(properties, "ExtendedConfigurationObject")
+            })
+            .filter(|value| !value.trim().is_empty());
+        (None, extends)
+    };
     let overrides = unica_xml_format::read::child_element(object, "InternalInfo")
         .map(|internal| {
             internal
@@ -59,7 +76,11 @@ pub fn parse_meta_borrowing(bytes: &[u8]) -> Result<MetaBorrowing, String> {
                 .collect()
         })
         .unwrap_or_default();
-    Ok(MetaBorrowing { extends, overrides })
+    Ok(MetaBorrowing {
+        object_belonging,
+        extends,
+        overrides,
+    })
 }
 
 /// Дескриптор указывает родителя: `ExtendedConfigurationObject` с UUID.

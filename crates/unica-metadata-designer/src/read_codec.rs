@@ -7,8 +7,8 @@ use unica_metadata::borrowing::MetaBorrowing;
 use unica_metadata::configuration::{CfHomePageData, CfInfoData, CfInterfaceData};
 use unica_metadata::read_codec::{
     ExchangeContentFacts, ExternalInlineMembers, ExternalInlineReadError, FunctionalOptionFacts,
-    MetaPropertySource, MetadataReadCodec, NumeratorFacts, ObjectMemberNames, ReadFinding,
-    ReadStopped, SupportStateStream,
+    GeneratedSource, MetaPropertySource, MetadataReadCodec, ModuleOwner, NumeratorFacts,
+    ObjectMemberNames, ReadFinding, ReadStopped, SupportStateStream,
 };
 use unica_metadata::request::MetaFailure;
 use unica_metadata::style_color::StyleItemPropertiesObservation;
@@ -28,6 +28,39 @@ use unica_source_contract::SourceSetKind;
 pub struct DesignerMetadataReadCodec;
 
 impl MetadataReadCodec for DesignerMetadataReadCodec {
+    fn maps_by_name(&self, descriptor: &[u8]) -> bool {
+        crate::module_identity::maps_by_name(descriptor)
+    }
+
+    fn module_owner(
+        &self,
+        descriptor: &[u8],
+        kind: MetadataKind,
+        name: &str,
+    ) -> Option<ModuleOwner> {
+        crate::module_identity::module_owner(descriptor, kind, name)
+    }
+
+    fn generated_sources(
+        &self,
+        descriptor: &[u8],
+        kind: &str,
+        name: &str,
+    ) -> Option<Vec<GeneratedSource>> {
+        crate::module_identity::generated_sources(descriptor, kind, name)
+    }
+
+    fn defined_type_event_sources(
+        &self,
+        descriptor: &[u8],
+    ) -> Result<Vec<unica_metadata::MetaEventSource>, String> {
+        crate::xml_model::parse_defined_type_event_sources(descriptor)
+    }
+
+    fn is_extended(&self, descriptor: &[u8], property: &str) -> bool {
+        crate::module_identity::is_extended(descriptor, property)
+    }
+
     fn external_template_matches_owner(
         &self,
         owner: &str,

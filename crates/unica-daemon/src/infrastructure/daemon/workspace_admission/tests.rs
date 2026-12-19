@@ -319,7 +319,7 @@ fn medium_workspace_alias_keeps_the_profile_but_refuses_a_linked_source_root() {
         &alias,
         &runtime.workspace_actors,
         &mut |_| false,
-        |_| false,
+        |_, _| false,
         |_| {},
     );
     assert!(matches!(

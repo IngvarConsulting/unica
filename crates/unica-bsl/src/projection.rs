@@ -181,6 +181,9 @@ pub struct ExtensionProjection {
     pub directive: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_at: Option<String>,
+    /// Single argument in the original module text, excluding quotes.
+    #[serde(skip)]
+    pub argument_bytes: Option<std::ops::Range<usize>>,
 }
 
 /// One declared method parameter: its name without `Знач` and whether it has
@@ -215,6 +218,8 @@ pub struct MethodProjection {
     pub text_from_line: usize,
     /// One-based physical line of the procedure/function keyword.
     pub declaration_line: usize,
+    /// Line of the actual name token, which can follow the keyword on a new line.
+    pub name_line: Option<usize>,
     /// One-based UTF-16 column of the AST name token, when recovered.
     pub name_column: Option<usize>,
     pub body_from_line: usize,
@@ -849,6 +854,7 @@ mod tests {
             }],
             extension: Some(ExtensionProjection {
                 kind: ExtensionKind::Instead,
+                argument_bytes: None,
                 directive: "&Вместо(\"Проверить\")".to_string(),
                 target_at: Some("main:Document.Заказ.Module.Object.Method.Проверить".to_string()),
             }),
@@ -857,6 +863,7 @@ mod tests {
             to_line: 9,
             text_from_line: 4,
             declaration_line: 6,
+            name_line: Some(6),
             name_column: Some(11),
             body_from_line: 7,
             body_to_line: 8,
@@ -1118,6 +1125,7 @@ mod tests {
             to_line: 1,
             text_from_line: 1,
             declaration_line: 1,
+            name_line: Some(1),
             name_column: Some(11),
             body_from_line: 1,
             body_to_line: 0,

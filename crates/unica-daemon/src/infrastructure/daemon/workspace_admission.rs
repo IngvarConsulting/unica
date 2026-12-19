@@ -55,7 +55,7 @@ impl AdmittedActor {
 ///
 /// `stop` вызывается на шагах обхода с корнем рабочей области; `true`
 /// обрывает обход причиной [`UnadmittedCause::AdmissionCancelled`].
-/// `skip_unavailable_parents` по объявленным наборам решает, пропускать ли
+/// `skip_unavailable` по объявленным наборам решает, пропускать ли
 /// конфигурацию, чей корень недоступен: недоступный возможный родитель не
 /// должен скрывать исправное расширение. `after_actor_admission` видит наборы
 /// после выдачи актора и до привязки.
@@ -63,7 +63,7 @@ pub(super) fn admit_workspace_actor(
     hint: &Path,
     actors: &WorkspaceActorRegistry,
     stop: &mut dyn FnMut(&Path) -> bool,
-    skip_unavailable_parents: impl FnOnce(&[ProjectSourceSet]) -> bool,
+    skip_unavailable: impl Fn(&[ProjectSourceSet], &ProjectSourceSet) -> bool,
     after_actor_admission: impl FnOnce(&mut [DiscoveredActorSource]),
 ) -> Result<AdmittedActor, WorkspaceAdmissionError> {
     let context = discover_workspace(Some(hint.to_path_buf()))
@@ -96,19 +96,17 @@ pub(super) fn admit_workspace_actor(
             },
         )?;
     let declared_sources = &source_admission.map().source_sets;
-    let skip_unavailable_parents = skip_unavailable_parents(declared_sources);
     let mut admitted_sources = declared_sources
         .iter()
         .filter(|source| source.source_format == SourceFormat::PlatformXml)
         .filter(|source| {
             // The skipped parent's name stays declared, so resolution through
             // it is reported incomplete rather than silently narrowed.
-            !(skip_unavailable_parents
-                && source.kind == SourceSetKind::Configuration
-                && closed_daemon_source_relative_path(&source.path)
-                    .ok()
-                    .and_then(|relative| source_admission.source_root_identity(&relative))
-                    .is_none())
+            !(closed_daemon_source_relative_path(&source.path)
+                .ok()
+                .and_then(|relative| source_admission.source_root_identity(&relative))
+                .is_none()
+                && skip_unavailable(declared_sources, source))
         })
         .map(|source| {
             let unreadable = |reason| {
@@ -218,7 +216,7 @@ pub(in crate::infrastructure::daemon) fn admit_editor_folder(
         folder,
         actors,
         &mut |_| Instant::now() >= deadline,
-        |_| false,
+        |_, _| false,
         |_| {},
     )
     .ok()

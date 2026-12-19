@@ -1,0 +1,114 @@
+{
+  "id": "S-3736-designer-subscription",
+  "issue": 3736,
+  "area": "Код BSL",
+  "task": "В структуре модуля объекта справочника Items открыть подписку Audit у события «Перед записью» без местного обработчика.",
+  "workspace": "tests/fixtures/acceptance/workspace-module-relations",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Items.Module.Object.Event.BeforeWrite"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/implementationAt",
+          "eq": null
+        },
+        {
+          "pointer": "/data/props/eventId",
+          "eq": "BeforeWrite"
+        }
+      ],
+      "captures": {
+        "event": {
+          "pointer": "/data/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Items.Module.Object.Relations"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/page/stoppedBy",
+          "eq": "complete"
+        },
+        {
+          "pointer": "/data/props/sourceCoverage/complete",
+          "eq": true
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/items/0/kind",
+          "eq": "subscription"
+        },
+        {
+          "pointer": "/data/items/0/parentAt",
+          "eq": "$capture.event"
+        },
+        {
+          "pointer": "/data/items/0/sourceAt",
+          "eq": "main:Catalog.Items"
+        },
+        {
+          "pointer": "/data/items/0/subscriptionAt",
+          "eq": "ext:EventSubscription.Audit"
+        },
+        {
+          "pointer": "/data/items/0/declaration/at",
+          "eq": "ext:CommonModule.Calc.Method.Проверить"
+        }
+      ],
+      "captures": {
+        "handler": {
+          "pointer": "/data/items/0/declaration/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.handler"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "ext:CommonModule.Calc.Method.Проверить"
+        },
+        {
+          "pointer": "/data/title",
+          "eq": "Проверить"
+        },
+        {
+          "pointer": "/data/props/signature",
+          "eq": "Процедура Проверить(Источник, Отказ) Экспорт"
+        },
+        {
+          "pointer": "/data/props/export",
+          "eq": true
+        }
+      ]
+    }
+  ],
+  "journey": {
+    "client": "designer",
+    "request": "В структуре модуля объекта справочника Items открыть подписку Audit у события «Перед записью» без местного обработчика.",
+    "outcome": "Подписка ведёт к экспортной процедуре Проверить в модуле Calc расширения.",
+    "last": 3
+  }
+}

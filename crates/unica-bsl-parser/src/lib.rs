@@ -93,6 +93,8 @@ pub struct AnnotationFact {
     pub is_annotation: bool,
     pub extension_kind: Option<ExtensionAnnotationKind>,
     pub target: Option<String>,
+    /// Byte range of the single string argument, excluding its quotes.
+    pub target_range: Option<Range<usize>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -299,12 +301,28 @@ impl ParsedModule<'_> {
                             }
                             _ => None,
                         });
-                        let target = annotation
+                        let mut strings = annotation
                             .syntax()
                             .descendants_with_tokens()
                             .filter_map(|element| element.into_token())
-                            .find(|token| token.kind() == SyntaxKind::STRING)
+                            .filter(|token| token.kind() == SyntaxKind::STRING);
+                        let first = strings.next();
+                        let target = first
+                            .as_ref()
                             .map(|token| token.text().trim_matches('"').to_string());
+                        let target_range = first
+                            .filter(|token| {
+                                let text = token.text();
+                                strings.next().is_none()
+                                    && text.len() > 2
+                                    && text.starts_with('"')
+                                    && text.ends_with('"')
+                                    && !text[1..text.len() - 1].contains('"')
+                            })
+                            .map(|token| {
+                                let bytes = byte_range(token.text_range());
+                                bytes.start + 1..bytes.end - 1
+                            });
                         AnnotationFact {
                             text: source[range.clone()].trim().to_string(),
                             range,
@@ -313,6 +331,7 @@ impl ParsedModule<'_> {
                             is_annotation: annotation.syntax().kind() == SyntaxKind::ANNOTATION,
                             extension_kind,
                             target,
+                            target_range,
                         }
                     })
                     .collect();
@@ -466,6 +485,10 @@ mod tests {
         assert_eq!(methods.len(), 1);
         let method = &methods[0];
         assert_eq!(method.name.as_deref(), Some("Обработать"));
+        assert_eq!(
+            &source[method.annotations[0].target_range.clone().unwrap()],
+            "Original"
+        );
         assert_eq!(&source[method.name_range.clone().unwrap()], "Обработать");
         assert_eq!(method.kind, CodeOutlineMethodKind::Procedure);
         assert!(method.is_export);
