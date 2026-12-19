@@ -224,8 +224,11 @@ pub trait MetadataReadCodec: Send + Sync {
     /// Путь документа панелей клиентского приложения от корня конфигурации.
     fn client_interface_relative(&self) -> &'static str;
 
-    /// Раскладка панелей в форме, которую принимает `panels.set`.
-    fn client_panels(&self, text: &str) -> Result<Value, String>;
+    /// Явная структура и, если возможно, раскладка для записи.
+    fn client_panels(
+        &self,
+        text: &str,
+    ) -> Result<(Option<Value>, crate::configuration::CfPanelLayoutData), String>;
 
     /// Дескриптор подсистемы. `path` называет его в сообщениях;
     /// `has_command_interface` — есть ли у подсистемы командный интерфейс.
