@@ -312,6 +312,16 @@ impl MetadataReadCodec for DesignerMetadataReadCodec {
         crate::subsystem::parse_subsystem_info_xml(path, text, has_command_interface)
     }
 
+    fn subsystem_content(
+        &self,
+        bytes: &[u8],
+        expected_name: &str,
+        at: &str,
+    ) -> Result<unica_metadata::subsystem_topology::DirectSubsystemContent, String> {
+        crate::subsystem_topology::direct_content(bytes, expected_name, at)
+            .map_err(|error| error.to_string())
+    }
+
     fn subsystem_command_interface(
         &self,
         path: &Path,

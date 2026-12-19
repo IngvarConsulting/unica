@@ -185,6 +185,11 @@ impl<'a> LogicalViewReadAuthority<'a> {
         ) {
             if let Some(target) = route.reader_metadata_path() {
                 self.verify_registered_owner(target, admitted)?;
+                // The owner's stamp cannot prove the contents of its descendants.
+                // New reads capture the tree again. A cursor owns its original page set.
+                if route.reader() == LogicalReader::Subsystem {
+                    return self.uncached_typed_payload_for(route, admitted);
+                }
                 // The companion has its own changing bytes; an owner payload
                 // cached by admission identity cannot describe this observation.
                 if matches!(route.at().segments(), [owner, schedule]
@@ -214,10 +219,8 @@ impl<'a> LogicalViewReadAuthority<'a> {
                             .then(|| NodeKind::Body.as_str().to_string()),
                         // Вложенная подсистема — другой файл под той же
                         // корневой целью.
-                        LogicalReader::Subsystem | LogicalReader::Interface => {
-                            (!route.nested_subsystems().is_empty())
-                                .then(|| route.nested_subsystems().join("."))
-                        }
+                        LogicalReader::Interface => (!route.nested_subsystems().is_empty())
+                            .then(|| route.nested_subsystems().join(".")),
                         _ => None,
                     },
                 };
@@ -316,14 +319,21 @@ impl<'a> LogicalViewReadAuthority<'a> {
                     "subsystem route has no typed target",
                 )
             })?;
-            let mut payload =
-                self.read
-                    .subsystem_payload(target, route.nested_subsystems(), &mut || {
-                        self.read_checkpoint()
-                    })?;
+            let selected = route.at().segments().last().filter(|segment| {
+                route.reader() == LogicalReader::Subsystem
+                    && (segment.kind() == NodeKind::Relation
+                        || (segment.kind() == NodeKind::Subsystem && segment.name().is_some()))
+            });
+            let plain_node = selected.is_some_and(|segment| segment.kind() == NodeKind::Subsystem);
+            let mut payload = self.read.subsystem_payload(
+                target,
+                route.nested_subsystems(),
+                selected.map(|_| route.at()),
+                &mut || self.read_checkpoint(),
+            )?;
             // Корень библиотеки — подсистема верхнего уровня; признак держится
             // на соглашении стандартов разработки и называет свой источник.
-            if route.reader() == LogicalReader::Subsystem && route.nested_subsystems().is_empty() {
+            if plain_node && route.nested_subsystems().is_empty() {
                 let name = target.as_str().split_once('.').map_or("", |(_, name)| name);
                 match self.read.subsystem_topology(&mut || self.read_checkpoint()) {
                     Ok(topology) => {

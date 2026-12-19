@@ -51,6 +51,41 @@ pub struct MetadataObjectIdentity {
     pub uuid: Uuid,
 }
 
+/// Only direct declarations are edges for descent. A missing list of
+/// references differs from a declared, empty one.
+pub struct DirectSubsystemContent {
+    pub references: Option<Vec<String>>,
+    pub children: Vec<String>,
+}
+
+#[derive(Default)]
+pub struct SubtreeContent {
+    pub targets: Vec<(String, Vec<String>)>,
+    pub missing: Vec<String>,
+    positions: HashMap<String, usize>,
+}
+
+impl SubtreeContent {
+    /// Append in registration order. Calls for one subsystem are contiguous,
+    /// so only the last source can be a repeated direct inclusion.
+    pub fn include(&mut self, source: String, references: Option<Vec<String>>) {
+        let Some(references) = references else {
+            self.missing.push(source);
+            return;
+        };
+        for reference in references {
+            let position = self.positions.entry(reference.clone()).or_insert_with(|| {
+                self.targets.push((reference, Vec::new()));
+                self.targets.len() - 1
+            });
+            let sources = &mut self.targets[*position].1;
+            if sources.last() != Some(&source) {
+                sources.push(source.clone());
+            }
+        }
+    }
+}
+
 impl SubsystemTopology {
     pub fn dependency_paths(&self) -> &[PathBuf] {
         &self.dependency_paths

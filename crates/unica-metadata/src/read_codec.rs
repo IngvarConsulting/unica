@@ -237,6 +237,14 @@ pub trait MetadataReadCodec: Send + Sync {
         has_command_interface: bool,
     ) -> Result<(SubsystemInfoData, Vec<String>), String>;
 
+    /// Прямые включения и регистрации для обхода поддерева по адресу.
+    fn subsystem_content(
+        &self,
+        bytes: &[u8],
+        expected_name: &str,
+        at: &str,
+    ) -> Result<crate::subsystem_topology::DirectSubsystemContent, String>;
+
     /// Командный интерфейс подсистемы. `path` называет его в сообщениях.
     fn subsystem_command_interface(
         &self,
