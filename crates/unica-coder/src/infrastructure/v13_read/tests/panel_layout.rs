@@ -1,5 +1,6 @@
 use super::*;
 
+/// rule: INV.SOURCE.EXPLICIT-PANEL-TOPOLOGY
 #[test]
 fn configuration_exposes_explicit_panel_instances_and_definitions() {
     let fixture = RealReaderFixture::new();
@@ -171,4 +172,44 @@ fn deeply_nested_panel_groups_reach_public_view_without_a_depth_quota() {
     // The old writable summary cannot represent this topology; the complete
     // read does not pretend that flattening it would be a safe write input.
     assert!(data["props"].get("panels").is_none());
+}
+
+/// rule: INV.SOURCE.EXPLICIT-PANEL-TOPOLOGY
+#[test]
+fn panel_layout_keeps_repeated_placements_and_unresolved_references_together() {
+    let fixture = RealReaderFixture::new();
+    install_layout_fixture(&fixture);
+    let path = fixture.source.join("Ext/ClientApplicationInterface.xml");
+    let shared = "cbab57f2-a0f3-4f0a-89ea-4cb19570ab75";
+    let unknown = "cf162400-0000-4000-8000-000000000005";
+    let xml = fs::read_to_string(&path)
+        .unwrap()
+        .replacen("13322b22-3960-4d68-93a6-fe2dd7f28ca3", shared, 1)
+        .replacen("c933ac92-92cd-459d-81cc-e0c8a83ced99", unknown, 1);
+    write(&path, &xml);
+    let result = fixture
+        .view_service()
+        .view(ViewRequest::new("main:Configuration").unwrap());
+    assert!(result.ok, "{:?}", result.diagnostics);
+    let data = result.data.unwrap();
+    let layout = &data["props"]["panelLayout"];
+    assert_eq!(layout["state"], "limited");
+    let top = &layout["areas"][0]["items"];
+    assert_ne!(top[2]["id"], top[4]["id"]);
+    for index in [2, 4] {
+        assert_eq!(top[index]["definitionId"], shared);
+        assert_eq!(top[index]["resolved"], true);
+    }
+    let left = &layout["areas"][1]["items"][2];
+    assert_eq!(left["definitionId"], unknown);
+    assert_eq!(left["resolved"], false);
+    assert_eq!(layout["limits"].as_array().unwrap().len(), 1);
+    let expected: serde_json::Value = serde_json::from_str(&fixture_text(
+        "acceptance/workspace-panel-layout/expected-root-props.json",
+    ))
+    .unwrap();
+    assert_eq!(
+        layout["definitions"],
+        expected["panelLayout"]["definitions"]
+    );
 }

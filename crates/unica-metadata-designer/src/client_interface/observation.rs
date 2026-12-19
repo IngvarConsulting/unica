@@ -242,6 +242,7 @@ mod tests {
         assert_eq!(value["limits"].as_array().unwrap().len(), 1);
     }
 
+    /// rule: INV.SOURCE.EXPLICIT-PANEL-TOPOLOGY
     #[test]
     fn unsupported_profile_does_not_masquerade_as_an_empty_complete_layout() {
         for body in [
@@ -267,6 +268,7 @@ mod tests {
         }
     }
 
+    /// rule: INV.SOURCE.EXPLICIT-PANEL-TOPOLOGY
     #[test]
     fn malformed_documents_and_foreign_roots_remain_unreadable() {
         for xml in [
@@ -283,6 +285,7 @@ mod tests {
         );
     }
 
+    /// rule: INV.SOURCE.EXPLICIT-PANEL-TOPOLOGY
     #[test]
     fn duplicate_ids_and_duplicate_or_structured_uuid_are_explicitly_unsupported() {
         for body in [
@@ -306,6 +309,7 @@ mod tests {
         );
     }
 
+    /// rule: INV.SOURCE.EXPLICIT-PANEL-TOPOLOGY
     #[test]
     fn the_existing_writer_can_repeat_areas_without_losing_its_topology() {
         use super::super::{render_panels, Panel, PanelEntry, PanelLayout};
