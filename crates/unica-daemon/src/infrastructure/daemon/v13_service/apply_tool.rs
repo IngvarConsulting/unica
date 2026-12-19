@@ -262,15 +262,15 @@ impl CanonicalV13ReadService {
         if guarded {
             let args = request.ops()[0].args();
             let method = request.at().prefix(request.at().segments().len() - 1);
-            let parent =
-                QualifiedAddress::parse(args["control"]["from"].as_str().expect("checked address"))
-                    .expect("checked parent");
-            let proof = match self.control_snapshot(
-                invocation,
-                cancellation,
-                &method,
-                Some(parent.source_set()),
-            ) {
+            let Ok(view) = invocation.control_view(&method, &binding, &admission, cancellation)
+            else {
+                return error_result(
+                    Some(method.to_string()),
+                    RefusalCode::InvalidState,
+                    "control inputs unavailable",
+                );
+            };
+            let proof = match self.control_snapshot(&view, cancellation, &method) {
                 Ok(snapshot) => snapshot,
                 Err(error) => return *error,
             };

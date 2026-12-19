@@ -720,29 +720,49 @@ impl ActorBoundExecution {
         self.issue_read_source(&source, ProviderDeadline::no_deadline())
     }
 
-    pub(in crate::infrastructure::daemon) fn control_read_sources(
+    /// Reuse the normal ChangeControl view on the same actor. Its source
+    /// selection is narrowed to the two bindings already admitted for Apply.
+    pub(in crate::infrastructure::daemon) fn control_view(
         &self,
-        ext: &str,
-        parent: &str,
-    ) -> Result<Vec<ActorReadSourceCapability>, String> {
-        if !matches!(self.revision, ActorExecutionRevision::UnpublishedApply(_))
-            || self.relation_sources().is_none()
-        {
+        method: &QualifiedAddress,
+        binding: &ProviderRootBinding,
+        admission: &ApplyAdmission,
+        cancellation: &CancellationToken,
+    ) -> Result<Self, ExecutionBoundaryError> {
+        let ActorExecutionRevision::UnpublishedApply(confirmed) = &self.revision else {
             return Err("expected a control preview".into());
+        };
+        let dependencies = admission.read_dependency_sets();
+        let [(parent, SourceSetKind::Configuration)] = dependencies.as_slice() else {
+            return Err("expected one admitted control configuration".into());
+        };
+        if confirmed.load(std::sync::atomic::Ordering::Acquire)
+            || self.relation_sources().is_none()
+            || binding.source_kind() != SourceSetKind::Extension
+            || binding.source_set_name() != method.source_set()
+        {
+            return Err("expected an admitted extension method".into());
         }
-        self.invocation
+        let sources = self
+            .invocation
             .read_sources
             .iter()
-            .filter(|s| [ext, parent].contains(&s.binding.source_set_name()))
-            .map(|s| {
-                let source = ActorLogicalReadSourceLease {
-                    binding: s.binding.clone(),
-                    read_identity: uuid::Uuid::new_v4().to_string(),
-                    registration_cache: self.invocation.actor.source_artifacts(&s.binding)?,
-                };
-                self.issue_read_source(&source, ProviderDeadline::no_deadline())
-            })
-            .collect()
+            .filter(|s| [method.source_set(), *parent].contains(&s.binding.source_set_name()))
+            .cloned()
+            .collect::<Vec<_>>();
+        if sources.len() != 2 {
+            return Err("control sources unavailable".into());
+        }
+        let view = ActorBoundInvocation {
+            tool: unica_execution::invocation_store::ToolIdentity::View,
+            arguments: serde_json::Map::from_iter([(
+                "at".into(),
+                serde_json::Value::String(format!("{method}.ChangeControl")),
+            )]),
+            read_sources: sources.into(),
+            ..self.invocation.clone()
+        };
+        view.begin_execution(cancellation)
     }
 
     pub(in crate::infrastructure::daemon) fn apply_source_artifacts(

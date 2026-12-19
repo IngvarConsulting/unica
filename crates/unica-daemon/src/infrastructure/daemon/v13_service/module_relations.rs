@@ -72,7 +72,6 @@ impl CanonicalV13ReadService {
         invocation: &ActorBoundExecution,
         cancellation: &CancellationToken,
         method: &QualifiedAddress,
-        parent: Option<&str>,
     ) -> Result<Control, Box<DomainResult>> {
         let reject = || {
             Box::new(error_result(
@@ -82,12 +81,7 @@ impl CanonicalV13ReadService {
             ))
         };
         let map = invocation.relation_sources().ok_or_else(reject)?;
-        let capabilities = match parent {
-            None => invocation.read_sources().map_err(|_| reject())?,
-            Some(name) => invocation
-                .control_read_sources(method.source_set(), name)
-                .map_err(|_| reject())?,
-        };
+        let capabilities = invocation.read_sources().map_err(|_| reject())?;
         let readers = capabilities
             .iter()
             .filter_map(|s| s.logical_view_read_authority(cancellation).ok())

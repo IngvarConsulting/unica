@@ -194,7 +194,7 @@ impl CanonicalV13ReadService {
                 );
             }
             let owner = address.prefix(address.segments().len() - 1);
-            return match self.control_snapshot(invocation, cancellation, &owner, None) {
+            return match self.control_snapshot(invocation, cancellation, &owner) {
                 Ok(snapshot) => {
                     let mut result = DomainResult::success("controlled method compared");
                     result.at = Some(at.to_owned());
