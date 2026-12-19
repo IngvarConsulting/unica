@@ -88,6 +88,14 @@
               "subsystems": [
                 "main:Subsystem.СтандартныеПодсистемы"
               ]
+            },
+            {
+              "relation": "content",
+              "at": "main:CommonModule.ТолькоВложенный",
+              "kind": "CommonModule",
+              "subsystems": [
+                "main:Subsystem.СтандартныеПодсистемы.Subsystem.БазоваяФункциональность.Subsystem.Nested"
+              ]
             }
           ]
         }
@@ -116,6 +124,14 @@
               "kind": "CommonModule",
               "subsystems": [
                 "main:Subsystem.СтандартныеПодсистемы.Subsystem.БазоваяФункциональность",
+                "main:Subsystem.СтандартныеПодсистемы.Subsystem.БазоваяФункциональность.Subsystem.Nested"
+              ]
+            },
+            {
+              "relation": "content",
+              "at": "main:CommonModule.ТолькоВложенный",
+              "kind": "CommonModule",
+              "subsystems": [
                 "main:Subsystem.СтандартныеПодсистемы.Subsystem.БазоваяФункциональность.Subsystem.Nested"
               ]
             }
@@ -193,6 +209,14 @@
               "subsystems": [
                 "main:Subsystem.СтандартныеПодсистемы"
               ]
+            },
+            {
+              "relation": "content",
+              "at": "main:CommonModule.ТолькоВложенный",
+              "kind": "CommonModule",
+              "subsystems": [
+                "main:Subsystem.СтандартныеПодсистемы.Subsystem.БазоваяФункциональность.Subsystem.Nested"
+              ]
             }
           ]
         }
@@ -213,6 +237,14 @@
             {
               "relation": "content",
               "at": "main:CommonModule.ОбщегоНазначения",
+              "kind": "CommonModule",
+              "subsystems": [
+                "main:Subsystem.СтандартныеПодсистемы.Subsystem.БазоваяФункциональность.Subsystem.Nested"
+              ]
+            },
+            {
+              "relation": "content",
+              "at": "main:CommonModule.ТолькоВложенный",
               "kind": "CommonModule",
               "subsystems": [
                 "main:Subsystem.СтандартныеПодсистемы.Subsystem.БазоваяФункциональность.Subsystem.Nested"
@@ -241,6 +273,14 @@
               "subsystems": [
                 "main:Subsystem.СтандартныеПодсистемы.Subsystem.БазоваяФункциональность.Subsystem.Nested"
               ]
+            },
+            {
+              "relation": "content",
+              "at": "main:CommonModule.ТолькоВложенный",
+              "kind": "CommonModule",
+              "subsystems": [
+                "main:Subsystem.СтандартныеПодсистемы.Subsystem.БазоваяФункциональность.Subsystem.Nested"
+              ]
             }
           ]
         }
@@ -250,7 +290,7 @@
   "journey": {
     "client": "agent",
     "request": "Покажи общие модули в «Стандартных подсистемах» вместе с подчинёнными и укажи, куда каждый модуль входит напрямую.",
-    "outcome": "В поддереве два модуля. ОбщегоНазначения включён на трёх уровнях, ОбновлениеИнформационнойБазыБСП только в корне.",
+    "outcome": "В поддереве три модуля. ОбщегоНазначения включён на трёх уровнях, ОбновлениеИнформационнойБазыБСП только в корне, ТолькоВложенный только в Nested.",
     "last": 5
   }
 }

@@ -1351,9 +1351,9 @@ fn subsystem_content(address: &QualifiedAddress, payload: &Value) -> (Vec<Value>
     let mut content = Vec::new();
     let mut dangling = Vec::new();
     let mut add = |reference: &str, sources: Option<&Value>| {
-        let target = QualifiedAddress::parse(&format!("{}:{reference}", address.source_set()))
-            .ok()
-            .and_then(|at| Some((at.to_string(), at.segments().last()?.kind())));
+        let target =
+            unica_metadata::subsystem_topology::content_target(address.source_set(), reference)
+                .and_then(|at| Some((at.to_string(), at.segments().last()?.kind())));
         if let Some((at, kind)) = target {
             let mut row = json!({"relation": "content", "at": at, "kind": kind.as_str()});
             if let Some(sources) = sources {
@@ -1362,8 +1362,15 @@ fn subsystem_content(address: &QualifiedAddress, payload: &Value) -> (Vec<Value>
             content.push(row);
         } else {
             dangling.push(match sources {
-                Some(sources) => format!("{reference} ({sources})"),
-                None => reference.to_string(),
+                Some(Value::Array(sources)) => format!(
+                    "{reference} ({})",
+                    sources
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                _ => reference.to_string(),
             });
         }
     };

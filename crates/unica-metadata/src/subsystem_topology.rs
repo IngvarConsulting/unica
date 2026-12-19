@@ -2,7 +2,8 @@
 use crate::subsystem::{EffectiveSubsystemRole, SubsystemAddress};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use unica_address::source_target::MetadataAddress;
+use unica_address::address::{NodeKind, QualifiedAddress};
+use unica_address::source_target::{MetadataAddress, TargetKind};
 use uuid::Uuid;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubsystemTopology {
@@ -65,15 +66,38 @@ pub struct SubtreeContent {
     positions: HashMap<String, usize>,
 }
 
+/// Only an object can be a member. A collection, a module terminal and
+/// a structural branch can all be valid view addresses without being objects.
+pub fn content_target(source_set: &str, reference: &str) -> Option<QualifiedAddress> {
+    let at = QualifiedAddress::parse(&format!("{source_set}:{reference}")).ok()?;
+    let parts = at.segments();
+    if parts.is_empty() || parts.iter().any(|part| part.name().is_none()) {
+        return None;
+    }
+    if parts.iter().all(|part| part.kind() == NodeKind::Subsystem)
+        || MetadataAddress::parse_logical(&at.logical_path())
+            .is_ok_and(|object| object.target_kind() == TargetKind::MetadataObject)
+    {
+        Some(at)
+    } else {
+        None
+    }
+}
+
 impl SubtreeContent {
     /// Append in registration order. Calls for one subsystem are contiguous,
     /// so only the last source can be a repeated direct inclusion.
-    pub fn include(&mut self, source: String, references: Option<Vec<String>>) {
+    pub fn include(&mut self, source_set: &str, source: String, references: Option<Vec<String>>) {
         let Some(references) = references else {
             self.missing.push(source);
             return;
         };
         for reference in references {
+            // Merge kind aliases before counting and paging. Unaddressable
+            // values retain their original spelling for the diagnostic.
+            let reference = content_target(source_set, &reference)
+                .map(|target| target.logical_path())
+                .unwrap_or(reference);
             let position = self.positions.entry(reference.clone()).or_insert_with(|| {
                 self.targets.push((reference, Vec::new()));
                 self.targets.len() - 1

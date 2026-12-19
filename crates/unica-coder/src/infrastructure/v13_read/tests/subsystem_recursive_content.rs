@@ -121,6 +121,7 @@ fn subtree_content_ignores_unrelated_descriptors_and_refuses_a_broken_registered
     assert_eq!(root.diagnostics[0]["detailCode"], "source_unreadable");
 }
 
+/// rule: INV.SOURCE.SUBSYSTEM-REGISTRATION
 #[test]
 fn uncached_subsystem_routes_keep_registered_owner_proof() {
     let fixture = RealReaderFixture::new();
@@ -147,10 +148,17 @@ fn uncached_subsystem_routes_keep_registered_owner_proof() {
     }
 }
 
+/// rule: INV.SOURCE.RELATIONS-ANSWER-IN-ONE-BRANCH
+/// rule: CTR.WIRE.PROVIDER-INDEPENDENT-SURFACE
 #[test]
 fn unreadable_descendants_keep_plain_properties_without_a_false_composition_count() {
     for own_content in [&[][..], &["Catalog.Items"][..]] {
-        for (nested, broken) in [(false, ""), (false, "not XML"), (true, "not XML")] {
+        for (nested, broken) in [
+            (false, ""),
+            (true, ""),
+            (false, "not XML"),
+            (true, "not XML"),
+        ] {
             let fixture = RealReaderFixture::new();
             write(
                 &fixture.source.join("Subsystems/Sales.xml"),
@@ -199,6 +207,11 @@ fn unreadable_descendants_keep_plain_properties_without_a_false_composition_coun
                 .any(|limit| limit.as_str().unwrap().contains(&relation)));
             let result = service.view(ViewRequest::new(&relation).unwrap());
             assert!(!result.ok);
+            let details = format!("{} {:?}", data["limits"], result.diagnostics);
+            assert!(
+                !details.contains("Subsystems/") && !details.contains(".xml"),
+                "{details}"
+            );
             assert_eq!(result.diagnostics[0]["detailCode"], "source_unreadable");
         }
     }
@@ -251,5 +264,51 @@ fn missing_content_keeps_known_links_and_is_distinct_from_an_empty_container() {
             rows[1]["subsystems"],
             json!(["main:Subsystem.Sales.Subsystem.Orders.Subsystem.Returns"])
         );
+    }
+}
+
+/// rule: INV.SOURCE.RELATIONS-ANSWER-IN-ONE-BRANCH
+/// rule: INV.SOURCE.SUBSYSTEM-REGISTRATION
+#[test]
+fn subsystem_content_merges_aliases_and_excludes_collections_and_branches() {
+    let fixture = RealReaderFixture::new();
+    write(
+        &fixture.source.join("Subsystems/Sales.xml"),
+        &subsystem_descriptor("Sales", &["Catalog.Items"], &["Orders"]),
+    );
+    write(
+        &fixture
+            .source
+            .join("Subsystems/Sales/Subsystems/Orders.xml"),
+        &subsystem_descriptor(
+            "Orders",
+            &[
+                "Справочник.Items",
+                "Catalog",
+                "Catalog.Items.Relation",
+                "Catalog.Items.ManagerModule",
+            ],
+            &[],
+        ),
+    );
+    let service = fixture.view_service();
+    let result = service.view(ViewRequest::new("main:Subsystem.Sales.Relation").unwrap());
+    let rows = view_items(&result);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["at"], "main:Catalog.Items");
+    assert_eq!(
+        rows[0]["subsystems"],
+        json!([
+            "main:Subsystem.Sales",
+            "main:Subsystem.Sales.Subsystem.Orders"
+        ])
+    );
+    let limits = result.data.unwrap()["limits"].to_string();
+    for reference in [
+        "Catalog.Items.Relation",
+        "Catalog.Items.ManagerModule",
+        "main:Subsystem.Sales.Subsystem.Orders",
+    ] {
+        assert!(limits.contains(reference), "{limits}");
     }
 }

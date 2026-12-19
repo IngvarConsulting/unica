@@ -124,7 +124,18 @@ impl ProviderReadAuthority {
             }
             let bytes = match initial {
                 Some(bytes) => bytes,
-                None => self.read_relative_with_checkpoint(&path, checkpoint)?,
+                None => self
+                    .read_relative_with_checkpoint(&path, checkpoint)
+                    .map_err(|error| {
+                        if error.detail() == Some(RefusalDetail::SourceUnreadable) {
+                            ViewError::detailed(
+                                RefusalDetail::SourceUnreadable,
+                                format!("Не удалось прочитать зарегистрированную подсистему {at}."),
+                            )
+                        } else {
+                            error
+                        }
+                    })?,
             };
             let name = at.rsplit('.').next().expect("subsystem name");
             let facts = codec
@@ -138,7 +149,7 @@ impl ProviderReadAuthority {
                     None,
                 ));
             }
-            result.include(at, facts.references);
+            result.include(owner.source_set(), at, facts.references);
         }
         Ok(result)
     }

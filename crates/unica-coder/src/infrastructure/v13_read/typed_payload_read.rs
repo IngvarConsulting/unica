@@ -350,7 +350,7 @@ impl<'a> LogicalViewReadAuthority<'a> {
                     }
                     // Признак корня неизвестен — это предел узла, а не «не корень».
                     Err(error) if error.detail() == Some(RefusalDetail::SourceUnreadable) => {
-                        let limit = format!("libraryRoot не прочитано: {error}");
+                        let limit = "Признак libraryRoot неизвестен. Не удалось прочитать дерево подсистем.";
                         match payload
                             .get_mut("propertyLimits")
                             .and_then(Value::as_array_mut)
