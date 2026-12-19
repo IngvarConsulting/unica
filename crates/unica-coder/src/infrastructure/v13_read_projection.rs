@@ -1350,12 +1350,10 @@ fn project_subsystem(
 fn subsystem_content(address: &QualifiedAddress, payload: &Value) -> (Vec<Value>, Vec<String>) {
     let mut content = Vec::new();
     let mut dangling = Vec::new();
-    let mut add = |reference: &str, sources: Option<&Value>| {
-        let target =
-            unica_metadata::subsystem_topology::content_target(address.source_set(), reference)
-                .and_then(|at| Some((at.to_string(), at.segments().last()?.kind())));
-        if let Some((at, kind)) = target {
-            let mut row = json!({"relation": "content", "at": at, "kind": kind.as_str()});
+    let mut add = |reference: &str, kind: Option<&str>, sources: Option<&Value>| {
+        if let Some(kind) = kind {
+            let at = format!("{}:{reference}", address.source_set());
+            let mut row = json!({"relation": "content", "at": at, "kind": kind});
             if let Some(sources) = sources {
                 row["subsystems"] = sources.clone();
             }
@@ -1376,8 +1374,8 @@ fn subsystem_content(address: &QualifiedAddress, payload: &Value) -> (Vec<Value>
     };
     if let Some(subtree) = payload.get("subtreeContent") {
         for entry in subtree.as_array().into_iter().flatten() {
-            if let Some(reference) = entry[0].as_str() {
-                add(reference, Some(&entry[1]));
+            if let Some(reference) = entry["reference"].as_str() {
+                add(reference, entry["kind"].as_str(), entry.get("subsystems"));
             }
         }
     } else {
@@ -1388,7 +1386,13 @@ fn subsystem_content(address: &QualifiedAddress, payload: &Value) -> (Vec<Value>
             .flatten()
             .filter_map(Value::as_str)
         {
-            add(reference, None);
+            match unica_metadata::subsystem_topology::content_target(
+                address.source_set(),
+                reference,
+            ) {
+                Some((path, kind)) => add(&path, Some(kind), None),
+                None => add(reference, None, None),
+            }
         }
     }
     let mut limits = content_limits(&dangling);
