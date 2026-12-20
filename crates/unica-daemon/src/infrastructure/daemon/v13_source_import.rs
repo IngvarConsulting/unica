@@ -3257,7 +3257,13 @@ pub(super) mod tests {
                 "{result:?}"
             );
             if planned {
-                assert!(result.summary.contains("ext-sales"));
+                assert!(
+                    result
+                        .summary
+                        .contains("For ext-sales the runner plans to apply"),
+                    "{result:?}"
+                );
+                assert!(!result.summary.contains("main"), "{result:?}");
             }
             assert!(!format!("{result:?}").contains("private:"));
         }
