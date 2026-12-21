@@ -165,14 +165,15 @@ impl CanonicalV13ReadService {
         {
             if property.is_some()
                 || operation.is_some()
+                || (request.cursor().is_some() && arguments.contains_key("drafts"))
                 || arguments
                     .keys()
-                    .any(|k| !matches!(k.as_str(), "at" | "limit" | "cursor"))
+                    .any(|k| !matches!(k.as_str(), "at" | "limit" | "cursor" | "drafts"))
             {
                 return error_result(
                     Some(at.into()),
                     RefusalCode::BadValue,
-                    "Relations accepts at, limit and cursor",
+                    "Relations accepts at, limit and either drafts or cursor",
                 );
             }
             return self.module_relations(invocation, cancellation, address, request);

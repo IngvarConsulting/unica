@@ -96,6 +96,7 @@ pub fn read(
         complete: true,
         items: BTreeMap::new(),
         inputs: Some(Inputs::default()),
+        drafts: BTreeMap::new(),
     };
     ev.observe(method.to_string());
     if let Some(stamp) = map.declaration_revision {

@@ -28,6 +28,7 @@ struct Evidence {
     complete: bool,
     items: BTreeMap<Vec<String>, Value>,
     inputs: Option<control::Inputs>,
+    drafts: BTreeMap<String, Module>,
 }
 
 impl Evidence {
@@ -128,6 +129,9 @@ impl<'s, 'a> Source<'s, 'a> {
     }
 
     fn module(&self, at: &QualifiedAddress, evidence: &mut Evidence) -> Result<Module, ViewError> {
+        if let Some(module) = evidence.drafts.get(&at.to_string()) {
+            return Ok(module.clone());
+        }
         let reader = self.reader;
         let snapshot = reader.snapshot(at)?;
         let cap = reader
@@ -158,6 +162,7 @@ impl<'s, 'a> Source<'s, 'a> {
     }
 }
 
+#[derive(Clone)]
 struct Module {
     at: QualifiedAddress,
     projection: Arc<ModuleProjectionSet>,
@@ -259,8 +264,73 @@ fn parents<'s>(map: &'s ProjectSourceMap, extension: &str) -> (Vec<&'s str>, boo
     (parents, explicit.is_some())
 }
 
+pub struct Draft<'a> {
+    pub at: QualifiedAddress,
+    pub if_rev: &'a str,
+    pub text: &'a str,
+}
+
+fn prepare_drafts(
+    drafts: BTreeMap<String, Draft<'_>>,
+    sources: &Sources<'_, '_>,
+    evidence: &mut Evidence,
+) -> Result<(), ViewError> {
+    // Check even unreferenced modules up front. Optional links may turn a
+    // lookup failure into partial coverage, but never a failed precondition.
+    let mut checked = Vec::new();
+    for (key, draft) in drafts {
+        let reader = sources
+            .get(draft.at.source_set())
+            .ok_or_else(|| {
+                ViewError::detailed(RefusalDetail::ProviderAbsent, "draft source unavailable")
+            })?
+            .reader;
+        let snapshot = reader.snapshot(&draft.at)?;
+        let cap = reader
+            .profile
+            .module_capability(&draft.at)
+            .ok_or_else(|| invalid("expected a module address"))?;
+        reader.verify_module_owner(&draft.at, cap, &snapshot)?;
+        let address = module_source_address(&draft.at, cap)?;
+        let saved = reader.read.module_source(&address)?;
+        if module_text_revision(saved.as_deref().unwrap_or_default().as_bytes()) != draft.if_rev {
+            return Err(ViewError::new(
+                RefusalCode::StaleRevision,
+                "draft requires the current saved module Body revision",
+            ));
+        }
+        checked.push((key, draft, reader, cap, snapshot));
+    }
+    for (key, draft, reader, cap, snapshot) in checked {
+        reader.read_checkpoint()?;
+        let projection =
+            reader.project_module_text(&draft.at, cap, &snapshot, Some(draft.text), |_| {
+                // The saved Body is not the failing text and cannot diagnose it.
+                reader
+                    .read_checkpoint()
+                    .err()
+                    .unwrap_or_else(|| invalid("cannot resolve the structure of the draft module"))
+            })?;
+        let rev = module_text_revision(draft.text.as_bytes());
+        evidence.observe(b"Relations.draft");
+        evidence.observe(&key);
+        evidence.observe(draft.if_rev);
+        evidence.observe(&rev);
+        evidence.drafts.insert(
+            key,
+            Module {
+                at: draft.at,
+                projection,
+                rev,
+            },
+        );
+    }
+    Ok(())
+}
+
 pub fn collect(
     owner: &QualifiedAddress,
+    drafts: BTreeMap<String, Draft<'_>>,
     readers: &[LogicalViewReadAuthority<'_>],
     map: &ProjectSourceMap,
 ) -> Result<Relations, ViewError> {
@@ -286,6 +356,7 @@ pub fn collect(
         complete: true,
         items: BTreeMap::new(),
         inputs: None,
+        drafts: BTreeMap::new(),
     };
     evidence.observe(owner.to_string());
     if let Some(stamp) = map.declaration_revision {
@@ -318,6 +389,7 @@ pub fn collect(
     let source = sources
         .get(owner.source_set())
         .ok_or_else(|| invalid("Relations requires a configuration or extension"))?;
+    prepare_drafts(drafts, &sources, &mut evidence)?;
     let current = source.module(&module_at, &mut evidence)?;
     if let Some(at) = &selected {
         match current.unique(last.name().unwrap_or_default()) {
