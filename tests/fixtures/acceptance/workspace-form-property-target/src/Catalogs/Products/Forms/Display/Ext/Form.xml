@@ -1,0 +1,9 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:vendor="urn:vendor" version="2.20">
+	<vendor:AutoTitle>true</vendor:AutoTitle>
+	<Width>30</Width>
+	<Width>45</Width>
+	<Height>10</Height>
+	<AutoCommandBar name="FormCommandBar" id="-1"/>
+	<ChildItems/>
+</Form>

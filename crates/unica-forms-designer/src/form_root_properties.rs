@@ -21,7 +21,9 @@ pub fn set_root_properties(
     values: &Map<String, Value>,
     lang: FormTextMode<'_>,
 ) -> Result<(), String> {
-    let main_attribute = main_attribute_type(xml_text)?;
+    let document = parse(xml_text)?;
+    let root = document.root_element();
+    let main_attribute = main_attribute_type(root);
     let mut planned = Vec::with_capacity(values.len());
     for (name, value) in values {
         let edit = if name == TITLE {
@@ -44,8 +46,19 @@ pub fn set_root_properties(
                 vec![format!("<{name}>{text}</{name}>")]
             })
         };
+        // Check all targets against the original form, including resets and Title edits.
+        let mut matches = children(root, name);
+        if let Some(property) = matches.next() {
+            if matches.next().is_some() {
+                return Err(format!("form property `{name}` is duplicated"));
+            }
+            if property.tag_name().namespace() != Some(crate::root::FORM_LOGFORM_NS) {
+                return Err(format!("form property `{name}` has a foreign namespace"));
+            }
+        }
         planned.push((name.as_str(), edit));
     }
+    drop(document);
     for (name, edit) in planned {
         match edit {
             RootEdit::Lines(lines) => replace_root_lines(xml_text, name, &lines)?,
@@ -239,9 +252,8 @@ fn property_text(property: &RootProperty, value: &Value) -> Result<String, Strin
 }
 
 /// Тип основного реквизита формы без префикса `cfg:`.
-fn main_attribute_type(xml_text: &str) -> Result<Option<String>, String> {
-    let document = parse(xml_text)?;
-    let main = children(document.root_element(), "Attributes")
+fn main_attribute_type(root: Node<'_, '_>) -> Option<String> {
+    children(root, "Attributes")
         .flat_map(|attributes| children(attributes, "Attribute"))
         .find(|attribute| {
             children(*attribute, "MainAttribute")
@@ -254,8 +266,7 @@ fn main_attribute_type(xml_text: &str) -> Result<Option<String>, String> {
                 .find(|node| node.tag_name().name() == "Type")
         })
         .and_then(|node| node.text())
-        .map(|text| text.trim().trim_start_matches("cfg:").to_string());
-    Ok(main)
+        .map(|text| text.trim().trim_start_matches("cfg:").to_string())
 }
 
 /// Место корневого элемента среди свойств: `Title`, таблица свойств с
@@ -384,4 +395,65 @@ fn children<'a, 'input: 'a, 'n: 'a>(
 ) -> impl Iterator<Item = Node<'a, 'input>> + 'a {
     node.children()
         .filter(move |child| child.is_element() && child.tag_name().name() == name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn form(properties: &str) -> String {
+        format!(
+            r#"<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:other="urn:other" version="2.20">
+{properties}
+    <AutoCommandBar name="FormCommandBar" id="-1"/>
+</Form>"#
+        )
+    }
+
+    // rule: INV.SOURCE.MUTATION-PREVIEW-VALIDATION
+    #[test]
+    fn ambiguous_target_rejects_the_whole_edit_before_replacing_any_line() {
+        for (properties, values) in [
+            (
+                "<Width>10</Width>\n<Width>20</Width>",
+                json!({"Height": 25, "Width": 0}),
+            ),
+            ("<other:Width>10</other:Width>", json!({"Width": 60})),
+            ("<other:Width/>\n<Width>20</Width>", json!({"Width": 60})),
+            ("<Width>20</Width>\n<other:Width/>", json!({"Width": 60})),
+            ("<Title/>\n<Title/>", json!({"Title": ""})),
+            ("<other:Title/>", json!({"Title": "ru = 'Заголовок'"})),
+        ] {
+            let original = form(properties);
+            let mut xml = original.clone();
+            let result = set_root_properties(
+                &mut xml,
+                values.as_object().unwrap(),
+                FormTextMode::NStr(Some("ru")),
+            );
+            assert!(result.is_err(), "{properties}: {xml}");
+            assert_eq!(xml, original);
+        }
+    }
+
+    #[test]
+    fn unambiguous_target_uses_namespace_uri_and_preserves_neighbors() {
+        let original = form(concat!(
+            "<other:Height>40</other:Height>\r\n",
+            "<f:Width xmlns:f=\"http://v8.1c.ru/8.3/xcf/logform\">10</f:Width>\r\n",
+            "<Height>50</Height>"
+        ));
+        let mut xml = original.clone();
+        set_root_properties(
+            &mut xml,
+            json!({"Width": 0}).as_object().unwrap(),
+            FormTextMode::NStr(None),
+        )
+        .unwrap();
+        assert_eq!(
+            xml,
+            form("<other:Height>40</other:Height>\r\n<Height>50</Height>")
+        );
+    }
 }
