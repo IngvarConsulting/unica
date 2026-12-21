@@ -443,11 +443,42 @@ fn find_hooks(
     if from_extension && !has_hook {
         return Ok(());
     }
-    let root = &current.at.segments()[0];
+    visit_counterparts(
+        sources,
+        map,
+        source,
+        &current.at,
+        evidence,
+        |other, address, evidence| {
+            let Ok(module) = other.module(&address, evidence) else {
+                evidence.complete = false;
+                return;
+            };
+            if from_extension {
+                hooks(&module, current, selected, evidence)
+            } else {
+                hooks(current, &module, selected, evidence)
+            }
+        },
+    )
+}
+
+// Resolve the adopted owner independently of the method list. A manual
+// draft may remove the last hook or contain a temporarily broken directive.
+fn visit_counterparts(
+    sources: &Sources<'_, '_>,
+    map: &ProjectSourceMap,
+    source: &Source<'_, '_>,
+    current: &QualifiedAddress,
+    evidence: &mut Evidence,
+    mut visit: impl FnMut(&Source<'_, '_>, QualifiedAddress, &mut Evidence),
+) -> Result<(), ViewError> {
+    let from_extension = source.kind() == SourceSetKind::Extension;
+    let root = &current.segments()[0];
     let kind = root.kind().as_str();
-    let path = current.at.logical_path();
+    let path = current.logical_path();
     let rest = path
-        .strip_prefix(&current.at.prefix(1).logical_path())
+        .strip_prefix(&current.prefix(1).logical_path())
         .unwrap_or_default();
     for ext in sources
         .values()
@@ -489,7 +520,7 @@ fn find_hooks(
                 }
             }
             if ext_owners.is_empty() {
-                if from_extension && has_hook {
+                if from_extension {
                     evidence.complete = false;
                 }
                 continue;
@@ -533,8 +564,8 @@ fn find_hooks(
                 let main_path = format!("{kind}.{parent}{rest}");
                 let ext_path = format!("{kind}.{name}{rest}");
                 // A nested form or command has its own identity. Prove it too.
-                if current.at.segments().len() > 2 {
-                    let child = &current.at.segments()[1];
+                if current.segments().len() > 2 {
+                    let child = &current.segments()[1];
                     let Some(child_name) = child.name() else {
                         evidence.complete = false;
                         continue;
@@ -587,15 +618,7 @@ fn find_hooks(
                 evidence.complete = false;
                 continue;
             };
-            let Ok(module) = other.module(&address, evidence) else {
-                evidence.complete = false;
-                continue;
-            };
-            if from_extension {
-                hooks(&module, current, selected, evidence)
-            } else {
-                hooks(current, &module, selected, evidence)
-            }
+            visit(other, address, evidence);
         }
     }
     Ok(())

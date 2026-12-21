@@ -29,6 +29,8 @@ pub(crate) struct InvocationRequest {
     workspace_hint: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     workspace_origin: Option<unica_bootstrap::WorkspaceOrigin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) response_budget_bytes: Option<usize>,
     response_budget_ms: u64,
 }
 
@@ -60,6 +62,7 @@ impl InvocationRequest {
             arguments,
             workspace_hint: workspace_hint.into(),
             workspace_origin: None,
+            response_budget_bytes: None,
             response_budget_ms,
         };
         request.validate()?;
@@ -120,6 +123,7 @@ impl InvocationRequest {
             arguments,
             workspace_hint: self.workspace_hint.clone(),
             workspace_origin: self.workspace_origin.clone(),
+            response_budget_bytes: self.response_budget_bytes,
             response_budget_ms: self.response_budget_ms,
         }
     }

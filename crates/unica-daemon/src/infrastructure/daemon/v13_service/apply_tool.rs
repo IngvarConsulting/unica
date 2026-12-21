@@ -115,43 +115,40 @@ impl CanonicalV13ReadService {
             .ops()
             .iter()
             .any(|op| op.name() == "code.replace" && op.args().contains_key("control"));
+        let manual = guarded
+            && matches!(request.at().segments(),[..,m,b] if b.kind()==NodeKind::Body && m.kind()!=NodeKind::Method)
+            && unica_address::module_routes::module_route(
+                &request.at().prefix(request.at().segments().len() - 1),
+            )
+            .is_some();
         if guarded {
             let op = &request.ops()[0];
             let args = op.args();
-            let valid = args
-                .get("control")
-                .and_then(Value::as_object)
-                .is_some_and(|c| {
-                    c.keys().all(|k| {
-                        matches!(
-                            k.as_str(),
-                            "from" | "ifBaseRev" | "ifControlRev" | "resolve"
-                        )
-                    }) && c.get("resolve").is_none_or(Value::is_boolean)
-                        && c.get("from")
-                            .and_then(Value::as_str)
-                            .is_some_and(|s| QualifiedAddress::parse(s).is_ok())
-                        && [c.get("ifBaseRev"), c.get("ifControlRev"), args.get("ifRev")]
-                            .iter()
-                            .all(|v| {
-                                v.and_then(Value::as_str).is_some_and(|s| {
-                                    s.len() == 64
-                                        && s.bytes().all(|b| {
-                                            b.is_ascii_hexdigit() && !b.is_ascii_uppercase()
-                                        })
-                                })
-                            })
-                });
+            let revision = |v: Option<&Value>| {
+                v.and_then(Value::as_str).is_some_and(|s| {
+                    s.len() == 64
+                        && s.bytes()
+                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                })
+            };
+            let valid=args.get("control").and_then(Value::as_object).is_some_and(|c|{
+                if !revision(c.get("ifControlRev")) || !revision(args.get("ifRev")) {return false}
+                if manual {return c.len()==1;}
+                matches!(op.at().segments(),[..,m,b] if b.kind()==NodeKind::Body && m.kind()==NodeKind::Method && m.name().is_some())
+                    && c.keys().all(|k|matches!(k.as_str(),"from"|"ifBaseRev"|"ifControlRev"|"resolve"))
+                    && c.get("resolve").is_none_or(Value::is_boolean)
+                    && c.get("from").and_then(Value::as_str).is_some_and(|s|QualifiedAddress::parse(s).is_ok())
+                    && revision(c.get("ifBaseRev"))
+            });
             if request.ops().len() != 1
                 || op.at() != request.at()
-                || !matches!(op.at().segments(),[..,m,b] if b.kind()==NodeKind::Body && m.kind()==NodeKind::Method && m.name().is_some())
                 || !valid
                 || !args.get("text").is_some_and(Value::is_string)
                 || args
                     .keys()
                     .any(|k| !matches!(k.as_str(), "at" | "ifRev" | "control" | "text"))
             {
-                return error_result(Some("ops[0].args.control".into()),RefusalCode::BadValue,"control needs one extension Method.Body, a clean text, the base address and all three revisions");
+                return error_result(Some("ops[0].args.control".into()),RefusalCode::BadValue,"control requires one extension Body replacement with its matching revision fields");
             }
         }
         let creation = match request.source_creation() {
@@ -270,13 +267,84 @@ impl CanonicalV13ReadService {
                     "control inputs unavailable",
                 );
             };
-            let proof = match self.control_snapshot(&view, cancellation, &method) {
-                Ok(snapshot) => snapshot,
-                Err(error) => return *error,
-            };
-            let prepared = match proof.prepare(args) {
-                Ok(value) => value,
-                Err(error) => return apply_plan_error_result(&error),
+            let (proof, prepared) = if manual {
+                let text = args["text"].as_str().unwrap();
+                if text.starts_with('\u{feff}') || text.replace("\r\n", "").contains('\r') {
+                    return error_result(
+                        Some("ops[0].args.text".into()),
+                        RefusalCode::BadValue,
+                        "send the full Body without BOM and use LF or CRLF",
+                    );
+                }
+                let draft = crate::infrastructure::v13_read::module_relations::Draft {
+                    at: method.clone(),
+                    if_rev: args["ifRev"].as_str().unwrap(),
+                    text,
+                };
+                let doc = match self.control_document(
+                    &view,
+                    cancellation,
+                    &method,
+                    None,
+                    [(method.to_string(), draft)].into(),
+                ) {
+                    Ok(doc) => doc,
+                    Err(error)
+                        if error
+                            .diagnostics
+                            .first()
+                            .is_some_and(|d| d["code"] == "stale_revision") =>
+                    {
+                        return error_result(
+                            Some("ops[0].args.ifRev".into()),
+                            RefusalCode::Conflict,
+                            "the extension text changed",
+                        );
+                    }
+                    Err(error) => return *error,
+                };
+                if doc.rev != args["control"]["ifControlRev"] {
+                    return error_result(
+                        Some("ops[0].args.control.ifControlRev".into()),
+                        RefusalCode::StaleRevision,
+                        "control inputs changed, read module ChangeControl again",
+                    );
+                }
+                if doc.props["complete"] != true {
+                    if let Err(error) = unica_bsl::change_control::validate_module(text) {
+                        return apply_plan_error_result(&error);
+                    }
+                    return error_result(
+                        Some("ops[0].args.text".into()),
+                        RefusalCode::BadValue,
+                        "resolve the control problems before saving",
+                    );
+                }
+                let Some(binding) = doc.binding else {
+                    return error_result(
+                        Some("ops[0].args.control".into()),
+                        RefusalCode::InvalidState,
+                        "missing control binding",
+                    );
+                };
+                (
+                    binding,
+                    unica_bsl::change_control::Prepared {
+                        body: String::new(),
+                        text: String::new(),
+                        module: text.to_owned(),
+                    },
+                )
+            } else {
+                let proof = match self.control_snapshot(&view, cancellation, &method) {
+                    Ok(snapshot) => snapshot,
+                    Err(error) => return *error,
+                };
+                let prepared = match proof.prepare(args) {
+                    Ok(value) => value,
+                    Err(error) => return apply_plan_error_result(&error),
+                };
+                (proof.binding, prepared)
             };
             // Preserve bytes and line endings outside the method. A genuinely
             // empty replacement has no BSL statements to send as a Method.Body.
@@ -652,7 +720,7 @@ impl CanonicalV13ReadService {
         result.rev = Some(publication.rev().to_string());
         match invocation.save_prepared_apply(prepared, result.clone()) {
             Ok(token) => {
-                if let Some((_, prepared)) = controlled {
+                if let Some((_, prepared)) = controlled.filter(|_| !manual) {
                     result.data.as_mut().expect("plan data")["control"] =
                         json!({"body":prepared.body,"text":prepared.text});
                 }

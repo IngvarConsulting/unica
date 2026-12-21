@@ -248,7 +248,7 @@ class ToolSurfaceLedgerTests(unittest.TestCase):
         """rule: CTR.WIRE.PROVIDER-INDEPENDENT-SURFACE"""
         tools = {tool["name"]: tool for tool in self.tools}
         expected_properties = {
-            "unica.view": {"at", "limit", "cursor", "offset", "from", "drafts"},
+            "unica.view": {"at", "limit", "cursor", "offset", "from", "drafts", "edit"},
             "unica.apply": {"at", "ops", "executionToken"},
             # Единственный инструмент, которому путь на входе разрешён:
             # аварийный мост затем и заведён, чтобы путь не просачивался
@@ -272,6 +272,12 @@ class ToolSurfaceLedgerTests(unittest.TestCase):
                 self.assertEqual(schema["type"], "object")
                 self.assertFalse(schema["additionalProperties"])
                 self.assertEqual(set(schema["properties"]), properties)
+        edit = tools["unica.view"]["inputSchema"]["properties"]["edit"]
+        self.assertFalse(edit["additionalProperties"])
+        self.assertEqual(set(edit["required"]), {"ifControlRev", "text"})
+        self.assertEqual(set(edit["properties"]), set(edit["required"]))
+        for field in edit["properties"].values():
+            self.assertEqual(field["type"], "string")
         # Check every registered tool, including future tools and nested
         # properties declared by the schema. Free-form operation arguments
         # and the meaning of their values require operation-specific checks.

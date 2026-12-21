@@ -105,6 +105,7 @@ pub(crate) struct ActorBoundInvocation {
     tool: unica_execution::invocation_store::ToolIdentity,
     arguments: serde_json::Map<String, serde_json::Value>,
     response_deadline: InvocationResponseDeadline,
+    response_budget_bytes: Option<usize>,
     actor: Arc<WorkspaceActor>,
     source_creation_receipt: Option<unica_workspace::actor::SavedSourceCreationReceipt>,
     provider_root: ProviderRootBinding,
@@ -282,7 +283,7 @@ enum ActorLogicalReadRoute {
 impl ActorBoundInvocation {
     fn draft_rejection(&self) -> Option<DomainResult> {
         if self.tool != unica_execution::invocation_store::ToolIdentity::View
-            || !self.arguments.contains_key("drafts")
+            || (!self.arguments.contains_key("drafts") && !self.arguments.contains_key("edit"))
         {
             return None;
         }
@@ -573,13 +574,6 @@ fn valid_relations_owner(at: &QualifiedAddress) -> bool {
     if at.line_range().is_some() || last.name().is_some() {
         return false;
     }
-    if last.kind() == unica_address::address::NodeKind::ChangeControl
-        && !owner.last().is_some_and(|s| {
-            s.kind() == unica_address::address::NodeKind::Method && s.name().is_some()
-        })
-    {
-        return false;
-    }
     let length = match owner.last() {
         Some(segment)
             if segment.kind() == unica_address::address::NodeKind::Method
@@ -639,6 +633,12 @@ enum ActorExecutionRevision {
 }
 
 impl ActorBoundExecution {
+    pub(in crate::infrastructure::daemon) fn control_response_bytes(&self) -> usize {
+        self.invocation
+            .response_budget_bytes
+            .unwrap_or(unica_bootstrap::DEFAULT_RESPONSE_BUDGET)
+    }
+
     /// How long the caller still waits for a direct answer.
     pub(in crate::infrastructure::daemon) fn remaining_response_budget(
         &self,
@@ -928,19 +928,29 @@ impl ActorBoundExecution {
             .filter(|op| op.name() == "code.replace")
         {
             if let Some(control) = op.args().get("control") {
-                let parent = control
-                    .get("from")
-                    .and_then(serde_json::Value::as_str)
-                    .and_then(|s| QualifiedAddress::parse(s).ok())
-                    .ok_or_else(|| {
-                        ApplyAdmissionError::InvalidState("missing control target".into())
-                    })?;
+                let parent = if let Some(from) = control.get("from") {
+                    from.as_str()
+                        .and_then(|s| QualifiedAddress::parse(s).ok())
+                        .map(|a| a.source_set().to_owned())
+                } else {
+                    self.relation_sources()
+                        .and_then(|map| {
+                            crate::infrastructure::v13_read::module_relations::control::parent_set(
+                                map,
+                                binding.source_set_name(),
+                            )
+                        })
+                        .map(str::to_owned)
+                }
+                .ok_or_else(|| {
+                    ApplyAdmissionError::InvalidState("missing control target".into())
+                })?;
                 let dependency = self
                     .invocation
                     .read_sources
                     .iter()
                     .find(|s| {
-                        s.binding.source_set_name() == parent.source_set()
+                        s.binding.source_set_name() == parent
                             && s.binding.source_kind() == SourceSetKind::Configuration
                     })
                     .ok_or_else(|| {
@@ -1891,6 +1901,7 @@ fn bind_workspace_invocation_controlled(
         tool: request.tool(),
         arguments: request.arguments().clone(),
         response_deadline,
+        response_budget_bytes: request.response_budget_bytes,
         actor: admitted.actor,
         source_creation_receipt,
         provider_root,

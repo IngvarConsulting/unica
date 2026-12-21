@@ -444,17 +444,23 @@ pub fn catalog_for(release: SurfaceRelease) -> Option<V13Catalog> {
                     description: "Inspect the workspace with no arguments, or read one logical 1C node by address. Collection pages report data.offset and data.total. Root metadata collections keep Configuration.xml registration order. For example, main:Catalog lists catalogs. Each row gives its address (at), kind and name (title). props.synonym is the optional localized name; props.children counts explicitly declared children of all kinds. Zero means none declared; a missing count is unknown. Open the row's at, then the Form branch's returned at to list its forms. For a clipped synonym, follow the address in limits. offset and from start a fresh question; cursor continues its immutable snapshot.",
                     input_schema: schema(
                         json!({
-                            "at": logical_address_with("Qualified logical address: <sourceSet>:<Kind>[.<Name>...]. A source set candidate address returned by resolve reads its kind and paged inventory. A node answer lists its operations in can; append .Can.<op> for one operation's argument contract. Omit for the workspace."),
+                            "at": logical_address_with("<sourceSet>:<Kind>[.<Name>...]. Omit for workspace. A resolve source set candidate gives its kind and paged inventory. Pick an operation from can and append .Can.<op> for its arguments."),
                             // No schema `default` (#1210): form clients send it, and
                             // limit without at is refused.
                             "limit": {"type": "integer", "minimum": 1, "maximum": 50,
-                                "description": "Maximum child items per addressed view page, from 1 to 50; valid only with at. Omit for 20. Root metadata object lists target 8 KiB per page; other collections target 64 KiB. A page may stop earlier by size. An indivisible item remains whole."},
-                            "cursor": cursor("For the next page, repeat the same at and limit with the cursor from the result. Stop when the result has no cursor."),
-                            "offset": {"type":"integer", "minimum":0, "description":"Start a collection page at this zero-based position, without reading prior pages. Exclusive with from and cursor. Positions beyond the end return an empty page with data.offset equal to data.total."},
-                            "from": {"type":"string", "description":"Start at the first registered name beginning with this prefix, ignoring Unicode case. Exclusive with offset and cursor. No match returns an empty page with data.offset equal to data.total. Names, not synonyms, are matched."},
+                                "description": "With at only. Page limit 1–50 items (default 20). Size may end pages early without splitting items. Root metadata lists target 8 KiB, others 64 KiB."},
+                            "cursor": cursor("Next page with the same at and limit. Stop if no cursor."),
+                            "offset": {"type":"integer", "minimum":0, "description":"Jump to a zero-based index. Excludes from and cursor. Past the end, the page is empty with data.offset=data.total."},
+                            "from": {"type":"string", "description":"First registered name with this prefix, ignoring Unicode case and synonyms. Excludes offset and cursor. No match gives an empty page with data.offset=data.total."},
+                            "edit":{"type":"object","additionalProperties":false,"required":["ifControlRev","text"],
+                                "description":"Method ChangeControl with extension draft. Return marked body without saving.",
+                                "properties":{
+                                    "ifControlRev":{"type":"string","description":"Module ChangeControl rev for these drafts."},
+                                    "text":{"type":"string","description":"New clean method body without control directives."}
+                                }},
                             "drafts": {
                                 "type":"array", "minItems":1,
-                                "description":"Only on the first page of module or method Relations. Supply all changed modules together. Each draft replaces its saved text for this question only. Continue with cursor and no drafts.",
+                                "description":"Module or method Relations or ChangeControl. Override all edited modules for this query on page one. Omit with cursor.",
                                 "items":{"type":"object", "additionalProperties":false, "required":["moduleAt","ifRev","text"],
                                     "properties":{
                                         "moduleAt":logical_address_with("Unique logical module address without .Body."),
@@ -1084,7 +1090,7 @@ mod tests {
             &catalog.tools,
             "view",
             json!([]),
-            &["at", "limit", "cursor", "offset", "from", "drafts"],
+            &["at", "limit", "cursor", "offset", "from", "edit", "drafts"],
         );
         assert_schema(
             &catalog.tools,
