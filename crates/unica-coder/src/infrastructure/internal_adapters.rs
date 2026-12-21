@@ -3362,6 +3362,88 @@ analyze_timeout_seconds = 900
     }
 
     #[test]
+    fn bound_external_diagnostic_batch_reads_the_base_but_reports_only_the_object() {
+        struct ExternalScope {
+            base: PathBuf,
+            selected: PathBuf,
+            module: PathBuf,
+        }
+        impl ProcessRunner for ExternalScope {
+            fn run(&self, command: &ProcessCommand) -> Result<ProcessOutput, String> {
+                let value = |flag: &str| {
+                    command
+                        .args
+                        .windows(2)
+                        .find(|pair| pair[0] == flag)
+                        .unwrap()[1]
+                        .as_str()
+                };
+                let normalized = |path: &str| normalize_path_identity(Path::new(path)).unwrap();
+                assert_eq!(normalized(value("--source-dir")), self.selected);
+                assert_eq!(normalized(value("--configuration-root")), self.base);
+                assert_eq!(
+                    normalized(value("--external").strip_prefix("Поставки=").unwrap()),
+                    self.selected
+                );
+                assert_eq!(value("--external-depends-on"), "Поставки=");
+                assert!(command.args.iter().any(|arg| arg == "--no-extensions"));
+                assert!(!command
+                    .args
+                    .iter()
+                    .any(|arg| matches!(arg.as_str(), "--no-externals" | "--extension")));
+                let scope: Value =
+                    serde_json::from_slice(&fs::read(value("--diff-filter")).unwrap()).unwrap();
+                let files = scope["files"].as_object().unwrap();
+                assert_eq!(files.len(), 1);
+                assert_eq!(normalized(files.keys().next().unwrap()), self.module);
+                let stream = [
+                    json!({"type":"start","total_files":1,"version":"test"}),
+                    json!({"type":"file","path":self.module,"diagnostics":[]}),
+                    json!({"type":"done","elapsed_secs":0.1,"total_files":1,"total_diagnostics":0,"failed_files":0}),
+                ].map(|item|item.to_string()).join("\n");
+                Ok(analyze_process_output(&stream))
+            }
+        }
+
+        let context = temp_context("external-diagnostics");
+        let root = normalize_path_identity(&context.workspace_root).unwrap();
+        let base = root.join("base");
+        let selected = root.join("tools");
+        let module = selected.join("Поставки/Ext/ObjectModule.bsl");
+        fs::create_dir_all(&base).unwrap();
+        fs::create_dir_all(module.parent().unwrap()).unwrap();
+        fs::write(root.join("v8project.yaml"),"format: DESIGNER\nsource-set:\n  - {name: Main, type: CONFIGURATION, path: base}\n  - {name: Reports, type: EXTERNAL_REPORTS, path: tools, dependsOn: [Main]}\n").unwrap();
+        fs::write(base.join("Configuration.xml"), r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration /></MetaDataObject>"#).unwrap();
+        fs::write(selected.join("Поставки.xml"), r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><ExternalReport><Properties><Name>Поставки</Name></Properties></ExternalReport></MetaDataObject>"#).unwrap();
+        for path in [base.join("A.bsl"), module.clone()] {
+            fs::write(path, "Procedure A() EndProcedure\n").unwrap();
+        }
+        let runner = ExternalScope {
+            base,
+            selected,
+            module,
+        };
+        let adapter = BslAnalyzerMcpAdapter::with_process_runner(
+            &runner,
+            crate::infrastructure::analysis_composition::environment(),
+        );
+        for target in [None, Some(runner.module.as_path())] {
+            let result = adapter
+                .analyze_diagnostic_batch(
+                    &context,
+                    &runner.selected,
+                    target,
+                    Some(Duration::from_secs(30)),
+                    &CancellationToken::new(),
+                )
+                .unwrap();
+            assert!(result.outcome.complete, "{:?}", result.outcome);
+            assert_eq!(result.files.processed, Some(1));
+        }
+        cleanup_context(&context);
+    }
+
+    #[test]
     fn composed_diagnostic_check_confines_a_whole_set_to_its_two_modules() {
         enum Report {
             Complete,
