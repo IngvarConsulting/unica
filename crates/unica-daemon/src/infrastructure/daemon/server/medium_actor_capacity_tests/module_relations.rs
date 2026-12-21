@@ -623,6 +623,13 @@ fn module_relations_drafts_validate_all_inputs_and_preserve_pages() {
             "{invalid:?}"
         );
     }
+    let missing = ask(json!({"at":at,"drafts":[ext,
+        {"moduleAt":"missing:CommonModule.Calc","ifRev":revision,"text":""}
+    ]}));
+    assert!(!missing.ok);
+    assert_eq!(missing.diagnostics[0]["code"], "provider_unavailable");
+    assert_eq!(missing.diagnostics[0]["detailCode"], "provider_absent");
+    assert!(missing.data.is_none() && missing.rev.is_none() && missing.cursor.is_none());
     let stale = ask(json!({"at":format!("{EXT}.Relations"),"drafts":[
         {"moduleAt":EXT,"ifRev":revision,"text":""},
         {"moduleAt":BASE,"ifRev":revision,"text":"// not referenced"}

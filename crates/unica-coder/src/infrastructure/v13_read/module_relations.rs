@@ -282,7 +282,7 @@ fn prepare_drafts(
         let reader = sources
             .get(draft.at.source_set())
             .ok_or_else(|| {
-                ViewError::new(RefusalCode::ProviderUnavailable, "draft source unavailable")
+                ViewError::detailed(RefusalDetail::ProviderAbsent, "draft source unavailable")
             })?
             .reader;
         let snapshot = reader.snapshot(&draft.at)?;

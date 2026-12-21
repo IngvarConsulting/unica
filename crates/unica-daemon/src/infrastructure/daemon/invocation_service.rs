@@ -19,7 +19,7 @@ use std::io::BufRead;
 use std::sync::Arc;
 use unica_address::address::QualifiedAddress;
 use unica_execution_contract::invocation::{DomainResult, InvocationFailure, SafeIdentityHash};
-use unica_refusal::RefusalCode;
+use unica_refusal::{RefusalCode, RefusalDetail};
 use unica_work_control::cancellation::CancellationToken;
 use unica_work_control::provider_deadline::ProviderDeadline;
 use unica_workspace::actor::{
@@ -286,22 +286,23 @@ impl ActorBoundInvocation {
         {
             return None;
         }
-        let reject = |code, message| {
-            DomainResult::canonical_rejection(
-                self.arguments
-                    .get("at")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_owned),
-                code,
-                message,
-            )
-        };
+        let at = self
+            .arguments
+            .get("at")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
         let drafts =
             match crate::infrastructure::daemon::v13_service::module_relations::parse_drafts(
                 &self.arguments,
             ) {
                 Ok(drafts) => drafts,
-                Err(message) => return Some(reject(RefusalCode::BadValue, message)),
+                Err(message) => {
+                    return Some(DomainResult::canonical_rejection(
+                        at,
+                        RefusalCode::BadValue,
+                        message,
+                    ))
+                }
             };
         for draft in drafts.values() {
             match self
@@ -310,8 +311,9 @@ impl ActorBoundInvocation {
                 .find(|source| source.binding.source_set_name() == draft.at.source_set())
             {
                 None => {
-                    return Some(reject(
-                        RefusalCode::ProviderUnavailable,
+                    return Some(DomainResult::canonical_rejection_detailed(
+                        at,
+                        RefusalDetail::ProviderAbsent,
                         "draft source was not admitted",
                     ))
                 }
@@ -321,7 +323,8 @@ impl ActorBoundInvocation {
                         SourceSetKind::Configuration | SourceSetKind::Extension
                     ) =>
                 {
-                    return Some(reject(
+                    return Some(DomainResult::canonical_rejection(
+                        at,
                         RefusalCode::BadValue,
                         "expected a configuration or extension module",
                     ))
