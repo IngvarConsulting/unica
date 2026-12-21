@@ -665,3 +665,65 @@ fn module_relations_drafts_apply_to_subscription_handlers() {
         .all(|i| i["subscriptionAt"].as_str().unwrap().starts_with("parent:")));
     assert_eq!(ask(json!({"at":at})).data.unwrap()["total"], 4);
 }
+
+#[test]
+fn change_control_replaces_only_the_if_header_and_reopens() {
+    let fixture = fixture();
+    let root = fixture.path();
+    let runtime = v13_runtime_for_borrowing_test();
+    let ask = |tool, args| submit_canonical(&runtime, root, tool, args);
+    let parent = root.join("src/CommonModules/Calc/Ext/Module.bsl");
+    let ext = root.join(CODE);
+    let old = "    Если Сумма = 0 Тогда\n";
+    let new = "    Если Сумма <= 0 Тогда\n";
+    let tail = "        Возврат 0;\n    КонецЕсли;\n    Возврат Сумма;\n";
+    let base = format!("Функция Расчет(Сумма) Экспорт\n{old}{tail}КонецФункции\n");
+    let source =
+        format!("&ИзменениеИКонтроль(\"Расчет\")\nФункция Своя(Сумма)\n{old}{tail}КонецФункции\n");
+    fs::write(&parent, &base).unwrap();
+    fs::write(&ext, &source).unwrap();
+    let at = format!("{EXT}.Method.Своя");
+    let read = || {
+        ask(
+            ToolIdentity::View,
+            json!({"at":format!("{at}.ChangeControl")}),
+        )
+    };
+    let view = read();
+    let data = view.data.unwrap();
+    let p = &data["props"];
+    assert_eq!(p["state"], "matched");
+    let plan = |text: &str| {
+        let args = json!({"ifRev":p["sourceRev"],"control":{"from":p["targetAt"],"ifBaseRev":p["targetRev"],"ifControlRev":view.rev},"text":text});
+        ask(
+            ToolIdentity::Apply,
+            json!({"at":format!("{at}.Body"),"ops":[{"op":"code.replace","args":args}]}),
+        )
+    };
+    let bad = plan(&format!("    Если Сумма <= Тогда\n{tail}"));
+    assert!(!bad.ok);
+    assert_eq!(bad.diagnostics[0]["code"], "bad_value");
+    let edited = format!("{new}{tail}");
+    let preview = plan(&edited);
+    assert!(preview.ok, "{preview:?}");
+    let plan = preview.data.unwrap();
+    let patch = format!("#Удаление\n{old}#КонецУдаления\n#Вставка\n{new}#КонецВставки\n");
+    assert_eq!(plan["control"]["body"], format!("{patch}{tail}"));
+    assert_eq!(fs::read_to_string(&ext).unwrap(), source);
+    let saved = ask(
+        ToolIdentity::Apply,
+        json!({"executionToken":plan["executionToken"]}),
+    );
+    assert!(saved.ok, "{saved:?}");
+    assert_eq!(
+        fs::read_to_string(&ext).unwrap(),
+        source.replace(old, &patch)
+    );
+    assert_eq!(fs::read_to_string(&parent).unwrap(), base);
+    let reopened = read();
+    assert!(reopened.ok, "{reopened:?}");
+    let data = reopened.data.unwrap();
+    assert_eq!(data["props"]["state"], "matched");
+    assert_eq!(data["props"]["edited"], edited);
+    assert_eq!(data["props"]["original"], format!("{old}{tail}"));
+}

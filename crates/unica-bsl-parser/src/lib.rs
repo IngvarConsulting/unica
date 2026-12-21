@@ -1,6 +1,7 @@
 //! Owned syntax facts for the existing BSL readers and planners.
 
 mod constructs;
+mod controlled;
 pub use constructs::{ConditionalHeader, ConstructPosition, SignPosition};
 mod editor;
 mod expression_facts;
@@ -200,8 +201,16 @@ impl ParsedModule<'_> {
     }
 }
 
-pub fn parse(text: &str) -> ParsedModule<'_> {
+fn parse_syntax(text: &str) -> bsl_syntax::Parse<SyntaxNode> {
     let parsed = bsl_parser::parse(text);
+    if parsed.errors().is_empty() || !text.contains('#') {
+        return parsed;
+    }
+    controlled::recover(text, &parsed.syntax_node()).unwrap_or(parsed)
+}
+
+pub fn parse(text: &str) -> ParsedModule<'_> {
+    let parsed = parse_syntax(text);
     let diagnostics = parsed
         .errors()
         .iter()
@@ -228,10 +237,11 @@ impl ParsedModule<'_> {
     }
 
     pub fn methods(&self) -> Vec<MethodSyntax> {
-        let source = self.source;
-        self.parsed
-            .syntax_node()
-            .descendants()
+        Self::method_facts(self.source, &self.parsed.syntax_node())
+    }
+
+    fn method_facts(source: &str, root: &SyntaxNode) -> Vec<MethodSyntax> {
+        root.descendants()
             .filter_map(|node| {
                 let (name_token, kind, is_export) =
                     if let Some(method) = ProcedureDef::cast(node.clone()) {
@@ -475,6 +485,75 @@ fn normalize_guard(node: &SyntaxNode) -> String {
 #[cfg(test)]
 mod tests {
     use super::{parse, CodeOutlineMethodKind, ExtensionAnnotationKind};
+
+    #[test]
+    fn control_if_keeps_the_shared_end_and_the_original_positions() {
+        let text = concat!(
+            "&ИзменениеИКонтроль(\"Расчет\")\r\nФункция Своя(Сумма)\r\n",
+            "    #Удаление // старое\n    Если Сумма = 0 Тогда\n    #КонецУдаления\n",
+            "#Вставка\r\n    Если Сумма <= 0 Тогда\r\n#КонецВставки\r\n",
+            "        Возврат 0;\n    КонецЕсли;\n    Возврат Сумма;\nКонецФункции\r\n",
+            "Процедура Далее()\nКонецПроцедуры\n",
+        );
+        let parsed = parse(text);
+        assert!(parsed.errors().is_empty(), "{:?}", parsed.errors());
+        let methods = parsed.methods();
+        assert_eq!(methods.len(), 2);
+        assert_eq!(methods[0].direct_closing_start, text.find("КонецФункции"));
+        assert_eq!(
+            methods[1].name_range.as_ref().unwrap().start,
+            text.find("Далее").unwrap()
+        );
+        assert_eq!(super::outline_module(text).unwrap().0[1].line, 13);
+        let english = text
+            .replace("ИзменениеИКонтроль", "ChangeAndValidate")
+            .replace("#Удаление", "#Delete")
+            .replace("#КонецУдаления", "#EndDelete")
+            .replace("#Вставка", "#Insert")
+            .replace("#КонецВставки", "#EndInsert");
+        assert!(parse(&english).errors().is_empty());
+        assert_eq!(parsed.source_text(), text);
+        // A genuine error belongs to its source line, even when the raw
+        // parser first reports an unmatched shared EndIf.
+        for (broken, fragment) in [
+            (text.replace("Сумма = 0", "Сумма ="), "Сумма = Тогда"),
+            (text.replace("Сумма <= 0", "Сумма <="), "Сумма <= Тогда"),
+            (text.replace("Возврат 0;", "А = ;"), "А = ;"),
+            (text.replace("Далее()", "Далее()\nА = ;"), "А = ;"),
+        ] {
+            let result = parse(&broken);
+            let offset = broken.find(fragment).unwrap();
+            let end = offset + fragment.len();
+            assert!(!result.errors().is_empty());
+            assert!(
+                result
+                    .errors()
+                    .iter()
+                    .all(|e| e.range.start >= offset && e.range.end <= end),
+                "{fragment}: {:?}",
+                result.errors()
+            );
+            assert!(super::outline_module(&broken).is_err());
+        }
+        let both = text
+            .replace("Сумма = 0", "Сумма =")
+            .replace("Сумма <= 0", "Сумма <=");
+        let parsed = parse(&both);
+        assert!(parsed
+            .errors()
+            .iter()
+            .any(|e| e.range.start < both.find("#Вставка").unwrap()));
+        assert!(parsed
+            .errors()
+            .iter()
+            .any(|e| e.range.start >= both.find("Сумма <=").unwrap()));
+        for broken in [
+            text.replace("ИзменениеИКонтроль", "Вместо"),
+            text.replace("#Вставка", "#Вставка\n#Вставка"),
+        ] {
+            assert!(!parse(&broken).errors().is_empty(), "{broken}");
+        }
+    }
 
     #[test]
     fn method_facts_preserve_annotations_parameters_and_exact_patch_body_bounds() {
