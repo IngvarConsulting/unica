@@ -17,12 +17,23 @@ const AUTO_ATTACH: &str = "http://v8.1c.ru/8.3/debugger/debugAutoAttach";
 // unit: ms
 // scope: request
 // value: 3000
-// resource: Срок HTTP-запроса к dbgs вне опроса событий.
+// resource: Срок HTTP-запроса к dbgs вне опроса событий и Continue.
 // status: unproven
 // origin: #3194
 // problem: неизвестно
 // on-reach: запрос DAP завершается ошибкой транспорта
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
+// resource-limit: dap.rdbg-continue-timeout
+// class: deadline
+// unit: ms
+// scope: request
+// value: 30000
+// resource: Ожидание ответа dbgs на один запрос step с действием Continue.
+// status: unproven
+// origin: #3361
+// problem: dbgs подтверждал Continue через 5,013–5,103 с, когда прежний срок 3 с уже истёк
+// on-reach: DAP сообщает ошибку транспорта без повторной отправки Continue
+const CONTINUE_TIMEOUT: Duration = Duration::from_secs(30);
 // dbgs holds an idle event poll for about five seconds. Allow extra time
 // under load so that we do not abandon the response carrying a stop.
 // resource-limit: dap.rdbg-event-poll-timeout
@@ -194,9 +205,14 @@ impl Rdbg {
     }
 
     pub fn step(&self, target: uuid::Uuid, action: &str) -> Result<()> {
-        self.call("step", &format!(
+        let timeout = if action == "Continue" {
+            CONTINUE_TIMEOUT
+        } else {
+            REQUEST_TIMEOUT
+        };
+        self.call_with_timeout("step", &format!(
             "<targetID><id xmlns=\"{BASE}\">{target}</id></targetID><action>{action}</action><simple>false</simple>"
-        ))?;
+        ), timeout)?;
         Ok(())
     }
 
@@ -264,11 +280,15 @@ impl Rdbg {
     }
 
     fn call(&self, command: &str, body: &str) -> Result<String> {
+        self.call_with_timeout(command, body, REQUEST_TIMEOUT)
+    }
+
+    fn call_with_timeout(&self, command: &str, body: &str, timeout: Duration) -> Result<String> {
         let request = format!(
             "<request><infoBaseAlias xmlns=\"{REQUEST}\">{}</infoBaseAlias><idOfDebuggerUI xmlns=\"{REQUEST}\">{}</idOfDebuggerUI>{}</request>",
             self.alias, self.id, namespace_request_children(body)?
         );
-        self.send(command, &[], Some(request), REQUEST_TIMEOUT)
+        self.send(command, &[], Some(request), timeout)
     }
 
     fn send(
