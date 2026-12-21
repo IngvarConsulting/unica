@@ -861,7 +861,7 @@ pub fn cf_read_home_page(
 
 pub fn parse_cf_home_page_xml(text: &str) -> Option<CfHomePageLayout> {
     let doc = Document::parse(text.trim_start_matches('\u{feff}')).ok()?;
-    Some(cf_home_page_layout(doc.root_element()))
+    cf_home_page_layout(doc.root_element()).ok()
 }
 
 pub fn parse_cf_home_page_xml_strict(text: &str) -> Result<CfHomePageLayout, String> {
@@ -872,10 +872,24 @@ pub fn parse_cf_home_page_xml_strict(text: &str) -> Result<CfHomePageLayout, Str
     {
         return Err("HomePageWorkArea.xml has a wrong root element".to_string());
     }
-    Ok(cf_home_page_layout(root))
+    cf_home_page_layout(root)
 }
 
-pub fn cf_home_page_layout(root: roxmltree::Node<'_, '_>) -> CfHomePageLayout {
+fn cf_home_page_layout(root: roxmltree::Node<'_, '_>) -> Result<CfHomePageLayout, String> {
+    let mut displays = root
+        .children()
+        .filter(|node| node.has_tag_name((CF_HP_NS, "MACommandInterfaceDisplays")));
+    let main_section_command_interface = match displays.next() {
+        None => MainSectionCommandInterface::DontUse,
+        Some(node) => match node.text().map(str::trim) {
+            Some("Top") => MainSectionCommandInterface::Top,
+            Some("Bottom") => MainSectionCommandInterface::Bottom,
+            _ => return Err("Invalid MACommandInterfaceDisplays in HomePageWorkArea.xml".into()),
+        },
+    };
+    if displays.next().is_some() {
+        return Err("Duplicate MACommandInterfaceDisplays in HomePageWorkArea.xml".into());
+    }
     let template = unica_xml_format::read::child_text(root, "WorkingAreaTemplate", Some(CF_HP_NS))
         .trim()
         .to_string();
@@ -896,11 +910,12 @@ pub fn cf_home_page_layout(root: roxmltree::Node<'_, '_>) -> CfHomePageLayout {
             cf_home_page_items(columns.get(1).copied()),
         )
     };
-    CfHomePageLayout {
+    Ok(CfHomePageLayout {
+        main_section_command_interface,
         template,
         left,
         right,
-    }
+    })
 }
 
 pub fn cf_home_page_named_column(
@@ -2017,6 +2032,7 @@ pub struct CfHomePageItem {
 }
 
 pub struct CfHomePageLayout {
+    pub main_section_command_interface: MainSectionCommandInterface,
     pub template: String,
     pub left: Vec<CfHomePageItem>,
     pub right: Vec<CfHomePageItem>,
