@@ -268,13 +268,13 @@ Inspect the workspace with no arguments, or read one logical 1C node by address.
 
 | Аргумент | Тип | Обяз. | Описание |
 | --- | --- | --- | --- |
-| `at` | string | нет | Qualified logical address: <sourceSet>:<Kind>[.<Name>...]. A source set candidate address returned by resolve reads its kind and paged inventory. A node answer lists its operations in can; append .Can.<op> for one operation's argument contract. Omit for the workspace. |
-| `cursor` | string | нет | For the next page, repeat the same at and limit with the cursor from the result. Stop when the result has no cursor. |
-| `drafts` | array | нет | Only on the first page of module or method Relations or ChangeControl. Supply all changed modules together. Each draft replaces its saved text for this question only. Continue with cursor and no drafts. |
-| `edit` | object | нет | Only on a method ChangeControl with full extension draft. Compute the marked body for new clean text without saving. |
-| `from` | string | нет | Start at the first registered name beginning with this prefix, ignoring Unicode case. Exclusive with offset and cursor. No match returns an empty page with data.offset equal to data.total. Names, not synonyms, are matched. |
-| `limit` | integer | нет | Maximum child items per addressed view page, from 1 to 50; valid only with at. Omit for 20. Root metadata object lists target 8 KiB per page; other collections target 64 KiB. A page may stop earlier by size. An indivisible item remains whole. |
-| `offset` | integer | нет | Start a collection page at this zero-based position, without reading prior pages. Exclusive with from and cursor. Positions beyond the end return an empty page with data.offset equal to data.total. |
+| `at` | string | нет | <sourceSet>:<Kind>[.<Name>...]. Omit for workspace. A resolve source set candidate gives its kind and paged inventory. Pick an operation from can and append .Can.<op> for its arguments. |
+| `cursor` | string | нет | Next page with the same at and limit. Stop if no cursor. |
+| `drafts` | array | нет | Module or method Relations or ChangeControl. Override all edited modules for this query on page one. Omit with cursor. |
+| `edit` | object | нет | Method ChangeControl with extension draft. Return marked body without saving. |
+| `from` | string | нет | First registered name with this prefix, ignoring Unicode case and synonyms. Excludes offset and cursor. No match gives an empty page with data.offset=data.total. |
+| `limit` | integer | нет | With at only. Page limit 1–50 items (default 20). Size may end pages early without splitting items. Root metadata lists target 8 KiB, others 64 KiB. |
+| `offset` | integer | нет | Jump to a zero-based index. Excludes from and cursor. Past the end, the page is empty with data.offset=data.total. |
 
 **Результат сейчас:** По адресу кандидата `data.kind` сообщает вид, `data.total` — число объектов и `data.objects` — их виды и имена на странице. Продолжение использует тот же адрес и курсор. Без аргументов `data` описывает workspace, `v8project.yaml`, source sets, infobase target, readiness и только релевантный setup; infobase-only workspace получает точные preview-продолжения CF и DT; обычная адресная коллекция `view` возвращает до 20 элементов по умолчанию (максимум 50) с целевым размером страницы 64 КиБ; неделимый элемент возвращается целиком до технического предела результата; `Body` модуля и `Method.<имя>.Body` BSL — не коллекция: ответ без `structuredContent` несёт конверт JSON и исходный текст в бюджете ответа клиента (по умолчанию 16 КиБ, у известных хостов — измеренный) отдельным текстовым блоком, больший текст отказывает `result_too_large` с `next` на `Region` и `Method` модуля; `page.stoppedBy` называет `limit`, `bytes` или `complete`, курсор продолжает сохранённый снимок; ветвь графа вызовов сохраняет полученные связи для продолжения; с квалифицированным `at` узел содержит `props`/`branches`/`items` и словарь операций `can`, а адрес `<узел>.Can.<op>` отдаёт контракт аргументов одной операции (отвечают типизированным `data`)
 
