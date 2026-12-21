@@ -727,3 +727,229 @@ fn change_control_replaces_only_the_if_header_and_reopens() {
     assert_eq!(data["props"]["edited"], edited);
     assert_eq!(data["props"]["original"], format!("{old}{tail}"));
 }
+
+/// rule: INV.SOURCE.MODULE-EXTENSION-BINDING
+/// rule: INV.WIRE.APPLY-REQUIRES-THE-FENCE
+#[test]
+fn change_control_manual_document_and_edit() {
+    let fixture = fixture();
+    let root = fixture.path();
+    let runtime = v13_runtime_for_borrowing_test();
+    let ask = |tool, args| submit_canonical(&runtime, root, tool, args);
+    let parent = root.join("src/CommonModules/Calc/Ext/Module.bsl");
+    let ext = root.join(CODE);
+    let main =
+        "Процедура Расчет() Экспорт\r\n    А = 3;\r\n    Б = 4;\n    В = 5;\nКонецПроцедуры\r\n";
+    let header = "&ИзменениеИКонтроль(\"Расчет\")\r\nПроцедура Своя()\r\n";
+    let body = "    А = 1;\n    Б = 4;\n#Удаление\n    В = 1;\n#КонецУдаления\n  #Вставка // 😀\r\n    В = 2;\r\n  #КонецВставки\r\n";
+    let saved = format!("{header}{body}КонецПроцедуры\r\n");
+    let text = format!("{saved}// сосед");
+    fs::write(&parent, main).unwrap();
+    fs::write(&ext, &saved).unwrap();
+    let view = |args| ask(ToolIdentity::View, args);
+    let at = format!("{EXT}.ChangeControl");
+    let rev = view(json!({"at":format!("{EXT}.Body")})).rev.unwrap();
+    let draft = json!({"moduleAt":EXT,"ifRev":rev,"text":text});
+    let query = json!({"at":at,"drafts":[draft]});
+    let result = view(query.clone());
+    assert!(result.ok, "{result:?}");
+    let data = result.data.unwrap();
+    assert_eq!(data["props"]["complete"], true, "{data}");
+    let items = &data["items"];
+    assert_eq!(items[0]["targetAt"], format!("{BASE}.Method.Расчет"));
+    assert_eq!(items[1]["parts"][0]["role"], "shared");
+    assert_eq!(items[1]["text"], "    А = 3;\r\n");
+    assert_eq!(items[2]["parts"][0]["role"], "delete");
+    assert_eq!(items[2]["parts"][0]["range"]["start"]["line"], 5);
+    assert_eq!(items[2]["parts"][0]["editedRange"], serde_json::Value::Null);
+    assert_eq!(items[2]["fixable"], true);
+    let proof = result.rev.unwrap();
+    let can = view(json!({"at":format!("{EXT}.Body.Can.code.replace")}))
+        .data
+        .unwrap();
+    assert_eq!(
+        can["props"]["contract"]["argsSchema"]["properties"]["control"]["required"],
+        json!(["ifControlRev"])
+    );
+    let bad = view(json!({"at":at,"drafts":[draft,draft]}));
+    assert!(!bad.ok);
+    let changed = view(
+        json!({"at":format!("{EXT}.Method.Своя.ChangeControl"),"drafts":[draft],
+        "edit":{"ifControlRev":proof,"text":"    А = 1;\n    Б = 7;\n    В = 2;\n"}}),
+    );
+    assert!(changed.ok, "{changed:?}");
+    assert_eq!(changed.rev.as_deref(), Some(proof.as_str()));
+    let computed = changed.data.unwrap()["props"]["body"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        computed.contains("    Б = 7;") && computed.contains("  #Вставка // 😀\r\n    В = 2;\r\n"),
+        "{computed}"
+    );
+    assert!(computed.starts_with("    А = 1;\n"));
+    let plan = |s: &str| {
+        ask(
+            ToolIdentity::Apply,
+            json!({"at":format!("{EXT}.Body"),"ops":[{"op":"code.replace","args":{"ifRev":rev,"text":s,"control":{"ifControlRev":proof}}}]}),
+        )
+    };
+    assert!(!plan(&saved).ok);
+    let prepared = plan(&text);
+    assert!(prepared.ok, "{prepared:?}");
+    assert_eq!(fs::read_to_string(&ext).unwrap(), saved);
+    let execute = |p: serde_json::Value| {
+        ask(
+            ToolIdentity::Apply,
+            json!({"executionToken":p["executionToken"]}),
+        )
+    };
+    fs::write(&parent, format!("{main}// changed")).unwrap();
+    assert!(!execute(prepared.data.unwrap()).ok);
+    assert!(!plan(&text).ok);
+    fs::write(&parent, main).unwrap();
+    assert_eq!(fs::read_to_string(&ext).unwrap(), saved);
+    let published = execute(plan(&text).data.unwrap());
+    assert!(published.ok, "{published:?}");
+    assert_eq!(fs::read_to_string(&ext).unwrap(), text);
+    assert_eq!(fs::read_to_string(&parent).unwrap(), main);
+    assert_eq!(view(json!({"at":at})).data.unwrap()["total"], 3);
+}
+
+/// rule: INV.APP.DEFERRED-READ
+/// rule: INV.SOURCE.BSL-SYNTAX-ERROR-READING
+#[test]
+fn change_control_manual_drafts_are_one_snapshot() {
+    let fixture = fixture();
+    let root = fixture.path();
+    let runtime = v13_runtime_for_borrowing_test();
+    let ask = |args| submit_canonical(&runtime, root, ToolIdentity::View, args);
+    let at = format!("{EXT}.ChangeControl");
+    let e = ask(json!({"at":format!("{EXT}.Body")})).rev.unwrap();
+    let b = ask(json!({"at":format!("{BASE}.Body")})).rev.unwrap();
+    let text = "&ИзменениеИКонтроль(\"Расчет\")\nПроцедура Своя()\n    А = 0;\nКонецПроцедуры\n";
+    let ext = json!({"moduleAt":EXT,"ifRev":e,"text":text});
+    let base = json!({"moduleAt":BASE,"ifRev":b,"text":"Процедура Расчет() Экспорт\n    А = 1;\nКонецПроцедуры\n"});
+    let first = ask(json!({"at":at,"drafts":[ext,base],"limit":1}));
+    assert!(first.ok, "{first:?}");
+    let full = ask(json!({"at":at,"drafts":[base,ext]}));
+    assert_eq!(first.rev, full.rev);
+    let method = format!("{EXT}.Method.Своя.ChangeControl");
+    let read = ask(json!({"at":method,"drafts":[base,ext]}));
+    assert_eq!(first.rev, read.rev);
+    assert_eq!(read.data.unwrap()["props"]["edited"], "    А = 0;\n");
+    let mut broken = ext.clone();
+    broken["text"] = json!(text.replace("    А", "#Вставка\n    А"));
+    let problem = ask(json!({"at":at,"drafts":[broken]})).data.unwrap();
+    assert_eq!(problem["props"]["complete"], false);
+    assert_eq!(problem["items"][0]["code"], "markup");
+    assert_eq!(problem["items"][0]["range"]["start"]["line"], 2);
+    let edit = json!({"ifControlRev":first.rev,"text":"    А = 5;"});
+    let stale = ask(json!({"at":method,"drafts":[ext],"edit":edit}));
+    assert!(!stale.ok);
+    assert_eq!(stale.diagnostics[0]["code"], "stale_revision");
+    fs::write(root.join(CODE), text).unwrap();
+    let second = ask(json!({"at":at,"limit":1,"cursor":first.cursor.unwrap()}));
+    assert_eq!(first.rev, second.rev);
+    assert_eq!(second.data.unwrap()["items"][0]["text"], "    А = 1;\n");
+    let stale = ask(json!({"at":at,"drafts":[ext,base]}));
+    assert_eq!(stale.diagnostics[0]["code"], "stale_revision");
+}
+
+/// rule: INV.SOURCE.CODE-REPLACE-TEXT-REVISION
+#[test]
+fn change_control_manual_last_annotation_and_stale_base() {
+    let fixture = fixture();
+    let root = fixture.path();
+    let runtime = v13_runtime_for_borrowing_test();
+    let ask = |tool, args| submit_canonical(&runtime, root, tool, args);
+    let path = root.join(CODE);
+    let saved = "&ИзменениеИКонтроль(\"Расчет\")\nПроцедура Своя()\nКонецПроцедуры\n";
+    fs::write(&path, saved).unwrap();
+    let text = "Процедура Своя()\nКонецПроцедуры\n";
+    let rev = ask(ToolIdentity::View, json!({"at":format!("{EXT}.Body")}))
+        .rev
+        .unwrap();
+    let view = ask(
+        ToolIdentity::View,
+        json!({"at":format!("{EXT}.ChangeControl"),"drafts":[{"moduleAt":EXT,"ifRev":rev,"text":text}]}),
+    );
+    assert_eq!(view.data.unwrap()["total"], 0);
+    let plan = |if_rev: &str| {
+        ask(
+            ToolIdentity::Apply,
+            json!({"at":format!("{EXT}.Body"),"ops":[{"op":"code.replace","args":{"ifRev":if_rev,"text":text,"control":{"ifControlRev":view.rev}}}]}),
+        )
+    };
+    assert_eq!(plan(&"0".repeat(64)).diagnostics[0]["code"], "conflict");
+    let prepared = plan(&rev);
+    assert!(prepared.ok, "{prepared:?}");
+    fs::write(
+        root.join("src/CommonModules/Calc/Ext/Module.bsl"),
+        "// new\nПроцедура Расчет()\nКонецПроцедуры\n",
+    )
+    .unwrap();
+    assert_eq!(plan(&rev).diagnostics[0]["code"], "stale_revision");
+    let stale = ask(
+        ToolIdentity::Apply,
+        json!({"executionToken":prepared.data.unwrap()["executionToken"]}),
+    );
+    assert_eq!(stale.diagnostics[0]["code"], "stale_revision");
+    assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+}
+
+#[test]
+fn change_control_manual_does_not_hide_invalid_bindings() {
+    let fixture = fixture();
+    let root = fixture.path();
+    let runtime = v13_runtime_for_borrowing_test();
+    let ask = |args| submit_canonical(&runtime, root, ToolIdentity::View, args);
+    let at = format!("{EXT}.ChangeControl");
+    let path = root.join(CODE);
+    let decl = "Процедура Своя()\nКонецПроцедуры\n";
+    for attrs in [
+        "&Перед(\"Расчет\")\n&ИзменениеИКонтроль(\"Расчет\")",
+        "&ИзменениеИКонтроль(\"Расчет\")\n&Перед(\"Расчет\")",
+    ] {
+        fs::write(&path, format!("{attrs}\n{decl}")).unwrap();
+        let doc = ask(json!({"at":at})).data.unwrap();
+        assert_eq!(doc["props"]["complete"], false, "{doc}");
+        assert_eq!(doc["items"][0]["code"], "binding");
+        let prior = ask(json!({"at":format!("{EXT}.Body")})).rev.unwrap();
+        let removed = ask(json!({"at":at,"drafts":[{"moduleAt":EXT,"ifRev":prior,"text":decl}]}));
+        assert_eq!(removed.data.unwrap()["props"]["complete"], false);
+    }
+    fs::write(&path, format!("&ИзменениеИКонтроль(\"НетТакого\")\n{decl}")).unwrap();
+    let e = ask(json!({"at":format!("{EXT}.Body")})).rev.unwrap();
+    let doc = ask(json!({"at":at,"drafts":[{"moduleAt":EXT,"ifRev":e,"text":decl}]}))
+        .data
+        .unwrap();
+    assert_eq!(doc["props"]["complete"], false, "{doc}");
+    assert_eq!(doc["items"][0]["code"], "binding");
+}
+
+/// rule: INV.WIRE.READ-PAGE-BUDGET
+/// rule: INV.WIRE.SOURCE-TEXT-RESPONSE-BUDGET
+#[test]
+fn change_control_manual_large_last_item_refuses_before_cursor() {
+    let fixture = fixture();
+    let root = fixture.path();
+    let runtime = v13_runtime_for_borrowing_test();
+    let ask = |args| submit_canonical(&runtime, root, ToolIdentity::View, args);
+    fs::write(
+        root.join(CODE),
+        "&ИзменениеИКонтроль(\"Расчет\")\nПроцедура Своя()\n    А = 1;\nКонецПроцедуры\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/CommonModules/Calc/Ext/Module.bsl"),
+        format!(
+            "Процедура Расчет()\n    // {}\nКонецПроцедуры\n",
+            "x".repeat(unica_bootstrap::DEFAULT_RESPONSE_BUDGET)
+        ),
+    )
+    .unwrap();
+    let result = ask(json!({"at":format!("{EXT}.ChangeControl"),"limit":1}));
+    assert!(!result.ok && result.cursor.is_none(), "{result:?}");
+    assert_eq!(result.diagnostics[0]["code"], "result_too_large");
+}

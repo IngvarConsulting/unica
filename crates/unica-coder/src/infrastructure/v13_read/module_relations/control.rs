@@ -68,9 +68,16 @@ fn read_source<'s, 'a>(
     })
 }
 
+mod document;
+pub use document::{document, Document};
+
 pub struct Control {
     pub rev: String,
     comparison: Comparison,
+    pub binding: Binding,
+}
+
+pub struct Binding {
     inputs: Inputs,
     source: QualifiedAddress,
     target: QualifiedAddress,
@@ -151,9 +158,11 @@ pub fn read(
     Ok(Control {
         rev: proof.revision,
         comparison,
-        inputs,
-        source,
-        target,
+        binding: Binding {
+            inputs,
+            source,
+            target,
+        },
     })
 }
 
@@ -168,9 +177,6 @@ fn stale() -> ApplyPlanError {
 impl Control {
     pub fn props(&self) -> &Value {
         &self.comparison.props
-    }
-    pub fn module(&self) -> &QualifiedAddress {
-        &self.source
     }
     pub fn prepare(
         &self,
@@ -196,10 +202,16 @@ impl Control {
             .and_then(Value::as_str)
             .ok_or_else(|| invalid_args("expected the clean method text"))?;
         self.comparison.prepare(
-            &self.inputs.modules[&self.source.to_string()].1,
+            &self.binding.inputs.modules[&self.binding.source.to_string()].1,
             text,
             control["resolve"] == true,
         )
+    }
+}
+
+impl Binding {
+    pub fn module(&self) -> &QualifiedAddress {
+        &self.source
     }
     pub fn retain(
         &self,
@@ -270,4 +282,12 @@ impl Control {
 fn invalid_args(message: &str) -> ApplyPlanError {
     ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message.to_string())
         .at_path("ops[0].args.text")
+}
+
+/// Resolve the actor dependency from the same project map used for reading.
+pub fn parent_set<'a>(map: &'a ProjectSourceMap, extension: &str) -> Option<&'a str> {
+    match parents(map, extension).0.as_slice() {
+        [name] => Some(*name),
+        _ => None,
+    }
 }

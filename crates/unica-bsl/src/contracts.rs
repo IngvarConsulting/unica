@@ -73,13 +73,19 @@ impl CodeOperation {
                 {"not":{"anyOf":[{"required":["selector"]},{"required":["position"]}]}}
             ]);
         }
-        if self==Self::Replace && extension && terminal==Some(NodeKind::Body) && at.is_some_and(|address|matches!(address.segments(),[..,method,_] if method.kind()==NodeKind::Method && method.name().is_some())){
-            let rev=schema["properties"]["ifRev"].clone();
-            schema["properties"]["control"]=object(&[
-                ("from",text(true)),("ifBaseRev",rev.clone()),("ifControlRev",rev),("resolve",json!({"type":"boolean"}))
-            ],&["from","ifBaseRev","ifControlRev"]);
-            schema["properties"]["text"]=json!({"type":"string"});
-            schema["anyOf"]=json!([
+        if self == Self::Replace && extension && terminal == Some(NodeKind::Body) {
+            let rev = schema["properties"]["ifRev"].clone();
+            if at.is_some_and(|address|matches!(address.segments(),[..,method,_] if method.kind()==NodeKind::Method && method.name().is_some())) {
+                schema["properties"]["control"]=object(&[
+                    ("from",text(true)),("ifBaseRev",rev.clone()),("ifControlRev",rev),("resolve",json!({"type":"boolean"}))
+                ],&["from","ifBaseRev","ifControlRev"]);
+                schema["properties"]["text"]=json!({"type":"string"});
+            } else {
+                let mut document_revision=rev;
+                document_revision["description"]=json!("Revision of module ChangeControl for this exact extension draft and the saved base.");
+                schema["properties"]["control"]=object(&[("ifControlRev",document_revision)],&["ifControlRev"]);
+            }
+            schema["anyOf"] = json!([
                 {"required":["control","ifRev"]},
                 {"not":{"required":["control"]},"properties":{"text":source}}
             ]);

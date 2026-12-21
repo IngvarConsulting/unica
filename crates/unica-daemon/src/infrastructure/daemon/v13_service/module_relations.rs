@@ -7,7 +7,11 @@ pub(in crate::infrastructure::daemon) fn parse_drafts(
     arguments: &Map<String, Value>,
 ) -> Result<BTreeMap<String, module_relations::Draft<'_>>, &'static str> {
     let mut drafts = BTreeMap::new();
+    let edit = arguments.contains_key("edit");
     let Some(input) = arguments.get("drafts") else {
+        if edit {
+            return Err("edit requires a ChangeControl method and drafts");
+        }
         return Ok(drafts);
     };
     let Some(at) = arguments
@@ -17,15 +21,20 @@ pub(in crate::infrastructure::daemon) fn parse_drafts(
     else {
         return Err("drafts requires a Relations address");
     };
-    if at
+    let control = at
         .segments()
         .last()
-        .is_none_or(|s| s.kind() != NodeKind::Relations)
+        .is_some_and(|s| s.kind() == NodeKind::ChangeControl);
+    if !(control
+        || at
+            .segments()
+            .last()
+            .is_some_and(|s| s.kind() == NodeKind::Relations))
         || arguments
             .keys()
-            .any(|k| !matches!(k.as_str(), "at" | "limit" | "drafts"))
+            .any(|k| !matches!(k.as_str(), "at" | "limit" | "drafts") && !(control && k == "edit"))
     {
-        return Err("drafts is only valid on the first Relations page");
+        return Err("drafts is only valid on the first Relations or ChangeControl page");
     }
     let entries = input
         .as_array()
@@ -120,12 +129,31 @@ impl CanonicalV13ReadService {
                 Ok(drafts) => drafts,
                 Err(message) => return reject(RefusalCode::BadValue, message),
             };
-            let edges = match module_relations::collect(&owner, drafts, &readers, map) {
-                Ok(edges) => edges,
-                Err(err) => return view_error_result(Some(at.to_string()), err),
+            let (rev, props, items) = if at
+                .segments()
+                .last()
+                .is_some_and(|s| s.kind() == NodeKind::ChangeControl)
+            {
+                let doc = match module_relations::control::document(
+                    &owner, None, drafts, &readers, map,
+                ) {
+                    Ok(doc) => doc,
+                    Err(err) => return view_error_result(Some(at.to_string()), err),
+                };
+                (doc.rev, doc.props, doc.items)
+            } else {
+                let edges = match module_relations::collect(&owner, drafts, &readers, map) {
+                    Ok(edges) => edges,
+                    Err(err) => return view_error_result(Some(at.to_string()), err),
+                };
+                (
+                    edges.revision,
+                    json!({"sourceCoverage":{"complete":edges.complete}}),
+                    edges.items,
+                )
             };
             ViewService::with_shared_cursors(readers.swap_remove(0), Arc::clone(&self.cursors))
-                .view_relations(request, &owner, edges.revision, edges.complete, edges.items)
+                .view_versioned_collection(request, &owner, rev, props, items)
         };
         enforce_view_result_limit(answer, &at.to_string())
     }
@@ -155,5 +183,32 @@ impl CanonicalV13ReadService {
             .collect::<Vec<_>>();
         module_relations::control::read(method, &readers, map)
             .map_err(|e| Box::new(view_error_result(Some(method.to_string()), e)))
+    }
+}
+
+impl CanonicalV13ReadService {
+    pub(super) fn control_document(
+        &self,
+        invocation: &ActorBoundExecution,
+        cancellation: &CancellationToken,
+        module: &QualifiedAddress,
+        selected: Option<&str>,
+        drafts: BTreeMap<String, module_relations::Draft<'_>>,
+    ) -> Result<module_relations::control::Document, Box<DomainResult>> {
+        let reject = || {
+            Box::new(error_result(
+                Some(module.to_string()),
+                RefusalCode::InvalidState,
+                "control inputs unavailable",
+            ))
+        };
+        let map = invocation.relation_sources().ok_or_else(reject)?;
+        let capabilities = invocation.read_sources().map_err(|_| reject())?;
+        let readers = capabilities
+            .iter()
+            .filter_map(|s| s.logical_view_read_authority(cancellation).ok())
+            .collect::<Vec<_>>();
+        module_relations::control::document(module, selected, drafts, &readers, map)
+            .map_err(|e| Box::new(view_error_result(Some(module.to_string()), e)))
     }
 }

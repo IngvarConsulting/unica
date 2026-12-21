@@ -597,7 +597,10 @@ impl unica_execution::receipt_runtime::ports::InvocationHost for CanonicalInvoca
             invocation.workspace_hint().to_owned(),
             invocation.response_budget_ms(),
         )
-        .map(|request| request.with_workspace_origin(invocation.workspace_origin().clone()))
+        .map(|mut request| {
+            request.response_budget_bytes = invocation.response_budget_bytes();
+            request.with_workspace_origin(invocation.workspace_origin().clone())
+        })
         .map_err(|error| {
             V5CanonicalPrepareError::Rejected(Box::new(
                 unica_execution_contract::invocation::DomainResult::canonical_rejection(

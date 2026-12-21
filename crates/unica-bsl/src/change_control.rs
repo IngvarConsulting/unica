@@ -44,11 +44,16 @@ fn bounds(text: &str, m: &MethodSyntax) -> Result<Range<usize>> {
     Ok(head + tail.len() + 1..end - closing.len())
 }
 
+mod manual;
+use manual::ControlledRegion;
+pub use manual::{problems, validate_module};
+
 #[derive(Default)]
 struct Layers {
     old: String,
     edited: String,
     regions: Vec<Value>,
+    controlled: Vec<ControlledRegion>,
     // Coordinates in old, edited and raw extension text are never inferred
     // from equal-looking lines in the two reconstructed documents.
     blocks: Vec<(Edit, Range<usize>)>,
@@ -87,6 +92,13 @@ fn layers(body: &str, start: usize) -> Result<Layers> {
         let change = entry.and_then(marker);
         if change.is_some() || entry.is_none() {
             let count = line - first;
+            if role != Role::Insert {
+                out.controlled.push(ControlledRegion {
+                    original: original - count..original,
+                    raw: start + first,
+                    edited: (role == Role::Shared).then(|| edited - count),
+                });
+            }
             if count > 0 || role != Role::Shared {
                 let a = (role != Role::Insert).then(|| span(original - count..original));
                 let b = (role != Role::Delete).then(|| span(edited - count..edited));
@@ -276,6 +288,7 @@ pub struct Comparison {
     name: String,
     eol: &'static str,
     current: String,
+    target_line: usize,
     source: Layers,
 }
 
@@ -308,7 +321,9 @@ pub fn compare(extension: &str, name: &str, base: &str, target: &str) -> Result<
         "\n"
     };
     let source = layers(body, line)?;
-    let current = &base[bounds(base, &b)?];
+    let target = bounds(base, &b)?;
+    let target_line = base[..target.start].matches('\n').count();
+    let current = &base[target];
     if current.lines().any(|s| marker(s).is_some()) {
         return Err("nested control in base");
     }
@@ -349,6 +364,7 @@ pub fn compare(extension: &str, name: &str, base: &str, target: &str) -> Result<
         range,
         name: name.to_string(),
         eol,
+        target_line,
         current: normalized,
         source,
     })
@@ -393,7 +409,7 @@ fn render(current: &str, desired: &str, eol: &str) -> String {
 fn project(range: &Range<usize>, changes: &[Edit]) -> Option<Range<usize>> {
     let mut moved = range.clone();
     for h in changes {
-        if h.old.start == range.start && h.old.is_empty() {
+        if h.old.start == range.start && h.old.is_empty() && range.is_empty() {
             return None;
         }
         if h.old.end <= range.start {
@@ -409,10 +425,11 @@ fn project(range: &Range<usize>, changes: &[Edit]) -> Option<Range<usize>> {
 fn render_preserving(
     source: &Layers,
     body: &str,
-    current: &str,
+    rebase: Option<&str>,
     desired: &str,
     eol: &str,
 ) -> Result<String> {
+    let current = rebase.unwrap_or(&source.old);
     let changes = edits(&source.old, current);
     let own = edits(&source.edited, desired);
     let raw = lines(body);
@@ -426,8 +443,16 @@ fn render_preserving(
         (from, to) = (h.old.end, h.new.end);
     }
     old[to..].copy_from_slice(&previous[from..]);
-    let new = lines(desired);
+    let mut new = lines(desired);
     let edited = lines(&source.edited);
+    // A change inside an insertion can require rebuilding its wrapper.
+    // Copy untouched statements from the editor's raw source, including EOL.
+    let (mut from, mut to) = (0, 0);
+    for h in &own {
+        new[to..h.new.start].copy_from_slice(&edited[from..h.old.start]);
+        (from, to) = (h.old.end, h.new.end);
+    }
+    new[to..].copy_from_slice(&edited[from..]);
     let mut out = String::new();
     let (mut i, mut j) = (0, 0);
     for (block, wrapper) in &source.blocks {
@@ -442,7 +467,13 @@ fn render_preserving(
                 return Err("ambiguous repeated insertion");
             }
         }
-        let (Some(a), Some(b)) = (project(&block.old, &changes), project(&block.new, &own)) else {
+        let edited_range = project(&block.new, &own);
+        // A hidden deletion has no width in the clean draft. An insertion
+        // at that point could belong on either side of the author's block.
+        if rebase.is_none() && block.new.is_empty() && edited_range.is_none() {
+            return Err("ambiguous insertion at a hidden control block");
+        }
+        let (Some(a), Some(b)) = (project(&block.old, &changes), edited_range) else {
             continue;
         };
         if a.start < i || b.start < j || a.end > old.len() || b.end > new.len() {
@@ -474,10 +505,6 @@ impl Comparison {
         resolve: bool,
     ) -> std::result::Result<Prepared, unica_source_contract::proposal::ApplyPlanError> {
         use unica_source_contract::proposal::{ApplyPlanError, ApplyPlanErrorKind};
-        let bad = |message: &str| {
-            ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message.to_owned())
-                .at_path("ops[0].args.text")
-        };
         if self.props["state"] == "conflict" && !resolve {
             return Err(ApplyPlanError::new(
                 ApplyPlanErrorKind::Conflict,
@@ -485,6 +512,20 @@ impl Comparison {
             )
             .at_path("ops[0].args.control.resolve"));
         }
+        self.render_body(module, input, Some(&self.current))
+    }
+
+    fn render_body(
+        &self,
+        module: &str,
+        input: &str,
+        rebase: Option<&str>,
+    ) -> std::result::Result<Prepared, unica_source_contract::proposal::ApplyPlanError> {
+        use unica_source_contract::proposal::{ApplyPlanError, ApplyPlanErrorKind};
+        let bad = |message: &str| {
+            ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message.to_owned())
+                .at_path("ops[0].args.text")
+        };
         let mut text = canonicalize_eol(input).replace('\n', self.eol);
         if !text.is_empty() && !text.ends_with('\n') {
             text.push_str(self.eol);
@@ -509,8 +550,9 @@ impl Comparison {
         if !intact(&clean, text.len()) {
             return Err(bad("replacement crosses the method boundary"));
         }
+        let controlled = rebase.unwrap_or(&self.source.old);
         let body = if text.lines().eq(self.source.edited.lines())
-            && self.current.lines().eq(self.source.old.lines())
+            && controlled.lines().eq(self.source.old.lines())
         {
             text.clone_from(&self.source.edited);
             module[self.range.clone()].to_owned()
@@ -518,14 +560,13 @@ impl Comparison {
             let result = render_preserving(
                 &self.source,
                 &module[self.range.clone()],
-                &self.current,
+                rebase,
                 &text,
                 self.eol,
             )
             .map_err(bad)?;
             let check = layers(&result, 0).map_err(bad)?;
-            if !check.old.lines().eq(self.current.lines()) || !check.edited.lines().eq(text.lines())
-            {
+            if !check.old.lines().eq(controlled.lines()) || !check.edited.lines().eq(text.lines()) {
                 return Err(bad("control blocks do not round trip"));
             }
             text = check.edited;
@@ -749,4 +790,97 @@ mod tests {
             assert!(compare(&bad, "Mine", &main, "Base").is_err());
         }
     }
+}
+
+#[cfg(test)]
+mod manual_tests {
+    use super::*;
+
+    #[test]
+    fn change_control_manual_ranges() {
+        let ext = "&ИзменениеИКонтроль(\"А\")\nПроцедура Б()\n    А = 0;\n#Вставка\n// 😀\n#КонецВставки\n    Б = 2;\r\n#Удаление\n    В = 0;\n#КонецУдаления\nКонецПроцедуры\n";
+        let base = "Процедура А()\r\n    А = 1;\r\n    Б = 2;\n    В = 1;\r\nКонецПроцедуры\n";
+        let diff = compare(ext, "Б", base, "А").unwrap().differences("S");
+        assert_eq!(diff.len(), 2);
+        assert_eq!(diff[0]["parts"][0]["editedRange"], span(0..1));
+        assert_eq!(diff[1]["parts"][0]["range"], span(8..9));
+        assert_eq!(diff[1]["targetRange"], span(3..4));
+        assert_eq!(diff[1]["text"], "    В = 1;\r\n");
+        let repeated = ext.replace("    Б = 2;", "    А = 0;");
+        let one = base
+            .replace("    А = 1;\r\n    Б = 2;\n", "    А = 0;\n")
+            .replace("В = 1", "В = 0");
+        let diff = compare(&repeated, "Б", &one, "А").unwrap().differences("S");
+        assert_eq!(diff[0]["fixable"], false);
+    }
+}
+
+#[test]
+fn change_control_manual_repeated_lines_with_different_roles() {
+    let ext="&ИзменениеИКонтроль(\"А\")\nПроцедура Б()\n    А = 1;\n#Удаление\n    А = 1;\n#КонецУдаления\nКонецПроцедуры\n";
+    let base = "Процедура А()\n    А = 1;\n    Б = 2;\nКонецПроцедуры\n";
+    let diff = compare(ext, "Б", base, "А").unwrap().differences("S");
+    assert_eq!(diff[0]["fixable"], false);
+}
+
+#[test]
+fn change_control_manual_insert_before_author_block() {
+    let block = "  #Вставка // автор\n    Б = 2;\r\n  #КонецВставки\n";
+    let ext=format!("&ИзменениеИКонтроль(\"А\")\nПроцедура Б()\n    А = 1;\n{block}    В = 3;\nКонецПроцедуры\n");
+    let base = "Процедура А()\n    А = 1;\n    В = 3;\nКонецПроцедуры\n";
+    let result = compare(&ext, "Б", base, "А")
+        .unwrap()
+        .edit(&ext, "    А = 1;\n    Г = 4;\n    Б = 2;\n    В = 3;\n")
+        .unwrap();
+    assert!(result["body"].as_str().unwrap().contains(block), "{result}");
+}
+
+#[test]
+fn change_control_manual_diagnostic_inside_each_layer() {
+    for role in ["Вставка", "Удаление"] {
+        let module=format!("&ИзменениеИКонтроль(\"А\")\nПроцедура Б()\n    А = 1;\n#{role}\n    А = ;\n#Конец{}\n    А = 2;\nКонецПроцедуры\n",if role=="Вставка"{"Вставки"}else{"Удаления"});
+        let errors = problems(&module);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e["code"] == "syntax" && e["range"]["start"]["line"] == 4),
+            "{errors:?}"
+        );
+        assert!(validate_module(&module).is_err());
+    }
+}
+
+#[test]
+fn change_control_manual_mixed_endings_inside_changed_insert() {
+    let raw="&ИзменениеИКонтроль(\"А\")\nПроцедура Б()\n#Вставка\nА = 1;\r\nБ = 2;\n#КонецВставки\nКонецПроцедуры\n";
+    let base = "Процедура А()\nКонецПроцедуры\n";
+    let result = compare(raw, "Б", base, "А")
+        .unwrap()
+        .edit(raw, "А = 1;\nБ = 3;\n")
+        .unwrap();
+    assert_eq!(
+        result["body"],
+        "#Вставка\nА = 1;\r\nБ = 3;\n#КонецВставки\n"
+    );
+    assert_eq!(result["edited"], "А = 1;\r\nБ = 3;\n");
+}
+#[test]
+fn change_control_manual_repeated_inside_change_is_ambiguous() {
+    let raw="&ИзменениеИКонтроль(\"А\")\nПроцедура Б()\nА = 1;\n#Удаление\nХ = 1;\nА = 1;\nУ = 1;\n#КонецУдаления\nКонецПроцедуры\n";
+    let base = "Процедура А()\nА = 1;\nБ = 1;\nКонецПроцедуры\n";
+    let diff = compare(raw, "Б", base, "А").unwrap().differences("S");
+    assert_eq!(diff[0]["fixable"], false);
+}
+
+#[test]
+fn change_control_manual_does_not_discard_hidden_deletion() {
+    let raw = "&ИзменениеИКонтроль(\"А\")\nПроцедура Б()\nА = 1;\n#Удаление // автор\nБ = 2;\n#КонецУдаления\nВ = 3;\nКонецПроцедуры\n";
+    let base = "Процедура А()\nА = 1;\nБ = 2;\nВ = 3;\nКонецПроцедуры\n";
+    let edit = |text| compare(raw, "Б", base, "А").unwrap().edit(raw, text);
+    assert!(edit("А = 1;\nГ = 4;\nВ = 3;\n").is_err());
+    let moved = edit("Г = 4;\nА = 1;\nВ = 3;\n").unwrap();
+    assert!(moved["body"]
+        .as_str()
+        .unwrap()
+        .contains("#Удаление // автор\nБ = 2;\n#КонецУдаления\n"));
 }

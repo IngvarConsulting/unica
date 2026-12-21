@@ -2055,9 +2055,13 @@ pub(crate) fn validate_control_text(
     text: &str,
     eol: &str,
 ) -> Result<(), ApplyPlanError> {
-    let parsed = analyze_module(module)
+    let diagnostics = unica_bsl_parser::parse_controlled(module)
+        .errors()
+        .iter()
+        .map(|error| validation_diagnostic(module, error))
+        .collect::<Result<Vec<_>, _>>()
         .map_err(|message| ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message))?;
-    if parsed.diagnostics.is_empty() {
+    if diagnostics.is_empty() {
         return Ok(());
     }
     let line = if eol == "\r\n" {
@@ -2069,7 +2073,7 @@ pub(crate) fn validate_control_text(
         ApplyPlanErrorKind::BadValue,
         "text makes the BSL module unparsable",
         module,
-        &parsed.diagnostics,
+        &diagnostics,
         SentText::locate(module, start..start + text.len(), text, line),
     )
     .at_path("ops[0].args.text"))

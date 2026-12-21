@@ -210,7 +210,18 @@ fn parse_syntax(text: &str) -> bsl_syntax::Parse<SyntaxNode> {
 }
 
 pub fn parse(text: &str) -> ParsedModule<'_> {
-    let parsed = parse_syntax(text);
+    with_diagnostics(text, parse_syntax(text))
+}
+
+/// The ordinary parser can treat a whole insertion or deletion as opaque.
+/// Manual change control needs positions from both projections even then.
+pub fn parse_controlled(text: &str) -> ParsedModule<'_> {
+    let raw = bsl_parser::parse(text);
+    let parsed = controlled::recover(text, &raw.syntax_node()).unwrap_or(raw);
+    with_diagnostics(text, parsed)
+}
+
+fn with_diagnostics(text: &str, parsed: bsl_syntax::Parse<SyntaxNode>) -> ParsedModule<'_> {
     let diagnostics = parsed
         .errors()
         .iter()

@@ -77,6 +77,7 @@ type OwnedViewProjector<'a> = dyn Fn(Value) -> Result<Value, ViewError> + 'a;
 #[derive(Debug, Clone, PartialEq)]
 pub struct ViewRequest {
     at: QualifiedAddress,
+    page_bytes: Option<usize>,
     limit: usize,
     cursor: Option<String>,
     offset: Option<usize>,
@@ -89,6 +90,7 @@ impl ViewRequest {
             .map_err(|error| ViewError::new(RefusalCode::BadValue, error.to_string()))?;
         Ok(Self {
             at,
+            page_bytes: None,
             limit: DEFAULT_LIMIT,
             cursor: None,
             offset: None,
@@ -102,6 +104,14 @@ impl ViewRequest {
 
     pub(crate) const fn limit(&self) -> usize {
         self.limit
+    }
+
+    pub fn with_control_budget(mut self, bytes: usize) -> Self {
+        self.page_bytes = Some(
+            unica_execution_contract::source_text_budget::structured_text_capacity(bytes)
+                .min(MAX_CANONICAL_RESULT_BYTES),
+        );
+        self
     }
 
     fn preferred_page_bytes(&self) -> usize {
@@ -326,12 +336,12 @@ impl<A: ViewReadAuthority> ViewService<A> {
 
     /// A question spanning several admitted sets has its own content revision.
     /// Its cursor still belongs to the selected source and the original address.
-    pub fn view_relations(
+    pub fn view_versioned_collection(
         &self,
         request: ViewRequest,
         owner: &QualifiedAddress,
         revision: String,
-        complete: bool,
+        props: Value,
         items: Vec<Value>,
     ) -> DomainResult {
         let page = || {
@@ -340,8 +350,8 @@ impl<A: ViewReadAuthority> ViewService<A> {
             snapshot.revision = revision;
             let binding = request.binding(&request.at, &snapshot);
             let node = json!({
-                "at": request.at(), "kind": "Relations",
-                "props": {"sourceCoverage": {"complete":complete}}
+                "at": request.at(), "kind": request.at.segments().last().unwrap().kind().as_str(),
+                "props": props
             });
             self.page_result(node, items, &request, binding)
         };
@@ -403,7 +413,9 @@ impl<A: ViewReadAuthority> ViewService<A> {
                 .snapshot
                 .read_items(stored.offset, request.limit.saturating_add(1))
                 .map_err(cursor_error)?;
-            let page = prepare_page(&page_node, &window, 0, request, &stored.snapshot.binding)?;
+            let mut replay = request.clone();
+            replay.page_bytes = stored.snapshot.page_bytes;
+            let page = prepare_page(&page_node, &window, 0, &replay, &stored.snapshot.binding)?;
             let next_offset = stored.offset + page.next_offset;
             let next_cursor = if next_offset < stored.snapshot.len() {
                 self.cursors
@@ -610,6 +622,7 @@ impl<A: ViewReadAuthority> ViewService<A> {
             &collection_metadata(&node, items.len(), items.len()),
             &items,
             &binding,
+            request.page_bytes.unwrap_or(MAX_CANONICAL_RESULT_BYTES),
         )?;
         let page_node = collection_metadata(&node, start, items.len());
         let first = prepare_page(&page_node, &items, start, request, &binding)?;
@@ -618,7 +631,13 @@ impl<A: ViewReadAuthority> ViewService<A> {
         } else {
             Some(
                 self.cursors
-                    .insert_snapshot(binding.clone(), node.clone(), items, first.next_offset)
+                    .insert_snapshot_with_budget(
+                        binding.clone(),
+                        node.clone(),
+                        items,
+                        first.next_offset,
+                        request.page_bytes,
+                    )
                     .map_err(cursor_error)?,
             )
         };
@@ -761,9 +780,10 @@ fn preflight_collection(
     node: &Value,
     items: &[Value],
     binding: &ViewCursorBinding,
+    maximum: usize,
 ) -> Result<(), ViewError> {
     let empty = collection_result(node, Vec::new(), None, "complete", binding)?;
-    if serialized_result_size(&empty) > MAX_CANONICAL_RESULT_BYTES {
+    if serialized_result_size(&empty) > maximum {
         return Err(ViewError::new(
             RefusalCode::ResultTooLarge,
             "logical collection metadata exceeds the transport result limit",
@@ -790,7 +810,7 @@ fn preflight_collection(
         } else {
             terminal_base
         };
-        if base.saturating_add(serialized_value_size(item)) > MAX_CANONICAL_RESULT_BYTES {
+        if base.saturating_add(serialized_value_size(item)) > maximum {
             return Err(ViewError::new(
                 RefusalCode::ResultTooLarge,
                 "one collection item exceeds the transport result limit",
@@ -832,6 +852,7 @@ fn prepare_page(
     request: &ViewRequest,
     binding: &ViewCursorBinding,
 ) -> Result<PreparedViewPage, ViewError> {
+    let maximum = request.page_bytes.unwrap_or(MAX_CANONICAL_RESULT_BYTES);
     if offset > items.len() {
         return Err(ViewError::new(
             RefusalCode::InvalidCursor,
@@ -840,7 +861,7 @@ fn prepare_page(
     }
     let base = collection_result(node, Vec::new(), None, "complete", binding)?;
     let base_bytes = serialized_result_size(&base);
-    if base_bytes > MAX_CANONICAL_RESULT_BYTES {
+    if base_bytes > maximum {
         return Err(ViewError::new(
             RefusalCode::ResultTooLarge,
             "logical collection metadata exceeds the transport result limit",
@@ -869,7 +890,7 @@ fn prepare_page(
             binding,
         )?;
         let bytes = serialized_result_size(&probe);
-        if bytes > MAX_CANONICAL_RESULT_BYTES {
+        if bytes > maximum {
             if page_items.is_empty() {
                 return Err(ViewError::new(
                     RefusalCode::ResultTooLarge,
@@ -891,7 +912,7 @@ fn prepare_page(
         stopped_by,
         binding,
     )?;
-    if serialized_result_size(&page_probe) > MAX_CANONICAL_RESULT_BYTES {
+    if serialized_result_size(&page_probe) > maximum {
         return Err(ViewError::new(
             RefusalCode::ResultTooLarge,
             "logical collection page exceeds the transport result limit",
@@ -1979,7 +2000,8 @@ mod tests {
         .unwrap();
         let padding = MAX_CANONICAL_RESULT_BYTES - super::serialized_result_size(&probe);
         let items = vec![json!("first"), json!("X".repeat(padding)), json!("last")];
-        super::preflight_collection(&node, &items, &binding).unwrap();
+        super::preflight_collection(&node, &items, &binding, super::MAX_CANONICAL_RESULT_BYTES)
+            .unwrap();
         let request = ViewRequest::new(at).unwrap().with_limit(1).unwrap();
         let page = super::prepare_page(&node, &items, 1, &request, &binding).unwrap();
         let store = ViewCursorStore::default();
@@ -1993,7 +2015,7 @@ mod tests {
         let mut over = items;
         over[1] = json!("X".repeat(padding + 1));
         assert_eq!(
-            super::preflight_collection(&node, &over, &binding)
+            super::preflight_collection(&node, &over, &binding, super::MAX_CANONICAL_RESULT_BYTES)
                 .unwrap_err()
                 .code(),
             unica_refusal::RefusalCode::ResultTooLarge
@@ -2011,7 +2033,13 @@ mod tests {
         metadata["title"] =
             json!("M".repeat(MAX_CANONICAL_RESULT_BYTES - super::serialized_result_size(&base)));
         let items = vec![serde_json::Value::Null, serde_json::Value::Null];
-        super::preflight_collection(&metadata, &items, &binding).unwrap();
+        super::preflight_collection(
+            &metadata,
+            &items,
+            &binding,
+            super::MAX_CANONICAL_RESULT_BYTES,
+        )
+        .unwrap();
         let page = super::prepare_page(&metadata, &items, 0, &request, &binding).unwrap();
         let token = store
             .insert_snapshot(binding.clone(), metadata.clone(), items.clone(), 1)
@@ -2027,7 +2055,13 @@ mod tests {
         assert!(super::serialized_result_size(&encoded) <= MAX_CANONICAL_RESULT_BYTES);
         let title = metadata["title"].as_str().unwrap().to_owned() + "!";
         metadata["title"] = json!(title);
-        assert!(super::preflight_collection(&metadata, &items, &binding).is_err());
+        assert!(super::preflight_collection(
+            &metadata,
+            &items,
+            &binding,
+            super::MAX_CANONICAL_RESULT_BYTES
+        )
+        .is_err());
     }
 }
 

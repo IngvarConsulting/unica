@@ -266,6 +266,8 @@ fn items_digest(items: &[Value]) -> Result<[u8; 32], ViewCursorError> {
 #[derive(Debug)]
 pub struct ViewCollectionSnapshot {
     pub binding: ViewCursorBinding,
+    /// A cursor replays the layout chosen by the first caller.
+    pub page_bytes: Option<usize>,
     payload: Arc<ViewCollectionPayload>,
     id: u64,
 }
@@ -1085,6 +1087,17 @@ impl ViewCursorStore {
         items: Vec<Value>,
         offset: usize,
     ) -> Result<String, ViewCursorError> {
+        self.insert_snapshot_with_budget(binding, node, items, offset, None)
+    }
+
+    pub fn insert_snapshot_with_budget(
+        &self,
+        binding: ViewCursorBinding,
+        node: Value,
+        items: Vec<Value>,
+        offset: usize,
+        page_bytes: Option<usize>,
+    ) -> Result<String, ViewCursorError> {
         if offset >= items.len() {
             return Err(ViewCursorError::Invalid);
         }
@@ -1119,7 +1132,14 @@ impl ViewCursorStore {
         };
         // The complete fresh input is observed independently of whether its
         // immutable payload is already retained by this owner.
-        let result = self.admit_snapshot(binding, node, items, offset, record_bytes, payload_bytes);
+        let result = self.admit_snapshot(
+            binding,
+            node,
+            items,
+            offset,
+            page_bytes,
+            (record_bytes, payload_bytes),
+        );
         if let Some(observer) = &self.capacity_observer {
             observer.record_view(bytes as u64, true, result.is_ok());
         }
@@ -1132,8 +1152,8 @@ impl ViewCursorStore {
         node: Value,
         items: Vec<Value>,
         offset: usize,
-        record_bytes: usize,
-        payload_bytes: usize,
+        page_bytes: Option<usize>,
+        (record_bytes, payload_bytes): (usize, usize),
     ) -> Result<String, ViewCursorError> {
         // The digest is computed before the owner lock: a large snapshot must
         // not stall reads and continuations of the others.
@@ -1151,7 +1171,10 @@ impl ViewCursorStore {
         };
         let mut shared_payload = None;
         for snapshot in &state.snapshots {
-            if snapshot.binding == binding && same_payload(snapshot) {
+            if snapshot.binding == binding
+                && snapshot.page_bytes == page_bytes
+                && same_payload(snapshot)
+            {
                 let key = state
                     .key
                     .as_ref()
@@ -1240,6 +1263,7 @@ impl ViewCursorStore {
         };
         let snapshot = Arc::new(ViewCollectionSnapshot {
             binding,
+            page_bytes,
             payload,
             id,
         });
@@ -2550,6 +2574,43 @@ mod medium_tests {
 
     /// rule: INV.APP.DEFERRED-READ
     #[test]
+    fn change_control_keeps_distinct_page_layouts_for_one_snapshot() {
+        let store = ViewCursorStore::default();
+        let binding = view_binding("demo:CommonModule.Sample.ChangeControl", "rev");
+        let issue = |bytes| {
+            store
+                .insert_snapshot_with_budget(
+                    binding.clone(),
+                    json!({"at":binding.canonical_at}),
+                    vec![json!({"kind":"method"}), json!({"kind":"difference"})],
+                    1,
+                    Some(bytes),
+                )
+                .unwrap()
+        };
+        let one = issue(10240);
+        let two = issue(20480);
+        assert_ne!(one, two);
+        assert_eq!(one, issue(10240));
+        assert_eq!(
+            store
+                .read(&one, &binding.question())
+                .unwrap()
+                .snapshot
+                .page_bytes,
+            Some(10240)
+        );
+        assert_eq!(
+            store
+                .read(&two, &binding.question())
+                .unwrap()
+                .snapshot
+                .page_bytes,
+            Some(20480)
+        );
+    }
+
+    #[test]
     fn opaque_view_cursor_retry_is_idempotent_and_bound_to_the_complete_question() {
         let store = ViewCursorStore::default();
         let binding = view_binding("main:Document.Заказ.Module.Object.Body", "rev-1");
@@ -2959,7 +3020,7 @@ mod medium_tests {
         );
         assert_eq!(store.retained_usage_for_test(), before);
         assert_eq!(
-            store.admit_snapshot(changed, node, items, 0, usize::MAX, 0),
+            store.admit_snapshot(changed, node, items, 0, None, (usize::MAX, 0)),
             Err(ViewCursorError::OffsetNotRepresentable)
         );
         assert_eq!(store.retained_usage_for_test(), before);

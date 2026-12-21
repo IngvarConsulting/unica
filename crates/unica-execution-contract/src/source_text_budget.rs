@@ -398,6 +398,11 @@ pub fn fit_refusal_diagnostics(result: &DomainResult, budget: usize) -> Cow<'_, 
 }
 
 /// Текст этого размера вместе с запасом на конверт помещается в бюджет.
+/// Account for the same response envelope before allocating a page cursor.
+pub fn structured_text_capacity(budget: usize) -> usize {
+    budget.saturating_sub(ENVELOPE_RESERVE_BYTES)
+}
+
 fn text_fits(bytes: u64, budget: usize) -> bool {
     bytes.saturating_add(ENVELOPE_RESERVE_BYTES as u64) <= budget as u64
 }

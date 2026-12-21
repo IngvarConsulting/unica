@@ -452,9 +452,12 @@ pub fn catalog_for(release: SurfaceRelease) -> Option<V13Catalog> {
                             "cursor": cursor("For the next page, repeat the same at and limit with the cursor from the result. Stop when the result has no cursor."),
                             "offset": {"type":"integer", "minimum":0, "description":"Start a collection page at this zero-based position, without reading prior pages. Exclusive with from and cursor. Positions beyond the end return an empty page with data.offset equal to data.total."},
                             "from": {"type":"string", "description":"Start at the first registered name beginning with this prefix, ignoring Unicode case. Exclusive with offset and cursor. No match returns an empty page with data.offset equal to data.total. Names, not synonyms, are matched."},
+                            "edit":{"type":"object","additionalProperties":false,"required":["ifControlRev","text"],
+                                "description":"Only on a method ChangeControl with full extension draft. Compute the marked body for new clean text without saving.",
+                                "properties":{"ifControlRev":{"type":"string"},"text":{"type":"string"}}},
                             "drafts": {
                                 "type":"array", "minItems":1,
-                                "description":"Only on the first page of module or method Relations. Supply all changed modules together. Each draft replaces its saved text for this question only. Continue with cursor and no drafts.",
+                                "description":"Only on the first page of module or method Relations or ChangeControl. Supply all changed modules together. Each draft replaces its saved text for this question only. Continue with cursor and no drafts.",
                                 "items":{"type":"object", "additionalProperties":false, "required":["moduleAt","ifRev","text"],
                                     "properties":{
                                         "moduleAt":logical_address_with("Unique logical module address without .Body."),
