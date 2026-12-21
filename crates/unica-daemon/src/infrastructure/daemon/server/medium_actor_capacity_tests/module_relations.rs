@@ -527,3 +527,134 @@ fn change_control_mixed_endings_survive_planning_and_publication() {
     assert_eq!(fs::read_to_string(&parent).unwrap(), main);
     assert_eq!(prepare()["effects"], 0);
 }
+
+#[test]
+fn module_relations_drafts_replace_both_sides_only_for_this_question() {
+    let fixture = fixture();
+    let root = fixture.path();
+    let runtime = v13_runtime_for_borrowing_test();
+    let ask = |args| submit_canonical(&runtime, root, ToolIdentity::View, args);
+    let rev = |m: &str| ask(json!({"at":format!("{m}.Body")})).rev.unwrap();
+    let base_text = "// 😀\r\nПроцедура Новая() Экспорт\nКонецПроцедуры\n";
+    let ext_text = "&После(\"Новая\")\r\nПроцедура Другая()\r\nКонецПроцедуры\r\n";
+    let base = json!({"moduleAt":BASE,"ifRev":rev(BASE),"text":base_text});
+    let ext = json!({"moduleAt":EXT,"ifRev":rev(EXT),"text":ext_text});
+    let at = format!("{BASE}.Relations");
+    let saved = ask(json!({"at":at}));
+    let read = |owner: &str| ask(json!({"at":format!("{owner}.Relations"),"drafts":[ext,base]}));
+    let result = read(BASE);
+    assert!(result.ok, "{result:?}");
+    assert_ne!(result.rev, saved.rev);
+    let reversed = ask(json!({"at":at,"drafts":[base,ext]}));
+    assert_eq!(reversed.rev, result.rev);
+    let data = result.data.unwrap();
+    assert_eq!(data["total"], 1);
+    let item = &data["items"][0];
+    assert_eq!(item["kind"], "after");
+    assert_eq!(item["target"]["at"], format!("{BASE}.Method.Новая"));
+    assert_eq!(
+        item["target"]["range"]["start"],
+        json!({"line":1,"character":10})
+    );
+    assert_eq!(item["declaration"]["at"], format!("{EXT}.Method.Другая"));
+    assert_eq!(
+        item["argumentRange"],
+        json!({"start":{"line":0,"character":8},"end":{"line":0,"character":13}})
+    );
+    let version = unica_source_contract::read::module_text_revision;
+    assert_eq!(item["target"]["rev"], version(base_text.as_bytes()));
+    assert_eq!(item["declaration"]["rev"], version(ext_text.as_bytes()));
+    for owner in [
+        EXT,
+        &format!("{BASE}.Method.Новая"),
+        &format!("{EXT}.Method.Другая"),
+    ] {
+        assert_eq!(&read(owner).data.unwrap()["items"][0], item);
+    }
+    assert!(!read(&format!("{EXT}.Method.Своя")).ok);
+    let old = ask(json!({"at":at}));
+    assert_eq!(old.data, saved.data);
+    assert_eq!(old.rev, saved.rev);
+    assert_eq!(rev(BASE), base["ifRev"]);
+    assert_eq!(rev(EXT), ext["ifRev"]);
+}
+
+#[test]
+fn module_relations_drafts_validate_all_inputs_and_preserve_pages() {
+    let fixture = fixture();
+    let root = fixture.path();
+    let runtime = v13_runtime_for_borrowing_test();
+    let ask = |args| submit_canonical(&runtime, root, ToolIdentity::View, args);
+    let at = format!("{BASE}.Relations");
+    let revision = ask(json!({"at":format!("{EXT}.Body")})).rev.unwrap();
+    let original = fs::read_to_string(root.join(CODE)).unwrap();
+    let code = format!(
+        "{original}{}",
+        original.replace("Перед", "После").replace("Своя", "Своя2")
+    );
+    let ext = json!({"moduleAt":EXT,"ifRev":revision,"text":code});
+    let args = json!({"at":at,"limit":1,"drafts":[ext]});
+    let first = ask(args.clone());
+    assert_eq!(first.data.unwrap()["total"], 2);
+    let cursor = first.cursor.unwrap();
+    let next = json!({"at":at,"limit":1,"cursor":cursor});
+    let empty =
+        |text: &str| ask(json!({"at":at,"drafts":[{"moduleAt":EXT,"ifRev":revision,"text":text}]}));
+    let broken = empty("Procedure Broken(\n");
+    assert!(
+        !broken.ok && broken.next.is_empty() && broken.data.is_none(),
+        "{broken:?}"
+    );
+    let cleared = empty("");
+    assert_eq!(cleared.data.unwrap()["total"], 0);
+    assert_ne!(cleared.rev, empty("// no hooks").rev);
+    for question in [
+        json!({"at":at,"drafts":[]}),
+        json!({"at":at,"drafts":[ext,ext]}),
+        json!({"at":at,"drafts":[ext],"cursor":cursor,"limit":1}),
+        json!({"at":format!("{EXT}.Body"),"drafts":[ext]}),
+        json!({"at":at,"drafts":[{"moduleAt":EXT,"ifRev":revision,"text":"","extra":true}]}),
+        json!({"at":at,"drafts":[{"moduleAt":EXT,"text":""}]}),
+        json!({"at":at,"drafts":[{"moduleAt":format!("{EXT}.Body"),"ifRev":revision,"text":""}]}),
+    ] {
+        let invalid = ask(question);
+        assert!(
+            !invalid.ok && invalid.data.is_none() && invalid.cursor.is_none(),
+            "{invalid:?}"
+        );
+    }
+    let stale = ask(json!({"at":format!("{EXT}.Relations"),"drafts":[
+        {"moduleAt":EXT,"ifRev":revision,"text":""},
+        {"moduleAt":BASE,"ifRev":revision,"text":"// not referenced"}
+    ]}));
+    assert_eq!(stale.diagnostics[0]["code"], "stale_revision");
+    assert!(stale.data.is_none());
+    assert_eq!(fs::read_to_string(root.join(CODE)).unwrap(), original);
+    fs::write(root.join(CODE), "// changed externally").unwrap();
+    let rejected = ask(args);
+    assert_eq!(rejected.diagnostics[0]["code"], "stale_revision");
+    let page = ask(next.clone());
+    assert_eq!(page.rev, first.rev);
+    assert_eq!(page.data, ask(next).data);
+    assert_eq!(page.data.unwrap()["offset"], 1);
+}
+
+#[test]
+fn module_relations_drafts_apply_to_subscription_handlers() {
+    let fixture = subscription_fixture();
+    let root = fixture.path();
+    let runtime = v13_runtime_for_borrowing_test();
+    let ask = |args| submit_canonical(&runtime, root, ToolIdentity::View, args);
+    let at = "parent:Catalog.Items.Module.Object.Relations";
+    let rev = ask(json!({"at":format!("{EXT}.Body")})).rev.unwrap();
+    let draft = ask(json!({"at":at,"drafts":[{"moduleAt":EXT,"ifRev":rev,"text":""}]}));
+    let data = draft.data.unwrap();
+    assert_eq!(data["total"], 2, "{data}");
+    assert_eq!(data["props"]["sourceCoverage"]["complete"], false);
+    assert!(data["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|i| i["subscriptionAt"].as_str().unwrap().starts_with("parent:")));
+    assert_eq!(ask(json!({"at":at})).data.unwrap()["total"], 4);
+}

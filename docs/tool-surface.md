@@ -270,6 +270,7 @@ Inspect the workspace with no arguments, or read one logical 1C node by address.
 | --- | --- | --- | --- |
 | `at` | string | нет | Qualified logical address: <sourceSet>:<Kind>[.<Name>...]. A source set candidate address returned by resolve reads its kind and paged inventory. A node answer lists its operations in can; append .Can.<op> for one operation's argument contract. Omit for the workspace. |
 | `cursor` | string | нет | For the next page, repeat the same at and limit with the cursor from the result. Stop when the result has no cursor. |
+| `drafts` | array | нет | Only on the first page of module or method Relations. Supply all changed modules together. Each draft replaces its saved text for this question only. Continue with cursor and no drafts. |
 | `from` | string | нет | Start at the first registered name beginning with this prefix, ignoring Unicode case. Exclusive with offset and cursor. No match returns an empty page with data.offset equal to data.total. Names, not synonyms, are matched. |
 | `limit` | integer | нет | Maximum child items per addressed view page, from 1 to 50; valid only with at. Omit for 20. Root metadata object lists target 8 KiB per page; other collections target 64 KiB. A page may stop earlier by size. An indivisible item remains whole. |
 | `offset` | integer | нет | Start a collection page at this zero-based position, without reading prior pages. Exclusive with from and cursor. Positions beyond the end return an empty page with data.offset equal to data.total. |

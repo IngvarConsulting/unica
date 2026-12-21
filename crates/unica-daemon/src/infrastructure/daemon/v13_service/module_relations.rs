@@ -1,6 +1,69 @@
 //! Cross-source navigation only for an explicit module or method question.
 use super::*;
 use crate::infrastructure::v13_read::module_relations;
+use std::collections::BTreeMap;
+
+pub(in crate::infrastructure::daemon) fn parse_drafts(
+    arguments: &Map<String, Value>,
+) -> Result<BTreeMap<String, module_relations::Draft<'_>>, &'static str> {
+    let mut drafts = BTreeMap::new();
+    let Some(input) = arguments.get("drafts") else {
+        return Ok(drafts);
+    };
+    let Some(at) = arguments
+        .get("at")
+        .and_then(Value::as_str)
+        .and_then(|s| QualifiedAddress::parse(s).ok())
+    else {
+        return Err("drafts requires a Relations address");
+    };
+    if at
+        .segments()
+        .last()
+        .is_none_or(|s| s.kind() != NodeKind::Relations)
+        || arguments
+            .keys()
+            .any(|k| !matches!(k.as_str(), "at" | "limit" | "drafts"))
+    {
+        return Err("drafts is only valid on the first Relations page");
+    }
+    let entries = input
+        .as_array()
+        .filter(|a| !a.is_empty())
+        .ok_or("drafts requires a nonempty array")?;
+    for item in entries {
+        let (Some(module), Some(if_rev), Some(text)) = (
+            item["moduleAt"].as_str(),
+            item["ifRev"].as_str(),
+            item["text"].as_str(),
+        ) else {
+            return Err("each draft requires moduleAt, ifRev and text strings");
+        };
+        if item.as_object().is_none_or(|o| o.len() != 3)
+            || if_rev.is_empty()
+            || text.starts_with('\u{feff}')
+        {
+            return Err("use a saved Body revision and the complete draft text without BOM");
+        }
+        let at = QualifiedAddress::parse(module).map_err(|_| "invalid draft moduleAt")?;
+        if at.line_range().is_some()
+            || unica_address::module_routes::module_route(&at).is_none()
+            || at.to_string() != module
+        {
+            return Err("moduleAt must address the module itself");
+        }
+        if drafts
+            .insert(
+                module.to_string(),
+                module_relations::Draft { at, if_rev, text },
+            )
+            .is_some()
+        {
+            return Err("duplicate draft moduleAt");
+        }
+    }
+    Ok(drafts)
+}
 
 impl CanonicalV13ReadService {
     pub(super) fn module_relations(
@@ -53,7 +116,11 @@ impl CanonicalV13ReadService {
                     readers.push(reader);
                 }
             }
-            let edges = match module_relations::collect(&owner, &readers, map) {
+            let drafts = match parse_drafts(invocation.arguments()) {
+                Ok(drafts) => drafts,
+                Err(message) => return reject(RefusalCode::BadValue, message),
+            };
+            let edges = match module_relations::collect(&owner, drafts, &readers, map) {
                 Ok(edges) => edges,
                 Err(err) => return view_error_result(Some(at.to_string()), err),
             };

@@ -280,6 +280,58 @@ enum ActorLogicalReadRoute {
 }
 
 impl ActorBoundInvocation {
+    fn draft_rejection(&self) -> Option<DomainResult> {
+        if self.tool != unica_execution::invocation_store::ToolIdentity::View
+            || !self.arguments.contains_key("drafts")
+        {
+            return None;
+        }
+        let reject = |code, message| {
+            DomainResult::canonical_rejection(
+                self.arguments
+                    .get("at")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned),
+                code,
+                message,
+            )
+        };
+        let drafts =
+            match crate::infrastructure::daemon::v13_service::module_relations::parse_drafts(
+                &self.arguments,
+            ) {
+                Ok(drafts) => drafts,
+                Err(message) => return Some(reject(RefusalCode::BadValue, message)),
+            };
+        for draft in drafts.values() {
+            match self
+                .read_sources
+                .iter()
+                .find(|source| source.binding.source_set_name() == draft.at.source_set())
+            {
+                None => {
+                    return Some(reject(
+                        RefusalCode::ProviderUnavailable,
+                        "draft source was not admitted",
+                    ))
+                }
+                Some(source)
+                    if !matches!(
+                        source.binding.source_kind(),
+                        SourceSetKind::Configuration | SourceSetKind::Extension
+                    ) =>
+                {
+                    return Some(reject(
+                        RefusalCode::BadValue,
+                        "expected a configuration or extension module",
+                    ))
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
     pub(crate) fn tool(&self) -> unica_execution::invocation_store::ToolIdentity {
         self.tool
     }
@@ -458,6 +510,13 @@ impl ActorBoundInvocation {
                         self.read_sources.iter().collect(),
                         ActorLogicalReadRoute::Admitted,
                     ),
+                };
+                let (selected, route) = match self.draft_rejection() {
+                    Some(result) => (
+                        Vec::new(),
+                        ActorLogicalReadRoute::Rejected(Box::new(result)),
+                    ),
+                    None => (selected, route),
                 };
                 if matches!(route, ActorLogicalReadRoute::Admitted) && selected.is_empty() {
                     return Err("logical read admission selected no actor-owned source sets".into());

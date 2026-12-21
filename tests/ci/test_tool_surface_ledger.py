@@ -248,7 +248,7 @@ class ToolSurfaceLedgerTests(unittest.TestCase):
         """rule: CTR.WIRE.PROVIDER-INDEPENDENT-SURFACE"""
         tools = {tool["name"]: tool for tool in self.tools}
         expected_properties = {
-            "unica.view": {"at", "limit", "cursor", "offset", "from"},
+            "unica.view": {"at", "limit", "cursor", "offset", "from", "drafts"},
             "unica.apply": {"at", "ops", "executionToken"},
             # Единственный инструмент, которому путь на входе разрешён:
             # аварийный мост затем и заведён, чтобы путь не просачивался
