@@ -27,11 +27,11 @@ pub enum CorpusError {
     BadArchive,
 }
 
-/// Признак страницы: разметка в начале записи. Отбирать по расширению нельзя —
-/// в контейнерах подсистем страницы лежат без расширения, рядом с картинками.
+/// Статьи бывают без расширения. У них разметка начинается сразу после
+/// BOM и отступов, а у картинок XML может встретиться внутри метаданных.
 fn looks_like_markup(bytes: &[u8]) -> bool {
-    let head = &bytes[..bytes.len().min(200)];
-    head.contains(&b'<')
+    let body = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    body.trim_ascii_start().starts_with(b"<")
 }
 
 /// Заголовок страницы — содержимое первого `<h1>`. Измерено на установке
@@ -136,9 +136,7 @@ pub fn read_page_from_container(
     bytes: &[u8],
     path: &str,
 ) -> Result<Option<(CorpusPage, String)>, CorpusError> {
-    // `.st` — сигнатура, а не страница: полный разбор исключает её по
-    // расширению (24% сигнатур несут `<`, признак разметки не отсеет), и
-    // точечное чтение обязано исключать так же.
+    // Как и при индексации, используем .st только для подписи соседней статьи.
     if path.ends_with(".st") {
         return Ok(None);
     }
@@ -303,10 +301,7 @@ mod tests {
         buffer.into_inner()
     }
 
-    /// Сигнатура с угловой скобкой в параметре — не редкость, а норма: на
-    /// установке 8.3.27 такие `<` в первых 200 байтах имеют 5518 файлов `.st`
-    /// из 22751, то есть 24,3%. Поэтому `.st` исключается по расширению, а не
-    /// по признаку разметки: без этого четверть сигнатур стала бы «страницами».
+    /// Двуязычная подпись с параметрами в угловых скобках.
     const ST: &str = r#"{1,
 {2,
 {"",1,0,"",""},
@@ -320,6 +315,32 @@ mod tests {
 }"#;
 
     const PAGE: &str = "<html><body><h1 class=\"V8SH_pagetitle\">Глобальный контекст.ПолучитьНавигационнуюСсылку (Global context.GetURL)</h1><p>Доступен, начиная с версии 8.2. Синтаксис: ПолучитьНавигационнуюСсылку()</p></body></html>";
+
+    /// rule: INV.APP.DOCUMENTATION-SEARCH-HIT
+    #[test]
+    fn binary_resources_with_embedded_markup_are_not_help_pages() {
+        let archive = zip_with(&[
+            ("aux.st", PAGE.as_bytes()),
+            ("red.png", b"\x89PNG\r\n\x1a\n\0\0IHDR<XML:com.adobe.xmp>"),
+            ("photo", b"\xff\xd8\xff\xe1<xml>"),
+            ("asset", b"GIF89a\x01\0<xml>"),
+            ("guide", b"\xef\xbb\xbf \r\n<HTML><H1>XML guide</H1></HTML>"),
+        ]);
+        let bytes = crate::platform_help::container::tests_support::container_with(
+            &[("FileStorage", archive.as_slice())],
+            None,
+        );
+        let pages = read_corpus(&bytes).unwrap();
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].title, "XML guide");
+        let markup = read_markup_pages(&bytes, "").unwrap();
+        assert_eq!(markup.len(), 1);
+        assert_eq!(markup[0].0, "guide");
+        assert!(read_page_from_container(&bytes, "red.png")
+            .unwrap()
+            .is_none());
+        assert!(read_page_from_container(&bytes, "guide").unwrap().is_some());
+    }
 
     /// Плоский текст страницы читается человеком и моделью: BOM в начале
     /// файла снят, сущности раскрыты. Иначе `&lt;Строки&gt;` и невидимый
@@ -353,9 +374,6 @@ mod tests {
             ),
         ]);
         let pages = read_corpus_from_archive(&archive).expect("корпус прочитан");
-        // Сигнатура содержит `<Объект>`, поэтому признак разметки её не отсеет:
-        // отсеивает именно расширение. Уберите проверку `.st` — станет две
-        // страницы, и тест упадёт.
         assert_eq!(pages.len(), 1, "файл .st страницей не считается");
         let page = &pages[0];
         assert_eq!(page.path, "objects/Global context/methods/GetURL3758.html");
@@ -502,10 +520,7 @@ mod tests {
         );
     }
 
-    /// Запись `.st` — сигнатура, а не страница: полный разбор исключает её
-    /// по расширению (24% сигнатур несут `<` и признак разметки их не
-    /// отсеивает), и точечное чтение обязано исключать так же — иначе
-    /// локатор с путём `.st` вернул бы сигнатурный файл как документ.
+    /// Прямой запрос подписи не должен возвращать её как документ.
     #[test]
     fn a_direct_request_for_a_signature_file_is_not_a_page() {
         let archive = zip_with(&[
