@@ -7,3 +7,12 @@ EndProcedure
 &AtClient
 Procedure Step(Parameters = Undefined) Export
 EndProcedure
+
+&AtClient
+Procedure StartCallback()
+    Callback = New CallbackDescription("StepCallback", ThisObject);
+EndProcedure
+
+&AtClient
+Procedure StepCallback(Parameters = Undefined) Export
+EndProcedure
