@@ -567,6 +567,54 @@ fn connection_ownership_survives_former_limit_and_checked_overflow() {
 }
 
 /// rule: INV.RUNTIME.DAEMON-ACTIVE-OWNERS
+#[test]
+fn explicit_stop_exits_within_test_idle_grace_without_a_client_release() {
+    let root = tempfile::tempdir().expect("temporary state root");
+    let state_root = std::fs::canonicalize(root.path()).unwrap();
+    let identity = CoreIdentity::production_v5();
+    let idle = Duration::from_secs(5);
+    let config = test_config(state_root.clone(), identity.clone(), idle);
+    let stop = Arc::new(AtomicBool::new(false));
+    let server_stop = Arc::clone(&stop);
+    let (exited, exit) = mpsc::channel();
+    let server = thread::spawn(move || {
+        let result = run_daemon_configured_until(
+            config,
+            |runtime| runtime,
+            || server_stop.load(Ordering::SeqCst),
+            |_| {},
+        );
+        let _ = exited.send(result);
+    });
+    let record = wait_for_v5_record(&state_root, &identity);
+    // Ready acknowledges a registered lease. Keep the silent peer connected
+    // through shutdown so neither release nor client EOF can clear the lease.
+    let (owner, mut reader) =
+        connect_v5_owner(&record, &identity, &uuid::Uuid::new_v4().to_string());
+    assert!(!server.is_finished());
+    let deadline = Instant::now() + idle;
+    stop.store(true, Ordering::SeqCst);
+    exit.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .expect("explicit stop waited for the silent owner")
+        .expect("listener failed during explicit stop");
+    server.join().expect("listener panicked");
+
+    let state = DaemonStateDirectory::open(&state_root, &identity).unwrap();
+    assert!(state.read_v5_endpoint_record().unwrap().is_none());
+    reader
+        .get_ref()
+        .set_read_timeout(Some(deadline.saturating_duration_since(Instant::now())))
+        .expect("bound the wait for peer shutdown by the same deadline");
+    let closed = reader.read(&mut [0_u8]);
+    assert!(
+        matches!(closed, Ok(0))
+            || matches!(closed, Err(ref error) if matches!(error.kind(), io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted)),
+        "explicit stop left the owner connection open: {closed:?}"
+    );
+    drop(owner);
+}
+
+/// rule: INV.RUNTIME.DAEMON-ACTIVE-OWNERS
 /// rule: INV.RUNTIME.DAEMON-CONNECTION-ADMISSION
 #[test]
 fn live_v5_owner_prevents_idle_listener_shutdown() {
