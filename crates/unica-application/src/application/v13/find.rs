@@ -1,8 +1,10 @@
+use crate::application::tool_contracts::{edit_distance, typo_budget};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use unica_address::address::{NodeKind, QualifiedAddress};
+use unica_address::kinds::spelled_in_any_case;
 use unica_refusal::RefusalCode;
 #[cfg(any(test, feature = "test-support"))]
 use unica_work_control::cancellation::CancellationToken;
@@ -31,6 +33,19 @@ const DEFAULT_LIMIT: usize = 20;
 // problem: неизвестно
 // on-reach: тихо: больший limit сводится к 100 (min).
 const MAX_LIMIT: usize = 100;
+/// Most names an approximate answer offers. They are guesses at one name, so
+/// the answer is a single page and the closest ones are enough.
+// resource-limit: find.nearest-max-entries
+// class: format
+// unit: count
+// scope: request
+// value: 10
+// resource: Число имён, которые поиск предлагает при опечатке.
+// status: unproven
+// origin: #3773
+// problem: Длинный список далёких имён скрывает нужное (#3773).
+// on-reach: видно: приходят 10 ближайших имён, totals.matches называет их полное число.
+pub const NEAREST_LIMIT: usize = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FindRequest {
@@ -222,6 +237,11 @@ impl FindDocument {
 
     pub fn at(&self) -> &str {
         &self.at
+    }
+
+    /// Whether the address names a part of an object, such as its attribute.
+    fn is_nested(&self) -> bool {
+        self.at.matches('.').count() > 1
     }
 
     pub fn set_path_alias(&mut self, path: Option<FindPathAlias>) {
@@ -507,12 +527,13 @@ impl FindIndex {
             });
         }
 
+        let mistyped = MistypedQuery::new(&request.query);
         let mut nearest = Vec::new();
         for (index, document) in eligible.enumerate() {
             if index % 128 == 0 {
                 checkpoint()?;
             }
-            if let Some(candidate) = nearest_match(document, &query) {
+            if let Some(candidate) = nearest_match(document, &mistyped) {
                 nearest.push(candidate);
             }
         }
@@ -524,7 +545,7 @@ impl FindIndex {
         Ok(FindResult {
             candidates: nearest
                 .into_iter()
-                .take(cap.map_or(usize::MAX, |limit| limit.min(10)))
+                .take(cap.map_or(usize::MAX, |limit| limit.min(NEAREST_LIMIT)))
                 .map(ScoredCandidate::into_candidate)
                 .collect(),
             nearest: has_nearest,
@@ -569,7 +590,8 @@ pub struct NameRanker {
     keep: usize,
     /// The rank of the last item the previous page showed.
     after: Option<(usize, String)>,
-    nearest_pass: bool,
+    /// Set for the second walk, which looks for nearest names.
+    mistyped: Option<MistypedQuery>,
     best: BinaryHeap<Ranked>,
     matched: usize,
     fingerprint: [u64; 4],
@@ -651,7 +673,7 @@ impl NameRanker {
             watched: watched.into_iter().map(|at| (at, false)).collect(),
             keep,
             after,
-            nearest_pass: false,
+            mistyped: None,
             best: BinaryHeap::new(),
             matched: 0,
             fingerprint: [0; 4],
@@ -661,7 +683,7 @@ impl NameRanker {
     }
 
     pub fn offer(&mut self, document: FindDocument) {
-        if !self.nearest_pass {
+        if self.mistyped.is_none() {
             if let Some(present) = self.watched.get_mut(&document.at) {
                 *present = true;
             }
@@ -675,10 +697,9 @@ impl NameRanker {
         if !eligible {
             return;
         }
-        let found = if self.nearest_pass {
-            nearest_match(&document, &self.query)
-        } else {
-            best_direct_match(&document, &self.query)
+        let found = match &self.mistyped {
+            Some(mistyped) => nearest_match(&document, mistyped),
+            None => best_direct_match(&document, &self.query),
         };
         if let Some(found) = found {
             self.admit(found.score, found.into_candidate());
@@ -721,14 +742,14 @@ impl NameRanker {
 
     /// Whether a second walk for nearest names is the answer.
     pub fn needs_nearest_pass(&self) -> bool {
-        !self.nearest_pass && self.matched == 0
+        self.mistyped.is_none() && self.matched == 0
     }
 
     /// The same question for the second walk; watched addresses keep what
     /// the first walk saw.
     pub fn into_nearest_pass(self) -> Self {
         Self {
-            nearest_pass: true,
+            mistyped: Some(MistypedQuery::new(&self.request.query)),
             best: BinaryHeap::new(),
             matched: 0,
             fingerprint: [0; 4],
@@ -761,7 +782,7 @@ impl NameRanker {
                 .into_iter()
                 .map(|ranked| (ranked.score, ranked.candidate))
                 .collect(),
-            nearest: self.nearest_pass && self.matched > 0,
+            nearest: self.mistyped.is_some() && self.matched > 0,
             matched: self.matched,
             fingerprint: fingerprint.finalize().into(),
             largest_item_bytes: self.largest_item_bytes,
@@ -823,21 +844,104 @@ fn best_direct_match<'a>(document: &'a FindDocument, query: &str) -> Option<Scor
         .min_by(scored_order)
 }
 
-fn nearest_match<'a>(document: &'a FindDocument, query: &str) -> Option<ScoredCandidate<'a>> {
+fn nearest_match<'a>(
+    document: &'a FindDocument,
+    query: &MistypedQuery,
+) -> Option<ScoredCandidate<'a>> {
     document
         .facts
         .iter()
-        .filter(|fact| matches!(fact.kind, FindFactKind::Name | FindFactKind::Address))
         .filter_map(|fact| {
-            let value = normalize(&fact.value);
-            let score = bounded_levenshtein(query, &value, 32)?;
             Some(ScoredCandidate {
                 document,
-                score,
+                // Of equally close names an object goes before the parts of one.
+                score: query.distance(fact)? * 2 + usize::from(document.is_nested()),
                 reason: format!("nearest:{}", fact.kind.reason()),
             })
         })
         .min_by(scored_order)
+}
+
+/// One name of a mistyped query with the number of edits it may be away.
+struct MistypedName {
+    text: String,
+    length: usize,
+    budget: usize,
+}
+
+impl MistypedName {
+    fn new(name: &str) -> Self {
+        let text = normalize(name);
+        Self {
+            length: text.chars().count(),
+            budget: typo_budget(&text),
+            text,
+        }
+    }
+
+    fn distance(&self, name: &str) -> Option<usize> {
+        if name.chars().count().abs_diff(self.length) > self.budget {
+            return None;
+        }
+        Some(edit_distance(&self.text, name)).filter(|distance| *distance <= self.budget)
+    }
+}
+
+/// A query no name matched directly, read as a mistyped name or address. Each
+/// name of an address has its own budget: a shared prefix must not pay for a
+/// wrong name. As in a direct match, the start of an address may be omitted.
+struct MistypedQuery {
+    source_set: Option<MistypedName>,
+    /// From the last name back.
+    names: Vec<MistypedName>,
+}
+
+impl MistypedQuery {
+    fn new(query: &str) -> Self {
+        let query = query.trim_end_matches('.');
+        let (source_set, path) = match query.split_once(':') {
+            Some((source_set, path)) => (Some(MistypedName::new(source_set)), path),
+            None => (None, query),
+        };
+        let names = path
+            .rsplit('.')
+            .enumerate()
+            .map(|(index, name)| {
+                // Counted from its last name, every second word of an address
+                // is a kind, and a kind has a Russian spelling too.
+                MistypedName::new(match spelled_in_any_case(name) {
+                    Some(kind) if index % 2 == 1 => kind.as_str(),
+                    _ => name,
+                })
+            })
+            .collect();
+        Self { source_set, names }
+    }
+
+    fn distance(&self, fact: &FindFact) -> Option<usize> {
+        let is_address = self.source_set.is_some() || self.names.len() > 1;
+        match fact.kind {
+            FindFactKind::Name if !is_address => self.names[0].distance(&normalize(&fact.value)),
+            FindFactKind::Address if is_address => {
+                let value = normalize(&fact.value);
+                let (source_set, path) = value.split_once(':')?;
+                if self.names.len() > path.split('.').count() {
+                    return None;
+                }
+                let start = match &self.source_set {
+                    Some(typed) => typed.distance(source_set)?,
+                    None => 0,
+                };
+                self.names
+                    .iter()
+                    .zip(path.rsplit('.'))
+                    .try_fold(start, |total, (typed, name)| {
+                        Some(total + typed.distance(name)?)
+                    })
+            }
+            _ => None,
+        }
+    }
 }
 
 fn normalize(value: &str) -> String {
@@ -854,27 +958,6 @@ pub fn normalize_layout_path(path: &str) -> String {
             .unwrap_or(&normalized)
             .to_string()
     }
-}
-
-fn bounded_levenshtein(left: &str, right: &str, bound: usize) -> Option<usize> {
-    let left = left.chars().take(bound + 1).collect::<Vec<_>>();
-    let right = right.chars().take(bound + 1).collect::<Vec<_>>();
-    if left.len() > bound || right.len() > bound {
-        return None;
-    }
-    let mut previous = (0..=right.len()).collect::<Vec<_>>();
-    for (left_index, left_char) in left.iter().enumerate() {
-        let mut current = vec![left_index + 1];
-        for (right_index, right_char) in right.iter().enumerate() {
-            current.push(
-                (previous[right_index + 1] + 1)
-                    .min(current[right_index] + 1)
-                    .min(previous[right_index] + usize::from(left_char != right_char)),
-            );
-        }
-        previous = current;
-    }
-    previous.last().copied()
 }
 
 #[cfg(test)]
@@ -955,8 +1038,7 @@ mod tests {
         assert!(!absent_kind.is_nearest());
 
         let distant = index().find(
-            FindRequest::new("A query longer than the nearest bound of thirty two characters")
-                .unwrap(),
+            FindRequest::new("A long query that resembles none of the indexed names").unwrap(),
         );
         assert!(distant.candidates().is_empty());
         assert!(!distant.is_nearest());
@@ -1010,7 +1092,7 @@ mod tests {
     }
 
     #[test]
-    fn paged_name_ranking_keeps_all_nearest_candidates_and_checks_cancellation() {
+    fn name_ranking_counts_all_nearest_candidates_and_checks_cancellation() {
         let documents = (0..15)
             .map(|index| {
                 FindDocument::new(
@@ -1022,7 +1104,7 @@ mod tests {
             })
             .collect();
         let index = FindIndex::new(documents);
-        let request = FindRequest::new("Nade").unwrap();
+        let request = FindRequest::new("Nade00").unwrap();
         let found = index
             .find_all_checked(
                 request.clone(),
@@ -1031,7 +1113,7 @@ mod tests {
             )
             .unwrap();
         assert!(found.is_nearest());
-        assert_eq!(found.candidates().len(), 15);
+        assert_eq!(found.candidates().len(), 11);
         assert_eq!(index.find(request.clone()).candidates().len(), 10);
 
         let cancelled = CancellationToken::new();
@@ -1074,5 +1156,95 @@ mod tests {
         let found = index.find(request);
         assert_eq!(found.candidates().len(), 1);
         assert_eq!(found.candidates()[0].at(), "main:Catalog.Item");
+    }
+
+    /// rule: INV.WIRE.SEARCH-CORPUS
+    #[test]
+    fn nearest_names_stay_within_a_third_of_each_name_and_put_objects_first() {
+        let named = |at: &str| {
+            let name = at.rsplit('.').next().unwrap();
+            let facts = vec![FindFact::new(FindFactKind::Name, name)];
+            FindDocument::new(at, "Catalog", name, facts)
+        };
+        let index = FindIndex::new(
+            [
+                "main:Catalog.Goods",
+                "main:Catalog.Goods.Attribute.Items",
+                "main:Catalog.Goods.Attribute.Prices",
+                "main:Catalog.Items",
+                "main:Catalog.Items.Form.ListForm",
+                "main:Catalog.Kit",
+                "main:Catalog.Price",
+                "main:Catalog.Prices.Form.ListForm",
+                "main:Catalog.Отчет.Form.Main",
+                "main:Document.Items",
+                "main:Report.ReconciliationOfMutualSettlements",
+            ]
+            .map(named)
+            .into(),
+        );
+        const CASES: [(&str, &[&str]); 17] = [
+            // Two swapped letters are one edit, the whole budget of five.
+            (
+                "Itmes",
+                &[
+                    "main:Catalog.Items",
+                    "main:Document.Items",
+                    "main:Catalog.Goods.Attribute.Items",
+                ],
+            ),
+            // A closer part still goes before a more distant object.
+            (
+                "Pricess",
+                &["main:Catalog.Goods.Attribute.Prices", "main:Catalog.Price"],
+            ),
+            // Two edits: too many for the five typed letters.
+            ("Prixs", &[]),
+            ("Itxxs", &[]),
+            // One edit is allowed however short the name is.
+            ("Kt", &["main:Catalog.Kit"]),
+            ("qqqqq", &[]),
+            ("main:Catalog.Itmes", &["main:Catalog.Items"]),
+            ("Catalog.Itmes.", &["main:Catalog.Items"]),
+            ("справочник.Items", &["main:Catalog.Items"]),
+            ("mian:Catalog.Itmes", &["main:Catalog.Items"]),
+            ("ext:Catalog.Items", &[]),
+            // An object may be named like a kind.
+            (
+                "Справочник.Отчет.Форма.Mian",
+                &["main:Catalog.Отчет.Form.Main"],
+            ),
+            ("Документ.Itmes", &["main:Document.Items"]),
+            (
+                "main:Itmes",
+                &[
+                    "main:Catalog.Items",
+                    "main:Document.Items",
+                    "main:Catalog.Goods.Attribute.Items",
+                ],
+            ),
+            ("Items.Form.ListFrom", &["main:Catalog.Items.Form.ListForm"]),
+            (
+                "main:Catalog.Itmes.Form.ListForm",
+                &["main:Catalog.Items.Form.ListForm"],
+            ),
+            (
+                "ReconcilationOfMutualSettlments",
+                &["main:Report.ReconciliationOfMutualSettlements"],
+            ),
+        ];
+        for (query, expected) in CASES {
+            let found = index.find(FindRequest::new(query).unwrap());
+            assert_eq!(
+                found
+                    .candidates()
+                    .iter()
+                    .map(|found| found.at())
+                    .collect::<Vec<_>>(),
+                expected,
+                "{query}"
+            );
+            assert_eq!(found.is_nearest(), !expected.is_empty(), "{query}");
+        }
     }
 }

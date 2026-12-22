@@ -1814,6 +1814,7 @@ fn names_search_pages_all_ranked_matches_and_rejects_changed_answers() {
         let page = mcp.completed_tool_call(call_tool(10 + page_index, "unica.search", arguments));
         assert_eq!(page["ok"], true, "{page:#}");
         assert_eq!(page["data"]["approximate"], false);
+        assert!(page["data"]["totals"].is_null(), "{page:#}");
         assert_eq!(page["data"]["sourceCoverage"]["complete"], true);
         assert!(page["rev"].is_null(), "names do not claim a revision");
         let matches = page["data"]["matches"].as_array().expect("name matches");
@@ -1852,32 +1853,27 @@ fn names_search_pages_all_ranked_matches_and_rejects_changed_answers() {
         121
     );
 
-    let mut nearest_cursor: Option<String> = None;
-    let mut nearest_seen = Vec::new();
-    for page_index in 0..16 {
-        let mut arguments =
-            json!({"query": "Iten", "corpus": "names", "kind": "Catalog", "limit": 17});
-        if let Some(token) = &nearest_cursor {
-            arguments["cursor"] = json!(token);
-        }
-        let page = mcp.completed_tool_call(call_tool(100 + page_index, "unica.search", arguments));
+    // Guesses at a mistyped name are one page of the ten closest: 121 names
+    // are indexed and more than ten of them are within two edits.
+    for (offset, limit, shown) in [(0, 17, 10), (1, 3, 3)] {
+        let page = mcp.completed_tool_call(call_tool(
+            100 + offset,
+            "unica.search",
+            json!({"query": "Iten00", "corpus": "names", "kind": "Catalog", "limit": limit}),
+        ));
         assert_eq!(page["ok"], true, "{page:#}");
         assert_eq!(page["data"]["approximate"], true);
-        nearest_seen.extend(
-            page["data"]["matches"]
-                .as_array()
-                .expect("nearest matches")
-                .iter()
-                .map(|item| item["at"].as_str().unwrap().to_owned()),
-        );
-        nearest_cursor = page["cursor"].as_str().map(str::to_owned);
-        if nearest_cursor.is_none() {
-            assert_eq!(page["page"]["stoppedBy"], "complete");
-            break;
-        }
-        assert_eq!(page["page"]["stoppedBy"], "limit");
+        let nearest = page["data"]["matches"]
+            .as_array()
+            .expect("nearest matches")
+            .iter()
+            .map(|item| item["at"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(nearest, seen[..shown]);
+        assert_eq!(page["data"]["totals"]["matches"], 20);
+        assert_eq!(page["page"]["stoppedBy"], "complete");
+        assert!(page["cursor"].is_null(), "{page:#}");
     }
-    assert_eq!(nearest_seen, seen);
 
     // 121 matches are eleven full pages of eleven: the last one completes
     // without a continuation.

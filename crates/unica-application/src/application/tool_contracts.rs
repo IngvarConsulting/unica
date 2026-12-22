@@ -2044,12 +2044,12 @@ fn closest_argument_names<'a>(key: &str, accepted: &[&'a str]) -> Vec<&'a str> {
         return same_spelling;
     }
 
-    let budget = (needle.chars().count() / 3).max(1);
+    let budget = typo_budget(&needle);
     let mut scored = accepted
         .iter()
         .copied()
         .filter_map(|name| {
-            let distance = argument_name_distance(&needle, &name.to_lowercase());
+            let distance = edit_distance(&needle, &name.to_lowercase());
             (distance <= budget).then_some((distance, name))
         })
         .collect::<Vec<_>>();
@@ -2061,9 +2061,15 @@ fn closest_argument_names<'a>(key: &str, accepted: &[&'a str]) -> Vec<&'a str> {
         .collect()
 }
 
+/// How many edits away a name may be to still be the mistyped one: a third of
+/// it, and at least one.
+pub(crate) fn typo_budget(name: &str) -> usize {
+    (name.chars().count() / 3).max(1)
+}
+
 /// Optimal string alignment distance: Levenshtein that also counts a swap of
 /// two adjacent characters as one edit, so `nmae` stays one step from `name`.
-fn argument_name_distance(left: &str, right: &str) -> usize {
+pub(crate) fn edit_distance(left: &str, right: &str) -> usize {
     let left = left.chars().collect::<Vec<_>>();
     let right = right.chars().collect::<Vec<_>>();
     let mut before_previous = vec![0usize; right.len() + 1];

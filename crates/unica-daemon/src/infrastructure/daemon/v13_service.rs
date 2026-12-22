@@ -51,7 +51,9 @@ use crate::application::v13::check::{DEFAULT_CHECK_LIMIT, MAX_CHECK_LIMIT};
 use crate::application::v13::diff::{
     DiffError, DiffHandler, DiffPage, DiffRequest, DiffSource, DEFAULT_DIFF_LIMIT, MAX_DIFF_LIMIT,
 };
-use crate::application::v13::find::{public_name_match, FindIndex, FindRequest, NameRanker};
+use crate::application::v13::find::{
+    public_name_match, FindIndex, FindRequest, NameRanker, NEAREST_LIMIT,
+};
 use crate::application::v13::resolve::{
     LinePlace, ModuleLine, PathLine, ResolveError, ResolveRequest, ResolvedLines, ResolvedPath,
     ResolvedSource,
