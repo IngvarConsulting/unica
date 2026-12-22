@@ -1217,7 +1217,11 @@ impl CanonicalV13ReadService {
                 return error_result(Some(scope.to_string()), code, message);
             }
         }
-        let found = built.names;
+        let mut found = built.names;
+        if found.nearest {
+            // Guesses at one name are a single page, not a list to walk.
+            found.candidates.truncate(limit.min(NEAREST_LIMIT));
+        }
         let summary = if built.omissions.total == 0 {
             "name search completed".to_string()
         } else {
@@ -1238,6 +1242,9 @@ impl CanonicalV13ReadService {
         let mut extra_data = Map::new();
         extra_data.insert("sourceCoverage".to_owned(), coverage.clone());
         extra_data.insert("approximate".to_owned(), Value::Bool(found.nearest));
+        if found.nearest {
+            extra_data.insert("totals".to_owned(), json!({"matches": found.matched}));
+        }
         // A name continuation is keyed by the rank of its last item; the
         // probe reserves a key as long as the longest address.
         let cursor_probe = SearchCursorStore::keyed_token_probe(found.largest_address_bytes.max(1));
