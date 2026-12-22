@@ -465,5 +465,29 @@ class GuidanceNamesPublishedToolsTests(unittest.TestCase):
         )
 
 
+class ArchitectureRunSurfaceTests(unittest.TestCase):
+    def test_architecture_uses_live_run_dictionary_and_does_not_promise_absent_tools(self) -> None:
+        page = (REPO_ROOT / "docs/pages/architecture.html").read_text(encoding="utf-8")
+        ledger = LEDGER.read_text(encoding="utf-8")
+
+        run_row = next(
+            line for line in page.splitlines()
+            if '<span class="tool">unica.run</span>' in line
+        )
+        self.assertNotIn("двенадцати операций", page)
+        self.assertNotIn("10 исполнимых операций", ledger)
+        self.assertIn("актуальный словарь операций", run_row)
+        self.assertIn("отметкой о поддержке закреплённым адаптером", run_row)
+
+        for tool in ("unica.test", "unica.feature", "unica.log"):
+            with self.subTest(tool=tool):
+                row = next(
+                    line for line in page.splitlines()
+                    if f'<span class="tool">{tool}</span>' in line
+                )
+                self.assertIn("Не входит в опубликованную поверхность инструментов", row)
+                self.assertNotIn("Планируется в версии", row)
+
+
 if __name__ == "__main__":
     unittest.main()
