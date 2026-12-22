@@ -119,19 +119,29 @@ fn every_tool_that_can_return_source_text_declares_its_result_size() {
 }
 
 #[test]
-fn only_non_mutating_tools_declare_read_only_hint() {
+fn tool_annotations_match_runtime_behavior_in_both_profiles() {
     for profile in [V13TaskProfile::Native, V13TaskProfile::Compatibility] {
         for tool in v13_tool_definitions(profile) {
+            // (readOnly, destructive, idempotent, openWorld). The apply
+            // idempotency hint is deliberately left to the separate #3530 work.
             let expected = match tool.name.as_ref() {
-                "unica.view" | "unica.resolve" | "unica.search" | "unica.check" | "unica.diff"
-                | "unica.docs" | "unica.task.get" => Some(true),
-                "unica.dependencies.install" | "unica.task.result" => Some(false),
-                _ => None,
+                "unica.view" | "unica.resolve" | "unica.search" | "unica.check"
+                | "unica.diff" | "unica.task.get" => (Some(true), None, None, Some(false)),
+                "unica.docs" => (Some(true), None, None, Some(true)),
+                "unica.apply" => (Some(false), Some(true), None, Some(false)),
+                "unica.run" => (Some(false), Some(true), Some(false), Some(true)),
+                "unica.dependencies.install" => (Some(false), Some(true), Some(true), Some(true)),
+                "unica.task.result" => (Some(false), Some(true), Some(false), Some(true)),
+                "unica.task.cancel" => (Some(false), Some(true), Some(true), Some(false)),
+                other => panic!("{profile:?}: unexpected tool without an annotation expectation: {other}"),
             };
-            let actual = tool
-                .annotations
-                .as_ref()
-                .and_then(|hints| hints.read_only_hint);
+            let annotations = tool.annotations.as_ref().expect("every tool declares annotations");
+            let actual = (
+                annotations.read_only_hint,
+                annotations.destructive_hint,
+                annotations.idempotent_hint,
+                annotations.open_world_hint,
+            );
             assert_eq!(actual, expected, "{profile:?}: {}", tool.name);
         }
     }
