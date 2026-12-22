@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import errno
 import importlib.util
 import io
 import os
@@ -69,6 +70,26 @@ class RemoveTreeTests(unittest.TestCase):
             os.chmod(locked, stat.S_IREAD)
             with mock.patch.object(temp_tree, "_processes", return_value=[]):
                 temp_tree.remove_tree(tree, timeout=5)
+            self.assertFalse(tree.exists())
+
+    def test_a_directory_still_being_written_to_is_removed_on_a_later_try(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tree = Path(raw, "tree")
+            (tree / "state").mkdir(parents=True)
+            rmdir = os.rmdir
+            refused = []
+
+            def busy_twice(path, **options):
+                if len(refused) < 2:
+                    refused.append(path)
+                    raise OSError(errno.ENOTEMPTY, "Directory not empty", str(path))
+                rmdir(path, **options)
+
+            with mock.patch.object(temp_tree.os, "rmdir", side_effect=busy_twice), \
+                 mock.patch.object(temp_tree, "_processes", return_value=[]), \
+                 mock.patch.object(temp_tree.time, "sleep"):
+                temp_tree.remove_tree(tree, timeout=5)
+            self.assertEqual(len(refused), 2)
             self.assertFalse(tree.exists())
 
     def test_the_context_removes_its_directory(self):
