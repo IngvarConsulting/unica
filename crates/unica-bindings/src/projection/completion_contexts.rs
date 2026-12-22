@@ -190,6 +190,7 @@ mod tests {
     #[test]
     fn known_values_constrain_composite_guards_with_unknown_symbols() {
         for (condition, expected) in [
+            ("AtServer", mask(|c| context_matches_symbol(c, "Server"))),
             (
                 "Server And Future",
                 mask(|c| context_matches_symbol(c, "Server")),
