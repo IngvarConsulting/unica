@@ -1,0 +1,24 @@
+{
+  "id": "S-3573-nested-client-guard",
+  "issue": 3573,
+  "area": "События",
+  "task": "Не считать реализованным событие, обработчик которого вложенное условие препроцессора оставляет только клиенту.",
+  "workspace": "tests/fixtures/acceptance/workspace-preprocessor-symbols",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Services.Module.Object.Event.BeforeWrite"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/state",
+          "eq": "invalid"
+        }
+      ]
+    }
+  ]
+}

@@ -1017,14 +1017,23 @@ fn compilation_projection(
             .filter(|candidate| {
                 candidate.from_line < range.from_line && candidate.to_line >= range.to_line
             })
-            .map(|candidate| candidate.guard.clone())
+            .map(|candidate| conjunct(&candidate.guard))
             .collect::<Vec<_>>();
         if !ancestors.is_empty() {
-            range.guard = format!("{} And {}", ancestors.join(" And "), range.guard);
+            range.guard = format!("{} And {}", ancestors.join(" And "), conjunct(&range.guard));
             range.contexts = guarded_contexts(base, &range.guard);
         }
     }
     ranges
+}
+
+/// `And` binds tighter than `Or`, so a disjunction keeps its own parentheses.
+fn conjunct(guard: &str) -> String {
+    if guard.contains(" Or ") {
+        format!("({guard})")
+    } else {
+        guard.to_string()
+    }
 }
 
 fn push_compilation_range(
@@ -1186,10 +1195,13 @@ fn symbol_matches(context: &str, symbol: &str) -> Option<bool> {
         "WebClient" => context == "webClient",
         "ThinClient" => context == "thinClient",
         "ThickClient" => matches!(context, "thickClientManaged" | "thickClientOrdinary"),
+        "ThickClientOrdinaryApplication" => context == "thickClientOrdinary",
+        "ThickClientManagedApplication" => context == "thickClientManaged",
         "ExternalConnection" => context == "externalConnection",
         "MobileClient" => context == "mobileClient",
         "MobileAppClient" => context == "mobileAppClient",
         "MobileAppServer" => context == "mobileAppServer",
+        "MobileStandaloneServer" => context == "mobileStandaloneServer",
         _ => return None,
     })
 }

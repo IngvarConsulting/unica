@@ -1954,6 +1954,102 @@ mod tests {
         assert!(!evaluate_guard(&guard, "server"));
     }
 
+    #[test]
+    fn documented_preprocessor_symbols_select_exact_contexts_in_both_languages() {
+        const CLIENT: &[&str] = &[
+            "thinClient",
+            "webClient",
+            "thickClientManaged",
+            "thickClientOrdinary",
+            "mobileClient",
+            "mobileAppClient",
+        ];
+        const SERVER: &[&str] = &[
+            "server",
+            "externalConnection",
+            "mobileAppServer",
+            "mobileStandaloneServer",
+        ];
+        for (russian, english, expected) in [
+            ("НаКлиенте", "AtClient", CLIENT),
+            ("НаСервере", "AtServer", SERVER),
+            (
+                "ТолстыйКлиентОбычноеПриложение",
+                "ThickClientOrdinaryApplication",
+                &["thickClientOrdinary"][..],
+            ),
+            (
+                "ТолстыйКлиентУправляемоеПриложение",
+                "ThickClientManagedApplication",
+                &["thickClientManaged"][..],
+            ),
+            (
+                "МобильныйАвтономныйСервер",
+                "MobileStandaloneServer",
+                &["mobileStandaloneServer"][..],
+            ),
+        ] {
+            for symbol in [
+                russian.to_string(),
+                english.to_string(),
+                english.to_uppercase(),
+            ] {
+                let source = format!("#If {symbol} Then\nReturn;\n#EndIf");
+                let guard = parse_bsl_syntax(&source).conditional_branches()[0]
+                    .guard
+                    .clone();
+                for context in CLIENT.iter().chain(SERVER) {
+                    assert_eq!(
+                        evaluate_guard(&guard, context),
+                        expected.contains(context),
+                        "{symbol} in {context}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// rule: INV.SOURCE.MODULE-COMPILATION
+    /// rule: INV.SOURCE.MODULE-EVENT-STATE
+    #[test]
+    fn module_event_state_follows_every_enclosing_preprocessor_condition() {
+        const LIBRARY: &str = "Сервер Или ТолстыйКлиентОбычноеПриложение Или ВнешнееСоединение";
+        const THICK: &str = "Сервер Или ТолстыйКлиент Или ВнешнееСоединение";
+        for (outer, inner, expected) in [
+            (LIBRARY, "НаСервере Или НаКлиенте", EventState::Implemented),
+            (LIBRARY, "Клиент", EventState::Invalid),
+            ("Сервер", "НаСервере Или НаКлиенте", EventState::Invalid),
+            (LIBRARY, "МобильныйАвтономныйСервер", EventState::Invalid),
+            (THICK, "Клиент", EventState::Invalid),
+            (
+                "Не ТолстыйКлиентОбычноеПриложение",
+                "Сервер Или Клиент",
+                EventState::Invalid,
+            ),
+            (
+                "Не МобильныйАвтономныйСервер",
+                "Сервер Или Клиент",
+                EventState::Invalid,
+            ),
+            (
+                "Не ТолстыйКлиентУправляемоеПриложение",
+                "Сервер Или Клиент",
+                EventState::Implemented,
+            ),
+        ] {
+            let source = format!(
+                "#Если {outer} Тогда\n#Если {inner} Тогда\nПроцедура ПередЗаписью(Отказ)\nКонецПроцедуры\n#КонецЕсли\n#КонецЕсли\n"
+            );
+            let projection = project("main:Catalog.Products.Module.Object", Some(&source));
+            let event = projection
+                .events()
+                .iter()
+                .find(|event| event.event_id == "BeforeWrite")
+                .unwrap();
+            assert_eq!(event.state, expected, "{outer} / {inner}");
+        }
+    }
+
     /// rule: INV.SOURCE.MODULE-EVENT-STATE
     #[test]
     fn form_binding_owners_and_all_four_event_states_are_projected() {

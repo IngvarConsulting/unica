@@ -1,0 +1,160 @@
+{
+  "id": "S-3573-preprocessor-symbols",
+  "issue": 3573,
+  "area": "События",
+  "task": "Узнать, реализовано ли событие в модуле объекта, обёрнутом условием препроцессора с символами толстого клиента и сервера на русском и английском языке.",
+  "workspace": "tests/fixtures/acceptance/workspace-preprocessor-symbols",
+  "journey": {
+    "client": "agent",
+    "request": "В справочнике Products уже есть обработчик события «Перед записью» или его нужно добавить?",
+    "outcome": "Событие уже реализовано процедурой ПередЗаписью в модуле объекта, добавлять обработчик не нужно.",
+    "last": 6
+  },
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Products"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/5/at",
+          "eq": "main:Catalog.Products.Module"
+        }
+      ],
+      "captures": {
+        "modules": {
+          "pointer": "/data/branches/5/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.modules"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Catalog.Products.Module.Object"
+        }
+      ],
+      "captures": {
+        "module": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.module"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/3/at",
+          "eq": "main:Catalog.Products.Module.Object.Event"
+        }
+      ],
+      "captures": {
+        "events": {
+          "pointer": "/data/branches/3/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.events"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "main:Catalog.Products.Module.Object.Event.BeforeWrite"
+        }
+      ],
+      "captures": {
+        "event": {
+          "pointer": "/data/items/1/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.event"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/state",
+          "eq": "implemented"
+        },
+        {
+          "pointer": "/data/props/implementationAt",
+          "eq": "main:Catalog.Products.Module.Object.Method.ПередЗаписью"
+        }
+      ],
+      "captures": {
+        "handler": {
+          "pointer": "/data/props/implementationAt"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.handler"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/handles",
+          "eq": [
+            {
+              "owner": "module",
+              "event": "BeforeWrite",
+              "at": "main:Catalog.Products.Module.Object.Event.BeforeWrite",
+              "binding": "platform"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Goods.Module.Object.Event.BeforeWrite"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/state",
+          "eq": "implemented"
+        },
+        {
+          "pointer": "/data/props/implementationAt",
+          "eq": "main:Catalog.Goods.Module.Object.Method.BeforeWrite"
+        }
+      ]
+    }
+  ]
+}
