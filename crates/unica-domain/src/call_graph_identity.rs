@@ -1,7 +1,7 @@
 //! Перевод логического адреса метода в личность узла графа и обратно.
 //!
-//! Анализатор называет метод не адресом Unica, а своей личностью, и форм у неё
-//! четыре. Замер 12.12.2026 на `bsl-analyzer 0.4.8`:
+//! Анализатор называет метод не адресом Unica, а своей личностью. Замеры
+//! 12.12.2026 и 22.12.2026 на `bsl-analyzer 0.4.8`:
 //!
 //! | Где метод | Адрес Unica | Личность анализатора |
 //! |---|---|---|
@@ -9,13 +9,17 @@
 //! | модуль объекта | `main:Catalog.Валюты.Module.Object.Method.ПриЗаписи` | `method/object/Catalog/Валюты/ПриЗаписи` |
 //! | модуль менеджера | `main:Catalog.Валюты.Module.Manager.Method.Одноимённый` | `method/manager/Catalog/Валюты/Одноимённый` |
 //! | модуль формы | `main:Catalog.Валюты.Form.Форма.Module.Form.Method.ПриОткрытии` | `method/file/…/Module.bsl::ПриОткрытии` |
+//! | набор записей регистра | `main:InformationRegister.Курсы.Module.RecordSet.Method.ПриЗаписи` | `method/recordset/InformationRegister/Курсы/ПриЗаписи` |
+//! | значение константы | `main:Constant.Курс.Module.ValueManager.Method.ПриЗаписи` | `method/object/Constant/Курс/ПриЗаписи` |
+//! | набор записей последовательности | `main:Sequence.Партии.Module.RecordSet.Method.ПриЗаписи` | `method/file/Sequences/Партии/Ext/RecordSetModule.bsl::ПриЗаписи` |
+//! | модуль сеанса | `main:Module.Session.Method.УстановкаПараметровСеанса` | `method/file/Ext/SessionModule.bsl::УстановкаПараметровСеанса` |
 //!
 //! Вторым сегментом идёт роль модуля в нижнем регистре. Роли, которых замер не
 //! видел, **не угадываются**: перевод отказывает и называет роль. Догадка здесь
 //! уже обходилась дорого — квалифицированное имя `Модуль.Метод` анализатор не
 //! разрешает вовсе, и мост, построенный на догадке, молча получал бы пустоту.
 //!
-//! Четвёртая форма содержит путь к файлу. Наружу путь не отдаётся — решение
+//! Форма `method/file` содержит путь к файлу. Наружу путь не отдаётся — решение
 //! «путь не появляется в `view` и `search`» в силе, — поэтому перевод берёт его
 //! у вызывающего, который уже разрешил адрес в файл, а не строит сам.
 
@@ -25,15 +29,16 @@ use unica_address::address::{NodeKind, QualifiedAddress};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallGraphIdentity {
     /// Метод модуля, адресуемого логически: общий модуль, модуль объекта,
-    /// модуль менеджера.
+    /// модуль менеджера, набор записей регистра, значение константы.
     Logical {
         role: CallGraphModuleRole,
-        /// Вид владельца у модуля объекта и менеджера; у общего модуля его нет.
+        /// Вид владельца; нет его только у общего модуля.
         owner_kind: Option<String>,
         owner: String,
         method: String,
     },
-    /// Метод модуля, который анализатор называет файлом: форма, команда.
+    /// Метод модуля, который анализатор называет файлом: форма, команда,
+    /// набор записей последовательности, модуль сеанса.
     File { path: String, method: String },
 }
 
@@ -44,31 +49,52 @@ pub enum CallGraphModuleRole {
     Common,
     Object,
     Manager,
+    RecordSet,
+    /// Анализатор пишет её как `object`: отличает только владелец `Constant`.
+    ValueManager,
+}
+
+/// Виды, набор записей которых анализатор называет логически. У
+/// последовательности он назван файлом, у перерасчёта не измерен.
+fn is_register(kind: &str) -> bool {
+    [
+        NodeKind::InformationRegister,
+        NodeKind::AccumulationRegister,
+        NodeKind::AccountingRegister,
+        NodeKind::CalculationRegister,
+    ]
+    .iter()
+    .any(|register| register.as_str() == kind)
 }
 
 impl CallGraphModuleRole {
     const fn as_str(self) -> &'static str {
         match self {
             Self::Common => "common",
-            Self::Object => "object",
+            Self::Object | Self::ValueManager => "object",
             Self::Manager => "manager",
+            Self::RecordSet => "recordset",
         }
     }
 
-    fn parse(value: &str) -> Option<Self> {
+    fn parse(value: &str, owner_kind: Option<&str>) -> Option<Self> {
         match value {
             "common" => Some(Self::Common),
+            "object" if owner_kind == Some(NodeKind::Constant.as_str()) => Some(Self::ValueManager),
             "object" => Some(Self::Object),
             "manager" => Some(Self::Manager),
+            "recordset" if owner_kind.is_some_and(is_register) => Some(Self::RecordSet),
             _ => None,
         }
     }
 
     /// Роль модуля по написанию в адресе Unica.
-    fn from_address_role(value: &str) -> Option<Self> {
+    fn from_address_role(value: &str, owner_kind: NodeKind) -> Option<Self> {
         match value {
             "Object" => Some(Self::Object),
             "Manager" => Some(Self::Manager),
+            "RecordSet" if is_register(owner_kind.as_str()) => Some(Self::RecordSet),
+            "ValueManager" if owner_kind == NodeKind::Constant => Some(Self::ValueManager),
             _ => None,
         }
     }
@@ -78,6 +104,8 @@ impl CallGraphModuleRole {
             Self::Common => None,
             Self::Object => Some("Object"),
             Self::Manager => Some("Manager"),
+            Self::RecordSet => Some("RecordSet"),
+            Self::ValueManager => Some("ValueManager"),
         }
     }
 }
@@ -100,7 +128,7 @@ impl CallGraphIdentity {
     /// Собрать личность из логического адреса метода.
     ///
     /// `path` — физический путь модуля, уже разрешённый вызывающим. Он нужен
-    /// только формам и командам; для остальных ролей не запрашивается.
+    /// только модулям, которые анализатор называет файлом.
     pub fn from_address(
         address: &QualifiedAddress,
         path: Option<&str>,
@@ -129,10 +157,14 @@ impl CallGraphIdentity {
                     method: method_name.to_string(),
                 })
             }
-            [owner, module] if module.kind() == NodeKind::Module => {
+            [owner, module]
+                if module.kind() == NodeKind::Module
+                    && !(owner.kind() == NodeKind::Sequence
+                        && module.name() == Some("RecordSet")) =>
+            {
                 let Some(role) = module
                     .name()
-                    .and_then(CallGraphModuleRole::from_address_role)
+                    .and_then(|name| CallGraphModuleRole::from_address_role(name, owner.kind()))
                 else {
                     return Err(CallGraphIdentityError::UnsupportedRole(
                         module.name().unwrap_or("none").to_string(),
@@ -148,7 +180,7 @@ impl CallGraphIdentity {
                     method: method_name.to_string(),
                 })
             }
-            // Модуль формы и команды анализатор называет файлом.
+            // Остальные измеренные модули анализатор называет файлом.
             _ => {
                 let Some(path) = path else {
                     return Err(CallGraphIdentityError::PathRequired);
@@ -194,7 +226,7 @@ impl CallGraphIdentity {
         let parts = rest.split('/').collect::<Vec<_>>();
         let Some(role) = parts
             .first()
-            .and_then(|role| CallGraphModuleRole::parse(role))
+            .and_then(|role| CallGraphModuleRole::parse(role, parts.get(1).copied()))
         else {
             return Err(CallGraphIdentityError::UnsupportedRole(
                 parts.first().copied().unwrap_or_default().to_string(),
@@ -303,6 +335,70 @@ mod tests {
         }
     }
 
+    /// Имена сняты с живого `bsl-analyzer 0.4.8` 22.12.2026. Модуль значения
+    /// константы анализатор пишет ролью `object`, хотя модуля объекта
+    /// у константы нет: адрес обязан назвать `ValueManager`.
+    #[test]
+    fn measured_record_set_and_value_manager_identities_translate_both_ways() {
+        for (raw, expected) in [
+            (
+                "main:InformationRegister.Rates.Module.RecordSet.Method.OnWrite",
+                "method/recordset/InformationRegister/Rates/OnWrite",
+            ),
+            (
+                "main:AccumulationRegister.Stock.Module.RecordSet.Method.OnWrite",
+                "method/recordset/AccumulationRegister/Stock/OnWrite",
+            ),
+            (
+                "main:AccountingRegister.Ledger.Module.RecordSet.Method.OnWrite",
+                "method/recordset/AccountingRegister/Ledger/OnWrite",
+            ),
+            (
+                "main:CalculationRegister.Payroll.Module.RecordSet.Method.OnWrite",
+                "method/recordset/CalculationRegister/Payroll/OnWrite",
+            ),
+            (
+                "main:Constant.Rate.Module.ValueManager.Method.OnWrite",
+                "method/object/Constant/Rate/OnWrite",
+            ),
+        ] {
+            let identity = CallGraphIdentity::from_address(&address(raw), None).unwrap();
+            assert_eq!(identity.to_analyzer_id(), expected, "{raw}");
+            let parsed = CallGraphIdentity::parse_analyzer_id(expected).unwrap();
+            assert_eq!(parsed, identity, "{expected}");
+            assert_eq!(
+                parsed.to_address("main", |_| None).unwrap().to_string(),
+                raw
+            );
+        }
+    }
+
+    /// Набор записей последовательности и модуль сеанса анализатор называет
+    /// файлом, в отличие от набора записей регистра.
+    #[test]
+    fn measured_sequence_and_session_identities_need_the_module_file() {
+        for (raw, path, expected) in [
+            (
+                "main:Sequence.Seq.Module.RecordSet.Method.OnWrite",
+                "Sequences/Seq/Ext/RecordSetModule.bsl",
+                "method/file/Sequences/Seq/Ext/RecordSetModule.bsl::OnWrite",
+            ),
+            (
+                "main:Module.Session.Method.SessionParametersSetting",
+                "Ext/SessionModule.bsl",
+                "method/file/Ext/SessionModule.bsl::SessionParametersSetting",
+            ),
+        ] {
+            assert_eq!(
+                CallGraphIdentity::from_address(&address(raw), None),
+                Err(CallGraphIdentityError::PathRequired),
+                "{raw}"
+            );
+            let identity = CallGraphIdentity::from_address(&address(raw), Some(path)).unwrap();
+            assert_eq!(identity.to_analyzer_id(), expected, "{raw}");
+        }
+    }
+
     /// Модуль формы анализатор называет файлом, и путь берётся у вызывающего.
     ///
     /// Наружу путь не уходит: решение «путь не появляется в `view` и `search`»
@@ -347,27 +443,42 @@ mod tests {
 
     /// Роль, которой замер не видел, не угадывается.
     ///
-    /// У регистров есть модуль набора записей, у перечислений — менеджера
-    /// значений; как анализатор называет их, не мерено. Перевод отказывает и
-    /// называет роль, потому что догадка здесь уже обходилась молчаливой
-    /// пустотой.
+    /// Как анализатор называет модуль общей формы, не мерено. Перевод
+    /// отказывает и называет роль, потому что догадка здесь уже обходилась
+    /// молчаливой пустотой. Модуль значения измерен только у константы.
     #[test]
     fn an_unmeasured_role_refuses_instead_of_guessing() {
         assert_eq!(
             CallGraphIdentity::from_address(
-                &address("main:InformationRegister.Курсы.Module.RecordSet.Method.ПриЗаписи"),
+                &address("main:CommonForm.Форма.Module.Form.Method.ПриОткрытии"),
+                None
+            ),
+            Err(CallGraphIdentityError::UnsupportedRole("Form".to_string()))
+        );
+        assert_eq!(
+            CallGraphIdentity::from_address(
+                &address("main:Catalog.Валюты.Module.ValueManager.Method.ПриЗаписи"),
                 None
             ),
             Err(CallGraphIdentityError::UnsupportedRole(
-                "RecordSet".to_string()
+                "ValueManager".to_string()
             ))
         );
         assert_eq!(
-            CallGraphIdentity::parse_analyzer_id("method/recordset/InformationRegister/Курсы/X"),
-            Err(CallGraphIdentityError::UnsupportedRole(
-                "recordset".to_string()
-            ))
+            CallGraphIdentity::parse_analyzer_id("method/form/CommonForm/Форма/X"),
+            Err(CallGraphIdentityError::UnsupportedRole("form".to_string()))
         );
+        for unmeasured in ["Recalculation/Base", "Sequence/Seq"] {
+            assert_eq!(
+                CallGraphIdentity::parse_analyzer_id(&format!(
+                    "method/recordset/{unmeasured}/OnWrite"
+                )),
+                Err(CallGraphIdentityError::UnsupportedRole(
+                    "recordset".to_string()
+                )),
+                "{unmeasured}"
+            );
+        }
         assert_eq!(
             CallGraphIdentity::from_address(&address("main:CommonModule.Общий"), None),
             Err(CallGraphIdentityError::NotAMethod)

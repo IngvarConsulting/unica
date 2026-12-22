@@ -434,7 +434,8 @@ impl CanonicalV13ReadService {
                     }
                     // Сосед, которого анализатор называет файлом, получает адрес
                     // через раскладку: файл модуля → дескриптор → узел → роль
-                    // модуля. Раскладка строится один раз и только когда такой
+                    // модуля. Модуль сеанса дескриптора не имеет, его адрес
+                    // известен по пути. Раскладка строится один раз и только когда такой
                     // сосед есть; кого раскладка не размещает, тот остаётся в
                     // `limits`.
                     let directory = match directory {
@@ -453,7 +454,44 @@ impl CanonicalV13ReadService {
                         None => None,
                     };
                     let source_set = owner.source_set();
+                    // Файл последовательности на диске не подтверждает состав
+                    // конфигурации. Соседи из одного модуля подтверждаются одним
+                    // чтением, а прерванное чтение не выдаётся за отсутствие адреса.
+                    let proven =
+                        std::cell::RefCell::new(std::collections::BTreeMap::<String, bool>::new());
+                    let interrupted = std::cell::RefCell::new(None);
+                    let confirmed = |module: QualifiedAddress, path: &str| {
+                        let known = proven.borrow().get(path).copied();
+                        let found = known.unwrap_or_else(|| {
+                            let found = match self.resolve_projected_source(
+                                invocation,
+                                &module,
+                                cancellation,
+                            ) {
+                                Ok(resolved) => resolved.path() == path,
+                                Err(error) => {
+                                    if matches!(
+                                        error.code(),
+                                        RefusalCode::Cancelled
+                                            | RefusalCode::DeadlineExceeded
+                                            | RefusalCode::StaleCursor
+                                    ) {
+                                        *interrupted.borrow_mut() = Some(error);
+                                    }
+                                    false
+                                }
+                            };
+                            proven.borrow_mut().insert(path.to_string(), found);
+                            found
+                        });
+                        found.then_some(module)
+                    };
                     let data = branch_collection(&address, direction, &summary, |path| {
+                        if path == SESSION_MODULE_FILE {
+                            let module =
+                                QualifiedAddress::parse(&format!("{source_set}:Module.Session"));
+                            return confirmed(module.ok()?, path);
+                        }
                         let directory = directory.as_ref()?;
                         let (placed, role) = placed_for_module_file(path)?;
                         let entry = directory.locate_path(&placed)?;
@@ -461,8 +499,17 @@ impl CanonicalV13ReadService {
                         if entry.at().split(':').next() != Some(source_set) {
                             return None;
                         }
-                        QualifiedAddress::parse(&format!("{}.Module.{role}", entry.at())).ok()
+                        let module =
+                            QualifiedAddress::parse(&format!("{}.Module.{role}", entry.at()))
+                                .ok()?;
+                        if entry.kind() == NodeKind::Sequence.as_str() {
+                            return confirmed(module, path);
+                        }
+                        Some(module)
                     });
+                    if let Some(error) = interrupted.into_inner() {
+                        return view_error_result(Some(at.to_string()), error);
+                    }
                     let mut answer = service.view_preloaded_collection(
                         request,
                         &owner,
@@ -783,9 +830,9 @@ impl CanonicalV13ReadService {
 
     /// Сводка графа вызовов для одного метода.
     ///
-    /// Личность узла строится из адреса; модуль формы или команды анализатор
-    /// называет файлом, и путь к нему даёт раскладка — та же, которой живёт
-    /// `resolve`. Раскладка строится только для таких адресов и возвращается
+    /// Личность узла строится из адреса. Если анализатор называет модуль
+    /// файлом, путь к нему даёт раскладка — та же, которой живёт `resolve`;
+    /// у модуля сеанса путь постоянен. Раскладка строится только для таких адресов и возвращается
     /// вызывающему, чтобы соседей, названных файлом, не переводить второй
     /// сборкой.
     pub(super) fn call_graph_summary(
@@ -797,6 +844,12 @@ impl CanonicalV13ReadService {
     ) -> Result<(CallGraphSummary, Option<FindIndex>), Box<DomainResult>> {
         let mut directory = None;
         let identity = match CallGraphIdentity::from_address(method_at, None) {
+            Err(CallGraphIdentityError::PathRequired)
+                if method_at.segments()[0].kind() == NodeKind::Module
+                    && method_at.segments()[0].name() == Some("Session") =>
+            {
+                CallGraphIdentity::from_address(method_at, Some(SESSION_MODULE_FILE))
+            }
             Err(CallGraphIdentityError::PathRequired) => {
                 let built = self.layout_directory(
                     invocation,

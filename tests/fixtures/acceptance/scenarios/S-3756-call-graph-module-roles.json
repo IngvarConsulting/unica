@@ -1,0 +1,131 @@
+{
+  "id": "S-3756-call-graph-module-roles",
+  "issue": 3756,
+  "area": "Код BSL",
+  "task": "Узнать, что для методов модулей набора записей, значения константы и сеанса доступны вызывающие и вызываемые методы.",
+  "workspace": "tests/fixtures/acceptance/workspace-call-graph-modules",
+  "journey": {
+    "client": "agent",
+    "request": "Какие обработчики есть в модуле набора записей регистра Stock и можно ли посмотреть, что они вызывают и кто вызывает их?",
+    "outcome": "В модуле один обработчик OnWrite, для него доступны списки вызывающих и вызываемых методов.",
+    "last": 2
+  },
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:AccumulationRegister.Stock.Module.RecordSet.Method"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:AccumulationRegister.Stock.Module.RecordSet.Method.OnWrite"
+        }
+      ],
+      "captures": {
+        "handler": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.handler"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches",
+          "contains": {
+            "at": "main:AccumulationRegister.Stock.Module.RecordSet.Method.OnWrite.Caller"
+          }
+        },
+        {
+          "pointer": "/data/branches",
+          "contains": {
+            "at": "main:AccumulationRegister.Stock.Module.RecordSet.Method.OnWrite.Callee"
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Sequence.Batches.Module.RecordSet.Method.OnWrite"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches",
+          "contains": {
+            "at": "main:Sequence.Batches.Module.RecordSet.Method.OnWrite.Caller"
+          }
+        },
+        {
+          "pointer": "/data/branches",
+          "contains": {
+            "at": "main:Sequence.Batches.Module.RecordSet.Method.OnWrite.Callee"
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Constant.Rate.Module.ValueManager.Method.OnWrite"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches",
+          "contains": {
+            "at": "main:Constant.Rate.Module.ValueManager.Method.OnWrite.Caller"
+          }
+        },
+        {
+          "pointer": "/data/branches",
+          "contains": {
+            "at": "main:Constant.Rate.Module.ValueManager.Method.OnWrite.Callee"
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Module.Session.Method.SessionParametersSetting"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches",
+          "contains": {
+            "at": "main:Module.Session.Method.SessionParametersSetting.Caller"
+          }
+        },
+        {
+          "pointer": "/data/branches",
+          "contains": {
+            "at": "main:Module.Session.Method.SessionParametersSetting.Callee"
+          }
+        }
+      ]
+    }
+  ]
+}

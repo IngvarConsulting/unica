@@ -163,10 +163,10 @@ pub(super) fn declare_method_branches(data: &mut Map<String, Value>) {
 }
 
 /// Есть ли у узла метода граф вызовов: метод BSL-модуля роли, которую
-/// анализатор называет. Модуль формы и команды он называет файлом — такой
-/// метод узнаётся по модулю `Form` или `Command` под формой или командой
-/// объекта. Ответ не спрашивает анализатор и не строит раскладку: им узел
-/// называет ветви, а ветвь отказывает до заказа поставки.
+/// анализатор называет. Модули формы и команды объекта, набора записей
+/// последовательности и сеанса он называет файлом — такой метод узнаётся
+/// по месту модуля в адресе. Ответ не спрашивает анализатор и не строит
+/// раскладку: им узел называет ветви, а ветвь отказывает до заказа поставки.
 pub(super) fn call_graph_support(at: &QualifiedAddress) -> Result<(), String> {
     match CallGraphIdentity::from_address(at, None) {
         Ok(_) => Ok(()),
@@ -179,6 +179,12 @@ pub(super) fn call_graph_support(at: &QualifiedAddress) -> Result<(), String> {
                 .filter(|segment| segment.kind() == NodeKind::Module);
             match module.and_then(AddressSegment::name) {
                 Some("Form" | "Command") if segments.len() > 3 => Ok(()),
+                Some("RecordSet")
+                    if segments.len() == 3 && segments[0].kind() == NodeKind::Sequence =>
+                {
+                    Ok(())
+                }
+                Some("Session") if segments.len() == 2 => Ok(()),
                 _ => Err("call graph answers for a BSL module method only".to_string()),
             }
         }
@@ -399,16 +405,22 @@ pub(super) fn fetch_summary(
     })
 }
 
-/// Файл модуля, которым анализатор называет форму или команду, по месту их
-/// дескриптора в раскладке: форма размещена по `…/Forms/<Имя>.xml`, её модуль
-/// лежит в `…/Forms/<Имя>/Ext/Form/Module.bsl`; команда размещена каталогом,
-/// её модуль — `Ext/CommandModule.bsl` в нём. Остальные виды анализатор
-/// называет логически, и файла им не нужно.
+/// Файл модуля сеанса от корня набора: своего дескриптора у него нет.
+pub(super) const SESSION_MODULE_FILE: &str = "Ext/SessionModule.bsl";
+
+/// Файл модуля, которым анализатор называет форму, команду или набор записей
+/// последовательности, по месту их дескриптора в раскладке: форма размещена
+/// по `…/Forms/<Имя>.xml`, её модуль лежит в `…/Forms/<Имя>/Ext/Form/Module.bsl`;
+/// команда размещена каталогом, её модуль — `Ext/CommandModule.bsl` в нём.
+/// Остальные виды анализатор называет логически, и файла им не нужно.
 pub(super) fn module_file_for_placed(kind: &str, placed: &str) -> Option<String> {
     match kind {
         "Form" => placed
             .strip_suffix(".xml")
             .map(|directory| format!("{directory}/Ext/Form/Module.bsl")),
+        "Sequence" => placed
+            .strip_suffix(".xml")
+            .map(|directory| format!("{directory}/Ext/RecordSetModule.bsl")),
         "Command" => Some(format!(
             "{}/Ext/CommandModule.bsl",
             placed.trim_end_matches('/')
@@ -425,6 +437,12 @@ pub(super) fn placed_for_module_file(path: &str) -> Option<(String, &'static str
     }
     if let Some(directory) = path.strip_suffix("/Ext/CommandModule.bsl") {
         return Some((directory.to_string(), "Command"));
+    }
+    if let Some(directory) = path.strip_suffix("/Ext/RecordSetModule.bsl") {
+        return directory
+            .strip_prefix("Sequences/")
+            .is_some_and(|name| !name.is_empty() && !name.contains('/'))
+            .then(|| (format!("{directory}.xml"), "RecordSet"));
     }
     None
 }
@@ -704,10 +722,30 @@ mod tests {
         );
         declare_method_branches(&mut form);
         assert_eq!(form["branches"].as_array().unwrap().len(), 2);
-        // Модуль общей формы и набора записей граф пока не покрывает.
+        for supported in [
+            "main:InformationRegister.Курсы.Module.RecordSet.Method.ПередЗаписью",
+            "main:Constant.Курс.Module.ValueManager.Method.ПередЗаписью",
+            "main:Sequence.Партии.Module.RecordSet.Method.ПередЗаписью",
+            "main:Module.Session.Method.УстановкаПараметровСеанса",
+        ] {
+            let mut node = Map::new();
+            node.insert("kind".to_string(), json!("Method"));
+            node.insert("at".to_string(), json!(supported));
+            declare_method_branches(&mut node);
+            assert_eq!(
+                node.get("branches"),
+                Some(&json!([
+                    {"at": format!("{supported}.Caller")},
+                    {"at": format!("{supported}.Callee")}
+                ])),
+                "{supported}"
+            );
+        }
+        // Модуль общей формы, приложения и перерасчёта граф пока не покрывает.
         for unsupported in [
             "main:CommonForm.Форма.Module.Form.Method.ПриОткрытии",
-            "main:InformationRegister.Курсы.Module.RecordSet.Method.ПередЗаписью",
+            "main:Module.ManagedApplication.Method.ПриНачалеРаботыСистемы",
+            "main:CalculationRegister.Начисления.Recalculation.База.Module.RecordSet.Method.ПередЗаписью",
         ] {
             let mut node = Map::new();
             node.insert("kind".to_string(), json!("Method"));
@@ -849,6 +887,21 @@ mod tests {
             placed_for_module_file("Catalogs/Валюты/Ext/ObjectModule.bsl"),
             None
         );
+        assert_eq!(
+            module_file_for_placed("Sequence", "Sequences/Партии.xml").as_deref(),
+            Some("Sequences/Партии/Ext/RecordSetModule.bsl")
+        );
+        assert_eq!(
+            placed_for_module_file("Sequences/Партии/Ext/RecordSetModule.bsl"),
+            Some(("Sequences/Партии.xml".to_string(), "RecordSet"))
+        );
+        for foreign in [
+            "InformationRegisters/Курсы/Ext/RecordSetModule.bsl",
+            "ext/Sequences/Партии/Ext/RecordSetModule.bsl",
+            "Sequences/Ext/RecordSetModule.bsl",
+        ] {
+            assert_eq!(placed_for_module_file(foreign), None, "{foreign}");
+        }
     }
 
     /// Страница отвечает за своё направление: файловый сосед у вызываемых не

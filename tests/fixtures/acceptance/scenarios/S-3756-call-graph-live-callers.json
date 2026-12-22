@@ -1,0 +1,305 @@
+{
+  "id": "S-3756-call-graph-live-callers",
+  "issue": 3756,
+  "area": "Код BSL",
+  "task": "Найти все вызовы метода общего модуля из модулей набора записей, значения константы и сеанса и пройти от каждого обработчика обратно к методу.",
+  "workspace": "tests/fixtures/acceptance/workspace-call-graph-modules",
+  "profile": "delivery",
+  "driver": "bsl-analyzer-call-graph",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:CommonModule.Tools.Method.Recalc.Caller"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/callGraph",
+          "eq": "ready"
+        },
+        {
+          "pointer": "/data/props/total",
+          "eq": 7
+        },
+        {
+          "pointer": "/data/items",
+          "sameItems": [
+            {
+              "at": "main:AccumulationRegister.Stock.Module.RecordSet.Method.OnWrite",
+              "kind": "Method",
+              "provenance": "resolved"
+            },
+            {
+              "at": "main:InformationRegister.Rates.Module.RecordSet.Method.OnWrite",
+              "kind": "Method",
+              "provenance": "resolved"
+            },
+            {
+              "at": "main:AccountingRegister.Ledger.Module.RecordSet.Method.OnWrite",
+              "kind": "Method",
+              "provenance": "resolved"
+            },
+            {
+              "at": "main:CalculationRegister.Payroll.Module.RecordSet.Method.OnWrite",
+              "kind": "Method",
+              "provenance": "resolved"
+            },
+            {
+              "at": "main:Sequence.Batches.Module.RecordSet.Method.OnWrite",
+              "kind": "Method",
+              "provenance": "resolved"
+            },
+            {
+              "at": "main:Constant.Rate.Module.ValueManager.Method.OnWrite",
+              "kind": "Method",
+              "provenance": "resolved"
+            },
+            {
+              "at": "main:Module.Session.Method.SessionParametersSetting",
+              "kind": "Method",
+              "provenance": "resolved"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:AccumulationRegister.Stock.Module.RecordSet.Method.OnWrite.Callee"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/callGraph",
+          "eq": "ready"
+        },
+        {
+          "pointer": "/data/props/total",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/items",
+          "sameItems": [
+            {
+              "at": "main:CommonModule.Tools.Method.Recalc",
+              "kind": "Method",
+              "provenance": "resolved"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:InformationRegister.Rates.Module.RecordSet.Method.OnWrite.Callee"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/callGraph",
+          "eq": "ready"
+        },
+        {
+          "pointer": "/data/props/total",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/items",
+          "sameItems": [
+            {
+              "at": "main:CommonModule.Tools.Method.Recalc",
+              "kind": "Method",
+              "provenance": "resolved"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:AccountingRegister.Ledger.Module.RecordSet.Method.OnWrite.Callee"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/callGraph",
+          "eq": "ready"
+        },
+        {
+          "pointer": "/data/props/total",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/items",
+          "sameItems": [
+            {
+              "at": "main:CommonModule.Tools.Method.Recalc",
+              "kind": "Method",
+              "provenance": "resolved"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:CalculationRegister.Payroll.Module.RecordSet.Method.OnWrite.Callee"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/callGraph",
+          "eq": "ready"
+        },
+        {
+          "pointer": "/data/props/total",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/items",
+          "sameItems": [
+            {
+              "at": "main:CommonModule.Tools.Method.Recalc",
+              "kind": "Method",
+              "provenance": "resolved"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Sequence.Batches.Module.RecordSet.Method.OnWrite.Callee"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/callGraph",
+          "eq": "ready"
+        },
+        {
+          "pointer": "/data/props/total",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/items",
+          "sameItems": [
+            {
+              "at": "main:CommonModule.Tools.Method.Recalc",
+              "kind": "Method",
+              "provenance": "resolved"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Constant.Rate.Module.ValueManager.Method.OnWrite.Callee"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/callGraph",
+          "eq": "ready"
+        },
+        {
+          "pointer": "/data/props/total",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/items",
+          "sameItems": [
+            {
+              "at": "main:CommonModule.Tools.Method.Recalc",
+              "kind": "Method",
+              "provenance": "resolved"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Module.Session.Method.SessionParametersSetting.Callee"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/callGraph",
+          "eq": "ready"
+        },
+        {
+          "pointer": "/data/props/total",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/items",
+          "sameItems": [
+            {
+              "at": "main:CommonModule.Tools.Method.Recalc",
+              "kind": "Method",
+              "provenance": "resolved"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ]
+    }
+  ]
+}
