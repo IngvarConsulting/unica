@@ -27,11 +27,11 @@ pub enum CorpusError {
     BadArchive,
 }
 
-/// Признак страницы: разметка в начале записи. Отбирать по расширению нельзя —
-/// в контейнерах подсистем страницы лежат без расширения, рядом с картинками.
+/// Статьи бывают без расширения. У них разметка начинается сразу после
+/// BOM и отступов, а у картинок XML может встретиться внутри метаданных.
 fn looks_like_markup(bytes: &[u8]) -> bool {
-    let head = &bytes[..bytes.len().min(200)];
-    head.contains(&b'<')
+    let body = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    body.trim_ascii_start().starts_with(b"<")
 }
 
 /// Заголовок страницы — содержимое первого `<h1>`. Измерено на установке
@@ -320,6 +320,31 @@ mod tests {
 }"#;
 
     const PAGE: &str = "<html><body><h1 class=\"V8SH_pagetitle\">Глобальный контекст.ПолучитьНавигационнуюСсылку (Global context.GetURL)</h1><p>Доступен, начиная с версии 8.2. Синтаксис: ПолучитьНавигационнуюСсылку()</p></body></html>";
+
+    /// rule: INV.APP.DOCUMENTATION-SEARCH-HIT
+    #[test]
+    fn binary_resources_with_embedded_markup_are_not_help_pages() {
+        let archive = zip_with(&[
+            ("red.png", b"\x89PNG\r\n\x1a\n\0\0IHDR<XML:com.adobe.xmp>"),
+            ("photo", b"\xff\xd8\xff\xe1<xml>"),
+            ("asset", b"GIF89a\x01\0<xml>"),
+            ("guide", b"\xef\xbb\xbf \r\n<HTML><H1>XML guide</H1></HTML>"),
+        ]);
+        let bytes = crate::platform_help::container::tests_support::container_with(
+            &[("FileStorage", archive.as_slice())],
+            None,
+        );
+        let pages = read_corpus(&bytes).unwrap();
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].title, "XML guide");
+        let markup = read_markup_pages(&bytes, "").unwrap();
+        assert_eq!(markup.len(), 1);
+        assert_eq!(markup[0].0, "guide");
+        assert!(read_page_from_container(&bytes, "red.png")
+            .unwrap()
+            .is_none());
+        assert!(read_page_from_container(&bytes, "guide").unwrap().is_some());
+    }
 
     /// Плоский текст страницы читается человеком и моделью: BOM в начале
     /// файла снят, сущности раскрыты. Иначе `&lt;Строки&gt;` и невидимый
