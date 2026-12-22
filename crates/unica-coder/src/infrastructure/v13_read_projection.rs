@@ -1079,6 +1079,8 @@ fn validate_reader_payload(reader: LogicalReader, payload: &Value) -> Result<(),
             "useOneCommand",
             "support",
             "content",
+            "subtreeContent",
+            "missingContent",
             "groups",
             "children",
             "tree",
@@ -1239,10 +1241,10 @@ fn project_subsystem(
     payload: &Value,
     suffix: &[AddressSegment],
 ) -> Result<NodeViewData, ViewError> {
-    let (content, dangling) = subsystem_content(address, payload);
+    let (content, content_limits) = subsystem_content(address, payload);
     let children = subsystem_children(address, payload, suffix);
     if suffix.is_empty() {
-        let mut limits = content_limits(&dangling);
+        let mut limits = content_limits;
         limits.extend(
             payload
                 .get("propertyLimits")
@@ -1253,11 +1255,10 @@ fn project_subsystem(
                 .map(str::to_string),
         );
         let mut branches = Vec::new();
-        if !content.is_empty()
-            || payload
-                .get("content")
-                .and_then(Value::as_array)
-                .is_some_and(Vec::is_empty)
+        if payload
+            .get("subtreeContent")
+            .or_else(|| payload.get("content"))
+            .is_some_and(Value::is_array)
         {
             branches.push(BranchRef::new(
                 format!("{address}.{}", NodeKind::Relation.as_str()),
@@ -1313,7 +1314,7 @@ fn project_subsystem(
                     "Relations",
                     Map::new(),
                 )
-                .with_limits(content_limits(&dangling)),
+                .with_limits(content_limits),
                 content,
             )))
         }
@@ -1349,24 +1350,64 @@ fn project_subsystem(
 fn subsystem_content(address: &QualifiedAddress, payload: &Value) -> (Vec<Value>, Vec<String>) {
     let mut content = Vec::new();
     let mut dangling = Vec::new();
-    let items = payload.get("content").and_then(Value::as_array);
-    for reference in items.into_iter().flatten().filter_map(Value::as_str) {
-        let target = QualifiedAddress::parse(&format!("{}:{reference}", address.source_set()))
-            .ok()
-            .and_then(|at| {
-                let kind = at.segments().last()?.kind();
-                Some((at, kind))
+    let mut add = |reference: &str, kind: Option<&str>, sources: Option<&Value>| {
+        if let Some(kind) = kind {
+            let at = format!("{}:{reference}", address.source_set());
+            let mut row = json!({"relation": "content", "at": at, "kind": kind});
+            if let Some(sources) = sources {
+                row["subsystems"] = sources.clone();
+            }
+            content.push(row);
+        } else {
+            dangling.push(match sources {
+                Some(Value::Array(sources)) => format!(
+                    "{reference} ({})",
+                    sources
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                _ => reference.to_string(),
             });
-        match target {
-            Some((at, kind)) => content.push(json!({
-                "relation": "content",
-                "at": at.to_string(),
-                "kind": kind.as_str(),
-            })),
-            None => dangling.push(reference.to_string()),
+        }
+    };
+    if let Some(subtree) = payload.get("subtreeContent") {
+        for entry in subtree.as_array().into_iter().flatten() {
+            if let Some(reference) = entry["reference"].as_str() {
+                add(reference, entry["kind"].as_str(), entry.get("subsystems"));
+            }
+        }
+    } else {
+        for reference in payload
+            .get("content")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            match unica_metadata::subsystem_topology::content_target(
+                address.source_set(),
+                reference,
+            ) {
+                Some((path, kind)) => add(&path, Some(kind), None),
+                None => add(reference, None, None),
+            }
         }
     }
-    (content, dangling)
+    let mut limits = content_limits(&dangling);
+    for source in payload
+        .get("missingContent")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        limits.push(format!(
+            "В {source} отсутствует Content. Полнота состава неизвестна."
+        ));
+    }
+    (content, limits)
 }
 
 /// Дочерние подсистемы с адресами. Счёт ветви и страница строятся из одного

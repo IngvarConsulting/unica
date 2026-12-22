@@ -1,8 +1,8 @@
 use super::{path_text, ProviderReadAuthority, ViewError};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use unica_address::address::QualifiedAddress;
+use unica_address::address::{NodeKind, QualifiedAddress};
 use unica_address::source_target::MetadataAddress;
 use unica_metadata::subsystem_topology::{SubsystemCompletionMembership, SubsystemMembershipIndex};
 use unica_refusal::{RefusalCode, RefusalDetail};
@@ -14,6 +14,7 @@ impl ProviderReadAuthority {
         &self,
         target: &MetadataAddress,
         nested: &[String],
+        composition: Option<&QualifiedAddress>,
         checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
     ) -> Result<Value, ViewError> {
         let (descriptor_relative, descriptor_bytes) =
@@ -67,8 +68,90 @@ impl ProviderReadAuthority {
             command_interface,
             support,
         );
-        serde_json::to_value(result)
-            .map_err(|error| ViewError::new(RefusalCode::ProviderUnavailable, error.to_string()))
+        let mut payload = serde_json::to_value(result)
+            .map_err(|error| ViewError::new(RefusalCode::ProviderUnavailable, error.to_string()))?;
+        if let Some(at) = composition {
+            let branch = at
+                .segments()
+                .last()
+                .is_some_and(|segment| segment.kind() == NodeKind::Relation);
+            let owner = if branch {
+                at.prefix(at.segments().len() - 1)
+            } else {
+                at.clone()
+            };
+            match self.subtree_content(&owner, descriptor_relative, descriptor_bytes, checkpoint) {
+                Ok(content) => {
+                    payload["subtreeContent"] = json!(content.targets);
+                    payload["missingContent"] = json!(content.missing);
+                }
+                Err(error)
+                    if !branch && error.detail() == Some(RefusalDetail::SourceUnreadable) =>
+                {
+                    // The node's own properties remain known, but a direct count
+                    // would now advertise an incomplete subtree as complete.
+                    payload["subtreeContent"] = Value::Null;
+                    let limit = json!(format!("Состав {owner}.Relation не прочитан: {error}"));
+                    if let Some(limits) = payload["propertyLimits"].as_array_mut() {
+                        limits.push(limit);
+                    } else {
+                        payload["propertyLimits"] = json!([limit]);
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(payload)
+    }
+
+    fn subtree_content(
+        &self,
+        owner: &QualifiedAddress,
+        path: PathBuf,
+        descriptor: Vec<u8>,
+        checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
+    ) -> Result<unica_metadata::subsystem_topology::SubtreeContent, ViewError> {
+        let mut result = unica_metadata::subsystem_topology::SubtreeContent::default();
+        let mut pending = vec![(owner.to_string(), path, Some(descriptor))];
+        let codec = crate::infrastructure::family_codecs::metadata_read_codec();
+        while let Some((at, path, initial)) = pending.pop() {
+            checkpoint()?;
+            if path.components().count() - 1 > SOURCE_TREE_TRAVERSAL_MAX_DEPTH {
+                return Err(ViewError::new(
+                    RefusalCode::ProviderLimitExceeded,
+                    "registered subsystem path exceeds the source tree traversal-depth limit",
+                ));
+            }
+            let bytes = match initial {
+                Some(bytes) => bytes,
+                None => self
+                    .read_relative_with_checkpoint(&path, checkpoint)
+                    .map_err(|error| {
+                        if error.detail() == Some(RefusalDetail::SourceUnreadable) {
+                            ViewError::detailed(
+                                RefusalDetail::SourceUnreadable,
+                                format!("Не удалось прочитать зарегистрированную подсистему {at}."),
+                            )
+                        } else {
+                            error
+                        }
+                    })?,
+            };
+            let name = at.rsplit('.').next().expect("subsystem name");
+            let facts = codec
+                .subsystem_content(&bytes, name, &at)
+                .map_err(|error| ViewError::detailed(RefusalDetail::SourceUnreadable, error))?;
+            // Only child registrations extend the path, never content references.
+            for child in facts.children.into_iter().rev() {
+                pending.push((
+                    format!("{at}.Subsystem.{child}"),
+                    nested_subsystem_descriptor(&path, &child),
+                    None,
+                ));
+            }
+            result.include(owner.source_set(), at, facts.references);
+        }
+        Ok(result)
     }
 
     /// Спускается от корневой подсистемы к вложенной только по регистрации:
