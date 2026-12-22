@@ -7,6 +7,7 @@
 //! lowest stable identifiers the document does not use yet, so a repeated
 //! edit writes the same bytes.
 
+mod observation;
 use crate::configuration::{
     parse_cf_home_page_xml_strict, CfHomePageItem, CF_CAI_NS, CF_HP_NS, CF_XR_NS,
 };
@@ -204,7 +205,29 @@ impl StoredPanels {
 pub fn parse_panels(text: &str) -> Result<StoredPanels, String> {
     let document = roxmltree::Document::parse(text.trim_start_matches('\u{feff}'))
         .map_err(|error| format!("ClientApplicationInterface.xml is malformed: {error}"))?;
+    stored_panels(document.root_element())
+}
+
+/// Derive both views from one document. The writer only supports a subset of
+/// possible group hierarchies. Keep the explicit tree even outside that subset.
+pub(crate) fn read_panels(
+    text: &str,
+) -> Result<
+    (
+        Option<serde_json::Value>,
+        unica_metadata::configuration::CfPanelLayoutData,
+    ),
+    String,
+> {
+    let document = roxmltree::Document::parse(text.trim_start_matches('\u{feff}'))
+        .map_err(|error| format!("ClientApplicationInterface.xml is malformed: {error}"))?;
     let root = document.root_element();
+    let layout = observation::observe(root)?;
+    let summary = stored_panels(root).ok().map(|stored| stored.to_json());
+    Ok((summary, layout))
+}
+
+fn stored_panels(root: roxmltree::Node<'_, '_>) -> Result<StoredPanels, String> {
     if !named(root, "ClientApplicationInterface") {
         return Err("ClientApplicationInterface.xml has a wrong root element".to_string());
     }

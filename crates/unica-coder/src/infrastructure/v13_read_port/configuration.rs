@@ -6,7 +6,7 @@ use crate::infrastructure::v13_large_configuration::{
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::Arc;
-use unica_metadata::configuration::{CfHomePageData, CfInterfaceData};
+use unica_metadata::configuration::{CfHomePageData, CfInterfaceData, CfPanelLayoutData};
 use unica_refusal::{RefusalCode, RefusalDetail};
 use unica_source_contract::SourceSetKind;
 use unica_source_designer::owner::prove_already_read_source_set_owner;
@@ -69,15 +69,17 @@ impl ProviderReadAuthority {
                 "Configuration.xml is not UTF-8",
             )
         })?;
-        let data = crate::infrastructure::family_codecs::metadata_read_codec()
+        let (panels, layout) = self.panels()?;
+        let mut data = crate::infrastructure::family_codecs::metadata_read_codec()
             .configuration_info(
                 text,
                 self.configuration_support(checkpoint)?,
                 self.home_page()?,
                 self.command_interface()?,
-                self.panels()?,
+                panels,
             )
             .map_err(|error| ViewError::detailed(RefusalDetail::SourceUnreadable, error))?;
+        data.panel_layout = layout;
         let owner = prove_already_read_source_set_owner(
             Path::new("Configuration.xml"),
             &bytes,
@@ -185,8 +187,21 @@ impl ProviderReadAuthority {
         let interface = serde_json::to_value(self.command_interface()?).map_err(|error| {
             ViewError::detailed(RefusalDetail::BackendBroken, error.to_string())
         })?;
-        let panels = self.panels()?.unwrap_or(Value::Null);
-        read_configuration_root(file, support, home_page, interface, panels, checkpoint)
+        let (panels, layout) = self.panels()?;
+        let mut root = read_configuration_root(
+            file,
+            support,
+            home_page,
+            interface,
+            panels.unwrap_or(Value::Null),
+            checkpoint,
+        )?;
+        if let Some(layout) = layout {
+            root.payload["panelLayout"] = serde_json::to_value(layout).map_err(|error| {
+                ViewError::detailed(RefusalDetail::BackendBroken, error.to_string())
+            })?;
+        }
+        Ok(root)
     }
 
     /// Build root registration evidence from the complete retained XML once.
@@ -220,13 +235,12 @@ impl ProviderReadAuthority {
             .map_err(|error| ViewError::detailed(RefusalDetail::SourceUnreadable, error))
     }
 
-    /// Раскладка панелей корня в форме, которую принимает `panels.set`.
-    fn panels(&self) -> Result<Option<Value>, ViewError> {
+    fn panels(&self) -> Result<(Option<Value>, Option<CfPanelLayoutData>), ViewError> {
         let Some(bytes) = self.read_optional_relative_whole(Path::new(
             crate::infrastructure::family_codecs::metadata_read_codec().client_interface_relative(),
         ))?
         else {
-            return Ok(None);
+            return Ok((None, None));
         };
         let text = std::str::from_utf8(&bytes).map_err(|_| {
             ViewError::detailed(
@@ -236,7 +250,7 @@ impl ProviderReadAuthority {
         })?;
         crate::infrastructure::family_codecs::metadata_read_codec()
             .client_panels(text)
-            .map(Some)
+            .map(|(summary, layout)| (summary, Some(layout)))
             .map_err(|error| ViewError::detailed(RefusalDetail::SourceUnreadable, error))
     }
 
