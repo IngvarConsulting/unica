@@ -330,17 +330,19 @@ impl DirectoryBuild {
             // Path lookup and nameContains only need the original display title.
             return Ok(descriptor_identity(head).1.into_iter().collect());
         }
-        let (values, complete) = descriptor_synonyms(head);
-        if complete || head.len() < DESCRIPTOR_HEAD_BYTES {
-            return Ok(values);
-        }
-        match read_full_descriptor(file, head)? {
-            Some(xml) => Ok(descriptor_synonyms(&xml).0),
-            None => {
+        let (mut values, mut complete) = descriptor_synonyms(head);
+        if !complete && head.len() == DESCRIPTOR_HEAD_BYTES {
+            let Some(xml) = read_full_descriptor(file, head)? else {
                 self.record_omission(source, "descriptor_unreadable");
-                Ok(values)
-            }
+                return Ok(values);
+            };
+            (values, complete) = descriptor_synonyms(&xml);
         }
+        // A closed translation is still evidence even if the next one is cut off.
+        if !complete && self.ranker.is_some() {
+            self.record_omission(source, "descriptor_unreadable");
+        }
+        Ok(values)
     }
 
     fn record_omission(&mut self, source_set: &str, reason: &'static str) {
@@ -3192,7 +3194,7 @@ fn descriptor_synonyms(head: &[u8]) -> (Vec<String>, bool) {
                 }
                 depth -= 1;
             }
-            XmlEvent::EndDocument => break,
+            XmlEvent::EndDocument => return (translations, true),
             _ => {}
         }
     }
@@ -5175,6 +5177,47 @@ mod tests {
         }
         let missed = index.find(FindRequest::new("UnrelatedLabel").unwrap());
         assert!(missed.is_nearest() || missed.candidates().is_empty());
+    }
+
+    /// rule: INV.SEARCH.NAMES-PARTIAL-RESULTS
+    #[test]
+    fn truncated_form_synonym_keeps_the_first_translation_and_reports_one_omission() {
+        use crate::application::v13::find::NameRanker;
+        for padding in [0, DESCRIPTOR_HEAD_BYTES] {
+            let fixture = Fixture::new();
+            let xml = owner("ФормаЭлемента", "Form", "Valid translation", "");
+            let (prefix, _) = xml.split_once("</Synonym>").unwrap();
+            let gap = " ".repeat(padding);
+            write(
+                &fixture
+                    .source
+                    .join("Catalogs/Валюты/Forms/ФормаЭлемента.xml"),
+                &format!("{prefix}{gap}<v8:item><v8:lang>en</v8:lang><v8:content>Broken"),
+            );
+            let root = unica_workspace::read::open_source_directory(&fixture.source).unwrap();
+            let request = FindRequest::new("Valid translation")
+                .unwrap()
+                .with_kind("Form")
+                .unwrap();
+            let page = WorkspaceFindDirectoryBuilder::default()
+                .search_names(
+                    &[LayoutFindSource::new(
+                        "main",
+                        SourceSetKind::Configuration,
+                        &root,
+                    )],
+                    NameRanker::new(request, [], 10, None),
+                    ProviderDeadline::from_budget(Duration::from_secs(7)),
+                    &CancellationToken::new(),
+                )
+                .unwrap();
+            assert_eq!(
+                page.names.candidates[0].1.at(),
+                "main:Catalog.Валюты.Form.ФормаЭлемента"
+            );
+            assert!(!page.names.nearest);
+            assert_eq!(page.omissions.total, 1, "padding = {padding}");
+        }
     }
 
     /// rule: INV.SEARCH.NAMES-PARTIAL-RESULTS
