@@ -318,6 +318,33 @@ struct DirectoryBuild {
 }
 
 impl DirectoryBuild {
+    /// The prefix proves the owner's name. A translation may end past that
+    /// prefix, so finish the same property on the retained file when needed.
+    fn synonyms(
+        &mut self,
+        head: &[u8],
+        file: &SourceFile,
+        source: &str,
+    ) -> Result<Vec<String>, FindBuildError> {
+        if self.live.is_some() || self.include_module_aliases {
+            // Path lookup and nameContains only need the original display title.
+            return Ok(descriptor_identity(head).1.into_iter().collect());
+        }
+        let (mut values, mut complete) = descriptor_synonyms(head);
+        if !complete && head.len() == DESCRIPTOR_HEAD_BYTES {
+            let Some(xml) = read_full_descriptor(file, head)? else {
+                self.record_omission(source, "descriptor_unreadable");
+                return Ok(values);
+            };
+            (values, complete) = descriptor_synonyms(&xml);
+        }
+        // A closed translation is still evidence even if the next one is cut off.
+        if !complete && self.ranker.is_some() {
+            self.record_omission(source, "descriptor_unreadable");
+        }
+        Ok(values)
+    }
+
     fn record_omission(&mut self, source_set: &str, reason: &'static str) {
         self.omissions.total = self.omissions.total.saturating_add(1);
         if self.omissions.details.len() < MAX_OMISSION_DETAILS {
@@ -1829,31 +1856,27 @@ impl WorkspaceFindDirectoryBuilder {
                 Err(error) => return Err(error),
             }
         };
-        if let Some(head) = configuration_file
-            .as_ref()
-            .map(|file| {
-                self.read_descriptor_head(
-                    file,
-                    configuration,
-                    source,
-                    build,
-                    deadline,
-                    cancellation,
-                )
-            })
-            .transpose()?
-            .flatten()
-        {
-            let (name, synonym) = descriptor_identity(&head);
-            self.push(
-                build,
-                source,
-                &format!("{}:Configuration", source.name),
-                NodeKind::Configuration.as_str(),
-                name.as_deref().unwrap_or("Configuration"),
-                synonym.as_deref(),
+        if let Some(file) = configuration_file {
+            if let Some(head) = self.read_descriptor_head(
+                &file,
                 configuration,
-            )?;
+                source,
+                build,
+                deadline,
+                cancellation,
+            )? {
+                let (name, _) = descriptor_identity(&head);
+                let synonyms = build.synonyms(&head, &file, source.name)?;
+                self.push(
+                    build,
+                    source,
+                    &format!("{}:Configuration", source.name),
+                    NodeKind::Configuration.as_str(),
+                    name.as_deref().unwrap_or("Configuration"),
+                    &synonyms,
+                    configuration,
+                )?;
+            }
         }
         let collections = immediate_names(
             source.root,
@@ -1952,58 +1975,51 @@ impl WorkspaceFindDirectoryBuilder {
                         if !declares_owner(&head, layout.tag, stem) {
                             continue;
                         }
-                        let synonym = descriptor_identity(&head).1;
+                        // Read the owner once for both the translations and its nested
+                        // fields. If the rest cannot be read, keep the proven header.
+                        let inspect_fields = build.ranker.is_some() || build.live.is_some();
+                        let full;
+                        let xml = if !inspect_fields {
+                            None
+                        } else if head.len() < DESCRIPTOR_HEAD_BYTES {
+                            Some(head.as_slice())
+                        } else {
+                            full = read_full_descriptor(&file, &head)?;
+                            full.as_deref()
+                        };
+                        let parsed = xml.and_then(|xml| {
+                            unica_source_designer::owner::parse_platform_xml_document(
+                                &relative, xml,
+                            )
+                            .ok()
+                        });
+                        if inspect_fields && parsed.is_none() {
+                            build.record_omission(source.name, "descriptor_unreadable");
+                        }
+                        let owner = parsed.as_ref().and_then(|(_, doc)| {
+                            use unica_source_designer::owner::MD_CLASSES_NS;
+                            doc.root_element()
+                                .children()
+                                .find(|n| n.has_tag_name((MD_CLASSES_NS, layout.tag)))
+                        });
+                        let synonyms = if build.ranker.is_some() {
+                            owner.map_or_else(|| descriptor_synonyms(&head).0, owner_synonyms)
+                        } else {
+                            build.synonyms(&head, &file, source.name)?
+                        };
+                        let owner_at = format!("{}:{}.{stem}", source.name, layout.tag);
                         let document_index = build.documents.len();
                         self.push(
-                            build,
-                            source,
-                            &format!("{}:{}.{stem}", source.name, layout.tag),
-                            layout.tag,
-                            stem,
-                            synonym.as_deref(),
-                            &relative,
+                            build, source, &owner_at, layout.tag, stem, &synonyms, &relative,
                         )?;
                         proved_owners.insert(
                             stem.to_string(),
                             (build.documents.len() > document_index).then_some(document_index),
                         );
-                        if build.ranker.is_some() || build.live.is_some() {
-                            let full;
-                            let xml = if head.len() < DESCRIPTOR_HEAD_BYTES {
-                                &head
-                            } else {
-                                match file.read_bounded(super::debug_sources::MAX_DESCRIPTOR_BYTES)
-                                {
-                                    Ok(bytes) => full = bytes,
-                                    Err(_) => {
-                                        build.record_omission(source.name, "descriptor_unreadable");
-                                        continue;
-                                    }
-                                }
-                                &full
-                            };
-                            file.validate_named_identity()
-                                .map_err(|_| unsafe_layout_entry())?;
-                            let owner_at = format!("{}:{}.{stem}", source.name, layout.tag);
-                            match unica_source_designer::owner::parse_platform_xml_document(
-                                &relative, xml,
-                            ) {
-                                Ok((_, doc)) => {
-                                    use unica_source_designer::owner::MD_CLASSES_NS;
-                                    if let Some(owner) = doc
-                                        .root_element()
-                                        .children()
-                                        .find(|n| n.has_tag_name((MD_CLASSES_NS, layout.tag)))
-                                    {
-                                        self.offer_nested_fields(
-                                            build, source, &owner_at, owner, &relative, true,
-                                        )?;
-                                    }
-                                }
-                                Err(_) => {
-                                    build.record_omission(source.name, "descriptor_unreadable")
-                                }
-                            }
+                        if let Some(owner) = owner {
+                            self.offer_nested_fields(
+                                build, source, &owner_at, owner, &relative, true,
+                            )?;
                         }
 
                         if build.live.is_some() {
@@ -2171,7 +2187,7 @@ impl WorkspaceFindDirectoryBuilder {
             else {
                 continue;
             };
-            let (Some(name), synonym) = descriptor_identity(&head) else {
+            let (Some(name), _) = descriptor_identity(&head) else {
                 continue;
             };
             if !declares_owner(&head, kind.as_str(), &name) {
@@ -2190,13 +2206,14 @@ impl WorkspaceFindDirectoryBuilder {
                 ));
             }
             let stem = binding.payload().as_os_str();
+            let synonyms = build.synonyms(&head, &file, source.name)?;
             self.push(
                 build,
                 source,
                 &format!("{}:{}.{}", source.name, kind.as_str(), binding.name()),
                 kind.as_str(),
                 binding.name(),
-                synonym.as_deref(),
+                &synonyms,
                 &relative,
             )?;
             match retain_optional_child(source.root, stem, deadline, cancellation)? {
@@ -2293,11 +2310,12 @@ impl WorkspaceFindDirectoryBuilder {
                     }
                     _ => continue,
                 };
-                let synonym = if family_kind == NodeKind::Command {
-                    None
+                let synonyms = if family_kind == NodeKind::Command {
+                    Vec::new()
                 } else {
+                    let file = descriptor.as_ref().expect("non-command has descriptor");
                     let Some(head) = self.read_descriptor_head(
-                        descriptor.as_ref().expect("non-command has descriptor"),
+                        file,
                         &relative,
                         source,
                         build,
@@ -2310,7 +2328,7 @@ impl WorkspaceFindDirectoryBuilder {
                     if !declares_owner(&head, family_kind.as_str(), &child_name) {
                         continue;
                     }
-                    descriptor_identity(&head).1
+                    build.synonyms(&head, file, source.name)?
                 };
                 if !family_names.insert(child_name.clone()) {
                     continue;
@@ -2325,7 +2343,7 @@ impl WorkspaceFindDirectoryBuilder {
                     ),
                     family_kind.as_str(),
                     &child_name,
-                    synonym.as_deref(),
+                    &synonyms,
                     &relative,
                 )?;
             }
@@ -2359,7 +2377,7 @@ impl WorkspaceFindDirectoryBuilder {
                 continue;
             };
             let at = format!("{owner_at}.{kind}.{name}");
-            self.push(build, source, &at, kind, &name, None, relative)?;
+            self.push(build, source, &at, kind, &name, &[], relative)?;
             if kind == "TabularSection" {
                 self.offer_nested_fields(build, source, &at, child, relative, false)?;
             }
@@ -2375,7 +2393,7 @@ impl WorkspaceFindDirectoryBuilder {
         at: &str,
         kind: &str,
         name: &str,
-        synonym: Option<&str>,
+        synonyms: &[String],
         relative: &Path,
     ) -> Result<(), FindBuildError> {
         if QualifiedAddress::parse(at).is_err() {
@@ -2389,7 +2407,7 @@ impl WorkspaceFindDirectoryBuilder {
             }
         }
         if let Some(live) = build.live.as_mut() {
-            live.offer(at, kind, name, synonym);
+            live.offer(at, kind, name, synonyms.first().map(String::as_str));
             return Ok(());
         }
         let _ = source;
@@ -2398,10 +2416,10 @@ impl WorkspaceFindDirectoryBuilder {
             FindFact::new(FindFactKind::Name, name),
             FindFact::new(FindFactKind::ExportPath, &path),
         ];
-        if let Some(synonym) = synonym.filter(|value| !value.is_empty() && *value != name) {
+        for synonym in synonyms.iter().filter(|value| value.as_str() != name) {
             facts.push(FindFact::new(FindFactKind::Synonym, synonym));
         }
-        let title = synonym.filter(|value| !value.is_empty()).unwrap_or(name);
+        let title = synonyms.first().map_or(name, String::as_str);
         let document = FindDocument::new(at, kind, title, facts).with_path(path);
         if let Some(ranker) = build.ranker.as_mut() {
             build.attempted_entries = build.attempted_entries.saturating_add(1);
@@ -3086,9 +3104,6 @@ fn immediate_names(
         })
 }
 
-/// Reads `Name` and the first localized `Synonym` out of a descriptor head
-/// without parsing the document: a malformed or truncated descriptor simply
-/// contributes no synonym instead of failing the directory.
 /// Whether a descriptor head declares the expected owner element and name.
 fn declares_owner(head: &[u8], kind: &str, name: &str) -> bool {
     let text = String::from_utf8_lossy(head);
@@ -3102,6 +3117,88 @@ fn declares_owner(head: &[u8], kind: &str, name: &str) -> bool {
         )
     });
     opens && between(&text, "<Name>", "</Name>").is_some_and(|declared| declared == name)
+}
+
+fn read_full_descriptor(file: &SourceFile, head: &[u8]) -> Result<Option<Vec<u8>>, FindBuildError> {
+    let full = file.read_bounded(super::debug_sources::MAX_DESCRIPTOR_BYTES);
+    file.validate_named_identity()
+        .map_err(|_| unsafe_layout_entry())?;
+    match full {
+        Ok(xml) if xml.starts_with(head) => Ok(Some(xml)),
+        Ok(_) => Err(FindBuildError::new(
+            RefusalCode::ConcurrentChange,
+            "descriptor changed while reading translations",
+        )),
+        Err(_) => Ok(None),
+    }
+}
+
+fn owner_synonyms(owner: roxmltree::Node<'_, '_>) -> Vec<String> {
+    use unica_metadata_designer::info_projection::{
+        direct_child_with_namespace, strict_localized_text,
+    };
+    use unica_source_designer::owner::MD_CLASSES_NS;
+    direct_child_with_namespace(owner, MD_CLASSES_NS, "Properties")
+        .and_then(|p| direct_child_with_namespace(p, MD_CLASSES_NS, "Synonym"))
+        .into_iter()
+        .flat_map(strict_localized_text)
+        .map(|translation| translation.content.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .collect()
+}
+
+/// Read just the owner's translations. A descriptor head may end before
+/// the document does. Never borrow a label from a child or another property.
+fn descriptor_synonyms(head: &[u8]) -> (Vec<String>, bool) {
+    use unica_source_designer::owner::MD_CLASSES_NS;
+    use unica_xml_format::localized::DATA_CORE_NS;
+    use xml::reader::{ParserConfig, XmlEvent};
+
+    let mut translations = Vec::new();
+    let mut depth = 0;
+    let mut content = String::new();
+    let mut reader = ParserConfig::new().create_reader(head);
+    while let Ok(event) = reader.next() {
+        match event {
+            XmlEvent::StartElement { name, .. } => {
+                let md = name.namespace.as_deref() == Some(MD_CLASSES_NS);
+                let core = name.namespace.as_deref() == Some(DATA_CORE_NS);
+                let follows_path = match depth {
+                    0 => md && name.local_name == "MetaDataObject",
+                    1 => md,
+                    2 => md && name.local_name == "Properties",
+                    3 => md && name.local_name == "Synonym",
+                    4 => core && name.local_name == "item",
+                    5 => core && name.local_name == "content",
+                    _ => false,
+                };
+                if follows_path {
+                    depth += 1;
+                } else if reader.skip().is_err() {
+                    break;
+                }
+            }
+            XmlEvent::Characters(text) | XmlEvent::CData(text) if depth == 6 => {
+                content.push_str(&text)
+            }
+            XmlEvent::EndElement { .. } => {
+                if depth == 6 {
+                    let value = content.trim();
+                    if !value.is_empty() {
+                        translations.push(value.to_owned());
+                    }
+                    content.clear();
+                }
+                if depth <= 4 {
+                    return (translations, true);
+                }
+                depth -= 1;
+            }
+            XmlEvent::EndDocument => return (translations, true),
+            _ => {}
+        }
+    }
+    (translations, false)
 }
 
 fn descriptor_identity(head: &[u8]) -> (Option<String>, Option<String>) {
@@ -5052,6 +5149,112 @@ mod tests {
         assert_eq!(single(&index, "Валюты и курсы").0, "main:Catalog.Валюты");
     }
 
+    /// rule: INV.WIRE.SEARCH-CORPUS
+    /// rule: INV.SOURCE.FIND-IDENTITY-ONLY
+    #[test]
+    fn search_matches_every_translation_of_the_owners_synonym_once() {
+        let fixture = Fixture::new();
+        let other =
+            "<v8:item><v8:lang>en</v8:lang><v8:content>Calendar &amp; days</v8:content></v8:item>";
+        let xml = owner("Calendars", "Catalog", "Календари", "")
+            .replace("</Synonym>", &format!(
+                "{other}{}</Synonym><ListPresentation><v8:item><v8:lang>ru</v8:lang><v8:content>UnrelatedLabel</v8:content></v8:item></ListPresentation>",
+                other.replace(">en<", ">it<")
+            ));
+        let xml = xml.replace(
+            "</v8:item>",
+            &format!("</v8:item>{}", " ".repeat(DESCRIPTOR_HEAD_BYTES)),
+        );
+        write(&fixture.source.join("Catalogs/Calendars.xml"), &xml);
+        let index = fixture.directory();
+        for query in ["Календари", "Calendar & days"] {
+            let found = index.find(FindRequest::new(query).unwrap());
+            assert!(!found.is_nearest(), "{found:?}");
+            assert_eq!(found.candidates().len(), 1);
+            let hit = &found.candidates()[0];
+            assert_eq!(hit.at(), "main:Catalog.Calendars");
+            assert_eq!(hit.reason(), "synonym");
+        }
+        let missed = index.find(FindRequest::new("UnrelatedLabel").unwrap());
+        assert!(missed.is_nearest() || missed.candidates().is_empty());
+    }
+
+    /// rule: INV.SEARCH.NAMES-PARTIAL-RESULTS
+    #[test]
+    fn truncated_form_synonym_keeps_the_first_translation_and_reports_one_omission() {
+        use crate::application::v13::find::NameRanker;
+        for padding in [0, DESCRIPTOR_HEAD_BYTES] {
+            let fixture = Fixture::new();
+            let xml = owner("ФормаЭлемента", "Form", "Valid translation", "");
+            let (prefix, _) = xml.split_once("</Synonym>").unwrap();
+            let gap = " ".repeat(padding);
+            write(
+                &fixture
+                    .source
+                    .join("Catalogs/Валюты/Forms/ФормаЭлемента.xml"),
+                &format!("{prefix}{gap}<v8:item><v8:lang>en</v8:lang><v8:content>Broken"),
+            );
+            let root = unica_workspace::read::open_source_directory(&fixture.source).unwrap();
+            let request = FindRequest::new("Valid translation")
+                .unwrap()
+                .with_kind("Form")
+                .unwrap();
+            let page = WorkspaceFindDirectoryBuilder::default()
+                .search_names(
+                    &[LayoutFindSource::new(
+                        "main",
+                        SourceSetKind::Configuration,
+                        &root,
+                    )],
+                    NameRanker::new(request, [], 10, None),
+                    ProviderDeadline::from_budget(Duration::from_secs(7)),
+                    &CancellationToken::new(),
+                )
+                .unwrap();
+            assert_eq!(
+                page.names.candidates[0].1.at(),
+                "main:Catalog.Валюты.Form.ФормаЭлемента"
+            );
+            assert!(!page.names.nearest);
+            assert_eq!(page.omissions.total, 1, "padding = {padding}");
+        }
+    }
+
+    /// rule: INV.SEARCH.NAMES-PARTIAL-RESULTS
+    #[test]
+    fn one_oversized_descriptor_counts_as_one_omission_and_retains_proven_translations() {
+        use crate::application::v13::find::NameRanker;
+        let fixture = Fixture::new();
+        let path = fixture.source.join("Catalogs/Large.xml");
+        let xml = owner("Large", "Catalog", "First translation", "").replace(
+            "</Synonym>",
+            &format!("{}</Synonym>", " ".repeat(DESCRIPTOR_HEAD_BYTES)),
+        );
+        write(&path, &xml);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(crate::infrastructure::debug_sources::MAX_DESCRIPTOR_BYTES as u64 + 1)
+            .unwrap();
+        let root = unica_workspace::read::open_source_directory(&fixture.source).unwrap();
+        let page = WorkspaceFindDirectoryBuilder::default()
+            .search_names(
+                &[LayoutFindSource::new(
+                    "main",
+                    SourceSetKind::Configuration,
+                    &root,
+                )],
+                NameRanker::new(FindRequest::new("First translation").unwrap(), [], 10, None),
+                ProviderDeadline::from_budget(Duration::from_secs(7)),
+                &CancellationToken::new(),
+            )
+            .unwrap();
+        assert_eq!(page.omissions.total, 1);
+        assert_eq!(page.names.candidates[0].1.at(), "main:Catalog.Large");
+        assert!(!page.names.nearest);
+    }
+
     /// rule: INV.SEARCH.NAMES-PARTIAL-RESULTS
     #[test]
     fn unreadable_descriptor_makes_name_search_partial_but_resolve_refuses() {
@@ -5378,7 +5581,10 @@ mod tests {
         let fixture = Fixture::new();
         write(
             &fixture.source.join("Catalogs/Валютные.xml"),
-            &owner("Валютные", "Catalog", "Валютные счета", ""),
+            &owner("Валютные", "Catalog", "Валютные счета", "").replace(
+                "</Synonym>",
+                "<v8:item><v8:lang>en</v8:lang><v8:content>Bank accounts</v8:content></v8:item></Synonym>",
+            ),
         );
         // A stray descriptor next to a command directory names the same
         // command: the layout offers that address once.
@@ -5401,6 +5607,7 @@ mod tests {
         let requests = [
             FindRequest::new("Валют").unwrap(),
             FindRequest::new("валюты и курсы").unwrap(),
+            FindRequest::new("Bank accounts").unwrap(),
             FindRequest::new("Форма").unwrap(),
             FindRequest::new("Печать").unwrap(),
             FindRequest::new("Вылюты").unwrap(),
