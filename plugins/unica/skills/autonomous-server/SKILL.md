@@ -1,6 +1,6 @@
 ---
 name: autonomous-server
-description: "Автономный сервер отладки 1С. Используй когда нужно развернуть или проанализировать локальный автономный контур для отладки HTTP-сервисов и веб-клиента, проверить URL, запуск клиента, изоляцию и диагностические артефакты. Не используй для обычной веб-публикации."
+description: "Запуск, статус, перезапуск и остановка автономного сервера 1С для существующей файловой базы. Используй когда нужно развернуть или проанализировать локальный автономный контур для отладки HTTP-сервисов и веб-клиента, проверить URL, запуск клиента, изоляцию и диагностические артефакты. Не используй для обычной веб-публикации."
 ---
 
 # Autonomous Server
@@ -20,12 +20,13 @@ description: "Автономный сервер отладки 1С. Исполь
 
 ## Workflow
 
-1. Identify the debug target: HTTP service, web service, web client scenario, client MCP session, or isolated infobase startup.
-2. Map project source-sets with `unica.view {}`; inspect HTTP/WebService metadata with `unica.view` on the object node and handlers with `unica.search`.
-3. Check the workspace with `unica.check {}`. Use `infobase.create` then `push`, previewing each operation first. This creates the base and applies the sources. Standalone support still depends on the published provider capabilities.
-4. Launch the client with `launch` (`clientMode=thin`), then stop: an MCP client mode and a web-client URL are not on the v0.13 surface.
-5. If the user independently provides a web URL, report it as the hand-off point for an external browser-testing tool; otherwise report that no public MCP `unica` operation currently produces a web-client URL.
-6. Analyze server artifacts: startup command/result, URL, source-set, platform mode, handler metadata, diagnostics, event log or technological log files if provided.
+1. Запроси `unica.view {}` и `unica.check {}`. Сверь проект и базу. Для HTTP-сервиса найди обработчик через `unica.view` и `unica.search`.
+2. В `unica.run {}` проверь наличие нужной операции `standalone.*`. Если её нет, сообщи, что нужна сборка Unica с совместимым раннером. Не меняй настройки и не запускай другой клиент.
+3. Для существующей ИБ используй [управляемую цель origin](../../references/use-cases/autonomous-server-debug.md). Переход на неё согласуй с пользователем. Создание, восстановление и загрузка исходников для запуска не нужны.
+4. Запроси `standalone.status` без `dryRun`. При `foreign` оставь процесс владельцу. При `starting` проверь статус позже. Если сервер остановлен, выполни предпросмотр `standalone.start`, затем запусти его. Для обычного веб-клиента отладка не требуется.
+5. Если пришла задача, сохрани `taskId` и получи результат через `unica.task.result`. После переподключения прочитай результат по тому же идентификатору и проверь статус. Повторять операцию для получения ответа не нужно.
+6. При `httpReady: true` открой `data.url` во встроенном браузере или передай адрес выбранному пользователем средству проверки (external browser-testing tool). Сверь название приложения и данные после входа. При `httpReady: false` прочитай `diagnostic` и повторно проверь статус. Поле `ready` относится к прямому шлюзу.
+7. Для смены режима используй `standalone.restart` с `args.debug`. Бери новый URL из результата. Завершай свой процесс через `standalone.stop` и проверь статус. Остановка и перезапуск прерывают сеансы.
 
 ## Diagnostics
 
@@ -33,7 +34,7 @@ description: "Автономный сервер отладки 1С. Исполь
 - Preserve launch command/result, platform version, infobase path, port, URL, client mode, source-set, process id, session id, and temporary artifact paths.
 - For HTTP-service debugging, map URL path to metadata and handler module before interpreting the error.
 - For web-client debugging, separate server startup, authentication, UI load, client script failure, and business error.
-- If runtime output does not expose a URL, log path, or process id through public MCP `unica`, record a Unica MCP contract gap.
+- On macOS, the direct gateway can listen on all network interfaces even with a loopback web URL. Check network exposure before starting a test base.
 
 ## Boundaries
 
@@ -41,7 +42,11 @@ description: "Автономный сервер отладки 1С. Исполь
 - Do not create a legacy web server deployment skill surface. If a task requires a missing runtime operation, report it as a Unica MCP contract gap.
 - Keep credentials out of versioned files and final output.
 
-## MCP example
+## Запуск в системном браузере
+
+Если пользователь явно выбрал системный браузер для уже настроенной публикации,
+проверь план запуска веб-клиента. Для встроенного браузера используй адрес из
+`standalone.status` и пропусти `launch`.
 
 ```json
 {
@@ -51,9 +56,8 @@ description: "Автономный сервер отладки 1С. Исполь
     "name": "unica.run",
     "arguments": {
       "op": "launch",
-      "args": {
-        "clientMode": "thin"
-      }
+      "dryRun": true,
+      "args": {"clientMode": "web"}
     }
   }
 }

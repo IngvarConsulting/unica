@@ -60,6 +60,10 @@ pub enum RunIntent {
     WebPublish,
     DebugServerStart,
     DebugServerStop,
+    StandaloneStart,
+    StandaloneStatus,
+    StandaloneStop,
+    StandaloneRestart,
     ExtensionList,
     ExtensionActivate,
     ConfigurationApply,
@@ -100,6 +104,10 @@ impl RunOperation {
             RunIntent::WebPublish => "web.publish",
             RunIntent::DebugServerStart => "debug-server.start",
             RunIntent::DebugServerStop => "debug-server.stop",
+            RunIntent::StandaloneStart => "standalone.start",
+            RunIntent::StandaloneStatus => "standalone.status",
+            RunIntent::StandaloneStop => "standalone.stop",
+            RunIntent::StandaloneRestart => "standalone.restart",
             RunIntent::ExtensionList => "extensions.list",
             RunIntent::ExtensionActivate => "extensions.set",
             RunIntent::ConfigurationApply => "apply",
@@ -155,6 +163,10 @@ impl RunOperation {
             RunIntent::ClientRun => "Launch an interactive 1C client session.",
             RunIntent::WebPublish => "Prepare or verify a web publication for HTTP debugging before launching the browser.",
             RunIntent::DebugServerStart => "Get the debugger URL, infobase alias and confirmed debugging scope for origin. The owner identifies who provides the server: runner, cluster, standalone or external. Use the returned release operation for a lease in this session.",
+            RunIntent::StandaloneStart => "Start the managed standalone server for origin or report its existing process. Return the verified local web client URL without opening a browser.",
+            RunIntent::StandaloneStatus => "Inspect the managed standalone server for origin without starting or stopping anything. Return its state, readiness and verified web client URL when available.",
+            RunIntent::StandaloneStop => "Stop only the standalone server owned by this working copy. Active sessions may be interrupted.",
+            RunIntent::StandaloneRestart => "Restart this working copy's standalone server and return the current web client URL when available. Active sessions may be interrupted.",
             RunIntent::DebugServerStop => "Release the lease returned by debug-server.start for this working copy.",
         }
     }
@@ -163,6 +175,13 @@ impl RunOperation {
         match self.intent {
             RunIntent::DebugServerStart | RunIntent::DebugServerStop if !self.implemented => {
                 Some("debug-server.start and debug-server.stop require a v8-runner that supports debug-server.start contract version 2")
+            }
+            RunIntent::StandaloneStart | RunIntent::StandaloneStatus | RunIntent::StandaloneStop | RunIntent::StandaloneRestart => {
+                Some(if self.implemented {
+                    "Requires origin with standalone.managed.db-path pointing to an existing file infobase."
+                } else {
+                    "Install a compatible Unica bundle with managed standalone server support and verified web client URLs."
+                })
             }
             RunIntent::SourceFetch | RunIntent::SourceFetchAccept if !self.implemented => {
                 Some("fetch and fetch.accept require the bundled v8-runner with read-only snapshot support")
@@ -189,7 +208,10 @@ impl RunOperation {
 
     pub const fn effects(&self) -> &'static [&'static str] {
         match self.intent {
-            RunIntent::ExtensionCheck => &[],
+            RunIntent::ExtensionCheck | RunIntent::StandaloneStatus => &[],
+            RunIntent::StandaloneStart
+            | RunIntent::StandaloneStop
+            | RunIntent::StandaloneRestart => &["standaloneServer"],
             RunIntent::ArtifactBuild => &["workspaceFiles"],
             RunIntent::SourceExport | RunIntent::CfExport | RunIntent::InfobaseExport => {
                 &["infobaseRead", "workspaceFiles"]
@@ -334,6 +356,13 @@ impl RunOperation {
                 },
                 "required": ["input", "mode"]
             })),
+            RunIntent::StandaloneStart | RunIntent::StandaloneRestart => Some(json!({
+                "type":"object","additionalProperties":false,
+                "properties":{"debug":{"type":"boolean","description":"Enable or disable the debug server. Omit to keep the previous setting."}}
+            })),
+            RunIntent::StandaloneStatus | RunIntent::StandaloneStop => Some(json!({
+                "type":"object","additionalProperties":false,"properties":{}
+            })),
             RunIntent::WebPublish => Some(json!({
                 "type":"object","additionalProperties":false,"required":["prepareDebug"],
                 "properties":{"prepareDebug":{"type":"string","pattern":"^http://(?:127[.]0[.]0[.]1|localhost):[0-9]+/?$","description":"IDE HTTP debugger endpoint with an explicit port. The receipt separately names the address for the web client."}}
@@ -358,6 +387,7 @@ pub struct RunnerContract {
     pub project_history: bool,
     pub interactive_login: bool,
     pub debug_server_start_v2: bool,
+    pub managed_standalone: bool,
     pub read_only_snapshots: bool,
     pub pinned_dependency_download: bool,
 }
@@ -371,6 +401,7 @@ pub const PINNED_RUNNER: RunnerContract = RunnerContract {
     project_history: false,
     interactive_login: true,
     debug_server_start_v2: true,
+    managed_standalone: false,
     read_only_snapshots: true,
     pinned_dependency_download: true,
 };
@@ -721,6 +752,10 @@ pub fn run_dictionary(runner: Option<&RunnerContract>) -> Vec<RunOperation> {
         RunIntent::WebPublish,
         RunIntent::DebugServerStart,
         RunIntent::DebugServerStop,
+        RunIntent::StandaloneStart,
+        RunIntent::StandaloneStatus,
+        RunIntent::StandaloneStop,
+        RunIntent::StandaloneRestart,
         RunIntent::ExtensionList,
         RunIntent::ExtensionActivate,
         RunIntent::ConfigurationApply,
@@ -734,14 +769,25 @@ pub fn run_dictionary(runner: Option<&RunnerContract>) -> Vec<RunOperation> {
                 | RunIntent::ClientRun
                 | RunIntent::DebugServerStart
                 | RunIntent::DebugServerStop
+                | RunIntent::StandaloneStatus
         );
         RunOperation {
             intent,
             terminal,
-            rejects_sessions: terminal && intent != RunIntent::ExtensionCheck,
+            rejects_sessions: terminal
+                && !matches!(
+                    intent,
+                    RunIntent::ExtensionCheck | RunIntent::StandaloneStatus
+                ),
             implemented: match intent {
                 RunIntent::DebugServerStart | RunIntent::DebugServerStop => {
                     runner.is_some_and(|runner| runner.debug_server_start_v2)
+                }
+                RunIntent::StandaloneStart
+                | RunIntent::StandaloneStatus
+                | RunIntent::StandaloneStop
+                | RunIntent::StandaloneRestart => {
+                    runner.is_some_and(|runner| runner.managed_standalone)
                 }
                 RunIntent::SourceFetch | RunIntent::SourceFetchAccept => {
                     runner.is_some_and(|runner| runner.read_only_snapshots)
@@ -853,6 +899,10 @@ mod tests {
                 "web.publish",
                 "debug-server.start",
                 "debug-server.stop",
+                "standalone.start",
+                "standalone.status",
+                "standalone.stop",
+                "standalone.restart",
                 "extensions.list",
                 "extensions.set",
                 "apply",
@@ -1333,6 +1383,10 @@ mod tests {
                 RunIntent::WebPublish,
                 RunIntent::DebugServerStart,
                 RunIntent::DebugServerStop,
+                RunIntent::StandaloneStart,
+                RunIntent::StandaloneStatus,
+                RunIntent::StandaloneStop,
+                RunIntent::StandaloneRestart,
                 RunIntent::ExtensionList,
                 RunIntent::ExtensionActivate,
                 RunIntent::ConfigurationApply,
@@ -1506,6 +1560,10 @@ mod tests {
                 "web.publish",
                 "debug-server.start",
                 "debug-server.stop",
+                "standalone.start",
+                "standalone.status",
+                "standalone.stop",
+                "standalone.restart",
                 "extensions.list",
                 "extensions.set",
                 "apply",

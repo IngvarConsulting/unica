@@ -246,10 +246,11 @@ def helper_invalidation_step(step):
 
 DBGS_PROFILE = "research-dbgs"
 WEB_DEBUG_PROFILE = "research-web-debug"
+STANDALONE_PROFILE = "research-standalone"
 
 
 def select_profile(corpus, profile):
-    if profile not in {"source", "delivery", "agent-evaluation", "fault-injection", DBGS_PROFILE, WEB_DEBUG_PROFILE}:
+    if profile not in {"source", "delivery", "agent-evaluation", "fault-injection", DBGS_PROFILE, WEB_DEBUG_PROFILE, STANDALONE_PROFILE}:
         raise ValueError(f"profile {profile!r} has no executable driver")
     selected = []
     for scenario in corpus["scenarios"]:
@@ -316,6 +317,20 @@ def select_profile(corpus, profile):
                 raise ValueError(f"{scenario['id']}: invalid agent driver, evaluation or fixture")
             if any(step["tool"] not in {"unica.view", "unica.check"} for step in scenario["wire"]):
                 raise ValueError(f"{scenario['id']}: agent post-image wire must be read-only")
+        elif current == STANDALONE_PROFILE:
+            status = {"op": "standalone.status"}
+            start = {"op": "standalone.start", "args": {"debug": False}, "dryRun": False}
+            expected = [
+                {}, status, {**start, "dryRun": True}, status, start, start,
+                {**start, "op": "standalone.restart"}, status,
+                {"op": "standalone.stop", "dryRun": False}, status,
+            ]
+            if (scenario["id"] != "S-3725-standalone" or driver != "native-macos-standalone"
+                    or workspace != "tests/fixtures/acceptance/workspace-xdto-rename"
+                    or "evaluation" in scenario or "formats" in scenario
+                    or any(step["tool"] != "unica.run" or step["expect"] != ["ok"] for step in scenario["wire"])
+                    or [step["args"] for step in scenario["wire"]] != expected):
+                raise ValueError(f"{scenario['id']}: invalid native standalone case")
         elif current == WEB_DEBUG_PROFILE:
             if (scenario["id"] != "S-3252-web-debug" or driver != "external-web-debug-route"
                     or workspace != "tests/fixtures/acceptance/workspace-xdto-rename"
