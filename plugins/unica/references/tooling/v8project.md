@@ -59,8 +59,11 @@ runner works in `.build/v8-runner`. A full `pull` stages the export in
 `workPath` and publishes it by a rename, so `workPath` and the source sets must
 be on one volume; otherwise the runner refuses with
 `work_path_on_another_volume`. A runner command that finds the working copy
-held by another one refuses with `workspace_busy`; repeat the call when that
-command ends. Unica passes both refusals with the runner's text.
+held by another one refuses with `workspace_busy`. If another command holds
+the infobase, the runner reports `infobase_busy`. For either refusal before
+client startup, `launch` returns `concurrent_change` and names the reason in
+the diagnostic message. Repeat the same launch after the other command ends.
+If startup is uncertain, check for a running client first.
 
 The runner refuses keys it does not support, such as `basePath`,
 `execution_timeout` and `push.partialLoadThreshold`, and its refusal names the
@@ -299,8 +302,15 @@ inputs, without requiring a previous preview. `unica.run` accepts no `ifRev`
 and returns no `rev`. In this workflow, inspect the preview before execution.
 Preview does not freeze the workspace or the database between calls.
 
-Source `push` checks the infobase generation before loading a set and is refused with `non_fast_forward` when the infobase moved ahead of this working copy's record, or with `untracked_base` when this working copy has no memory of the infobase. The runner does not carry over its memory across an upgrade, so the first `push` of every working copy after one gets `untracked_base`; the next step is one full `pull` of the set, then `push` as usual. The refusal offers a `pull` preview and a `push` preview with `force:true`; overwrite the infobase only if the sources, not the infobase, hold the right state. `force:true` overwrites the infobase: every selected set is loaded in full without that check, and changes made in the infobase are lost. A set the runner skips by its memory is neither loaded nor checked. Without `force`, `pull` lets the runner choose a partial or full export by its memory of earlier exchanges; `force:true` exports the whole set. Source
-`push` also applies the database configuration; `noApply:true` is unavailable.
+Source `push` checks the infobase generation before loading a set and is refused with `non_fast_forward` when the infobase moved ahead of this working copy's record, or with `untracked_base` when this working copy has no memory of the infobase. The runner does not carry over its memory across an upgrade, so the first `push` of every working copy after one gets `untracked_base`; the next step is one full `pull` of the set, then `push` as usual. The refusal offers a `pull` preview and a `push` preview with `force:true`; overwrite the infobase only if the sources, not the infobase, hold the right state. `force:true` overwrites the infobase: every selected set is loaded in full without that check, and changes made in the infobase are lost. Without `force`, `pull` lets the runner choose a partial or full export by its memory of earlier exchanges; `force:true` exports the whole set. Source
+`push` also applies the database configuration. Unica does not accept `noApply:true`.
+
+In a `push` preview, `mode: "skipped"` means no new files will be loaded for
+that set. The preview does not check the infobase. When the runner plans to
+apply an earlier load, the summary names the affected sets. Execute the
+previewed push even if every set is skipped. Application depends on the
+infobase generation still matching the record. Check `appliedEarlierLoad: true`
+in the execution result to confirm that the earlier load was applied.
 With `force:true`, `pull` discards uncommitted and untracked files of the
 source set without a copy. Unica keeps no copy of the previous sources: a failed
 `pull` may leave a partial export, and the answer offers to repeat it with
