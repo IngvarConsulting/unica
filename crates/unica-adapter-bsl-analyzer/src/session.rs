@@ -287,7 +287,9 @@ mod tests {
     #[test]
     fn replacing_external_root_rejects_old_launch_and_uses_a_new_cache() {
         let temp = tempfile::tempdir().unwrap();
-        let workspace = temp.path();
+        // A source root is never opened through a link, and the macOS temporary
+        // directory is behind one: `/var` -> `/private/var`.
+        let workspace = &normalize_path_identity(temp.path()).unwrap();
         let context = WorkspaceContext {
             workspace_root: workspace.into(),
             cwd: workspace.into(),
