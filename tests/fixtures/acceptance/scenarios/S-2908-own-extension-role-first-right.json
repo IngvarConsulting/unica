@@ -1,0 +1,377 @@
+{
+  "id": "S-2908-own-extension-role-first-right",
+  "issue": 2908,
+  "name": "own-extension-role-first-right",
+  "area": "Роли и права",
+  "task": "Прочитать собственную роль расширения 2.21 без файла прав и опубликовать первое право с сохранением остальных исходников.",
+  "workspace": "tests/fixtures/acceptance/workspace-own-extension-role",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": [
+        "ok"
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "addon:Role.SalesReader"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "addon:Role.SalesReader"
+        },
+        {
+          "pointer": "/data/props/content",
+          "eq": "absent"
+        },
+        {
+          "pointer": "/data/props/totalallowed",
+          "eq": 0
+        },
+        {
+          "pointer": "/data/props/totaldenied",
+          "eq": 0
+        },
+        {
+          "pointer": "/data/props/Synonym",
+          "eq": "ru = 'Читатель продаж'"
+        }
+      ],
+      "captures": {
+        "config": {
+          "file": "ext/Configuration.xml",
+          "kind": "sha256"
+        },
+        "role": {
+          "file": "ext/Roles/SalesReader.xml",
+          "kind": "sha256"
+        },
+        "doc": {
+          "file": "ext/Documents/Приход.xml",
+          "kind": "sha256"
+        },
+        "lang": {
+          "file": "ext/Languages/Русский.xml",
+          "kind": "sha256"
+        }
+      },
+      "fileAssertions": [
+        {
+          "path": "ext/Roles/SalesReader/Ext/Rights.xml",
+          "kind": "exists",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "addon:Role.SalesReader.Right"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 0
+        },
+        {
+          "pointer": "/data/items",
+          "eq": []
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "ext/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.config"
+        },
+        {
+          "path": "ext/Roles/SalesReader.xml",
+          "kind": "sha256",
+          "eq": "$capture.role"
+        },
+        {
+          "path": "ext/Documents/Приход.xml",
+          "kind": "sha256",
+          "eq": "$capture.doc"
+        },
+        {
+          "path": "ext/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.lang"
+        },
+        {
+          "path": "ext/Roles/SalesReader/Ext/Rights.xml",
+          "kind": "exists",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.check",
+      "args": {
+        "at": "addon:Role.SalesReader"
+      },
+      "expect": [
+        "ok"
+      ],
+      "status": "readable",
+      "validators": []
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "addon:Role.SalesReader.Can.right.add"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/op",
+          "eq": "right.add"
+        },
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/items/type",
+          "eq": "array"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "addon:Role.SalesReader",
+        "ops": [
+          {
+            "op": "right.add",
+            "args": {
+              "items": [
+                {
+                  "object": "Document.Приход",
+                  "rights": {
+                    "Read": true
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/operationCount",
+          "eq": 1
+        }
+      ],
+      "captures": {
+        "plan": {
+          "pointer": "/data/executionToken"
+        }
+      },
+      "fileAssertions": [
+        {
+          "path": "ext/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.config"
+        },
+        {
+          "path": "ext/Roles/SalesReader.xml",
+          "kind": "sha256",
+          "eq": "$capture.role"
+        },
+        {
+          "path": "ext/Documents/Приход.xml",
+          "kind": "sha256",
+          "eq": "$capture.doc"
+        },
+        {
+          "path": "ext/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.lang"
+        },
+        {
+          "path": "ext/Roles/SalesReader/Ext/Rights.xml",
+          "kind": "exists",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.plan"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "ext/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.config"
+        },
+        {
+          "path": "ext/Roles/SalesReader.xml",
+          "kind": "sha256",
+          "eq": "$capture.role"
+        },
+        {
+          "path": "ext/Documents/Приход.xml",
+          "kind": "sha256",
+          "eq": "$capture.doc"
+        },
+        {
+          "path": "ext/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.lang"
+        },
+        {
+          "path": "ext/Roles/SalesReader/Ext/Rights.xml",
+          "kind": "xml",
+          "select": ".[@version='2.21']/{http://v8.1c.ru/8.2/roles}object/{http://v8.1c.ru/8.2/roles}name",
+          "eq": [
+            "Document.Приход"
+          ]
+        },
+        {
+          "path": "ext/Roles/SalesReader/Ext/Rights.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.2/roles}object/{http://v8.1c.ru/8.2/roles}right/{http://v8.1c.ru/8.2/roles}name",
+          "eq": [
+            "Read"
+          ]
+        },
+        {
+          "path": "ext/Roles/SalesReader/Ext/Rights.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.2/roles}object/{http://v8.1c.ru/8.2/roles}right/{http://v8.1c.ru/8.2/roles}value",
+          "eq": [
+            "true"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "addon:Role.SalesReader"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/content",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/totalallowed",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/branches",
+          "eq": [
+            {
+              "at": "addon:Role.SalesReader.Right",
+              "count": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "addon:Role.SalesReader.Right.Document_Приход"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "addon:Role.SalesReader.Right.Document_Приход"
+        },
+        {
+          "pointer": "/data/props/allowedCount",
+          "eq": 1
+        }
+      ]
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "at": "addon:Role.SalesReader.Right"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/path",
+          "eq": "Roles/SalesReader/Ext/Rights.xml"
+        },
+        {
+          "pointer": "/data/lines/state",
+          "eq": "notLineBased"
+        }
+      ]
+    },
+    {
+      "tool": "unica.check",
+      "args": {
+        "at": "addon:Role.SalesReader"
+      },
+      "expect": [
+        "ok"
+      ],
+      "status": "passed",
+      "validators": [
+        "role"
+      ],
+      "fileAssertions": [
+        {
+          "path": "ext/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.config"
+        },
+        {
+          "path": "ext/Roles/SalesReader.xml",
+          "kind": "sha256",
+          "eq": "$capture.role"
+        },
+        {
+          "path": "ext/Documents/Приход.xml",
+          "kind": "sha256",
+          "eq": "$capture.doc"
+        },
+        {
+          "path": "ext/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.lang"
+        }
+      ]
+    }
+  ]
+}
