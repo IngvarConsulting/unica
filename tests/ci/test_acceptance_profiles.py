@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from tests.ci.acceptance_profiles import (
-    REPO, DIAGNOSTICS_WORKSPACE, SYMBOL_WORKSPACE, DCS_WORKSPACE, MXL_WORKSPACE, completed_delivery_call, host_target,
+    CALL_GRAPH_WORKSPACE, REPO, DIAGNOSTICS_WORKSPACE, SYMBOL_WORKSPACE, DCS_WORKSPACE, MXL_WORKSPACE, completed_delivery_call, host_target,
     isolated_environment, select_profile, stage_analyzer, tools_builder,
 )
 
@@ -194,6 +194,21 @@ class AcceptanceProfileTests(unittest.TestCase):
                 select_profile({**corpus, "scenarios": [{**scenario, "wire": [step]}]}, "source")
         for field, value in [("workspace", DIAGNOSTICS_WORKSPACE), ("evaluation", "plain")]:
             with self.subTest(field=field), self.assertRaises(ValueError):
+                select_profile({**corpus, "scenarios": [{**scenario, field: value}]}, "delivery")
+
+    def test_call_graph_delivery_reads_only_method_branches(self):
+        read = {"tool": "unica.view", "args": {"at": "main:CommonModule.Tools.Method.Recalc.Caller"}}
+        scenario = {"id": "call-graph", "profile": "delivery", "driver": "bsl-analyzer-call-graph",
+                    "workspace": CALL_GRAPH_WORKSPACE, "wire": [read]}
+        corpus = {"workspace": CALL_GRAPH_WORKSPACE, "scenarios": [scenario]}
+        self.assertEqual(select_profile(corpus, "delivery")["scenarios"], [scenario])
+        for field, value in [
+            ("workspace", SYMBOL_WORKSPACE), ("evaluation", "plain"),
+            ("wire", [{"tool": "unica.view", "args": {"at": "main:CommonModule.Tools.Method.Recalc"}}]),
+            ("wire", [{"tool": "unica.view", "args": {**read["args"], "limit": 1}}]),
+            ("wire", [{"tool": "unica.check", "args": read["args"]}]),
+        ]:
+            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
                 select_profile({**corpus, "scenarios": [{**scenario, field: value}]}, "delivery")
 
     def test_external_delivery_reaches_only_the_declared_read_only_checks(self):
@@ -486,6 +501,17 @@ class DeliveryTaskTests(unittest.TestCase):
                 completed_delivery_call(server, "unica.search", {"role": "symbol"}, "S324")
         self.assertEqual(server.call.call_count, 1)
         self.assertEqual(server.call.call_args.kwargs["timeout"], 120)
+
+    def test_indexing_call_graph_is_read_again_and_any_other_state_is_final(self):
+        answer = lambda state: {"result": {"structuredContent": {
+            "ok": True, "data": {"props": {"callGraph": state}}}}}
+        at = {"at": "main:CommonModule.Tools.Method.Recalc.Caller"}
+        for final in ["ready", "unavailable"]:
+            server = Mock()
+            server.call.side_effect = [answer("indexing"), answer(final)]
+            with self.subTest(final=final), patch("tests.ci.acceptance_profiles.time.sleep"):
+                self.assertEqual(completed_delivery_call(server, "unica.view", at, "graph"), answer(final))
+                self.assertEqual(server.call.call_count, 2)
 
     def test_unrelated_jsonrpc_messages_do_not_reset_the_delivery_deadline(self):
         import queue

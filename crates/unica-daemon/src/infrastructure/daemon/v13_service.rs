@@ -41,6 +41,7 @@ use super::v13_call_graph::{
     branch_collection, branch_direction, branch_owner, call_graph_support, complete_branch,
     declare_method_branches, fetch_summary, module_file_for_placed, placed_for_module_file,
     unready_branch_result, CallGraphFetchError, CallGraphSummary, CompleteBranchError,
+    SESSION_MODULE_FILE,
 };
 use super::v13_read_modes::{
     attach_can_with_color, operation_node_with, search_scope_route, source_backed, SearchScopeRoute,
