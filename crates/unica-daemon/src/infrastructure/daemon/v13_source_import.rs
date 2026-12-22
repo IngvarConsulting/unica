@@ -467,6 +467,22 @@ impl PlannedStep {
     }
 }
 
+// A skipped external step prepares an artifact for packaging. It says
+// nothing about file changes or the state of the infobase.
+fn split_push_steps(plan: &[PlannedStep]) -> (Vec<&PlannedStep>, Vec<&PlannedStep>) {
+    plan.iter()
+        .partition(|step| !step.external || step.changed_infobase())
+}
+
+fn note_packaging(summary: &mut String, external: &[&PlannedStep]) {
+    if !external.is_empty() {
+        summary.push_str(&format!(
+            ". For {} (external), push prepares artifacts for packaging without loading them into the infobase",
+            subject_summary(external)
+        ));
+    }
+}
+
 fn planned_steps(envelope: &Value, external: &[String]) -> Result<Vec<PlannedStep>, DomainResult> {
     let steps = envelope["data"]["steps"]
         .as_array()
@@ -587,23 +603,26 @@ fn execute_with_resolved_runner(
         );
     }
 
-    let nothing_planned = plan.iter().all(|step| step.mode == StepMode::Skipped);
-    let summary = if nothing_planned {
+    let (imports, external) = split_push_steps(&plan);
+    let nothing_planned = imports.iter().all(|step| step.mode == StepMode::Skipped);
+    let mut summary = if imports.is_empty() {
+        "push planned no load and did not verify the infobase state".to_string()
+    } else if nothing_planned {
         format!(
             "push planned no load for {}: the runner found no changes against its memory of earlier exchanges; executing loads nothing and does not verify the infobase state; it compares the infobase generation only to apply a load that an earlier push of this working copy left unapplied, and only then changes the infobase",
-            subject_summary(&plan)
+            subject_summary(&imports)
         )
     } else if prepared.arguments.force {
         format!(
-            "push planned overwriting the infobase with {} without touching it yet; executing loads every set in full without checking the infobase generation, and changes made in the infobase since this working copy's last exchange are lost",
-            subject_summary(&plan)
+            "push planned overwriting the infobase with {} without touching it yet; executing loads the selected configuration and extension sets in full without checking the infobase generation, and changes made in the infobase since this working copy's last exchange are lost",
+            subject_summary(&imports)
         )
     } else {
         let mut summary = format!(
             "push planned importing {} without touching the infobase",
-            subject_summary(&plan)
+            subject_summary(&imports)
         );
-        let skipped_count = plan
+        let skipped_count = imports
             .iter()
             .filter(|step| step.mode == StepMode::Skipped)
             .count();
@@ -614,6 +633,7 @@ fn execute_with_resolved_runner(
         }
         summary
     };
+    note_packaging(&mut summary, &external);
     let mut result = DomainResult::success(summary);
     result.warnings.extend(skipped_warning(&plan));
     result.warnings.extend(overwrite_warning(prepared, &plan));
@@ -632,8 +652,10 @@ fn execute_with_resolved_runner(
             "args": public_arguments(prepared),
             "dryRun": false,
         },
-        "reason": if nothing_planned {
-            "execute with the current arguments; it loads nothing and does not verify the infobase state, but applies a load that an earlier push of this working copy left unapplied"
+        "reason": if imports.is_empty() {
+            "prepare the external artifacts for packaging"
+        } else if nothing_planned {
+            "execute with the current arguments. A skipped configuration or extension may still apply an earlier load if its generation matches"
         } else {
             "execute with the current arguments"
         }
@@ -641,7 +663,7 @@ fn execute_with_resolved_runner(
     // Исполнение пустого плана ничего не загрузит. Полная загрузка нужна,
     // только если базу могли изменить вне этой рабочей копии, поэтому она
     // идёт второй и с условием.
-    if nothing_planned {
+    if nothing_planned && !imports.is_empty() {
         result.next.push(full_preview_hint(prepared));
     }
     // Выход к своей базе идёт после исполнения: первый `next` превью —
@@ -757,17 +779,18 @@ fn apply(
     // **Улику о состоянии базы Unica не подделывает.** База живёт за
     // соединением, и её состояние здесь засвидетельствовано провайдером, а не
     // проверено нами; источник признания назван прямо.
-    let loaded: Vec<PlannedStep> = performed
+    let (imports, external) = split_push_steps(&performed);
+    let loaded: Vec<_> = imports
         .iter()
+        .copied()
         .filter(|step| step.mode != StepMode::Skipped)
-        .cloned()
         .collect();
-    let applied_earlier: Vec<PlannedStep> = performed
+    let applied_earlier: Vec<_> = imports
         .iter()
+        .copied()
         .filter(|step| step.applied_earlier_load())
-        .cloned()
         .collect();
-    let untouched_count = performed
+    let untouched_count = imports
         .iter()
         .filter(|step| !step.changed_infobase())
         .count();
@@ -778,7 +801,7 @@ fn apply(
         )
     } else if prepared.arguments.force {
         format!(
-            "push overwrote the infobase with {}: every set was loaded in full without checking the infobase generation, and changes made in the infobase since this working copy's last exchange are lost; the infobase state is attested by the provider",
+            "push overwrote the infobase with {}: the selected configuration and extension sets were loaded in full without checking the infobase generation, and changes made in the infobase since this working copy's last exchange are lost; the infobase state is attested by the provider",
             subject_summary(&loaded)
         )
     } else {
@@ -798,6 +821,7 @@ fn apply(
             "; {untouched_count} skipped source set(s) were not loaded and their infobase state was not verified"
         ));
     }
+    note_packaging(&mut summary, &external);
     let mut result = DomainResult::success(summary);
     result.data = Some(json!({
         "op": OPERATION,
@@ -909,15 +933,21 @@ fn nothing_loaded(
     envelope: &Value,
     dispatched: bool,
 ) -> DomainResult {
-    let mut summary = format!(
-        "push loaded nothing into the infobase for {}: the runner found no changes against its memory of earlier exchanges and, loading nothing, did not compare the infobase generation; the infobase state was not verified",
-        subject_summary(plan)
-    );
+    let (imports, external) = split_push_steps(plan);
+    let mut summary = if imports.is_empty() {
+        "push loaded nothing into the infobase and did not verify its state".to_string()
+    } else {
+        format!(
+            "push loaded nothing into the infobase for {}: the runner found no changes against its memory of earlier exchanges and, loading nothing, did not compare the infobase generation; the infobase state was not verified",
+            subject_summary(&imports)
+        )
+    };
     if dispatched {
         summary.push_str(
             "; the runner read the infobase generation to apply a load that an earlier push of this working copy left unapplied, and did not apply it",
         );
     }
+    note_packaging(&mut summary, &external);
     let mut result = DomainResult::success(summary);
     result.data = Some(json!({
         "op": OPERATION,
@@ -936,7 +966,9 @@ fn nothing_loaded(
             .warnings
             .push(unapplied_load_kept_warning(plan, envelope));
     }
-    result.next.push(full_preview_hint(prepared));
+    if !imports.is_empty() {
+        result.next.push(full_preview_hint(prepared));
+    }
     result
 }
 
@@ -978,7 +1010,7 @@ fn full_preview_hint(prepared: &PreparedSourceImport) -> Value {
     json!({
         "tool": "unica.run",
         "args": {"op": OPERATION, "args": args, "dryRun": true},
-        "reason": "only if the infobase may have been changed outside this working copy: preview a full push; executing it loads every set in full and, before loading, is refused with non_fast_forward if the infobase moved ahead of this working copy's record"
+        "reason": "only if the infobase may have been changed outside this working copy: preview a full push; executing it loads configuration and extension sets in full and, before loading, is refused with non_fast_forward if the infobase moved ahead of this working copy's record"
     })
 }
 
@@ -1417,7 +1449,7 @@ fn parse_runner_output(output: ProcessOutput) -> Result<Value, (DomainResult, Va
     Ok(envelope)
 }
 
-fn subject_summary(plan: &[PlannedStep]) -> String {
+fn subject_summary(plan: &[&PlannedStep]) -> String {
     match plan {
         [single] => format!("source set `{}`", single.source_set),
         steps => format!("{} source sets", steps.len()),
@@ -1607,6 +1639,90 @@ pub(super) mod tests {
 
     fn full() -> Value {
         json!("full")
+    }
+
+    fn workspace_with_external_sets() -> tempfile::TempDir {
+        let root = workspace();
+        let config = root.path().join(CONFIG_NAME);
+        fs::write(
+            config,
+            "format: DESIGNER\nsource-set:\n  - {name: main, type: CONFIGURATION, path: main}\n  - {name: erf, type: EXTERNAL_REPORTS, path: erf}\n  - {name: epf, type: EXTERNAL_DATA_PROCESSORS, path: epf}\n",
+        )
+        .unwrap();
+        root
+    }
+
+    /// rule: INV.WIRE.SOURCE-IMPORT-APPLIES-THE-PREVIEWED-MODES
+    #[test]
+    fn external_skip_is_for_packaging_even_with_full_push() {
+        let root = workspace_with_external_sets();
+        for set in ["erf", "epf"] {
+            for dry_run in [true, false] {
+                for full in [false, true] {
+                    let request = prepared(root.path(), Some(set), full, dry_run);
+                    let runner = SequenceRunner::new(vec![process(skipped_envelope(&[set]), true)]);
+                    let result = run(root.path(), &request, &runner);
+                    assert!(result.ok, "{result:?}");
+                    assert!(result.summary.contains("packaging"), "{}", result.summary);
+                    assert!(!result.summary.contains("no changes"));
+                    assert!(result.warnings.is_empty() && result.changed.is_empty());
+                    assert_eq!(result.next.len(), usize::from(dry_run));
+                    let data = result.data.unwrap();
+                    assert_eq!(data["providerDispatched"], false);
+                    let plan = if dry_run {
+                        assert_eq!(result.next[0]["args"]["dryRun"], false);
+                        assert_eq!(result.next[0]["args"]["args"]["sourceSet"], set);
+                        assert!(!result.next[0]["reason"]
+                            .as_str()
+                            .unwrap()
+                            .contains("earlier"));
+                        &data["plan"]
+                    } else {
+                        assert_eq!(data["generationChecked"], false);
+                        assert_eq!(data["targetStateKnownAfterApply"], false);
+                        &data
+                    };
+                    assert_eq!(plan["steps"], json!([{"sourceSet":set,"mode":"skipped"}]));
+                }
+            }
+        }
+    }
+
+    /// rule: INV.WIRE.SOURCE-IMPORT-APPLIES-THE-PREVIEWED-MODES
+    #[test]
+    fn external_skips_do_not_count_as_unchanged_or_overwritten_configuration() {
+        let root = workspace_with_external_sets();
+        for dry_run in [true, false] {
+            for (mode, force) in [(skipped(), false), (partial(2), false), (full(), true)] {
+                let mut request = prepared(root.path(), None, false, dry_run);
+                request.arguments.force = force;
+                let loads = mode != skipped();
+                let steps = [("main", mode), ("erf", skipped()), ("epf", skipped())];
+                let runner =
+                    SequenceRunner::new(vec![process(envelope(&steps, loads && !dry_run), true)]);
+                let result = run(root.path(), &request, &runner);
+                assert!(result.ok, "{result:?}");
+                assert!(
+                    result.summary.contains("source set `main`"),
+                    "{}",
+                    result.summary
+                );
+                assert!(result.summary.contains("packaging"), "{}", result.summary);
+                assert!(!result.summary.contains("2 of them skipped by the runner"));
+                if force || !loads {
+                    assert_eq!(result.warnings[0]["sourceSets"], json!(["main"]));
+                }
+                if !loads {
+                    let hint = result.next.last().unwrap();
+                    assert_eq!(hint["args"]["args"], json!({"full":true}));
+                    assert_eq!(hint["args"]["dryRun"], true);
+                    assert!(!hint["reason"].as_str().unwrap().contains("loads every set"));
+                } else if !dry_run {
+                    assert_eq!(result.changed.len(), 1);
+                    assert_eq!(result.changed[0]["sourceSet"], "main");
+                }
+            }
+        }
     }
 
     /// Набор внешних обработок раннер 0.17 только готовит к упаковке: его шаг
