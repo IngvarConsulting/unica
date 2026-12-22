@@ -55,6 +55,62 @@ fn command_visibility_says_when_roles_override_it() {
     assert_eq!(plain["roleOverrides"], 0);
 }
 
+/// rule: INV.SOURCE.SUBSYSTEM-REGISTRATION
+/// rule: INV.SOURCE.RELATIONS-ANSWER-IN-ONE-BRANCH
+#[test]
+fn subsystem_addresses_from_content_open_across_split_xml_names() {
+    let split = " Ord<!--split-->ers ";
+    for (registration, name) in [(split, "Orders"), ("Orders", split)] {
+        let fixture = RealReaderFixture::new();
+        write(
+            &fixture.source.join("Subsystems/Sales.xml"),
+            &subsystem_descriptor("Sales", &[], &[registration]),
+        );
+        write(
+            &fixture
+                .source
+                .join("Subsystems/Sales/Subsystems/Orders.xml"),
+            &subsystem_descriptor(name, &["Document.Order"], &[]),
+        );
+        let service = fixture.view_service();
+        let content =
+            view_items(&service.view(ViewRequest::new("main:Subsystem.Sales.Relation").unwrap()));
+        assert_eq!(content.len(), 1);
+        let at = content[0]["subsystems"][0].as_str().unwrap();
+        assert_eq!(at, "main:Subsystem.Sales.Subsystem.Orders");
+        let children =
+            view_items(&service.view(ViewRequest::new("main:Subsystem.Sales.Subsystem").unwrap()));
+        assert_eq!(children.len(), 1, "registration: {registration}");
+        assert_eq!(children[0]["at"], at);
+        let nested = service.view(ViewRequest::new(at).unwrap());
+        assert!(nested.ok, "{:?}", refusal_codes(&nested));
+        assert_eq!(nested.data.unwrap()["at"], at);
+    }
+}
+
+/// rule: INV.SOURCE.SUBSYSTEM-REGISTRATION
+#[test]
+fn nested_markup_does_not_authorize_a_subsystem_address() {
+    let invalid = "Ord<Other/>ers";
+    for (registration, name) in [(invalid, "Orders"), ("Orders", invalid)] {
+        let fixture = RealReaderFixture::new();
+        write(
+            &fixture.source.join("Subsystems/Sales.xml"),
+            &subsystem_descriptor("Sales", &[], &[registration]),
+        );
+        write(
+            &fixture
+                .source
+                .join("Subsystems/Sales/Subsystems/Orders.xml"),
+            &subsystem_descriptor(name, &["Document.Order"], &[]),
+        );
+        let service = fixture.view_service();
+        let nested =
+            service.view(ViewRequest::new("main:Subsystem.Sales.Subsystem.Orders").unwrap());
+        assert!(!nested.ok);
+    }
+}
+
 /// Порядок команд, групп и дочерних подсистем — три из пяти секций
 /// командного интерфейса. Две из них наружу не выходили вовсе, а писать то,
 /// чего инструмент не показывает, нельзя: предпросмотр правки нечем

@@ -1336,6 +1336,15 @@ pub fn subsystem_content_items(props: roxmltree::Node<'_, '_>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+// Use the same scalar as the registered subtree walk, including text
+// separated by comments or CDATA, so a returned address opens again.
+fn subsystem_name_text(node: roxmltree::Node<'_, '_>) -> String {
+    if node.children().any(|child| child.is_element()) {
+        return String::new();
+    }
+    unica_xml_format::read::direct_text(node).trim().to_owned()
+}
+
 pub fn subsystem_child_names(sub: roxmltree::Node<'_, '_>) -> Vec<String> {
     sub.children()
         .find(|node| {
@@ -1349,7 +1358,7 @@ pub fn subsystem_child_names(sub: roxmltree::Node<'_, '_>) -> Vec<String> {
             children
                 .children()
                 .filter(|node| unica_xml_format::names::element_has_name(*node, "Subsystem", None))
-                .map(|node| node.text().unwrap_or("").to_string())
+                .map(subsystem_name_text)
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default()
@@ -2096,8 +2105,13 @@ pub fn parse_subsystem_info_xml(
         ));
     };
 
-    let name =
-        unica_xml_format::read::child_text(props, "Name", Some("http://v8.1c.ru/8.3/MDClasses"));
+    let name = unica_xml_format::read::child_element_in_namespace(
+        props,
+        "Name",
+        "http://v8.1c.ru/8.3/MDClasses",
+    )
+    .map(subsystem_name_text)
+    .unwrap_or_default();
     let mut property_limits = Vec::new();
     let synonym =
         subsystem_text_property(props, "Synonym", true, &mut property_limits).unwrap_or_default();
