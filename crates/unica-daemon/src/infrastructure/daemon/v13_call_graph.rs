@@ -162,11 +162,10 @@ pub(super) fn declare_method_branches(data: &mut Map<String, Value>) {
     data.insert("branches".to_string(), Value::Array(branches));
 }
 
-/// Есть ли у узла метода граф вызовов: метод BSL-модуля роли, которую
-/// анализатор называет. Модуль формы и команды он называет файлом — такой
-/// метод узнаётся по модулю `Form` или `Command` под формой или командой
-/// объекта. Ответ не спрашивает анализатор и не строит раскладку: им узел
-/// называет ветви, а ветвь отказывает до заказа поставки.
+/// Поддерживает ли анализатор граф вызовов для метода. По файлу он узнаёт
+/// методы формы объекта, команды объекта и общей команды. Проверка обходится
+/// без запроса к анализатору и построения раскладки. По ней узел называет
+/// ветви, а неподдерживаемая ветвь отказывает до заказа поставки.
 pub(super) fn call_graph_support(at: &QualifiedAddress) -> Result<(), String> {
     match CallGraphIdentity::from_address(at, None) {
         Ok(_) => Ok(()),
@@ -179,6 +178,7 @@ pub(super) fn call_graph_support(at: &QualifiedAddress) -> Result<(), String> {
                 .filter(|segment| segment.kind() == NodeKind::Module);
             match module.and_then(AddressSegment::name) {
                 Some("Form" | "Command") if segments.len() > 3 => Ok(()),
+                Some("Command") if segments[0].kind() == NodeKind::CommonCommand => Ok(()),
                 _ => Err("call graph answers for a BSL module method only".to_string()),
             }
         }
@@ -401,14 +401,16 @@ pub(super) fn fetch_summary(
 
 /// Файл модуля, которым анализатор называет форму или команду, по месту их
 /// дескриптора в раскладке: форма размещена по `…/Forms/<Имя>.xml`, её модуль
-/// лежит в `…/Forms/<Имя>/Ext/Form/Module.bsl`; команда размещена каталогом,
-/// её модуль — `Ext/CommandModule.bsl` в нём. Остальные виды анализатор
-/// называет логически, и файла им не нужно.
+/// лежит в `…/Forms/<Имя>/Ext/Form/Module.bsl`. У общей команды есть свой
+/// дескриптор XML, у команды объекта раскладка указывает сразу на каталог.
 pub(super) fn module_file_for_placed(kind: &str, placed: &str) -> Option<String> {
     match kind {
         "Form" => placed
             .strip_suffix(".xml")
             .map(|directory| format!("{directory}/Ext/Form/Module.bsl")),
+        "CommonCommand" => placed
+            .strip_suffix(".xml")
+            .map(|directory| format!("{directory}/Ext/CommandModule.bsl")),
         "Command" => Some(format!(
             "{}/Ext/CommandModule.bsl",
             placed.trim_end_matches('/')
@@ -424,6 +426,12 @@ pub(super) fn placed_for_module_file(path: &str) -> Option<(String, &'static str
         return Some((format!("{directory}.xml"), "Form"));
     }
     if let Some(directory) = path.strip_suffix("/Ext/CommandModule.bsl") {
+        if directory
+            .strip_prefix("CommonCommands/")
+            .is_some_and(|name| !name.is_empty() && !name.contains('/'))
+        {
+            return Some((format!("{directory}.xml"), "Command"));
+        }
         return Some((directory.to_string(), "Command"));
     }
     None
@@ -818,6 +826,28 @@ mod tests {
         assert_eq!(
             resolved["items"][2]["at"],
             "main:Catalog.Валюты.Form.Форма.Module.Form.Method.ПриОткрытии"
+        );
+    }
+
+    /// rule: INV.ANALYSIS.CALL-GRAPH-ON-DEMAND
+    #[test]
+    fn common_command_method_has_both_branches_and_a_descriptor_backed_path() {
+        let method = "main:CommonCommand.RecalcStock.Module.Command.Method.RecalcAtServer";
+        let mut node = json!({"kind":"Method", "at":method});
+        declare_method_branches(node.as_object_mut().unwrap());
+        assert_eq!(
+            node["branches"],
+            json!([{"at":format!("{method}.Caller")}, {"at":format!("{method}.Callee")}])
+        );
+        let descriptor = "CommonCommands/RecalcStock.xml";
+        let file = "CommonCommands/RecalcStock/Ext/CommandModule.bsl";
+        assert_eq!(
+            module_file_for_placed("CommonCommand", descriptor).as_deref(),
+            Some(file)
+        );
+        assert_eq!(
+            placed_for_module_file(file),
+            Some((descriptor.to_string(), "Command"))
         );
     }
 
