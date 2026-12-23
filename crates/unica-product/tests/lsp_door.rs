@@ -344,6 +344,48 @@ fn completion_and_hover_distinguish_document_and_position_errors() {
     assert_eq!(lsp.wait(), Some(0));
 }
 
+/// rule: INV.LSP.NO-WRITES
+#[test]
+fn completion_tracks_a_parameter_renamed_only_in_the_editor() {
+    let workspace = catalog_workspace();
+    let source = "Procedure Example(ProbeOld)\n    Probe\nEndProcedure";
+    let (_teardown, mut lsp, uri) = open_catalog_module(workspace.path(), source);
+    for (id, expected, absent) in [(2, "ProbeOld", "ProbeNew"), (3, "ProbeNew", "ProbeOld")] {
+        if id == 3 {
+            lsp.lsp_send(json!({
+                "jsonrpc":"2.0", "method":"textDocument/didChange",
+                "params":{"textDocument":{"uri":uri,"version":2},"contentChanges":[{
+                    "range":{"start":{"line":0,"character":23},"end":{"line":0,"character":26}},
+                    "text":"New"
+                }]}
+            }));
+        }
+        let reply = lsp.lsp_request(
+            id,
+            "textDocument/completion",
+            json!({"textDocument":{"uri":uri},"position":{"line":1,"character":9}}),
+        );
+        let items = reply["result"]["items"]
+            .as_array()
+            .expect("completion list");
+        assert!(
+            items.iter().any(|item| item["label"] == expected),
+            "{expected}"
+        );
+        assert!(
+            !items.iter().any(|item| item["label"] == absent),
+            "{absent}"
+        );
+    }
+    lsp.lsp_request(4, "shutdown", Value::Null);
+    lsp.lsp_send(json!({"jsonrpc":"2.0","method":"exit"}));
+    assert_eq!(lsp.wait(), Some(0));
+    let module = workspace
+        .path()
+        .join("src/Catalogs/Items/Ext/ObjectModule.bsl");
+    assert_eq!(std::fs::read_to_string(module).unwrap(), "");
+}
+
 #[test]
 fn completion_inside_comments_and_string_literals_has_no_candidates() {
     let workspace = catalog_workspace();
