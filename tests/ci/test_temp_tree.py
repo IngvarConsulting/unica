@@ -92,6 +92,35 @@ class RemoveTreeTests(unittest.TestCase):
             self.assertEqual(len(refused), 2)
             self.assertFalse(tree.exists())
 
+    def test_a_file_its_holder_removed_first_does_not_leave_the_tree(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tree = Path(raw, "tree")
+            tree.mkdir()
+            for name in ("lock", "log"):
+                (tree / name).write_text(name, encoding="utf-8")
+            unlink = os.unlink
+            gone = []
+
+            def holder_was_first(path, **options):
+                unlink(path, **options)
+                if not gone:
+                    gone.append(path)
+                    raise FileNotFoundError(errno.ENOENT, "No such file or directory", str(path))
+
+            with mock.patch.object(temp_tree.os, "unlink", side_effect=holder_was_first), \
+                 mock.patch.object(temp_tree, "_processes", return_value=[]), \
+                 mock.patch.object(temp_tree.time, "sleep"):
+                temp_tree.remove_tree(tree, timeout=5)
+            self.assertEqual(len(gone), 1)
+            self.assertFalse(tree.exists())
+
+    def test_a_directory_that_is_already_gone_is_not_an_error(self):
+        with tempfile.TemporaryDirectory() as raw, \
+             mock.patch.object(temp_tree, "_processes", return_value=[]), \
+             mock.patch.object(temp_tree.time, "sleep") as sleep:
+            temp_tree.remove_tree(Path(raw, "gone"), timeout=5)
+        sleep.assert_not_called()
+
     def test_the_context_removes_its_directory(self):
         with mock.patch.object(temp_tree, "_processes", return_value=[]),              temp_tree.temp_tree("temp-tree-test-") as path:
             Path(path, "file").write_text("x", encoding="utf-8")

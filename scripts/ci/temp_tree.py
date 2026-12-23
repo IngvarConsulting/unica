@@ -87,9 +87,10 @@ def remove_tree(path: Path | str, timeout: float = 30.0) -> None:
         try:
             shutil.rmtree(path, onexc=_writable_and_retry)
             return
-        except FileNotFoundError:
-            return
         except OSError as error:
+            # Уйти мог и файл внутри: его удалил сам держатель, а каталог ещё на месте.
+            if isinstance(error, FileNotFoundError) and not os.path.lexists(path):
+                return
             if time.monotonic() >= deadline:
                 raise OSError(f"временный каталог {path} не удалён за {timeout:g} с: {error}") from error
             time.sleep(0.25)
