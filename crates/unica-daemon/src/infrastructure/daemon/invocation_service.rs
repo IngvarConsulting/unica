@@ -114,6 +114,7 @@ pub(crate) struct ActorBoundInvocation {
     declared_source_names: Vec<String>,
     parent_source_names: Vec<String>,
     relation_sources: Option<Arc<unica_source_contract::ProjectSourceMap>>,
+    method_sources: Option<Arc<unica_source_contract::ProjectSourceMap>>,
     parent_source_selection:
         Arc<unica_workspace::selection_evidence::RetainedSourceSelectionEvidence>,
     workspace_identity_hash: SafeIdentityHash,
@@ -1215,6 +1216,37 @@ impl ActorBoundExecution {
         &self,
         cancellation: &CancellationToken,
     ) -> Result<(), String> {
+        self.admit_parent_sources(&self.invocation.parent_source_names, cancellation)
+    }
+
+    pub(in crate::infrastructure::daemon) fn method_parent<'a>(
+        &'a self,
+        cancellation: &'a CancellationToken,
+    ) -> Option<(
+        &'a unica_source_contract::ProjectSourceMap,
+        crate::infrastructure::v13_read::LogicalViewReadAuthority<'a>,
+    )> {
+        let map = self.invocation.method_sources.as_deref()?;
+        let target = QualifiedAddress::parse(self.arguments().get("at")?.as_str()?).ok()?;
+        let name = crate::infrastructure::v13_read::module_relations::control::parent_set(
+            map,
+            target.source_set(),
+        )?;
+        self.admit_parent_sources(&[name.to_owned()], cancellation)
+            .ok()?;
+        let parent = self
+            .read_sources()
+            .ok()?
+            .into_iter()
+            .find(|source| source.source_set_name() == name)?;
+        Some((map, parent.logical_view_read_authority(cancellation).ok()?))
+    }
+
+    fn admit_parent_sources(
+        &self,
+        names: &[String],
+        cancellation: &CancellationToken,
+    ) -> Result<(), String> {
         let ActorExecutionRevision::LogicalRead(lease) = &self.revision else {
             return Err("parent lookup requires a logical read".into());
         };
@@ -1227,7 +1259,7 @@ impl ActorBoundExecution {
             .lock()
             .map_err(|_| "parent read leases are poisoned")?;
         let mut fences = Vec::new();
-        for name in &self.invocation.parent_source_names {
+        for name in names {
             let source = self
                 .invocation
                 .read_sources
@@ -1909,6 +1941,13 @@ fn bind_workspace_invocation_controlled(
         declared_source_names,
         parent_source_names,
         relation_sources: (relations || control_apply).then(|| Arc::new(source_map.clone())),
+        method_sources: view_extension_target(request, &source_map.source_sets)
+            .filter(|at| {
+                at.segments().last().is_some_and(|s| {
+                    s.kind() == unica_address::address::NodeKind::Method && s.name().is_some()
+                })
+            })
+            .map(|_| Arc::new(source_map.clone())),
         parent_source_selection: Arc::new(admitted.source_admission.into_evidence()),
         workspace_identity_hash: admitted.identity,
         deliveries: resources.deliveries,

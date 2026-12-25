@@ -2,12 +2,14 @@ mod entrypoint;
 #[cfg(test)]
 #[path = "network_trust_tests.rs"]
 mod medium_network_trust_tests;
+mod parallelism;
 #[cfg(test)]
 mod process_integration_tests;
 mod target;
 mod view_snapshot_spill;
 
 pub use entrypoint::run_platform_main;
+pub(crate) use parallelism::file_open_parallelism;
 pub use target::current_target_id;
 pub use view_snapshot_spill::{TempFileSpill, VIEW_SNAPSHOT_MAX_RETAINED_BYTES};
 
