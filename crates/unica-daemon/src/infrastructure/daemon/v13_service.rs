@@ -303,6 +303,7 @@ pub(super) mod module_relations;
 pub(super) mod reference_search;
 mod resolve_tool;
 mod search_tool;
+mod symbol_matches;
 mod view_tool;
 
 impl CanonicalV13ReadService {
@@ -541,7 +542,7 @@ fn no_search_provider_message(role: ProviderRole) -> String {
 }
 
 fn search_selected_role(
-    registry: CodeIntelligenceRegistry,
+    registry: &CodeIntelligenceRegistry,
     role: ProviderRole,
     request: &SearchRequest,
     context: &CodeIntelligenceContext,
