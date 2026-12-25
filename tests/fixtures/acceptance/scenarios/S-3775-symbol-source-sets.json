@@ -1,0 +1,25 @@
+{
+  "id": "S-3775-symbol-source-sets",
+  "issue": 3775,
+  "area": "Поиск",
+  "task": "Найти одноимённые процедуры основной конфигурации и расширения по символу",
+  "workspace": "tests/fixtures/acceptance/workspace-code",
+  "profile": "delivery",
+  "driver": "bsl-analyzer",
+  "wire": [
+    {
+      "tool": "unica.search",
+      "args": {"query": "Соседний", "role": "symbol"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/matches/0/searchComplete", "eq": true},
+        {"pointer": "/data/matches/0/hits/0/location/sourceSet", "eq": "ext"},
+        {"pointer": "/data/matches/0/hits/0/symbol", "eq": "Соседний"},
+        {"pointer": "/data/matches/0/hits/1/location/sourceSet", "eq": "main"},
+        {"pointer": "/data/matches/0/hits/1/symbol", "eq": "Соседний"},
+        {"pointer": "/data/matches/0/sourceCoverage/complete", "eq": true},
+        {"pointer": "/page/stoppedBy", "eq": "complete"}
+      ]
+    }
+  ]
+}

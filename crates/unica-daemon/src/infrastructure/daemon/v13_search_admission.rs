@@ -204,14 +204,13 @@ fn search_question(
                     arguments,
                     "provider search page limit must be a positive integer at most 50",
                 )?;
-                // A role search binds the raw scope text and searches exactly
-                // one set: the scope's set, or the first admitted set.
+                // The raw scope text and source sets must match execution.
                 let source_sets = match scope.as_ref() {
                     Some(scope) => vec![scope.source_set().to_owned()],
-                    None => admitted
-                        .first()
-                        .map(|name| vec![(*name).to_owned()])
-                        .unwrap_or_default(),
+                    None => unscoped_role_sets(role, admitted)
+                        .iter()
+                        .map(|name| (*name).to_owned())
+                        .collect(),
                 };
                 Ok(question(
                     arguments
@@ -237,6 +236,16 @@ fn search_question(
             }));
             Err(refused)
         }
+    }
+}
+
+/// Admission and execution bind the same ordered sources to the cursor.
+/// Semantic search still selects a single index.
+pub(super) fn unscoped_role_sets<'a>(role: ProviderRole, admitted: &'a [&'a str]) -> &'a [&'a str] {
+    if role == ProviderRole::Symbol {
+        admitted
+    } else {
+        &admitted[..admitted.len().min(1)]
     }
 }
 
