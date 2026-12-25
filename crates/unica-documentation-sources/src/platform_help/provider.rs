@@ -61,6 +61,8 @@ struct IndexedCorpus {
     /// `pages`.
     retrieval: RetrievalIndex,
     type_names: BTreeMap<String, Vec<usize>>,
+    method_names: BTreeMap<String, Vec<usize>>,
+    method_names_complete: bool,
     methods: Vec<MethodEntry>,
     longest_owner: usize,
     /// Локаль, в которой корпус реально прочитан: она уходит в секцию ответа.
@@ -114,13 +116,29 @@ fn corpus_from_pages(
             }
         }
     }
+    let mut method_names: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    let mut method_names_complete = unreadable.is_empty();
     let mut methods = Vec::new();
     for (document, page) in pages.iter().enumerate() {
         if page.header.kind != unica_bsl_types::ArticleKind::Method {
             continue;
         }
+        // У глобального метода может не быть владельца, а у владельца —
+        // английского имени. Для запроса по одному имени нужны оба варианта.
+        let name = &page.header.name;
+        if name.ru.is_empty() {
+            method_names_complete = false;
+        }
+        for alias in std::iter::once(&name.ru)
+            .chain(name.en.iter())
+            .filter(|s| !s.is_empty())
+        {
+            let documents = method_names.entry(alias.to_lowercase()).or_default();
+            if documents.last() != Some(&document) {
+                documents.push(document);
+            }
+        }
         if let Some(owner) = &page.header.owner {
-            let name = &page.header.name;
             for (owner, method) in
                 std::iter::once((&owner.ru, &name.ru)).chain(owner.en.iter().zip(name.en.iter()))
             {
@@ -156,6 +174,8 @@ fn corpus_from_pages(
         pages,
         retrieval,
         type_names,
+        method_names,
+        method_names_complete,
         methods,
         longest_owner,
         language: language.to_string(),
@@ -462,20 +482,68 @@ fn type_name_key(name: &str) -> String {
         .collect()
 }
 
+struct RankedPages {
+    hits: Vec<DocumentationHit>,
+    has_exact_name: Option<bool>,
+}
+
+fn method_query(corpus: &str, query: &str) -> Option<String> {
+    let name = query.trim();
+    let mut chars = name.chars();
+    let first = chars.next()?;
+    (corpus == CORPUS_SPECS[0].id
+        && (first == '_' || first.is_alphabetic())
+        && chars.all(|c| c == '_' || c.is_alphanumeric()))
+    .then(|| name.to_lowercase())
+}
+
+fn match_method(header: &unica_bsl_types::ArticleHeader, query: &str) -> Option<NameMatch> {
+    if header.kind != unica_bsl_types::ArticleKind::Method {
+        return None;
+    }
+    let name = &header.name;
+    let mut result = None;
+    for alias in std::iter::once(&name.ru)
+        .chain(name.en.iter())
+        .filter(|s| !s.is_empty())
+    {
+        let key = alias.to_lowercase();
+        if key == query {
+            return Some(NameMatch::Exact);
+        }
+        if key.starts_with(query) {
+            result = Some(NameMatch::Prefix);
+        } else if result.is_none() {
+            result = Some(NameMatch::Other);
+        }
+    }
+    result
+}
+
 fn rank_pages(
     corpus: &IndexedCorpus,
     query: &str,
     limit: usize,
     scope: LocatorScope<'_>,
     language: &str,
-) -> Vec<DocumentationHit> {
+) -> RankedPages {
     let lexical = corpus.retrieval.query(query, limit, &[]);
-    let exact = corpus
+    let method = method_query(scope.corpus, query);
+    let mut preferred = method
+        .as_ref()
+        .and_then(|name| corpus.method_names.get(name))
+        .cloned()
+        .unwrap_or_default();
+    let has_exact_name = method.as_ref().and_then(|_| {
+        let found = !preferred.is_empty();
+        (found || corpus.method_names_complete).then_some(found)
+    });
+    let exact_types = corpus
         .type_names
         .get(&type_name_key(query))
         .map(Vec::as_slice)
         .unwrap_or_default();
-    let mut preferred = exact.to_vec();
+    preferred.extend_from_slice(exact_types);
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     let mut matches = Vec::new();
     let total_bytes: usize = words.iter().map(String::len).sum();
@@ -537,7 +605,7 @@ fn rank_pages(
         }
     }
     let exact_score = lexical.first().map_or(1.0, |hit| hit.score + 1.0);
-    preferred
+    let hits = preferred
         .iter()
         .enumerate()
         .map(|(rank, &document)| RetrievalHit {
@@ -554,6 +622,9 @@ fn rank_pages(
         .map(|(index, scored)| {
             let page = &corpus.pages[scored.document];
             DocumentationHit {
+                name_match: method
+                    .as_deref()
+                    .and_then(|name| match_method(&page.header, name)),
                 rank: index as u32 + 1,
                 provider_score: scored.score,
                 document_id: scope.document_id(&page.path),
@@ -575,7 +646,11 @@ fn rank_pages(
                     .filter(|name| !name.is_empty()),
             }
         })
-        .collect()
+        .collect();
+    RankedPages {
+        hits,
+        has_exact_name,
+    }
 }
 
 #[derive(Default)]
@@ -606,6 +681,7 @@ impl PlatformSyntaxHelpProvider {
             language: language.to_string(),
             status,
             warnings: Vec::new(),
+            has_exact_name: None,
             hits: Vec::new(),
         }]
     }
@@ -825,7 +901,10 @@ impl DocumentationProvider for PlatformSyntaxHelpProvider {
             .iter()
             .zip(index.corpora.iter())
             .map(|(spec, corpus)| {
-                let hits = rank_pages(
+                let RankedPages {
+                    hits,
+                    has_exact_name,
+                } = rank_pages(
                     corpus,
                     &request.query,
                     request.limit,
@@ -872,6 +951,7 @@ impl DocumentationProvider for PlatformSyntaxHelpProvider {
                     language: corpus.language.clone(),
                     status,
                     warnings,
+                    has_exact_name,
                     hits,
                 }
             })
@@ -1204,6 +1284,124 @@ mod tests {
         }
     }
 
+    fn method_page(path: &str, heading: &str, owner: &str) -> CorpusPage {
+        let html = format!(r#"{owner}<p class="V8SH_heading">{heading}</p>"#);
+        let mut page = corpus_page(path, heading, "");
+        page.header = unica_bsl_types::article::header(path, &html);
+        page
+    }
+
+    #[test]
+    fn exact_method_names_precede_types_and_prefixes_before_limiting() {
+        let mut same_type = corpus_page("objects/Find.html", "Find", "");
+        same_type.header =
+            unica_bsl_types::article::header(&same_type.path, r#"<p class="V8SH_title">Find</p>"#);
+        let corpus = corpus_from_pages(
+            vec![
+                same_type,
+                method_page("objects/A/methods/FindAll.html", "НайтиВсе (FindAll)", ""),
+                method_page(
+                    "objects/Global context/methods/Find.html",
+                    "Найти (Find)",
+                    "",
+                ),
+                method_page(
+                    "objects/B/methods/Find.html",
+                    "Найти (Find)",
+                    r#"<p class="V8SH_title">Владелец</p>"#,
+                ),
+                method_page("objects/C/methods/Find.html", "Find (Find)", ""),
+            ],
+            "ru",
+            vec![],
+        );
+        let ranked = |query: &str, limit, source: &str| {
+            rank_pages(
+                &corpus,
+                query,
+                limit,
+                LocatorScope {
+                    version: "8.3",
+                    corpus: source,
+                },
+                "ru",
+            )
+        };
+        for query in ["  fInD ", "НАЙТИ"] {
+            let first = ranked(query, 1, "syntax-context");
+            assert_eq!(first.has_exact_name, Some(true));
+            assert_eq!(first.hits.len(), 1);
+            assert!(first.hits[0].document_id.contains("Global context/"));
+            assert_eq!(first.hits[0].name_match, Some(NameMatch::Exact));
+        }
+        let all = ranked("Find", 10, "syntax-context").hits;
+        assert_eq!(all.len(), 5);
+        assert!(all[..3]
+            .iter()
+            .all(|h| h.name_match == Some(NameMatch::Exact)));
+        assert_eq!(all[1].owner.as_deref(), Some("Владелец"));
+        assert_eq!(all[3].kind.as_deref(), Some("type"));
+        assert_eq!(all[3].name_match, None);
+        assert_eq!(all[4].name_match, Some(NameMatch::Prefix));
+        for other in [
+            ranked("Владелец Найти", 10, "syntax-context"),
+            ranked("Find", 10, "platform-guides"),
+        ] {
+            assert_eq!(other.has_exact_name, None);
+            assert!(other.hits.iter().all(|hit| hit.name_match.is_none()));
+        }
+    }
+
+    #[test]
+    fn missing_method_requires_a_complete_index_of_names() {
+        let corpus = corpus_from_pages(
+            vec![method_page(
+                "objects/A/methods/Find.html",
+                "Найти (StrFind)",
+                "",
+            )],
+            "ru",
+            vec![],
+        );
+        let search = |index: &IndexedCorpus, query: &str| {
+            rank_pages(
+                index,
+                query,
+                10,
+                LocatorScope {
+                    version: "8.3",
+                    corpus: "syntax-context",
+                },
+                "ru",
+            )
+        };
+        let typo = search(&corpus, "StrFindd");
+        assert_eq!(typo.has_exact_name, Some(false));
+        assert_eq!(typo.hits[0].name_match, Some(NameMatch::Other));
+        let empty = search(&corpus, "Unrelated");
+        assert!(empty.hits.is_empty());
+        assert_eq!(empty.has_exact_name, Some(false));
+        let corpus = corpus_from_pages(
+            vec![method_page(
+                "objects/A/methods/Find.html",
+                "Найти (StrFind)",
+                "",
+            )],
+            "ru",
+            vec!["broken.hbk".into()],
+        );
+        assert_eq!(search(&corpus, "StrFindd").has_exact_name, None);
+        assert_eq!(search(&corpus, "StrFind").has_exact_name, Some(true));
+        let missing = corpus_from_pages(
+            vec![corpus_page("objects/A/methods/Find.html", "StrFind", "")],
+            "ru",
+            vec![],
+        );
+        let unknown = search(&missing, "StrFind");
+        assert_eq!(unknown.has_exact_name, None);
+        assert_eq!(unknown.hits[0].name_match, None);
+    }
+
     #[test]
     fn both_name_collisions_are_returned() {
         // «ЭлементыФормы» встречается в корпусе дважды — как коллекция и как
@@ -1235,7 +1433,8 @@ mod tests {
                 corpus: "syntax-context",
             },
             "ru",
-        );
+        )
+        .hits;
         assert_eq!(hits.len(), 2, "оба попадания сохраняются");
         assert_eq!(hits[0].rank, 1);
         assert_eq!(hits[1].rank, 2);
@@ -1276,6 +1475,7 @@ mod tests {
                 },
                 "ru",
             )
+            .hits
         };
         let hits = ranked("свернуть таблицу значений");
         assert!(
@@ -1310,6 +1510,7 @@ mod tests {
                 },
                 "ru",
             )
+            .hits
             .first()
             .map(|hit| hit.provider_score)
         };
@@ -1341,7 +1542,8 @@ mod tests {
                 corpus: "syntax-context",
             },
             "ru",
-        );
+        )
+        .hits;
         assert!(
             hits.first()
                 .is_some_and(|hit| hit.document_id.ends_with("GroupBy1290.html")),
@@ -1381,9 +1583,10 @@ mod tests {
                     corpus: "syntax-context",
                 },
                 locale,
-            )[0]
-            .signature
-            .clone()
+            )
+            .hits[0]
+                .signature
+                .clone()
         };
         assert_eq!(
             signature_for("ru").as_deref(),

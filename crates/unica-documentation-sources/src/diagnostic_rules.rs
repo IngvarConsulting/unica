@@ -106,6 +106,7 @@ impl DocumentationProvider for DiagnosticRulesProvider {
             section.language.clone_from(&document.language);
             section.status = DocumentationSectionStatus::Ok;
             section.hits.push(DocumentationHit {
+                name_match: None,
                 rank: 1,
                 provider_score: 1.0,
                 document_id: self.locator(document),

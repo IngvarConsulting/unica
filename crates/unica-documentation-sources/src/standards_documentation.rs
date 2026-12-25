@@ -134,6 +134,7 @@ impl V8StdDocumentationProvider {
         hits: Vec<DocumentationHit>,
     ) -> DocumentationSection {
         DocumentationSection {
+            has_exact_name: None,
             provider: self.id(),
             corpus: CORPUS.to_string(),
             source_kind: SourceKind::DevelopmentStandard,
@@ -565,6 +566,7 @@ impl DocumentationProvider for V8StdDocumentationProvider {
                 continue;
             }
             hits.push(DocumentationHit {
+                name_match: None,
                 rank: hits.len() as u32 + 1,
                 provider_score: result
                     .get("score")
