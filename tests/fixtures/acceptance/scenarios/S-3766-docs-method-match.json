@@ -1,0 +1,197 @@
+{
+  "id": "S-3766-docs-method-match",
+  "issue": 3766,
+  "area": "Справка",
+  "task": "Отличить точное имя метода от похожих имён на русском и английском языках",
+  "workspace": "tests/fixtures/acceptance/workspace-docs-method-match",
+  "wire": [
+    {
+      "tool": "unica.docs",
+      "args": {
+        "query": "StrFind",
+        "limit": 5,
+        "source": "platform-help"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/sections/0/status",
+          "eq": "ok"
+        },
+        {
+          "pointer": "/data/sections/0/hasExactName",
+          "eq": true
+        },
+        {
+          "pointer": "/data/sections/0/hits/0/nameMatch",
+          "eq": "exact"
+        },
+        {
+          "pointer": "/data/sections/0/hits/0/documentId",
+          "eq": "platform-syntax-help:8.3.27.2074:syntax-context:objects/Global context/methods/StrFind2.html"
+        },
+        {
+          "pointer": "/data/sections/0/hits/1/nameMatch",
+          "eq": "prefix"
+        }
+      ]
+    },
+    {
+      "tool": "unica.docs",
+      "args": {
+        "query": "СтрНайти",
+        "limit": 5,
+        "source": "platform-help"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/sections/0/status",
+          "eq": "ok"
+        },
+        {
+          "pointer": "/data/sections/0/hasExactName",
+          "eq": true
+        },
+        {
+          "pointer": "/data/sections/0/hits/0/nameMatch",
+          "eq": "exact"
+        },
+        {
+          "pointer": "/data/sections/0/hits/0/documentId",
+          "eq": "platform-syntax-help:8.3.27.2074:syntax-context:objects/Global context/methods/StrFind2.html"
+        },
+        {
+          "pointer": "/data/sections/0/hits/1/nameMatch",
+          "eq": "prefix"
+        }
+      ]
+    },
+    {
+      "tool": "unica.docs",
+      "args": {
+        "query": "StrFindd",
+        "limit": 5,
+        "source": "platform-help"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/sections/0/status",
+          "eq": "ok"
+        },
+        {
+          "pointer": "/data/sections/0/hasExactName",
+          "eq": false
+        },
+        {
+          "pointer": "/data/sections/0/hits/0/nameMatch",
+          "eq": "other"
+        },
+        {
+          "pointer": "/data/sections/0/matches/relation",
+          "eq": "exact"
+        }
+      ]
+    },
+    {
+      "tool": "unica.docs",
+      "args": {
+        "query": "СтрРазделитьНаЧасти",
+        "limit": 5,
+        "source": "platform-help"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/sections/0/status",
+          "eq": "ok"
+        },
+        {
+          "pointer": "/data/sections/0/hasExactName",
+          "eq": false
+        },
+        {
+          "pointer": "/data/sections/0/hits/0/nameMatch",
+          "eq": "other"
+        },
+        {
+          "pointer": "/data/sections/0/matches/relation",
+          "eq": "exact"
+        }
+      ]
+    },
+    {
+      "tool": "unica.docs",
+      "args": {
+        "query": "StrFind",
+        "limit": 1,
+        "source": "platform-help"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/sections/0/hasExactName",
+          "eq": true
+        },
+        {
+          "pointer": "/data/sections/0/hits/0/rank",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/sections/0/hits/0/nameMatch",
+          "eq": "exact"
+        },
+        {
+          "pointer": "/data/sections/0/hits/0/documentId",
+          "eq": "platform-syntax-help:8.3.27.2074:syntax-context:objects/Global context/methods/StrFind2.html"
+        }
+      ],
+      "captures": {
+        "nextPage": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.docs",
+      "args": {
+        "query": "StrFind",
+        "limit": 1,
+        "source": "platform-help",
+        "cursor": "$capture.nextPage"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/sections/0/hasExactName",
+          "eq": true
+        },
+        {
+          "pointer": "/data/sections/0/hits/0/rank",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/sections/0/hits/0/nameMatch",
+          "eq": "prefix"
+        },
+        {
+          "pointer": "/data/sections/0/hits/0/documentId",
+          "eq": "platform-syntax-help:8.3.27.2074:syntax-context:objects/Global context/methods/StrFindAll1.html"
+        }
+      ]
+    }
+  ]
+}
