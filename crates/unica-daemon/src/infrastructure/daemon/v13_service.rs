@@ -303,6 +303,7 @@ pub(super) mod module_relations;
 pub(super) mod reference_search;
 mod resolve_tool;
 mod search_tool;
+mod symbol_sets;
 mod view_tool;
 
 impl CanonicalV13ReadService {
@@ -541,7 +542,7 @@ fn no_search_provider_message(role: ProviderRole) -> String {
 }
 
 fn search_selected_role(
-    registry: CodeIntelligenceRegistry,
+    registry: &CodeIntelligenceRegistry,
     role: ProviderRole,
     request: &SearchRequest,
     context: &CodeIntelligenceContext,
@@ -562,6 +563,23 @@ fn search_selected_role(
         cancellation,
         &unica_work_control::progress::NoopProgressSink,
     )
+}
+
+fn public_termination(
+    mut termination: Option<unica_code_intelligence::model::SearchTermination>,
+) -> Option<unica_code_intelligence::model::SearchTermination> {
+    use unica_code_intelligence::model::SearchTerminationCode;
+
+    if let Some(reason) = &mut termination {
+        reason.detail_code = reason.detail_code.take().filter(|detail| {
+            reason.code == SearchTerminationCode::DependencyPending
+                && matches!(
+                    detail.as_str(),
+                    "buildingIndex" | "updatingIndex" | "indexQueued"
+                )
+        });
+    }
+    termination
 }
 
 /// Ошибка движка может содержать stderr и физические пути. Причину берём
@@ -611,16 +629,7 @@ fn provider_search_failure(
             "search provider returned no terminal reason",
         ),
     };
-    let mut termination = section.termination;
-    if let Some(reason) = &mut termination {
-        reason.detail_code = reason.detail_code.take().filter(|detail| {
-            reason.code == SearchTerminationCode::DependencyPending
-                && matches!(
-                    detail.as_str(),
-                    "buildingIndex" | "updatingIndex" | "indexQueued"
-                )
-        });
-    }
+    let termination = public_termination(section.termination);
     let mut evidence = json!({
         "role": section.identity.role,
         "provider": section.identity.provider,
@@ -662,11 +671,19 @@ pub(crate) fn provider_search_page(
     )
 }
 
+struct SearchWindow {
+    source_fingerprint: Option<[u8; 32]>,
+    section: Value,
+    hits: Vec<unica_code_intelligence::model::ProviderSearchHit>,
+    warnings: Vec<String>,
+    complete: bool,
+}
+
 fn provider_search_page_projected<F>(
     cursors: &SearchCursorStore,
     role: ProviderRole,
     execution: unica_code_intelligence::coordinator::CodeSearchExecution,
-    mut binding: SearchCursorBinding,
+    binding: SearchCursorBinding,
     cursor_token: Option<&str>,
     cancellation: &CancellationToken,
     project_hits: &F,
@@ -676,9 +693,6 @@ where
         &[unica_code_intelligence::model::ProviderSearchHit],
     ) -> Result<Vec<Map<String, Value>>, ViewError>,
 {
-    use crate::application::v13::view::PREFERRED_PAGE_BYTES;
-    use unica_execution_contract::result_size::MAX_CANONICAL_RESULT_BYTES;
-
     if cancellation.is_cancelled() {
         return error_result(
             None,
@@ -706,14 +720,57 @@ where
         // Пустой неуспешный ответ не доказывает отсутствие совпадений.
         return provider_search_failure(section);
     }
-    let mut warnings = execution.warnings;
-    if section.hits.len() >= PROVIDER_SEARCH_FETCH_LIMIT {
+    let mut section = section;
+    let hits = std::mem::take(&mut section.hits);
+    let window = SearchWindow {
+        source_fingerprint: None,
+        section: serde_json::to_value(&section).expect("provider search section is serializable"),
+        hits,
+        warnings: execution.warnings,
+        complete: section.search_complete,
+    };
+    search_window_page(
+        cursors,
+        role,
+        window,
+        binding,
+        cursor_token,
+        cancellation,
+        project_hits,
+    )
+}
+
+fn search_window_page<F>(
+    cursors: &SearchCursorStore,
+    role: ProviderRole,
+    window: SearchWindow,
+    mut binding: SearchCursorBinding,
+    cursor_token: Option<&str>,
+    cancellation: &CancellationToken,
+    project_hits: &F,
+) -> DomainResult
+where
+    F: Fn(
+        &[unica_code_intelligence::model::ProviderSearchHit],
+    ) -> Result<Vec<Map<String, Value>>, ViewError>,
+{
+    use crate::application::v13::view::PREFERRED_PAGE_BYTES;
+    use unica_execution_contract::result_size::MAX_CANONICAL_RESULT_BYTES;
+
+    let SearchWindow {
+        source_fingerprint,
+        section: mut section_value,
+        hits,
+        mut warnings,
+        complete,
+    } = window;
+    if hits.len() >= PROVIDER_SEARCH_FETCH_LIMIT {
         warnings.push(
             "Search returned 200 matches. Ask the user to narrow the query before searching again."
                 .to_string(),
         );
     }
-    let summary = if section.search_complete {
+    let summary = if complete {
         format!("{} search completed", role.as_str())
     } else {
         format!("{} search returned incomplete results", role.as_str())
@@ -721,10 +778,9 @@ where
     // Providers expose top-N only. Re-query the same finite window on a later
     // page and bind the cursor to every fact returned by that provider; an
     // index refresh must make the old cursor stale instead of moving hits.
-    let mut section_value =
-        serde_json::to_value(&section).expect("provider search section is serializable");
-    let projections = match project_hits(&section.hits) {
-        Ok(projections) if projections.len() == section.hits.len() => projections,
+    section_value["hits"] = serde_json::to_value(&hits).expect("search hits are serializable");
+    let projections = match project_hits(&hits) {
+        Ok(projections) if projections.len() == hits.len() => projections,
         Ok(_) => {
             return error_result(
                 None,
@@ -748,6 +804,9 @@ where
         .expect("provider search evidence is serializable");
     let mut hasher = Sha256::new();
     hasher.update(b"unica-v13-provider-search-v1\0");
+    if let Some(sources) = source_fingerprint {
+        hasher.update(sources);
+    }
     hasher.update(&fingerprint_bytes);
     binding.result_fingerprint = Some(format!("provider-sha256-v1:{:x}", hasher.finalize()));
     let hits = std::mem::take(

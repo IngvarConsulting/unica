@@ -721,7 +721,7 @@ pub fn parse_bsl_analyzer_search(
     if discarded_result && (provider_limit_reached || output_budget_truncated) {
         diagnostics.push("bsl-analyzer result limit was also reached".to_string());
     }
-    let section = if discarded_result {
+    let mut section = if discarded_result {
         ProviderSearchSection::partial(
             ProviderId::BslAnalyzer.identity(),
             SearchRanking::Provider,
@@ -746,6 +746,10 @@ pub fn parse_bsl_analyzer_search(
             diagnostics,
         )
     };
+    if let Ok(section) = &mut section {
+        section.additional_limit_reached =
+            discarded_result && (provider_limit_reached || output_budget_truncated);
+    }
     section.unwrap_or_else(|error| {
         ProviderSearchSection::failed(ProviderId::BslAnalyzer.identity(), error)
     })
@@ -797,7 +801,7 @@ fn parse_bsl_analyzer_search_envelope(
         hit.rank = Some(index + 1);
     }
     let budget_exhausted = envelope.get("budget_exhausted").and_then(Value::as_bool) == Some(true);
-    let section = if discarded_result {
+    let mut section = if discarded_result {
         ProviderSearchSection::partial(
             ProviderId::BslAnalyzer.identity(),
             SearchRanking::Provider,
@@ -822,6 +826,9 @@ fn parse_bsl_analyzer_search_envelope(
             diagnostics,
         )
     };
+    if let Ok(section) = &mut section {
+        section.additional_limit_reached = discarded_result && budget_exhausted;
+    }
     section.unwrap_or_else(|error| {
         ProviderSearchSection::failed(ProviderId::BslAnalyzer.identity(), error)
     })

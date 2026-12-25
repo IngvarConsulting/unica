@@ -1378,6 +1378,8 @@ mod medium_tests {
         );
         assert_eq!(capped.status, ProviderSectionStatus::Partial);
         assert!(capped.diagnostics.iter().any(|item| item.contains("limit")));
+        assert!(capped.additional_limit_reached);
+        assert!(!section.additional_limit_reached);
     }
 
     /// rule: INV.APP.CODE-SEARCH-SOURCE-BOUNDARIES

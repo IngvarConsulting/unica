@@ -274,7 +274,9 @@ def select_profile(corpus, profile):
                     for step in scenario["wire"]
                 ):
                     raise ValueError(f"{scenario['id']}: invalid external check or arguments")
-            elif driver == "bsl-analyzer" and workspace == SYMBOL_WORKSPACE:
+            elif driver == "bsl-analyzer" and workspace in {
+                SYMBOL_WORKSPACE, "tests/fixtures/acceptance/workspace-code",
+            }:
                 if any(step["tool"] != "unica.search" or step["args"].get("role") != "symbol"
                        for step in scenario["wire"]):
                     raise ValueError(f"{scenario['id']}: analyzer driver supports symbol search only")
@@ -470,11 +472,23 @@ def completed_delivery_call(server, tool, arguments, label, *, retry_pending_ind
             if not retry_pending_index:
                 return response
             sections = (result.get("data") or {}).get("matches") or []
-            if not (result.get("ok") is False and len(sections) == 1
-                    and sections[0].get("role") == "symbol"
-                    and sections[0].get("provider") == "bsl-analyzer"
-                    and (sections[0].get("termination") or {}).get("code") == "dependencyPending"
-                    and (sections[0].get("termination") or {}).get("retryable") is True):
+            section = sections[0] if len(sections) == 1 else {}
+            reason = section.get("termination") or {}
+            coverage = section.get("sourceCoverage") or {}
+            omitted = coverage.get("omitted") or []
+            # One ready index can already supply hits. Only wait if the
+            # missing indexes all explicitly report retryable initialization.
+            pending_partial = (
+                result.get("ok") is True and section.get("status") == "partial"
+                and coverage.get("complete") is False and not coverage.get("limited")
+                and omitted and all(item.get("reason") == "dependencyPending"
+                                    and item.get("retryable") is True for item in omitted)
+            )
+            if not ((result.get("ok") is False or pending_partial)
+                    and section.get("role") == "symbol"
+                    and section.get("provider") == "bsl-analyzer"
+                    and reason.get("code") == "dependencyPending"
+                    and reason.get("retryable") is True):
                 return response
             task_id = None
             next_tool, next_args = tool, arguments

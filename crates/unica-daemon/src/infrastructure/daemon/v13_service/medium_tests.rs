@@ -1,3 +1,5 @@
+mod symbol_sets;
+
 use super::TextEngine;
 use serde_json::json;
 use std::path::PathBuf;
@@ -3305,7 +3307,7 @@ fn public_role_search_runs_only_selected_provider_and_cannot_use_a_neighbor_succ
                 })
                 .collect();
             let execution = super::search_selected_role(
-                CodeIntelligenceRegistry::new(providers).unwrap(),
+                &CodeIntelligenceRegistry::new(providers).unwrap(),
                 selected_role,
                 &SearchRequest {
                     query: "Needle".into(),
@@ -3407,7 +3409,7 @@ fn selected_role_search_does_not_start_a_provider_after_parent_cancellation() {
     let cancellation = CancellationToken::new();
     cancellation.cancel();
     let error = super::search_selected_role(
-        CodeIntelligenceRegistry::new(vec![provider]).unwrap(),
+        &CodeIntelligenceRegistry::new(vec![provider]).unwrap(),
         ProviderRole::Lexical,
         &SearchRequest {
             query: "Needle".into(),

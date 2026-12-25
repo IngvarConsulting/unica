@@ -735,6 +735,9 @@ impl CanonicalV13ReadService {
         let context = invocation.workspace_context();
         // Канонический вход — логический адрес; порт разрешения контекста
         // говорит словарём v0.12. Перевод делается здесь и только здесь.
+        let admitted = invocation.admitted_source_set_names();
+        let unscoped = super::super::v13_search_admission::unscoped_role_sets(role, &admitted);
+        let multi = !arguments.contains_key("scope") && unscoped.len() > 1;
         let mut selector = Map::new();
         match arguments.get("scope") {
             Some(Value::String(scope)) => match QualifiedAddress::parse(scope) {
@@ -791,7 +794,8 @@ impl CanonicalV13ReadService {
             Some(_) => {
                 return error_result(None, RefusalCode::BadValue, "search scope must be a string")
             }
-            None => match invocation.admitted_source_set_names().first() {
+            None if multi => {}
+            None => match unscoped.first() {
                 Some(name) => {
                     selector.insert("sourceSet".to_string(), Value::String((*name).to_string()));
                 }
@@ -805,9 +809,13 @@ impl CanonicalV13ReadService {
             },
         }
 
-        let search_context = match self.ports.resolve_code_search_context(context, &selector) {
-            Ok((resolved, _)) => resolved,
-            Err(error) => return error_result(None, RefusalCode::ProviderUnavailable, error),
+        let search_context = if multi {
+            None
+        } else {
+            match self.ports.resolve_code_search_context(context, &selector) {
+                Ok((resolved, _)) => Some(resolved),
+                Err(error) => return error_result(None, RefusalCode::ProviderUnavailable, error),
+            }
         };
         let registry = match self.ports.code_intelligence_registry() {
             Ok(registry) => registry,
@@ -870,11 +878,10 @@ impl CanonicalV13ReadService {
                 return *refusal;
             }
         }
-        let selected_sources = vec![search_context
-            .source_root
-            .source_set
-            .clone()
-            .unwrap_or_default()];
+        let selected_sources = match &search_context {
+            Some(context) => vec![context.source_root.source_set.clone().unwrap_or_default()],
+            None => unscoped.iter().map(|name| (*name).to_owned()).collect(),
+        };
         let binding = SearchCursorBinding {
             workspace_identity: invocation.workspace_identity_hash().as_str().to_owned(),
             query: query.to_owned(),
@@ -884,7 +891,7 @@ impl CanonicalV13ReadService {
                 .map(str::to_owned),
             mode: role.as_str().to_owned(),
             kind: None,
-            source_sets: selected_sources.clone(),
+            source_sets: selected_sources,
             result_fingerprint: None,
             page_limit: limit,
         };
@@ -893,39 +900,6 @@ impl CanonicalV13ReadService {
             query: query.to_string(),
             limit: PROVIDER_SEARCH_FETCH_LIMIT,
         };
-        let execution = match search_selected_role(
-            registry,
-            role,
-            &request,
-            &search_context,
-            cancellation,
-            operational.code_intelligence(),
-        ) {
-            Ok(execution) => execution,
-            Err(error) => {
-                if let Some(refusal) = engine.and_then(|engine| {
-                    engine_failure_refusal(&context.cwd, engine, None, cancellation)
-                }) {
-                    return refusal;
-                }
-                let code = if error.starts_with(unica_work_control::cancellation::CANCELLED_PREFIX)
-                {
-                    RefusalCode::Cancelled
-                } else {
-                    RefusalCode::ProviderUnavailable
-                };
-                return error_result(None, code, error);
-            }
-        };
-        // Поставщик не ответил: если причина — движок, не прошедший проверку
-        // поставки (контрольная сумма), отказ называет движок, а не сбой поиска.
-        if !execution.ok {
-            if let Some(refusal) = engine
-                .and_then(|engine| engine_failure_refusal(&context.cwd, engine, None, cancellation))
-            {
-                return refusal;
-            }
-        }
         let sources = match invocation.read_sources() {
             Ok(sources) => sources,
             Err(error) => {
@@ -967,6 +941,81 @@ impl CanonicalV13ReadService {
             }
             Ok(projected)
         };
+        let Some(search_context) = search_context else {
+            let window = symbol_sets::search(
+                &binding.source_sets,
+                &registry,
+                &request,
+                cancellation,
+                operational.code_intelligence(),
+                |name| {
+                    let selector = Map::from_iter([("sourceSet".to_string(), json!(name))]);
+                    self.ports
+                        .resolve_code_search_context(context, &selector)
+                        .ok()
+                        .map(|(resolved, _)| resolved)
+                },
+            );
+            return match window {
+                Ok(window) => search_window_page(
+                    &self.search_cursors,
+                    role,
+                    window,
+                    binding,
+                    cursor,
+                    cancellation,
+                    &project_hits,
+                ),
+                Err(failure) => {
+                    if cancellation.is_cancelled() {
+                        return error_result(
+                            None,
+                            RefusalCode::Cancelled,
+                            "symbol search cancelled",
+                        );
+                    }
+                    if let Some(refusal) = engine.and_then(|engine| {
+                        engine_failure_refusal(&context.cwd, engine, None, cancellation)
+                    }) {
+                        return refusal;
+                    }
+                    symbol_sets::failure_page(&self.search_cursors, &binding, cursor, *failure)
+                }
+            };
+        };
+        let execution = match search_selected_role(
+            &registry,
+            role,
+            &request,
+            &search_context,
+            cancellation,
+            operational.code_intelligence(),
+        ) {
+            Ok(execution) => execution,
+            Err(error) => {
+                if let Some(refusal) = engine.and_then(|engine| {
+                    engine_failure_refusal(&context.cwd, engine, None, cancellation)
+                }) {
+                    return refusal;
+                }
+                let code = if error.starts_with(unica_work_control::cancellation::CANCELLED_PREFIX)
+                {
+                    RefusalCode::Cancelled
+                } else {
+                    RefusalCode::ProviderUnavailable
+                };
+                return error_result(None, code, error);
+            }
+        };
+        // Поставщик не ответил: если причина — движок, не прошедший проверку
+        // поставки (контрольная сумма), отказ называет движок, а не сбой поиска.
+        if !execution.ok {
+            if let Some(refusal) = engine
+                .and_then(|engine| engine_failure_refusal(&context.cwd, engine, None, cancellation))
+            {
+                return refusal;
+            }
+        }
         provider_search_page_projected(
             &self.search_cursors,
             role,
