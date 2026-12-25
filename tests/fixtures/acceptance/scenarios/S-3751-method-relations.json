@@ -1,0 +1,126 @@
+{
+  "id": "S-3751-method-relations",
+  "issue": 3751,
+  "area": "Код BSL",
+  "task": "Найди, какой метод расширения перехватывает функцию Сумма общего модуля Calc, и вернись из него к исходному объявлению.",
+  "workspace": "tests/fixtures/acceptance/workspace-module-relations",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:CommonModule.Calc.Method.Сумма"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:CommonModule.Calc.Method.Сумма"
+        },
+        {
+          "pointer": "/data/branches/1/at",
+          "eq": "main:CommonModule.Calc.Method.Сумма.Relations"
+        }
+      ],
+      "captures": {
+        "links": {
+          "pointer": "/data/branches/1/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.links"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/items/0/kind",
+          "eq": "changeAndValidate"
+        },
+        {
+          "pointer": "/data/items/0/target/at",
+          "eq": "main:CommonModule.Calc.Method.Сумма"
+        },
+        {
+          "pointer": "/data/items/0/declaration/at",
+          "eq": "ext:CommonModule.Calc.Method.Ск_Итог"
+        }
+      ],
+      "captures": {
+        "interceptor": {
+          "pointer": "/data/items/0/declaration/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.interceptor"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "ext:CommonModule.Calc.Method.Ск_Итог"
+        },
+        {
+          "pointer": "/data/props/extension/kind",
+          "eq": "changeAndValidate"
+        },
+        {
+          "pointer": "/data/props/extension/directive",
+          "eq": "&ИзменениеИКонтроль(\"Сумма\")"
+        },
+        {
+          "pointer": "/data/props/extension/targetAt",
+          "eq": "main:CommonModule.Calc.Method.Сумма"
+        },
+        {
+          "pointer": "/data/branches/1/at",
+          "eq": "ext:CommonModule.Calc.Method.Ск_Итог.Relations"
+        }
+      ],
+      "captures": {
+        "original": {
+          "pointer": "/data/props/extension/targetAt"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.original"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:CommonModule.Calc.Method.Сумма"
+        },
+        {
+          "pointer": "/data/props/signature",
+          "eq": "Функция Сумма(Цена) Экспорт"
+        }
+      ]
+    }
+  ],
+  "journey": {
+    "client": "agent",
+    "request": "Найди, какой метод расширения перехватывает функцию Сумма общего модуля Calc, и вернись из него к исходному объявлению.",
+    "outcome": "В расширении найден метод Ск_Итог под изменением и контролем. Из его карточки открывается исходная функция Сумма.",
+    "last": 4
+  }
+}

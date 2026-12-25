@@ -129,11 +129,9 @@ pub fn document(
 ) -> Result<Document, ViewError> {
     let (bases, _) = parents(map, at.source_set());
     let mut ev = Evidence {
-        digest: Sha256::new(),
         complete: true,
-        items: BTreeMap::new(),
         inputs: Some(Inputs::default()),
-        drafts: BTreeMap::new(),
+        ..Evidence::default()
     };
     ev.observe(b"ChangeControl.document");
     if let Some(stamp) = map.declaration_revision {

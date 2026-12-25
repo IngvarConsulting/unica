@@ -117,6 +117,83 @@ pub(crate) fn descriptor_uuid(descriptor: &[u8]) -> Option<uuid::Uuid> {
 /// The stamps of the regular files of one directory, by name.
 type DirectoryStamps = Arc<std::collections::HashMap<std::ffi::OsString, FileStamp>>;
 
+/// A single pass over descriptors. Retain at most one directory, never
+/// descriptor contents. Validate its binding before using the result.
+pub(super) struct DescriptorBatch<'a> {
+    reader: &'a ProviderReadAuthority,
+    directory: std::sync::OnceLock<Option<(PathBuf, SourceDirectory)>>,
+}
+
+struct DescriptorRead<'a> {
+    batch: &'a DescriptorBatch<'a>,
+    begin: &'a mut dyn FnMut() -> Result<(), ViewError>,
+}
+
+impl DescriptorBatch<'_> {
+    // File opens can overlap. Only take the slot when bytes arrive, and
+    // release it after both the decoded tree and the XML have been dropped.
+    pub(super) fn inspect<T>(
+        &self,
+        target: &MetadataAddress,
+        slot: &std::sync::Mutex<()>,
+        checkpoint: impl Fn() -> Result<(), ViewError>,
+        decode: impl FnOnce(&[u8]) -> T,
+    ) -> Result<T, ViewError> {
+        let mut guard = None;
+        let mut begin = || {
+            guard = Some(slot.lock().map_err(|_| {
+                ViewError::detailed(RefusalDetail::SourceUnreadable, "descriptor reader failed")
+            })?);
+            checkpoint()
+        };
+        let request = DescriptorRead {
+            batch: self,
+            begin: &mut begin,
+        };
+        let xml = self
+            .reader
+            .read_descriptor(target, &mut || checkpoint(), Some(request))?;
+        if xml.is_empty() {
+            return Err(ViewError::detailed(
+                RefusalDetail::SourceUnreadable,
+                "empty metadata descriptor",
+            ));
+        }
+        Ok(decode(&xml))
+    }
+
+    fn location<'a>(&'a self, path: &'a Path) -> Option<(&'a SourceDirectory, &'a Path)> {
+        let mut components = path.components();
+        let std::path::Component::Normal(name) = components.next()? else {
+            return None;
+        };
+        let suffix = components.as_path();
+        if suffix.as_os_str().is_empty() {
+            return None;
+        }
+        let (prefix, directory) = self
+            .directory
+            .get_or_init(|| {
+                Some((
+                    PathBuf::from(name),
+                    self.reader.root.retain_directory_child(name).ok()?,
+                ))
+            })
+            .as_ref()?;
+        (prefix.as_os_str() == name).then_some((directory, suffix))
+    }
+
+    pub(super) fn validate(&self) -> std::io::Result<()> {
+        match self.directory.get() {
+            None => Ok(()), // No directory needed, e.g. all inputs were open buffers.
+            Some(Some((_, directory))) => directory.validate_named_identity(),
+            Some(None) => Err(std::io::Error::other(
+                "descriptor directory was not retained",
+            )),
+        }
+    }
+}
+
 /// One actor-issued read authority for one admitted source set. Reads are
 /// descriptor-relative to this retained directory; the snapshot identity is
 /// issued at admission and never derived from a scan of the source tree.
@@ -443,14 +520,31 @@ impl ProviderReadAuthority {
         relative: &Path,
         checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
     ) -> Result<Option<Vec<u8>>, ViewError> {
+        self.read_optional_in(relative, checkpoint, None)
+    }
+
+    fn read_optional_in(
+        &self,
+        relative: &Path,
+        checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
+        mut request: Option<DescriptorRead<'_>>,
+    ) -> Result<Option<Vec<u8>>, ViewError> {
         if let Some(buffer) = self.open_buffer(relative) {
             checkpoint()?;
+            if let Some(read) = request {
+                (read.begin)()?;
+            }
             return Ok(Some(buffer.text.as_bytes().to_vec()));
         }
         let mut bytes = Vec::new();
         let mut interrupted = None;
-        let visited = self.root.visit_relative_regular_chunks(
-            relative,
+        let mut start_error = None;
+        let (directory, path) = request
+            .as_ref()
+            .and_then(|read| read.batch.location(relative))
+            .unwrap_or((&self.root, relative));
+        let visited = directory.visit_relative_regular_chunks(
+            path,
             || {
                 checkpoint().map_err(|error| {
                     interrupted = Some(error);
@@ -458,6 +552,12 @@ impl ProviderReadAuthority {
                 })
             },
             |chunk| {
+                if let Some(read) = request.take() {
+                    (read.begin)().map_err(|error| {
+                        start_error = Some(error);
+                        std::io::Error::other("descriptor read interrupted")
+                    })?;
+                }
                 bytes
                     .try_reserve(chunk.len())
                     .map_err(std::io::Error::other)?;
@@ -465,7 +565,7 @@ impl ProviderReadAuthority {
                 Ok(())
             },
         );
-        if let Some(error) = interrupted {
+        if let Some(error) = interrupted.or(start_error) {
             return Err(error);
         }
         match visited {
@@ -529,10 +629,26 @@ impl ProviderReadAuthority {
         self.metadata_descriptor_with_checkpoint(target, &mut || Ok(()))
     }
 
-    fn metadata_descriptor_with_checkpoint(
+    pub(super) fn descriptor_batch(&self) -> DescriptorBatch<'_> {
+        DescriptorBatch {
+            reader: self,
+            directory: std::sync::OnceLock::new(),
+        }
+    }
+
+    pub(super) fn metadata_descriptor_with_checkpoint(
         &self,
         target: &MetadataAddress,
         checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
+    ) -> Result<Vec<u8>, ViewError> {
+        self.read_descriptor(target, checkpoint, None)
+    }
+
+    fn read_descriptor(
+        &self,
+        target: &MetadataAddress,
+        checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
+        request: Option<DescriptorRead<'_>>,
     ) -> Result<Vec<u8>, ViewError> {
         #[cfg(any(test, feature = "test-support"))]
         {
@@ -550,7 +666,7 @@ impl ProviderReadAuthority {
         } else {
             canonical
         };
-        self.read_optional_relative_with_checkpoint(&relative, checkpoint)?
+        self.read_optional_in(&relative, checkpoint, request)?
             .ok_or_else(|| {
                 ViewError::new(
                     RefusalCode::NotFound,

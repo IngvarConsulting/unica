@@ -2,14 +2,18 @@
 //! unambiguous declaration. A partial answer contains only proved links.
 use super::*;
 use crate::infrastructure::family_codecs::metadata_read_codec;
+use crate::infrastructure::v13_read_port::DescriptorBatch;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+use std::sync::Mutex;
 use unica_metadata::read_codec::ModuleOwner;
 use unica_source_contract::{read::module_text_revision, ProjectSourceMap};
 
 pub mod control;
 mod subscriptions;
+#[cfg(test)]
+mod tests;
 
 pub struct Relations {
     pub revision: String,
@@ -17,13 +21,39 @@ pub struct Relations {
     pub items: Vec<Value>,
 }
 
+// resource-limit: relations.owner-open-threads
+// class: concurrency
+// unit: count
+// scope: request
+// value: 16
+// resource: Потоки и открытые файлы при поиске владельца по UUID в Windows.
+// status: unproven
+// origin: #3751
+// problem: Первое открытие файлов занимает основную часть времени проверки большой коллекции.
+// on-reach: Потоки по очереди открывают остальные файлы своей части списка.
+const MAX_OWNER_OPEN_THREADS: usize = 16;
+
+// resource-limit: relations.owner-read-threads
+// class: concurrency
+// unit: count
+// scope: request
+// value: 8
+// resource: Одновременный разбор дескрипторов для одной карточки перехватчика.
+// status: unproven
+// origin: #3751
+// problem: При разборе каждого дескриптора в памяти остаются XML и дерево.
+// on-reach: Остальные дескрипторы проверяются последовательно в тех же потоках.
+const MAX_OWNER_READ_THREADS: usize = 8;
+
 struct Source<'s, 'a> {
     reader: &'s LogicalViewReadAuthority<'a>,
     objects: BTreeMap<String, Vec<String>>,
     by_name: bool,
 }
 
+#[derive(Default)]
 struct Evidence {
+    target_only: bool,
     digest: Sha256,
     complete: bool,
     items: BTreeMap<Vec<String>, Value>,
@@ -32,7 +62,18 @@ struct Evidence {
 }
 
 impl Evidence {
+    fn for_target() -> Self {
+        Self {
+            target_only: true,
+            complete: true,
+            ..Self::default()
+        }
+    }
+
     fn observe(&mut self, data: impl AsRef<[u8]>) {
+        if self.target_only {
+            return;
+        }
         let bytes = data.as_ref();
         self.digest.update((bytes.len() as u64).to_be_bytes());
         self.digest.update(bytes);
@@ -120,12 +161,72 @@ impl<'s, 'a> Source<'s, 'a> {
 
     fn owner(&self, kind: &str, name: &str, evidence: &mut Evidence) -> Option<ModuleOwner> {
         let path = MetadataAddress::parse_logical(&format!("{kind}.{name}")).ok()?;
-        let xml = self.reader.read.metadata_descriptor(&path).ok()?;
+        let xml = self
+            .reader
+            .read
+            .metadata_descriptor_with_checkpoint(&path, &mut || self.reader.read_checkpoint())
+            .ok()?;
         evidence.observe(&xml);
         if let Some(inputs) = &mut evidence.inputs {
             inputs.descriptor(self, &path, &xml)?;
         }
         metadata_read_codec().module_owner(&xml, MetadataKind::parse(kind).ok()?, name)
+    }
+
+    // A card needs a single proof, not an ordered revision of all descriptors.
+    // Even after a hit every other registration must be readable and distinct.
+    fn unique_owner<'b>(
+        &'b self,
+        kind: &str,
+        id: uuid::Uuid,
+        batch: &DescriptorBatch<'_>,
+    ) -> Option<&'b str> {
+        let names = self.names(kind);
+        let workers = crate::infrastructure::platform::file_open_parallelism(
+            MAX_OWNER_READ_THREADS,
+            MAX_OWNER_OPEN_THREADS,
+        );
+        let slots = [const { Mutex::new(()) }; MAX_OWNER_READ_THREADS];
+        let mut chunks = names.chunks(names.len().div_ceil(workers).max(1));
+        let first = chunks.next()?;
+        let found = std::sync::OnceLock::new();
+        let metadata_kind = MetadataKind::parse(kind).ok()?;
+        let scan = |index: usize, chunk: &'b [String]| {
+            let slot = &slots[index % slots.len()];
+            for name in chunk {
+                self.reader.read_checkpoint().ok()?;
+                let path = MetadataAddress::parse_logical(&format!("{kind}.{name}")).ok()?;
+                let owner = batch
+                    .inspect(
+                        &path,
+                        slot,
+                        || self.reader.read_checkpoint(),
+                        |xml| metadata_read_codec().module_owner(xml, metadata_kind, name),
+                    )
+                    .ok()??;
+                if owner.uuid == id {
+                    found.set(name.as_str()).ok()?;
+                }
+            }
+            Some(())
+        };
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            let mut complete = true;
+            for (index, chunk) in chunks.enumerate() {
+                let run = move || scan(index + 1, chunk);
+                match std::thread::Builder::new().spawn_scoped(scope, run) {
+                    Ok(handle) => handles.push(handle),
+                    Err(_) => complete &= run().is_some(),
+                }
+            }
+            complete &= scan(0, first).is_some();
+            for handle in handles {
+                complete &= matches!(handle.join(), Ok(Some(())));
+            }
+            complete.then_some(())
+        })?;
+        found.into_inner()
     }
 
     fn module(&self, at: &QualifiedAddress, evidence: &mut Evidence) -> Result<Module, ViewError> {
@@ -171,14 +272,7 @@ struct Module {
 
 impl Module {
     fn unique(&self, name: &str) -> Option<&MethodProjection> {
-        let key = name.to_lowercase();
-        let mut hits = self
-            .projection
-            .methods()
-            .iter()
-            .filter(|m| m.name.to_lowercase() == key);
-        let item = hits.next()?;
-        hits.next().is_none().then_some(item)
+        unique_method(&self.projection, name)
     }
     fn point(&self, m: &MethodProjection) -> Option<Value> {
         let line = m.name_line?.checked_sub(1)?;
@@ -244,6 +338,62 @@ fn hooks(base: &Module, ext: &Module, selected: Option<&str>, evidence: &mut Evi
                 "target":to,"declaration":from,"argumentRange":span}),
         );
     }
+}
+
+pub(super) fn unique_method<'a>(
+    projection: &'a ModuleProjectionSet,
+    name: &str,
+) -> Option<&'a MethodProjection> {
+    let key = name.to_lowercase();
+    let mut hits = projection
+        .methods()
+        .iter()
+        .filter(|m| m.name.to_lowercase() == key);
+    let item = hits.next()?;
+    hits.next().is_none().then_some(item)
+}
+
+/// Допуск к основе запрашивается только для карточки перехватчика.
+pub type MethodParent<'a> =
+    dyn Fn() -> Option<(&'a ProjectSourceMap, LogicalViewReadAuthority<'a>)> + Sync + 'a;
+
+pub(super) fn hook_target(
+    reader: &LogicalViewReadAuthority<'_>,
+    module: &QualifiedAddress,
+    projection: &Arc<ModuleProjectionSet>,
+    method: &MethodProjection,
+) -> Option<String> {
+    let (map, parent) = reader.method_parent?()?;
+    let mut evidence = Evidence::for_target();
+    let ext = Source::load(reader, &mut evidence).ok()?;
+    let base = Source::load(&parent, &mut evidence).ok()?;
+    let sources = BTreeMap::from([
+        (reader.read.source_set(), ext),
+        (parent.read.source_set(), base),
+    ]);
+    let source = sources.get(module.source_set())?;
+    // Аннотация и адрес должны относиться к одному разбору текста карточки.
+    let current = Module {
+        at: module.clone(),
+        projection: Arc::clone(projection),
+        rev: module_text_revision(projection.source_text().as_bytes()),
+    };
+    find_hooks(
+        &sources,
+        map,
+        source,
+        &current,
+        Some(&method.at),
+        &mut evidence,
+    )
+    .ok()?;
+    parent.read_checkpoint().ok()?;
+    let mut edges = evidence.items.into_values();
+    let edge = edges.next()?;
+    if !evidence.complete || edges.next().is_some() {
+        return None;
+    }
+    Some(edge["target"]["at"].as_str()?.to_owned())
 }
 
 fn parents<'s>(map: &'s ProjectSourceMap, extension: &str) -> (Vec<&'s str>, bool) {
@@ -352,11 +502,8 @@ pub fn collect(
         owner.clone()
     };
     let mut evidence = Evidence {
-        digest: Sha256::new(),
         complete: true,
-        items: BTreeMap::new(),
-        inputs: None,
-        drafts: BTreeMap::new(),
+        ..Evidence::default()
     };
     evidence.observe(owner.to_string());
     if let Some(stamp) = map.declaration_revision {
@@ -499,6 +646,7 @@ fn visit_counterparts(
             evidence.complete = false;
             continue;
         };
+        let mut owner_batch = None;
         let mut pairs = Vec::new();
         if root.kind() == NodeKind::Module {
             if !explicit {
@@ -531,15 +679,26 @@ fn visit_counterparts(
             let mut all_ids_known = true;
             let mut by_uuid = BTreeMap::<_, Vec<&str>>::new();
             let mut by_name = BTreeMap::<_, Vec<&str>>::new();
-            for name in base.names(kind) {
-                by_name.entry(name.to_lowercase()).or_default().push(name);
-                if need_ids {
-                    base.reader.read_checkpoint()?;
-                    if let Some(info) = base.owner(kind, name, evidence) {
-                        by_uuid.entry(info.uuid).or_default().push(name);
-                    } else {
-                        all_ids_known = false;
-                        evidence.complete = false;
+            let single_id = match ext_owners.as_slice() {
+                [(_, owner)] if evidence.target_only && from_extension => owner.parent,
+                _ => None,
+            };
+            if let Some(id) = single_id {
+                let batch = owner_batch.insert(base.reader.read.descriptor_batch());
+                if let Some(name) = base.unique_owner(kind, id, batch) {
+                    by_uuid.insert(id, vec![name]);
+                }
+            } else {
+                for name in base.names(kind) {
+                    by_name.entry(name.to_lowercase()).or_default().push(name);
+                    if need_ids {
+                        base.reader.read_checkpoint()?;
+                        if let Some(info) = base.owner(kind, name, evidence) {
+                            by_uuid.entry(info.uuid).or_default().push(name);
+                        } else {
+                            all_ids_known = false;
+                            evidence.complete = false;
+                        }
                     }
                 }
             }
@@ -619,6 +778,11 @@ fn visit_counterparts(
                 continue;
             };
             visit(other, address, evidence);
+        }
+        // The visit reads the method through the source root. Its directory
+        // must still be the one that proved the owner's UUID.
+        if owner_batch.is_some_and(|batch| batch.validate().is_err()) {
+            evidence.complete = false;
         }
     }
     Ok(())

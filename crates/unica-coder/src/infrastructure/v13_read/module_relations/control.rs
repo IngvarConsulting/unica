@@ -99,11 +99,9 @@ pub fn read(
         return Err(invalid("expected exactly one configuration parent"));
     };
     let mut ev = Evidence {
-        digest: Sha256::new(),
         complete: true,
-        items: BTreeMap::new(),
         inputs: Some(Inputs::default()),
-        drafts: BTreeMap::new(),
+        ..Evidence::default()
     };
     ev.observe(method.to_string());
     if let Some(stamp) = map.declaration_revision {
