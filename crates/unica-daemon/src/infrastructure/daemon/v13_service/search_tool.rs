@@ -893,8 +893,10 @@ impl CanonicalV13ReadService {
             query: query.to_string(),
             limit: PROVIDER_SEARCH_FETCH_LIMIT,
         };
-        let execution = match search_selected_role(
-            registry,
+        let deadline =
+            ProviderDeadline::from_budget(operational.code_intelligence().search_total_timeout());
+        let mut execution = match search_selected_role(
+            &registry,
             role,
             &request,
             &search_context,
@@ -917,6 +919,20 @@ impl CanonicalV13ReadService {
                 return error_result(None, code, error);
             }
         };
+        if execution.ok && role == ProviderRole::Symbol && cursor.is_none() {
+            if let [section] = execution.result.sections.as_mut_slice() {
+                if section.status == unica_code_intelligence::model::ProviderSectionStatus::Empty {
+                    section.suggestions = symbol_matches::suggestions(
+                        &registry,
+                        query,
+                        [search_context.clone()],
+                        limit,
+                        deadline,
+                        cancellation,
+                    );
+                }
+            }
+        }
         // Поставщик не ответил: если причина — движок, не прошедший проверку
         // поставки (контрольная сумма), отказ называет движок, а не сбой поиска.
         if !execution.ok {
@@ -964,6 +980,9 @@ impl CanonicalV13ReadService {
                         Err(_) => {}
                     }
                 }
+            }
+            if role == ProviderRole::Symbol {
+                symbol_matches::project(query, hits, &mut projected);
             }
             Ok(projected)
         };

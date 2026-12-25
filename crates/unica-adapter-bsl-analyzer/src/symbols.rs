@@ -75,6 +75,16 @@ impl<'a> BslAnalyzerSymbols<'a> {
         Ok(answer)
     }
 
+    pub(crate) fn method_suggestions(
+        &self,
+        name: &str,
+        context: &SymbolRequestContext<'_>,
+    ) -> Vec<String> {
+        self.call("symbol_info", json!({"symbol": name}), context)
+            .map(|answer| method_candidates(&answer))
+            .unwrap_or_default()
+    }
+
     /// The analyzer's `symbol_info` for a query: the symbol at a position, or
     /// the exact candidate of a name, and whether its answer was fresh.
     fn symbol_info(
@@ -94,6 +104,23 @@ impl<'a> BslAnalyzerSymbols<'a> {
                 .map(|candidate| (candidate, fresh))),
         }
     }
+}
+
+fn method_candidates(answer: &Value) -> Vec<String> {
+    if !is_fresh(answer) || answer["status"] != "ambiguous" {
+        return Vec::new();
+    }
+    answer["candidates"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|candidate| {
+            candidate["category"] == "module_method"
+                && candidate["match"] == "prefix"
+                && candidate["address"]["location"].is_object()
+        })
+        .filter_map(|candidate| candidate["display"].as_str().map(str::to_owned))
+        .collect()
 }
 
 /// Whether an answer reports its index current and its lookup whole.
@@ -396,6 +423,27 @@ mod tests {
     }
 
     const MODULE: &str = "Catalogs/Валюты/Ext/ManagerModule.bsl";
+
+    #[test]
+    fn suggestions_need_a_fresh_prefix_candidate_from_a_project_method() {
+        let mut answer = serde_json::json!({
+            "status":"ambiguous",
+            "freshness":{"stale":false,"completeness":{"status":"complete"}},
+            "candidates":[
+                {"category":"module_method","match":"prefix","display":"TargetMethod",
+                 "address":{"location":{"path":"CommonModules/Callee/Ext/Module.bsl"}}},
+                {"category":"platform_member","match":"prefix","display":"TargetPlatform"},
+                {"category":"module_method","match":"exact","display":"TargetExact"},
+                {"category":"module_method","match":"prefix","display":"NoLocation"}
+            ]
+        });
+        assert_eq!(super::method_candidates(&answer), ["TargetMethod"]);
+        answer["freshness"]["stale"] = true.into();
+        assert!(super::method_candidates(&answer).is_empty());
+        answer["freshness"]["stale"] = false.into();
+        answer["status"] = "loading".into();
+        assert!(super::method_candidates(&answer).is_empty());
+    }
 
     fn at(line: usize, start: usize, end: usize) -> ProviderPlace {
         ProviderPlace::Code {
