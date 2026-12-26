@@ -1,0 +1,137 @@
+[
+  {
+    "url": "https://github.com/IngvarConsulting/unica/issues/3804",
+    "title": "unica.apply: новый регистр дописывается в чужой документ, а заданный indexing затирается, в ответе об этом ничего нет",
+    "checks": [
+      "write.object.create.*.told",
+      "write.object.create.5.undo",
+      "write.object.create.44.undo",
+      "write.object.create.45.undo",
+      "member.dimension.add.indexing.effect",
+      "member.resource.add.indexing.effect"
+    ]
+  },
+  {
+    "url": "https://github.com/IngvarConsulting/unica/issues/3805",
+    "title": "unica.view: признаки учёта, последовательности, макеты и типы исправной выгрузки не читаются или выглядят пустыми",
+    "checks": [
+      "part.ChartOfAccounts.*",
+      "search.names.AccountingFlag",
+      "search.names.ExtDimensionAccountingFlag",
+      "node.Sequence.*",
+      "part.Sequence.*",
+      "node.Style.*",
+      "node.CommonTemplate.*",
+      "valid.main.CommonTemplate.*",
+      "diff.same.CommonTemplate.*",
+      "view.relations.open",
+      "node.*.shown",
+      "part.Catalog.ВсеТипы.Attribute.Любой*",
+      "part.Catalog.ВсеТипы.Attribute.Любая*"
+    ]
+  },
+  {
+    "url": "https://github.com/IngvarConsulting/unica/issues/3806",
+    "title": "unica.apply, unica.check: битые ссылки и занятые имена проходят без замечаний",
+    "checks": [
+      "defect.*",
+      "write.attribute.remove.2",
+      "write.tabularSection.remove.2",
+      "write.dimension.remove.2",
+      "write.enumValue.remove.2",
+      "write.*.whole",
+      "write.attribute.add.6",
+      "write.attribute.add.8",
+      "write.object.create.47",
+      "write.attribute.add.9",
+      "write.item.add.4",
+      "write.enumValue.set.1.undo"
+    ]
+  },
+  {
+    "url": "https://github.com/IngvarConsulting/unica/issues/3807",
+    "title": "unica.apply, unica.view, unica --version: операция или отказ не подсказывают верный следующий шаг",
+    "checks": [
+      "write.help.create.2",
+      "write.object.create.39.undo",
+      "next.keys",
+      "refuse.set",
+      "refuse.component",
+      "cli.version"
+    ]
+  },
+  {
+    "url": "https://github.com/IngvarConsulting/unica/issues/3812",
+    "title": "search corpus: references пишет «metadata UUID is also declared by this object» о самом объекте: бот, критерий отбора, последовательность, сервис интеграции",
+    "checks": [
+      "search.refs.Bot.Помощник.Bot.Помощник"
+    ]
+  },
+  {
+    "url": "https://github.com/IngvarConsulting/unica/issues/3775",
+    "title": "search, role symbol: при расширении методы основной конфигурации не находятся",
+    "checks": [
+      "search.symbol"
+    ]
+  },
+  {
+    "url": "https://github.com/IngvarConsulting/unica/issues/2548",
+    "title": "resolve: 28 % файлов выгрузки не относятся к объекту и получают not_found",
+    "checks": [
+      "resolve.file.*/Ext/Content.xml",
+      "resolve.file.*/Ext/Package.bin",
+      "resolve.file.*/Ext/Picture*",
+      "resolve.file.*/Ext/Predefined.xml",
+      "resolve.file.*/Ext/Rights.xml",
+      "resolve.file.*/Ext/Template.*",
+      "resolve.file.FilterCriteria/*/Ext/Form.xml"
+    ]
+  },
+  {
+    "url": "https://github.com/IngvarConsulting/unica/issues/3103",
+    "title": "dataSet.add повторяет объявления xmlns на каждом дочернем элементе",
+    "checks": [
+      "write.parameter.*.undo",
+      "write.data*.undo",
+      "write.query.*.undo",
+      "write.field.*.undo"
+    ]
+  },
+  {
+    "url": "https://github.com/IngvarConsulting/unica/issues/992",
+    "title": "template.add: виды макетов и содержимое",
+    "checks": [
+      "member.template.add.*"
+    ]
+  },
+  {
+    "url": "https://github.com/IngvarConsulting/unica/issues/2446",
+    "title": "unica.apply: повтор исполненного executionToken возвращает исходный published без признака повтора",
+    "checks": [
+      "outside.twice"
+    ]
+  },
+  {
+    "url": "https://github.com/IngvarConsulting/unica/issues/1580",
+    "title": "view: читать каналы сервиса интеграции",
+    "checks": [
+      "part.IntegrationService.*",
+      "search.names.Channel"
+    ]
+  },
+  {
+    "url": "https://github.com/itrous/bsl-analyzer",
+    "title": "Ошибка движка bsl-analyzer: параметр с именем общего модуля принят за модуль",
+    "checks": [
+      "graph.*.local"
+    ]
+  },
+  {
+    "url": "https://github.com/IngvarConsulting/unica/issues/3738",
+    "title": "search (names): предопределённые элементы не находятся по имени, а пустой ответ помечен полным",
+    "checks": [
+      "search.names.[A-Z]*",
+      "search.names.q.Розничная_цена"
+    ]
+  }
+]

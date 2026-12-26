@@ -1,0 +1,113 @@
+name: Release scan
+
+# Один и тот же прогон для двух случаев. Выпуск (`release.yml`) вызывает его после
+# сборки, и до каталога маркетплейса доходит только сборка, у которой не отвалилось
+# то, что работало в прошлом выпуске. Кнопка строит карту любого выпуска. Карта
+# прикладывается к прогону и тогда, когда нашлась поломка.
+#
+# Выбор ветки у кнопки задаёт версию самого сканера, а не проверяемой программы.
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Проверить выпуск (X.Y.Z), пусто - последний"
+        type: string
+        required: false
+      baseline:
+        description: "Сравнить с выпуском (X.Y.Z), пусто - с предыдущим"
+        type: string
+        required: false
+  workflow_call:
+    inputs:
+      built:
+        description: "Проверить ядро и движки, собранные в этом прогоне, а не опубликованный выпуск"
+        type: boolean
+        required: true
+      publish:
+        description: "Сборка по тегу выпуска: сравнить с предыдущим выпуском, даже если этот уже вышел"
+        type: boolean
+        default: false
+      ref:
+        description: "Коммит, из которого собрано ядро"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    name: Compare with the previous release
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: "1"
+      BUILT: ${{ inputs.built }}
+      PUBLISH: ${{ inputs.publish }}
+      RELEASE: ${{ inputs.release }}
+      BASELINE: ${{ inputs.baseline }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Test the stop rules
+        run: python tests/release_scan/test_stops.py
+      - if: ${{ inputs.built }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unica-runtime-linux-x64
+          path: .build/release-scan
+      - if: ${{ inputs.built }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unica-scan-engines-linux-x64
+          path: .build/release-scan
+      - id: scan
+        name: Scan
+        run: |
+          args=(--out .build/release-scan/out --cache .build/release-scan/cache)
+          if [ "$BUILT" = true ]; then
+            # Тонкое ядро движков не несёт: рядом с ним ложатся файлы той же сборки.
+            mkdir -p .build/release-scan/plugin
+            for archive in .build/release-scan/*.tar.gz; do
+              tar -xzf "$archive" -C .build/release-scan/plugin
+            done
+            args+=(--plugin .build/release-scan/plugin/bin/linux-x64/unica --source .)
+            if [ "$PUBLISH" = true ]; then
+              args+=(--publish)
+            fi
+          elif [ -n "$RELEASE" ]; then
+            args+=(--release "$RELEASE")
+          fi
+          if [ -n "$BASELINE" ]; then
+            args+=(--baseline "$BASELINE")
+          fi
+          code=0
+          python tests/release_scan/scan.py "${args[@]}" 2>&1 | tee .build/release-scan/scan.log || code=$?
+          # 3 - ничего не отвалилось, но проверено не всё: например, прошлый
+          # выпуск не скачался. Все причины перечислены в README сканера.
+          if [ "$code" = 3 ]; then
+            echo "::warning::Проверено не всё: причина в журнале шага"
+            code=0
+          fi
+          exit "$code"
+      - name: Show the summary
+        if: ${{ always() }}
+        run: |
+          log=.build/release-scan/scan.log
+          [ ! -f "$log" ] || { echo '```text'; cat "$log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the map
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-map
+          path: .build/release-scan/out
+          if-no-files-found: ignore
+          retention-days: 30

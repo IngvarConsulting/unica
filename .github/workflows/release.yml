@@ -918,6 +918,23 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
+      - name: Stage release scan engines
+        if: matrix.target == 'linux-x64'
+        run: >
+          python scripts/ci/stage-unica-assessment-engine.py
+          --bundle-root .build/tool-bundles/linux-x64
+          --out-archive .build/unica-scan-engines-linux-x64.tar.gz
+          --artifact bsl-analyzer
+          --artifact v8-runner
+      - name: Upload release scan engines
+        if: matrix.target == 'linux-x64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unica-scan-engines-linux-x64
+          path: .build/unica-scan-engines-linux-x64.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
 
   package-thin:
     name: Package thin marketplace payload
@@ -1177,6 +1194,25 @@ jobs:
           if-no-files-found: warn
           retention-days: 1
 
+  # Эта сборка против прошлого выпуска: что работало и перестало. Красный прогон
+  # держит `delivery-ci`, а с ним каталог маркетплейса.
+  release-scan:
+    name: Release scan
+    needs: [unica-ci, build-tools, alpha-tag]
+    if: >-
+      ${{
+        always() &&
+        needs.unica-ci.result == 'success' &&
+        needs.build-tools.result == 'success'
+      }}
+    permissions:
+      contents: read
+    uses: $/.github/workflows/release-scan.yml
+    with:
+      built: true
+      publish: ${{ github.event_name == 'push' }}
+      ref: ${{ needs.alpha-tag.outputs.sha || github.sha }}
+
   publish-release-assets:
     name: Publish runtime assets
     runs-on: ubuntu-latest
@@ -1393,6 +1429,7 @@ jobs:
       - package-thin
       - probe-thin-bootstrap
       - release-assessment
+      - release-scan
       - publish-release-assets
       - smoke-thin-plugin
       - verify-published-assets
