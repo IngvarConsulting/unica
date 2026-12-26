@@ -28,6 +28,9 @@ tests/fixtures/unica_mcp_script_parity/cc-1c-skills/** -text -whitespace
 tests/fixtures/formats/platform_xml/2.20/support-edit-bin-only/** -text -whitespace
 tests/fixtures/unica_mcp_script_parity/cfe-patch-method/base-common-module.bsl -text -whitespace
 
+# The release scan reads its reference dump byte for byte and hashes it.
+/tests/release_scan/reference/** -text whitespace=cr-at-eol,-blank-at-eof
+
 # Staged-dump root fixtures keep the BOM and CRLF an 8.3.27 dump writes.
 tests/fixtures/formats/platform_xml/2.20/staged_dump_roots/** -text -whitespace
 tests/fixtures/formats/platform_xml/2.20/exchange_plan/extension-Content.xml -text -whitespace

@@ -559,7 +559,7 @@ class UnicaWorkflowGuardrailTests(unittest.TestCase):
         # Итог поставки ждёт каждое задание сборки и выкладки до публикации.
         self.assertEqual(set(needs(delivery)), {
             "unica-ci", "rust-os", "build-tools", "package-thin", "probe-thin-bootstrap", "release-assessment",
-            "publish-release-assets", "smoke-thin-plugin", "verify-published-assets", "p0-release-proof", "alpha-tag",
+            "release-scan", "publish-release-assets", "smoke-thin-plugin", "verify-published-assets", "p0-release-proof", "alpha-tag",
         })
         self.assertEqual(condition(delivery), "${{ always() }}")
 
@@ -594,6 +594,25 @@ class UnicaWorkflowGuardrailTests(unittest.TestCase):
         for marker in ("git tag", "git push", "gh release", "bump-version", "secrets."):
             self.assertNotIn(marker, "\n".join(strings(proof)))
         self.assertIn("p0-release-proof", needs(job(self.release, "delivery-ci")))
+
+    def test_the_build_is_compared_with_the_previous_release_before_the_catalog(self) -> None:
+        call = job(self.release, "release-scan")
+        self.assertTrue(evaluate(call["if"], GREEN))
+        self.assertFalse(evaluate(call["if"], {**GREEN, "needs.build-tools.result": "failure"}))
+        self.assertEqual(call["uses"], "$/.github/workflows/release-scan.yml")
+        self.assertEqual(call["permissions"], {"contents": "read"})
+        self.assertNotIn("secrets", call)
+        self.assertIn("release-scan", needs(job(self.release, "delivery-ci")))
+
+        scan = load(WORKFLOWS_DIR / "release-scan.yml")
+        self.assertEqual(scan["permissions"], {"contents": "read"})
+        found = job(scan, "scan")
+        self.assertEqual(found["timeout-minutes"], 60)
+        # Входы вызова - ровно те, что объявлены, а артефакты берутся у этой сборки.
+        self.assertEqual(set(call["with"]), set(triggers(scan)["workflow_call"]["inputs"]))
+        uploaded = {upload.get("name", "").replace("${{ matrix.target }}", "linux-x64")
+                    for upload in uploads(job(self.release, "build-tools"))}
+        self.assertLessEqual({item.get("name") for item in downloads(found)}, uploaded)
 
     def test_wire_probes_embed_the_matrix_target_in_their_evidence(self) -> None:
         build = job(self.release, "build-tools")
