@@ -273,7 +273,7 @@ class LocalDevInstallerTests(unittest.TestCase):
         self.assertEqual(completed.returncode, 65)
         self.assertEqual(completed.stdout, "")
         self.assertEqual(
-            completed.stderr,
+            completed.stderr.replace("/", os.sep),
             f"Packaged prompt-visible skill is incomplete: {skills_root / 'broken'}\n",
         )
 
