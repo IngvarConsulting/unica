@@ -15,6 +15,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+if __package__:
+    from .platform_fixtures import fifo_or_skip, symlink_or_skip
+else:
+    from platform_fixtures import fifo_or_skip, symlink_or_skip
+
 # Размер тестов модуля (scripts/ci/python_sizes.py).
 PR_SKIP = "дольше бюджета модуля уровня PR"
 
@@ -792,19 +797,20 @@ class SemanticDirectoryTests(unittest.TestCase):
             self.assertEqual(comparison["changed"], ["a.xml", "z.xml"])
             self.assertFalse(comparison["equal"])
 
+    def test_directory_reader_rejects_empty_directory(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(verifier.SourceError, "no XML"):
+                verifier.semantic_xml_set(Path(tmp))
+
     def test_directory_reader_rejects_symlinks_and_missing_xml(self):
         verifier = load_verifier()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            empty = root / "empty"
-            empty.mkdir()
-            with self.assertRaisesRegex(verifier.SourceError, "no XML"):
-                verifier.semantic_xml_set(empty)
-
             source = write(root / "source.xml", "<r/>")
             linked = root / "linked"
             linked.mkdir()
-            (linked / "link.xml").symlink_to(source)
+            symlink_or_skip(linked / "link.xml", source)
             with self.assertRaisesRegex(verifier.SourceError, "symlink"):
                 verifier.semantic_xml_set(linked)
 
@@ -827,7 +833,7 @@ class SemanticDirectoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             write(root / "Configuration.xml", CONFIG_XML)
-            os.mkfifo(root / "Ghost.xml")
+            fifo_or_skip(root / "Ghost.xml")
 
             with self.assertRaisesRegex(verifier.SourceError, "special.*entry|FIFO"):
                 verifier.capture_directory_xml_snapshot(root)
@@ -905,7 +911,7 @@ class SemanticDirectoryTests(unittest.TestCase):
                 {"content/Forms/Main/Ext/Form/Module.bsl"},
             )
 
-    def test_snapshot_rejects_non_xml_hardlinks_and_special_entries(self):
+    def test_snapshot_rejects_non_xml_hardlinks(self):
         verifier = load_verifier()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -916,10 +922,12 @@ class SemanticDirectoryTests(unittest.TestCase):
             with self.assertRaisesRegex(verifier.SourceError, "hardlink|link count"):
                 verifier.capture_directory_xml_snapshot(root)
 
+    def test_snapshot_rejects_non_xml_fifo(self):
+        verifier = load_verifier()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             write(root / "Configuration.xml", CONFIG_XML)
-            os.mkfifo(root / "Payload.bin")
+            fifo_or_skip(root / "Payload.bin")
             with self.assertRaisesRegex(verifier.SourceError, "special.*entry"):
                 verifier.capture_directory_xml_snapshot(root)
 
@@ -1280,10 +1288,10 @@ class CorpusAdapterTests(unittest.TestCase):
             ):
                 self.load_single(root, case)
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with self.subTest(entry="fifo"), tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             case = write_platform_case(root, impact_class="None")
-            os.mkfifo(root / case["preSnapshotPath"] / "Ghost.xml")
+            fifo_or_skip(root / case["preSnapshotPath"] / "Ghost.xml")
             with self.assertRaisesRegex(
                 verifier.SourceError, "special.*entry|FIFO"
             ):
@@ -1514,29 +1522,41 @@ class CorpusAdapterTests(unittest.TestCase):
                 ):
                     self.load_single(root, case)
 
-    def test_non_xml_source_rejects_symlink_hardlink_and_special_entries(self):
+    def non_xml_source_payload(self, root: Path):
+        case = write_platform_case(root)
+        source = root / case["platformCheckpoint"]["sourcePath"]
+        payload = source / "Ext/Payload.bin"
+        payload.parent.mkdir(parents=True)
+        return case, payload
+
+    def test_non_xml_source_rejects_symlink(self):
         verifier = load_verifier()
-        for entry_kind in ("symlink", "hardlink", "special"):
-            with self.subTest(entry_kind=entry_kind), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                case = write_platform_case(root)
-                source = root / case["platformCheckpoint"]["sourcePath"]
-                payload = source / "Ext/Payload.bin"
-                payload.parent.mkdir(parents=True)
-                if entry_kind == "symlink":
-                    outside = root / "outside.bin"
-                    outside.write_bytes(b"outside")
-                    payload.symlink_to(outside)
-                elif entry_kind == "hardlink":
-                    outside = root / "outside.bin"
-                    outside.write_bytes(b"outside")
-                    os.link(outside, payload)
-                else:
-                    os.mkfifo(payload)
-                with self.assertRaisesRegex(
-                    verifier.SourceError, "symlink|hardlink|link count|special"
-                ):
-                    self.load_single(root, case)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            case, payload = self.non_xml_source_payload(root)
+            outside = write(root / "outside.bin", "outside")
+            symlink_or_skip(payload, outside)
+            with self.assertRaisesRegex(verifier.SourceError, "symlink"):
+                self.load_single(root, case)
+
+    def test_non_xml_source_rejects_hardlink(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            case, payload = self.non_xml_source_payload(root)
+            outside = write(root / "outside.bin", "outside")
+            os.link(outside, payload)
+            with self.assertRaisesRegex(verifier.SourceError, "hardlink|link count"):
+                self.load_single(root, case)
+
+    def test_non_xml_source_rejects_fifo(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            case, payload = self.non_xml_source_payload(root)
+            fifo_or_skip(payload)
+            with self.assertRaisesRegex(verifier.SourceError, "special"):
+                self.load_single(root, case)
 
     def test_case_contract_digest_binds_every_non_xml_field(self):
         verifier = load_verifier()
@@ -1690,9 +1710,15 @@ class CorpusAdapterTests(unittest.TestCase):
                 ):
                     verifier.checkpoint_evidence_path(evidence, unsafe_id)
 
+    def test_checkpoint_evidence_path_rejects_symlink(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            evidence = root / "evidence"
+            evidence.mkdir()
             external = root / "external"
             external.mkdir()
-            (evidence / "linked-case").symlink_to(external)
+            symlink_or_skip(evidence / "linked-case", external, target_is_directory=True)
             with self.assertRaisesRegex(verifier.SourceError, "direct child"):
                 verifier.checkpoint_evidence_path(evidence, "linked-case")
 

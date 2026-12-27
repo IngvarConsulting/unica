@@ -10,6 +10,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+if __package__:
+    from .platform_fixtures import symlink_or_skip
+else:
+    from platform_fixtures import symlink_or_skip
+
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/dev/verify-issue-76-roundtrip.py"
@@ -927,7 +932,6 @@ class Issue76RoundTripTests(unittest.TestCase):
             self.assertEqual(captured_environment[name], private_work)
             self.assertNotEqual(captured_environment[name], hostile_path)
 
-    @unittest.skipUnless(hasattr(os, "symlink"), "symlink support is required")
     def test_private_preimage_restore_rejects_a_symlinked_ancestor(self):
         verifier = load_verifier()
         with tempfile.TemporaryDirectory() as tmp:
@@ -939,7 +943,7 @@ class Issue76RoundTripTests(unittest.TestCase):
             outside_target = outside / "Item.xml"
             outside_before = b"outside sentinel"
             outside_target.write_bytes(outside_before)
-            (source / "Catalogs").symlink_to(outside, target_is_directory=True)
+            symlink_or_skip(source / "Catalogs", outside, target_is_directory=True)
 
             with self.assertRaises(verifier.SourceError):
                 verifier._restore_private_preimage(

@@ -13,6 +13,11 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
+if __package__:
+    from .platform_fixtures import symlink_or_skip
+else:
+    from platform_fixtures import symlink_or_skip
+
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/dev/verify-8-3-27-xml.py"
@@ -1097,18 +1102,25 @@ class VerifierContractTests(unittest.TestCase):
             real_os_open = os.open
             attacked = False
 
+            def replace_target():
+                nonlocal attacked
+                attacked = True
+                try:
+                    target.unlink()
+                    symlink_or_skip(target, outside)
+                except OSError as error:
+                    # The verifier would wrap a fixture error in the expected CorpusError.
+                    self.fail(f"could not replace the test file with a symlink: {error}")
+
             def restore_target():
                 if target.is_symlink():
                     target.unlink()
                 target.write_bytes(invalid_payload)
 
             def path_open_with_replacement(path, *args, **kwargs):
-                nonlocal attacked
                 if Path(path) == target and not attacked:
-                    attacked = True
-                    target.unlink()
-                    target.symlink_to(outside)
                     try:
+                        replace_target()
                         stream = real_path_open(path, *args, **kwargs)
                     finally:
                         restore_target()
@@ -1116,12 +1128,9 @@ class VerifierContractTests(unittest.TestCase):
                 return real_path_open(path, *args, **kwargs)
 
             def os_open_with_replacement(path, flags, mode=0o777, *, dir_fd=None):
-                nonlocal attacked
                 if Path(path) == target and not attacked:
-                    attacked = True
-                    target.unlink()
-                    target.symlink_to(outside)
                     try:
+                        replace_target()
                         if dir_fd is None:
                             return real_os_open(path, flags, mode)
                         return real_os_open(path, flags, mode, dir_fd=dir_fd)
@@ -1722,8 +1731,14 @@ class VerifierContractTests(unittest.TestCase):
             corpus.write_text(json.dumps(changed))
             with self.assertRaisesRegex(verifier.CorpusError, "duplicate"):
                 verifier._load_corpus(corpus, "test-2.20")
-            (root / "alias").symlink_to(root / "case", target_is_directory=True)
-            changed = json.loads(json.dumps(data))
+
+    def test_corpus_rejects_directory_symlink(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            corpus = write_corpus(root, [("x.xml", "<x/>", {})])
+            symlink_or_skip(root / "alias", root / "case", target_is_directory=True)
+            changed = json.loads(corpus.read_text())
             changed["cases"][0]["files"][0]["path"] = "alias/x.xml"
             corpus.write_text(json.dumps(changed))
             with self.assertRaisesRegex(verifier.CorpusError, "symlink"):
