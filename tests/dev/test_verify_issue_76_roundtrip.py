@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
@@ -148,6 +149,33 @@ def write_packaged_manifest(
         json.dumps(payload, ensure_ascii=False),
         encoding="utf-8",
     )
+
+
+@contextmanager
+def isolated_evidence_inputs():
+    # gettempdir() itself populates the cache, even when it was initially None.
+    old_tempdir = tempfile.tempdir
+    try:
+        parent = Path(tempfile.gettempdir()).resolve()
+        if parent.is_relative_to(ROOT):
+            parent = ROOT.parent
+        with tempfile.TemporaryDirectory(dir=parent) as tmp:
+            base = Path(tmp).resolve()
+            home, inputs, scratch = base / "home", base / "inputs", base / "temp"
+            for directory in (home, inputs, scratch):
+                directory.mkdir()
+            tempfile.tempdir = str(scratch)
+            with mock.patch.dict(
+                os.environ,
+                HOME=str(home),
+                USERPROFILE=str(home),
+                TEMP=str(scratch),
+                TMP=str(scratch),
+                TMPDIR=str(scratch),
+            ):
+                yield inputs
+    finally:
+        tempfile.tempdir = old_tempdir
 
 
 def write_gate_inputs(root: Path) -> dict:
@@ -650,8 +678,7 @@ class Issue76RoundTripTests(unittest.TestCase):
 
     def test_cleanup_failure_is_written_as_terminal_source_error(self):
         verifier = load_verifier()
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+        with isolated_evidence_inputs() as root:
             inputs = write_gate_inputs(root)
             automatic_evidence = root / "automatic-evidence"
             automatic_evidence.mkdir()
@@ -684,8 +711,7 @@ class Issue76RoundTripTests(unittest.TestCase):
 
     def test_session_close_oserror_still_cleans_up_and_writes_terminal_report(self):
         verifier = load_verifier()
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+        with isolated_evidence_inputs() as root:
             inputs = write_gate_inputs(root)
             automatic_evidence = root / "automatic-evidence"
             automatic_evidence.mkdir()
@@ -722,8 +748,7 @@ class Issue76RoundTripTests(unittest.TestCase):
 
     def test_unexpected_session_error_still_cleans_up_and_writes_terminal_report(self):
         verifier = load_verifier()
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+        with isolated_evidence_inputs() as root:
             inputs = write_gate_inputs(root)
             automatic_evidence = root / "automatic-evidence"
             automatic_evidence.mkdir()
@@ -758,8 +783,7 @@ class Issue76RoundTripTests(unittest.TestCase):
 
     def test_unexpected_integrity_probe_error_still_cleans_up_and_writes_report(self):
         verifier = load_verifier()
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+        with isolated_evidence_inputs() as root:
             inputs = write_gate_inputs(root)
             automatic_evidence = root / "automatic-evidence"
             automatic_evidence.mkdir()
@@ -805,8 +829,7 @@ class Issue76RoundTripTests(unittest.TestCase):
 
     def test_unexpected_cleanup_error_is_normalized_into_terminal_report(self):
         verifier = load_verifier()
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+        with isolated_evidence_inputs() as root:
             inputs = write_gate_inputs(root)
             automatic_evidence = root / "automatic-evidence"
             automatic_evidence.mkdir()
@@ -839,8 +862,7 @@ class Issue76RoundTripTests(unittest.TestCase):
     def test_short_db_user_redaction_does_not_corrupt_report_schema(self):
         verifier = load_verifier()
         for db_user in ("a", "status", "EVIDENCE", "pass", "main", "/"):
-            with self.subTest(db_user=db_user), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
+            with self.subTest(db_user=db_user), isolated_evidence_inputs() as root:
                 inputs = write_gate_inputs(root)
                 inputs["db_user"] = db_user
 
@@ -880,8 +902,7 @@ class Issue76RoundTripTests(unittest.TestCase):
 
     def test_secret_environment_is_neither_inherited_nor_serialized(self):
         verifier = load_verifier()
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+        with isolated_evidence_inputs() as root:
             inputs = write_gate_inputs(root)
             secret_environment = {
                 "AWS_SECRET_ACCESS_KEY": "aws-secret-value-for-issue-76",
@@ -1252,8 +1273,9 @@ class Issue76RoundTripTests(unittest.TestCase):
 
     def test_automatic_evidence_cleanup_reports_parent_configuration_absent(self):
         verifier = load_verifier()
-        with tempfile.TemporaryDirectory() as tmp:
-            inputs = write_gate_inputs(Path(tmp))
+        with isolated_evidence_inputs() as root:
+            inputs = write_gate_inputs(root)
+            expected_parent = Path(tempfile.gettempdir())
             evidence_roots = []
 
             def session_factory(_command, _environment, _timeout, *, cwd):
@@ -1271,6 +1293,7 @@ class Issue76RoundTripTests(unittest.TestCase):
 
         self.assertEqual(exit_code, 0, report)
         self.assertEqual(len(evidence_roots), 1)
+        self.assertEqual(evidence_roots[0].parent, expected_parent)
         self.assertFalse(evidence_roots[0].exists())
         self.assertIs(persisted["evidence"]["retained"], False)
         self.assertIs(persisted["evidence"]["cleanupSucceeded"], True)
@@ -1345,8 +1368,8 @@ class Issue76RoundTripTests(unittest.TestCase):
 
     def test_automatic_evidence_directory_is_validated_before_any_copy(self):
         verifier = load_verifier()
-        with tempfile.TemporaryDirectory() as tmp:
-            inputs = write_gate_inputs(Path(tmp))
+        with isolated_evidence_inputs() as root:
+            inputs = write_gate_inputs(root)
             nested_evidence = inputs["sources"] / "unsafe-tmpdir"
             nested_evidence.mkdir()
             temporary = mock.Mock()
@@ -1373,8 +1396,8 @@ class Issue76RoundTripTests(unittest.TestCase):
 
     def test_cleanup_failure_before_evidence_validation_does_not_claim_parent_copy(self):
         verifier = load_verifier()
-        with tempfile.TemporaryDirectory() as tmp:
-            inputs = write_gate_inputs(Path(tmp))
+        with isolated_evidence_inputs() as root:
+            inputs = write_gate_inputs(root)
             nested_evidence = inputs["sources"] / "unsafe-tmpdir"
             nested_evidence.mkdir()
             temporary = mock.Mock()
@@ -1401,17 +1424,67 @@ class Issue76RoundTripTests(unittest.TestCase):
         )
         self.assertNotIn("workspace", report["evidence"])
 
+    def test_isolated_evidence_inputs_restore_uncached_tempdir_on_error(self):
+        names = ("HOME", "USERPROFILE", "TEMP", "TMP", "TMPDIR")
+        original = {key: os.environ.get(key) for key in names}
+        with mock.patch.object(tempfile, "tempdir", None):
+            with self.assertRaisesRegex(RuntimeError, "synthetic failure"):
+                with isolated_evidence_inputs() as root:
+                    temp = Path(tempfile.gettempdir())
+                    self.assertFalse(temp.is_relative_to(Path.home()))
+                    self.assertFalse(temp.is_relative_to(ROOT))
+                    self.assertFalse(temp.is_relative_to(root))
+                    raise RuntimeError("synthetic failure")
+            self.assertIsNone(tempfile.tempdir)
+            self.assertFalse(temp.exists())
+            self.assertEqual({key: os.environ.get(key) for key in names}, original)
+
+    def test_no_automatic_evidence_created_when_only_protected_paths_are_writable(self):
+        verifier = load_verifier()
+        with isolated_evidence_inputs() as root:
+            inputs = write_gate_inputs(root)
+            forbidden = {Path.home(), ROOT, inputs["database"], inputs["sources"]}
+            real_access = os.access
+
+            def restricted_access(path, mode):
+                if mode & os.W_OK:
+                    return path in forbidden
+                return real_access(path, mode)
+
+            with (
+                mock.patch.dict(
+                    os.environ,
+                    TMPDIR=str(Path.home()),
+                    TEMP=str(ROOT),
+                    TMP=str(inputs["database"]),
+                ),
+                mock.patch.object(tempfile, "tempdir", str(inputs["sources"])),
+                mock.patch.object(os, "access", side_effect=restricted_access),
+                mock.patch.object(tempfile, "TemporaryDirectory") as create,
+            ):
+                exit_code, report = verifier._execute_gate_legacy_for_test(
+                    **inputs, evidence_dir=None
+                )
+
+            create.assert_not_called()
+            self.assertEqual(exit_code, 2, report)
+            self.assertEqual(report["status"], "source-error")
+            self.assertIn("no safe automatic evidence parent", report["sourceError"]["message"])
+
     def test_unsafe_tmpdir_is_rejected_before_temporary_directory_creation(self):
         verifier = load_verifier()
-        with tempfile.TemporaryDirectory() as tmp:
-            inputs = write_gate_inputs(Path(tmp))
+        with isolated_evidence_inputs() as root:
+            inputs = write_gate_inputs(root)
             source_state_before = verifier._stat_tree_digest(inputs["sources"])
 
+            expected_parent = Path(os.environ["TMPDIR"])
             with mock.patch.object(
                 verifier.tempfile,
                 "tempdir",
                 str(inputs["sources"]),
-            ):
+            ), mock.patch.object(
+                verifier.tempfile, "TemporaryDirectory", wraps=tempfile.TemporaryDirectory
+            ) as create:
                 exit_code, report = verifier._execute_gate_legacy_for_test(
                     **inputs,
                     evidence_dir=None,
@@ -1420,6 +1493,8 @@ class Issue76RoundTripTests(unittest.TestCase):
                     ),
                 )
 
+            create.assert_called_once()
+            self.assertEqual(create.call_args.kwargs["dir"], expected_parent)
             source_state_after = verifier._stat_tree_digest(inputs["sources"])
 
         self.assertEqual(exit_code, 0, report)
