@@ -453,7 +453,6 @@ def _copy_regular_file(source: Path, destination: Path) -> tuple[str, int]:
             f"input file has a hardlink alias and cannot be copied safely: {source}"
         )
     source_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-    destination_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
     mode = 0o700 if before.st_mode & stat.S_IXUSR else 0o600
     digest = hashlib.sha256()
     total = 0
@@ -467,7 +466,7 @@ def _copy_regular_file(source: Path, destination: Path) -> tuple[str, int]:
                 or opened.st_ino != before.st_ino
             ):
                 raise SourceError(f"input file changed before it could be copied: {source}")
-            destination_fd = os.open(destination, destination_flags, mode)
+            destination_fd = _open_private_file(destination, mode)
             try:
                 while True:
                     block = os.read(source_fd, 1024 * 1024)
@@ -479,7 +478,6 @@ def _copy_regular_file(source: Path, destination: Path) -> tuple[str, int]:
                     while view:
                         written = os.write(destination_fd, view)
                         view = view[written:]
-                os.fchmod(destination_fd, mode)
             finally:
                 os.close(destination_fd)
             after = os.fstat(source_fd)
@@ -704,16 +702,108 @@ def _stat_tree_digest(root: Path) -> str:
     return digest.hexdigest()
 
 
-def _write_new_file(path: Path, payload: bytes, *, mode: int) -> None:
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+def _require_windows_acl_support(kernel, handle) -> None:
+    import ctypes
+    from ctypes import wintypes
+
+    flags = wintypes.DWORD()
+    if not kernel.GetVolumeInformationByHandleW(
+        handle, None, 0, None, None, ctypes.byref(flags), None, 0
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
+    if not flags.value & 0x00000008:  # FILE_PERSISTENT_ACLS
+        raise SourceError("private files require a volume that enforces access control lists")
+
+
+def _open_private_windows_file(path: Path) -> int:
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    class SecurityAttributes(ctypes.Structure):
+        _fields_ = [
+            ("length", wintypes.DWORD),
+            ("descriptor", wintypes.LPVOID),
+            ("inherit", wintypes.BOOL),
+        ]
+
+    # Unlike os.open, open_osfhandle does not apply the CRT default implicitly.
+    mode = ctypes.c_int()
+    if ctypes.CDLL("ucrtbase")._get_fmode(ctypes.byref(mode)):
+        raise SourceError("cannot determine the default file translation mode")
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    descriptor = wintypes.LPVOID()
+    # Protect the new file from inherited grants. Only its owner, SYSTEM and admins
+    # get access, even when the evidence directory is shared.
+    if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        "D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;FA;;;BA)", 1, ctypes.byref(descriptor), None
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
     try:
-        descriptor = os.open(path, flags, mode)
+        security = SecurityAttributes(ctypes.sizeof(SecurityAttributes), descriptor, False)
+        create = kernel.CreateFileW
+        create.restype = wintypes.HANDLE
+        handle = create(
+            str(path),
+            0x40000000 | 0x00010000,  # GENERIC_WRITE | DELETE
+            0,
+            ctypes.byref(security),
+            1,  # CREATE_NEW
+            0x80,  # FILE_ATTRIBUTE_NORMAL
+            None,
+        )
+        if handle == wintypes.HANDLE(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel.LocalFree(descriptor)
+
+    native = wintypes.HANDLE(handle)
+    try:
+        _require_windows_acl_support(kernel, native)
+        return msvcrt.open_osfhandle(handle, os.O_NOINHERIT | mode.value)
+    except BaseException:
+        # FileDispositionInfo removes only this newly created file on close.
+        try:
+            delete = ctypes.c_ubyte(1)
+            if not kernel.SetFileInformationByHandle(native, 4, ctypes.byref(delete), 1):
+                raise ctypes.WinError(ctypes.get_last_error())
+        finally:
+            kernel.CloseHandle(native)
+        raise
+
+
+def _open_private_file(path: Path, mode: int) -> int:
+    if os.name == "nt":
+        try:
+            return _open_private_windows_file(path)
+        except (ImportError, AttributeError) as error:
+            raise SourceError("Windows private file access controls are unavailable") from error
+    if not hasattr(os, "fchmod"):
+        raise SourceError("private files require permissions on an open descriptor")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    try:
+        os.fchmod(fd, mode)
+        if stat.S_IMODE(os.fstat(fd).st_mode) != mode:
+            raise SourceError("cannot enforce private file permissions")
+        return fd
+    except BaseException:
+        try:
+            if os.path.samestat(os.fstat(fd), path.lstat()):
+                path.unlink()
+        finally:
+            os.close(fd)
+        raise
+
+
+def _write_new_file(path: Path, payload: bytes, *, mode: int) -> None:
+    try:
+        descriptor = _open_private_file(path, mode)
         try:
             view = memoryview(payload)
             while view:
                 written = os.write(descriptor, view)
                 view = view[written:]
-            os.fchmod(descriptor, mode)
             os.fsync(descriptor)
         finally:
             os.close(descriptor)

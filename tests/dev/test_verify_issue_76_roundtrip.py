@@ -44,6 +44,32 @@ def load_verifier():
     return module
 
 
+def windows_file_dacl(fd):
+    """Read the access rules on the actual output handle, before its first write."""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = wintypes.HANDLE(msvcrt.get_osfhandle(fd))
+    descriptor = wintypes.LPVOID()
+    # SE_FILE_OBJECT, DACL_SECURITY_INFORMATION
+    error = advapi.GetSecurityInfo(handle, 1, 4, None, None, None, None, ctypes.byref(descriptor))
+    if error:
+        raise ctypes.WinError(error)
+    text = wintypes.LPWSTR()
+    try:
+        if not advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            descriptor, 1, 4, ctypes.byref(text), None
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return text.value
+    finally:
+        kernel.LocalFree(text)
+        kernel.LocalFree(descriptor)
+
+
 def sha256(payload: bytes) -> str:
     return hashlib.sha256(payload).hexdigest()
 
@@ -1173,6 +1199,76 @@ class Issue76RoundTripTests(unittest.TestCase):
         self.assertEqual(exit_code, 2, report)
         self.assertEqual(report["status"], "source-error")
         self.assertIn("sha256", report["sourceError"]["message"].casefold())
+
+    def test_private_outputs_are_protected_before_writing(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            source.write_bytes(b"private\r\n")
+            real_write = os.write
+
+            def check_access(fd, data):
+                if os.name == "nt":
+                    dacl = windows_file_dacl(fd)
+                    self.assertTrue(dacl.startswith("D:P("), dacl)
+                    self.assertCountEqual(
+                        dacl[4:-1].split(")("),
+                        ["A;;FA;;;OW", "A;;FA;;;SY", "A;;FA;;;BA"],
+                    )
+                else:
+                    self.assertEqual(os.fstat(fd).st_mode & 0o7777, expected_mode)
+                return real_write(fd, data)
+
+            for expected_mode in (0o600, 0o700):
+                source.chmod(expected_mode)
+                copy = root / f"copy-{expected_mode}"
+                project = root / f"project-{expected_mode}"
+                with mock.patch.object(os, "write", side_effect=check_access) as write:
+                    verifier._copy_regular_file(source, copy)
+                    verifier._write_new_file(project, b"project", mode=expected_mode)
+                self.assertGreaterEqual(write.call_count, 2)
+                self.assertEqual(copy.read_bytes(), source.read_bytes())
+                self.assertEqual(project.read_bytes(), b"project")
+
+    def test_private_outputs_refuse_unverified_access_before_writing(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            source.write_bytes(b"private")
+            target = root / "output"
+            guard = (
+                (verifier, "_require_windows_acl_support")
+                if os.name == "nt" else (os, "fchmod")
+            )
+            for operation in ("copy", "project"):
+                with (
+                    self.subTest(operation=operation),
+                    mock.patch.object(*guard, side_effect=OSError("cannot protect file")),
+                    mock.patch.object(os, "write") as write,
+                ):
+                    with self.assertRaisesRegex(verifier.SourceError, "cannot protect file"):
+                        if operation == "copy":
+                            verifier._copy_regular_file(source, target)
+                        else:
+                            verifier._write_new_file(target, b"project", mode=0o600)
+                    write.assert_not_called()
+                    self.assertFalse(target.exists())
+                    self.assertEqual(source.read_bytes(), b"private")
+
+    def test_private_outputs_never_replace_existing_files(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "source"
+            source.write_bytes(b"private")
+            target = Path(tmp) / "existing"
+            target.write_bytes(b"keep")
+            with self.assertRaises(verifier.SourceError):
+                verifier._copy_regular_file(source, target)
+            with self.assertRaises(verifier.SourceError):
+                verifier._write_new_file(target, b"project", mode=0o600)
+            self.assertEqual(target.read_bytes(), b"keep")
 
     def test_parent_configuration_is_injected_only_into_private_source_copy(self):
         verifier = load_verifier()
