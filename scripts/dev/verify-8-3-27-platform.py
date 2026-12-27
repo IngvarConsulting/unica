@@ -504,7 +504,7 @@ def compare_dcs_retention(source_snapshot: dict, export_snapshot: dict) -> dict:
 
 def _read_regular_payload(path: Path, metadata, label: str) -> bytes:
     """Read one immutable regular file without following a replaced symlink."""
-    flags = os.O_RDONLY
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
     descriptor = None
@@ -1265,7 +1265,7 @@ def _platform_install_root(ibcmd: Path) -> Path:
 
 
 def _platform_file_entry(root: Path, path: Path, metadata) -> dict:
-    flags = os.O_RDONLY
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
     descriptor = None
