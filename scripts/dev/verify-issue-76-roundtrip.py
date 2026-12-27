@@ -430,20 +430,51 @@ def _require_unlinked_directory_ancestors(path: Path, label: str) -> None:
             )
 
 
-def _hash_file(path: Path) -> str:
+def _tree_entry_stat(path: Path, label: str) -> os.stat_result:
+    # DirEntry.stat() can omit the file identity and link count on Windows.
+    try:
+        metadata = path.lstat()
+    except OSError as error:
+        raise SourceError(f"cannot inspect {label} {path}: {error}") from error
+    if stat.S_ISLNK(metadata.st_mode):
+        raise SourceError(f"{label} symlink is forbidden: {path}")
+    if stat.S_ISREG(metadata.st_mode) and metadata.st_nlink != 1:
+        raise SourceError(f"{label} hardlink alias is forbidden: {path}")
+    return metadata
+
+
+def _same_regular_file(path: Path, descriptor: int, expected: os.stat_result) -> bool:
+    """Both the open handle and the path must still identify the inspected file."""
+    return all(
+        stat.S_ISREG(current.st_mode)
+        and current.st_nlink == 1
+        and os.path.samestat(expected, current)
+        and expected.st_size == current.st_size
+        and expected.st_mtime_ns == current.st_mtime_ns
+        for current in (os.fstat(descriptor), path.lstat())
+    )
+
+
+def _hash_file(path: Path, *, expected: os.stat_result | None = None) -> str:
     digest = hashlib.sha256()
     try:
         with path.open("rb") as stream:
+            if expected is not None and not _same_regular_file(path, stream.fileno(), expected):
+                raise SourceError(f"source snapshot file changed before hashing: {path}")
             for block in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(block)
+            if expected is not None and not _same_regular_file(path, stream.fileno(), expected):
+                raise SourceError(f"source snapshot file changed while hashing: {path}")
     except OSError as error:
         raise SourceError(f"cannot hash regular file {path}: {error}") from error
     return digest.hexdigest()
 
 
-def _copy_regular_file(source: Path, destination: Path) -> tuple[str, int]:
+def _copy_regular_file(
+    source: Path, destination: Path, *, expected: os.stat_result | None = None
+) -> tuple[str, int]:
     try:
-        before = source.lstat()
+        before = expected if expected is not None else source.lstat()
     except OSError as error:
         raise SourceError(f"cannot inspect input file {source}: {error}") from error
     if not stat.S_ISREG(before.st_mode):
@@ -460,12 +491,7 @@ def _copy_regular_file(source: Path, destination: Path) -> tuple[str, int]:
     try:
         source_fd = os.open(source, source_flags)
         try:
-            opened = os.fstat(source_fd)
-            if (
-                not stat.S_ISREG(opened.st_mode)
-                or opened.st_dev != before.st_dev
-                or opened.st_ino != before.st_ino
-            ):
+            if not _same_regular_file(source, source_fd, before):
                 raise SourceError(f"input file changed before it could be copied: {source}")
             destination_fd = os.open(destination, destination_flags, mode)
             try:
@@ -482,13 +508,7 @@ def _copy_regular_file(source: Path, destination: Path) -> tuple[str, int]:
                 os.fchmod(destination_fd, mode)
             finally:
                 os.close(destination_fd)
-            after = os.fstat(source_fd)
-            if (
-                after.st_dev != before.st_dev
-                or after.st_ino != before.st_ino
-                or after.st_size != before.st_size
-                or after.st_mtime_ns != before.st_mtime_ns
-            ):
+            if not _same_regular_file(source, source_fd, before):
                 raise SourceError(f"input file changed while it was copied: {source}")
         finally:
             os.close(source_fd)
@@ -529,24 +549,24 @@ def _copy_regular_tree(source: Path, destination: Path) -> dict:
             destination_path = destination_dir / entry.name
             child_relative = relative / entry.name
             try:
-                if entry.is_symlink():
-                    raise SourceError(f"input symlink is forbidden: {source_path}")
-                metadata = entry.stat(follow_symlinks=False)
+                metadata = _tree_entry_stat(source_path, "input")
                 identity = (metadata.st_dev, metadata.st_ino)
                 if identity in identities:
                     raise SourceError(
                         f"input filesystem identity is exposed more than once: {source_path}"
                     )
                 identities.add(identity)
-                if entry.is_dir(follow_symlinks=False):
+                if stat.S_ISDIR(metadata.st_mode):
                     destination_path.mkdir(mode=0o700)
                     directory_count += 1
                     receipt_digest.update(
                         b"D\0" + child_relative.as_posix().encode("utf-8") + b"\0"
                     )
                     visit(source_path, destination_path, child_relative)
-                elif entry.is_file(follow_symlinks=False):
-                    file_sha256, size = _copy_regular_file(source_path, destination_path)
+                elif stat.S_ISREG(metadata.st_mode):
+                    file_sha256, size = _copy_regular_file(
+                        source_path, destination_path, expected=metadata
+                    )
                     file_count += 1
                     total_bytes += size
                     receipt_digest.update(
@@ -664,19 +684,14 @@ def _stat_tree_digest(root: Path) -> str:
             raise SourceError(f"cannot enumerate input state {directory}: {error}") from error
         for entry in entries:
             path = Path(entry.path)
-            if entry.is_symlink():
-                raise SourceError(f"input symlink is forbidden: {path}")
-            try:
-                metadata = entry.stat(follow_symlinks=False)
-            except OSError as error:
-                raise SourceError(f"cannot inspect input state {path}: {error}") from error
+            metadata = _tree_entry_stat(path, "input")
             identity = (metadata.st_dev, metadata.st_ino)
             if identity in identities:
                 raise SourceError(f"input hardlink alias is forbidden: {path}")
             identities.add(identity)
             child = relative / entry.name
-            kind = b"D" if entry.is_dir(follow_symlinks=False) else b"F"
-            if kind == b"F" and not entry.is_file(follow_symlinks=False):
+            kind = b"D" if stat.S_ISDIR(metadata.st_mode) else b"F"
+            if kind == b"F" and not stat.S_ISREG(metadata.st_mode):
                 raise SourceError(f"special input entry is forbidden: {path}")
             record = (
                 kind
@@ -1037,20 +1052,15 @@ def _snapshot_tree(root: Path) -> dict:
             empty_directories.append(directory.relative_to(root).as_posix())
         for entry in entries:
             path = Path(entry.path)
-            if entry.is_symlink():
-                raise SourceError(f"source snapshot symlink is forbidden: {path}")
-            try:
-                metadata = entry.stat(follow_symlinks=False)
-            except OSError as error:
-                raise SourceError(f"cannot inspect source snapshot {path}: {error}") from error
+            metadata = _tree_entry_stat(path, "source snapshot")
             identity = (metadata.st_dev, metadata.st_ino)
             if identity in identities:
                 raise SourceError(f"source snapshot hardlink alias is forbidden: {path}")
             identities.add(identity)
-            if entry.is_dir(follow_symlinks=False):
+            if stat.S_ISDIR(metadata.st_mode):
                 visit(path)
-            elif entry.is_file(follow_symlinks=False):
-                files[path.relative_to(root).as_posix()] = _hash_file(path)
+            elif stat.S_ISREG(metadata.st_mode):
+                files[path.relative_to(root).as_posix()] = _hash_file(path, expected=metadata)
             else:
                 raise SourceError(f"source snapshot special entry is forbidden: {path}")
 

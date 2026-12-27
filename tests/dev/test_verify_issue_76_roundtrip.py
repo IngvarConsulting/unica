@@ -489,6 +489,63 @@ class Issue76RoundTripTests(unittest.TestCase):
 
         self.assertEqual(payload, b"binary-payload")
 
+    def test_tree_snapshot_and_state_distinguish_regular_files(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "data").mkdir()
+            (root / "one").write_bytes(b"first")
+            (root / "data/two").write_bytes(b"other")
+            before = verifier._stat_tree_digest(root)
+            self.assertEqual(
+                verifier._snapshot_tree(root)["files"],
+                {"one": sha256(b"first"), "data/two": sha256(b"other")},
+            )
+            self.assertEqual(verifier._stat_tree_digest(root), before)
+
+    def test_tree_operations_reject_an_external_hardlink(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "input"
+            root.mkdir()
+            outside = root.parent / "outside"
+            outside.write_bytes(b"original")
+            os.link(outside, root / "linked")
+            with self.assertRaisesRegex(verifier.SourceError, "hardlink"):
+                verifier._stat_tree_digest(root)
+            with self.assertRaisesRegex(verifier.SourceError, "hardlink"):
+                verifier._snapshot_tree(root)
+            with self.assertRaisesRegex(verifier.SourceError, "hardlink"):
+                verifier._copy_regular_tree(root, root.parent / "copy")
+
+    def test_snapshot_and_copy_reject_replacement_after_inspection(self):
+        verifier = load_verifier()
+        for operation in ("snapshot", "copy"):
+            with self.subTest(operation=operation), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp) / "input"
+                root.mkdir()
+                target = root / "file"
+                target.write_bytes(b"first")
+                other = root.parent / "other"
+                other.write_bytes(b"other")
+                before = target.stat()
+                os.utime(other, ns=(before.st_atime_ns, before.st_mtime_ns))
+                original_lstat = Path.lstat
+
+                def replace_after_stat(path):
+                    metadata = original_lstat(path)
+                    if path == target and other.exists():
+                        other.replace(target)
+                    return metadata
+
+                with mock.patch.object(Path, "lstat", replace_after_stat):
+                    with self.assertRaisesRegex(verifier.SourceError, "changed"):
+                        if operation == "snapshot":
+                            verifier._snapshot_tree(root)
+                        else:
+                            verifier._copy_regular_tree(root, root.parent / "copy")
+                self.assertEqual(target.read_bytes(), b"other")
+
     def test_input_state_digest_includes_root_directory_metadata(self):
         verifier = load_verifier()
         with tempfile.TemporaryDirectory() as tmp:

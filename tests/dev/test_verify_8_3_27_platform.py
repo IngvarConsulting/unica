@@ -664,6 +664,37 @@ class PlatformAliasedModuleTests(unittest.TestCase):
 
 
 class SemanticDirectoryTests(unittest.TestCase):
+    def test_corpus_snapshot_distinguishes_two_regular_files(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "one.xml").write_bytes(b"<a/>")
+            (root / "two.xml").write_bytes(b"<b/>")
+            expected = {"one.xml": sha256(b"<a/>"), "two.xml": sha256(b"<b/>")}
+            self.assertEqual(verifier.snapshot_regular_tree(root)["files"], expected)
+            self.assertEqual(verifier._snapshot_xml_hashes(root), expected)
+
+    def test_corpus_snapshot_rejects_replacement_before_open(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "corpus"
+            root.mkdir()
+            target = write(root / "file.xml", "<a/>")
+            replacement = write(root.parent / "other.xml", "<b/>")
+            before = target.stat()
+            os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
+            real_open = os.open
+
+            def replace_before_open(path, *args, **kwargs):
+                if Path(path) == target:
+                    replacement.replace(target)
+                return real_open(path, *args, **kwargs)
+
+            with mock.patch.object(os, "open", replace_before_open):
+                with self.assertRaisesRegex(verifier.SourceError, "changed before capture"):
+                    verifier.snapshot_regular_tree(root)
+            self.assertEqual(target.read_bytes(), b"<b/>")
+
     def test_xdto_package_is_captured_as_xml_despite_its_bin_extension(self):
         """The package grammar names `XDTOPackages/<Name>/Ext/Package.bin` as text XML with
         root `{http://v8.1c.ru/8.1/xdto}package`. Classifying sources by suffix
