@@ -39,15 +39,21 @@ pub(super) struct CallGraphSummary {
 }
 
 impl CallGraphSummary {
-    /// Есть ли в запрошенном направлении сосед, которого анализатор называет
-    /// файлом: только ему нужна раскладка, чтобы получить адрес. Направление
-    /// спрашивается именно потому, что страница отвечает за своё: сосед другого
-    /// направления не повод строить раскладку и не повод отказать этой странице.
-    pub(super) fn names_a_peer_by_file(&self, direction: CallGraphDirection) -> bool {
+    /// Для перевода в адрес нужны только файлы запрошенного направления.
+    pub(super) fn peer_files(
+        &self,
+        direction: CallGraphDirection,
+    ) -> impl Iterator<Item = String> + '_ {
         self.result(direction)
             .edges
             .iter()
-            .any(|edge| edge.id.starts_with("method/file/"))
+            .filter(|edge| edge.id.starts_with("method/file/"))
+            .filter_map(
+                |edge| match CallGraphIdentity::parse_analyzer_id(&edge.id) {
+                    Ok(CallGraphIdentity::File { path, .. }) => Some(path),
+                    _ => None,
+                },
+            )
     }
 
     pub(super) fn result(&self, direction: CallGraphDirection) -> &CallGraphResult {
@@ -101,31 +107,31 @@ pub(super) enum CompleteBranchError<E> {
 /// The initial 50-neighbour answer only sizes the request; a capped answer is
 /// never returned to the pager. `fetch` runs only when another provider read is
 /// necessary and its exact limit is derived from the provider's own total.
-pub(super) fn complete_branch<D, E>(
-    initial: (CallGraphSummary, Option<D>),
+pub(super) fn complete_branch<E>(
+    initial: CallGraphSummary,
     direction: CallGraphDirection,
-    fetch: impl FnOnce(usize) -> Result<(CallGraphSummary, Option<D>), E>,
-) -> Result<(CallGraphSummary, Option<D>), CompleteBranchError<E>> {
-    let limit = required_full_branch_limit(&initial.0, direction)
+    fetch: impl FnOnce(usize) -> Result<CallGraphSummary, E>,
+) -> Result<CallGraphSummary, CompleteBranchError<E>> {
+    let limit = required_full_branch_limit(&initial, direction)
         .map_err(CompleteBranchError::CountTooLarge)?;
     let Some(limit) = limit else {
         return Ok(initial);
     };
-    let (full, full_directory) = fetch(limit).map_err(CompleteBranchError::Fetch)?;
-    let first_result = initial.0.result(direction);
+    let full = fetch(limit).map_err(CompleteBranchError::Fetch)?;
+    let first_result = initial.result(direction);
     let full_result = full.result(direction);
     if full_result.state != CallGraphState::Ready {
         // Reindexing or provider loss is a named state, not a malformed
         // complete answer. Publish that state without any truncated edges or cursor.
-        return Ok((full, full_directory.or(initial.1)));
+        return Ok(full);
     }
     if first_result.revision != full_result.revision || first_result.total != full_result.total {
         return Err(CompleteBranchError::Changed);
     }
-    if !full_branch_matches(&initial.0, &full, direction) {
+    if !full_branch_matches(&initial, &full, direction) {
         return Err(CompleteBranchError::Incomplete);
     }
-    Ok((full, full_directory.or(initial.1)))
+    Ok(full)
 }
 
 /// Назвать у узла метода ветви `Caller` и `Callee`, не спрашивая анализатор.
@@ -562,14 +568,10 @@ mod tests {
             )
         }));
         let mut requested = Vec::new();
-        let (accepted, _): (CallGraphSummary, Option<()>) = complete_branch(
-            (first.clone(), None),
-            CallGraphDirection::Callers,
-            |limit| {
-                requested.push(limit);
-                Ok::<_, ()>((full.clone(), None))
-            },
-        )
+        let accepted = complete_branch(first.clone(), CallGraphDirection::Callers, |limit| {
+            requested.push(limit);
+            Ok::<_, ()>(full.clone())
+        })
         .unwrap();
         assert_eq!(requested, [73]);
         let at = address("main:CommonModule.Модуль.Method.Проба.Caller");
@@ -580,23 +582,23 @@ mod tests {
             "main:CommonModule.Модуль.Method.Метод72"
         );
 
-        let mut changed = full.clone();
-        changed.callers.revision = Some(2);
-        assert!(matches!(
-            complete_branch(
-                (first.clone(), None::<()>),
-                CallGraphDirection::Callers,
-                |_| Ok::<_, ()>((changed, None))
-            ),
-            Err(CompleteBranchError::Changed)
-        ));
+        let mut revised = full.clone();
+        revised.callers.revision = Some(2);
+        let mut recounted = full.clone();
+        recounted.callers.total = Some(74);
+        for changed in [revised, recounted] {
+            assert!(matches!(
+                complete_branch(first.clone(), CallGraphDirection::Callers, |_| {
+                    Ok::<_, ()>(changed)
+                }),
+                Err(CompleteBranchError::Changed)
+            ));
+        }
         full.callers.complete = false;
         assert!(matches!(
-            complete_branch(
-                (first.clone(), None::<()>),
-                CallGraphDirection::Callers,
-                |_| { Ok::<_, ()>((full, None)) }
-            ),
+            complete_branch(first.clone(), CallGraphDirection::Callers, |_| {
+                Ok::<_, ()>(full)
+            }),
             Err(CompleteBranchError::Incomplete)
         ));
 
@@ -609,11 +611,10 @@ mod tests {
             stale: None,
             complete: false,
         };
-        let (not_ready, _): (CallGraphSummary, Option<()>) =
-            complete_branch((first, None), CallGraphDirection::Callers, |_| {
-                Ok::<_, ()>((unavailable, None))
-            })
-            .unwrap();
+        let not_ready = complete_branch(first, CallGraphDirection::Callers, |_| {
+            Ok::<_, ()>(unavailable)
+        })
+        .unwrap();
         assert_eq!(not_ready.callers.state, CallGraphState::Unavailable);
         assert!(not_ready.callers.edges.is_empty());
         let not_ready_answer = unready_branch_result(&at, CallGraphDirection::Callers, &not_ready);
@@ -640,20 +641,17 @@ mod tests {
 
         let mut indexing = not_ready;
         indexing.callers.state = CallGraphState::Indexing;
-        let (still_indexing, _): (CallGraphSummary, Option<()>) = complete_branch(
-            (
-                CallGraphSummary {
-                    callers: CallGraphResult {
-                        complete: false,
-                        ..ready(73, Vec::new())
-                    },
-                    callees: ready(0, Vec::new()),
-                    reason: None,
+        let still_indexing = complete_branch(
+            CallGraphSummary {
+                callers: CallGraphResult {
+                    complete: false,
+                    ..ready(73, Vec::new())
                 },
-                None,
-            ),
+                callees: ready(0, Vec::new()),
+                reason: None,
+            },
             CallGraphDirection::Callers,
-            |_| Ok::<_, ()>((indexing, None)),
+            |_| Ok::<_, ()>(indexing),
         )
         .unwrap();
         assert_eq!(still_indexing.callers.state, CallGraphState::Indexing);
@@ -873,8 +871,13 @@ mod tests {
             reason: None,
         };
 
-        assert!(!summary.names_a_peer_by_file(CallGraphDirection::Callers));
-        assert!(summary.names_a_peer_by_file(CallGraphDirection::Callees));
+        assert_eq!(summary.peer_files(CallGraphDirection::Callers).next(), None);
+        assert_eq!(
+            summary
+                .peer_files(CallGraphDirection::Callees)
+                .collect::<Vec<_>>(),
+            ["Catalogs/Валюты/Forms/Форма/Ext/Form/Module.bsl"]
+        );
     }
 
     /// Адрес, не называющий ветвь графа, направления не даёт.

@@ -217,6 +217,23 @@ impl<'a> LogicalViewReadAuthority<'a> {
         )
     }
 
+    /// Проверить регистрацию модуля и наличие его файла без чтения текста BSL.
+    pub fn registered_module_path(
+        &self,
+        module: &QualifiedAddress,
+        requested_path: Option<&str>,
+    ) -> Result<String, ViewError> {
+        let (admitted, _) = self.local_module(module)?;
+        let path = self.existing_export_path(module, requested_path)?;
+        if self.exact_revision()? != admitted.revision {
+            return Err(ViewError::new(
+                RefusalCode::StaleCursor,
+                "source revision changed during module lookup",
+            ));
+        }
+        Ok(path)
+    }
+
     /// The saved text of a module, read by the same projection as `view`.
     pub fn module_text(&self, module: &QualifiedAddress) -> Result<String, ViewError> {
         self.with_module_projection(module, |_, projections| {
@@ -236,9 +253,10 @@ impl<'a> LogicalViewReadAuthority<'a> {
         Self::over_artifacts(cancellation, read, profile, deadline).editor_module_text(module)
     }
 
-    /// Reads the admitted module's BSL, including the session buffer when present.
-    /// Compilation properties are only needed by the semantic projection.
-    pub fn editor_module_text(&self, module: &QualifiedAddress) -> Result<String, ViewError> {
+    fn local_module(
+        &self,
+        module: &QualifiedAddress,
+    ) -> Result<(ViewSourceSnapshot, ModuleCapability), ViewError> {
         self.read_checkpoint()?;
         let admitted = self.snapshot(module)?;
         let capability = self.profile.module_capability(module).ok_or_else(|| {
@@ -257,6 +275,13 @@ impl<'a> LogicalViewReadAuthority<'a> {
             ));
         }
 
+        Ok((admitted, capability))
+    }
+
+    /// Reads the admitted module's BSL, including the session buffer when present.
+    /// Compilation properties are only needed by the semantic projection.
+    pub fn editor_module_text(&self, module: &QualifiedAddress) -> Result<String, ViewError> {
+        let (admitted, capability) = self.local_module(module)?;
         let target = module_source_address(module, capability)?;
         let text = self.read.module_source(&target)?;
         self.read_checkpoint()?;

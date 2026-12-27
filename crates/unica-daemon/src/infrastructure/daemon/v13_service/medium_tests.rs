@@ -1009,6 +1009,221 @@ fn invoke_exact_read_with_service(
         .unwrap()
 }
 
+mod file_call_graph {
+    use super::super::CanonicalV13ReadService;
+    use super::*;
+    use crate::infrastructure::application_ports::CODE_INTELLIGENCE_PROVIDER_OVERRIDE;
+    use unica_code_intelligence::model::{
+        CallEdgeProvenance, CallGraphDirection, CallGraphEdge, CallGraphResult, CallGraphState,
+        CodeIntelligenceReadData, CodeIntelligenceReadRequest, ProviderReadOutcome,
+    };
+    use unica_execution::invocation_store::ToolIdentity;
+
+    const FORM: &str = "method/file/Catalogs/Items/Forms/Main/Ext/Form/Module.bsl::Ping";
+    const COMMAND: &str = "method/file/Catalogs/Items/Commands/Show/Ext/CommandModule.bsl::Run";
+    const COMMON: &str = "method/common/Probe/Ping";
+    const FORM_AT: &str = "main:Catalog.Items.Form.Main.Module.Form.Method.Ping";
+    const COMMAND_AT: &str = "main:Catalog.Items.Command.Show.Module.Command.Method.Run";
+    const COMMON_AT: &str = "main:CommonModule.Probe.Method.Ping";
+
+    struct Graph;
+
+    impl CodeIntelligenceProvider for Graph {
+        fn identity(&self) -> ProviderIdentity {
+            ProviderIdentity::new(ProviderRole::Symbol, "file-call-graph")
+        }
+
+        fn capabilities(&self) -> &[ProviderCapability] {
+            &[ProviderCapability::CallGraph]
+        }
+
+        fn search(
+            &self,
+            _: &SearchRequest,
+            _: &CodeIntelligenceContext,
+            _: ProviderDeadline,
+            _: &CancellationToken,
+        ) -> ProviderSearchSection {
+            unreachable!()
+        }
+
+        fn read(
+            &self,
+            request: &CodeIntelligenceReadRequest,
+            _: &CodeIntelligenceContext,
+            _: ProviderDeadline,
+            _: &CancellationToken,
+        ) -> Result<ProviderReadOutcome, String> {
+            let CodeIntelligenceReadRequest::CallGraph { id, direction, .. } = request else {
+                unreachable!()
+            };
+            let ids = match (id.as_str(), direction) {
+                (COMMON, CallGraphDirection::Callers) => vec![
+                    "method/object/Catalog/Items/Ping",
+                    FORM,
+                    COMMAND,
+                    "method/file/Catalogs/Items/Commands/Unknown/Ext/CommandModule.bsl::Run",
+                    "method/file/Catalogs/Items/Commands/Show /Ext/CommandModule.bsl::Wrong",
+                    "method/file/Catalogs/Items/Forms/main/Ext/Form/Module.bsl::WrongCase",
+                    "method/file/other/Catalogs/Items/Forms/Main/Ext/Form/Module.bsl::Foreign",
+                    "method/file/Catalogs/Items/Commands/Missing/Ext/CommandModule.bsl::Run",
+                ],
+                (FORM | COMMAND, CallGraphDirection::Callees) => vec![COMMON],
+                _ => Vec::new(),
+            };
+            Ok(ProviderReadOutcome {
+                provider: self.identity(),
+                ok: true,
+                summary: "graph".to_string(),
+                warnings: Vec::new(),
+                errors: Vec::new(),
+                artifacts: Vec::new(),
+                stdout: None,
+                stderr: None,
+                data: Some(CodeIntelligenceReadData::CallGraph(CallGraphResult {
+                    state: CallGraphState::Ready,
+                    total: Some(ids.len() as u64),
+                    edges: ids
+                        .into_iter()
+                        .map(|id| CallGraphEdge {
+                            id: id.to_string(),
+                            provenance: CallEdgeProvenance::Resolved,
+                        })
+                        .collect(),
+                    revision: Some(7),
+                    stale: Some(false),
+                    complete: true,
+                })),
+            })
+        }
+    }
+
+    fn with_graph(
+        service: CanonicalV13ReadService,
+        check: impl FnOnce(&dyn Fn(serde_json::Value) -> super::super::DomainResult),
+    ) {
+        let workspace = resolve_exact_workspace();
+        let source = workspace.path().join("src/Catalogs");
+        let catalog = source.join("Items.xml");
+        let xml = std::fs::read_to_string(&catalog).unwrap();
+        std::fs::write(&catalog, xml.replace("<Form>Main</Form>", concat!(
+            "<Form>Main</Form>",
+            r#"<Command uuid="f3317000-0000-4000-8000-000000000006"><Properties><Name>Show</Name></Properties></Command>"#,
+            r#"<Command uuid="f3317000-0000-4000-8000-000000000007"><Properties><Name>Missing</Name></Properties></Command>"#
+        ))).unwrap();
+        // У Unknown есть только файл, у Missing только регистрация.
+        for command in ["Show", "Unknown"] {
+            let dir = source.join(format!("Items/Commands/{command}/Ext"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("CommandModule.bsl"),
+                "Procedure Run()\n    Probe.Ping();\nEndProcedure\n",
+            )
+            .unwrap();
+        }
+        let service = Arc::new(service);
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                CODE_INTELLIGENCE_PROVIDER_OVERRIDE.set(None);
+            }
+        }
+        let _reset = Reset;
+        CODE_INTELLIGENCE_PROVIDER_OVERRIDE.set(Some(vec![Arc::new(Graph)]));
+        check(&|args| {
+            invoke_exact_read_with_service(
+                workspace.path(),
+                ToolIdentity::View,
+                args,
+                Arc::clone(&service),
+            )
+        });
+    }
+
+    /// rule: INV.SOURCE.CALL-GRAPH-STATE-IS-NAMED
+    /// rule: INV.SOURCE.RESOLVED-RESOURCE-IDENTITY
+    #[test]
+    fn caller_pages_resolve_only_registered_peers_without_a_directory() {
+        // Даже первый объект не помещается в полный справочник.
+        with_graph(
+            CanonicalV13ReadService::with_directory_fact_limit_for_test(1),
+            |view| {
+                let at = format!("{COMMON_AT}.Caller");
+                for limit in [1, 50] {
+                    let mut args = json!({"at": at, "limit": limit});
+                    let mut addresses = Vec::new();
+                    for _ in 0..3 {
+                        let result = view(args.clone());
+                        assert!(result.ok, "{result:?}");
+                        let page = result.data.unwrap();
+                        assert_eq!(page["props"]["callGraph"], "ready");
+                        assert_eq!(page["props"]["graphRevision"], 7);
+                        assert_eq!(page["props"]["total"], 8);
+                        assert_eq!(page["limits"][0]["kind"], "unaddressablePeer");
+                        assert_eq!(page["limits"][0]["count"], 5);
+                        assert!(!page.to_string().contains("Module.bsl"));
+                        assert_eq!(
+                            page["items"].as_array().unwrap().len(),
+                            if limit == 1 { 1 } else { 3 }
+                        );
+                        for item in page["items"].as_array().unwrap() {
+                            assert_eq!(item["provenance"], "resolved");
+                            addresses.push(item["at"].as_str().unwrap().to_string());
+                        }
+                        let Some(cursor) = result.cursor else { break };
+                        assert!(addresses.len() < 3);
+                        args["cursor"] = json!(cursor);
+                    }
+                    assert_eq!(
+                        addresses,
+                        [
+                            "main:Catalog.Items.Module.Object.Method.Ping",
+                            FORM_AT,
+                            COMMAND_AT
+                        ]
+                    );
+                }
+            },
+        );
+    }
+
+    /// rule: INV.SOURCE.CALL-GRAPH-STATE-IS-NAMED
+    #[test]
+    fn unreadable_peer_descriptor_only_limits_that_peer() {
+        let service = CanonicalV13ReadService::with_name_read_fault_for_test(
+            "Catalogs/Items/Forms/Main.xml",
+            std::io::ErrorKind::Other,
+        );
+        with_graph(service, |view| {
+            let result = view(json!({"at": format!("{COMMON_AT}.Caller")}));
+            assert!(result.ok, "{result:?}");
+            let page = result.data.unwrap();
+            assert_eq!(page["props"]["total"], 8);
+            assert_eq!(page["limits"][0]["kind"], "unaddressablePeer");
+            assert_eq!(page["limits"][0]["count"], 6);
+            assert_eq!(page["items"].as_array().unwrap().len(), 2);
+            assert_eq!(page["items"][1]["at"], COMMAND_AT);
+        });
+    }
+
+    /// rule: INV.SOURCE.CALL-GRAPH-STATE-IS-NAMED
+    #[test]
+    fn callee_uses_the_owning_form_or_command_file_without_a_directory() {
+        with_graph(
+            CanonicalV13ReadService::with_directory_fact_limit_for_test(1),
+            |view| {
+                for method in [FORM_AT, COMMAND_AT] {
+                    let result = view(json!({"at": format!("{method}.Callee")}));
+                    assert!(result.ok, "{result:?}");
+                    let page = result.data.unwrap();
+                    assert_eq!(page["props"]["total"], 1);
+                    assert_eq!(page["items"][0]["at"], COMMON_AT);
+                }
+            },
+        );
+    }
+}
+
 /// rule: INV.WIRE.RESOLVED-SOURCE-LOCATION
 #[test]
 fn resolve_exact_bsl_nodes_across_module_roles() {

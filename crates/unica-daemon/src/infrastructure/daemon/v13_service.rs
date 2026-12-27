@@ -957,34 +957,6 @@ fn resolve_result(resolved: ResolvedSource) -> DomainResult {
     result
 }
 
-/// Владелец модуля, который размещает раскладка. Граф вызовов по нему
-/// находит файл BSL метода: метод, область и тело лежат внутри этого файла.
-fn owning_metadata_address(address: &QualifiedAddress) -> String {
-    let segments = address.segments();
-    let owned = segments
-        .iter()
-        .position(|segment| {
-            matches!(
-                segment.kind(),
-                NodeKind::Module | NodeKind::Method | NodeKind::Region | NodeKind::Body
-            )
-        })
-        .unwrap_or(segments.len());
-    let mut owner = String::from(address.source_set());
-    owner.push(':');
-    for (index, segment) in segments.iter().take(owned.max(1)).enumerate() {
-        if index > 0 {
-            owner.push('.');
-        }
-        owner.push_str(segment.kind().as_str());
-        if let Some(name) = segment.name() {
-            owner.push('.');
-            owner.push_str(name);
-        }
-    }
-    owner
-}
-
 // Every family section of plan details that an apply answer may carry.
 use crate::infrastructure::native_operations::apply_families::PLAN_DETAIL_KEYS;
 
