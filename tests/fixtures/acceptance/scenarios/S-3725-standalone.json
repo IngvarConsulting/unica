@@ -1,0 +1,419 @@
+{
+  "id": "S-3725-standalone",
+  "issue": 3725,
+  "area": "Автономный сервер",
+  "task": "Запустить тестовую базу на Mac, получить адрес веб-клиента, повторно подключиться к тому же серверу, перезапустить и остановить его",
+  "workspace": "tests/fixtures/acceptance/workspace-xdto-rename",
+  "profile": "research-standalone",
+  "driver": "native-macos-standalone",
+  "wire": [
+    {
+      "tool": "unica.run",
+      "args": {},
+      "expect": [
+        "ok"
+      ],
+      "captures": {
+        "project": {
+          "file": "v8project.yaml",
+          "kind": "sha256"
+        },
+        "local": {
+          "file": "v8project.local.yaml",
+          "kind": "sha256"
+        },
+        "source": {
+          "file": "src/Configuration.xml",
+          "kind": "sha256"
+        },
+        "base": {
+          "file": "ib/1Cv8.1CD",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.run",
+      "args": {
+        "op": "standalone.status"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/action",
+          "eq": "reported"
+        },
+        {
+          "pointer": "/data/state",
+          "eq": "not_running"
+        },
+        {
+          "pointer": "/data/ready",
+          "eq": false
+        },
+        {
+          "pointer": "/data/httpReady",
+          "eq": false
+        },
+        {
+          "pointer": "/data/pid",
+          "absent": true
+        },
+        {
+          "pointer": "/data/url",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.run",
+      "args": {
+        "op": "standalone.start",
+        "args": {
+          "debug": false
+        },
+        "dryRun": true
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/action",
+          "eq": "planned"
+        },
+        {
+          "pointer": "/data/state",
+          "eq": "not_running"
+        },
+        {
+          "pointer": "/data/ready",
+          "eq": false
+        },
+        {
+          "pointer": "/data/httpReady",
+          "eq": false
+        },
+        {
+          "pointer": "/data/pid",
+          "absent": true
+        },
+        {
+          "pointer": "/data/url",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.run",
+      "args": {
+        "op": "standalone.status"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/action",
+          "eq": "reported"
+        },
+        {
+          "pointer": "/data/state",
+          "eq": "not_running"
+        },
+        {
+          "pointer": "/data/ready",
+          "eq": false
+        },
+        {
+          "pointer": "/data/httpReady",
+          "eq": false
+        },
+        {
+          "pointer": "/data/pid",
+          "absent": true
+        },
+        {
+          "pointer": "/data/url",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.project"
+        },
+        {
+          "path": "v8project.local.yaml",
+          "kind": "sha256",
+          "eq": "$capture.local"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.source"
+        },
+        {
+          "path": "ib/1Cv8.1CD",
+          "kind": "sha256",
+          "eq": "$capture.base"
+        }
+      ]
+    },
+    {
+      "tool": "unica.run",
+      "args": {
+        "op": "standalone.start",
+        "args": {
+          "debug": false
+        },
+        "dryRun": false
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/action",
+          "eq": "started"
+        },
+        {
+          "pointer": "/data/state",
+          "eq": "started_by_this_copy"
+        },
+        {
+          "pointer": "/data/infobase",
+          "eq": "origin"
+        },
+        {
+          "pointer": "/data/ready",
+          "eq": true
+        },
+        {
+          "pointer": "/data/httpReady",
+          "eq": true
+        },
+        {
+          "pointer": "/data/debugUrl",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "firstPid": {
+          "pointer": "/data/pid"
+        },
+        "firstUrl": {
+          "pointer": "/data/url"
+        }
+      }
+    },
+    {
+      "tool": "unica.run",
+      "args": {
+        "op": "standalone.start",
+        "args": {
+          "debug": false
+        },
+        "dryRun": false
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/action",
+          "eq": "already_running"
+        },
+        {
+          "pointer": "/data/pid",
+          "eq": "$capture.firstPid"
+        },
+        {
+          "pointer": "/data/url",
+          "eq": "$capture.firstUrl"
+        },
+        {
+          "pointer": "/data/httpReady",
+          "eq": true
+        },
+        {
+          "pointer": "/data/debugUrl",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.run",
+      "args": {
+        "op": "standalone.restart",
+        "args": {
+          "debug": false
+        },
+        "dryRun": false
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/action",
+          "eq": "started"
+        },
+        {
+          "pointer": "/data/state",
+          "eq": "started_by_this_copy"
+        },
+        {
+          "pointer": "/data/infobase",
+          "eq": "origin"
+        },
+        {
+          "pointer": "/data/ready",
+          "eq": true
+        },
+        {
+          "pointer": "/data/httpReady",
+          "eq": true
+        },
+        {
+          "pointer": "/data/stoppedPid",
+          "eq": "$capture.firstPid"
+        },
+        {
+          "pointer": "/data/debugUrl",
+          "absent": true
+        },
+        {
+          "pointer": "/data/pid",
+          "notEq": "$capture.firstPid"
+        }
+      ],
+      "captures": {
+        "newPid": {
+          "pointer": "/data/pid"
+        },
+        "newUrl": {
+          "pointer": "/data/url"
+        }
+      }
+    },
+    {
+      "tool": "unica.run",
+      "args": {
+        "op": "standalone.status"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/action",
+          "eq": "reported"
+        },
+        {
+          "pointer": "/data/pid",
+          "eq": "$capture.newPid"
+        },
+        {
+          "pointer": "/data/url",
+          "eq": "$capture.newUrl"
+        },
+        {
+          "pointer": "/data/httpReady",
+          "eq": true
+        },
+        {
+          "pointer": "/data/debugUrl",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.run",
+      "args": {
+        "op": "standalone.stop",
+        "dryRun": false
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/action",
+          "eq": "stopped"
+        },
+        {
+          "pointer": "/data/state",
+          "eq": "not_running"
+        },
+        {
+          "pointer": "/data/stoppedPid",
+          "eq": "$capture.newPid"
+        },
+        {
+          "pointer": "/data/pid",
+          "absent": true
+        },
+        {
+          "pointer": "/data/url",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.run",
+      "args": {
+        "op": "standalone.status"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/action",
+          "eq": "reported"
+        },
+        {
+          "pointer": "/data/state",
+          "eq": "not_running"
+        },
+        {
+          "pointer": "/data/ready",
+          "eq": false
+        },
+        {
+          "pointer": "/data/httpReady",
+          "eq": false
+        },
+        {
+          "pointer": "/data/pid",
+          "absent": true
+        },
+        {
+          "pointer": "/data/url",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.project"
+        },
+        {
+          "path": "v8project.local.yaml",
+          "kind": "sha256",
+          "eq": "$capture.local"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.source"
+        }
+      ]
+    }
+  ]
+}

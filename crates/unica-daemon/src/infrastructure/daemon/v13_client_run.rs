@@ -109,6 +109,7 @@ pub(super) enum PreparedTerminalRun {
     Client(PreparedClientRun),
     Web(super::v13_web_run::PreparedWebRun),
     DebugServer(super::v13_debug_server::PreparedDebugServer),
+    Standalone(super::v13_standalone::PreparedStandalone),
 }
 
 impl PreparedTerminalRun {
@@ -117,6 +118,7 @@ impl PreparedTerminalRun {
             Self::Client(run) => run.workspace_identity_hash(),
             Self::Web(run) => run.workspace_identity_hash(),
             Self::DebugServer(run) => run.workspace_identity_hash(),
+            Self::Standalone(run) => run.workspace_identity_hash(),
         }
     }
 
@@ -125,6 +127,7 @@ impl PreparedTerminalRun {
             Self::Client(run) => run.execute(cancellation),
             Self::Web(run) => run.execute(cancellation),
             Self::DebugServer(run) => run.execute(cancellation),
+            Self::Standalone(run) => run.execute(cancellation),
         }
     }
 }
@@ -160,6 +163,10 @@ pub(super) fn prepare(request: &InvocationRequest) -> Preparation {
         Some(operation @ (super::v13_debug_server::START | super::v13_debug_server::STOP)) => {
             super::v13_debug_server::PreparedDebugServer::parse(request, operation)
                 .map(PreparedTerminalRun::DebugServer)
+        }
+        Some(op) if super::v13_standalone::is_operation(op) => {
+            super::v13_standalone::PreparedStandalone::parse(request, op)
+                .map(PreparedTerminalRun::Standalone)
         }
         _ => return Preparation::NotApplicable,
     };

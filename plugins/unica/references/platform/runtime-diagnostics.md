@@ -33,6 +33,20 @@ evidence, not from a final exception message alone.
 - If the evidence fragment has no first error, state the missing evidence and
   request the preceding interval instead of guessing.
 
+## Managed standalone server
+
+Check the installed `unica.run {}` dictionary first. For a
+[managed file target](../use-cases/autonomous-server-debug.md), call
+`standalone.status` without `dryRun`. Check `state` and `pid` before using any address.
+A foreign process belongs to another owner. A stale record alone does not establish
+a live process. If there is a Task, recover its result by `taskId` before retrying.
+
+`ready` reports the direct gateway. The built-in web client can start later.
+If `httpReady` is false, read `diagnostic` and check status again. When true,
+use `url` with its exact port and path. A successful response from the web
+client still requires checking authentication and the loaded application.
+Keep credentials, tokens and raw command lines out of reports.
+
 ## Output Pattern
 
 1. Timeline with only key events.
