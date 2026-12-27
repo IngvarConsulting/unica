@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import re
+import signal
 import sys
 import stat
 import subprocess
@@ -17,6 +18,7 @@ from unittest import mock
 
 # Размер тестов модуля (scripts/ci/python_sizes.py).
 PR_SKIP = "дольше бюджета модуля уровня PR"
+MEDIUM = ("CommandRunnerTests.test_timeout_stops_the_process_group",)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -2264,7 +2266,14 @@ class CorpusAdapterTests(unittest.TestCase):
                 )
 
 
+requires_process_groups = unittest.skipUnless(
+    hasattr(os, "killpg") and hasattr(signal, "SIGKILL"),
+    "host capability unix-process-groups: requires os.killpg and signal.SIGKILL",
+)
+
+
 class CommandRunnerTests(unittest.TestCase):
+    @requires_process_groups
     def test_timeout_cleanup_refusal_stays_bounded_and_never_claims_termination(self):
         verifier = load_verifier()
         for denied_signal in (verifier.signal.SIGTERM, verifier.signal.SIGKILL):
@@ -2297,6 +2306,7 @@ class CommandRunnerTests(unittest.TestCase):
                 process.stdout.close.assert_called_once()
                 process.stderr.close.assert_called_once()
 
+    @requires_process_groups
     def test_cleanup_io_error_after_reaping_never_signals_the_released_group_again(self):
         verifier = load_verifier()
         process = mock.Mock(pid=987654321, returncode=None)
@@ -2340,7 +2350,7 @@ class CommandRunnerTests(unittest.TestCase):
             runner = verifier.CommandRunner(timeout_seconds=15, diagnostic_limit=32)
 
             record = runner.run(
-                [str(executable), str(root / "argument")],
+                [sys.executable, str(executable), str(root / "argument")],
                 cwd=root,
                 redactions=[(root, "$EVIDENCE")],
             )
@@ -2348,10 +2358,14 @@ class CommandRunnerTests(unittest.TestCase):
             self.assertEqual(record["exitCode"], 0)
             self.assertEqual(record["stdoutSha256"], sha256(b"x" * 200))
             self.assertEqual(record["stderrSha256"], sha256(b"warning"))
-            self.assertLessEqual(len(record["stdout"]), 32)
-            self.assertEqual(record["argv"][0], "$EVIDENCE/fake-command")
-            self.assertEqual(record["argv"][1], "$EVIDENCE/argument")
-            self.assertNotIn(str(root), json.dumps(record))
+            self.assertEqual(record["stdout"], "x" * 32)
+            self.assertEqual(record["stderr"], "warning")
+            evidence = Path("$EVIDENCE")
+            self.assertEqual(
+                record["argv"],
+                [sys.executable, str(evidence / "fake-command"), str(evidence / "argument")],
+            )
+            self.assertNotIn(json.dumps(str(root))[1:-1], json.dumps(record))
 
     def test_command_environment_does_not_repurpose_home(self):
         verifier = load_verifier()
@@ -2359,37 +2373,46 @@ class CommandRunnerTests(unittest.TestCase):
             root = Path(tmp)
             with mock.patch.dict(os.environ, {"HOME": "/trusted/original-home"}):
                 record = verifier.CommandRunner(timeout_seconds=15).run(
-                    ["/usr/bin/env"], cwd=root
+                    [
+                        sys.executable,
+                        "-c",
+                        'import json, os; print(json.dumps([os.environ["HOME"], os.environ["TMPDIR"]]))',
+                    ],
+                    cwd=root,
                 )
 
             self.assertEqual(record["exitCode"], 0)
-            environment = record["stdout"].splitlines()
-            self.assertIn("HOME=/trusted/original-home", environment)
-            self.assertNotIn(f"HOME={root}", environment)
-            self.assertIn(f"TMPDIR={root}", environment)
+            self.assertEqual(json.loads(record["stdout"]), ["/trusted/original-home", str(root)])
 
-    def test_nonzero_is_a_command_result_but_spawn_and_timeout_are_source_errors(self):
+    def test_nonzero_is_a_command_result_but_spawn_failure_is_a_source_error(self):
         verifier = load_verifier()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             failing = self.make_executable(root, "raise SystemExit(7)\n")
             runner = verifier.CommandRunner(timeout_seconds=15)
-            self.assertEqual(runner.run([str(failing)], cwd=root)["exitCode"], 7)
+            self.assertEqual(runner.run([sys.executable, str(failing)], cwd=root)["exitCode"], 7)
 
             with self.assertRaisesRegex(verifier.SourceError, "start command"):
                 runner.run([str(root / "missing")], cwd=root)
 
+    @requires_process_groups
+    def test_timeout_stops_the_process_group(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
             slow = self.make_executable(
                 root,
                 """
                 import subprocess, sys, time
-                subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+                child = "import time; from pathlib import Path; Path('child-started').touch(); time.sleep(30)"
+                subprocess.Popen([sys.executable, "-c", child])
                 time.sleep(30)
                 """,
             )
-            timeout_runner = verifier.CommandRunner(timeout_seconds=0.1)
+            timeout_runner = verifier.CommandRunner(timeout_seconds=5)
             with self.assertRaisesRegex(verifier.SourceError, "timed out.*process tree"):
-                timeout_runner.run([str(slow)], cwd=root)
+                timeout_runner.run([sys.executable, str(slow)], cwd=root)
+            self.assertTrue((root / "child-started").is_file())
 
     def test_argv_must_be_an_array_and_credential_options_are_forbidden(self):
         verifier = load_verifier()
@@ -2406,11 +2429,17 @@ class CommandRunnerTests(unittest.TestCase):
 
     def test_platform_version_must_equal_exact_8_3_27_build(self):
         verifier = load_verifier()
+
+        class PythonScriptRunner(verifier.CommandRunner):
+            def run(self, argv, **kwargs):
+                return super().run([sys.executable, *argv], **kwargs)
+
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            exact = self.make_executable(root, 'print("8.3.27.2074")\n', "exact")
-            wrong = self.make_executable(root, 'print("8.3.27.9999")\n', "wrong")
-            runner = verifier.CommandRunner(timeout_seconds=15)
+            probe = 'import sys\nif sys.argv[1:] != ["--version"]:\n    sys.exit(2)\n'
+            exact = self.make_executable(root, probe + 'print("8.3.27.2074")\n', "exact")
+            wrong = self.make_executable(root, probe + 'print("8.3.27.9999")\n', "wrong")
+            runner = PythonScriptRunner(timeout_seconds=15)
 
             version_record = verifier.verify_platform_version(
                 exact,
@@ -2419,13 +2448,15 @@ class CommandRunnerTests(unittest.TestCase):
                 expected_sha256=sha256(exact.read_bytes()),
             )
             self.assertEqual(version_record["version"], "8.3.27.2074")
-            with self.assertRaisesRegex(verifier.SourceError, "8.3.27.2074"):
+            self.assertEqual(version_record["command"]["argv"], [sys.executable, str(exact), "--version"])
+            with self.assertRaisesRegex(verifier.PlatformVersionError, "8.3.27.2074") as error:
                 verifier.verify_platform_version(
                     wrong,
                     runner,
                     root,
                     expected_sha256=sha256(wrong.read_bytes()),
                 )
+            self.assertEqual(error.exception.version, "8.3.27.9999")
 
     def test_platform_binary_hash_must_match_the_pinned_8_3_27_binary(self):
         verifier = load_verifier()
