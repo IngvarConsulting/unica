@@ -158,16 +158,7 @@ impl PreparedSourceExport {
                 ))
             }
         };
-        let extension = match args.get("extension") {
-            None => None,
-            Some(Value::String(value)) if valid_1c_identifier(value) => Some(value.clone()),
-            Some(_) => {
-                return Err(reject_fetch(
-                    RefusalCode::BadValue,
-                    "fetch extension must be a non-empty 1C identifier",
-                ))
-            }
-        };
+        let extension = parse_export_extension(FETCH, args)?;
         let context = discover_context(request).map_err(retag)?;
         Ok(Self {
             arguments: ExportArguments {

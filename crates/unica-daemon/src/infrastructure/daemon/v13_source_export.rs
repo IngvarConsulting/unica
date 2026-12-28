@@ -486,6 +486,23 @@ fn discover_context(request: &InvocationRequest) -> Result<WorkspaceContext, Dom
     })
 }
 
+fn parse_export_extension(
+    operation: &str,
+    args: &Map<String, Value>,
+) -> Result<Option<String>, DomainResult> {
+    match args.get("extension") {
+        None => Ok(None),
+        Some(Value::String(name)) if name.split('.').all(valid_1c_identifier) => {
+            Ok(Some(name.clone()))
+        }
+        Some(_) => Err(reject_at(
+            operation,
+            RefusalCode::BadValue,
+            format!("{operation} extension must be a 1C identifier or a dot-separated sequence of 1C identifiers"),
+        )),
+    }
+}
+
 fn parse_export_arguments(args: &Map<String, Value>) -> Result<ExportArguments, DomainResult> {
     const ACCEPTED: [&str; 3] = ["mode", "sourceSet", "extension"];
     if let Some(unknown) = args.keys().find(|key| !ACCEPTED.contains(&key.as_str())) {
@@ -514,16 +531,7 @@ fn parse_export_arguments(args: &Map<String, Value>) -> Result<ExportArguments, 
             ))
         }
     };
-    let extension = match args.get("extension") {
-        None => None,
-        Some(Value::String(value)) if valid_1c_identifier(value) => Some(value.clone()),
-        Some(_) => {
-            return Err(reject(
-                RefusalCode::BadValue,
-                "pull extension must be a non-empty 1C identifier",
-            ))
-        }
-    };
+    let extension = parse_export_extension(OPERATION, args)?;
     Ok(ExportArguments {
         mode,
         source_set,
@@ -2548,10 +2556,40 @@ mod medium_tests {
             .joined_args(0)
             .ends_with("--extension Sales --dry-run"));
     }
+    /// rule: INV.WIRE.SOURCE-EXPORT-TARGET-STAYS-INSIDE-THE-WORKSPACE
+    /// rule: INV.RUNTIME.FETCH-LEAVES-THE-WORKING-COPY
+    #[test]
+    fn source_exports_reject_malformed_extension_names() {
+        let root = workspace();
+        for op in ["fetch", "pull"] {
+            for name in ["", ".A", "A.", "A..B", "A.1B", "A/B", r"A\B"] {
+                let request = InvocationRequest::new(
+                    ToolIdentity::Run,
+                    json!({"op": op, "args": {"sourceSet": "Sales", "extension": name}, "dryRun": true}),
+                    root.path().display().to_string(),
+                    7000,
+                )
+                .unwrap();
+                let parsed = if op == "fetch" {
+                    PreparedSourceExport::parse_fetch(&request)
+                } else {
+                    PreparedSourceExport::parse(&request)
+                };
+                let error = parsed
+                    .err()
+                    .unwrap_or_else(|| panic!("{op} accepted {name:?}"));
+                assert_eq!(error.diagnostics[0]["code"], "bad_value", "{error:?}");
+            }
+        }
+    }
+
     #[test]
     fn preview_accepts_cyrillic_extension_source_set_from_public_run_request() {
-        for name in ["Доработки", "ДемонстрационноеРасширениеПримера1"]
-        {
+        for name in [
+            "Доработки",
+            "ДемонстрационноеРасширениеПримера1",
+            "Демо.Документ",
+        ] {
             let root = workspace();
             let config = root.path().join(CONFIG_NAME);
             let yaml = fs::read_to_string(&config).unwrap().replace("Sales", name);
@@ -2575,6 +2613,7 @@ mod medium_tests {
             let result = run(root.path(), &prepared, &runner);
             assert!(result.ok, "{result:?}");
             assert_eq!(result.data.as_ref().unwrap()["plan"]["sourceSet"], name);
+            assert_eq!(result.data.as_ref().unwrap()["plan"]["extension"], name);
             assert_eq!(result.data.as_ref().unwrap()["plan"]["target"], name);
             assert!(runner
                 .joined_args(0)

@@ -501,10 +501,15 @@ fn medium_fetch_names_the_stage_when_refusal_cleanup_fails() {
 /// rule: INV.RUNTIME.FETCH-LEAVES-THE-WORKING-COPY
 #[test]
 fn fetch_exports_the_named_extension_to_a_separate_snapshot() {
-    let name = "ДемонстрационноеРасширениеПримера1";
+    let long_name = "ДемонстрационноеРасширениеПримера1";
+    assert_eq!(long_name.len(), 67);
     let undeclared = "ДемонстрационноеРасширениеПримера2";
-    assert_eq!(name.len(), 67);
-    assert_eq!(undeclared.len(), name.len());
+    assert_eq!(undeclared.len(), long_name.len());
+    check_extension_snapshot(long_name, undeclared);
+    check_extension_snapshot("Демо.Документ", "Демо.Отсутствует");
+}
+
+fn check_extension_snapshot(name: &str, undeclared: &str) {
     let workspace = workspace();
     let root = workspace.path();
     let config_path = root.join(CONFIG_NAME);
