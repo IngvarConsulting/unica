@@ -2872,6 +2872,13 @@ class DcsSemanticRetentionTests(unittest.TestCase):
 
 
 class CheckpointExecutionTests(unittest.TestCase):
+    def fake_ibcmd_runner(self):
+        class PythonScriptRunner(load_verifier().CommandRunner):
+            def run(self, argv, **kwargs):
+                return super().run([sys.executable, *argv], **kwargs)
+
+        return PythonScriptRunner(timeout_seconds=15)
+
     def fake_ibcmd(self, root: Path, mode: str) -> Path:
         install = root / "platform-install"
         install.mkdir(parents=True, exist_ok=True)
@@ -3097,6 +3104,23 @@ class CheckpointExecutionTests(unittest.TestCase):
             "baseExpectedEmptyDirectoryPaths": expected_empty_directories(base),
         }
 
+    def test_fake_ibcmd_reports_platform_version(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "checkpoint with spaces"
+            ibcmd = self.fake_ibcmd(root, "pass")
+            result = verifier.verify_platform_version(
+                ibcmd,
+                self.fake_ibcmd_runner(),
+                root,
+                expected_sha256=sha256(ibcmd.read_bytes()),
+            )
+
+            self.assertEqual(result["version"], "8.3.27.2074")
+            self.assertEqual(
+                result["command"]["argv"], [sys.executable, str(ibcmd), "--version"]
+            )
+
     def test_pass_normalized_unstable_and_rejected_verdicts(self):
         verifier = load_verifier()
         expected = {
@@ -3112,7 +3136,7 @@ class CheckpointExecutionTests(unittest.TestCase):
                 write(source / "Configuration.xml", CONFIG_XML)
                 ibcmd = self.fake_ibcmd(root, mode)
                 evidence = root / "evidence"
-                runner = verifier.CommandRunner(timeout_seconds=15)
+                runner = self.fake_ibcmd_runner()
 
                 result = verifier.run_checkpoint(
                     self.checkpoint_item(source), ibcmd, runner, evidence, root
@@ -3137,7 +3161,7 @@ class CheckpointExecutionTests(unittest.TestCase):
             body.write_bytes((DcsSemanticRetentionTests.FIXTURE / "source.xml").read_bytes())
             result = verifier.run_checkpoint(
                 self.checkpoint_item(source), self.fake_ibcmd(root, "dcs-truncated"),
-                verifier.CommandRunner(timeout_seconds=15), root / "evidence", root,
+                self.fake_ibcmd_runner(), root / "evidence", root,
             )
             self.assertTrue(result["roundtripComparison"]["equal"], result)
             self.assertFalse(result["sourceComparison"]["equal"], result)
@@ -3174,7 +3198,7 @@ class CheckpointExecutionTests(unittest.TestCase):
                 result = verifier.run_checkpoint(
                     self.checkpoint_item(source),
                     self.fake_ibcmd(root, "dcs-defaults" + suffix),
-                    verifier.CommandRunner(timeout_seconds=15), root / "evidence", root,
+                    self.fake_ibcmd_runner(), root / "evidence", root,
                 )
                 self.assertTrue(result["dcsSemanticRetention"]["preserved"], result)
                 self.assertTrue(result["roundtripComparison"]["equal"], result)
@@ -3204,7 +3228,7 @@ class CheckpointExecutionTests(unittest.TestCase):
                 result = verifier.run_checkpoint(
                     self.checkpoint_item(source),
                     self.fake_ibcmd(root, mode),
-                    verifier.CommandRunner(timeout_seconds=15),
+                    self.fake_ibcmd_runner(),
                     root / "evidence",
                     root,
                 )
@@ -3233,7 +3257,7 @@ class CheckpointExecutionTests(unittest.TestCase):
             result = verifier.run_checkpoint(
                 self.checkpoint_item(source),
                 self.fake_ibcmd(root, "directory-normalized-remove"),
-                verifier.CommandRunner(timeout_seconds=15),
+                self.fake_ibcmd_runner(),
                 root / "evidence",
                 root,
             )
@@ -3262,7 +3286,7 @@ class CheckpointExecutionTests(unittest.TestCase):
                 verifier.run_checkpoint(
                     item,
                     self.fake_ibcmd(root, "pass"),
-                    verifier.CommandRunner(timeout_seconds=15),
+                    self.fake_ibcmd_runner(),
                     root / "evidence",
                     root,
                 )
@@ -3290,7 +3314,7 @@ class CheckpointExecutionTests(unittest.TestCase):
                     verifier.run_checkpoint(
                         item,
                         self.fake_ibcmd(root, "pass"),
-                        verifier.CommandRunner(timeout_seconds=15),
+                        self.fake_ibcmd_runner(),
                         root / "evidence",
                         root,
                     )
@@ -3310,7 +3334,7 @@ class CheckpointExecutionTests(unittest.TestCase):
                 verifier.run_checkpoint(
                     self.checkpoint_item(source),
                     self.fake_ibcmd(root, "mutate-round1-input"),
-                    verifier.CommandRunner(timeout_seconds=15),
+                    self.fake_ibcmd_runner(),
                     root / "evidence",
                     root,
                 )
@@ -3355,7 +3379,7 @@ class CheckpointExecutionTests(unittest.TestCase):
                 verifier.run_checkpoint(
                     self.checkpoint_item(source),
                     self.fake_ibcmd(root, "mutate-retained-round1-input"),
-                    verifier.CommandRunner(timeout_seconds=15),
+                    self.fake_ibcmd_runner(),
                     root / "evidence",
                     root,
                 )
@@ -3397,7 +3421,7 @@ class CheckpointExecutionTests(unittest.TestCase):
                 verifier.run_checkpoint(
                     self.checkpoint_item(source),
                     self.fake_ibcmd(root, "mutate-retained-round1-nonxml"),
-                    verifier.CommandRunner(timeout_seconds=15),
+                    self.fake_ibcmd_runner(),
                     root / "evidence",
                     root,
                 )
@@ -3418,7 +3442,7 @@ class CheckpointExecutionTests(unittest.TestCase):
                 verifier.run_checkpoint(
                     self.checkpoint_item(source),
                     self.fake_ibcmd(root, "mutate-retained-round1-empty-dir"),
-                    verifier.CommandRunner(timeout_seconds=15),
+                    self.fake_ibcmd_runner(),
                     root / "evidence",
                     root,
                 )
@@ -3440,7 +3464,7 @@ class CheckpointExecutionTests(unittest.TestCase):
             result = verifier.run_checkpoint(
                 self.checkpoint_item(source),
                 self.fake_ibcmd(root, "reject-round2"),
-                verifier.CommandRunner(timeout_seconds=15),
+                self.fake_ibcmd_runner(),
                 root / "evidence",
                 root,
             )
@@ -3489,7 +3513,7 @@ class CheckpointExecutionTests(unittest.TestCase):
                 result = verifier.run_checkpoint(
                     self.checkpoint_item(source),
                     self.fake_ibcmd(root, "normalized"),
-                    verifier.CommandRunner(timeout_seconds=15),
+                    self.fake_ibcmd_runner(),
                     evidence,
                     root,
                 )
@@ -3521,7 +3545,7 @@ class CheckpointExecutionTests(unittest.TestCase):
                 result = verifier.run_checkpoint(
                     self.checkpoint_item(source, kind=kind, base=base),
                     self.fake_ibcmd(root, "pass"),
-                    verifier.CommandRunner(timeout_seconds=15),
+                    self.fake_ibcmd_runner(),
                     evidence,
                     root,
                 )
@@ -3593,7 +3617,7 @@ class CheckpointExecutionTests(unittest.TestCase):
                 verifier.run_checkpoint(
                     self.checkpoint_item(source),
                     self.fake_ibcmd(root, "pass"),
-                    verifier.CommandRunner(timeout_seconds=15),
+                    self.fake_ibcmd_runner(),
                     evidence,
                     root,
                 )
