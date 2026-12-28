@@ -178,6 +178,9 @@ pub(super) fn call_graph_support(at: &QualifiedAddress) -> Result<(), String> {
                 .and_then(|index| segments.get(index))
                 .filter(|segment| segment.kind() == NodeKind::Module);
             match module.and_then(AddressSegment::name) {
+                Some("Form") if matches!(segments, [owner, _, _] if owner.kind() == NodeKind::CommonForm) => {
+                    Ok(())
+                }
                 Some("Form" | "Command") if segments.len() > 3 => Ok(()),
                 _ => Err("call graph answers for a BSL module method only".to_string()),
             }
@@ -216,8 +219,12 @@ pub(super) fn branch_collection(
     let mut items = Vec::new();
     let mut unaddressable = 0usize;
     for edge in &result.edges {
-        let peer = CallGraphIdentity::parse_analyzer_id(&edge.id)
-            .and_then(|identity| identity.to_address(at.source_set(), address_for_path));
+        let source = edge.source_set.as_deref().unwrap_or(at.source_set());
+        let peer = CallGraphIdentity::parse_analyzer_id(&edge.id).and_then(|identity| {
+            identity.to_address(source, |path| {
+                address_for_path(path).filter(|address| address.source_set() == source)
+            })
+        });
         match peer {
             Ok(address) => items.push(json!({
                 "at": address.to_string(),
@@ -406,7 +413,7 @@ pub(super) fn fetch_summary(
 /// называет логически, и файла им не нужно.
 pub(super) fn module_file_for_placed(kind: &str, placed: &str) -> Option<String> {
     match kind {
-        "Form" => placed
+        "Form" | "CommonForm" => placed
             .strip_suffix(".xml")
             .map(|directory| format!("{directory}/Ext/Form/Module.bsl")),
         "Command" => Some(format!(
@@ -471,8 +478,37 @@ mod tests {
         }
     }
 
+    /// rule: INV.SOURCE.CALL-GRAPH-STATE-IS-NAMED
+    #[test]
+    fn cross_set_peer_must_not_inherit_the_requested_set_or_its_layout() {
+        let mut peer = edge("method/common/Extras/Extra", CallEdgeProvenance::Resolved);
+        let mut form = edge(
+            "method/file/CommonForms/Entry/Ext/Form/Module.bsl::OnOpen",
+            CallEdgeProvenance::Resolved,
+        );
+        for item in [&mut peer, &mut form] {
+            item.source_set = Some("ext".into());
+        }
+        let summary = CallGraphSummary {
+            callers: ready(2, vec![peer, form]),
+            callees: ready(0, vec![]),
+            reason: None,
+        };
+        let request = address("main:CommonModule.Prices.Method.Discount.Caller");
+        let page = branch_collection(&request, CallGraphDirection::Callers, &summary, |_| {
+            Some(address("main:CommonForm.Entry.Module.Form"))
+        });
+        assert_eq!(
+            page["items"][0]["at"],
+            "ext:CommonModule.Extras.Method.Extra"
+        );
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+        assert_eq!(page["limits"][0]["count"], 1);
+    }
+
     fn edge(id: &str, provenance: CallEdgeProvenance) -> CallGraphEdge {
         CallGraphEdge {
+            source_set: None,
             id: id.to_string(),
             provenance,
         }
@@ -704,9 +740,20 @@ mod tests {
         );
         declare_method_branches(&mut form);
         assert_eq!(form["branches"].as_array().unwrap().len(), 2);
-        // Модуль общей формы и набора записей граф пока не покрывает.
+        let mut common = Map::new();
+        common.insert("kind".to_string(), json!("Method"));
+        common.insert(
+            "at".to_string(),
+            json!("main:CommonForm.Форма.Module.Form.Method.ПриОткрытии"),
+        );
+        declare_method_branches(&mut common);
+        assert_eq!(common["branches"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            module_file_for_placed("CommonForm", "CommonForms/Форма.xml").as_deref(),
+            Some("CommonForms/Форма/Ext/Form/Module.bsl")
+        );
         for unsupported in [
-            "main:CommonForm.Форма.Module.Form.Method.ПриОткрытии",
+            "main:CommonForm.Форма.Module.Command.Method.Обработка",
             "main:InformationRegister.Курсы.Module.RecordSet.Method.ПередЗаписью",
         ] {
             let mut node = Map::new();

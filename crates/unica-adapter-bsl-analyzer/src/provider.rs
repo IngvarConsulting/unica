@@ -1036,6 +1036,11 @@ pub fn parse_call_graph_answer(
         };
         edges.push(CallGraphEdge {
             id: peer.to_string(),
+            source_set: result
+                .get("boundSources")
+                .and_then(|sources| sources.get(peer))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             provenance,
         });
     }
@@ -1054,4 +1059,116 @@ pub fn parse_call_graph_answer(
         stale,
         complete,
     })
+}
+
+/// Bind analyzer nodes while the retained composition is still available.
+/// The analyzer names the configuration with "" and extension locations
+/// relative to --source-dir (including ".") or by an absolute root.
+pub(crate) fn bind_graph(
+    model: Option<&unica_analysis_services::backend::BslDiagnosticModel>,
+    selected: &Path,
+    text: String,
+) -> Result<String, String> {
+    let mut value: Value = serde_json::from_str(&text).map_err(|_| "invalid graph response")?;
+    let Some(result) = value.get_mut("result").and_then(Value::as_object_mut) else {
+        return Ok(text);
+    };
+    result.remove("boundSources");
+    if let Some(model) = model.filter(|_| result.contains_key("root")) {
+        let mut sources = Map::new();
+        let root = &result["root"];
+        let nodes = result
+            .get("nodes")
+            .and_then(Value::as_array)
+            .ok_or("missing graph nodes")?;
+        for (index, node) in std::iter::once(root).chain(nodes.iter()).enumerate() {
+            let id = node["id"].as_str().ok_or("missing graph node id")?;
+            let location = node["location"]["root_id"]
+                .as_str()
+                .ok_or("missing graph location")?;
+            let (name, path) = if location.is_empty() {
+                (&model.configuration_name, &model.configuration)
+            } else {
+                let root = selected.join(location);
+                let set = model
+                    .extensions
+                    .iter()
+                    .find(|set| set.root == root)
+                    .ok_or("unknown graph location")?;
+                (&set.name, &set.root)
+            };
+            if index == 0 && path != selected {
+                return Err("graph answered for another source set".into());
+            }
+            if sources
+                .insert(id.to_owned(), Value::String(name.clone()))
+                .is_some()
+            {
+                return Err("ambiguous graph node identity".into());
+            }
+        }
+        let edges = result
+            .get("edges")
+            .and_then(Value::as_array)
+            .ok_or("missing graph edges")?;
+        for edge in edges {
+            for id in ["from", "to"].iter().filter_map(|key| edge.get(*key)) {
+                if !id.as_str().is_some_and(|id| sources.contains_key(id)) {
+                    return Err("graph edge without retained source".into());
+                }
+            }
+        }
+        result.insert("boundSources".into(), Value::Object(sources));
+    }
+    serde_json::to_string(&value).map_err(|_| "invalid bound graph response".into())
+}
+
+#[cfg(test)]
+mod graph_bindings {
+    use super::*;
+    use unica_analysis_services::backend::{BslDiagnosticExtension, BslDiagnosticModel};
+    /// rule: INV.SOURCE.CALL-GRAPH-STATE-IS-NAMED
+    #[test]
+    fn graph_rejects_misbound_target_unknown_and_ambiguous_peers() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().join("base");
+        let ext = temp.path().join("ext");
+        std::fs::create_dir(&base).unwrap();
+        std::fs::create_dir(&ext).unwrap();
+        let identity = |path: &Path| {
+            unica_workspace::read::open_source_directory(path)
+                .unwrap()
+                .identity()
+        };
+        let model = BslDiagnosticModel {
+            configuration_name: "main".into(),
+            configuration: base.clone(),
+            configuration_identity: identity(&base),
+            extensions: vec![BslDiagnosticExtension {
+                name: "supplement".into(),
+                root: ext.clone(),
+                identity: identity(&ext),
+                depends_on: vec![],
+            }],
+            external: None,
+        };
+        let node = |id: &str, path: &Path| json!({"id":id,"location":{"root_id":path}});
+        let page = json!({"result":{"root":node("root",Path::new("")),"nodes":[node("peer",&ext)],"edges":[{"from":"peer"}]}});
+        let check = |value: &Value, path: &Path| bind_graph(Some(&model), path, value.to_string());
+        assert_eq!(
+            serde_json::from_str::<Value>(&check(&page, &base).unwrap()).unwrap()["result"]
+                ["boundSources"]["peer"],
+            "supplement"
+        );
+        assert!(check(&page, &ext).is_err());
+        for nodes in [
+            json!([]),
+            json!([node("peer", Path::new("other"))]),
+            json!([node("peer", &ext), node("peer", Path::new(""))]),
+        ] {
+            let mut bad = page.clone();
+            bad["result"]["nodes"] = nodes;
+            assert!(check(&bad, &base).is_err());
+        }
+    }
 }

@@ -12952,6 +12952,7 @@ fn method_view_names_call_graph_branches_without_asking_the_analyzer() {
             assert_eq!(id, "method/common/Handlers/Run");
             let edges = match direction {
                 CallGraphDirection::Callers => vec![CallGraphEdge {
+                    source_set: None,
                     id: "method/common/Handlers/Run".to_string(),
                     provenance: CallEdgeProvenance::Resolved,
                 }],
@@ -13122,6 +13123,7 @@ fn saved_call_graph_pages_survive_deleted_owner_without_analyzer_reads() {
             let edges = ["Run", "Next", "Last"]
                 .into_iter()
                 .map(|method| CallGraphEdge {
+                    source_set: None,
                     id: format!("method/common/Handlers/{method}"),
                     provenance: CallEdgeProvenance::Resolved,
                 })

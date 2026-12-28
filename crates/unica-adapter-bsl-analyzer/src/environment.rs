@@ -7,6 +7,12 @@ use unica_artifact_delivery::engine::{BundledTool, BundledToolError, MissingEngi
 use unica_execution_contract::adapter_outcome::AdapterOutcome;
 use unica_source_contract::workspace::{ResolvedSourceRoot, WorkspaceContext};
 pub trait BslEnvironment: Send + Sync {
+    fn graph_model(
+        &self,
+        context: &WorkspaceContext,
+        source_root: &Path,
+        checkpoint: &mut dyn FnMut() -> Result<(), String>,
+    ) -> Result<Option<BslDiagnosticModel>, String>;
     fn diagnostic_model(
         &self,
         context: &WorkspaceContext,

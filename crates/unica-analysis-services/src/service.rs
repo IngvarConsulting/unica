@@ -2779,12 +2779,23 @@ impl<B: BslBackend> WorkspaceServices<B> {
                 tool_args.get("action").and_then(Value::as_str),
                 Some("status" | "file")
             );
-        let model = if diagnostics {
-            match state.bsl_backend.diagnostic_model(
-                self.context(),
-                binding.source_root(),
-                &mut || call_deadline.check(cancellation),
-            ) {
+        let graph = tool_name == "graph";
+        let resolve_model = || {
+            let mut check = || call_deadline.check(cancellation);
+            if graph {
+                state
+                    .bsl_backend
+                    .graph_model(self.context(), binding.source_root(), &mut check)
+            } else {
+                state.bsl_backend.diagnostic_model(
+                    self.context(),
+                    binding.source_root(),
+                    &mut check,
+                )
+            }
+        };
+        let model = if diagnostics || graph {
+            match resolve_model() {
                 Ok(model) => {
                     if let Err(error) =
                         self.replace_diagnostic_model(model.as_ref(), &call_deadline, cancellation)
@@ -2873,18 +2884,24 @@ impl<B: BslBackend> WorkspaceServices<B> {
                     cancellation,
                 )
         });
-        if diagnostics && result.is_ok() {
-            let current = state.bsl_backend.diagnostic_model(
-                self.context(),
-                binding.source_root(),
-                &mut || call_deadline.check(cancellation),
-            );
+        if (diagnostics || graph) && result.is_ok() {
+            let current = resolve_model();
             if current.as_ref() != Ok(&model) {
                 drop(analyzer);
                 let _ = self.replace_diagnostic_model(None, &call_deadline, cancellation);
                 return ServiceResponse::error("diagnostic source graph changed during analysis");
             }
         }
+        let result = result.and_then(|mut output| {
+            if graph {
+                output.result_text = state.bsl_backend.bind_graph(
+                    model.as_ref(),
+                    binding.source_root(),
+                    output.result_text,
+                )?;
+            }
+            Ok(output)
+        });
         match result {
             Ok(output) => ServiceResponse {
                 ok: true,

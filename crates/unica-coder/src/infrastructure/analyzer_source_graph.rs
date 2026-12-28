@@ -17,6 +17,23 @@ pub(crate) fn resolve(
     source_root: &Path,
     checkpoint: &mut dyn FnMut() -> Result<(), String>,
 ) -> Result<Option<BslDiagnosticModel>, String> {
+    source_model(context, source_root, checkpoint, false)
+}
+
+pub(crate) fn resolve_graph(
+    context: &WorkspaceContext,
+    source_root: &Path,
+    checkpoint: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<Option<BslDiagnosticModel>, String> {
+    source_model(context, source_root, checkpoint, true)
+}
+
+fn source_model(
+    context: &WorkspaceContext,
+    source_root: &Path,
+    checkpoint: &mut dyn FnMut() -> Result<(), String>,
+    graph_request: bool,
+) -> Result<Option<BslDiagnosticModel>, String> {
     let workspace = normalize_path_identity(&context.workspace_root)?;
     let selected = normalize_path_identity(source_root)?;
     let admission = discover_project_source_admission(&workspace, checkpoint)?;
@@ -38,7 +55,7 @@ pub(crate) fn resolve(
             "the selected diagnostic root belongs to several sets",
         ));
     }
-    if selected_set.kind == SourceSetKind::Configuration {
+    if !graph_request && selected_set.kind == SourceSetKind::Configuration {
         return Ok(None);
     }
     let mut sets = BTreeMap::new();
@@ -65,9 +82,54 @@ pub(crate) fn resolve(
         selected_set.kind,
         SourceSetKind::ExternalProcessor | SourceSetKind::ExternalReport
     ) {
-        return graph.external_model(selected_set, checkpoint);
+        return if graph_request {
+            Ok(None)
+        } else {
+            graph.external_model(selected_set, checkpoint)
+        };
     }
-    graph.visit(selected_set)?;
+    if graph_request {
+        // Both directions must see the same composition. Never guess a default
+        // configuration when multiple independent configurations are present.
+        let mut bases = map
+            .source_sets
+            .iter()
+            .filter(|s| s.kind == SourceSetKind::Configuration);
+        let Some(base) = bases.next() else {
+            return if map
+                .source_sets
+                .iter()
+                .filter(|s| s.kind == SourceSetKind::Extension)
+                .count()
+                > 1
+            {
+                Err(invalid_graph(
+                    "linked extensions have no base configuration",
+                ))
+            } else {
+                Ok(None)
+            };
+        };
+        let extensions = map
+            .source_sets
+            .iter()
+            .filter(|s| s.kind == SourceSetKind::Extension);
+        if extensions.clone().next().is_none() {
+            return Ok(None);
+        }
+        if bases.next().is_some() {
+            return Err(invalid_graph(
+                "cannot combine a graph across several configurations",
+            ));
+        }
+        graph.bases.insert(&base.name, graph.root(base)?);
+        for extension in extensions {
+            checkpoint()?;
+            graph.visit(extension)?;
+        }
+    } else {
+        graph.visit(selected_set)?;
+    }
     if graph.bases.is_empty() {
         let mut bases = map
             .source_sets
@@ -95,9 +157,9 @@ pub(crate) fn resolve(
             "extension dependencies reach several base configurations",
         ));
     }
-    let (configuration, configuration_identity) = graph
+    let (configuration_name, (configuration, configuration_identity)) = graph
         .bases
-        .into_values()
+        .into_iter()
         .next()
         .expect("one base was checked");
     let extensions = graph.extensions.into_values().collect::<Vec<_>>();
@@ -112,6 +174,7 @@ pub(crate) fn resolve(
         ));
     }
     Ok(Some(BslDiagnosticModel {
+        configuration_name: configuration_name.to_owned(),
         configuration,
         configuration_identity,
         extensions,
@@ -185,6 +248,7 @@ impl<'a> DiagnosticGraph<'a> {
             ));
         }
         Ok(Some(BslDiagnosticModel {
+            configuration_name: base.name.clone(),
             configuration,
             configuration_identity,
             extensions: Vec::new(),
@@ -351,6 +415,25 @@ mod tests {
   - {name: Provider, type: EXTENSION, path: provider, dependsOn: [Main]}
   - {name: Independent, type: EXTENSION, path: independent}
 "#;
+
+    /// rule: INV.SOURCE.CALL-GRAPH-STATE-IS-NAMED
+    #[test]
+    fn graph_shares_one_model_across_both_directions_but_diagnostics_remain_scoped() {
+        let (_fixture, context) = workspace(GRAPH);
+        let base = context.workspace_root.join("base");
+        let consumer = context.workspace_root.join("consumer");
+        let graph = |root: &Path| resolve_graph(&context, root, &mut || Ok(()));
+        assert_eq!(model_for(&context, &base).unwrap(), None);
+        let model = graph(&base).unwrap().unwrap();
+        assert_eq!(model.configuration_name, "Main");
+        assert_eq!(model.extensions.len(), 3);
+        assert_eq!(graph(&consumer).unwrap().unwrap(), model);
+        manifest(
+            &context.workspace_root,
+            &format!("{GRAPH}  - {{name: Other, type: CONFIGURATION, path: other}}\n"),
+        );
+        assert!(graph(&consumer).is_err());
+    }
 
     fn external(root: &Path, kind: &str, name: &str) {
         fs::create_dir_all(root.join(name).join("Ext")).unwrap();

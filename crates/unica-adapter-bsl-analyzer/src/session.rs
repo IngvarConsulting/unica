@@ -247,6 +247,25 @@ impl unica_analysis_services::backend::BslBackend for BslWorkspaceBackend {
         )
     }
 
+    fn graph_model(
+        &self,
+        context: &WorkspaceContext,
+        source_root: &Path,
+        checkpoint: &mut dyn FnMut() -> Result<(), String>,
+    ) -> Result<Option<BslDiagnosticModel>, String> {
+        self.environment
+            .graph_model(context, source_root, checkpoint)
+    }
+
+    fn bind_graph(
+        &self,
+        model: Option<&BslDiagnosticModel>,
+        selected: &Path,
+        text: String,
+    ) -> Result<String, String> {
+        super::provider::bind_graph(model, selected, text)
+    }
+
     fn diagnostic_model(
         &self,
         context: &WorkspaceContext,
@@ -304,6 +323,7 @@ mod tests {
                 .identity()
         };
         let model = || BslDiagnosticModel {
+            configuration_name: "base".into(),
             configuration: base.clone(),
             configuration_identity: identity(&base),
             extensions: Vec::new(),

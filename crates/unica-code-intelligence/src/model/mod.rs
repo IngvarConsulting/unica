@@ -1044,6 +1044,9 @@ pub enum CallGraphState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CallGraphEdge {
+    /// Retained set of the peer when the analyzer was run with multiple roots.
+    #[serde(skip)]
+    pub source_set: Option<String>,
     /// Идентификатор метода на другом конце ребра.
     pub id: String,
     pub provenance: CallEdgeProvenance,
