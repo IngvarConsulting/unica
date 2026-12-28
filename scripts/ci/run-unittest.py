@@ -113,14 +113,28 @@ class AllureResult(unittest.TextTestResult):
     suite_name = ""
     sizes = Sizes([])
     temp: TempLedger | None = None
+    _started = (None, None)
 
     def startTest(self, test):
         super().startTest(test)
         self._started = (test, allure_results.now_ms())
+        self._pending: list[tuple[str, str, str | None]] = []
+        self._has_failed_subtest = False
         self._temp_before = self.temp.entries() if self.temp is not None else set()
 
     def stopTest(self, test):
         super().stopTest(test)
+        # Даже после сбоя или пропуска метода может упасть subTest в очистке.
+        # Две записи одного метода Allure примет за повтор и может скрыть сбой.
+        if self._has_failed_subtest:
+            status = "broken" if any(kind == "broken" for kind, _, _ in self._pending) else "failed"
+            messages = [msg for kind, msg, _ in self._pending if kind != "skipped"]
+            messages.extend(f"skipped: {msg}" for kind, msg, _ in self._pending if kind == "skipped")
+            traces = [trace for _, _, trace in self._pending if trace]
+            self._emit(test, status, "\n".join(messages), "\n".join(traces))
+        else:
+            for status, message, trace in self._pending:
+                self._emit(test, status, message, trace)
         if self.temp is not None:
             left = self.temp.record(test.id(), getattr(self, "_temp_before", set()))
             if left:
@@ -154,7 +168,7 @@ class AllureResult(unittest.TextTestResult):
                     sub_suite = size_id = test_id[len(prefix):-1]
                     break
         stop = allure_results.now_ms()
-        started_test, started_at = getattr(self, "_started", (None, None))
+        started_test, started_at = self._started
         start = started_at if started_test is test else stop
         allure_results.write(
             self.out,
@@ -185,17 +199,35 @@ class AllureResult(unittest.TextTestResult):
         super().addSuccess(test)
         self._emit(test, "passed")
 
+    def _record(self, test, status, message, trace=None):
+        if self._started[0] is test:
+            self._pending.append((status, message, trace))
+        else:
+            # Фикстуры класса и модуля и пропущенные подслучаи не получают свой stopTest.
+            self._emit(test, status, message, trace)
+
+    def addSubTest(self, test, subtest, err):
+        super().addSubTest(test, subtest, err)
+        if err is None or self.out is None:
+            return
+        self._has_failed_subtest = True
+        status = "failed" if issubclass(err[0], test.failureException) else "broken"
+        context = subtest.id()
+        reason = "".join(traceback.format_exception_only(*err[:2])).rstrip()
+        trace = "".join(traceback.format_exception(*err))
+        self._record(test, status, f"{context}: {reason}", f"{context}\n{trace}")
+
     def addFailure(self, test, err):
         super().addFailure(test, err)
-        self._emit(test, "failed", str(err[1]), "".join(traceback.format_exception(*err)))
+        self._record(test, "failed", str(err[1]), "".join(traceback.format_exception(*err)))
 
     def addError(self, test, err):
         super().addError(test, err)
-        self._emit(test, "broken", f"{err[0].__name__}: {err[1]}", "".join(traceback.format_exception(*err)))
+        self._record(test, "broken", f"{err[0].__name__}: {err[1]}", "".join(traceback.format_exception(*err)))
 
     def addSkip(self, test, reason):
         super().addSkip(test, reason)
-        self._emit(test, "skipped", reason)
+        self._record(test, "skipped", reason)
 
     def addExpectedFailure(self, test, err):
         super().addExpectedFailure(test, err)
