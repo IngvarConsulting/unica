@@ -2452,8 +2452,9 @@ class PlatformInstallInventoryTests(unittest.TestCase):
         verifier = load_verifier()
         install = root / "8.3.27.2074"
         install.mkdir()
-        ibcmd = write(install / "ibcmd", "#!/bin/sh\nexit 0\n")
-        ibcmd.chmod(ibcmd.stat().st_mode | stat.S_IXUSR)
+        ibcmd = install / "ibcmd"
+        ibcmd.touch(mode=0o700)
+        ibcmd.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         (install / "runtime").mkdir()
         (install / "runtime/dynamic.dylib").write_bytes(b"dynamic-one")
         (install / "locale").mkdir()
@@ -2504,15 +2505,32 @@ class PlatformInstallInventoryTests(unittest.TestCase):
                 )
             )
 
+    def change_mode_or_skip(self, target: Path, requested: int):
+        original = stat.S_IMODE(target.stat().st_mode)
+        # Some filesystems expose only the read-only attribute through chmod.
+        for mode in (requested, original ^ stat.S_IWUSR):
+            try:
+                target.chmod(mode)
+            except NotImplementedError:
+                self.skipTest("host capability permission-bits: chmod is unavailable")
+            except OSError as error:
+                if error.errno not in {errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP}:
+                    raise
+                self.skipTest(f"host capability permission-bits: {error.strerror}")
+            if stat.S_IMODE(target.stat().st_mode) != original:
+                self.addCleanup(target.chmod, original)
+                return
+        self.skipTest(f"host capability permission-bits: chmod left {target.name} unchanged")
+
     def test_mode_or_empty_directory_change_never_matches_pin(self):
         for mutation in ("file-mode", "directory-mode", "empty-directory"):
-            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as tmp:
+            with self.subTest(mutation=mutation):
+                tmp = self.enterContext(tempfile.TemporaryDirectory())
                 verifier, install, ibcmd, expected = self.fake_install(Path(tmp))
                 if mutation == "file-mode":
-                    target = install / "runtime/dynamic.dylib"
-                    target.chmod(0o600)
+                    self.change_mode_or_skip(install / "runtime/dynamic.dylib", 0o600)
                 elif mutation == "directory-mode":
-                    (install / "runtime").chmod(0o700)
+                    self.change_mode_or_skip(install / "runtime", 0o700)
                 else:
                     (install / "empty-plugin-directory").mkdir()
 
