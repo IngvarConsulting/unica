@@ -1131,8 +1131,9 @@ mod graph_bindings {
     #[test]
     fn graph_rejects_misbound_target_unknown_and_ambiguous_peers() {
         let temp = tempfile::tempdir().unwrap();
-        let base = temp.path().join("base");
-        let ext = temp.path().join("ext");
+        let root = temp.path().canonicalize().unwrap();
+        let base = root.join("base");
+        let ext = root.join("ext");
         std::fs::create_dir(&base).unwrap();
         std::fs::create_dir(&ext).unwrap();
         let identity = |path: &Path| {
