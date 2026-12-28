@@ -13,6 +13,7 @@ import textwrap
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 # Размер тестов модуля (scripts/ci/python_sizes.py).
@@ -3599,6 +3600,31 @@ class CheckpointExecutionTests(unittest.TestCase):
                 )
 
 
+def prepare_gate_ibcmd(test, verifier, root: Path, mode: str) -> Path:
+    fake = CheckpointExecutionTests().fake_ibcmd(root, mode)
+    inventory = verifier.capture_platform_install_inventory(fake)
+
+    # Launch only this script through Python. CommandRunner still records and
+    # redacts the original ibcmd arguments, including the version probe.
+    def popen(argv, **kwargs):
+        if argv[0] == str(fake):
+            argv = [sys.executable, *argv]
+        return subprocess.Popen(argv, **kwargs)
+
+    gate_subprocess = SimpleNamespace(**vars(subprocess))
+    gate_subprocess.Popen = popen
+    test.enterContext(
+        mock.patch.multiple(
+            verifier,
+            subprocess=gate_subprocess,
+            EXPECTED_IBCMD_SHA256=sha256(fake.read_bytes()),
+            EXPECTED_PLATFORM_INSTALL_SHA256=inventory["sha256"],
+            EXPECTED_PLATFORM_INSTALL_FILE_COUNT=inventory["fileCount"],
+        )
+    )
+    return fake
+
+
 class ParallelGateTests(unittest.TestCase):
     """One slow or broken checkpoint must cost one checkpoint, not the whole run,
     and independent checkpoints must be able to run at the same time."""
@@ -3693,17 +3719,7 @@ class ParallelGateTests(unittest.TestCase):
         evidence = root / "evidence"
         evidence.mkdir()
         report = root / "platform-report.json"
-        fake = CheckpointExecutionTests().fake_ibcmd(root, "pass")
-        for name in (
-            "EXPECTED_IBCMD_SHA256",
-            "EXPECTED_PLATFORM_INSTALL_SHA256",
-            "EXPECTED_PLATFORM_INSTALL_FILE_COUNT",
-        ):
-            self.addCleanup(setattr, verifier, name, getattr(verifier, name))
-        verifier.EXPECTED_IBCMD_SHA256 = sha256(fake.read_bytes())
-        inventory = verifier.capture_platform_install_inventory(fake)
-        verifier.EXPECTED_PLATFORM_INSTALL_SHA256 = inventory["sha256"]
-        verifier.EXPECTED_PLATFORM_INSTALL_FILE_COUNT = inventory["fileCount"]
+        fake = prepare_gate_ibcmd(self, verifier, root, "pass")
         return verifier, manifest, evidence, report, fake
 
     def execute(self, verifier, manifest, evidence, report, fake, **kwargs):
@@ -3714,7 +3730,6 @@ class ParallelGateTests(unittest.TestCase):
             evidence_dir=evidence,
             timeout_seconds=15,
             repo_root=ROOT,
-            home_root=Path.home(),
             mandatory_case_ids=set(self.CASE_IDS),
             **kwargs,
         )
@@ -3787,7 +3802,7 @@ class ParallelGateTests(unittest.TestCase):
             self.assertEqual(report["sourceError"]["code"], "platform-source-error")
 
     def test_jobs_run_checkpoints_concurrently_and_report_in_corpus_order(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             handles = self.two_case_gate(Path(tmp))
             verifier = handles[0]
             real = verifier.run_checkpoint
@@ -3800,7 +3815,7 @@ class ParallelGateTests(unittest.TestCase):
                 return real(item, *args, **kwargs)
 
             with mock.patch.object(verifier, "run_checkpoint", side_effect=synchronized):
-                exit_code, report = self.execute(*handles, jobs=2)
+                exit_code, report = self.execute(*handles, home_root=Path(home), jobs=2)
 
             self.assertEqual(exit_code, 0)
             self.assertEqual(report["status"], "pass")
@@ -3808,6 +3823,7 @@ class ParallelGateTests(unittest.TestCase):
                 [item["id"] for item in report["checkpoints"]], list(self.CASE_IDS)
             )
             self.assertEqual(report["summary"]["pass"], 2)
+            self.assertEqual([item["commandCount"] for item in report["checkpoints"]], [6, 6])
 
 
 class GateAndReportTests(unittest.TestCase):
@@ -3820,17 +3836,7 @@ class GateAndReportTests(unittest.TestCase):
         evidence = root / "evidence"
         evidence.mkdir()
         report = root / "platform-report.json"
-        fake = CheckpointExecutionTests().fake_ibcmd(root, fake_mode)
-        for name in (
-            "EXPECTED_IBCMD_SHA256",
-            "EXPECTED_PLATFORM_INSTALL_SHA256",
-            "EXPECTED_PLATFORM_INSTALL_FILE_COUNT",
-        ):
-            self.addCleanup(setattr, verifier, name, getattr(verifier, name))
-        verifier.EXPECTED_IBCMD_SHA256 = sha256(fake.read_bytes())
-        inventory = verifier.capture_platform_install_inventory(fake)
-        verifier.EXPECTED_PLATFORM_INSTALL_SHA256 = inventory["sha256"]
-        verifier.EXPECTED_PLATFORM_INSTALL_FILE_COUNT = inventory["fileCount"]
+        fake = prepare_gate_ibcmd(self, verifier, root, fake_mode)
         return verifier, manifest, evidence, report, fake
 
     def test_full_tree_snapshot_covers_non_xml_and_rejects_symlinks(self):
@@ -3985,7 +3991,7 @@ class GateAndReportTests(unittest.TestCase):
                         verifier.validate_report_path(unsafe, repo, home, corpus)
 
     def test_gate_writes_deterministic_shape_and_exit_zero_for_pass(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, evidence, report_path, ibcmd = self.synthetic_gate(root)
             before = verifier.snapshot_regular_tree(manifest.parent)
@@ -4002,7 +4008,7 @@ class GateAndReportTests(unittest.TestCase):
                     evidence_dir=evidence,
                     timeout_seconds=15,
                     repo_root=ROOT,
-                    home_root=Path.home(),
+                    home_root=Path(home),
                     mandatory_case_ids={"cf-init-default"},
                 )
 
@@ -4011,6 +4017,7 @@ class GateAndReportTests(unittest.TestCase):
             self.assertEqual(report["expectedPlatformVersion"], "8.3.27.2074")
             self.assertEqual(report["observedPlatformVersion"], "8.3.27.2074")
             self.assertEqual(report["platformVersion"], "8.3.27.2074")
+            self.assertEqual(report["provenance"]["versionCheck"]["argv"], ["$IBCMD", "--version"])
             self.assertEqual(report["summary"]["pass"], 1)
             self.assertEqual(report["summary"]["commandCount"], 6)
             self.assertEqual(report["coverage"]["processedCaseIds"], ["cf-init-default"])
