@@ -15,6 +15,7 @@
 | @sksibak | 169291335 | 1.0 | #3328 | vsksibak@gmail.com |
 | @AleChief | 341466631 | 1.0 | #3415 | 341466631+AleChief@users.noreply.github.com |
 |@ziva08081992|336197527|1.0| #3237 |ziva08081992@gmail.com|
+| @artnof | 80457349 | 1.0 | #3881 | 80457349+artnof@users.noreply.github.com |
 
 ## Без оферты
 

@@ -129,7 +129,10 @@ impl CallGraphIdentity {
                     method: method_name.to_string(),
                 })
             }
-            [owner, module] if module.kind() == NodeKind::Module => {
+            [owner, module]
+                if module.kind() == NodeKind::Module
+                    && !(owner.kind() == NodeKind::CommonForm && module.name() == Some("Form")) =>
+            {
                 let Some(role) = module
                     .name()
                     .and_then(CallGraphModuleRole::from_address_role)

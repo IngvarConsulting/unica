@@ -12902,6 +12902,8 @@ fn checked_text_leaks(result: &unica_execution_contract::invocation::DomainResul
 /// секции `callGraph` нет; чтение ветви спрашивает граф в обоих направлениях.
 /// rule: INV.ANALYSIS.CALL-GRAPH-ON-DEMAND
 /// rule: INV.SOURCE.CALL-GRAPH-STATE-IS-NAMED
+/// rule: INV.APP.SOURCE-SELECTION-FOR-READ
+/// rule: INV.SOURCE.REVISION-READ-PROVENANCE
 #[test]
 fn method_view_names_call_graph_branches_without_asking_the_analyzer() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -12909,6 +12911,7 @@ fn method_view_names_call_graph_branches_without_asking_the_analyzer() {
     use unica_code_intelligence::model::CallGraphDirection;
     use unica_code_intelligence::model::CallGraphEdge;
     use unica_code_intelligence::model::CallGraphResult;
+    use unica_code_intelligence::model::CallGraphSource;
     use unica_code_intelligence::model::CallGraphState;
     use unica_code_intelligence::model::CodeIntelligenceContext;
     use unica_code_intelligence::model::CodeIntelligenceProvider;
@@ -12921,7 +12924,11 @@ fn method_view_names_call_graph_branches_without_asking_the_analyzer() {
     use unica_code_intelligence::model::ProviderSearchSection;
     use unica_code_intelligence::model::SearchRequest;
 
-    struct CountingCallGraph(AtomicUsize);
+    struct CountingCallGraph {
+        calls: AtomicUsize,
+        main_root: [u8; 16],
+        rebound: std::sync::atomic::AtomicBool,
+    }
     impl CodeIntelligenceProvider for CountingCallGraph {
         fn identity(&self) -> ProviderIdentity {
             ProviderIdentity::new(ProviderRole::Symbol, "counting-call-graph")
@@ -12945,16 +12952,24 @@ fn method_view_names_call_graph_branches_without_asking_the_analyzer() {
             _deadline: ProviderDeadline,
             _cancellation: &CancellationToken,
         ) -> Result<ProviderReadOutcome, String> {
-            self.0.fetch_add(1, Ordering::SeqCst);
+            self.calls.fetch_add(1, Ordering::SeqCst);
             let CodeIntelligenceReadRequest::CallGraph { id, direction, .. } = request else {
                 return Err("only the call graph is read".to_string());
             };
             assert_eq!(id, "method/common/Handlers/Run");
             let edges = match direction {
-                CallGraphDirection::Callers => vec![CallGraphEdge {
-                    id: "method/common/Handlers/Run".to_string(),
-                    provenance: CallEdgeProvenance::Resolved,
-                }],
+                CallGraphDirection::Callers => vec![
+                    CallGraphEdge {
+                        source_set: CallGraphSource::Local,
+                        id: "method/common/Handlers/Run".into(),
+                        provenance: CallEdgeProvenance::Resolved,
+                    },
+                    CallGraphEdge {
+                        source_set: CallGraphSource::Bound("ext".into()),
+                        id: "method/file/CommonForms/Entry/Ext/Form/Module.bsl::OnOpen".into(),
+                        provenance: CallEdgeProvenance::Resolved,
+                    },
+                ],
                 CallGraphDirection::Callees => Vec::new(),
             };
             Ok(ProviderReadOutcome {
@@ -12967,6 +12982,11 @@ fn method_view_names_call_graph_branches_without_asking_the_analyzer() {
                 stdout: None,
                 stderr: None,
                 data: Some(CodeIntelligenceReadData::CallGraph(CallGraphResult {
+                    source_roots: if self.rebound.load(Ordering::SeqCst) {
+                        [("main".into(), self.main_root), ("ext".into(), [0; 16])].into()
+                    } else {
+                        Default::default()
+                    },
                     state: CallGraphState::Ready,
                     total: Some(edges.len() as u64),
                     edges,
@@ -12980,10 +13000,40 @@ fn method_view_names_call_graph_branches_without_asking_the_analyzer() {
 
     let workspace =
         scheduled_handler_workspace("CONFIGURATION", "Procedure Run() Export\nEndProcedure\n");
+    let project = workspace.path().join("v8project.yaml");
+    let config = std::fs::read_to_string(&project).unwrap();
+    let with_ext = format!("{config}  - name: ext\n    type: EXTENSION\n    path: ext\n");
+    std::fs::write(&project, &with_ext).unwrap();
+    let ext = workspace.path().join("ext");
+    std::fs::create_dir_all(ext.join("CommonForms/Entry/Ext/Form")).unwrap();
+    std::fs::write(
+        ext.join("Configuration.xml"),
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration><Properties><Name>ShopExt</Name></Properties><ChildObjects><CommonForm>Entry</CommonForm></ChildObjects></Configuration></MetaDataObject>"#,
+    )
+    .unwrap();
+    std::fs::write(
+        ext.join("CommonForms/Entry.xml"),
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><CommonForm uuid="4e0bfd97-19ea-51e1-9734-911d9fadc314"><Properties><Name>Entry</Name><FormType>Managed</FormType></Properties></CommonForm></MetaDataObject>"#,
+    )
+    .unwrap();
+    std::fs::write(
+        ext.join("CommonForms/Entry/Ext/Form/Module.bsl"),
+        "Procedure OnOpen()\n    Handlers.Run();\nEndProcedure\n",
+    )
+    .unwrap();
     let runtime = bootstrap_runtime();
     let service = crate::infrastructure::daemon::v13_service::CanonicalV13ReadService::default();
     let cancellation = CancellationToken::new();
-    let provider = Arc::new(CountingCallGraph(AtomicUsize::new(0)));
+    let provider = Arc::new(CountingCallGraph {
+        calls: AtomicUsize::new(0),
+        main_root: unica_workspace::read::open_source_directory(
+            &workspace.path().join("src").canonicalize().unwrap(),
+        )
+        .unwrap()
+        .identity()
+        .stable_bytes(),
+        rebound: false.into(),
+    });
     // Сбрасывает подмену на любом выходе из теста, в том числе при панике.
     struct ResetOverride;
     impl Drop for ResetOverride {
@@ -12995,7 +13045,7 @@ fn method_view_names_call_graph_branches_without_asking_the_analyzer() {
     let _reset_override = ResetOverride;
     crate::infrastructure::application_ports::CODE_INTELLIGENCE_PROVIDER_OVERRIDE
         .with(|slot| *slot.borrow_mut() = Some(vec![provider.clone()]));
-    let view = |arguments: serde_json::Value| {
+    let admit = |arguments: serde_json::Value| {
         let request = InvocationRequest::new(
             ToolIdentity::View,
             arguments,
@@ -13005,7 +13055,7 @@ fn method_view_names_call_graph_branches_without_asking_the_analyzer() {
             7_000,
         )
         .unwrap();
-        let execution = bind_workspace_invocation(
+        bind_workspace_invocation(
             &request,
             &runtime.workspace_actors,
             Arc::clone(&runtime.deliveries),
@@ -13016,8 +13066,15 @@ fn method_view_names_call_graph_branches_without_asking_the_analyzer() {
         )
         .unwrap()
         .begin_execution(&cancellation)
-        .unwrap();
+        .unwrap()
+    };
+    let stage = |arguments| {
+        let execution = admit(arguments);
         let result = service.execute(&execution, cancellation.clone()).unwrap();
+        (execution, result)
+    };
+    let view = |arguments| {
+        let (execution, result) = stage(arguments);
         execution
             .publish(Ok(result), &cancellation)
             .unwrap()
@@ -13043,7 +13100,7 @@ fn method_view_names_call_graph_branches_without_asking_the_analyzer() {
         );
     }
     assert_eq!(
-        provider.0.load(Ordering::SeqCst),
+        provider.calls.load(Ordering::SeqCst),
         0,
         "a plain method view asked the analyzer"
     );
@@ -13053,11 +13110,16 @@ fn method_view_names_call_graph_branches_without_asking_the_analyzer() {
     let page = caller.data.as_ref().unwrap();
     assert_eq!(page["kind"], "Caller");
     assert_eq!(page["props"]["callGraph"], "ready");
-    assert_eq!(page["props"]["total"], 1, "the branch carries its total");
+    assert_eq!(page["props"]["total"], 2, "the branch carries its total");
     assert_eq!(
         page["items"][0]["at"], method,
         "the recursive call is its own caller"
     );
+    assert_eq!(
+        page["items"][1]["at"],
+        "ext:CommonForm.Entry.Module.Form.Method.OnOpen"
+    );
+    assert!(page.get("limits").is_none());
     let callee = view(serde_json::json!({"at": format!("{method}.Callee")}));
     assert!(callee.ok, "the Callee branch is read");
     assert_eq!(
@@ -13066,10 +13128,74 @@ fn method_view_names_call_graph_branches_without_asking_the_analyzer() {
         "a ready empty branch proves the absence of calls"
     );
     assert_eq!(
-        provider.0.load(Ordering::SeqCst),
+        provider.calls.load(Ordering::SeqCst),
         4,
         "each branch read asks both directions"
     );
+
+    let callers = serde_json::json!({"at": format!("{method}.Caller")});
+    // После перехода к одному набору у анализатора уже нет карты состава.
+    let other =
+        scheduled_handler_workspace("CONFIGURATION", "Procedure Run() Export\nEndProcedure\n");
+    std::fs::rename(other.path().join("src"), workspace.path().join("other")).unwrap();
+    let execution = admit(callers.clone());
+    std::fs::write(&project, config.replace("path: src", "path: other")).unwrap();
+    let changed = service.execute(&execution, cancellation.clone()).unwrap();
+    assert!(!changed.ok, "the owner moved to a different source root");
+    assert_eq!(changed.diagnostics[0]["code"], "concurrent_change");
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 4);
+    drop(execution);
+    std::fs::write(&project, &with_ext).unwrap();
+
+    let descriptor = ext.join("CommonForms/Entry.xml");
+    let original = std::fs::read_to_string(&descriptor).unwrap();
+    std::fs::write(&descriptor, original.replace(">Entry<", ">Other<")).unwrap();
+    let partial = view(callers.clone()).data.unwrap();
+    assert_eq!(partial["props"]["total"], 2);
+    assert_eq!(partial["items"].as_array().unwrap().len(), 1);
+    assert_eq!(partial["items"][0]["at"], method);
+    assert_eq!(partial["limits"][0]["kind"], "unaddressablePeer");
+    assert_eq!(partial["limits"][0]["count"], 1);
+    std::fs::write(&descriptor, original).unwrap();
+
+    provider.rebound.store(true, Ordering::SeqCst);
+    let rebound = view(callers.clone());
+    assert!(
+        !rebound.ok,
+        "the analyzer read another root under the same name"
+    );
+    assert_eq!(rebound.diagnostics[0]["code"], "concurrent_change");
+    provider.rebound.store(false, Ordering::SeqCst);
+    // Уже начатое чтение удерживает карту, новое не получает исключённый набор.
+    let (execution, result) = stage(callers.clone());
+    std::fs::write(&project, &config).unwrap();
+    assert!(
+        execution
+            .publish(Ok(result), &cancellation)
+            .unwrap()
+            .unwrap()
+            .ok
+    );
+    let missing = view(callers.clone()).data.unwrap();
+    assert_eq!(missing["items"].as_array().unwrap().len(), 1);
+    assert_eq!(missing["limits"][0]["kind"], "unaddressablePeer");
+
+    if !unica_workspace::test_support::supports_retained_root_replacement_test() {
+        unica_process::test_support::skip_without_host_capability(
+            unica_process::test_support::HostCapability::RenameUnderOpenHandle,
+            "the platform prevents replacement of a retained source root",
+        );
+        return;
+    }
+    std::fs::write(&project, with_ext).unwrap();
+    let (execution, result) = stage(callers);
+    assert!(result.ok);
+    std::fs::rename(&ext, workspace.path().join("old")).unwrap();
+    std::fs::create_dir(&ext).unwrap();
+    assert!(matches!(
+        execution.publish(Ok(result), &cancellation),
+        Err(super::invocation_service::ExecutionBoundaryError::BindingChanged(_))
+    ));
 }
 /// rule: INV.APP.DEFERRED-READ
 #[test]
@@ -13122,6 +13248,7 @@ fn saved_call_graph_pages_survive_deleted_owner_without_analyzer_reads() {
             let edges = ["Run", "Next", "Last"]
                 .into_iter()
                 .map(|method| CallGraphEdge {
+                    source_set: unica_code_intelligence::model::CallGraphSource::Local,
                     id: format!("method/common/Handlers/{method}"),
                     provenance: CallEdgeProvenance::Resolved,
                 })
@@ -13136,6 +13263,7 @@ fn saved_call_graph_pages_survive_deleted_owner_without_analyzer_reads() {
                 stdout: None,
                 stderr: None,
                 data: Some(CodeIntelligenceReadData::CallGraph(CallGraphResult {
+                    source_roots: Default::default(),
                     state: CallGraphState::Ready,
                     total: Some(edges.len() as u64),
                     edges,

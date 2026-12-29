@@ -241,6 +241,7 @@ struct ActorLogicalReadLease {
     deadline: ProviderDeadline,
     sources: Vec<ActorLogicalReadSourceLease>,
     parent_sources: std::sync::Mutex<Vec<ActorLogicalReadSourceLease>>,
+    graph_layouts: std::sync::Mutex<Vec<ProviderRootBinding>>,
     route: ActorLogicalReadRoute,
 }
 
@@ -539,6 +540,7 @@ impl ActorBoundInvocation {
                     deadline: logical_deadline,
                     sources,
                     parent_sources: std::sync::Mutex::new(Vec::new()),
+                    graph_layouts: std::sync::Mutex::new(Vec::new()),
                     route,
                 })
             }
@@ -1290,8 +1292,52 @@ impl ActorBoundExecution {
         let ActorExecutionRevision::LayoutRead(lease) = &self.revision else {
             return Err("layout sources are unavailable to this invocation".to_string());
         };
+        self.checked_layout_sources(&lease.bindings, lease.deadline)
+    }
+
+    pub(in crate::infrastructure::daemon) fn graph_roots_match(
+        &self,
+        roots: &std::collections::BTreeMap<String, [u8; 16]>,
+    ) -> bool {
+        roots.iter().all(|(name, identity)| {
+            self.invocation.read_sources.iter().any(|source| {
+                source.binding.source_set_name() == name
+                    && source.binding.retained_root().identity().stable_bytes() == *identity
+            })
+        })
+    }
+
+    /// Граф называет наборы после начала view. Используем сохранённую карту
+    /// вызова и проверяем корни прочитанных раскладок также при выдаче ответа.
+    pub(in crate::infrastructure::daemon) fn graph_layout_sources(
+        &self,
+        names: &std::collections::BTreeSet<&str>,
+    ) -> Result<Vec<ActorLayoutSource>, String> {
+        let ActorExecutionRevision::LogicalRead(lease) = &self.revision else {
+            return Err("graph layouts require a logical read".into());
+        };
+        let bindings: Vec<_> = self
+            .invocation
+            .read_sources
+            .iter()
+            .filter(|source| names.contains(source.binding.source_set_name()))
+            .map(|source| source.binding.clone())
+            .collect();
+        let sources = self.checked_layout_sources(&bindings, lease.deadline)?;
         lease
-            .bindings
+            .graph_layouts
+            .lock()
+            .map_err(|_| "graph layout bindings are poisoned")?
+            .extend(bindings);
+        Ok(sources)
+    }
+
+    fn checked_layout_sources(
+        &self,
+        bindings: &[ProviderRootBinding],
+        deadline: ProviderDeadline,
+    ) -> Result<Vec<ActorLayoutSource>, String> {
+        bindings
             .iter()
             .map(|binding| {
                 self.invocation.actor.validate_binding(binding)?;
@@ -1299,7 +1345,7 @@ impl ActorBoundExecution {
                     name: binding.source_set_name().to_string(),
                     kind: binding.source_kind(),
                     root: binding.retained_root(),
-                    deadline: lease.deadline,
+                    deadline,
                 })
             })
             .collect()
@@ -1545,10 +1591,20 @@ impl ActorBoundExecution {
                         };
                     }
                 }
-                for source in lease.sources.into_iter().chain(parent_sources) {
+                let graph_layouts = lease
+                    .graph_layouts
+                    .into_inner()
+                    .map_err(|_| "graph layout bindings are poisoned")?;
+                for binding in lease
+                    .sources
+                    .into_iter()
+                    .chain(parent_sources)
+                    .map(|source| source.binding)
+                    .chain(graph_layouts)
+                {
                     self.invocation
                         .actor
-                        .validate_binding(&source.binding)
+                        .validate_binding(&binding)
                         .map_err(ExecutionBoundaryError::binding_changed)?;
                 }
                 if cancellation.is_cancelled() {

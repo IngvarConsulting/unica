@@ -34,6 +34,11 @@ fn bsl_analyzer_command_for_model(
 ) -> Result<Command, String> {
     let source_root = normalize_path_identity(source_root)?;
     let cache_dir = bsl_analyzer_cache_dir_for_model(context, &source_root, model)?;
+    // Версия 0.4.8 сокращает путь вне --source-dir до имени файла.
+    // Одинаковые обработчики разных форм тогда сливаются в один узел.
+    let source_dir = model
+        .and_then(|m| m.graph_source_dir.as_deref())
+        .unwrap_or(&source_root);
     let mut command = Command::new(program);
     command
         .arg("mcp")
@@ -41,7 +46,7 @@ fn bsl_analyzer_command_for_model(
         .arg("--profile")
         .arg("workspace")
         .arg("--source-dir")
-        .arg(&source_root)
+        .arg(source_dir)
         .arg("--cache-dir")
         .arg(cache_dir)
         .arg("--mode")
@@ -142,6 +147,10 @@ fn bsl_analyzer_cache_dir_for_model(
             let mut digest = Sha256::new();
             digest.update(b"unica-diagnostic-source-model-v1\0");
             digest.update(legacy_key.as_bytes());
+            if let Some(dir) = &model.graph_source_dir {
+                digest.update(b"graph\0");
+                digest.update(unica_workspace::paths::stable_path_identity_bytes(dir)?);
+            }
             digest.update(model.configuration_identity.stable_bytes());
             if let Some(external) = &model.external {
                 digest.update(external.identity.stable_bytes());
@@ -161,7 +170,11 @@ fn bsl_analyzer_cache_dir_for_model(
         use unica_workspace::paths::path_starts_with_host_root;
         path_starts_with_host_root(path, &source_root)
             || model.is_some_and(|model| {
-                path_starts_with_host_root(path, &model.configuration)
+                model
+                    .graph_source_dir
+                    .as_deref()
+                    .is_some_and(|dir| path_starts_with_host_root(path, dir))
+                    || path_starts_with_host_root(path, &model.configuration)
                     || model
                         .extensions
                         .iter()
@@ -247,6 +260,40 @@ impl unica_analysis_services::backend::BslBackend for BslWorkspaceBackend {
         )
     }
 
+    fn graph_model(
+        &self,
+        context: &WorkspaceContext,
+        source_root: &Path,
+        checkpoint: &mut dyn FnMut() -> Result<(), String>,
+    ) -> Result<Option<BslDiagnosticModel>, String> {
+        self.environment
+            .graph_model(context, source_root, checkpoint)
+    }
+
+    fn prepare_graph_request(
+        &self,
+        model: &BslDiagnosticModel,
+        selected: &Path,
+        args: &mut serde_json::Value,
+    ) -> Result<(), String> {
+        if let (Some(dir), Some(id)) = (&model.graph_source_dir, args["id"].as_str()) {
+            if id.starts_with("method/file/") {
+                args["id"] = super::provider::qualified_file_id(dir, selected, id)?.into();
+            }
+        }
+        Ok(())
+    }
+
+    fn bind_graph(
+        &self,
+        model: Option<&BslDiagnosticModel>,
+        selected: &Path,
+        text: String,
+        checkpoint: &mut dyn FnMut() -> Result<(), String>,
+    ) -> Result<String, String> {
+        super::provider::bind_graph(model, selected, text, checkpoint)
+    }
+
     fn diagnostic_model(
         &self,
         context: &WorkspaceContext,
@@ -284,6 +331,39 @@ mod tests {
     use super::*;
     use unica_analysis_services::backend::BslDiagnosticExternal;
 
+    /// rule: INV.CACHE.STATE-OUTSIDE-SOURCE
+    /// rule: INV.CACHE.ACTOR-AUTHENTICATED-STATE-SCOPE
+    #[test]
+    fn graph_session_uses_project_relative_ids_and_its_own_cache() {
+        let (_temp, mut model) = crate::provider::graph_bindings::fixture();
+        let workspace = model.graph_source_dir.clone().unwrap();
+        let context = WorkspaceContext {
+            workspace_root: workspace.clone(),
+            cwd: workspace.clone(),
+            cache_root: workspace.join("cache"),
+            workspace_epoch: 0,
+        };
+        let command = |model: &BslDiagnosticModel| {
+            let cmd = bsl_analyzer_command_for_model(
+                Path::new("analyzer"),
+                &context,
+                &model.configuration,
+                Some(model),
+            )
+            .unwrap();
+            let arg =
+                |key: &str| PathBuf::from(cmd.get_args().skip_while(|a| *a != key).nth(1).unwrap());
+            (arg("--source-dir"), arg("--cache-dir"))
+        };
+        let (source, cache) = command(&model);
+        assert_eq!(source, workspace);
+        assert!(!cache.starts_with(&workspace));
+        model.graph_source_dir = None;
+        let (source, diagnostics) = command(&model);
+        assert_eq!(source, model.configuration);
+        assert_ne!(cache.file_name(), diagnostics.file_name());
+    }
+
     #[test]
     fn replacing_external_root_rejects_old_launch_and_uses_a_new_cache() {
         let temp = tempfile::tempdir().unwrap();
@@ -304,6 +384,8 @@ mod tests {
                 .identity()
         };
         let model = || BslDiagnosticModel {
+            graph_source_dir: None,
+            configuration_name: "base".into(),
             configuration: base.clone(),
             configuration_identity: identity(&base),
             extensions: Vec::new(),

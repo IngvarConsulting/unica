@@ -193,6 +193,7 @@ impl<'a> LayoutFindSource<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FindBuildError {
     code: RefusalCode,
+    unidentified: bool,
     detail: Option<RefusalDetail>,
     message: String,
 }
@@ -203,7 +204,21 @@ impl FindBuildError {
             code,
             detail: None,
             message: message.into(),
+            unidentified: false,
         }
+    }
+
+    fn unidentified_target(code: RefusalCode, message: impl Into<String>) -> Self {
+        Self {
+            unidentified: true,
+            ..Self::new(code, message)
+        }
+    }
+
+    /// The path has no unique, confirmed owner. The path lookup itself still
+    /// fails, but a collection can report this item as unaddressable.
+    pub const fn is_unidentified_target(&self) -> bool {
+        self.unidentified
     }
 
     fn with_detail(detail: RefusalDetail, message: impl Into<String>) -> Self {
@@ -211,6 +226,7 @@ impl FindBuildError {
             code: detail.code(),
             detail: Some(detail),
             message: message.into(),
+            unidentified: false,
         }
     }
 
@@ -648,7 +664,7 @@ impl WorkspaceFindDirectoryBuilder {
             // A shared relative alias names two real owners; report the
             // ambiguity instead of claiming that the module is absent.
             if ambiguous_alias {
-                return Err(FindBuildError::new(
+                return Err(FindBuildError::unidentified_target(
                     RefusalCode::BadValue,
                     "resolve path matches multiple equally specific objects; use their logical address",
                 ));
@@ -1526,7 +1542,7 @@ impl WorkspaceFindDirectoryBuilder {
                 cancellation,
             )?
             else {
-                return Err(FindBuildError::new(
+                return Err(FindBuildError::unidentified_target(
                     RefusalCode::InvalidSource,
                     format!(
                         "owner descriptor `{}` of the requested object is missing",
@@ -1663,7 +1679,7 @@ impl WorkspaceFindDirectoryBuilder {
                             || PathBuf::from(&descriptor_name),
                             |(_, name)| PathBuf::from(name).join(&descriptor_name),
                         );
-                        return Err(FindBuildError::new(
+                        return Err(FindBuildError::unidentified_target(
                             RefusalCode::InvalidSource,
                             format!(
                                 "owner descriptor `{}` of the requested object is missing",
@@ -2569,7 +2585,7 @@ fn matching_names(
         };
         if matches {
             if !found.is_empty() {
-                return Err(FindBuildError::new(
+                return Err(FindBuildError::unidentified_target(
                     RefusalCode::BadValue,
                     "resolve path has case-insensitive filesystem ambiguity",
                 ));
@@ -2585,7 +2601,7 @@ fn require_target_identity(
     identity: Option<(String, Option<String>)>,
 ) -> Result<(String, Option<String>), FindBuildError> {
     identity.ok_or_else(|| {
-        FindBuildError::new(
+        FindBuildError::unidentified_target(
             RefusalCode::InvalidSource,
             "resolve target descriptor does not declare the expected owner and name",
         )
@@ -2626,7 +2642,7 @@ fn find_document(
         .ok()
         .is_none_or(|address| address.source_set() != source.name)
     {
-        return Err(FindBuildError::new(
+        return Err(FindBuildError::unidentified_target(
             RefusalCode::InvalidSource,
             "resolve target has no valid logical address",
         ));
@@ -2656,7 +2672,7 @@ fn add_path_match(
             && (previous.at() != candidate.at()
                 || previous.placed_path() != candidate.placed_path())
         {
-            return Err(FindBuildError::new(
+            return Err(FindBuildError::unidentified_target(
                 RefusalCode::BadValue,
                 "resolve path matches multiple equally specific objects; use their logical address",
             ));

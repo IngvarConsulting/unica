@@ -42,6 +42,14 @@ pub(crate) fn environment() -> &'static AnalysisEnvironment {
     &ANALYSIS_ENVIRONMENT
 }
 impl unica_adapter_bsl_analyzer::environment::BslEnvironment for AnalysisEnvironment {
+    fn graph_model(
+        &self,
+        context: &WorkspaceContext,
+        source_root: &Path,
+        checkpoint: &mut dyn FnMut() -> Result<(), String>,
+    ) -> Result<Option<unica_analysis_services::backend::BslDiagnosticModel>, String> {
+        super::analyzer_source_graph::resolve_graph(context, source_root, checkpoint)
+    }
     fn diagnostic_model(
         &self,
         context: &WorkspaceContext,
