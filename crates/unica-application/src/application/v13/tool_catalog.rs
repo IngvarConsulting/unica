@@ -62,6 +62,7 @@ pub enum RunIntent {
     DebugServerStop,
     ExtensionList,
     ExtensionActivate,
+    ExtensionCreate,
     ConfigurationApply,
     ConfigurationReset,
 }
@@ -102,6 +103,7 @@ impl RunOperation {
             RunIntent::DebugServerStop => "debug-server.stop",
             RunIntent::ExtensionList => "extensions.list",
             RunIntent::ExtensionActivate => "extensions.set",
+            RunIntent::ExtensionCreate => "extensions.create",
             RunIntent::ConfigurationApply => "apply",
             RunIntent::ConfigurationReset => "reset",
         }
@@ -110,7 +112,7 @@ impl RunOperation {
     pub const fn description(&self) -> &'static str {
         match self.intent {
             RunIntent::ExtensionCheck => "Check an external Designer extension directory against a selected main configuration before attaching it.",
-            RunIntent::Yaxunit => "Plan preparation or run YAxUnit on a named file infobase and return its full test report.",
+            RunIntent::Yaxunit => "Preview the test selection or run YAxUnit against the code already loaded in the named file infobase. Use push separately to update its code.",
             RunIntent::InfobaseCheck => "Check login to the configured origin infobase without exporting sources. Success gives platformVersion of the 1C client used for login.",
             RunIntent::InfobaseCreate => {
                 "Create origin. With no arguments a file infobase is initialized from the project's CONFIGURATION source set and a cluster infobase is created empty. For a new file infobase use empty:true or input with a workspace-relative .cf (applied configuration) or .dt (configuration and data). These two forms require no source set and refuse an existing infobase."
@@ -152,6 +154,7 @@ impl RunOperation {
             }
             RunIntent::ExtensionList => "Read installed extensions through a previewed platform session. Each namePrefix is the provider-attested value or null when unknown.",
             RunIntent::ExtensionActivate => "Set the named installed extension active or inactive.",
+            RunIntent::ExtensionCreate => "Create a missing extension from its Designer source set. Check the installed inventory first. Creation does not push sources.",
             RunIntent::ConfigurationApply => "Apply the working configuration to the database configuration; unlike unica.apply this changes the infobase.",
             RunIntent::ConfigurationReset => "Discard pending configuration changes in the infobase, restoring its database configuration.",
             RunIntent::ClientRun => "Launch an interactive 1C client session.",
@@ -169,6 +172,7 @@ impl RunOperation {
             RunIntent::SourceFetch | RunIntent::SourceFetchAccept if !self.implemented => {
                 Some("fetch and fetch.accept require the bundled v8-runner with read-only snapshot support")
             }
+            RunIntent::ExtensionCreate if !self.implemented => Some("extensions.create requires a bundled v8-runner with extension creation from a source set"),
             RunIntent::CfImport | RunIntent::ConfigurationApply | RunIntent::ConfigurationReset => {
                 Some(RUNNER_LOAD_GAP)
             }
@@ -213,11 +217,12 @@ impl RunOperation {
             | RunIntent::CfImport
             | RunIntent::InfobaseImport => &["infobase"],
             RunIntent::ClientRun => &["clientSession"],
-            RunIntent::Yaxunit => &["infobase", "clientSession"],
+            RunIntent::Yaxunit => &["clientSession"],
             RunIntent::WebPublish => &["webPublication"],
             RunIntent::DebugServerStart | RunIntent::DebugServerStop => &["debugServerSession"],
             RunIntent::InfobaseCheck | RunIntent::ExtensionList => &["infobaseRead"],
             RunIntent::ExtensionActivate
+            | RunIntent::ExtensionCreate
             | RunIntent::ConfigurationApply
             | RunIntent::ConfigurationReset => &["infobase"],
         }
@@ -244,7 +249,7 @@ impl RunOperation {
                 "required": ["infobase", "sourceSet", "scope"],
                 "properties": {
                     "infobase": {"type":"string", "minLength":1, "description":"Named file infobase in the workspace."},
-                    "sourceSet": {"type":"string", "minLength":1, "description":"Test extension source set."},
+                    "sourceSet": {"type":"string", "minLength":1, "description":"Test extension selected by source set. The extension must already be installed."},
                     "debugUrl": {"type":"string", "format":"uri", "description":"Address of the prepared dbgs endpoint."},
                     "scope": {
                         "oneOf": [
@@ -259,6 +264,10 @@ impl RunOperation {
             RunIntent::InfobaseCheck | RunIntent::ExtensionList => {
                 Some(json!({"type":"object","additionalProperties":false,"properties":{}}))
             }
+            RunIntent::ExtensionCreate => Some(json!({
+                "type":"object","additionalProperties":false,"required":["sourceSet"],
+                "properties":{"sourceSet":{"type":"string","minLength":1,"description":"Declared Designer extension source set."}}
+            })),
             RunIntent::ExtensionActivate => Some(
                 json!({"type":"object","additionalProperties":false,"required":["name","active"],"properties":{"name":{"type":"string","description":"Installed extension name, a 1C identifier."},"active":{"type":"boolean","description":"True to activate; false to deactivate without deleting."}}}),
             ),
@@ -320,7 +329,7 @@ impl RunOperation {
                 json!({"type":"object","additionalProperties":false,"properties":{"sourceSet":{"type":"string","description":"Declared source set to export from the infobase; omit for the main configuration."},"extension":{"type":"string","description":"1C extension name; required for an extension source set and must match it."},"force":{"type":"boolean","description":"true exports the whole set and replaces it, including uncommitted changes and untracked files. Omit force or set it to false to let the runner choose a partial or full export based on earlier exchanges."}}}),
             ),
             RunIntent::SourceImport => Some(
-                json!({"type":"object","additionalProperties":false,"properties":{"sourceSet":{"type":"string","description":"Declared source set to push; omit to push all declared sets."},"full":{"type":"boolean","description":"Request a full rebuild instead of letting the runner choose the loading mode."},"force":{"type":"boolean","description":"true overwrites the infobase: every selected set is loaded in full without checking the infobase generation or this working copy's memory of it, and changes made in the infobase are lost. Omit to push with the generation check."},"noApply":{"const":false,"description":"Must be false if supplied; source push always applies the database configuration."},"delete":{"type":"string","description":"Installed extension platform name to delete, including its data. Exclusive with source sending options."}},"oneOf":[{"required":["delete"],"not":{"anyOf":[{"required":["sourceSet"]},{"required":["full"]},{"required":["force"]},{"required":["noApply"]}]}},{"not":{"required":["delete"]}}]}),
+                json!({"type":"object","additionalProperties":false,"properties":{"sourceSet":{"type":"string","description":"Select a source set and all dependencies declared through dependsOn. Omit to select all declared sets. External processors and reports are skipped."},"full":{"type":"boolean","description":"Request a full rebuild instead of letting the runner choose the loading mode."},"force":{"type":"boolean","description":"With explicit confirmation, true loads all selected configurations and extensions in full, including dependencies. This bypasses the generation check and overwrites changes in the infobase. Omit to keep the check."},"noApply":{"const":false,"description":"Must be false if supplied; source push always applies the database configuration."},"delete":{"type":"string","description":"Installed extension platform name to delete, including its data. Exclusive with source sending options."}},"oneOf":[{"required":["delete"],"not":{"anyOf":[{"required":["sourceSet"]},{"required":["full"]},{"required":["force"]},{"required":["noApply"]}]}},{"not":{"required":["delete"]}}]}),
             ),
             RunIntent::CfImport => Some(json!({
                 "type": "object",
@@ -365,24 +374,23 @@ impl RunOperation {
 /// Capabilities of the exact provider version verified by the Unica adapter.
 pub struct RunnerContract {
     pub version: &'static str,
-    pub project_history: bool,
     pub interactive_login: bool,
     pub debug_server_start_v2: bool,
     pub read_only_snapshots: bool,
     pub pinned_dependency_download: bool,
+    pub extension_create_from_sources: bool,
 }
 
 pub const DEBUG_SERVER_START_CONTRACT_VERSION: u8 = 2;
 pub const YAXUNIT_RUNNER_VERSION: &str = PINNED_RUNNER.version;
 
 pub const PINNED_RUNNER: RunnerContract = RunnerContract {
-    version: "0.19.14",
-    // The release pinned in tools.lock.json predates the combined CLI stream.
-    project_history: false,
+    version: "0.20.3",
     interactive_login: true,
     debug_server_start_v2: true,
     read_only_snapshots: true,
     pinned_dependency_download: true,
+    extension_create_from_sources: true,
 };
 
 fn client_run_args_schema(supports_interactive_login: bool) -> Value {
@@ -733,6 +741,7 @@ pub fn run_dictionary(runner: Option<&RunnerContract>) -> Vec<RunOperation> {
         RunIntent::DebugServerStop,
         RunIntent::ExtensionList,
         RunIntent::ExtensionActivate,
+        RunIntent::ExtensionCreate,
         RunIntent::ConfigurationApply,
         RunIntent::ConfigurationReset,
     ]
@@ -755,6 +764,9 @@ pub fn run_dictionary(runner: Option<&RunnerContract>) -> Vec<RunOperation> {
                 }
                 RunIntent::SourceFetch | RunIntent::SourceFetchAccept => {
                     runner.is_some_and(|runner| runner.read_only_snapshots)
+                }
+                RunIntent::ExtensionCreate => {
+                    runner.is_some_and(|r| r.extension_create_from_sources)
                 }
                 RunIntent::Yaxunit => {
                     runner.is_some_and(|runner| runner.version == YAXUNIT_RUNNER_VERSION)
@@ -865,6 +877,7 @@ mod tests {
                 "debug-server.stop",
                 "extensions.list",
                 "extensions.set",
+                "extensions.create",
                 "apply",
                 "reset"
             ]
@@ -992,6 +1005,27 @@ mod tests {
     /// означает буквальный поиск, без провайдера индекса и без его цены.
     #[test]
     fn extension_operations_are_previewed_tasks_with_closed_arguments() {
+        use super::{run_dictionary, RunnerContract, PINNED_RUNNER};
+        let unavailable = RunnerContract {
+            extension_create_from_sources: false,
+            ..PINNED_RUNNER
+        };
+        for (runner, available) in [
+            (None, false),
+            (Some(&PINNED_RUNNER), true),
+            (Some(&unavailable), false),
+        ] {
+            let create = run_dictionary(runner)
+                .into_iter()
+                .find(|op| op.name() == "extensions.create")
+                .unwrap();
+            assert_eq!(create.implemented, available);
+            assert_eq!(create.execution(), "previewApply");
+            let args = create.args_schema().unwrap();
+            assert_eq!(args["required"], json!(["sourceSet"]));
+            assert_eq!(args["additionalProperties"], false);
+            assert_eq!(args["properties"].as_object().unwrap().len(), 1);
+        }
         let catalog = catalog_for(crate::application::tool_contracts::SurfaceRelease::V13).unwrap();
         for name in ["extensions.list", "extensions.set"] {
             let op = catalog
@@ -1345,6 +1379,7 @@ mod tests {
                 RunIntent::DebugServerStop,
                 RunIntent::ExtensionList,
                 RunIntent::ExtensionActivate,
+                RunIntent::ExtensionCreate,
                 RunIntent::ConfigurationApply,
                 RunIntent::ConfigurationReset,
             ]
@@ -1388,6 +1423,7 @@ mod tests {
                 "debug-server.stop",
                 "extensions.list",
                 "extensions.set",
+                "extensions.create",
             ],
             "only supported native and runner operations are executable"
         );
@@ -1518,6 +1554,7 @@ mod tests {
                 "debug-server.stop",
                 "extensions.list",
                 "extensions.set",
+                "extensions.create",
                 "apply",
                 "reset",
             ],
@@ -1565,6 +1602,7 @@ mod tests {
                 "debug-server.stop",
                 "extensions.list",
                 "extensions.set",
+                "extensions.create",
             ],
             "only supported native and runner operations are executable"
         );
@@ -1591,7 +1629,7 @@ mod tests {
                 .iter()
                 .filter(|operation| operation.implemented)
                 .count()
-                == 20,
+                == 21,
             "the implemented dictionary includes all snapshot and runtime operations"
         );
     }

@@ -17,6 +17,7 @@ pub mod path_policy;
 pub mod policies;
 #[allow(dead_code)]
 pub mod policy_evidence;
+pub mod project_history;
 mod retained_directory;
 pub mod selection_evidence;
 pub mod single_file_publisher;

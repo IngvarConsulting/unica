@@ -22,7 +22,7 @@ mod losses;
 use super::protocol::InvocationRequest;
 use super::v13_infobase_exports::{
     digest_optional_workspace_file, digest_required_workspace_file, missing_runner_rejection,
-    note_runner_warnings, resolve_bundled_runner, runner_envelope_refusal, runner_rejection,
+    note_config_warnings, resolve_bundled_runner, runner_envelope_refusal, runner_rejection,
     runner_start_rejection, valid_1c_identifier, CONFIG_NAME, LOCAL_CONFIG_NAME,
     RUNNER_OUTPUT_LIMIT,
 };
@@ -118,9 +118,6 @@ pub(super) struct PreparedSourceExport {
     /// `fetch.accept`: the snapshot to check or adopt as the exchange base.
     accept: Option<String>,
     git_before_pull: Option<losses::GitLocation>,
-    /// The call as made: the question about the infobase of another copy
-    /// repeats it.
-    call: Map<String, Value>,
 }
 
 pub(super) enum Preparation {
@@ -299,7 +296,6 @@ impl PreparedSourceExport {
             drop: None,
             accept: None,
             git_before_pull,
-            call: request.arguments().clone(),
         })
     }
 
@@ -393,7 +389,6 @@ impl PreparedSourceExport {
             drop: None,
             accept: None,
             git_before_pull: None,
-            call: request.arguments().clone(),
         })
     }
 
@@ -749,22 +744,6 @@ fn execute_with_resolved_runner(
     // Существование цели снимается до запуска: после записи раннером оно
     // уже не говорит, создана цель или обновлена.
     let existed_before = selected_target_exists(prepared, &root);
-    // Запись в базу другой копии — по согласию человека: исполнение над
-    // файловой базой сначала сверяется с превью раннера.
-    if !prepared.dry_run
-        && super::v13_infobase_another_copy::needs_preview(
-            &prepared.context.workspace_root,
-            &prepared.call,
-        )
-    {
-        if let Ok(preview) = invoke_runner(prepared, tool, runner, &cancellation, true, &[]) {
-            if let Some(refusal) =
-                super::v13_infobase_another_copy::refusal_for(OPERATION, &preview, &prepared.call)
-            {
-                return refusal;
-            }
-        }
-    }
     let choice_snapshot = (!prepared.dry_run && prepared.arguments.extension.is_some())
         .then(|| {
             let (_, directory) = selected_source_set(&root, &prepared.arguments)?;
@@ -926,7 +905,7 @@ fn invoke_runner(
         if envelope["data"]["provider_dispatched"] != false {
             note_partial_export(prepared, &mut result);
         }
-        note_runner_warnings(&mut result, &envelope);
+        note_config_warnings(&mut result, &envelope);
         result
     })
 }
@@ -1628,7 +1607,7 @@ fn applied_result(
     if !up_to_date {
         result.changed.push(json!({"path": target, "kind": state}));
     }
-    note_runner_warnings(&mut result, envelope);
+    note_config_warnings(&mut result, envelope);
     result
 }
 
@@ -1666,7 +1645,7 @@ fn preview_result(
         "args": {"op": OPERATION, "args": public_arguments(prepared), "dryRun": false},
         "reason": "execute with the current arguments",
     }));
-    note_runner_warnings(&mut result, envelope);
+    note_config_warnings(&mut result, envelope);
     result
 }
 
@@ -2010,7 +1989,6 @@ mod medium_tests {
             drop: None,
             accept: None,
             git_before_pull: None,
-            call: super::super::v13_infobase_another_copy::with_consent(&Map::new()),
         }
     }
 
@@ -2357,15 +2335,9 @@ mod medium_tests {
         assert!(result.changed.is_empty());
     }
 
-    /// Живые конверты раннера 0.14.0: `pull` копии в базу другой рабочей копии
-    /// идёт с предупреждением раннера. Ответ называет его своим предупреждением
-    /// и выходом к своей базе, без прозы раннера. Проверяется путь
-    /// предупреждения, а не форма данных: конверт 0.14 без обязательного
-    /// в 0.15 `requested_mode` отвергается, поэтому поле добавлено в тесте
-    /// (`tests/fixtures/v8_runner_014/README.md`).
     /// rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
     #[test]
-    fn captured_pull_into_the_infobase_of_another_copy_names_it() {
+    fn pull_checks_the_receipt_without_a_separate_ownership_request() {
         let root = workspace();
         fs::create_dir_all(root.path().join("main")).unwrap();
         let target = normalize_path_identity(root.path()).unwrap().join("main");
@@ -2394,7 +2366,7 @@ mod medium_tests {
             &runner,
         );
         assert!(result.ok, "{result:?}");
-        super::super::v13_source_import::tests::assert_another_copy_is_named(&result);
+        assert!(result.human_choice.is_none());
 
         let runner = SequenceRunner::new(vec![process(applied, true)]);
         let result = run(
@@ -2403,18 +2375,9 @@ mod medium_tests {
             &runner,
         );
         assert!(result.ok, "{result:?}");
-        super::super::v13_source_import::tests::assert_another_copy_is_named(&result);
-
-        // Без согласия человека исполнение после превью отменяется с вопросом.
-        let mut unasked = prepared(root.path(), ExportMode::Full, Some("main"), None, false);
-        unasked.call = Map::new();
-        let runner = SequenceRunner::new(vec![process(preview, true)]);
-        let refused = run(root.path(), &unasked, &runner);
-        assert_eq!(refused.diagnostics[0]["code"], "cancelled", "{refused:?}");
-        assert_eq!(
-            refused.human_choice.as_deref().expect("a question").code,
-            "infobase.another_copy"
-        );
+        assert!(result.human_choice.is_none());
+        assert_eq!(runner.call_count(), 1);
+        assert!(!runner.joined_args(0).contains("--dry-run"));
     }
     /// rule: INV.WIRE.SOURCE-EXPORT-TARGET-STAYS-INSIDE-THE-WORKSPACE
     #[test]

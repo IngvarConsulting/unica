@@ -26,13 +26,25 @@ Runtime идёт через `unica.run`: вызов без `op` отдаёт с�
 `dryRun: true`, затем исполняй запрос с `dryRun: false`. Preview
 не фиксирует входы между вызовами. Не обходи контракт прямым runner-ом.
 
-Source `push` checks the infobase generation before loading a set and is refused with `non_fast_forward` when the infobase moved ahead of this working copy's record, or with `untracked_base` when this working copy has no memory of the infobase. The runner does not carry over its memory across an upgrade, so the first `push` of every working copy after one gets `untracked_base`; the next step is one full `pull` of the set, then `push` as usual. The refusal offers a `pull` preview and a `push` preview with `force:true`; overwrite the infobase only if the sources, not the infobase, hold the right state. `force:true` overwrites the infobase: every selected set is loaded in full without that check, and changes made in the infobase are lost. A set the runner skips by its memory is neither loaded nor checked.
+Source `push` includes the selected set and all dependencies declared through `dependsOn`.
+Omit `sourceSet` to include all declared sets. External processors and reports
+are skipped. Review the steps before writing.
+
+Before loading a set, the runner checks the infobase generation.
+`non_fast_forward` means the runner could not confirm the recorded generation.
+`untracked_base` means this working copy lacks the required exchange history.
+An upgrade can preserve that history. A skipped step does not verify the generation.
+
+Preview both recovery options. A `push` with `force:true` requires
+explicit confirmation and loads every selected configuration and extension
+in full, including dependencies. It bypasses the generation check and can
+discard changes made in the infobase.
 
 For `pull`, omit `force` or set it to `false` to let the runner choose
 a partial or full export. `force:true` requires a full export and replaces
 the whole set, including uncommitted changes and untracked files. Unica
-keeps no copy of the previous sources. Inspect the preview before execution.
-The [project reference](../tooling/v8project.md#command-mapping) explains when
+keeps no copy of the previous sources. The
+[project reference](../tooling/v8project.md#command-mapping) explains when
 Unica asks for confirmation.
 
 For source readiness independently of runtime availability, first

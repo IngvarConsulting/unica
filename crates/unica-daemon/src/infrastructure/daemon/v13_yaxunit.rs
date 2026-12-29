@@ -6,15 +6,15 @@ use sha2::{Digest, Sha256};
 use unica_coder::infrastructure::daemon_adapters::runtime::{yaxunit_argv, YaxunitScope};
 use unica_execution::invocation_store::ToolIdentity;
 use unica_execution_contract::invocation::{DomainResult, SafeIdentityHash};
-use unica_process::runner::{BreakawayProcessRunner, ProcessCommand, ProcessOutput};
+use unica_process::runner::{ProcessCommand, ProcessOutput};
 use unica_refusal::RefusalCode;
 use unica_source_contract::debug_source::DebugServerUrl;
 use unica_work_control::cancellation::CancellationToken;
 
 use super::protocol::InvocationRequest;
 use super::v13_infobase_exports::{
-    missing_runner_rejection, resolve_bundled_runner, runner_start_rejection, CONFIG_NAME,
-    RUNNER_OUTPUT_LIMIT,
+    missing_runner_rejection, resolve_runner_with, runner_start_rejection, CONFIG_NAME,
+    LOCAL_CONFIG_NAME, RUNNER_OUTPUT_LIMIT,
 };
 use crate::infrastructure::workspace::discover_workspace;
 
@@ -40,6 +40,7 @@ enum Scope {
 }
 
 pub(super) struct PreparedYaxunit {
+    scope: Value,
     root: PathBuf,
     infobase: String,
     source_set: String,
@@ -103,7 +104,7 @@ fn parse(
             )
         })?
         .workspace_root;
-    let mut argv = yaxunit_argv(
+    let argv = yaxunit_argv(
         &root.join(CONFIG_NAME),
         &args.infobase,
         &args.source_set,
@@ -111,16 +112,8 @@ fn parse(
         debug.as_ref(),
     )
     .map_err(|error| reject_arguments(RefusalCode::BadValue, error))?;
-    if dry_run {
-        argv.truncate(5);
-        argv.extend([
-            "push".into(),
-            "--source-set".into(),
-            args.source_set.clone(),
-            "--dry-run".into(),
-        ]);
-    }
     Ok(PreparedYaxunit {
+        scope: arguments["args"]["scope"].clone(),
         root,
         infobase: args.infobase,
         source_set: args.source_set,
@@ -142,8 +135,27 @@ impl PreparedYaxunit {
     }
 
     pub(super) fn execute(&self, cancellation: CancellationToken) -> DomainResult {
-        let runner = match resolve_bundled_runner(&self.root) {
-            Ok(runner) if runner.version == YAXUNIT_RUNNER_VERSION => runner,
+        if cancellation.is_cancelled() {
+            return refuse(
+                RefusalCode::Cancelled,
+                "the YAxUnit invocation was cancelled",
+            );
+        }
+        if self.dry_run {
+            let mut result = DomainResult::success("YAxUnit selection for the existing infobase. The tests will use the code already loaded in that infobase.");
+            result.data = Some(json!({
+                "op": OP, "dryRun":true, "providerDispatched":false,
+                "infobase":self.infobase, "sourceSet":self.source_set,
+                "scope":self.scope, "steps":[],
+            }));
+            return result;
+        }
+        let (runner, stamp) = match resolve_runner_with(&self.root, |root, name| {
+            crate::infrastructure::bundled_tools::resolve_stamped_tool(root, name, &|v| {
+                super::runner::check_version(v).is_ok()
+            })
+        }) {
+            Ok((runner, stamp)) if runner.version == YAXUNIT_RUNNER_VERSION => (runner, stamp),
             Ok(_) => {
                 return refuse(
                     RefusalCode::UnsupportedOperation,
@@ -153,11 +165,9 @@ impl PreparedYaxunit {
             Err(absence) => return missing_runner_rejection(Some(OP.into()), absence),
         };
         let command = self.command(runner.tool.program.clone(), cancellation);
-        let output = match super::runner_progress::run_source(
-            &BreakawayProcessRunner,
-            command,
-            !self.dry_run,
-        ) {
+        let pinned = super::runner::PinnedRunner::default();
+        pinned.pin(stamp);
+        let output = match super::runner_progress::run(&pinned, command, true) {
             Ok(output) => output,
             Err(error) => {
                 return runner_start_rejection(Some(OP.into()), &error, &runner.tool.program)
@@ -175,13 +185,7 @@ impl PreparedYaxunit {
             env_remove: vec![],
             capture_limits: Some((RUNNER_OUTPUT_LIMIT, RUNNER_OUTPUT_LIMIT)),
             timeout: None,
-            // Scoped test preparation applies the database configuration in
-            // this same process. Preserve its actual answer after dispatch.
-            cancellation: if self.dry_run || self.argv.iter().any(|arg| arg == "--no-push") {
-                cancellation
-            } else {
-                cancellation.protect_process_on_spawn()
-            },
+            cancellation,
         }
     }
 
@@ -210,19 +214,18 @@ impl PreparedYaxunit {
         let Ok(mut envelope) = serde_json::from_str::<Value>(&output.stdout) else {
             return invalid();
         };
-        if envelope["command"] != if self.dry_run { "push" } else { "test" }
-            || envelope["ok"].as_bool() != Some(output.status_success)
+        if envelope["command"] != "test" || envelope["ok"].as_bool() != Some(output.status_success)
         {
             return invalid();
         }
         let report = &envelope["data"]["report"];
         let has_report = report["suites"].is_array();
-        if !self.dry_run && output.status_success && !complete_successful_report(report) {
+        if output.status_success && !complete_successful_report(report) {
             return invalid();
         }
         // The runner removes successful run artifacts. A failed run with a
         // report still needs its bounded diagnostic JUnit from this run.
-        let junit = if !self.dry_run && !output.status_success && has_report {
+        let junit = if !output.status_success && has_report {
             let Some(xml) = self.read_junit(&envelope["data"]["retained_paths"]) else {
                 return invalid();
             };
@@ -232,15 +235,11 @@ impl PreparedYaxunit {
         };
         redact(&mut envelope);
         let completed_with_failures =
-            !self.dry_run && envelope["data"]["error_kind"] == "test_failures" && has_report;
+            envelope["data"]["error_kind"] == "test_failures" && has_report;
         let mut result = if completed_with_failures {
             DomainResult::success("YAxUnit completed with failing tests")
         } else if output.status_success {
-            DomainResult::success(if self.dry_run {
-                "YAxUnit preparation planned"
-            } else {
-                "YAxUnit completed"
-            })
+            DomainResult::success("YAxUnit completed")
         } else {
             refuse(
                 RefusalCode::ProviderFailed,
@@ -249,7 +248,7 @@ impl PreparedYaxunit {
         };
         result.data = Some(json!({
             "op": OP,
-            "dryRun": self.dry_run,
+            "dryRun": false,
             "infobase": self.infobase,
             "sourceSet": self.source_set,
             "runnerCode": envelope["error"]["code"],
@@ -264,7 +263,23 @@ impl PreparedYaxunit {
     // Read only the report of this run inside the runner's project-local artifact directory.
     fn read_junit(&self, paths: &Value) -> Option<String> {
         let root = self.root.canonicalize().ok()?;
-        let artifact_root = root.join(".build/v8-runner/temp/yaxunit/runs");
+        // Only failing runs need the retained artifact. The local layer takes precedence.
+        let mut work = PathBuf::from(".build/v8-runner");
+        for name in [LOCAL_CONFIG_NAME, CONFIG_NAME] {
+            if let Some(layer) =
+                super::v13_workspace_bootstrap::read_yaml_config(&root, name).ok()?
+            {
+                if let Some(path) = layer.get("workPath") {
+                    work = PathBuf::from(path.as_str()?);
+                    break;
+                }
+            }
+        }
+        let work = root.join(work).canonicalize().ok()?;
+        if !work.starts_with(&root) {
+            return None;
+        }
+        let artifact_root = work.join("temp/yaxunit/runs");
         let run_dir = PathBuf::from(paths["run_dir"].as_str()?)
             .canonicalize()
             .ok()?;
@@ -346,7 +361,7 @@ mod tests {
             status: if status_success { "0" } else { "3" }.into(),
             stdout: json!({
                 "command": "test", "ok": status_success, "data": data,
-                "steps": [{"name":"prepare_source_set","status":"succeeded"}],
+                "steps": [{"name":"test","status":"succeeded"}],
             })
             .to_string(),
             stderr: String::new(),
@@ -375,40 +390,56 @@ mod tests {
         parse(&request, request.arguments()).unwrap()
     }
 
+    #[test]
+    fn test_selection_does_not_prepare_sources_or_launch_the_platform_in_preview() {
+        for scope in [
+            json!({"mode":"all"}),
+            json!({"mode":"module","module":"Обмен"}),
+            json!({"mode":"procedure","module":"Обмен","name":"Загрузка"}),
+            json!({"mode":"rerun","tests":["Обмен.Загрузка"]}),
+        ] {
+            let workspace = tempfile::tempdir().unwrap();
+            let mut test = prepare_call(workspace.path(), scope.clone());
+            assert_eq!(test.argv[5..8], ["test", "yaxunit", "--full"]);
+            assert!(!test
+                .argv
+                .iter()
+                .any(|arg| arg == "push" || arg == "--source-history-stdio" || arg == "--dry-run"));
+            test.dry_run = true;
+            let preview = test.execute(CancellationToken::new());
+            assert!(preview.ok && preview.changed.is_empty(), "{preview:?}");
+            let data = preview.data.unwrap();
+            assert_eq!(data["dryRun"], true);
+            assert_eq!(data["providerDispatched"], false);
+            assert_eq!(data["infobase"], "qa");
+            assert_eq!(data["sourceSet"], "Tests");
+            assert_eq!(data["scope"], scope);
+            assert!(data["steps"].as_array().unwrap().is_empty());
+            assert!(!data.to_string().contains("127.0.0.1"));
+        }
+    }
+
     /// rule: INV.RUNTIME.RUNNER-MUTATION-CANCELLATION
     #[test]
-    fn yaxunit_protects_only_dispatched_test_preparation() {
+    fn test_on_an_existing_infobase_can_be_cancelled_before_and_after_dispatch() {
         let workspace = tempfile::tempdir().unwrap();
-        let mut test = prepare_call(workspace.path(), json!({"mode":"all"}));
+        let test = prepare_call(workspace.path(), json!({"mode":"all"}));
         let command = |test: &PreparedYaxunit, token: &CancellationToken| {
             test.command("v8-runner".into(), token.clone()).cancellation
         };
         let early = CancellationToken::new();
         let dispatch = command(&test, &early);
         early.cancel();
-        assert!(dispatch.spawn_with_gate(|| Ok(())).is_err());
+        assert!(dispatch.is_cancelled());
+        let refusal = test.execute(early.clone());
+        assert!(!refusal.ok);
+        assert_eq!(refusal.diagnostics[0]["code"], "cancelled");
         assert!(!early.protected_process_started());
 
         let late = CancellationToken::new();
         let (_, child) = command(&test, &late).spawn_with_gate(|| Ok(())).unwrap();
         late.cancel();
-        assert!(late.protected_process_started());
-        assert!(!child.is_cancelled());
-
-        test.dry_run = true;
-        let preview = CancellationToken::new();
-        let (_, child) = command(&test, &preview).spawn_with_gate(|| Ok(())).unwrap();
-        preview.cancel();
-        assert!(!preview.protected_process_started());
-        assert!(child.is_cancelled());
-
-        test.dry_run = false;
-        test.argv = ["test", "--no-push", "yaxunit", "all"]
-            .map(String::from)
-            .to_vec();
-        let read = CancellationToken::new();
-        let (_, child) = command(&test, &read).spawn_with_gate(|| Ok(())).unwrap();
-        read.cancel();
+        assert!(!late.protected_process_started());
         assert!(child.is_cancelled());
     }
 
@@ -501,6 +532,52 @@ mod tests {
     }
 
     #[test]
+    fn failing_yaxunit_reads_only_the_configured_project_local_run() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let invocation = PreparedYaxunit {
+            scope: json!({"mode":"all"}),
+            root: root.to_owned(),
+            infobase: "qa".into(),
+            source_set: "Tests".into(),
+            dry_run: false,
+            argv: vec![],
+        };
+        let retained = |work: &std::path::Path, id: &str| {
+            let run = work.join("temp/yaxunit/runs").join(id);
+            std::fs::create_dir_all(&run).unwrap();
+            let report = run.join("report.xml");
+            std::fs::write(&report, id).unwrap();
+            json!({"run_dir":run,"junit_xml":report})
+        };
+        let base = retained(&root.join(".build"), "base");
+        let local = retained(&root.join("local work"), "override");
+        let other = retained(&root.join("local work"), "other");
+        std::fs::write(root.join(CONFIG_NAME), "workPath: .build\n").unwrap();
+        assert_eq!(invocation.read_junit(&base).as_deref(), Some("base"));
+        assert!(invocation.read_junit(&local).is_none());
+        let configure = |path: &std::path::Path| {
+            std::fs::write(
+                root.join(LOCAL_CONFIG_NAME),
+                json!({"workPath":path}).to_string(),
+            )
+            .unwrap()
+        };
+        configure(&root.join("local work"));
+        assert_eq!(invocation.read_junit(&local).as_deref(), Some("override"));
+        assert!(invocation.read_junit(&base).is_none());
+        assert!(invocation
+            .read_junit(&json!({
+                "run_dir":local["run_dir"], "junit_xml":other["junit_xml"]
+            }))
+            .is_none());
+        let outside = tempfile::tempdir().unwrap();
+        let foreign = retained(outside.path(), "foreign");
+        configure(outside.path());
+        assert!(invocation.read_junit(&foreign).is_none());
+    }
+
+    #[test]
     fn retains_cases_when_the_runner_exits_for_test_failures() {
         let workspace = tempfile::tempdir().unwrap();
         let run = workspace
@@ -511,6 +588,7 @@ mod tests {
         let junit = r#"<testsuite tests="3"><testcase name="pass"/><testcase name="fail"><failure/></testcase><testcase name="error"><error/></testcase></testsuite>"#;
         std::fs::write(&junit_path, junit).unwrap();
         let invocation = PreparedYaxunit {
+            scope: json!({"mode":"all"}),
             root: workspace.path().to_owned(),
             infobase: "qa".into(),
             source_set: "Tests".into(),
@@ -526,7 +604,7 @@ mod tests {
             status: "3".into(),
             stdout: json!({
                 "command":"test", "ok":false, "error":{"code":"runtime_failure"},
-                "steps":[{"name":"prepare_source_set","status":"succeeded"}],
+                "steps":[{"name":"test","status":"succeeded"}],
                 "data":{
                     "error_kind":"test_failures", "report":report,
                     "retained_paths":{"run_dir":run,"junit_xml":junit_path}

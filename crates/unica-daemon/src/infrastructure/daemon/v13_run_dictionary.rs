@@ -102,7 +102,12 @@ fn reject_unavailable_run_for(
     }
     let requires_verified_runner = matches!(
         op.as_str(),
-        "debug-server.start" | "debug-server.stop" | "fetch" | "fetch.accept" | "test.yaxunit"
+        "debug-server.start"
+            | "debug-server.stop"
+            | "fetch"
+            | "fetch.accept"
+            | "test.yaxunit"
+            | "extensions.create"
     );
     let runner = (requires_verified_runner && compatible_runner()).then_some(&PINNED_RUNNER);
     match run_dictionary(runner)
@@ -197,6 +202,7 @@ fn dictionary_for(cwd: &Path, runner: &RunnerContract) -> DomainResult {
                     | RunIntent::ConfigurationApply
                     | RunIntent::ConfigurationReset
                     | RunIntent::ExtensionActivate
+                    | RunIntent::ExtensionCreate
             );
             let mut entry = json!({
                 "op": operation.name(),
@@ -238,7 +244,7 @@ fn reject_run_operation(op: &str, message: impl Into<String>) -> DomainResult {
 
 #[cfg(test)]
 mod medium_tests {
-    use super::super::v13_client_run::{prepare, Preparation};
+    use super::super::infobase::launch::{prepare, Preparation};
     use super::*;
     use crate::infrastructure::plugin_runtime::with_plugin_root_for_test;
     use sha2::{Digest, Sha256};

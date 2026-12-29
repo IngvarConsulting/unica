@@ -350,7 +350,7 @@ fn a_trickling_submit_answer_does_not_renew_the_frontend_deadline() {
     let outcome = call(&router, Some(host));
     let elapsed = started.elapsed();
     assert!(
-        matches!(&outcome, Ok(CanonicalCallOutcome::Task(_))),
+        matches!(&outcome, Ok(CanonicalCallOutcome::ReservedTask(_))),
         "the trickled submit was not lost by its deadline: {outcome:?}"
     );
     assert!(

@@ -2,10 +2,10 @@
 // Internal failures are immediately returned as the canonical wire result; keeping
 // that value intact avoids a second error model at this adapter boundary.
 
+use super::infobase::INFOBASE_NAME;
 use super::protocol::InvocationRequest;
-use super::v13_source_import::INFOBASE_NAME;
 use crate::domain::engine::MissingEngineRefusal;
-use crate::infrastructure::bundled_tools::{bundled_tool_version, resolve_bundled_tool};
+use crate::infrastructure::bundled_tools::resolve_stamped_tool;
 use crate::infrastructure::plugin_runtime::find_plugin_root;
 use crate::infrastructure::workspace::discover_workspace;
 use serde_json::{json, Map, Value};
@@ -546,6 +546,40 @@ pub(super) fn digest_optional_workspace_file(
     root: &Path,
     relative: &Path,
 ) -> Result<Option<(String, u64)>, String> {
+    digest_with_observer(root, relative, |_| {})
+}
+
+pub(super) fn digest_with_observer(
+    root: &Path,
+    relative: &Path,
+    mut observe: impl FnMut(&[u8]),
+) -> Result<Option<(String, u64)>, String> {
+    let Some(mut file) = open_workspace_file(root, relative)? else {
+        return Ok(None);
+    };
+    let display = root.join(relative);
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    let mut size = 0_u64;
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|error| format!("failed to read {}: {error}", display.display()))?;
+        if read == 0 {
+            break;
+        }
+        size = size.saturating_add(read as u64);
+        hasher.update(&buffer[..read]);
+        observe(&buffer[..read]);
+    }
+    Ok(Some((format!("{:x}", hasher.finalize()), size)))
+}
+
+/// Открыть один обычный файл без перехода по ссылкам в любом компоненте.
+pub(super) fn open_workspace_file(
+    root: &Path,
+    relative: &Path,
+) -> Result<Option<unica_workspace::read::ReadFile>, String> {
     let root = normalize_path_identity(root).map_err(|error| {
         format!(
             "failed to resolve workspace root {}: {error}",
@@ -586,21 +620,8 @@ pub(super) fn digest_optional_workspace_file(
             }
         }
     }
-    let mut file = file.ok_or_else(|| format!("{} must name a file", display.display()))?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0_u8; 64 * 1024];
-    let mut size = 0_u64;
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .map_err(|error| format!("failed to read {}: {error}", display.display()))?;
-        if read == 0 {
-            break;
-        }
-        size = size.saturating_add(read as u64);
-        hasher.update(&buffer[..read]);
-    }
-    Ok(Some((format!("{:x}", hasher.finalize()), size)))
+    file.map(Some)
+        .ok_or_else(|| format!("{} must name a file", display.display()))
 }
 
 fn execute_with_runner(
@@ -681,7 +702,7 @@ fn execute_with_resolved_runner(
             },
             "reason": "execute with the current arguments plan"
         }));
-        note_runner_warnings(&mut result, &preview);
+        note_config_warnings(&mut result, &preview);
         return result;
     }
     if cancellation.is_cancelled() {
@@ -693,22 +714,6 @@ fn execute_with_resolved_runner(
                 prepared.operation.name()
             ),
         );
-    }
-    if prepared.operation == ExportOperation::Restore
-        && super::v13_infobase_another_copy::needs_preview(
-            &prepared.context.workspace_root,
-            &prepared.call,
-        )
-    {
-        if let Ok(preview) = invoke_runner(prepared, tool, runner, &cancellation, true) {
-            if let Some(refusal) = super::v13_infobase_another_copy::refusal_for(
-                prepared.operation.name(),
-                &preview,
-                &prepared.call,
-            ) {
-                return refusal;
-            }
-        }
     }
     let applied = match invoke_runner(prepared, tool, runner, &cancellation, false) {
         Ok(envelope) => envelope,
@@ -792,7 +797,7 @@ fn execute_with_resolved_runner(
             "infobase": true,
             "kind": applied["data"]["target_state"],
         }));
-        note_runner_warnings(&mut result, &applied);
+        note_config_warnings(&mut result, &applied);
 
         return result;
     }
@@ -935,20 +940,7 @@ fn invoke_runner(
             ));
         }
     };
-    // `mode: create` над базой, которая уже есть: выбрать замену её данных
-    // может только человек. Спрашивает только исполнение: превью отдаёт
-    // прежний отказ.
-    let target_exists = !dry_run
-        && prepared.operation == ExportOperation::Restore
-        && prepared.arguments.restore_mode == Some(RestoreMode::Create)
-        && !output.status_success
-        && restore_target_exists(&output.stdout);
-    parse_runner_output(prepared.operation, output, dry_run).map_err(|mut rejection| {
-        if target_exists {
-            rejection.human_choice = Some(Box::new(restore_exists_choice(prepared)));
-        }
-        rejection
-    })
+    parse_runner_output(prepared, output, dry_run)
 }
 
 /// Код вопроса о замене данных базы: по нему клиент рисует свой экран.
@@ -956,21 +948,15 @@ const RESTORE_REPLACE_CODE: &str = "infobase.restore_replace";
 /// Код вопроса о загрузке с `mode: create` в базу, которая уже есть.
 const RESTORE_EXISTS_CODE: &str = "infobase.restore_exists";
 
-/// Устойчивая часть отказа раннера 0.15 на `infobase restore --create`, когда
-/// база уже есть. Кода у этого отказа нет: это ошибка проверки
-/// `invalid_argument`, и опознаётся она по этой части текста, как
-/// предупреждение о базе другой копии. Тест на конверте раннера упадёт, если
-/// раннер сменит прозу.
-const RESTORE_TARGET_EXISTS_FRAGMENT: &str =
-    "--create was requested but the target infobase already exists";
-
-fn restore_target_exists(stdout: &str) -> bool {
-    serde_json::from_str::<Value>(stdout).is_ok_and(|envelope| {
-        envelope["error"]["code"] == "invalid_argument"
-            && envelope["error"]["message"]
-                .as_str()
-                .is_some_and(|message| message.contains(RESTORE_TARGET_EXISTS_FRAGMENT))
-    })
+/// Только структура отказа restore --create разрешает предложить замену.
+fn restore_target_exists(envelope: &Value) -> bool {
+    envelope["ok"] == false
+        && envelope["error"]["code"] == "invalid_argument"
+        && envelope["error"]["target_present"] == true
+        && envelope["data"]["mode"] == "apply"
+        && envelope["data"]["target_mode"] == "create"
+        && envelope["data"]["restored"] == false
+        && envelope["data"]["target_state"] == "unchanged"
 }
 
 /// Имя DT без пути: в тексте вопроса путей проекта нет.
@@ -1057,10 +1043,11 @@ fn restore_exists_choice(prepared: &PreparedInfobaseExport) -> HumanChoice {
 }
 
 fn parse_runner_output(
-    operation: ExportOperation,
+    prepared: &PreparedInfobaseExport,
     output: ProcessOutput,
     dry_run: bool,
 ) -> Result<Value, DomainResult> {
+    let operation = prepared.operation;
     if output.cancelled {
         return Err(reject(
             operation,
@@ -1114,7 +1101,7 @@ fn parse_runner_output(
             .as_str()
             .map(redactor)
             .unwrap_or_else(|| "v8-runner failed without a typed message".to_string());
-        return Err(runner_envelope_refusal(
+        let mut refusal = runner_envelope_refusal(
             runner_rejection(
                 Some(operation.name().to_string()),
                 code,
@@ -1122,7 +1109,16 @@ fn parse_runner_output(
                 message,
             ),
             &envelope,
-        ));
+        );
+        // Only an intact response to this create attempt can offer to replace an existing base.
+        if !dry_run
+            && operation == ExportOperation::Restore
+            && prepared.arguments.restore_mode == Some(RestoreMode::Create)
+            && restore_target_exists(&envelope)
+        {
+            refusal.human_choice = Some(Box::new(restore_exists_choice(prepared)));
+        }
+        return Err(refusal);
     }
     Ok(envelope)
 }
@@ -1162,12 +1158,10 @@ impl BaseDivergence {
 
 /// Полный словарь кодов, которые раннер кладёт в `error.code`.
 ///
-/// Он закрытый: двадцать пять значений `ErrorCode` конверта раннера 0.17, одни и те
-/// же у CLI и у его MCP-поверхности. Набор существует только для стража ниже: в
-/// продуктовом пути отображение обязано иметь запасную ветку на случай кода, которого
-/// мы ещё не знаем, поэтому сам список ему не нужен.
+/// Список из ErrorCode раннера 0.20.3 нужен только проверке. В рабочем
+/// пути незнакомый код остаётся отказом.
 #[cfg(test)]
-const RUNNER_WIRE_CODES: [&str; 25] = [
+const RUNNER_WIRE_CODES: [&str; 28] = [
     "capability_unavailable",
     "subject",
     "target",
@@ -1175,7 +1169,12 @@ const RUNNER_WIRE_CODES: [&str; 25] = [
     "cancelled",
     "environment_unavailable",
     "invalid_argument",
-    "unsupported_value",
+    "connection_failed",
+    "credentials_rejected",
+    "infobase_not_found",
+    "target_exists",
+    "debug_server_external_unavailable",
+    "debug_server_external_target_unverified",
     "invalid_output",
     "platform_failure",
     "runtime_failure",
@@ -1185,8 +1184,6 @@ const RUNNER_WIRE_CODES: [&str; 25] = [
     "infobase_sessions",
     "infobase_designer_busy",
     "agent_command_abandoned",
-    "agent_limit",
-    "live_agent_off",
     "live_agent_job",
     "source_set_ignored_by_git",
     "work_path_on_another_volume",
@@ -1341,20 +1338,28 @@ impl From<String> for RunnerAbsence {
 /// значат для вызывающего одно: поставщика нет. Маршрут один на все семь
 /// операций `run`, и починка одного из них не выдаётся за починку всех.
 pub(super) fn resolve_bundled_runner(cwd: &Path) -> Result<BundledRunner, RunnerAbsence> {
+    resolve_runner_with(cwd, |root, name| {
+        resolve_stamped_tool(root, name, &|v| super::runner::check_version(v).is_ok())
+            .map(|(tool, _)| (tool, ()))
+    })
+    .map(|(resolved, ())| resolved)
+}
+
+pub(super) fn resolve_runner_with<T>(
+    cwd: &Path,
+    resolve: impl FnOnce(&Path, &str) -> Result<(BundledTool, T), BundledToolError>,
+) -> Result<(BundledRunner, T), RunnerAbsence> {
     let Some(plugin_root) = find_plugin_root(cwd) else {
         return Err(RunnerAbsence::Missing(Box::new(
             crate::infrastructure::bundled_tools::plugin_root_missing(RUNNER_TOOL),
         )));
     };
-    let tool =
-        resolve_bundled_tool(&plugin_root, RUNNER_TOOL, true).map_err(|error| match error {
-            BundledToolError::Missing(engine) => RunnerAbsence::Missing(engine),
-            BundledToolError::Io(message) => RunnerAbsence::Unusable(redactor(&message)),
-        })?;
-    let version =
-        bundled_tool_version(&plugin_root, RUNNER_TOOL).map_err(|error| redactor(&error))?;
-    super::runner::check_version(&version)?;
-    Ok(BundledRunner { tool, version })
+    let (tool, evidence) = resolve(&plugin_root, RUNNER_TOOL).map_err(|error| match error {
+        BundledToolError::Missing(engine) => RunnerAbsence::Missing(engine),
+        BundledToolError::Io(message) => RunnerAbsence::Unusable(redactor(&message)),
+    })?;
+    let version = super::runner::VERSION.to_owned();
+    Ok((BundledRunner { tool, version }, evidence))
 }
 
 /// Имя поставляемого раннера в поставке.
@@ -1454,10 +1459,8 @@ pub(super) fn runner_code_detail(code: &str) -> Option<RefusalDetail> {
         // Строгий выбор платформы (раннер 0.17): выпуска, который пишет формат
         // исходников, среди установок нет.
         PLATFORM_RELEASE_MISSING => Some(RefusalDetail::ProviderAbsent),
-        // Удержание живого агента (`agent hold`) Unica не вызывает; его отказы
-        // называют настройку или среду, которые правит человек: агент выключен,
-        // в этом задании невозможен или их предел исчерпан.
-        "agent_limit" | "live_agent_off" | "live_agent_job" => Some(RefusalDetail::ProviderAbsent),
+        // Windows Job blocks creation of a persistent agent.
+        "live_agent_job" => Some(RefusalDetail::ProviderAbsent),
         _ => None,
     }
 }
@@ -1533,47 +1536,6 @@ pub(super) fn with_platform_release(mut result: DomainResult, error: &Value) -> 
     result
 }
 
-/// Код предупреждения Unica о записи в файловую базу другой рабочей копии. Тем
-/// же кодом раннер 0.17.2 называет своё предупреждение в `warning_details`.
-pub(super) const ANOTHER_COPY_WARNING_CODE: &str = "infobase_of_another_copy";
-
-/// Устойчивая часть предупреждения раннера о базе другой рабочей копии
-/// (`use_cases::infobase_owner`: «<команда> writes the infobase '<путь>' of
-/// another working copy: it is held by …»).
-///
-/// Запасной путь на один цикл выпуска для раннера без поля `warning_details`
-/// (до 0.17.2, IngvarConsulting/v8-runner-rust#460): его держат тесты на
-/// живых конвертах 0.14 и 0.15. Удалить в следующем цикле.
-const ANOTHER_COPY_RUNNER_FRAGMENT: &str = " of another working copy: it is held by ";
-
-/// Раннер предупредил о записи в базу другой рабочей копии: кодом в
-/// `warning_details`, а раннер без этого поля — прозой в `warnings`.
-fn runner_warns_of_another_copy(envelope: &Value) -> bool {
-    match envelope["warning_details"].as_array() {
-        Some(details) => details
-            .iter()
-            .any(|detail| detail["code"] == ANOTHER_COPY_WARNING_CODE),
-        None => envelope["warnings"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .any(|text| text.contains(ANOTHER_COPY_RUNNER_FRAGMENT)),
-    }
-}
-
-/// Своё предупреждение Unica вместо прозы раннера: без путей чужой копии, без
-/// метки владельца и без команд раннера. Наружу идут ещё только предупреждения
-/// о прежних ключах конфигурации ([`note_config_warnings`]).
-pub(super) fn another_copy_warning(envelope: &Value) -> Option<Value> {
-    runner_warns_of_another_copy(envelope).then(|| {
-            json!({
-                "code": ANOTHER_COPY_WARNING_CODE,
-                "message": "this command writes a file infobase that another working copy holds: it changes that copy's infobase, and when it changes the configuration, that copy's next load into it may be refused as moved ahead. Give this working copy an infobase of its own: declare infobases.origin with its own connection in v8project.local.yaml, then create it with infobase.create",
-            })
-        })
-}
-
 /// Код предупреждения раннера о прежнем написании ключа конфигурации.
 pub(super) const CONFIG_SYNONYM_WARNING_CODE: &str = "runner_config_synonym";
 
@@ -1599,29 +1561,6 @@ pub(super) fn note_config_warnings(result: &mut DomainResult, envelope: &Value) 
     }
 }
 
-/// Добавляет к ответу предупреждения раннера о прежних ключах конфигурации и
-/// предупреждение о базе другой копии с выходом к своей базе — превью
-/// `infobase.create`, — если раннер о ней предупредил.
-pub(super) fn note_runner_warnings(result: &mut DomainResult, envelope: &Value) {
-    note_config_warnings(result, envelope);
-    let Some(warning) = another_copy_warning(envelope) else {
-        return;
-    };
-    if result
-        .warnings
-        .iter()
-        .any(|existing| existing["code"] == ANOTHER_COPY_WARNING_CODE)
-    {
-        return;
-    }
-    result.warnings.push(warning);
-    result.next.push(json!({
-        "tool": "unica.run",
-        "args": {"op": "infobase.create", "args": {}, "dryRun": true},
-        "reason": "the infobase belongs to another working copy: declare infobases.origin with this working copy's own connection in v8project.local.yaml, then preview creating that infobase"
-    }));
-}
-
 pub(super) fn map_runner_code(code: &str) -> RefusalCode {
     // Память копии о базе и сама база разошлись: база ушла вперёд записанного
     // поколения или памяти о ней нет. Правкой вызова это не снять, повтором —
@@ -1643,8 +1582,13 @@ pub(super) fn map_runner_code(code: &str) -> RefusalCode {
         // Предмет не тот, цель не та, или раннер пока этого не умеет: правкой
         // значения тот же вызов не пройдёт, нужна другая операция.
         "subject" | "target" | "soon" => RefusalCode::UnsupportedOperation,
-        // Значение названо верно по форме, но раннер его не принимает.
-        "unsupported_value" => RefusalCode::BadValue,
+        // Login and external debug probes supply their own safe detail.
+        "connection_failed"
+        | "credentials_rejected"
+        | "debug_server_external_unavailable"
+        | "debug_server_external_target_unverified" => RefusalCode::ProviderUnavailable,
+        "infobase_not_found" => RefusalCode::NotFound,
+        "target_exists" => RefusalCode::InvalidState,
         // Рабочий каталог или файловую базу держит другая команда, чужие
         // сеансы или чужой Конфигуратор, или ещё идёт брошенная команда агента:
         // занятость проходит, тот же вызов можно повторить, когда та закончит.
@@ -2040,7 +1984,10 @@ mod tests {
     /// rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
     #[test]
     fn every_runner_wire_code_maps_away_from_the_fallback() {
+        let mut seen = std::collections::HashSet::new();
+        assert_eq!(map_runner_code("future_code"), RefusalCode::ProviderFailed);
         for code in RUNNER_WIRE_CODES {
+            assert!(seen.insert(code), "duplicate runner code {code}");
             let mapped = map_runner_code(code);
             if code == "runtime_failure" {
                 // Единственный код, для которого запасной отказ и есть верный ответ.
@@ -2073,6 +2020,15 @@ mod tests {
     fn runner_outcomes_follow_the_codes_rather_than_the_fallback() {
         for (code, expected) in [
             ("environment_unavailable", Outcome::NeedsHuman),
+            ("connection_failed", Outcome::NeedsHuman),
+            ("credentials_rejected", Outcome::NeedsHuman),
+            ("debug_server_external_unavailable", Outcome::NeedsHuman),
+            (
+                "debug_server_external_target_unverified",
+                Outcome::NeedsHuman,
+            ),
+            ("infobase_not_found", Outcome::FixCall),
+            ("target_exists", Outcome::NeedsHuman),
             ("capability_unavailable", Outcome::GoElsewhere),
             ("workspace_busy", Outcome::RetryAsIs),
             ("infobase_busy", Outcome::RetryAsIs),
@@ -2089,12 +2045,7 @@ mod tests {
             assert_eq!(map_runner_code(code).outcome(), expected, "{code}");
         }
         // Нужной установки платформы или живого агента нет: отказ уточнён.
-        for code in [
-            "platform_release_missing",
-            "agent_limit",
-            "live_agent_off",
-            "live_agent_job",
-        ] {
+        for code in ["platform_release_missing", "live_agent_job"] {
             let refused = runner_rejection(None, code, None, "m");
             assert_eq!(
                 refused.diagnostics[0]["code"], "provider_unavailable",
@@ -2457,7 +2408,7 @@ mod tests {
             synonym,
         ]});
         let mut result = DomainResult::success("done");
-        note_runner_warnings(&mut result, &envelope);
+        note_config_warnings(&mut result, &envelope);
         assert_eq!(
             result.warnings,
             vec![json!({"code": "runner_config_synonym", "message": synonym})]
@@ -2889,63 +2840,9 @@ mod tests {
         }
     }
 
-    /// Живые конверты раннера 0.17.4: запись в базу другой копии несёт код в
-    /// `warning_details`, и ответ Unica называет её своим предупреждением даже
-    /// без прозы раннера; взятие базы без владельца предупреждения не даёт.
     /// rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
     #[test]
-    fn captured_warning_codes_of_the_runner_name_the_infobase_of_another_copy() {
-        let mut preview = captured_017_4("push-other-copy-force-preview.json");
-        assert!(another_copy_warning(&preview).is_some());
-        // The code alone decides: the prose may change.
-        preview["warnings"] = json!(["reworded by a later runner"]);
-        preview["warning_details"][0]["message"] = json!("reworded by a later runner");
-        let warning = another_copy_warning(&preview).expect("the code names it");
-        assert_eq!(warning["code"], ANOTHER_COPY_WARNING_CODE);
-        assert!(!warning["message"].as_str().unwrap().contains("workspace"));
-
-        let taken = captured_017_4("pull-takes-unowned-infobase.json");
-        assert!(another_copy_warning(&taken).is_none());
-    }
-
-    /// Раннер 0.17.2 называет базу другой копии кодом в `warning_details`, и
-    /// код решает прежде текста: проза без кода предупреждения не даёт, а код
-    /// не требует прозы. Раннер без поля опознаётся по тексту.
-    /// rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
-    #[test]
-    fn the_warning_code_of_the_runner_names_the_infobase_of_another_copy() {
-        let prose = "push writes the infobase '/x/ib' of another working copy: it is held by /y";
-        let coded = json!({
-            "warnings": ["reworded by the runner"],
-            "warning_details": [{
-                "code": "infobase_of_another_copy",
-                "message": "reworded by the runner",
-                "name": "origin",
-                "address": "file:/x/ib",
-                "owners": [{"project": "/y", "host": "h", "since": "2026-11-13T00:00:00Z",
-                            "this_copy": false, "this_machine": true}]
-            }]
-        });
-        let warning = another_copy_warning(&coded).expect("код назвал базу другой копии");
-        assert_eq!(warning["code"], ANOTHER_COPY_WARNING_CODE);
-        assert!(!warning["message"].as_str().unwrap().contains("/y"));
-
-        let uncoded = json!({"warnings": [prose], "warning_details": [
-            {"code": "some_other_code", "message": prose}
-        ]});
-        assert!(another_copy_warning(&uncoded).is_none());
-
-        let older = json!({"warnings": [prose]});
-        assert!(another_copy_warning(&older).is_some());
-        assert!(another_copy_warning(&json!({"warnings": []})).is_none());
-    }
-
-    /// Живые конверты раннера 0.14.0: загрузка `.dt` в базу другой рабочей
-    /// копии идёт с предупреждением раннера; ответ называет его своим
-    /// предупреждением и выходом к своей базе.
-    /// rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
-    #[test]
-    fn captured_restore_into_the_infobase_of_another_copy_names_it() {
+    fn a_restore_checks_its_receipt_without_a_separate_ownership_request() {
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join(CONFIG_NAME), "format: DESIGNER\n").unwrap();
         fs::create_dir_all(root.path().join("transfer")).unwrap();
@@ -2983,7 +2880,7 @@ mod tests {
             "0.14.0",
         );
         assert!(result.ok, "{result:?}");
-        super::super::v13_source_import::tests::assert_another_copy_is_named(&result);
+        assert!(result.human_choice.is_none());
 
         let runner = SequenceRunner::new(vec![process(applied)]);
         let result = execute_with_resolved_runner(
@@ -2994,31 +2891,10 @@ mod tests {
             "0.14.0",
         );
         assert!(result.ok, "{result:?}");
-        super::super::v13_source_import::tests::assert_another_copy_is_named(&result);
-
-        // Над файловой базой исполнение без согласия человека сначала
-        // сверяется с превью и отменяется с вопросом.
-        fs::write(
-            root.path().join(CONFIG_NAME),
-            "format: DESIGNER
-infobase:
-  connection: 'File=build/ib'
-",
-        )
-        .unwrap();
-        let runner = SequenceRunner::new(vec![process(preview)]);
-        let refused = execute_with_resolved_runner(
-            &prepared_restore(root.path(), false, RestoreMode::Replace),
-            &runner,
-            CancellationToken::new(),
-            &tool,
-            "0.14.0",
-        );
-        assert_eq!(refused.diagnostics[0]["code"], "cancelled", "{refused:?}");
-        assert_eq!(
-            refused.human_choice.as_deref().expect("a question").code,
-            "infobase.another_copy"
-        );
+        assert!(result.human_choice.is_none());
+        let calls = runner.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert!(!calls[0].args.iter().any(|a| a == "--dry-run"));
     }
 
     /// rule: INV.RUNTIME.RUNNER-MUTATION-CANCELLATION
@@ -3514,13 +3390,13 @@ infobase:
             } else {
                 apply_envelope(&output)
             };
-            parse_runner_output(prepared.operation, process(envelope.clone()), dry_run)
+            parse_runner_output(&prepared, process(envelope.clone()), dry_run)
                 .expect("the requested runner command is accepted");
             for other_command in ["infobase.dump", "cf.export"] {
                 let mut foreign = envelope.clone();
                 foreign["command"] = json!(other_command);
                 let rejection =
-                    parse_runner_output(prepared.operation, process(foreign), dry_run).unwrap_err();
+                    parse_runner_output(&prepared, process(foreign), dry_run).unwrap_err();
                 assert_eq!(
                     rejection.diagnostics[0]["code"], "invalid_result",
                     "foreign command {other_command}, dry_run={dry_run}"
@@ -3701,6 +3577,7 @@ infobase:
     /// код проверки и проза, по которой Unica его опознаёт.
     fn restore_target_exists_envelope(dry_run: bool) -> Value {
         json!({
+            "ok": false,
             "command": "infobase.restore",
             "data": {
                 "mode": if dry_run { "preview" } else { "apply" },
@@ -3714,9 +3591,81 @@ infobase:
             },
             "error": {
                 "code": "invalid_argument",
-                "message": "--create was requested but the target infobase already exists; pass --replace to discard its data"
+                "target_present":true,
+                "message": "Целевая информационная база уже существует"
             }
         })
+    }
+
+    /// rule: INV.RUNTIME.DESTRUCTIVE-CONFIRMATION
+    // rule: INV.RUNTIME.DESTRUCTIVE-CONFIRMATION
+    #[test]
+    fn restore_never_offers_replacement_from_a_mismatched_or_incomplete_answer() {
+        let root = restore_workspace();
+        let prepared = prepared_restore(root.path(), false, RestoreMode::Create);
+        let tool = BundledTool {
+            program: root.path().join("v8-runner"),
+            warnings: vec![],
+            missing: None,
+        };
+        let make = || restore_target_exists_envelope(false);
+        let check = |output| {
+            let runner = SequenceRunner::new(vec![output]);
+            let refused = execute_with_resolved_runner(
+                &prepared,
+                &runner,
+                CancellationToken::new(),
+                &tool,
+                VERSION,
+            );
+            assert!(!refused.ok);
+            assert!(
+                refused.human_choice.is_none(),
+                "wrong refusal offered replacement"
+            );
+        };
+        for (pointer, wrong) in [
+            ("/command", json!("infobase.dump")),
+            ("/ok", json!(true)),
+            ("/data/mode", json!("preview")),
+            ("/data/target_mode", json!("replace")),
+            ("/data/restored", json!(true)),
+            ("/data/target_state", json!("unknown")),
+        ] {
+            let mut reply = make();
+            *reply.pointer_mut(pointer).unwrap() = wrong;
+            check(failed_process(reply));
+        }
+        for kind in 0..4 {
+            let mut output = failed_process(make());
+            match kind {
+                0 => output.cancelled = true,
+                1 => output.timed_out = true,
+                2 => output.stdout_truncated = true,
+                _ => output.stdout_had_invalid_utf8 = true,
+            }
+            check(output);
+        }
+    }
+
+    #[test]
+    fn restore_requires_a_structured_existing_target_before_offering_replacement() {
+        let mut reply = restore_target_exists_envelope(false);
+        assert!(restore_target_exists(&reply));
+        reply["error"]["message"] =
+            json!("--create was requested but the target infobase already exists");
+        reply["error"]
+            .as_object_mut()
+            .unwrap()
+            .remove("target_present");
+        assert!(!restore_target_exists(&reply));
+        for value in [json!(false), json!("true"), Value::Null] {
+            reply["error"]["target_present"] = value;
+            assert!(!restore_target_exists(&reply));
+        }
+        reply["error"]["target_present"] = json!(true);
+        reply["error"]["code"] = json!("target_exists");
+        assert!(!restore_target_exists(&reply));
     }
 
     /// Исполняемый `infobase.restore` с `mode: replace` идёт только с согласия
@@ -3872,6 +3821,10 @@ infobase:
 
         let prepared = prepared_restore(root.path(), false, RestoreMode::Create);
         let mut other = restore_target_exists_envelope(false);
+        other["error"]
+            .as_object_mut()
+            .unwrap()
+            .remove("target_present");
         other["error"]["message"] =
             json!("--input 'transfer/base.dt' is not a non-empty regular file");
         let runner = SequenceRunner::new(vec![failed_process(other)]);
