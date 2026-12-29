@@ -434,7 +434,7 @@ fn duplicate_task_id_from_two_origins_denies_only_the_conflicting_result() {
 
     // The direct form has already resolved its expected predecessor. The
     // packaged B must also consider its own live predecessor with the same ID.
-    let packaged = Package::install(&home, "0.18.0");
+    let packaged = Package::install(&home, env!("CARGO_PKG_VERSION"));
     fs::create_dir(&b_control).unwrap();
     fs::write(b_control.join("result-summary"), "second stored answer").unwrap();
     let (b, mut b_owner) = start_history_fixture(
