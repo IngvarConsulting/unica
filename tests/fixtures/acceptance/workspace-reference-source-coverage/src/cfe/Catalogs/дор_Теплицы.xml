@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.20">
+	<Catalog uuid="d07556fc-86d3-5ab5-aacf-6dd914e95d51">
+		<Properties>
+			<Name>дор_Теплицы</Name>
+		</Properties>
+		<ChildObjects>
+			<Attribute uuid="f3ff7ae7-24a1-507a-aa70-27d953e920e4">
+				<Properties>
+					<Name>Грядка</Name>
+					<Type><v8:Type>cfg:CatalogRef.Грядки</v8:Type></Type>
+				</Properties>
+			</Attribute>
+		</ChildObjects>
+	</Catalog>
+</MetaDataObject>

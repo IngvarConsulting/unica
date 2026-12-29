@@ -1,0 +1,12 @@
+format: DESIGNER
+source-set:
+  - name: main
+    type: CONFIGURATION
+    path: 'src/cf'
+  - name: ext
+    type: EXTENSION
+    path: 'src/cfe'
+    dependsOn: [main]
+  - name: epf
+    type: EXTERNAL_DATA_PROCESSORS
+    path: 'src/epf'
