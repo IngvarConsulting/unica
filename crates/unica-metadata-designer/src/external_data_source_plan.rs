@@ -19,6 +19,9 @@ use unica_xml_format::prefix_form::PrefixForm;
 use crate::descriptor_comment::{descriptor_properties, direct};
 use crate::external_data_source_seed::{self as seed, Seed};
 use crate::external_data_source_write::{self as xml, ChildStorage, Property};
+use crate::info_projection::{
+    observed_type_contains_any_ref, parse_observed_metadata_type_container_node,
+};
 
 struct Descriptor {
     path: PathBuf,
@@ -417,6 +420,20 @@ pub(crate) fn set(
                 xml::patch_property(&updated, props, tag, Property::Synonym(&languages))
             }
             PropertyValue::Type(value) => {
+                let property = direct(props, tag).map_err(|error| damaged(&field_path, error))?;
+                let observed = parse_observed_metadata_type_container_node(property)
+                    .map_err(|error| damaged(&field_path, error.message))?;
+                if observed_type_contains_any_ref(&observed) {
+                    return Err(refusal(
+                        ApplyPlanErrorKind::BadValue,
+                        &field_path,
+                        "existing metadata type is outside the public mutation algebra",
+                    ));
+                }
+                if MetadataType::try_from(observed).as_ref().ok() == Some(value) {
+                    continue;
+                }
+
                 let postimage = xml::patch_property(&updated, props, tag, Property::Type(value))
                     .map_err(|error| damaged(&field_path, error))?;
                 if postimage != updated {

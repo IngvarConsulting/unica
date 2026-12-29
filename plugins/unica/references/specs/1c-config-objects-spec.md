@@ -423,6 +423,11 @@ Platform-generated CDFI sidecar `ConfigDumpInfo.xml` с корнем
 элемент как `incomplete` с предупреждением и не становится разрешённым входом
 мутации.
 
+Произвольная ссылка в `<v8:TypeSet>cfg:AnyRef</v8:TypeSet>` приходит
+вариантом `referenceFamily` с `typeName: AnyRef` и пространством имён текущей
+конфигурации. Это значение для чтения с `mutationCapability: readOnly`.
+Правка других свойств сохраняет исходный QName.
+
 Тип объекта основной конфигурации в выгрузке расширения записан
 `<v8:TypeId>UUID</v8:TypeId>` (см. [1c-extension-spec.md](1c-extension-spec.md)).
 `unica.view` возвращает его вариантом `{"kind":"typeId","typeId":"<UUID>"}`,

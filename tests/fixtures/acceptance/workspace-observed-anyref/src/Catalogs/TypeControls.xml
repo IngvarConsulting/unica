@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:foreign="urn:unica-test-foreign" version="2.20">
+<Catalog uuid="37470000-0000-4000-8000-000000000020">
+  <Properties><Name>TypeControls</Name></Properties>
+  <ChildObjects>
+  <Attribute uuid="37470000-0000-4000-8000-000000000002">
+    <Properties><Name>Foreign</Name><Type><v8:TypeSet>foreign:AnyRef</v8:TypeSet></Type></Properties>
+  </Attribute>
+  <Attribute uuid="37470000-0000-4000-8000-000000000003">
+    <Properties><Name>UnknownFamily</Name><Type><v8:TypeSet>cfg:CatalogRef</v8:TypeSet></Type></Properties>
+  </Attribute>
+  <Attribute uuid="37470000-0000-4000-8000-000000000004">
+    <Properties><Name>WrongTag</Name><Type><v8:Type>cfg:AnyRef</v8:Type></Type></Properties>
+  </Attribute>
+  <Attribute uuid="37470000-0000-4000-8000-000000000005">
+    <Properties><Name>IncompleteComposition</Name><Type><v8:Type>xs:boolean</v8:Type><v8:TypeSet>cfg:AnyRef</v8:TypeSet><v8:TypeSet>cfg:CatalogRef</v8:TypeSet></Type></Properties>
+  </Attribute>
+  </ChildObjects>
+</Catalog>
+</MetaDataObject>

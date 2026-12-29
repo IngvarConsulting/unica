@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:source="http://v8.1c.ru/8.1/data/enterprise/current-config" version="2.20">
+  <Catalog uuid="37470000-0000-4000-8000-000000000011">
+    <Properties>
+      <ObjectBelonging>Adopted</ObjectBelonging>
+      <Name>Values</Name>
+      <ExtendedConfigurationObject>aa977643-ea49-5587-9f51-c01e0158bc61</ExtendedConfigurationObject>
+    </Properties>
+    <ChildObjects>
+      <Attribute uuid="37470000-0000-4000-8000-000000000012">
+        <InternalInfo/>
+        <Properties>
+          <ObjectBelonging>Adopted</ObjectBelonging>
+          <Name>Value</Name>
+          <ExtendedConfigurationObject>c38560bd-f077-54d3-bfaa-7db00a8c6acd</ExtendedConfigurationObject>
+          <Type><v8:TypeSet>source:AnyRef</v8:TypeSet></Type>
+        </Properties>
+      </Attribute>
+    </ChildObjects>
+  </Catalog>
+</MetaDataObject>
