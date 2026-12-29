@@ -32,27 +32,27 @@
   "tools": [
     {
       "name": "bsl-analyzer",
-      "version": "0.4.7",
+      "version": "0.4.8",
       "repository": "https://github.com/itrous/bsl-analyzer",
-      "sourceTag": "v0.4.7",
-      "sourceCommit": "c6a79df039efbcc4465ed05539ff136fae9c31db",
+      "sourceTag": "v0.4.8",
+      "sourceCommit": "40f82ed6c16415f89833cc5a2b88c1295641feb0",
       "assetRepository": "https://github.com/IngvarConsulting/unica-toolchain",
-      "assetTag": "bsl-analyzer-v0.4.7-build.1",
+      "assetTag": "bsl-analyzer-v0.4.8-build.1",
       "license": "MIT",
       "assetStrategy": "direct-release-asset",
       "binaryName": "bsl-analyzer",
       "assets": {
         "darwin-arm64": {
           "assetName": "bsl-analyzer-darwin-arm64",
-          "sha256": "082bf65de25450bb005b5705a1d8fc7aac1db38500144fb1c4fb5f007ca69128"
+          "sha256": "ab1ece39069182ea9811a2a18e15fa8a8e9df73a76c6fef001b453b012cc84d7"
         },
         "linux-x64": {
           "assetName": "bsl-analyzer-linux-x64",
-          "sha256": "bb11dc47d4722de36f00f0634817ad310847789703b76cef6c92afc425be09bd"
+          "sha256": "8a917cd4be31dc28f74e9caf436f76b9b42de5969d20c825adb74838010d4c16"
         },
         "win-x64": {
           "assetName": "bsl-analyzer-win-x64.exe",
-          "sha256": "dc70b3a94182b4b7ed54f6a3b33c458696466874192d6bc908b954052d218d61"
+          "sha256": "d8fed58807675d294605396bbca7a6b55a1de48d4b7440e1d592b2e96d0775ba"
         }
       }
     },

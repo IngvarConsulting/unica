@@ -1,7 +1,25 @@
 {
   "area": "Подсистемы и интерфейс",
-  "task": "Проверить читаемость узла подсистемы",
+  "task": "Проверить, что у подсистемы «Администрирование» видна дочерняя подсистема и проверка проходит",
   "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Subsystem.Администрирование"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches",
+          "contains": {
+            "at": "main:Subsystem.Администрирование.Subsystem",
+            "count": 1
+          }
+        }
+      ]
+    },
     {
       "tool": "unica.check",
       "args": {

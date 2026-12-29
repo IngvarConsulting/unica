@@ -37,6 +37,7 @@ struct ProtocolRunner {
     stages: Mutex<Vec<PathBuf>>,
     merges: Mutex<Vec<Value>>,
     merge_base_generation: Option<String>,
+    modules: bool,
 }
 
 impl ProtocolRunner {
@@ -55,6 +56,7 @@ impl ProtocolRunner {
             }),
             merges: Mutex::new(Vec::new()),
             merge_base_generation: None,
+            modules: false,
         }
     }
 
@@ -96,6 +98,16 @@ impl ProcessRunner for ProtocolRunner {
             .iter()
             .any(|arg| arg == "--accept-merge-baseline" || arg == "--check-merge-baseline")
         {
+            if self.modules {
+                let storage = SnapshotStorage::open(&command.cwd, false).unwrap().unwrap();
+                let lock = storage.open_lock().unwrap();
+                let contended = lock
+                    .try_lock_exclusive()
+                    .expect_err("accept must exclude drop");
+                assert!(unica_workspace::state_fs::is_file_lock_contended(
+                    &contended
+                ));
+            }
             self.merges
                 .lock()
                 .unwrap()
@@ -196,6 +208,9 @@ impl ProcessRunner for ProtocolRunner {
                 let nested = stage.join("Ext").join("Forms");
                 fs::create_dir_all(&nested).unwrap();
                 fs::write(nested.join("Module.bsl"), "from infobase").unwrap();
+            }
+            if self.modules {
+                write_modules(&stage, "incoming");
             }
             let dump_info = stage.join("ConfigDumpInfo.xml");
             if self.script == Script::DumpInfoIsDirectory {
@@ -1428,6 +1443,188 @@ fn runner_merge_reply(baseline: &str, generation: &str) -> Value {
         "provider": "designer",
         "baseline": baseline,
     }})
+}
+
+fn write_modules(root: &Path, selected: &str) {
+    for (name, content) in [("Chosen", selected), ("Other", "original")] {
+        let object = root.join("CommonModules").join(name);
+        fs::create_dir_all(object.join("Ext")).unwrap();
+        fs::write(object.with_extension("xml"), name).unwrap();
+        fs::write(object.join("Ext/Module.bsl"), content).unwrap();
+    }
+}
+
+fn modules_runner() -> ProtocolRunner {
+    let mut runner = ProtocolRunner::new(Script::PreparesMerge);
+    runner.modules = true;
+    runner.merge_base_generation = Some("sha256:g1".into());
+    runner
+}
+
+fn reply_merge(runner: &ProtocolRunner, result: &str) {
+    runner
+        .merges
+        .lock()
+        .unwrap()
+        .push(runner_merge_reply(result, "sha256:g1"));
+}
+
+/// rule: INV.RUNTIME.FETCH-LEAVES-THE-WORKING-COPY
+#[test]
+fn unchanged_snapshot_survives_accept_retry_and_loss_of_in_memory_proof() {
+    let project = workspace();
+    let root = project.path();
+    let runner = modules_runner();
+    let target = root.join("main");
+    write_modules(&target, "previous");
+    integrity::SCANS.set(0);
+    integrity::RELISTS.set(0);
+    let snapshot = prepared_merge(root, &runner);
+    let id = snapshot["snapshotId"].as_str().unwrap();
+    let raw = root.join(snapshot["snapshot"].as_str().unwrap());
+    let storage = SnapshotStorage::open(root, false).unwrap().unwrap();
+    let stage = storage.owned_snapshot(id).unwrap().unwrap();
+    let supported = unica_workspace::state_fs::ReadLease::directory(stage.directory()).is_some();
+    assert_eq!(integrity::SCANS.get(), 1);
+    let relists = integrity::RELISTS.get();
+    reply_merge(&runner, "ready");
+    assert!(accept(root, id, true, &runner).ok);
+    let module = "CommonModules/Chosen/Ext/Module.bsl";
+    fs::copy(raw.join(module), target.join(module)).unwrap();
+    reply_merge(&runner, "accepted");
+    assert!(accept(root, id, false, &runner).ok);
+    assert_eq!(integrity::SCANS.get(), if supported { 1 } else { 3 });
+    assert_eq!(integrity::RELISTS.get(), relists);
+    assert_eq!(fs::read(target.join(module)).unwrap(), b"incoming");
+    assert_eq!(
+        fs::read(target.join("CommonModules/Other/Ext/Module.bsl")).unwrap(),
+        b"original"
+    );
+
+    let next = prepared_merge(root, &runner);
+    assert_eq!(next["baseSnapshot"], snapshot["snapshot"]);
+    assert_eq!(integrity::SCANS.get(), if supported { 2 } else { 5 });
+    // A restarted daemon only has the durable receipt. The client lost the
+    // reply and retries confirmation without reapplying the chosen version.
+    integrity::forget(&raw);
+    let before = integrity::SCANS.get();
+    fs::write(target.join(module), "later edit").unwrap();
+    for _ in 0..2 {
+        reply_merge(&runner, "accepted");
+        let result = accept(root, id, false, &runner);
+        assert!(result.ok, "{result:?}");
+        assert_eq!(result.data.unwrap()["accepted"], true);
+        assert_eq!(fs::read(target.join(module)).unwrap(), b"later edit");
+    }
+    assert_eq!(
+        integrity::SCANS.get() - before,
+        if supported { 1 } else { 2 }
+    );
+    assert!(runner.merges.lock().unwrap().is_empty());
+}
+
+/// rule: INV.RUNTIME.FETCH-LEAVES-THE-WORKING-COPY
+#[test]
+fn same_size_and_timestamp_do_not_authorize_a_changed_module_or_comparison_base() {
+    for (name, dry_run) in [("Chosen", true), ("Other", false)] {
+        let project = workspace();
+        let root = project.path();
+        let runner = modules_runner();
+        let snapshot = prepared_merge(root, &runner);
+        let id = snapshot["snapshotId"].as_str().unwrap();
+        let raw = root.join(snapshot["snapshot"].as_str().unwrap());
+        let path = raw.join(format!("CommonModules/{name}/Ext/Module.bsl"));
+        if !dry_run {
+            reply_merge(&runner, "ready");
+            assert!(accept(root, id, true, &runner).ok);
+        }
+        let old = fs::read(&path).unwrap();
+        let tamper = || {
+            let modified = path.metadata().unwrap().modified().unwrap();
+            fs::write(&path, b"tampered").unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+            assert_eq!(path.metadata().unwrap().modified().unwrap(), modified);
+            assert_eq!(path.metadata().unwrap().len(), old.len() as u64);
+        };
+        tamper();
+        let local = tree(&root.join("main"));
+        reply_merge(&runner, "accepted");
+        let refused = accept(root, id, dry_run, &runner);
+        assert_eq!(refused.diagnostics[0]["code"], "concurrent_change");
+        assert_eq!(runner.merges.lock().unwrap().len(), 1);
+        assert_eq!(tree(&root.join("main")), local);
+        fs::write(&path, &old).unwrap();
+        assert!(accept(root, id, false, &runner).ok);
+        tamper();
+        assert!(prepared_merge(root, &runner)["baseSnapshot"].is_null());
+    }
+}
+
+/// rule: INV.RUNTIME.FETCH-LEAVES-THE-WORKING-COPY
+#[test]
+fn retiring_the_owner_releases_observations_outside_the_removing_cache() {
+    let project = workspace();
+    let root = project.path();
+    let runner = modules_runner();
+    let received = prepared_merge(root, &runner);
+    let id = received["snapshotId"].as_str().unwrap();
+    let raw = root.join(received["snapshot"].as_str().unwrap());
+    let storage = SnapshotStorage::open(root, false).unwrap().unwrap();
+    let stage = storage.owned_snapshot(id).unwrap().unwrap();
+    let supported = unica_workspace::state_fs::ReadLease::directory(stage.directory()).is_some();
+    drop(stage);
+    let first = integrity::detach(&raw);
+    assert_eq!(first.is_some(), supported);
+    reply_merge(&runner, "ready");
+    assert!(accept(root, id, true, &runner).ok);
+    let second = integrity::detach(&raw);
+    assert_eq!(second.is_some(), supported);
+    let request = PreparedSourceExport::parse_fetch_drop(&drop_request(
+        root,
+        json!({"snapshotId":id}),
+        false,
+    ))
+    .unwrap();
+    let result = drop_snapshot(&request, id, CancellationToken::new());
+    assert!(result.ok, "{result:?}");
+    assert!(!raw.exists());
+    drop((first, second));
+}
+
+/// rule: INV.RUNTIME.FETCH-LEAVES-THE-WORKING-COPY
+#[test]
+fn a_new_file_invalidates_the_whole_tree_and_drop_reclaims_the_snapshot() {
+    let project = workspace();
+    let root = project.path();
+    let runner = modules_runner();
+    let received = prepared_merge(root, &runner);
+    let id = received["snapshotId"].as_str().unwrap();
+    let raw = root.join(received["snapshot"].as_str().unwrap());
+    let extra = raw.join("CommonModules/Other/Ext/extra");
+    fs::write(&extra, "unexpected").unwrap();
+    reply_merge(&runner, "ready");
+    assert!(!accept(root, id, true, &runner).ok);
+    fs::remove_file(extra).unwrap();
+    assert!(accept(root, id, true, &runner).ok);
+    let drop = PreparedSourceExport::parse_fetch_drop(&drop_request(
+        root,
+        json!({"snapshotId":id}),
+        false,
+    ))
+    .unwrap();
+    assert_eq!(
+        drop_snapshot(&drop, id, CancellationToken::new())
+            .data
+            .unwrap()["removed"],
+        true
+    );
+    assert!(!raw.exists());
+    assert!(!accept(root, id, false, &runner).ok);
 }
 
 /// rule: INV.RUNTIME.FETCH-LEAVES-THE-WORKING-COPY

@@ -977,7 +977,7 @@ mod tests {
             parse(
                 "event.bind",
                 json!({
-                    "at": "main:Document.First.Form.ФормаДокумента.Item.ГруппаИтог.Item.ПолеИтог.Event.OnChange",
+                    "at": "main:Document.First.Form.ФормаДокумента.Item.ПолеИтог.Event.OnChange",
                     "values": {"handler": "ПолеИтогПриИзменении"}
                 }),
                 4,
@@ -1235,13 +1235,13 @@ mod tests {
         for (op, args, kind, path) in [
             (
                 "item.add",
-                json!({"at": format!("{form}.Item.Footer.Item.Total"), "items": [{"name": "X", "path": "Объект.Total"}]}),
+                json!({"at": format!("{form}.Item.Missing"), "items": [{"name": "X", "path": "Объект.Total"}]}),
                 ApplyPlanErrorKind::NotFound,
                 "ops[3].args.at",
             ),
             (
                 "item.add",
-                json!({"at": format!("{form}.Item.Header.Item.Total"), "items": [{"name": "X", "path": "Объект.Total"}]}),
+                json!({"at": format!("{form}.Item.Total"), "items": [{"name": "X", "path": "Объект.Total"}]}),
                 ApplyPlanErrorKind::BadValue,
                 "ops[3].args.at",
             ),
@@ -1253,13 +1253,13 @@ mod tests {
             ),
             (
                 "item.remove",
-                json!({"at": format!("{form}.Item.Total")}),
+                json!({"at": format!("{form}.Item.Missing")}),
                 ApplyPlanErrorKind::NotFound,
                 "ops[3].args.at",
             ),
             (
                 "event.bind",
-                json!({"at": format!("{form}.Item.Footer.Item.Total.Event.OnChange"), "values": {"handler": "H"}}),
+                json!({"at": format!("{form}.Item.Missing.Event.OnChange"), "values": {"handler": "H"}}),
                 ApplyPlanErrorKind::NotFound,
                 "ops[3].args.at",
             ),
@@ -1280,11 +1280,7 @@ mod tests {
             unica_forms_designer::planner::form_item_at(&elements, &chain(&["Header"])).unwrap();
         assert_eq!(names(&header.children), ["Total", "X", "Count"]);
         // Удаление вложенного элемента оставляет контейнер и соседа.
-        let elements = plan(
-            "item.remove",
-            json!({"at": format!("{form}.Item.Header.Item.Total")}),
-        )
-        .unwrap();
+        let elements = plan("item.remove", json!({"at": format!("{form}.Item.Total")})).unwrap();
         // Автоматическая командная панель новой формы — тоже элемент `Item`.
         assert_eq!(
             names(&elements),
@@ -1296,7 +1292,7 @@ mod tests {
         // Событие ложится только на названный элемент.
         let elements = plan(
             "event.bind",
-            json!({"at": format!("{form}.Item.Header.Item.Count.Event.OnChange"), "values": {"handler": "CountOnChange"}}),
+            json!({"at": format!("{form}.Item.Count.Event.OnChange"), "values": {"handler": "CountOnChange"}}),
         )
         .unwrap();
         let count =

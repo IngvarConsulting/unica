@@ -968,7 +968,7 @@ pub fn form_item_add_in_command_bar() -> OperationContract {
 pub fn form_move() -> OperationContract {
     OperationContract {
         schema: object(&[("at", text(true)), ("values", object(&[("into", json!({"anyOf":[text(true), {"type":"null"}]})), ("after", text(true))], &["into"]))], &["values"]),
-        target: "The existing Item at its full current path: Owner.Name.Form.F.Item.A[.Item.B…]. The address alone selects the source.",
+        target: "The existing Item by its name within the form: Owner.Name.Form.F.Item.A. The address alone selects the source.",
         effect: "Move an existing XML subtree, preserving IDs, properties, events and contained companions. Incompatible placements are refused without conversion.",
         notes: "Names are exact. into is required: use a container name, or null for the form root. Omit after for the end. after must be a direct child of the destination and cannot name the source. Exact placement is a no-op. A failure publishes nothing.",
         example_args: json!({"values":{"into":"Destination"}}),

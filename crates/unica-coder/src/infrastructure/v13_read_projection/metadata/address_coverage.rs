@@ -85,11 +85,25 @@ pub(crate) fn owner_facts<'a>(
     (facts, addressing_issue)
 }
 
-pub(crate) fn item_facts(item: &Value) -> Vec<BranchFact<'_>> {
+pub(crate) fn item_facts(owner: NodeKind, item: &Value) -> Vec<BranchFact<'_>> {
     let mut facts = Vec::new();
     for (key, kind) in METADATA_ITEM_BRANCH_FIELDS {
         let observed = members(item.get(key));
-        if !observed.is_empty() {
+        if !observed.is_empty()
+            || (item.get(key).is_some_and(Value::is_array)
+                && (kind != NodeKind::Attribute || item["incomplete"] != true)
+                && matches!(
+                    (owner, kind),
+                    (
+                        NodeKind::TabularSection,
+                        NodeKind::Attribute | NodeKind::StandardAttribute
+                    ) | (
+                        NodeKind::StandardTabularSection,
+                        NodeKind::StandardAttribute
+                    ) | (NodeKind::UrlTemplate, NodeKind::Method)
+                        | (NodeKind::Operation, NodeKind::Parameter)
+                ))
+        {
             facts.push(BranchFact {
                 kind,
                 count: observed.len(),
@@ -100,13 +114,11 @@ pub(crate) fn item_facts(item: &Value) -> Vec<BranchFact<'_>> {
     for dynamic in members(item.get("logicalBranches")) {
         let kind = NodeKind::parse(dynamic["kind"].as_str().unwrap()).unwrap();
         let count = usize::try_from(dynamic["count"].as_u64().unwrap()).unwrap();
-        if count != 0 {
-            facts.push(BranchFact {
-                kind,
-                count,
-                members: &[],
-            });
-        }
+        facts.push(BranchFact {
+            kind,
+            count,
+            members: &[],
+        });
     }
     facts
 }

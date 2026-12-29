@@ -380,7 +380,7 @@ class GateProfileCompositionTests(unittest.TestCase):
             for job_name, job in workflow["jobs"].items():
                 for step in job.get("steps", []):
                     uses = step.get("uses", "")
-                    if uses == "./.github/actions/install-nextest":
+                    if uses == "$/.github/actions/install-nextest":
                         users.append((name, job_name))
                     elif not uses.startswith("taiki-e/install-action@"):
                         continue

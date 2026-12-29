@@ -86,6 +86,7 @@ pub enum PropertiesIntent {
         comment: String,
     },
     FunctionalOption(FunctionalOptionPropertyChanges),
+    RequiredReferences(RequiredReferenceChanges),
     CommonCommand {
         group: String,
         comment: Option<String>,
@@ -98,6 +99,14 @@ pub enum PropertiesIntent {
     StyleItem(StyleItemPropertyChanges),
     PaletteColor(PaletteColorPropertyChanges),
     Queue(QueuePropertyChanges),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequiredReferenceChanges {
+    pub owner: unica_address::address::NodeKind,
+    pub field: DescriptorProperty,
+    pub references: Vec<String>,
+    pub comment: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -904,6 +913,40 @@ fn decode_with_contract(
                         }
                     } else {
                         PropertiesIntent::FunctionalOption(changes)
+                    }
+                }
+                PropertiesSite::Sequence | PropertiesSite::FunctionalOptionsParameter => {
+                    use unica_address::address::NodeKind;
+                    let (owner, field) = if site == PropertiesSite::Sequence {
+                        (NodeKind::Sequence, DescriptorProperty::Documents)
+                    } else {
+                        (
+                            NodeKind::FunctionalOptionsParameter,
+                            DescriptorProperty::Use,
+                        )
+                    };
+                    let comment = values_reader.string(DescriptorProperty::Comment)?;
+                    match values_reader.reference_list(field)? {
+                        Some(references) if references.is_empty() => {
+                            return Err(invalid(
+                                format!("{values_path}.{}", field.names()[0]),
+                                "a required list must contain at least one reference",
+                            ));
+                        }
+                        Some(references) => {
+                            PropertiesIntent::RequiredReferences(RequiredReferenceChanges {
+                                owner,
+                                field,
+                                references,
+                                comment,
+                            })
+                        }
+                        None => PropertiesIntent::CommentOnly {
+                            kind: owner,
+                            comment: comment.ok_or_else(|| {
+                                invalid(&values_path, "supply a reference list or Comment")
+                            })?,
+                        },
                     }
                 }
                 PropertiesSite::CommonCommand => {

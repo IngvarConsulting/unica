@@ -86,7 +86,7 @@ fn production_mcp_surface_exposes_only_canonical_v13_tools_and_task_compatibilit
 #[test]
 fn every_tool_that_can_return_source_text_declares_its_result_size() {
     let (key, chars) = unica_bootstrap::source_text_tool_meta();
-    // Текст приходит прямым ответом `view` и итогом задания через
+    // Текст доступен в view, предпросмотре apply и итоге задания через
     // `task.result`; native `tasks/get` инструментом не является.
     let mut declaring = Vec::new();
     for profile in [V13TaskProfile::Native, V13TaskProfile::Compatibility] {
@@ -101,9 +101,16 @@ fn every_tool_that_can_return_source_text_declares_its_result_size() {
             }
         }
     }
+    declaring.sort();
     assert_eq!(
         declaring,
-        ["unica.view", "unica.view", "unica.task.result"],
+        [
+            "unica.apply",
+            "unica.apply",
+            "unica.task.result",
+            "unica.view",
+            "unica.view"
+        ],
         "native and compatibility profiles"
     );
     // Бюджет любого хоста в байтах не длиннее объявленного предела
@@ -277,13 +284,9 @@ fn published_tool_schemas_declare_one_type_per_node() {
 /// each such default is named here with that justification.
 #[test]
 fn published_defaults_never_turn_a_form_call_invalid() {
-    // search: `query` alone plus corpus `text`, regex `false` and limit 20
-    // is the documented literal text search. docs: `query` plus limit 20.
+    // docs: `query` plus limit 20.
     // task.result: `taskId` plus the 7000 ms wait.
     const JUSTIFIED: &[(&str, &str)] = &[
-        ("unica.search", "/inputSchema/properties/corpus"),
-        ("unica.search", "/inputSchema/properties/regex"),
-        ("unica.search", "/inputSchema/properties/limit"),
         ("unica.docs", "/inputSchema/properties/limit"),
         ("unica.task.result", "/inputSchema/properties/waitMs"),
     ];

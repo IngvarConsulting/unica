@@ -5,10 +5,6 @@ const XR_NS: &str = "http://v8.1c.ru/8.3/xcf/readable";
 const XSI_NS: &str = "http://www.w3.org/2001/XMLSchema-instance";
 const XS_NS: &str = "http://www.w3.org/2001/XMLSchema";
 
-fn xml_trim(value: &str) -> &str {
-    value.trim_matches([' ', '\t', '\r', '\n'])
-}
-
 fn damage(limits: &mut Vec<String>, name: &str) {
     let message = format!("{name} is unreadable: malformed or duplicate command property");
     if !limits.contains(&message) {

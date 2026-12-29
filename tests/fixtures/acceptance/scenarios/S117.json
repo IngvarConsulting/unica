@@ -1,6 +1,6 @@
 {
   "area": "Создание и удаление объектов",
-  "task": "Скопировать объект: прочитать состав и создать аналог (маршрут с текущим ответом)",
+  "task": "Прочитать перечисление и подготовить создание нового с именем ВажностьКопия (предпросмотр)",
   "wire": [
     {
       "tool": "unica.view",
@@ -9,6 +9,16 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "Enum"
+        },
+        {
+          "pointer": "/data/title",
+          "eq": "Важность проблемы учета"
+        }
       ]
     },
     {
@@ -29,6 +39,20 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        },
+        {
+          "pointer": "/data/operationCount",
+          "eq": 1
+        }
       ]
     }
   ],

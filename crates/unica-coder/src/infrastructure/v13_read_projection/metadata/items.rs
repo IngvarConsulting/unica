@@ -205,10 +205,23 @@ pub(super) fn metadata_item_node(
     }
     let mut branches = METADATA_ITEM_BRANCH_FIELDS
         .into_iter()
-        .filter_map(|(field, kind)| {
+        .filter_map(|(field, child)| {
             let items = item.get(field)?.as_array()?;
-            (!items.is_empty())
-                .then(|| BranchRef::new(format!("{}.{}", address, kind.as_str()), items.len()))
+            // Every MetaElementData serializes attributes, including leaf nodes.
+            let applicable = match child {
+                NodeKind::Attribute => {
+                    kind == NodeKind::TabularSection && item["incomplete"] != true
+                }
+                NodeKind::StandardAttribute => matches!(
+                    kind,
+                    NodeKind::TabularSection | NodeKind::StandardTabularSection
+                ),
+                NodeKind::Method => kind == NodeKind::UrlTemplate,
+                NodeKind::Parameter => kind == NodeKind::Operation,
+                _ => false,
+            };
+            (applicable || !items.is_empty())
+                .then(|| BranchRef::new(format!("{}.{}", address, child.as_str()), items.len()))
         })
         .collect::<Vec<_>>();
     branches.extend(
@@ -220,7 +233,10 @@ pub(super) fn metadata_item_node(
                 let kind = branch.get("kind")?.as_str()?;
                 let count = usize::try_from(branch.get("count")?.as_u64()?).ok()?;
                 let kind = NodeKind::parse(kind).ok()?;
-                (count > 0).then(|| BranchRef::new(format!("{}.{}", address, kind.as_str()), count))
+                Some(BranchRef::new(
+                    format!("{}.{}", address, kind.as_str()),
+                    count,
+                ))
             }),
     );
     // Пределы элемента приходят от читателя: профиль свойств переносит их

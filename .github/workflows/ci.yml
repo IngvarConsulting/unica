@@ -254,7 +254,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python scripts/ci/open_marks.py pr
-      - uses: ./.github/actions/rust-toolchain
+      - uses: $/.github/actions/rust-toolchain
         if: env.KEPT != 'true'
       # Статические тесты вызывают rustfmt. Запускаем их после установки
       # toolchain, пока раннер восстанавливает
@@ -265,7 +265,7 @@ jobs:
         run: python scripts/ci/background_step.py start static-python -- python scripts/ci/run-static-tests.py
       # Версия — из `.config/nextest.toml`; готовый nextest не ставится заново.
       - if: ${{ github.event_name == 'merge_group' && env.KEPT != 'true' }}
-        uses: ./.github/actions/install-nextest
+        uses: $/.github/actions/install-nextest
         timeout-minutes: 5
       # На GitHub читаем кэш main; при промахе все команды работают с пустым target.
       # На PVE сохраняем локальные артефакты workspace, не заменяя их архивом GitHub.
@@ -366,7 +366,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install -r tests/ci/requirements.txt
-      - uses: ./.github/actions/rust-toolchain
+      - uses: $/.github/actions/rust-toolchain
       - id: choice
         name: Нужна ли приёмка
         env:
@@ -403,7 +403,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
+      - uses: $/.github/actions/rust-toolchain
       - name: Кэш зависимостей Rust # zizmor: ignore[cache-poisoning] restore-only; очередь читает область main и ничего не пишет
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:

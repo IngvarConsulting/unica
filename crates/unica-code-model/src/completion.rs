@@ -13,6 +13,9 @@ pub enum CompletionKind {
     Class,
     Module,
     Property,
+    Keyword,
+    Punctuation,
+    Snippet,
     Struct,
 }
 
@@ -39,6 +42,8 @@ pub struct CompletionRecommendation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompletionItem {
     pub label: String,
+    /// An item-specific replacement when inserting the label alone is insufficient.
+    pub edit: Option<CompletionEdit>,
     pub kind: CompletionKind,
     /// Orders items: the closer the name, the smaller.
     pub rank: u8,
@@ -48,8 +53,20 @@ pub struct CompletionItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompletionEdit {
+    pub replaces: Range<usize>,
+    pub new_text: String,
+    /// Alternative edit for clients that can place the cursor with a snippet.
+    pub snippet_text: Option<String>,
+    /// The spelling the client matches against the text covered by the edit.
+    pub filter_text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Completion {
     pub items: Vec<CompletionItem>,
+    /// List size before an opted-in client filter removed common module names.
+    pub unfiltered_item_count: Option<usize>,
     /// The bytes of the text the chosen item replaces: the name typed so far.
     pub replaces: Range<usize>,
 }

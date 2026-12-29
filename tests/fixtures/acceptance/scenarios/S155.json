@@ -9,6 +9,20 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "Method"
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 11
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:CommonModule.GoogleПереводчик.Method.ПеревестиТекст"
+        }
       ]
     }
   ],

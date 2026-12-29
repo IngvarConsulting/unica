@@ -439,6 +439,10 @@ fn bundled_roots() -> rustls::RootCertStore {
 /// TLS поверх доверия ОС, а при пустом хранилище ОС — поверх вшитого набора
 /// Mozilla. Криптопровайдер явно выбирается здесь.
 fn tls_config() -> Result<(Arc<rustls::ClientConfig>, TrustSource), NetworkError> {
+    #[expect(
+        deprecated,
+        reason = "rustls 0.23.48 deprecates the selected ring provider"
+    )]
     let builder = rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))

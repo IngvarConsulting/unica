@@ -4,6 +4,13 @@
   "area": "Метаданные",
   "workspace": "tests/fixtures/acceptance/workspace-identity-bot",
   "task": "Прочитать бота и параметр сеанса по адресам из коллекций. Сверить с XML синонимы в форме НСтр, явный Predefined=false и наблюдаемый тип FixedStructure. Исходники не меняются.",
+  "journey": {
+    "client": "agent",
+    "request": "Как пользователь видит название бота Notifications? Это предопределённый бот?",
+    "outcome": "Синоним — «Оповещения пользователей о событиях». Бот не предопределён.",
+    "first": 2,
+    "last": 3
+  },
   "wire": [
     {
       "tool": "unica.view",

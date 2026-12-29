@@ -14,6 +14,35 @@ use unica_source_designer::owner::{
 };
 
 impl ProviderReadAuthority {
+    pub fn completion_predefined_names(
+        &self,
+        target: &MetadataAddress,
+        checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
+    ) -> Result<Vec<String>, ViewError> {
+        let Some(kind) = target
+            .segments()
+            .next()
+            .and_then(|kind| MetadataKind::parse(kind).ok())
+        else {
+            return Ok(Vec::new());
+        };
+        if !unica_metadata::metadata_kind_collections(kind)
+            .contains(&unica_metadata::MetaCollection::PredefinedItems)
+        {
+            return Ok(Vec::new());
+        }
+        let descriptor = self.metadata_descriptor_with_checkpoint(target, checkpoint)?;
+        let code_type = crate::infrastructure::family_codecs::metadata_read_codec()
+            .completion_predefined_code_type(&descriptor, target, kind)
+            .map_err(|err| ViewError::detailed(RefusalDetail::SourceUnreadable, err))?;
+        Ok(self
+            .predefined_items(target, kind, code_type.as_deref(), checkpoint)?
+            .into_iter()
+            .flat_map(|items| items.items)
+            .map(|item| item.name)
+            .collect())
+    }
+
     /// Локальное чтение объекта: разбор дескриптора и заимствование берутся из
     /// одних и тех же байтов.
     ///

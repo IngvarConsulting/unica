@@ -9,6 +9,16 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "EnumValue"
+        },
+        {
+          "pointer": "/data/title",
+          "eq": "Ошибка"
+        }
       ]
     }
   ],

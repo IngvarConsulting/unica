@@ -4,6 +4,12 @@
   "area": "Метаданные",
   "task": "Открыть обработчик задания по адресу из ответа и сохранить расписание и исходники.",
   "workspace": "tests/fixtures/acceptance/workspace-job-schedule",
+  "journey": {
+    "client": "agent",
+    "request": "Где поставить точку останова для запуска регламентного задания MonthClose?",
+    "outcome": "Обработчик ведёт к методу RunScheduled общего модуля MonthClose.",
+    "last": 2
+  },
   "wire": [
     {
       "tool": "unica.view",

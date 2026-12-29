@@ -78,8 +78,19 @@ pub(crate) fn diagnostic_arguments(model: &BslDiagnosticModel) -> Result<Vec<Str
     let mut args = vec![
         "--configuration-root".to_owned(),
         path_arg(&model.configuration, model.configuration_identity)?,
-        "--no-externals".to_owned(),
     ];
+    if let Some(external) = &model.external {
+        let path = path_arg(&external.root, external.identity)?;
+        args.extend([
+            "--no-extensions".to_owned(),
+            "--external".to_owned(),
+            format!("{}={path}", external.name),
+            "--external-depends-on".to_owned(),
+            format!("{}=", external.name),
+        ]);
+        return Ok(args);
+    }
+    args.push("--no-externals".to_owned());
     for extension in &model.extensions {
         args.push("--extension".to_owned());
         args.push(format!(
@@ -132,6 +143,9 @@ fn bsl_analyzer_cache_dir_for_model(
             digest.update(b"unica-diagnostic-source-model-v1\0");
             digest.update(legacy_key.as_bytes());
             digest.update(model.configuration_identity.stable_bytes());
+            if let Some(external) = &model.external {
+                digest.update(external.identity.stable_bytes());
+            }
             for extension in &model.extensions {
                 digest.update(extension.identity.stable_bytes());
             }
@@ -262,5 +276,51 @@ impl unica_analysis_services::backend::BslBackend for BslWorkspaceBackend {
     fn report_failure(&self, snapshot: unica_process::transport_failure::PrivateFailureSnapshot) {
         let stderr = std::io::stderr();
         let _ = crate::private_failure::write_record_to(&mut stderr.lock(), snapshot);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use unica_analysis_services::backend::BslDiagnosticExternal;
+
+    #[test]
+    fn replacing_external_root_rejects_old_launch_and_uses_a_new_cache() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path();
+        let context = WorkspaceContext {
+            workspace_root: workspace.into(),
+            cwd: workspace.into(),
+            cache_root: workspace.join("cache"),
+            workspace_epoch: 0,
+        };
+        let base = workspace.join("base");
+        let source = workspace.join("external");
+        std::fs::create_dir(&base).unwrap();
+        std::fs::create_dir(&source).unwrap();
+        let identity = |p: &Path| {
+            unica_workspace::read::open_source_directory(p)
+                .unwrap()
+                .identity()
+        };
+        let model = || BslDiagnosticModel {
+            configuration: base.clone(),
+            configuration_identity: identity(&base),
+            extensions: Vec::new(),
+            external: Some(BslDiagnosticExternal {
+                name: "Поставки".into(),
+                root: source.clone(),
+                identity: identity(&source),
+            }),
+        };
+        let before = model();
+        let cache = |model: &BslDiagnosticModel| {
+            bsl_analyzer_cache_dir_for_model(&context, &source, Some(model)).unwrap()
+        };
+        let key = cache(&before);
+        std::fs::rename(&source, workspace.join("previous")).unwrap();
+        std::fs::create_dir(&source).unwrap();
+        assert!(diagnostic_arguments(&before).is_err());
+        assert_ne!(key, cache(&model()));
     }
 }

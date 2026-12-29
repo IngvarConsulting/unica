@@ -89,7 +89,13 @@ impl ProductLspWorkspaces {
         root: std::path::PathBuf,
         members: Vec<PlatformMember>,
     ) -> Self {
-        self.platform.ready_for_test(root.clone(), members);
+        self.platform.ready_for_test(
+            root.clone(),
+            PlatformCompletion {
+                globals: members,
+                catalog: None,
+            },
+        );
         self.installation = Arc::new(move |_| Some(root.clone()));
         self
     }
@@ -287,6 +293,50 @@ impl ProductSpace {
             binding.retained_root(),
             uuid::Uuid::new_v4().to_string(),
         )
+    }
+
+    fn metadata_owner_in_levels(
+        &self,
+        levels: &[Vec<String>],
+        kind: &str,
+        name: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<(ProviderReadAuthority, MetadataAddress)>, ViewError> {
+        let wanted = name.to_lowercase();
+        let checkpoint = || completion_dependency_checkpoint(cancellation);
+        for level in levels {
+            let mut found = None;
+            for dependency in level {
+                checkpoint()?;
+                let (_, binding, artifacts) = self
+                    .bound(dependency)
+                    .map_err(|_| completion_dependency_unavailable())?;
+                if binding.source_kind().is_external() {
+                    continue;
+                }
+                let source = self.saved_read(binding).with_artifacts(artifacts);
+                let index = source
+                    .artifacts()
+                    .registrations(source.retained_root(), &checkpoint)?;
+                let names = index.names_for_kind(kind, &checkpoint)?;
+                let mut matches = names.iter().filter(|n| n.to_lowercase() == wanted);
+                if let Some(declared) = matches.next() {
+                    if found.is_some() || matches.next().is_some() {
+                        return Err(ViewError::new(
+                            RefusalCode::InvalidState,
+                            "ambiguous metadata object in dependencies",
+                        ));
+                    }
+                    let target = MetadataAddress::parse_logical(&format!("{kind}.{declared}"))
+                        .map_err(|_| completion_dependency_unavailable())?;
+                    found = Some((source, target));
+                }
+            }
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+        Ok(None)
     }
 
     fn dependency_levels(&self, source_set: &str) -> Result<Vec<Vec<String>>, ViewError> {
@@ -726,49 +776,6 @@ impl ProductCompletion {
         Ok(names)
     }
 
-    fn dependency_metadata_descriptor(
-        &self,
-        levels: &[Vec<String>],
-        kind: &str,
-        name: &str,
-        cancellation: &CancellationToken,
-    ) -> Result<Option<Vec<u8>>, ViewError> {
-        let wanted = name.to_lowercase();
-        let checkpoint = || completion_dependency_checkpoint(cancellation);
-        for level in levels {
-            let mut found = None;
-            for dependency in level {
-                checkpoint()?;
-                let (_, binding, artifacts) = self
-                    .space
-                    .bound(dependency)
-                    .map_err(|_| completion_dependency_unavailable())?;
-                let source = self.space.saved_read(binding).with_artifacts(artifacts);
-                let index = source
-                    .artifacts()
-                    .registrations(source.retained_root(), &checkpoint)?;
-                for declared in index.names_for_kind(kind, &checkpoint)? {
-                    if declared.to_lowercase() != wanted {
-                        continue;
-                    }
-                    if found.is_some() {
-                        return Err(ViewError::new(
-                            RefusalCode::InvalidState,
-                            "ambiguous metadata object in dependencies",
-                        ));
-                    }
-                    let target = MetadataAddress::parse_logical(&format!("{kind}.{declared}"))
-                        .map_err(|_| completion_dependency_unavailable())?;
-                    found = Some(source.metadata_descriptor(&target)?);
-                }
-            }
-            if found.is_some() {
-                return Ok(found);
-            }
-        }
-        Ok(None)
-    }
-
     fn sources<'a>(
         &'a self,
         session: &str,
@@ -847,13 +854,18 @@ impl ProductCompletion {
                 cancellation,
             )
         };
-        let dependency_descriptor = |kind: &str, name: &str| {
-            self.dependency_metadata_descriptor(
+        let dependency_owner = |kind: &str, name: &str| {
+            self.space.metadata_owner_in_levels(
                 dependency_levels().as_ref().map_err(Clone::clone)?,
                 kind,
                 name,
                 cancellation,
             )
+        };
+        let dependency_descriptor = |kind: &str, name: &str| {
+            dependency_owner(kind, name)?
+                .map(|(source, target)| source.metadata_descriptor(&target))
+                .transpose()
         };
         let api_authorities = std::cell::OnceCell::new();
         let api_readers = std::cell::OnceCell::new();
@@ -917,6 +929,7 @@ impl ProductCompletion {
                 text: &dependency_module,
                 names: &dependency_names,
                 descriptor: &dependency_descriptor,
+                owner: &dependency_owner,
                 api: &dependency_module_api,
             },
         )?;
@@ -979,7 +992,8 @@ impl LspCompletion for ProductCompletion {
         cancellation: &CancellationToken,
     ) -> Result<Option<unica_editor_analysis::HoverDocumentation>, V5LspFailure> {
         use unica_code_intelligence::completion::{
-            hover_candidate, method_documentation, platform_documentation, CompletionSources,
+            hover_subject, method_hover_documentation, platform_hover_documentation,
+            CompletionSources, HoverSubject,
         };
         let platform = self.platform().unwrap_or_default();
         let (hover, _) = self.with_completion_sources(
@@ -987,43 +1001,82 @@ impl LspCompletion for ProductCompletion {
             Arc::clone(&platform),
             cancellation,
             |sources| {
-                let (item, range) = hover_candidate(request.text, request.offset, sources)?;
-                let mut detail = item.detail;
-                let mut description = None;
-                if let Some(method) = &item.method {
-                    if let Some(owner) = &method.platform_owner {
-                        let resolved = platform_documentation(
-                            platform.catalog.as_ref(),
-                            &platform.globals,
-                            owner,
-                            &method.name,
-                            method.applied_owner.as_deref(),
-                            sources.display_language(),
-                        )?;
-                        detail = resolved.detail.or(detail);
-                        description = resolved.description;
-                    } else {
-                        let common = method
-                            .common_module
-                            .as_deref()
-                            .and_then(|name| sources.common_module_text(name));
-                        let text = if method.common_module.is_some() {
-                            common.as_deref()?
-                        } else {
-                            request.text
-                        };
-                        if let Some(resolved) =
-                            method_documentation(text, method, sources.display_language())
-                        {
-                            detail = resolved.detail.or(detail);
-                            description = resolved.description;
+                let (subject, range) = hover_subject(request.text, request.offset, sources)?;
+                let current_owner = || {
+                    request
+                        .module
+                        .module()
+                        .split_once(':')
+                        .map_or(request.module.module(), |(_, module)| module)
+                        .to_owned()
+                };
+                let owner_note = |owner: String| format!("`{owner}`");
+                let (heading, note, description, compilation) = match subject {
+                    HoverSubject::Method {
+                        doc,
+                        owner,
+                        compilation,
+                    } => (
+                        doc.detail?,
+                        Some(owner_note(owner.unwrap_or_else(current_owner))),
+                        doc.description,
+                        compilation,
+                    ),
+                    HoverSubject::Keyword {
+                        syntax,
+                        description,
+                    } => (syntax.to_owned(), None, Some(description.to_owned()), None),
+                    HoverSubject::Candidate(item) => {
+                        let mut detail = item.detail;
+                        let mut description = None;
+                        let mut owner = None;
+                        let mut compilation = None;
+                        if let Some(method) = &item.method {
+                            if method.platform_owner.is_some() {
+                                let (platform_owner, resolved) = platform_hover_documentation(
+                                    &platform,
+                                    method,
+                                    sources.display_language(),
+                                )?;
+                                owner = Some(platform_owner);
+                                detail = resolved.detail.or(detail);
+                                description = resolved.description;
+                            } else {
+                                owner = Some(
+                                    method
+                                        .common_module
+                                        .as_ref()
+                                        .map_or_else(current_owner, |name| {
+                                            format!("CommonModule.{name}")
+                                        }),
+                                );
+                                let common = method
+                                    .common_module
+                                    .as_deref()
+                                    .and_then(|name| sources.common_module_text(name));
+                                if method.common_module.is_some() && common.is_none() {
+                                    return None;
+                                }
+                                if let Some((resolved, context)) = method_hover_documentation(
+                                    request.text,
+                                    request.offset,
+                                    common.as_deref(),
+                                    method,
+                                    sources,
+                                ) {
+                                    detail = resolved.detail.or(detail);
+                                    description = resolved.description;
+                                    compilation = Some(context);
+                                }
+                            }
                         }
+                        let (heading, note) = if item.method.is_some() {
+                            (detail.unwrap_or(item.label), owner.map(owner_note))
+                        } else {
+                            (item.label, detail)
+                        };
+                        (heading, note, description, compilation)
                     }
-                }
-                let (heading, note) = if item.method.is_some() {
-                    (detail.unwrap_or(item.label), None)
-                } else {
-                    (item.label, detail)
                 };
                 let mut markdown = format!("```bsl\n{heading}\n```");
                 if let Some(note) = note {
@@ -1033,6 +1086,10 @@ impl LspCompletion for ProductCompletion {
                 if let Some(description) = description.filter(|doc| !doc.is_empty()) {
                     markdown.push_str("\n\n");
                     markdown.push_str(&description);
+                }
+                if let Some(compilation) = compilation {
+                    markdown.push_str("\n\n");
+                    markdown.push_str(&compilation);
                 }
                 Some(unica_editor_analysis::HoverDocumentation { markdown, range })
             },
@@ -1116,6 +1173,7 @@ impl LspCompletion for ProductCompletion {
     fn complete(
         &self,
         request: LspCompletionRequest<'_>,
+        filter_prefix: Option<&str>,
         cancellation: &CancellationToken,
     ) -> Result<LspCompletionAnswer, V5LspFailure> {
         let platform = self.platform();
@@ -1124,10 +1182,11 @@ impl LspCompletion for ProductCompletion {
             platform.clone().unwrap_or_default(),
             cancellation,
             |sources| {
-                unica_code_intelligence::completion::completion(
+                unica_code_intelligence::completion::completion_with_filter(
                     request.text,
                     request.offset,
                     sources,
+                    filter_prefix,
                 )
             },
         )?;
@@ -1156,8 +1215,26 @@ impl LspCompletion for ProductCompletion {
         )?;
         Ok(
             signature.map(|signature| unica_lsp_contract::protocol::V5LspSignature {
-                label: signature.label,
-                parameters: signature.parameters,
+                signatures: signature
+                    .signatures
+                    .into_iter()
+                    .map(
+                        |variant| unica_lsp_contract::protocol::V5LspSignatureInformation {
+                            label: variant.label,
+                            parameters: variant
+                                .parameters
+                                .into_iter()
+                                .map(|parameter| {
+                                    unica_lsp_contract::protocol::V5LspSignatureParameter {
+                                        label: parameter.label,
+                                        documentation: parameter.documentation,
+                                    }
+                                })
+                                .collect(),
+                        },
+                    )
+                    .collect(),
+                active_signature: signature.active_signature,
                 active_parameter: signature.active_parameter,
             }),
         )
@@ -1197,6 +1274,7 @@ impl LspCompletion for ProductCompletion {
                     text: &dependency_module,
                     names: &|_| Ok(Vec::new()),
                     descriptor: &|_, _| Ok(None),
+                    owner: &|_, _| Ok(None),
                     api: &|_, _| Ok(CompletionApiLookup::Missing),
                 },
             )
@@ -1205,7 +1283,7 @@ impl LspCompletion for ProductCompletion {
             Some(common) => sources.common_module_text(common)?,
             None => sources
                 .view
-                .module_text(&QualifiedAddress::parse(module.module()).ok()?)
+                .editor_module_text(&QualifiedAddress::parse(module.module()).ok()?)
                 .ok()?,
         };
         let docs = unica_code_intelligence::completion::method_documentation(
@@ -1340,15 +1418,21 @@ impl LspSymbols for ProductSymbols {
         let operation = match request.operation {
             LspSymbolOperation::Definition => SymbolOperation::Definition,
             LspSymbolOperation::Hover => SymbolOperation::Hover,
-            LspSymbolOperation::References => SymbolOperation::References,
+            LspSymbolOperation::References => SymbolOperation::References {
+                buffers: request.buffers,
+                include_declaration: request.include_declaration,
+            },
         };
-        let definition_module = |module: DefinitionModule<'_>| {
+        let read_module = |caller: &str, module: DefinitionModule<'_>| {
             use unica_code_intelligence::symbols::Incompleteness;
 
             let find = || {
+                let caller = QualifiedAddress::parse(caller)
+                    .map_err(|_| completion_dependency_unavailable())?;
+                let source_set = caller.source_set();
                 let local = self.space.registered_module_in(
                     request.session,
-                    request.source_set,
+                    source_set,
                     module,
                     context,
                 )?;
@@ -1362,13 +1446,40 @@ impl LspSymbols for ProductSymbols {
                 if local.is_some() {
                     return Ok(local);
                 }
-                let levels = self.space.dependency_levels(request.source_set)?;
+                let levels = self.space.dependency_levels(source_set)?;
                 self.space
                     .dependency_module(request.session, &levels, name, context)
             };
             find()
                 .map(|module| module.map(|(at, text)| (at.to_string(), text)))
                 .map_err(|_| Incompleteness::OtherModules)
+        };
+        let find_metadata = |kind: &str, name: &str| {
+            let find = || {
+                let local = [vec![request.source_set.to_owned()]];
+                let target = match self.space.metadata_owner_in_levels(
+                    &local,
+                    kind,
+                    name,
+                    context.cancellation,
+                )? {
+                    Some(target) => Some(target),
+                    None => self.space.metadata_owner_in_levels(
+                        &self.space.dependency_levels(request.source_set)?,
+                        kind,
+                        name,
+                        context.cancellation,
+                    )?,
+                };
+                Ok::<_, ViewError>(target.map(|(source, address)| {
+                    format!(
+                        "{}:{}",
+                        ModuleSourceRead::source_set(&source),
+                        address.as_str()
+                    )
+                }))
+            };
+            find().map_err(|_| unica_code_intelligence::symbols::Incompleteness::OtherModules)
         };
         let (_, outcome) = self
             .service
@@ -1380,7 +1491,8 @@ impl LspSymbols for ProductSymbols {
                     buffer: request.buffer,
                     position: request.position,
                     operation,
-                    definition_module: Some(&definition_module),
+                    read_module: Some(&read_module),
+                    find_metadata: Some(&find_metadata),
                 },
                 context,
                 true,

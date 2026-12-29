@@ -1136,7 +1136,6 @@ mod tests {
         let mut saw_configuration_root = false;
         let mut saw_metadata_branch = false;
         let mut saw_branch_ending_kind = false;
-        let mut saw_arbitrary_depth = false;
 
         for case in fixture.valid_addresses {
             let address = QualifiedAddress::parse(&case.input)
@@ -1166,7 +1165,6 @@ mod tests {
                 .segments()
                 .last()
                 .is_some_and(|segment| segment.name().is_none());
-            saw_arbitrary_depth |= address.segments().len() >= 5;
             assert!(
                 !case.route.is_empty(),
                 "{} must name its reader route",
@@ -1177,7 +1175,11 @@ mod tests {
         assert!(saw_configuration_root);
         assert!(saw_metadata_branch);
         assert!(saw_branch_ending_kind);
-        assert!(saw_arbitrary_depth);
+
+        let nested = "main:CommonModule.Logic.Region.Outer.Region.Middle.Region.Inner.Region.Deep";
+        let address = QualifiedAddress::parse(nested).unwrap();
+        assert_eq!(address.segments().len(), 5);
+        assert_eq!(address.to_string(), nested);
     }
 
     /// rule: CTR.SOURCE.QUALIFIED-LOGICAL-ADDRESS

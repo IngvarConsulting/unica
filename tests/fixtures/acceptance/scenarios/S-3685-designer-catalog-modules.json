@@ -1,0 +1,63 @@
+{
+  "id": "S-3685-designer-catalog-modules",
+  "issue": 3685,
+  "area": "Код BSL",
+  "task": "В дереве справочника «Валюты» открыть список доступных модулей.",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Валюты",
+        "limit": 50
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/7/at",
+          "eq": "main:Catalog.Валюты.Module"
+        }
+      ],
+      "captures": {
+        "modules": {
+          "pointer": "/data/branches/7/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.modules",
+        "limit": 50
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/props/role",
+          "eq": "Object"
+        },
+        {
+          "pointer": "/data/items/1/props/role",
+          "eq": "Manager"
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "main:Catalog.Валюты.Module.Manager"
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 2
+        }
+      ]
+    }
+  ],
+  "journey": {
+    "client": "designer",
+    "request": "В дереве справочника «Валюты» открыть список доступных модулей.",
+    "outcome": "У справочника два модуля — объекта и менеджера.",
+    "last": 2
+  }
+}

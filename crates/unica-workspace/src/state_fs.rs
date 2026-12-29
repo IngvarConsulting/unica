@@ -12,6 +12,37 @@ pub use crate::platform::filesystem::retained_tree_removal::StateTreeRemovalErro
 pub use crate::platform::filesystem::FileIdentity;
 pub use physical::{PublicationCertainty, PublicationFailure, PublishMode};
 
+/// A renewable observation of file contents or directory enumeration. A tree
+/// reader needs both, starting before the first read of each retained object.
+pub struct ReadLease(filesystem::read_lease::Lease);
+
+impl ReadLease {
+    pub fn directory(directory: &StateDirectory) -> Option<Self> {
+        filesystem::read_lease::Lease::directory(&directory.retained).map(Self)
+    }
+
+    pub fn file(file: &StateFile) -> Option<Self> {
+        filesystem::read_lease::Lease::file(&file.retained).map(Self)
+    }
+
+    pub fn renew(&mut self) -> bool {
+        self.0.renew()
+    }
+}
+
+/// Releases the retained value before another process can retire its owner.
+pub struct UntilRemoval<T>(filesystem::read_lease::Guard<T>);
+
+impl<T: Send + 'static> UntilRemoval<T> {
+    pub fn new(owner: &StateFile, value: T) -> Option<Self> {
+        filesystem::read_lease::Guard::new(&owner.retained, value).map(Self)
+    }
+
+    pub fn check(&self, check: impl FnOnce(&mut T) -> bool) -> bool {
+        self.0.check(check)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct StateDirectory {
     retained: filesystem::RetainedDirectoryCapability,

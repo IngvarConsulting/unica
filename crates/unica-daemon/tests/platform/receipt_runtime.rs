@@ -9887,3 +9887,55 @@ fn a_task_read_racing_the_handoff_completion_reads_the_task() {
         .expect("daemon thread did not panic")
         .expect("daemon exits cleanly");
 }
+
+/// rule: INV.APP.EXECUTION-DELIVERY
+#[test]
+fn restarted_search_exposes_the_interrupted_receipt_by_its_original_task_id() {
+    let root = tempfile::tempdir().unwrap();
+    let state_root = std::fs::canonicalize(root.path()).unwrap();
+    let identity = CoreIdentity::production_v5();
+    let state = DaemonStateDirectory::open(&state_root, &identity).unwrap();
+    let config = DaemonServerConfig::new(state_root, identity.clone(), Duration::from_millis(50))
+        .with_invocation_service(Arc::new(CountingService::default()));
+    let open = || {
+        V5ReceiptRuntime::open_with_epoch_clock(
+            &state,
+            &config.receipt_runtime_config(),
+            Arc::new(ManualEpochClock::new(1_009)),
+        )
+        .unwrap()
+    };
+    let key = ReceiptKey::new(
+        InvocationId::new(),
+        TaskId::new(),
+        RequestIdentity::new(
+            identity.digest().clone(),
+            V5ToolIdentity::Search,
+            normalized_arguments_hash(&serde_json::Map::new()),
+            request_scope_hash("workspace-a").unwrap(),
+        ),
+    );
+    {
+        let runtime = open();
+        receipt_actor_for_fixture(&runtime)
+            .reserve(
+                key.clone(),
+                OriginalCutoffDescriptor::new(1_000, 7_000).unwrap(),
+                Instant::now() + TEST_STEP,
+            )
+            .unwrap();
+    }
+    for _ in 0..2 {
+        let runtime = open();
+        let snapshot = runtime
+            .wait_task(key.reserved_task_id(), 100, Instant::now() + TEST_STEP)
+            .unwrap();
+        assert!(matches!(
+            snapshot,
+            unica_execution::receipt_runtime::response::V5DaemonTaskSnapshot::Failed {
+                reason: V5SafeFailureReason::Interrupted,
+                ..
+            }
+        ));
+    }
+}

@@ -84,7 +84,7 @@ class AcceptanceFaultCorpusRunTests(unittest.TestCase):
             records = []
             run_corpus(self, fault_cases(self.corpus, "analyzer-jsonl-fault"), plugin,
                        scenario_driver=fault_driver(plugin, records))
-            self.assertEqual(sum(record["tool"] == "unica.check" for record in records), 6)
+            self.assertEqual(sum(record["tool"] == "unica.check" for record in records), 7)
 
     def test_call_graph_branches_require_explicit_install_and_report_its_delivery_failure(self):
         from tests.ci.acceptance_faults import stage_missing_analyzer, delivery_failure_driver

@@ -4,6 +4,12 @@
   "area": "Метаданные",
   "task": "Открыть реализацию по адресу коллекции и отдельного узла без изменения исходников.",
   "workspace": "tests/fixtures/acceptance/workspace-soap-handler",
+  "journey": {
+    "client": "agent",
+    "request": "Найди реализацию операции Send веб-сервиса Exchange.",
+    "outcome": "Операция связана с методом SendData в модуле веб-сервиса Exchange.",
+    "last": 2
+  },
   "wire": [
     {
       "tool": "unica.view",

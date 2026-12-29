@@ -1,0 +1,348 @@
+{
+  "id": "S-3263-designer-manual-control",
+  "issue": 3263,
+  "area": "Код BSL",
+  "task": "В расширении изменить точность округления на три знака, обновить только устаревшую строку внутри удаления и сохранить модуль с отличием в строке возврата.",
+  "workspace": "tests/fixtures/acceptance/workspace-module-relations",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "ext:CommonModule.Calc.Body"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "ext:CommonModule.Calc.Body"
+        }
+      ],
+      "captures": {
+        "bodyAt": {
+          "pointer": "/data/at"
+        },
+        "extRev": {
+          "pointer": "/rev"
+        },
+        "mainFile": {
+          "file": "src/CommonModules/Calc/Ext/Module.bsl",
+          "kind": "sha256"
+        },
+        "oldFile": {
+          "file": "ext/CommonModules/Calc/Ext/Module.bsl",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "ext:CommonModule.Calc.ChangeControl"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/complete",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/sourceRev",
+          "eq": "$capture.extRev"
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/items/0/kind",
+          "eq": "method"
+        },
+        {
+          "pointer": "/data/items/0/sourceAt",
+          "eq": "ext:CommonModule.Calc.Method.Ск_Итог"
+        }
+      ],
+      "captures": {
+        "controlAt": {
+          "pointer": "/data/at"
+        },
+        "baseRev": {
+          "pointer": "/data/props/targetRev"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.controlAt",
+        "drafts": [
+          {
+            "moduleAt": "ext:CommonModule.Calc",
+            "ifRev": "$capture.extRev",
+            "text": "&ИзменениеИКонтроль(\"Сумма\")\r\nФункция Ск_Итог(Цена)\r\n    #Удаление\n    Итог = Цена + 1;\n    Итог = Цена;\n    #КонецУдаления\n    #Вставка\n    Итог = Окр(Цена, 3);\n    #КонецВставки\n    Возврат Итог + 1;\nКонецФункции\n\nПроцедура Проверить(Источник, Отказ) Экспорт\nКонецПроцедуры\n"
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/complete",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/targetRev",
+          "eq": "$capture.baseRev"
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 3
+        },
+        {
+          "pointer": "/data/items/1/kind",
+          "eq": "difference"
+        },
+        {
+          "pointer": "/data/items/1/parts/0/role",
+          "eq": "delete"
+        },
+        {
+          "pointer": "/data/items/1/parts/0/range/start/line",
+          "eq": 3
+        },
+        {
+          "pointer": "/data/items/1/parts/0/range/end/line",
+          "eq": 4
+        },
+        {
+          "pointer": "/data/items/1/text",
+          "eq": ""
+        },
+        {
+          "pointer": "/data/items/1/fixable",
+          "eq": true
+        },
+        {
+          "pointer": "/data/items/2/parts/0/role",
+          "eq": "shared"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.controlAt",
+        "drafts": [
+          {
+            "moduleAt": "ext:CommonModule.Calc",
+            "ifRev": "$capture.extRev",
+            "text": "&ИзменениеИКонтроль(\"Сумма\")\r\nФункция Ск_Итог(Цена)\r\n    #Удаление\n    Итог = Цена;\n    #КонецУдаления\n    #Вставка\n    Итог = Окр(Цена, 3);\n    #КонецВставки\n    Возврат Итог + 1;\nКонецФункции\n\nПроцедура Проверить(Источник, Отказ) Экспорт\nКонецПроцедуры\n"
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/complete",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/targetRev",
+          "eq": "$capture.baseRev"
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/items/1/kind",
+          "eq": "difference"
+        },
+        {
+          "pointer": "/data/items/1/parts/0/role",
+          "eq": "shared"
+        },
+        {
+          "pointer": "/data/items/1/parts/0/range/start/line",
+          "eq": 8
+        },
+        {
+          "pointer": "/data/items/1/text",
+          "eq": "    Возврат Итог;\n"
+        }
+      ],
+      "captures": {
+        "controlRev": {
+          "pointer": "/rev"
+        },
+        "draftRev": {
+          "pointer": "/data/props/sourceRev"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.bodyAt",
+        "ops": [
+          {
+            "op": "code.replace",
+            "args": {
+              "text": "&ИзменениеИКонтроль(\"Сумма\")\r\nФункция Ск_Итог(Цена)\r\n    #Удаление\n    Итог = Цена;\n    #КонецУдаления\n    #Вставка\n    Итог = Окр(Цена, 3);\n    #КонецВставки\n    Возврат Итог + 1;\nКонецФункции\n\nПроцедура Проверить(Источник, Отказ) Экспорт\nКонецПроцедуры\n",
+              "ifRev": "$capture.extRev",
+              "control": {
+                "ifControlRev": "$capture.controlRev"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/CommonModules/Calc/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.mainFile"
+        },
+        {
+          "path": "ext/CommonModules/Calc/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.oldFile"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.bodyAt"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/rev",
+          "eq": "$capture.draftRev"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/CommonModules/Calc/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.mainFile"
+        },
+        {
+          "path": "ext/CommonModules/Calc/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "a70ac61c337f4dbc95214122870fa6e05b6450f451189acdb1cba4f194d2137a"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.controlAt"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/complete",
+          "eq": true
+        },
+        {
+          "pointer": "/data/props/targetRev",
+          "eq": "$capture.baseRev"
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/items/1/kind",
+          "eq": "difference"
+        },
+        {
+          "pointer": "/data/items/1/parts/0/role",
+          "eq": "shared"
+        },
+        {
+          "pointer": "/data/items/1/parts/0/range/start/line",
+          "eq": 8
+        },
+        {
+          "pointer": "/data/items/1/text",
+          "eq": "    Возврат Итог;\n"
+        },
+        {
+          "pointer": "/data/props/sourceRev",
+          "eq": "$capture.draftRev"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "ext:CommonModule.Calc.Method.Ск_Итог.ChangeControl"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/edited",
+          "eq": "    Итог = Окр(Цена, 3);\n    Возврат Итог + 1;\n"
+        },
+        {
+          "pointer": "/data/props/original",
+          "eq": "    Итог = Цена;\n    Возврат Итог + 1;\n"
+        },
+        {
+          "pointer": "/data/props/targetRev",
+          "eq": "$capture.baseRev"
+        }
+      ]
+    }
+  ],
+  "journey": {
+    "client": "designer",
+    "request": "В расширении изменить точность округления на три знака, обновить только устаревшую строку внутри удаления и сохранить модуль с отличием в строке возврата.",
+    "outcome": "После открытия осталось одно отличие в строке возврата. В удалении осталась только строка основы. Вставка с округлением до трёх знаков сохранена, основа не изменилась.",
+    "last": 9
+  }
+}

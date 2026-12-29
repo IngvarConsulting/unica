@@ -4,6 +4,12 @@
   "area": "Метаданные",
   "task": "Прочитать свойства Code и Description справочника через выданные адреса коллекции и деталей, сохранив локализацию и исходный XML",
   "workspace": "tests/fixtures/acceptance/workspace-standard-attributes",
+  "journey": {
+    "client": "agent",
+    "request": "В карточке Items вижу два кода валюты. Какой из них обязательно заполнять?",
+    "outcome": "Для цифрового кода задана проверка заполнения с ошибкой. Для символьного кода проверка отключена.",
+    "last": 4
+  },
   "wire": [
     {
       "tool": "unica.view",

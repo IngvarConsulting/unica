@@ -135,6 +135,18 @@ pub trait ProcessRunner {
         ))
     }
 
+    /// Live replies with mandatory LF framing, including the final record.
+    fn run_jsonl_staged(
+        &self,
+        _command: &ProcessCommand,
+        _max_line_bytes: usize,
+        _consumer: &mut dyn JsonlConsumer,
+    ) -> Result<ProcessOutput, ProcessStreamFailure> {
+        Err(ProcessStreamFailure::Run(
+            "process runner does not support live JSONL".into(),
+        ))
+    }
+
     fn run_pending_handoff(
         &self,
         _command: &ProcessCommand,
@@ -375,19 +387,43 @@ impl ProcessRunner for BreakawayProcessRunner {
         max_line_bytes: usize,
         on_line: &mut dyn FnMut(usize, &[u8]) -> ProcessLineReply,
     ) -> Result<ProcessStreamOutput, ProcessStreamFailure> {
-        #[cfg(any(test, feature = "test-support"))]
-        process_launch_probe::record(&command.cwd, command.program.as_ref());
-        let mut child = ManagedChild::spawn_staged_in(
-            managed_command(command),
-            JobPolicy::AllowsBreakaway,
-            CancelPolicy::Interrupt,
-        )
-        .map_err(ProcessStreamFailure::from_spawn)?;
+        let mut child = spawn_controlled(command)?;
         let output = child
             .wait_for_controlled_line_output(max_line_bytes, on_line)
             .map_err(ProcessStreamFailure::Run)?;
         Ok(map_managed_line_output(output))
     }
+
+    fn run_jsonl_staged(
+        &self,
+        command: &ProcessCommand,
+        max_line_bytes: usize,
+        consumer: &mut dyn JsonlConsumer,
+    ) -> Result<ProcessOutput, ProcessStreamFailure> {
+        let mut child = spawn_controlled(command)?;
+        let output = child
+            .wait_for_jsonl_output(max_line_bytes, &mut |_, line| consumer.on_line(line))
+            .map_err(ProcessStreamFailure::Run)?;
+        Ok(consumer.finish(map_managed_line_output(output)))
+    }
+}
+
+/// The protocol owner returns the validated final answer to the same
+/// process owner that handles cancellation and live-session receipts.
+pub trait JsonlConsumer {
+    fn on_line(&mut self, line: &[u8]) -> ProcessLineReply;
+    fn finish(&mut self, stream: ProcessStreamOutput) -> ProcessOutput;
+}
+
+fn spawn_controlled(command: &ProcessCommand) -> Result<ManagedChild, ProcessStreamFailure> {
+    #[cfg(any(test, feature = "test-support"))]
+    process_launch_probe::record(&command.cwd, command.program.as_ref());
+    ManagedChild::spawn_staged_in(
+        managed_command(command),
+        JobPolicy::AllowsBreakaway,
+        CancelPolicy::Interrupt,
+    )
+    .map_err(ProcessStreamFailure::from_spawn)
 }
 
 fn run_staged_in(

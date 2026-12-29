@@ -201,15 +201,19 @@ fn dictionary_for(cwd: &Path, runner: &RunnerContract) -> DomainResult {
             let mut entry = json!({
                 "op": operation.name(),
                 "description": operation.description(),
-                "argsSchema": operation.args_schema(),
+                "argsSchema": operation.args_schema_for(runner),
                 "execution": operation.execution(),
                 "effects": operation.effects(),
-                "support": {"adapter":format!("v8-runner/{}", runner.version), "state": if operation.support_reason().is_some() {"limited"} else {"supported"}, "reason":operation.support_reason(), "supportedInfobases":["origin"], "supportedArgs": operation.args_schema()},
+                "support": {"adapter":format!("v8-runner/{}", runner.version), "state": if operation.support_reason().is_some() {"limited"} else {"supported"}, "reason":operation.support_reason(), "supportedInfobases":["origin"], "supportedArgs": operation.args_schema_for(runner)},
                 "terminal": operation.terminal,
                 "rejectsSessions": operation.rejects_sessions,
                 "previewRequired": false,
                 "dryRunRequired": dry_run_required,
             });
+            if operation.intent == RunIntent::ExtensionCheck {
+                entry["support"]["adapter"] = json!("native");
+                entry["support"]["supportedInfobases"] = json!([]);
+            }
             if operation.intent == RunIntent::Yaxunit {
                 entry["support"]["supportedInfobases"] = json!(["namedFile"]);
             }
@@ -364,6 +368,16 @@ mod medium_tests {
             fs::write(bin.join(format!("v8-runner{suffix}")), b"unverified binary").unwrap();
             assert_debug_server_calls_are_unavailable(cwd);
         });
+    }
+
+    // rule: INV.WIRE.RUN-NAMES-ARE-LAYER-AND-DIRECTION
+    #[test]
+    fn the_dictionary_reports_the_same_arguments_for_schema_and_support() {
+        let result = run_dictionary_result(Path::new("/workspace-does-not-exist"));
+        let data = result.data.unwrap();
+        for row in data["operations"].as_array().unwrap() {
+            assert_eq!(row["argsSchema"], row["support"]["supportedArgs"]);
+        }
     }
 
     fn assert_debug_server_calls_are_unavailable(cwd: &Path) {

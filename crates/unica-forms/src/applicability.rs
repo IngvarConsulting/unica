@@ -30,7 +30,7 @@ impl OperationApplicability {
                 "`Kind.Name.Form.F` or `Kind.Name.Form.F.Attribute.A.Column.C` of a ValueTable"
             }
             Self::FormItemContainer => "`Kind.Name.Form.F[.Item.I…]`",
-            Self::FormItem => "`Kind.Name.Form.F.Item.I[.Item.J…]`",
+            Self::FormItem => "`Kind.Name.Form.F.Item.I`",
             Self::FormEvent => "`Kind.Name.Form.F[.Item.I…].Event.E`",
         }
     }
@@ -77,7 +77,7 @@ trait SiteExt {
     fn form_items<'s>(&self, segments: &'s [AddressSegment]) -> Option<&'s [AddressSegment]>;
 }
 impl SiteExt for OperationSite<'_> {
-    /// Цепочка элементов формы объекта: `Owner.X.Form.F[.Item.A[.Item.B…]]`
+    /// Адрес формы или одного именованного элемента: `Owner.X.Form.F[.Item.A]`
     /// даёт сегменты `Item` после формы (пустые у самой формы). `None` —
     /// `segments` не такой адрес или маршрут не формы.
     fn form_items<'s>(&self, segments: &'s [AddressSegment]) -> Option<&'s [AddressSegment]> {
@@ -88,6 +88,7 @@ impl SiteExt for OperationSite<'_> {
                     && form.kind() == NodeKind::Form
                     && form.name().is_some()
                     && has_forms(owner.kind())
+                    && items.len() <= 1
                     && items
                         .iter()
                         .all(|item| item.kind() == NodeKind::Item && item.name().is_some()) =>

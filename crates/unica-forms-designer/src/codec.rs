@@ -21,13 +21,21 @@ use unica_source_designer::roots::root_version_literal;
 use unica_xml_format::text::*;
 use unica_xml_format::text::{form_edit_line_indent, form_edit_line_indent_at};
 
+mod attribute_properties;
 pub(crate) mod attribute_remove;
+mod command_composition;
 mod command_properties;
 mod companions;
 mod conditional_appearance;
 mod description_keys;
 mod dynamic_list;
+mod empty_branches;
+mod item_properties;
 mod runtime_properties;
+
+fn xml_trim(value: &str) -> &str {
+    value.trim_matches([' ', '\t', '\r', '\n'])
+}
 
 pub const FORM_V8_NS: &str = "http://v8.1c.ru/8.1/data/core";
 
@@ -710,8 +718,14 @@ fn form_validate_events_inner(
                 .then(|| form_validation_child_text(owner_node, "DataPath"))
                 .flatten();
             let owner_events = check.owner_events(&self.context, owner, data_path.as_deref());
-            let message = match foreign_handler_signature(owner_events, binding.name, &parameters.iter().map(|parameter| (parameter.0.as_str(),parameter.1)).collect::<Vec<_>>())
-            {
+            let message = match foreign_handler_signature(
+                owner_events,
+                binding.name,
+                &parameters
+                    .iter()
+                    .map(|parameter| (parameter.0.as_str(), parameter.1))
+                    .collect::<Vec<_>>(),
+            ) {
                 None => return,
                 Some(HandlerSignatureFinding::ForeignEvent {
                     bound_ru,
@@ -1349,60 +1363,93 @@ fn form_info_binding(
 /// Typed counterpart of [`form_build_tree`]. The report collapsed deep pages
 /// behind `-Expand`; data has no reason to hide them, so the whole tree is
 /// always walked.
-fn form_info_tree(child_items: roxmltree::Node<'_, '_>) -> Vec<FormInfoElement> {
+fn form_info_tree(
+    child_items: roxmltree::Node<'_, '_>,
+    parent_context: item_properties::OwnerContext,
+) -> Vec<FormInfoElement> {
+    let context = parent_context.and_then(|()| item_properties::owner_context(child_items));
     child_items
         .children()
         .filter(|child| {
             child.is_element() && !form_skip_elements().contains(&child.tag_name().name())
         })
-        .map(form_info_element)
+        .map(|child| form_info_element(child, context))
         .collect()
 }
 
 /// Элементы владельца, как их адресует `view`: его автоматическая командная
 /// панель (у формы и таблицы), затем `ChildItems`. Панель — место кнопок,
-/// которые добавляет `item.add` по её адресу (#1355); остальные
-/// companions (`ContextMenu`, `ExtendedTooltip`, …) в дерево не входят.
-fn form_info_children(owner: roxmltree::Node<'_, '_>) -> Vec<FormInfoElement> {
-    form_child(owner, "AutoCommandBar")
-        .filter(|bar| bar.attribute("name").is_some_and(|name| !name.is_empty()))
-        .map(form_info_element)
+/// которые добавляет `item.add` по её адресу (#1355). Именованное
+/// контекстное меню также представлено в дереве элементов.
+fn form_info_children(
+    owner: roxmltree::Node<'_, '_>,
+    context: item_properties::OwnerContext,
+) -> Vec<FormInfoElement> {
+    ["AutoCommandBar", "ContextMenu"]
         .into_iter()
+        .filter_map(|role| form_child(owner, role))
+        .filter(|item| item.attribute("name").is_some_and(|name| !name.is_empty()))
+        .map(|item| form_info_element(item, context))
         .chain(
             form_child(owner, "ChildItems")
-                .map(form_info_tree)
+                .map(|items| form_info_tree(items, context))
                 .unwrap_or_default(),
         )
         .collect()
 }
 
-fn form_info_element(child: roxmltree::Node<'_, '_>) -> FormInfoElement {
+fn form_info_element(
+    child: roxmltree::Node<'_, '_>,
+    parent_context: item_properties::OwnerContext,
+) -> FormInfoElement {
     let name = child.attribute("name").unwrap_or("").to_string();
     let mut binding_limits = Vec::new();
     let data_path = form_info_binding_property(child, "DataPath", &mut binding_limits);
     let command_name = form_info_binding_property(child, "CommandName", &mut binding_limits);
-    let vertical_stretch = if child.has_tag_name((FORM_LOGFORM_NS, "InputField")) {
-        form_validation_child_text(child, "VerticalStretch").and_then(|value| value.parse().ok())
-    } else {
-        None
+    let context = parent_context.and_then(|()| item_properties::owner_context(child));
+    let (observed_kind, observed_properties, property_limits) = match context {
+        Ok(()) => item_properties::read(child),
+        Err(reason) => (
+            None,
+            BTreeMap::new(),
+            vec![format!("Item properties are unreadable: {reason}")],
+        ),
+    };
+    let vertical_stretch = match observed_properties.get("VerticalStretch") {
+        Some(unica_forms::item_properties::ItemPropertyValue::Flag(value))
+            if child.has_tag_name((FORM_LOGFORM_NS, "InputField")) =>
+        {
+            Some(*value)
+        }
+        _ => None,
     };
     FormInfoElement {
         tag: form_element_tag(child),
         event_kind: FormElementKind::from_xml_tag(child.tag_name().name()),
-        title: form_title_differs(child, &name),
-        localized: form_localized_properties(
-            child,
-            &[
-                ("Title", "title"),
-                ("ToolTip", "tooltip"),
-                ("InputHint", "inputHint"),
-            ],
-        ),
+        title: context
+            .is_ok()
+            .then(|| form_title_differs(child, &name))
+            .flatten(),
+        localized: if context.is_ok() {
+            form_localized_properties(
+                child,
+                &[
+                    ("Title", "title"),
+                    ("ToolTip", "tooltip"),
+                    ("InputHint", "inputHint"),
+                ],
+            )
+        } else {
+            Default::default()
+        },
         name,
         binding: form_info_binding(data_path.as_deref(), command_name.as_deref()),
         data_path,
         command_name,
         binding_limits,
+        observed_kind,
+        observed_properties,
+        property_limits,
         visible: form_child_text(child, "Visible").as_deref() != Some("false"),
         enabled: form_child_text(child, "Enabled").as_deref() != Some("false"),
         read_only: form_child_text(child, "ReadOnly").as_deref() == Some("true"),
@@ -1410,27 +1457,71 @@ fn form_info_element(child: roxmltree::Node<'_, '_>) -> FormInfoElement {
         events: form_child(child, "Events")
             .map(form_info_events_section)
             .unwrap_or_default(),
-        children: form_info_children(child),
+        children: form_info_children(child, context),
         companions: companions::read(child),
     }
 }
 
-fn form_info_attributes(attrs: roxmltree::Node<'_, '_>) -> Vec<FormInfoAttribute> {
-    form_children(attrs, "Attribute")
+pub(crate) fn form_columns<'a, 'input>(
+    attribute: roxmltree::Node<'a, 'input>,
+) -> Result<Option<roxmltree::Node<'a, 'input>>, unica_forms::FormColumnsIssue> {
+    use unica_forms::FormColumnsIssue;
+    let mut declarations = attribute
+        .children()
+        .filter(|node| node.has_tag_name("Columns"));
+    let Some(columns) = declarations.next() else {
+        return Ok(None);
+    };
+    if declarations.next().is_some() {
+        return Err(FormColumnsIssue::Duplicate);
+    }
+    if !columns.has_tag_name((FORM_LOGFORM_NS, "Columns")) {
+        return Err(FormColumnsIssue::ForeignNamespace);
+    }
+    match columns
+        .attribute(("http://www.w3.org/2001/XMLSchema-instance", "nil"))
+        .map(|value| value.trim_matches([' ', '\t', '\r', '\n']))
+    {
+        None | Some("0" | "false") => Ok(Some(columns)),
+        Some("1" | "true") => Err(FormColumnsIssue::Nil),
+        Some(_) => Err(FormColumnsIssue::InvalidNil),
+    }
+}
+
+fn form_info_attributes(
+    root: roxmltree::Node<'_, '_>,
+    attribute_limits: &mut Vec<String>,
+) -> Vec<FormInfoAttribute> {
+    let attributes = attribute_properties::declarations(root, attribute_limits)
         .into_iter()
         .map(|attr| {
-            let type_name = crate::column_add::observed_value_table_type(attr).or_else(|| {
-                form_child(attr, "Type")
-                    .map(form_format_type)
-                    .and_then(form_info_optional)
-                    // The display formatter alone does not prove the table's
-                    // namespace or complete type shape for column creation.
-                    .filter(|type_name| type_name != "ValueTable")
+            let mut properties = attribute_properties::read_common(attr);
+            let is_main = attribute_properties::read_main(attr, &mut properties.property_limits);
+            (attr, properties, is_main)
+        })
+        .collect::<Vec<_>>();
+    // A damaged marker can designate another main attribute. Only a single
+    // true marker with every other declaration known non-main proves ownership.
+    let unique_main = attribute_limits.is_empty()
+        && attributes
+            .iter()
+            .filter(|(_, _, main)| *main != Some(false))
+            .count()
+            == 1;
+    attributes
+        .into_iter()
+        .map(|(attr, mut data_properties, is_main)| {
+            let limits = &mut data_properties.property_limits;
+            let type_name = attribute_properties::read_type(attr, limits);
+            let dynamic_list = (type_name.is_some() && dynamic_list::is_dynamic_list(attr))
+                .then(|| dynamic_list::read(attr));
+            let is_value_list = type_name.as_deref().is_some_and(|shown| {
+                attribute_properties::is_value_list(attr, shown == "ValueList", limits)
             });
-            let dynamic_list =
-                dynamic_list::is_dynamic_list(attr).then(|| dynamic_list::read(attr));
             let type_name = if dynamic_list.is_some() {
                 Some("DynamicList".to_string())
+            } else if is_value_list {
+                Some("ValueList".to_string())
             } else {
                 type_name
             };
@@ -1439,34 +1530,57 @@ fn form_info_attributes(attrs: roxmltree::Node<'_, '_>) -> Vec<FormInfoAttribute
             let main_table = (type_name.as_deref() == Some("DynamicList"))
                 .then(|| form_child(attr, "Settings").and_then(|s| form_child_text(s, "MainTable")))
                 .flatten();
-            let columns = if matches!(type_name.as_deref(), Some("ValueTable") | Some("ValueTree"))
-            {
-                form_child(attr, "Columns")
+            let column_block = form_columns(attr);
+            let columns_issue = column_block.as_ref().err().copied();
+            let value_collection = matches!(type_name.as_deref(), Some("ValueTable" | "ValueTree"));
+            let columns = if value_collection {
+                column_block
+                    .ok()
+                    .flatten()
                     .map(|columns| {
                         form_children(columns, "Column")
                             .into_iter()
-                            .map(|column| FormInfoColumn {
-                                localized: form_localized_properties(column, &[("Title", "title")]),
-                                parent_type: crate::column_type::observed_parent_type(column),
-                                name: column.attribute("name").unwrap_or("").to_string(),
-                                type_name: form_child(column, "Type")
-                                    .map(form_format_type)
-                                    .and_then(form_info_optional),
-                            })
+                            .map(|column| attribute_properties::read_column(column, None))
                             .collect()
                     })
                     .unwrap_or_default()
             } else {
                 Vec::new()
             };
+            let saved_data = attribute_properties::read_saved_data(attr, limits);
+            let use_always = attribute_properties::read_fields(attr, "UseAlways", limits);
+            let save = attribute_properties::read_fields(attr, "Save", limits);
+            let value_list = if is_value_list {
+                attribute_properties::read_value_list(attr, limits)
+            } else {
+                None
+            };
+            let additional_columns = attribute_properties::read_additional_columns(
+                attr,
+                unique_main && is_main == Some(true),
+                limits,
+            );
             FormInfoAttribute {
                 localized: form_localized_properties(attr, &[("Title", "title")]),
                 name: attr.attribute("name").unwrap_or("").to_string(),
+                completion_type: if dynamic_list.is_some() || is_value_list {
+                    type_name.clone()
+                } else {
+                    crate::column_type::completion_attribute_type(attr)
+                },
                 type_name,
-                is_main: form_child_text(attr, "MainAttribute").as_deref() == Some("true"),
+                is_main,
                 main_table,
                 dynamic_list,
+                known_empty_columns: value_collection && empty_branches::columns(attr),
+                columns_issue,
                 columns,
+                additional_columns,
+                data_properties,
+                saved_data,
+                use_always,
+                save,
+                value_list,
             }
         })
         .collect()
@@ -1501,7 +1615,7 @@ fn form_event_evidence_from_root(
         events: form_child(root, "Events")
             .map(form_info_events_section)
             .unwrap_or_default(),
-        elements: form_info_children(root),
+        elements: form_info_children(root, item_properties::owner_context(root)),
         commands: form_child(root, "Commands")
             .map(form_info_commands)
             .unwrap_or_default(),
@@ -1514,9 +1628,7 @@ pub fn parse_form_attributes_xml(text: &str) -> Result<Vec<FormInfoAttribute>, S
         .map_err(|error| format!("Form XML parse error: {error}"))?;
     let root = doc.root_element();
     require_form_root(root)?;
-    Ok(form_child(root, "Attributes")
-        .map(form_info_attributes)
-        .unwrap_or_default())
+    Ok(form_info_attributes(root, &mut Vec::new()))
 }
 
 pub fn parse_form_event_evidence_xml(
@@ -1575,6 +1687,8 @@ pub fn parse_form_info_xml(
         Vec::new()
     };
     let event_evidence = form_event_evidence_from_root(root, platform_line);
+    let mut attribute_limits = Vec::new();
+    let attributes = form_info_attributes(root, &mut attribute_limits);
     let mut limits = Vec::new();
     Ok(FormInfoData {
         name: form_name,
@@ -1587,14 +1701,14 @@ pub fn parse_form_info_xml(
         support,
         support_details: None,
         properties,
+        known_empty_branches: empty_branches::form(root),
         runtime_properties: runtime_properties::read(root),
         events: event_evidence.events,
         auto_command_bar,
         command_bar_location,
         elements: event_evidence.elements,
-        attributes: form_child(root, "Attributes")
-            .map(form_info_attributes)
-            .unwrap_or_default(),
+        attributes,
+        attribute_limits,
         parameters: form_child(root, "Parameters")
             .map(form_info_parameters)
             .unwrap_or_default(),
@@ -1603,6 +1717,7 @@ pub fn parse_form_info_xml(
         limits,
         companions: companions::read(root),
         companion_commands: companions::command_names(root),
+        command_composition: command_composition::read(root),
         event_context: event_evidence.context,
     })
 }
@@ -2186,6 +2301,25 @@ pub fn form_command_lines(commands: roxmltree::Node<'_, '_>) -> Vec<String> {
         .collect()
 }
 
+pub(crate) fn form_type_display_name(qname: &str) -> &str {
+    match qname {
+        "xs:binary" | "xs:base64Binary" => "binary",
+        "v8:ValueTable" => "ValueTable",
+        "v8:ValueTree" => "ValueTree",
+        "v8:ValueListType" => "ValueList",
+        "v8:TypeDescription" => "TypeDescription",
+        "v8:Universal" => "Universal",
+        "v8:FixedArray" => "FixedArray",
+        "v8:FixedStructure" => "FixedStructure",
+        "v8ui:FormattedString" => "FormattedString",
+        "v8ui:Picture" => "Picture",
+        "v8ui:Color" => "Color",
+        "v8ui:Font" => "Font",
+        other if other.starts_with("cfg:") => &other[4..],
+        other => other,
+    }
+}
+
 pub fn form_format_type(type_node: roxmltree::Node<'_, '_>) -> String {
     let mut parts = Vec::new();
     for type_item in form_children(type_node, "Type") {
@@ -2236,20 +2370,7 @@ pub fn form_format_type(type_node: roxmltree::Node<'_, '_>) -> String {
                 Some("Time") => "time".to_string(),
                 _ => "dateTime".to_string(),
             },
-            "xs:binary" | "xs:base64Binary" => "binary".to_string(),
-            "v8:ValueTable" => "ValueTable".to_string(),
-            "v8:ValueTree" => "ValueTree".to_string(),
-            "v8:ValueListType" => "ValueList".to_string(),
-            "v8:TypeDescription" => "TypeDescription".to_string(),
-            "v8:Universal" => "Universal".to_string(),
-            "v8:FixedArray" => "FixedArray".to_string(),
-            "v8:FixedStructure" => "FixedStructure".to_string(),
-            "v8ui:FormattedString" => "FormattedString".to_string(),
-            "v8ui:Picture" => "Picture".to_string(),
-            "v8ui:Color" => "Color".to_string(),
-            "v8ui:Font" => "Font".to_string(),
-            other if other.starts_with("cfg:") => other[4..].to_string(),
-            other => other.to_string(),
+            other => form_type_display_name(other).to_owned(),
         };
         parts.push(part);
     }
@@ -5334,7 +5455,7 @@ pub fn form_edit_validate_element_name_tree(
     names: &mut HashSet<String>,
 ) -> Result<(), String> {
     if let Some(name) = form_edit_element_display_name(element) {
-        if !names.insert(name.clone()) {
+        if !names.insert(name.to_lowercase()) {
             return Err(format!(
                 "[ERROR] Element '{name}' already exists in edit definition -- element names must be unique"
             ));
@@ -5466,10 +5587,14 @@ pub fn form_edit_element_name_exists(xml_text: &str, name: &str) -> bool {
     let Ok(doc) = Document::parse(xml_text) else {
         return false;
     };
+    let key = name.to_lowercase();
     doc.descendants().any(|node| {
         node.is_element()
-            && FormElementKind::from_xml_tag(node.tag_name().name()).is_some()
-            && node.attribute("name") == Some(name)
+            && (FormElementKind::from_xml_tag(node.tag_name().name()).is_some()
+                || matches!(node.tag_name().name(), "ColumnGroup" | "ContextMenu"))
+            && node
+                .attribute("name")
+                .is_some_and(|name| name.to_lowercase() == key)
     })
 }
 
@@ -5584,9 +5709,9 @@ fn form_edit_elements_match_target(
             let Some(child_items) = form_child(target, "ChildItems") else {
                 return false;
             };
-            (child_items, None)
+            (child_items, after_name.filter(|name| !name.is_empty()))
         } else if let Some(after_name) = after_name.filter(|name| !name.is_empty()) {
-            let Some(after) = form_edit_find_placement_element(root, after_name)
+            let Some(after) = form_edit_find_after(root, into_name, after_name)
                 .ok()
                 .flatten()
             else {
@@ -5629,10 +5754,13 @@ fn form_edit_elements_match_target(
                 })
         },
         |predecessor| {
-            child_names
+            let key = predecessor.to_lowercase();
+            let mut matches = child_names
                 .iter()
-                .position(|name| *name == predecessor)
-                .map(|index| index + 1)
+                .enumerate()
+                .filter(|(_, name)| name.to_lowercase() == key);
+            let (index, _) = matches.next()?;
+            matches.next().is_none().then_some(index + 1)
         },
     ) else {
         return false;
@@ -5888,6 +6016,21 @@ pub fn form_edit_target_child_items_range(
     let doc = Document::parse(xml_text).map_err(|err| format!("[ERROR] XML parse error: {err}"))?;
     let root = doc.root_element();
     let root_child_items = form_child(root, "ChildItems");
+    if let Some(after_name) = after_name.filter(|name| !name.is_empty()) {
+        let Some(after_element) = form_edit_find_after(root, into_name, after_name)? else {
+            return Err(format!("[ERROR] Element '{after_name}' not found"));
+        };
+        let child_items = after_element
+            .parent_element()
+            .filter(|node| node.has_tag_name((FORM_LOGFORM_NS, "ChildItems")))
+            .ok_or_else(|| {
+                format!("No parent <ChildItems> section found for form element '{after_name}'")
+            })?;
+        return Ok(FormEditInsertTarget::AfterElement {
+            child_indent: form_edit_child_indent_for_section(xml_text, child_items.range()),
+            pos: after_element.range().end,
+        });
+    }
     if let Some(into_name) = into_name.filter(|name| !name.is_empty()) {
         let Some(target) = form_edit_find_placement_element(root, into_name)? else {
             return Err(format!("[ERROR] Target group '{into_name}' not found"));
@@ -5907,21 +6050,6 @@ pub fn form_edit_target_child_items_range(
             element_indent,
             child_items_indent,
             child_indent,
-        });
-    }
-    if let Some(after_name) = after_name.filter(|name| !name.is_empty()) {
-        let Some(after_element) = form_edit_find_placement_element(root, after_name)? else {
-            return Err(format!("[ERROR] Element '{after_name}' not found"));
-        };
-        let child_items = after_element
-            .parent_element()
-            .filter(|node| node.has_tag_name((FORM_LOGFORM_NS, "ChildItems")))
-            .ok_or_else(|| {
-                format!("No parent <ChildItems> section found for form element '{after_name}'")
-            })?;
-        return Ok(FormEditInsertTarget::AfterElement {
-            child_indent: form_edit_child_indent_for_section(xml_text, child_items.range()),
-            pos: after_element.range().end,
         });
     }
     let Some(child_items) = root_child_items else {
@@ -5953,6 +6081,42 @@ pub fn form_edit_target_child_items_range(
     })
 }
 
+fn form_edit_find_after<'a, 'input>(
+    root: roxmltree::Node<'a, 'input>,
+    into: Option<&str>,
+    name: &str,
+) -> Result<Option<roxmltree::Node<'a, 'input>>, String> {
+    let Some(into) = into else {
+        return form_edit_find_placement_element(root, name);
+    };
+    let owner = if into.is_empty() {
+        Some(root)
+    } else {
+        form_edit_find_placement_element(root, into)?
+    };
+    let key = name.to_lowercase();
+    let mut matches = owner
+        .and_then(|owner| {
+            owner
+                .children()
+                .find(|child| child.has_tag_name((FORM_LOGFORM_NS, "ChildItems")))
+        })
+        .into_iter()
+        .flat_map(|items| items.children())
+        .filter(|node| {
+            node.is_element()
+                && node.tag_name().namespace() == Some(FORM_LOGFORM_NS)
+                && node
+                    .attribute("name")
+                    .is_some_and(|value| value.to_lowercase() == key)
+        });
+    let first = matches.next();
+    if matches.next().is_some() {
+        return Err(format!("form sibling {name:?} is ambiguous"));
+    }
+    Ok(first)
+}
+
 fn form_edit_placement_is_command_bar(
     root: roxmltree::Node<'_, '_>,
     into_name: Option<&str>,
@@ -5967,7 +6131,9 @@ fn form_edit_placement_container<'a, 'input>(
     into_name: Option<&str>,
     after_name: Option<&str>,
 ) -> Result<Option<roxmltree::Node<'a, 'input>>, String> {
-    let container = if let Some(name) = into_name.filter(|name| !name.is_empty()) {
+    let container = if into_name == Some("") {
+        Some(root)
+    } else if let Some(name) = into_name {
         form_edit_find_placement_element(root, name)?
     } else if let Some(name) = after_name.filter(|name| !name.is_empty()) {
         form_edit_find_placement_element(root, name)?
@@ -10729,15 +10895,21 @@ mod export_format_descriptor_tests {
         for (version, corpus) in [
             (
                 "2.20",
-                include_str!("../../../tests/fixtures/formats/platform_xml/2.20/all_kinds/src/DataProcessors/Обработка/Forms/Форма.xml"),
+                include_str!(
+                    "../../../tests/fixtures/formats/platform_xml/2.20/all_kinds/src/DataProcessors/Обработка/Forms/Форма.xml"
+                ),
             ),
             (
                 "2.21",
-                include_str!("../../../tests/fixtures/formats/platform_xml/2.21/all_kinds/src/DataProcessors/Обработка/Forms/Форма.xml"),
+                include_str!(
+                    "../../../tests/fixtures/formats/platform_xml/2.21/all_kinds/src/DataProcessors/Обработка/Forms/Форма.xml"
+                ),
             ),
             (
                 "2.22",
-                include_str!("../../../tests/fixtures/formats/platform_xml/2.22/all_kinds/src/DataProcessors/Обработка/Forms/Форма.xml"),
+                include_str!(
+                    "../../../tests/fixtures/formats/platform_xml/2.22/all_kinds/src/DataProcessors/Обработка/Forms/Форма.xml"
+                ),
             ),
         ] {
             let written = super::form_add_metadata_xml(
@@ -10767,15 +10939,21 @@ mod export_format_content_tests {
         for (version, corpus) in [
             (
                 "2.20",
-                include_str!("../../../tests/fixtures/formats/platform_xml/2.20/all_kinds/src/Catalogs/Валюты/Forms/ФормаЭлемента/Ext/Form.xml"),
+                include_str!(
+                    "../../../tests/fixtures/formats/platform_xml/2.20/all_kinds/src/Catalogs/Валюты/Forms/ФормаЭлемента/Ext/Form.xml"
+                ),
             ),
             (
                 "2.21",
-                include_str!("../../../tests/fixtures/formats/platform_xml/2.21/all_kinds/src/Catalogs/Валюты/Forms/ФормаЭлемента/Ext/Form.xml"),
+                include_str!(
+                    "../../../tests/fixtures/formats/platform_xml/2.21/all_kinds/src/Catalogs/Валюты/Forms/ФормаЭлемента/Ext/Form.xml"
+                ),
             ),
             (
                 "2.22",
-                include_str!("../../../tests/fixtures/formats/platform_xml/2.22/all_kinds/src/Catalogs/Валюты/Forms/ФормаЭлемента/Ext/Form.xml"),
+                include_str!(
+                    "../../../tests/fixtures/formats/platform_xml/2.22/all_kinds/src/Catalogs/Валюты/Forms/ФормаЭлемента/Ext/Form.xml"
+                ),
             ),
         ] {
             let added = super::form_add_content_xml("Catalog", "Валюты", "Item", version).unwrap();

@@ -9,6 +9,7 @@ mod completion;
 mod diagnostics;
 #[allow(dead_code)]
 mod document;
+mod document_symbols;
 #[allow(dead_code)]
 mod documents;
 mod host;

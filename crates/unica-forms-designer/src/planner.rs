@@ -65,7 +65,7 @@ impl FormEditSubject {
         }
     }
 }
-/// Узел формы по адресу `Owner.Name[.Form.F[.Item.A[.Item.B…]][.Event.E]]`.
+/// Узел формы по адресу `Owner.Name[.Form.F[.Item.A][.Event.E]]`.
 pub struct FormTarget {
     owner: MetadataAddress,
     form: Option<String>,
@@ -97,39 +97,43 @@ pub fn form_items_of(text: &str) -> Result<Vec<FormInfoElement>, String> {
 }
 /// Узел правки есть в форме и подходит операции; сосед `after` нового
 /// элемента лежит в том же контейнере.
-pub fn check_form_edit_subject(
+fn resolve_form_edit_subject(
     xml_text: &str,
     subject: &FormEditSubject,
     definitions: &[FormEditStep],
     op_index: usize,
-) -> Result<(), ApplyPlanError> {
+) -> Result<Vec<String>, ApplyPlanError> {
     if matches!(
         subject,
         FormEditSubject::DataAttribute | FormEditSubject::AttributeColumn
     ) {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let at_path = format!("ops[{op_index}].args.at");
     let elements = form_items_of(xml_text).map_err(|error| {
         ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, error).at_path(at_path.clone())
     })?;
-    let chain = subject.items();
-    let siblings = match chain {
-        [] => &elements[..],
-        chain => {
-            let item = form_item_at(&elements, chain).ok_or_else(|| {
-                ApplyPlanError::new(
-                    ApplyPlanErrorKind::NotFound,
-                    format!(
-                        "form item `Item.{}` was not found; read the form items to address an existing one",
-                        chain.join(".Item.")
-                    ),
-                )
-                .at_path(at_path.clone())
-            })?;
+    let (path, siblings) = match subject.items() {
+        [] => (Vec::new(), &elements[..]),
+        [name] => {
+            let (item, path) = unica_forms::facts::find_form_item(&elements, name)
+                .map_err(|_| {
+                    ApplyPlanError::new(
+                        ApplyPlanErrorKind::Conflict,
+                        format!("form item {name:?} is ambiguous"),
+                    )
+                    .at_path(&at_path)
+                })?
+                .ok_or_else(|| {
+                    ApplyPlanError::new(
+                        ApplyPlanErrorKind::NotFound,
+                        format!("form item {name:?} was not found"),
+                    )
+                    .at_path(&at_path)
+                })?;
             let role = FormItemRole::from_tag(&item.tag);
             match (subject, role) {
-                (FormEditSubject::Container(_), FormItemRole::Leaf) => {
+                (FormEditSubject::Container(_), FormItemRole::Leaf | FormItemRole::ContextMenu) => {
                     return Err(bad(
                         op_index,
                         "at",
@@ -149,10 +153,12 @@ pub fn check_form_edit_subject(
                         ),
                     ))
                 }
+                (_, FormItemRole::ContextMenu) => return Err(bad(op_index, "at", "a platform-owned context menu cannot be edited separately")),
                 _ => {}
             }
-            &item.children[..]
+            (path, &item.children[..])
         }
+        _ => return Err(bad(op_index, "at", FORM_ADDRESS_SHAPE)),
     };
     if matches!(subject, FormEditSubject::Container(_)) {
         // Элементы, добавленные раньше в том же `items`, к моменту
@@ -163,8 +169,19 @@ pub fn check_form_edit_subject(
                 continue;
             };
             if let Some(after) = definition.get("after").and_then(Value::as_str) {
-                if !siblings.iter().any(|sibling| sibling.name == after) && !added.contains(&after)
-                {
+                let key = after.to_lowercase();
+                let matches = siblings
+                    .iter()
+                    .filter(|item| item.name.to_lowercase() == key)
+                    .count();
+                if matches > 1 {
+                    return Err(ApplyPlanError::new(
+                        ApplyPlanErrorKind::Conflict,
+                        format!("form sibling {after:?} is ambiguous"),
+                    )
+                    .at_path(format!("ops[{op_index}].args.items[{index}].after")));
+                }
+                if matches == 0 && !added.iter().any(|name| name.to_lowercase() == key) {
                     return Err(bad(
                         op_index,
                         &format!("items[{index}].after"),
@@ -184,7 +201,7 @@ pub fn check_form_edit_subject(
             );
         }
     }
-    Ok(())
+    Ok(path)
 }
 pub fn form_target(
     target: &QualifiedAddress,
@@ -242,6 +259,9 @@ pub fn form_target(
                 }
                 items => (items, None),
             };
+            if items.len() > 1 {
+                return Err(bad(op_index, "at", FORM_ADDRESS_SHAPE));
+            }
             let items = items
                 .iter()
                 .map(|item| {
@@ -721,16 +741,20 @@ pub fn parse_form_operation(
         };
     if !placed {
         let shape = match operation {
-            FormOperation::ColumnAdd => "the existing ValueTable attribute `Owner.Name.Form.F.Attribute.A`",
+            FormOperation::ColumnAdd => {
+                "the existing ValueTable attribute `Owner.Name.Form.F.Attribute.A`"
+            }
             FormOperation::Add | FormOperation::Set => "the form owner `Owner.Name`, not a form",
             FormOperation::ItemAdd => {
-                "the form `Owner.Name.Form.F` or its item `….Item.A[.Item.B…]` that receives the elements"
+                "the form `Owner.Name.Form.F` or its item `….Item.A` that receives the elements"
             }
             FormOperation::ItemRemove | FormOperation::ItemMove => {
-                "the existing item `Owner.Name.Form.F.Item.A[.Item.B…]`"
+                "the existing item `Owner.Name.Form.F.Item.A`"
             }
-            FormOperation::AttributeRemove | FormOperation::AttributeSet => "the existing attribute `Owner.Name.Form.F.Attribute.A`",
-            FormOperation::EventBind => "the event `Owner.Name.Form.F[.Item.A…].Event.E`",
+            FormOperation::AttributeRemove | FormOperation::AttributeSet => {
+                "the existing attribute `Owner.Name.Form.F.Attribute.A`"
+            }
+            FormOperation::EventBind => "the event `Owner.Name.Form.F[.Item.A].Event.E`",
             FormOperation::Remove
             | FormOperation::AttributeAdd
             | FormOperation::CommandAdd
@@ -1956,7 +1980,7 @@ pub fn stage_form_edit(
         })?;
         root.range().start
     };
-    check_form_edit_subject(&xml_text, subject, definitions, op_index)?;
+    let item_path = resolve_form_edit_subject(&xml_text, subject, definitions, op_index)?;
     let absolute = authority.source_root().join(&relative);
     let args_path = format!("ops[{op_index}].args");
     // Plain-string titles, tooltips and input hints are written in the
@@ -1977,7 +2001,22 @@ pub fn stage_form_edit(
     let mut lang: Option<String> = None;
     for step in definitions {
         let definition = match step {
-            FormEditStep::Definition(definition) => definition,
+            FormEditStep::Definition(definition) => {
+                let mut definition = definition.clone();
+                if matches!(subject, FormEditSubject::Container(_)) {
+                    definition["into"] =
+                        Value::String(item_path.last().cloned().unwrap_or_default());
+                }
+                if let Some(name) = item_path.last() {
+                    if definition.get("removeElements").is_some() {
+                        definition["removeElements"][0]["name"] = Value::String(name.clone());
+                    }
+                    if definition.get("elementEvents").is_some() {
+                        definition["elementEvents"][0]["element"] = Value::String(name.clone());
+                    }
+                }
+                definition
+            }
             FormEditStep::RemoveAttribute { name } => {
                 xml_text =
                     crate::codec::attribute_remove::remove(&xml_text, name).map_err(|error| {
@@ -2014,8 +2053,11 @@ pub fn stage_form_edit(
                 continue;
             }
             FormEditStep::Move { request, location } => {
-                xml_text = crate::form_move::move_item(&xml_text, request).map_err(|error| {
-                    ApplyPlanError::new(ApplyPlanErrorKind::BadValue, error.message).at_path(
+                let mut request = request.clone();
+                request.name = item_path.last().expect("move has an item").clone();
+                request.source_path = Some(item_path.clone());
+                xml_text = crate::form_move::move_item(&xml_text, &request).map_err(|error| {
+                    ApplyPlanError::new(error.kind, error.message).at_path(
                         if error.field == "name" {
                             at_path.clone()
                         } else {
@@ -2029,7 +2071,7 @@ pub fn stage_form_edit(
         let apply = |xml_text: &mut String, lang: Option<&str>| {
             crate::codec::form_edit_apply_definition_with_variant(
                 xml_text,
-                definition,
+                &definition,
                 &absolute,
                 root_start,
                 crate::codec::FormTextMode::NStr(lang),
@@ -2194,7 +2236,7 @@ pub fn stage_form_plan(
 }
 
 const FORM_ADDRESS_SHAPE: &str =
-    "form operations address `Owner.Name`, `Owner.Name.Form.F`, `Owner.Name.Form.F.Item.A[.Item.B…]` or `….Event.E` of the form or its item";
+    "form operations address `Owner.Name`, `Owner.Name.Form.F`, `Owner.Name.Form.F.Item.A` or `….Event.E` of the form or its item";
 
 const FORM_OWNER_MD_NS: &str = "http://v8.1c.ru/8.3/MDClasses";
 
@@ -2465,5 +2507,27 @@ mod column_add_tests {
             None
         )
         .is_err());
+    }
+}
+
+#[cfg(test)]
+mod flat_item_targets_tests {
+    use super::*;
+
+    /// rule: INV.SOURCE.FORM-OPERATION-TARGETS
+    #[test]
+    fn flat_item_target_rejects_case_insensitive_collisions_before_writing() {
+        let form = r#"<Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
+          <ChildItems><UsualGroup name="Header"><ChildItems><InputField name="Price"/></ChildItems></UsualGroup>
+          <UsualGroup name="Footer"><ChildItems><InputField name="price"/></ChildItems></UsualGroup></ChildItems>
+        </Form>"#;
+        for subject in [
+            FormEditSubject::Node(vec!["Price".into()]),
+            FormEditSubject::Removed(vec!["price".into()]),
+        ] {
+            let error = resolve_form_edit_subject(form, &subject, &[], 0).unwrap_err();
+            assert_eq!(error.kind(), ApplyPlanErrorKind::Conflict);
+            assert_eq!(error.path(), Some("ops[0].args.at"));
+        }
     }
 }

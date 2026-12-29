@@ -41,6 +41,7 @@ pub(crate) struct CatalogSemantics {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunIntent {
+    ExtensionCheck,
     InfobaseCheck,
     Yaxunit,
     InfobaseCreate,
@@ -80,6 +81,7 @@ pub struct RunOperation {
 impl RunOperation {
     pub const fn name(&self) -> &'static str {
         match self.intent {
+            RunIntent::ExtensionCheck => "extension.check",
             RunIntent::InfobaseCheck => "infobase.check",
             RunIntent::Yaxunit => "test.yaxunit",
             RunIntent::InfobaseCreate => "infobase.create",
@@ -107,6 +109,7 @@ impl RunOperation {
 
     pub const fn description(&self) -> &'static str {
         match self.intent {
+            RunIntent::ExtensionCheck => "Check an external Designer extension directory against a selected main configuration before attaching it.",
             RunIntent::Yaxunit => "Plan preparation or run YAxUnit on a named file infobase and return its full test report.",
             RunIntent::InfobaseCheck => "Check login to the configured origin infobase without exporting sources. Success gives platformVersion of the 1C client used for login.",
             RunIntent::InfobaseCreate => {
@@ -167,7 +170,7 @@ impl RunOperation {
             RunIntent::CfImport | RunIntent::ConfigurationApply | RunIntent::ConfigurationReset => {
                 Some(RUNNER_LOAD_GAP)
             }
-            RunIntent::SourceImport => Some("source push applies the database configuration; the generation check covers only the sets the runner loads, force:true overwrites the infobase without it, and noApply:true is unavailable"),
+            RunIntent::SourceImport => Some("source push applies the database configuration; ordinary push checks the generation before loading, force:true overwrites the infobase without it, and noApply:true is unavailable"),
             RunIntent::SourceExport => Some("pull exports one source set with the runner; without force the runner chooses a partial or full export by its memory of earlier exchanges, force:true exports in full and replaces uncommitted and untracked files; Unica keeps no copy of the previous sources, and a failed export may leave a partial target"),
             RunIntent::SourceFetch => Some("fetch exports one source set in full into a snapshot directory under .build/unica/fetch; generation is null when the runner cannot confirm it"),
             RunIntent::SourceFetchAccept => Some("fetch.accept requires a snapshot with a provider-confirmed generation"),
@@ -186,6 +189,7 @@ impl RunOperation {
 
     pub const fn effects(&self) -> &'static [&'static str] {
         match self.intent {
+            RunIntent::ExtensionCheck => &[],
             RunIntent::ArtifactBuild => &["workspaceFiles"],
             RunIntent::SourceExport | RunIntent::CfExport | RunIntent::InfobaseExport => {
                 &["infobaseRead", "workspaceFiles"]
@@ -210,7 +214,20 @@ impl RunOperation {
     }
 
     pub fn args_schema(&self) -> Option<Value> {
+        self.args_schema_for(&PINNED_RUNNER)
+    }
+
+    pub fn args_schema_for(&self, runner: &RunnerContract) -> Option<Value> {
         match self.intent {
+            RunIntent::ExtensionCheck => Some(json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["input", "base"],
+                "properties": {
+                    "input": {"type": "string", "minLength": 1, "description": "Local Designer export directory outside the project's source sets. Use an absolute path or a path relative to the workspace."},
+                    "base": {"type": "string", "minLength": 1, "description": "Logical root address <sourceSet>:Configuration of the selected main configuration."}
+                }
+            })),
             RunIntent::Yaxunit => Some(json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -330,7 +347,7 @@ impl RunOperation {
                 "type":"object","additionalProperties":false,"required":["session"],
                 "properties":{"session":{"type":"string","pattern":"^[0-9a-f]{32}$","description":"Lease token from the release operation returned by debug-server.start."}}
             })),
-            RunIntent::ClientRun => Some(client_run_args_schema(PINNED_RUNNER.interactive_login)),
+            RunIntent::ClientRun => Some(client_run_args_schema(runner.interactive_login)),
         }
     }
 }
@@ -338,6 +355,7 @@ impl RunOperation {
 /// Capabilities of the exact provider version verified by the Unica adapter.
 pub struct RunnerContract {
     pub version: &'static str,
+    pub project_history: bool,
     pub interactive_login: bool,
     pub debug_server_start_v2: bool,
     pub read_only_snapshots: bool,
@@ -349,6 +367,8 @@ pub const YAXUNIT_RUNNER_VERSION: &str = PINNED_RUNNER.version;
 
 pub const PINNED_RUNNER: RunnerContract = RunnerContract {
     version: "0.19.14",
+    // The release pinned in tools.lock.json predates the combined CLI stream.
+    project_history: false,
     interactive_login: true,
     debug_server_start_v2: true,
     read_only_snapshots: true,
@@ -424,14 +444,30 @@ pub fn catalog_for(release: SurfaceRelease) -> Option<V13Catalog> {
                     description: "Inspect the workspace with no arguments, or read one logical 1C node by address. Collection pages report data.offset and data.total. Root metadata collections keep Configuration.xml registration order. For example, main:Catalog lists catalogs. Each row gives its address (at), kind and name (title). props.synonym is the optional localized name; props.children counts explicitly declared children of all kinds. Zero means none declared; a missing count is unknown. Open the row's at, then the Form branch's returned at to list its forms. For a clipped synonym, follow the address in limits. offset and from start a fresh question; cursor continues its immutable snapshot.",
                     input_schema: schema(
                         json!({
-                            "at": logical_address_with("Qualified logical address: <sourceSet>:<Kind>[.<Name>...]. A node answer lists its operations in can; append .Can.<op> for one operation's argument contract. Omit for the workspace."),
+                            "at": logical_address_with("<sourceSet>:<Kind>[.<Name>...]. Omit for workspace. A resolve source set candidate gives its kind and paged inventory. Pick an operation from can and append .Can.<op> for its arguments."),
                             // No schema `default` (#1210): form clients send it, and
                             // limit without at is refused.
                             "limit": {"type": "integer", "minimum": 1, "maximum": 50,
-                                "description": "Maximum child items per addressed view page, from 1 to 50; valid only with at. Omit for 20. Root metadata object lists target 8 KiB per page; other collections target 64 KiB. A page may stop earlier by size. An indivisible item remains whole."},
-                            "cursor": cursor("For the next page, repeat the same at and limit with the cursor from the result. Stop when the result has no cursor."),
-                            "offset": {"type":"integer", "minimum":0, "description":"Start a collection page at this zero-based position, without reading prior pages. Exclusive with from and cursor. Positions beyond the end return an empty page with data.offset equal to data.total."},
-                            "from": {"type":"string", "description":"Start at the first registered name beginning with this prefix, ignoring Unicode case. Exclusive with offset and cursor. No match returns an empty page with data.offset equal to data.total. Names, not synonyms, are matched."},
+                                "description": "With at only. Page limit 1–50 items (default 20). Size may end pages early without splitting items. Root metadata lists target 8 KiB, others 64 KiB."},
+                            "cursor": cursor("Next page with the same at and limit. Stop if no cursor."),
+                            "offset": {"type":"integer", "minimum":0, "description":"Jump to a zero-based index. Excludes from and cursor. Past the end, the page is empty with data.offset=data.total."},
+                            "from": {"type":"string", "description":"First registered name with this prefix, ignoring Unicode case and synonyms. Excludes offset and cursor. No match gives an empty page with data.offset=data.total."},
+                            "edit":{"type":"object","additionalProperties":false,"required":["ifControlRev","text"],
+                                "description":"Method ChangeControl with extension draft. Return marked body without saving.",
+                                "properties":{
+                                    "ifControlRev":{"type":"string","description":"Module ChangeControl rev for these drafts."},
+                                    "text":{"type":"string","description":"New clean method body without control directives."}
+                                }},
+                            "drafts": {
+                                "type":"array", "minItems":1,
+                                "description":"Module or method Relations or ChangeControl. Override all edited modules for this query on page one. Omit with cursor.",
+                                "items":{"type":"object", "additionalProperties":false, "required":["moduleAt","ifRev","text"],
+                                    "properties":{
+                                        "moduleAt":logical_address_with("Unique logical module address without .Body."),
+                                        "ifRev":{"type":"string","minLength":1,"description":"Revision of the complete saved module Body."},
+                                        "text":{"type":"string","description":"Complete unsaved module text without a leading BOM. Keep exact line endings."}
+                                    }}
+                            },
                         }),
                         json!([]),
                     ),
@@ -466,7 +502,7 @@ pub fn catalog_for(release: SurfaceRelease) -> Option<V13Catalog> {
                     input_schema: schema(
                         json!({
                             "at": logical_address_with("Qualified logical address whose source location is needed."),
-                            "path": {"type": "string", "description": "Path to a source file or object directory, absolute or relative to the workspace root."},
+                            "path": {"type": "string", "description": "Path to a source file, object directory or undeclared source set inside the workspace. For a source set candidate, pass the returned data.at to view."},
                             "paths": {
                                 "type": "array",
                                 "minItems": 1,
@@ -479,22 +515,21 @@ pub fn catalog_for(release: SurfaceRelease) -> Option<V13Catalog> {
                 },
                 V13ToolContract {
                     name: "search",
-                    description: "Search one corpus for a query: BSL module text, or the names and synonyms of metadata objects. Optionally under one logical subtree. Results use pages; `symbol` and `semantic` report whether their finite search window is complete. Names report descriptor-read coverage separately from approximate name matching.",
-                    input_schema: schema(
-                        json!({
-                            "query": {"type": "string", "description": "Literal BSL text, symbol, or metadata name to search for."},
-                            "corpus": {"type": "string", "enum": ["text", "names"], "description": "Where to search: `text` matches BSL module content and answers scope, line, column, snippet and the proven module address at; a hit without one carries unaddressed and fileId instead; `names` matches metadata names and synonyms and answers at, kind and title. Defaults to `text`.", "default": "text"},
-                            "kind": {"type": "string", "description": "`names` corpus only: narrow the search to one logical node kind."},
-                            "role": {"type": "string", "enum": ["symbol", "semantic"], "description": "`text` corpus only: which provider answers. `symbol` uses the symbol index, `semantic` matches by meaning. Omit for the literal search, which pages to the last match; its first page adds `data.totals`, the exact matches and files by kind and the leading modules."},
-                            "scope": logical_subtree_address(),
-                            "regex": {"type": "boolean", "description": "Literal search without a role: match a regular expression instead of the literal text.", "default": false},
-                            "ignoreCase": {"type": "boolean", "description": "Literal search without a role: ignore letter case. Omit to match case."},
-                            "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20,
-                                "description": "Maximum matches per page, from 1 to 50. `symbol` and `semantic` may stop after their first 200 retrieved matches and mark the search incomplete."},
-                            "cursor": cursor("Continue a previous search page. Bound to the question, source sets and page limit. Text search reads live sources; indexed providers report freshness and the build generation when known."),
-                        }),
-                        json!(["query"]),
-                    ),
+                    description: "Search BSL module text, metadata names and synonyms, or references to a metadata object. Optionally under one logical subtree. Results use pages; `symbol` and `semantic` report whether their finite search window is complete. Names report descriptor-read coverage separately from approximate name matching.",
+                    input_schema: search_schema(json!({
+                        "query": {"type": "string", "description": "Literal BSL text, symbol, or metadata name to search for."},
+                        "at": logical_address_with("Qualified address of a named top-level metadata object for the references corpus."),
+                        "match": {"type":"string","enum":["nameContains"],"description":"For names: match a case-insensitive substring of the metadata name only."},
+                        "corpus": {"type": "string", "enum": ["text", "names", "references"], "description": "Where to search: `text` matches BSL module content and answers scope, line, column, snippet and the proven module address at; a hit without one carries unaddressed and fileId instead; `names` matches metadata names and synonyms and answers at, kind and title; `references` uses at and answers the referrer address, search area and property or line. Defaults to `text`."},
+                        "kind": {"type": "string", "description": "`names` corpus only: narrow the search to one logical node kind."},
+                        "role": {"type": "string", "enum": ["symbol", "semantic"], "description": "`text` corpus only: which provider answers. `symbol` uses the symbol index, `semantic` matches by meaning. Omit for the literal search, which pages to the last match; its first page adds `data.totals`, the exact matches and files by kind and the leading modules."},
+                        "scope": logical_subtree_address(),
+                        "regex": {"type": "boolean", "description": "Literal search without a role: match a regular expression instead of the literal text."},
+                        "ignoreCase": {"type": "boolean", "description": "Literal search without a role: ignore letter case. Omit to match case."},
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 50,
+                            "description": "Maximum matches per page, from 1 to 50. `symbol` and `semantic` may stop after their first 200 retrieved matches and mark the search incomplete."},
+                        "cursor": cursor("Continue a previous search page. Bound to the question, source sets and page limit. Text search reads live sources; indexed providers report freshness and the build generation when known."),
+                    })),
                 },
                 V13ToolContract {
                     name: "check",
@@ -627,6 +662,15 @@ fn schema_for_plan_diff() -> Value {
     result
 }
 
+fn search_schema(properties: Value) -> Value {
+    let mut result = schema(properties, json!([]));
+    result["if"] =
+        json!({"required": ["corpus"], "properties": {"corpus": {"const": "references"}}});
+    result["then"] = json!({"required": ["at"]});
+    result["else"] = json!({"required": ["query"]});
+    result
+}
+
 fn schema(properties: Value, required: Value) -> Value {
     json!({
         "type": "object",
@@ -658,6 +702,7 @@ fn cursor(description: &'static str) -> Value {
 
 pub fn run_dictionary(runner: Option<&RunnerContract>) -> Vec<RunOperation> {
     [
+        RunIntent::ExtensionCheck,
         RunIntent::InfobaseCheck,
         RunIntent::Yaxunit,
         RunIntent::InfobaseCreate,
@@ -685,12 +730,15 @@ pub fn run_dictionary(runner: Option<&RunnerContract>) -> Vec<RunOperation> {
     .map(|intent| {
         let terminal = matches!(
             intent,
-            RunIntent::ClientRun | RunIntent::DebugServerStart | RunIntent::DebugServerStop
+            RunIntent::ExtensionCheck
+                | RunIntent::ClientRun
+                | RunIntent::DebugServerStart
+                | RunIntent::DebugServerStop
         );
         RunOperation {
             intent,
             terminal,
-            rejects_sessions: terminal,
+            rejects_sessions: terminal && intent != RunIntent::ExtensionCheck,
             implemented: match intent {
                 RunIntent::DebugServerStart | RunIntent::DebugServerStop => {
                     runner.is_some_and(|runner| runner.debug_server_start_v2)
@@ -786,6 +834,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                "extension.check",
                 "infobase.check",
                 "test.yaxunit",
                 "infobase.create",
@@ -988,17 +1037,19 @@ mod tests {
         );
     }
 
-    /// Свод объявлен закрытым набором и по умолчанию текстовый: третий свод
-    /// нельзя добавить молча, а существующий вызов без `corpus` обязан
-    /// остаться текстовым поиском, каким он был.
     /// rule: INV.WIRE.SEARCH-CORPUS
     #[test]
-    fn search_publishes_exactly_two_corpora_and_defaults_to_text() {
+    fn search_publishes_three_corpora_and_requires_the_matching_input() {
         let catalog = catalog_for(SurfaceRelease::V13).expect("canonical catalog");
         let corpus = input_field(&catalog.tools, "search", "corpus");
         assert_eq!(corpus["type"], "string");
-        assert_eq!(corpus["enum"], serde_json::json!(["text", "names"]));
-        assert_eq!(corpus["default"], "text");
+        assert_eq!(
+            corpus["enum"],
+            serde_json::json!(["text", "names", "references"])
+        );
+        let schema = &contract(&catalog.tools, "search").input_schema;
+        assert_eq!(schema["then"]["required"], json!(["at"]));
+        assert_eq!(schema["else"]["required"], json!(["query"]));
     }
 
     /// rule: INV.SURFACE.CHECK-INFERS-VALIDATORS
@@ -1039,7 +1090,7 @@ mod tests {
             &catalog.tools,
             "view",
             json!([]),
-            &["at", "limit", "cursor", "offset", "from"],
+            &["at", "limit", "cursor", "offset", "from", "edit", "drafts"],
         );
         assert_schema(
             &catalog.tools,
@@ -1056,9 +1107,11 @@ mod tests {
         assert_schema(
             &catalog.tools,
             "search",
-            json!(["query"]),
+            json!([]),
             &[
                 "query",
+                "at",
+                "match",
                 "corpus",
                 "kind",
                 "role",
@@ -1154,10 +1207,9 @@ mod tests {
         );
         assert_eq!(input_field(&catalog.tools, "docs", "limit")["default"], 20);
         assert_eq!(input_field(&catalog.tools, "docs", "limit")["maximum"], 50);
-        assert_eq!(
-            input_field(&catalog.tools, "search", "limit")["default"],
-            20
-        );
+        assert!(input_field(&catalog.tools, "search", "limit")
+            .get("default")
+            .is_none());
         assert_eq!(
             input_field(&catalog.tools, "search", "limit")["maximum"],
             50
@@ -1172,10 +1224,9 @@ mod tests {
             input_field(&catalog.tools, "search", "regex")["type"],
             "boolean"
         );
-        assert_eq!(
-            input_field(&catalog.tools, "search", "regex")["default"],
-            false
-        );
+        assert!(input_field(&catalog.tools, "search", "regex")
+            .get("default")
+            .is_none());
 
         let apply = contract(&catalog.tools, "apply");
         assert_eq!(apply.input_schema["properties"]["ops"]["type"], "array");
@@ -1263,6 +1314,7 @@ mod tests {
                 .map(|operation| operation.intent)
                 .collect::<Vec<_>>(),
             [
+                RunIntent::ExtensionCheck,
                 RunIntent::InfobaseCheck,
                 RunIntent::Yaxunit,
                 RunIntent::InfobaseCreate,
@@ -1306,6 +1358,7 @@ mod tests {
                 .map(|operation| operation.name())
                 .collect::<Vec<_>>(),
             [
+                "extension.check",
                 "infobase.check",
                 "test.yaxunit",
                 "infobase.create",
@@ -1326,7 +1379,7 @@ mod tests {
                 "extensions.list",
                 "extensions.set",
             ],
-            "only operations whose target semantics are proven on the pinned runner are executable"
+            "only supported native and runner operations are executable"
         );
 
         let output = &catalog.result_envelope_schema;
@@ -1434,6 +1487,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                "extension.check",
                 "infobase.check",
                 "test.yaxunit",
                 "infobase.create",
@@ -1457,7 +1511,7 @@ mod tests {
                 "apply",
                 "reset",
             ],
-            "словарь `run` различает сборку исходников, перенос конфигурации и перенос базы целиком — и не держит операции, которым платформа не нужна"
+            "словарь `run` различает проверку внешнего расширения, сборку исходников, перенос конфигурации и перенос базы целиком"
         );
         for ambiguous_or_deferred in [
             "source.attach",
@@ -1481,6 +1535,7 @@ mod tests {
                 .map(|operation| operation.name())
                 .collect::<Vec<_>>(),
             [
+                "extension.check",
                 "infobase.check",
                 "test.yaxunit",
                 "infobase.create",
@@ -1501,7 +1556,7 @@ mod tests {
                 "extensions.list",
                 "extensions.set",
             ],
-            "only operations whose target semantics are proven on the pinned runner are executable"
+            "only supported native and runner operations are executable"
         );
     }
 
@@ -1526,7 +1581,7 @@ mod tests {
                 .iter()
                 .filter(|operation| operation.implemented)
                 .count()
-                == 19,
+                == 20,
             "the implemented dictionary includes all snapshot and runtime operations"
         );
     }
@@ -1723,6 +1778,30 @@ mod tests {
         // The no-query guarantee remains independently active while the
         // directional-intents test above owns the exact operation names.
         v13_run_dictionary_has_twelve_directional_runtime_intents();
+    }
+
+    /// rule: INV.WIRE.SOURCE-IMPORT-APPLIES-THE-PREVIEWED-MODES
+    /// rule: INV.WIRE.TERMINAL-RUN-HAS-NO-FENCE
+    #[test]
+    fn push_and_launch_accept_only_their_own_arguments() {
+        let catalog = catalog_for(SurfaceRelease::V13).unwrap();
+        let schema = |name: &str| {
+            catalog
+                .run_dictionary
+                .iter()
+                .find(|op| op.name() == name)
+                .unwrap()
+                .args_schema()
+                .unwrap()
+        };
+        let push = jsonschema::validator_for(&schema("push")).unwrap();
+        let launch = jsonschema::validator_for(&schema("launch")).unwrap();
+        assert!(push.is_valid(&json!({"sourceSet":"main"})));
+        assert!(push.is_valid(&json!({"sourceSet":"other","full":true})));
+        assert!(launch.is_valid(&json!({"clientMode":"designer"})));
+        assert!(launch.is_valid(&json!({"clientMode":"thin"})));
+        assert!(!push.is_valid(&json!({"sourceSet":"main","prepareLaunch":true})));
+        assert!(!launch.is_valid(&json!({"clientMode":"thin","afterPush":"x"})));
     }
 
     /// rule: INV.WIRE.TERMINAL-RUN-HAS-NO-FENCE

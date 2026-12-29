@@ -198,7 +198,10 @@ pub fn read_markup_pages(bytes: &[u8], prefix: &str) -> Result<Vec<(String, Stri
     let mut pages = Vec::new();
     for index in 0..zip.len() {
         let mut file = zip.by_index(index).map_err(|_| CorpusError::BadArchive)?;
-        let name = file.name().to_string();
+        let name = file
+            .name()
+            .map_err(|_| CorpusError::BadArchive)?
+            .into_owned();
         if name.ends_with(".st") || !name.starts_with(prefix) {
             continue;
         }
@@ -240,10 +243,14 @@ pub fn read_corpus_from_archive(archive: &[u8]) -> Result<Vec<CorpusPage>, Corpu
     let mut bodies: Vec<(String, Vec<u8>)> = Vec::with_capacity(zip.len());
     for index in 0..zip.len() {
         let mut file = zip.by_index(index).map_err(|_| CorpusError::BadArchive)?;
+        let name = file
+            .name()
+            .map_err(|_| CorpusError::BadArchive)?
+            .into_owned();
         let mut body = Vec::new();
         file.read_to_end(&mut body)
             .map_err(|_| CorpusError::BadArchive)?;
-        bodies.push((file.name().to_string(), body));
+        bodies.push((name, body));
     }
     let signatures: std::collections::BTreeMap<String, Signature> = bodies
         .iter()
@@ -550,6 +557,39 @@ mod tests {
             signature.ru.as_deref(),
             Some("ПолучитьНавигационнуюСсылку(<Объект>)")
         );
+        assert_eq!(signature.en.as_deref(), Some("GetURL(<Object>)"));
+    }
+
+    #[test]
+    fn a_cp437_page_and_its_signature_open_by_the_decoded_path() {
+        let mut archive = zip_with(&[
+            ("objects/Caf_.html", PAGE.as_bytes()),
+            ("objects/Caf_.st", ST.as_bytes()),
+        ]);
+        // The writer uses ASCII names. In both headers 0x82 represents é in CP437.
+        let mut names = 0;
+        let placeholder = b"objects/Caf_";
+        for offset in 0..=archive.len() - placeholder.len() {
+            if archive[offset..].starts_with(placeholder) {
+                archive[offset + placeholder.len() - 1] = 0x82;
+                names += 1;
+            }
+        }
+        assert_eq!(names, 4, "both headers of both entries must use CP437");
+        let bytes = crate::platform_help::container::tests_support::container_with(
+            &[("FileStorage", archive.as_slice())],
+            None,
+        );
+
+        let pages = read_corpus(&bytes).expect("корпус читается");
+        let [indexed] = pages.as_slice() else {
+            panic!("в корпусе одна страница");
+        };
+        assert_eq!(indexed.path, "objects/Café.html");
+        let (opened, _) = read_page_from_container(&bytes, &indexed.path)
+            .expect("контейнер читается")
+            .expect("страница открывается по пути из индекса");
+        let signature = opened.signature.expect("сигнатура найдена");
         assert_eq!(signature.en.as_deref(), Some("GetURL(<Object>)"));
     }
 

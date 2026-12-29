@@ -4,7 +4,7 @@
 
 use super::{ProviderReadAuthority, ViewError};
 use crate::infrastructure::native_operations::apply_families::{
-    removes_support_node, support_gate_facts, SupportGateFacts, SupportGateMarker,
+    removes_support_node, support_gate_facts, GateSupport, SupportGateFacts, SupportGateMarker,
 };
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
@@ -118,16 +118,18 @@ const SUPPORT_OPERATIONS: &[&str] = &["supportCapability.set", "supportRule.set"
 
 impl ProviderReadAuthority {
     /// The gate's facts for `at` from the retained root.
-    pub(crate) fn support_gate_facts_for(
+    fn support_gate_facts_for(
         &self,
         at: &QualifiedAddress,
         removes: bool,
+        marker: Option<std::sync::Arc<unica_metadata::support_state::SupportState>>,
     ) -> Result<SupportGateFacts, ViewError> {
         let root = &self.root;
         support_gate_facts(
             at,
             self.source_set_kind,
             removes,
+            GateSupport::Retained(marker),
             &mut |relative| self.read_optional_relative_whole(relative),
             &mut |relative| descriptor_tree(root, relative),
         )
@@ -152,8 +154,9 @@ impl ProviderReadAuthority {
                 none,
             ));
         }
-        if let Err(error) = self.support_marker(&mut || Ok(())) {
-            if error.detail() == Some(RefusalDetail::SourceUnreadable) {
+        let marker = match self.support_marker(&mut || Ok(())) {
+            Ok(marker) => marker,
+            Err(error) if error.detail() == Some(RefusalDetail::SourceUnreadable) => {
                 return Ok((
                     NodeEditability {
                         reason: SupportReason::Unknown,
@@ -164,9 +167,9 @@ impl ProviderReadAuthority {
                     none,
                 ));
             }
-            return Err(error);
-        }
-        let facts = match self.support_gate_facts_for(at, false) {
+            Err(error) => return Err(error),
+        };
+        let facts = match self.support_gate_facts_for(at, false, marker) {
             Ok(facts) => facts,
             // The marker or the owner's descriptor cannot be read: not "not
             // on support".
@@ -280,7 +283,10 @@ impl ProviderReadAuthority {
         }
         // A lock on the object or on one of its own children: either way the
         // removal is refused for a `locked` rule.
-        match self.support_gate_facts_for(at, true) {
+        match self
+            .support_marker(&mut || Ok(()))
+            .and_then(|marker| self.support_gate_facts_for(at, true, marker))
+        {
             Ok(facts) => Ok(facts.lock.map(|_| SupportReason::Locked)),
             Err(error) if error.detail() == Some(RefusalDetail::SourceUnreadable) => {
                 Ok(Some(SupportReason::Unknown))

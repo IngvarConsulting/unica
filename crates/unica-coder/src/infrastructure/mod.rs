@@ -121,3 +121,8 @@ mod medium_meta_info_surface_tests;
 mod source_ids;
 
 pub mod external_artifact_inventory;
+
+mod git_removal;
+mod git_source_snapshot;
+pub mod reference_search;
+mod source_reference_index;

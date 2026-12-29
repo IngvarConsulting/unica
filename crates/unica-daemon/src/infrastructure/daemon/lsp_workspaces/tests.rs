@@ -141,21 +141,25 @@ fn definition(
     )
 }
 
+fn symbol_location(uri: &str, line: u32, start: u32, end: u32) -> V5LspLocation {
+    V5LspLocation {
+        uri: uri.into(),
+        range: V5LspRange {
+            start: V5LspPosition {
+                line,
+                character: start,
+            },
+            end: V5LspPosition {
+                line,
+                character: end,
+            },
+        },
+    }
+}
+
 fn location(uri: &str, line: u32, start: u32, end: u32) -> V5LspOutcome {
     V5LspOutcome::Locations {
-        locations: vec![V5LspLocation {
-            uri: uri.into(),
-            range: V5LspRange {
-                start: V5LspPosition {
-                    line,
-                    character: start,
-                },
-                end: V5LspPosition {
-                    line,
-                    character: end,
-                },
-            },
-        }],
+        locations: vec![symbol_location(uri, line, start, end)],
     }
 }
 
@@ -933,6 +937,7 @@ fn completion_prioritizes_bilingual_platform_names_by_source() {
                         &host,
                         &editor,
                         V5LspCall::Completion {
+                            filter_prefix: None,
                             uri: uri.clone(),
                             position,
                             locale: Some(locale),
@@ -972,7 +977,13 @@ fn completion_prioritizes_bilingual_platform_names_by_source() {
                     assert_eq!(selected.label, spelling, "{uri}: {prefix}");
                     assert_eq!(selected.kind, kind, "{uri}: {prefix}");
                     let edit = selected.text_edit.as_ref().unwrap();
-                    assert_eq!(edit.new_text, spelling, "{uri}: {prefix}");
+                    let (insertion, snippet) = if kind == V5LspCompletionKind::Function {
+                        (format!("{spelling}()"), Some(format!("{spelling}($0)")))
+                    } else {
+                        (spelling.to_owned(), None)
+                    };
+                    assert_eq!(edit.new_text, insertion, "{uri}: {prefix}");
+                    assert_eq!(edit.snippet_text, snippet, "{uri}: {prefix}");
                     assert_eq!(
                         edit.range.start,
                         V5LspPosition { line, character: 0 },
@@ -1088,7 +1099,7 @@ fn semantic_tokens_and_hover_read_the_open_buffer() {
         ("СтрДлина", "Длина строки."),
         ("Main", "Общий модуль"),
         ("Посчитать(", "длина значения."),
-        ("Код = \"", "Локальная переменная"),
+        ("Код = \"", "```bsl\nКод\n```\n\nСтрока"),
     ] {
         let answer = at(4, label);
         assert!(
@@ -1174,6 +1185,7 @@ fn semantic_tokens_and_hover_read_the_open_buffer() {
         &host,
         &editor,
         V5LspCall::Completion {
+            filter_prefix: None,
             uri: BODY_URI.into(),
             position: position(4, "СтрДлина"),
             locale: None,
@@ -1210,7 +1222,7 @@ fn semantic_tokens_and_hover_read_the_open_buffer() {
     );
     assert!(
         matches!(&signature, V5LspOutcome::SignatureHelp { signature: Some(signature) }
-        if signature.label == "СтрДлина(Строка)"),
+        if signature.signatures.len() == 1 && signature.signatures[0].label == "СтрДлина(Строка)"),
         "{signature:?}"
     );
 
@@ -1218,6 +1230,7 @@ fn semantic_tokens_and_hover_read_the_open_buffer() {
         &host,
         &editor,
         V5LspCall::Completion {
+            filter_prefix: None,
             uri: BODY_URI.into(),
             position: position(4, "Посчитать(Код"),
             locale: None,
@@ -1258,7 +1271,7 @@ fn semantic_tokens_and_hover_read_the_open_buffer() {
     );
     assert!(
         matches!(&signature, V5LspOutcome::SignatureHelp { signature: Some(signature) }
-        if signature.label == "Посчитать(Значение)"),
+        if signature.signatures.len() == 1 && signature.signatures[0].label == "Посчитать(Значение)"),
         "{signature:?}"
     );
 
@@ -1351,12 +1364,15 @@ fn completion_offers_common_module_exports_and_the_platform_context() {
         &host,
         &editor,
         V5LspCall::Completion {
+            filter_prefix: None,
             locale: None,
             uri: BODY_URI.into(),
             position: at(line, character),
         },
     ) {
-        V5LspOutcome::CompletionList { incomplete, items } => (incomplete, items),
+        V5LspOutcome::CompletionList {
+            incomplete, items, ..
+        } => (incomplete, items),
         other => panic!("not a completion list: {other:?}"),
     };
 
@@ -1411,13 +1427,15 @@ fn completion_offers_common_module_exports_and_the_platform_context() {
 #[test]
 fn completion_is_incomplete_while_the_platform_context_loads() {
     let workspace = diagnosed_workspace();
+    let platform_root = workspace.path().join("platform");
     let workspaces = Arc::new(
         ProductLspWorkspaces::new(
             Arc::new(crate::infrastructure::source_workspace::actor_registry()),
             Arc::new(super::super::v13_service::CanonicalV13ReadService::default()),
         )
-        .with_platform_loading_for_test(workspace.path().join("platform")),
+        .with_platform_loading_for_test(platform_root.clone()),
     );
+    let platform = Arc::clone(&workspaces.platform);
     let host = UnicaLspHost::new(workspaces);
     let editor = V5LspSessionId::new();
     host.open(
@@ -1428,30 +1446,138 @@ fn completion_is_incomplete_while_the_platform_context_loads() {
     )
     .unwrap();
 
-    let outcome = ask(
-        &host,
-        &editor,
-        V5LspCall::Completion {
-            locale: None,
-            uri: BODY_URI.into(),
-            position: unica_lsp_contract::protocol::V5LspPosition {
-                line: 0,
-                character: 0,
+    let complete = || {
+        ask(
+            &host,
+            &editor,
+            V5LspCall::Completion {
+                filter_prefix: None,
+                locale: None,
+                uri: BODY_URI.into(),
+                position: unica_lsp_contract::protocol::V5LspPosition {
+                    line: 0,
+                    character: 0,
+                },
             },
+        )
+    };
+
+    let loaded_name = "PlatformReadyExample";
+    let outcome = complete();
+    let V5LspOutcome::CompletionList {
+        incomplete, items, ..
+    } = outcome
+    else {
+        panic!("expected a completion list, got {outcome:?}");
+    };
+    assert!(incomplete);
+    assert!(items.iter().all(|item| item.label != loaded_name));
+
+    platform.ready_for_test(
+        platform_root,
+        PlatformCompletion {
+            globals: vec![PlatformMember {
+                name: loaded_name.into(),
+                english_name: None,
+                description: None,
+                method: true,
+                parameters: Vec::new(),
+            }],
+            catalog: None,
         },
     );
 
+    let outcome = complete();
+    let V5LspOutcome::CompletionList {
+        incomplete, items, ..
+    } = outcome
+    else {
+        panic!("expected a completion list, got {outcome:?}");
+    };
+    assert!(!incomplete);
     assert!(
-        matches!(
-            outcome,
-            V5LspOutcome::CompletionList {
-                incomplete: true,
-                ..
-            }
-        ),
-        "{outcome:?}"
+        items.iter().any(|item| item.label == loaded_name),
+        "{items:?}"
     );
 }
+#[test]
+fn common_attribute_completion_respects_the_direction_of_source_dependencies() {
+    let workspace = diagnosed_workspace();
+    let root = workspace.path();
+    let main = root.join("src");
+    let ext = root.join("ext");
+    fs::write(root.join("v8project.yaml"), "format: DESIGNER\nsource-set:\n  - {name: main, type: CONFIGURATION, path: src}\n  - {name: ext, type: EXTENSION, path: ext, dependsOn: [main]}\n").unwrap();
+    fs::create_dir_all(ext.join("CommonModules/Main/Ext")).unwrap();
+    for path in [
+        "CommonModules/Main.xml",
+        "CommonModules/Main/Ext/Module.bsl",
+    ] {
+        fs::copy(main.join(path), ext.join(path)).unwrap();
+    }
+    let config = fs::read_to_string(main.join("Configuration.xml")).unwrap();
+    for (dir, attr, extra) in [
+        (&main, "BaseField", "<Catalog>Goods</Catalog>"),
+        (&ext, "ExtensionField", ""),
+    ] {
+        fs::write(
+            dir.join("Configuration.xml"),
+            config.replace(
+                "</ChildObjects>",
+                &format!("<CommonAttribute>{attr}</CommonAttribute>{extra}</ChildObjects>"),
+            ),
+        )
+        .unwrap();
+        fs::create_dir_all(dir.join("CommonAttributes")).unwrap();
+        fs::write(dir.join(format!("CommonAttributes/{attr}.xml")), format!(r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><CommonAttribute><Properties><Name>{attr}</Name><AutoUse>Use</AutoUse><Content/></Properties></CommonAttribute></MetaDataObject>"#)).unwrap();
+    }
+    let catalog = main.join("Catalogs");
+    fs::create_dir_all(catalog.join("Goods/Ext")).unwrap();
+    fs::write(catalog.join("Goods.xml"), r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Catalog uuid="11111111-1111-4111-8111-111111111112"><Properties><Name>Goods</Name><CodeType>String</CodeType></Properties><ChildObjects/></Catalog></MetaDataObject>"#).unwrap();
+    fs::write(catalog.join("Goods/Ext/Predefined.xml"), r#"<PredefinedData xmlns="http://v8.1c.ru/8.3/xcf/predef" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="CatalogPredefinedItems" version="2.20"><Item id="22222222-2222-4222-8222-222222222221"><Name>Sample</Name><Code>001</Code><Description>Sample</Description><IsFolder>false</IsFolder></Item></PredefinedData>"#).unwrap();
+    let (host, _workspaces) = service();
+    let editor = V5LspSessionId::new();
+    host.open(&editor, &[folder(root, "Work")], client(), soon())
+        .unwrap();
+    let expression = "Catalogs.Goods.Sample.";
+    for caller in ["main", "ext"] {
+        let uri = format!("unica://work/{caller}/CommonModule.Main.Body");
+        host.notify(
+            &editor,
+            V5LspNotification::DidOpen {
+                uri: uri.clone(),
+                language_id: "bsl".into(),
+                version: 1,
+                text: format!("Procedure Check()\n{expression}\nEndProcedure"),
+            },
+            soon(),
+        )
+        .unwrap();
+        let result = ask(
+            &host,
+            &editor,
+            V5LspCall::Completion {
+                filter_prefix: None,
+                uri,
+                position: V5LspPosition {
+                    line: 1,
+                    character: expression.len() as u32,
+                },
+                locale: None,
+            },
+        );
+        let V5LspOutcome::CompletionList { items, .. } = result else {
+            panic!("{result:?}");
+        };
+        let labels: Vec<_> = items.iter().map(|i| i.label.as_str()).collect();
+        assert!(labels.contains(&"BaseField"), "{caller}: {labels:?}");
+        assert_eq!(
+            labels.contains(&"ExtensionField"),
+            caller == "ext",
+            "{caller}: {labels:?}"
+        );
+    }
+}
+
 /// rule: INV.LSP.DOCUMENT-ADDRESS
 #[test]
 fn definition_opens_exported_methods_in_source_set_dependencies() {
@@ -1479,7 +1605,7 @@ fn definition_opens_exported_methods_in_source_set_dependencies() {
         }
         let config = config.replace(
             "<CommonModule>Main</CommonModule>",
-            "<CommonModule>Service</CommonModule><CommonModule>Main</CommonModule>",
+            "<CommonModule>Service</CommonModule><CommonModule>Main</CommonModule><Catalog>Номенклатура</Catalog>",
         );
         fs::write(root.join("src/Configuration.xml"), config).unwrap();
         let descriptor = fs::read_to_string(root.join("src/CommonModules/Main.xml")).unwrap();
@@ -1499,7 +1625,22 @@ fn definition_opens_exported_methods_in_source_set_dependencies() {
             "// Returns the value.\nFunction GetValue() Export\n    Return 1;\nEndFunction\n",
         )
         .unwrap();
-        let caller = "Procedure Check() Export\n    Value = Service.GetValue();\n    Check();\n    Value = service.GETVALUE();\n    mAiN.Check();\nEndProcedure\n";
+        fs::create_dir_all(root.join("src/Catalogs")).unwrap();
+        fs::write(
+            root.join("src/Catalogs/Номенклатура.xml"),
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Catalog uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Номенклатура</Name></Properties></Catalog></MetaDataObject>"#,
+        )
+        .unwrap();
+        let caller = r#"Procedure Check() Export
+    Value = Service.GetValue();
+    Check();
+    Value = service.GETVALUE();
+    mAiN.Check();
+    Value = Справочники.Номенклатура.Проверить();
+    Query = Новый Запрос("ВЫБРАТЬ Ссылка
+        |ИЗ Справочник.номенклатура");
+EndProcedure
+"#;
         fs::write(
             root.join("checks/CommonModules/Main/Ext/Module.bsl"),
             caller,
@@ -1557,6 +1698,51 @@ fn definition_opens_exported_methods_in_source_set_dependencies() {
             "{dependencies}, mixed case"
         );
         assert_eq!(definition(at(4, 10)), location(uri, at(0, 10), at(0, 15)));
+        let catalog = location(
+            "unica://work/main/Catalog.%D0%9D%D0%BE%D0%BC%D0%B5%D0%BD%D0%BA%D0%BB%D0%B0%D1%82%D1%83%D1%80%D0%B0",
+            at(0, 0),
+            at(0, 0),
+        );
+        assert_eq!(definition(at(5, 25)), catalog, "{dependencies}");
+        assert_eq!(definition(at(7, 27)), catalog, "{dependencies}");
+
+        let references = |uri: &str, position, include_declaration| {
+            ask(
+                &host,
+                &editor,
+                V5LspCall::References {
+                    uri: uri.into(),
+                    position,
+                    include_declaration,
+                },
+            )
+        };
+        let edited = caller.replace("EndProcedure", "    Service.GetValue();\nEndProcedure");
+        replace_buffer(&host, &editor, uri, 2, &edited);
+        let V5LspOutcome::Locations { locations } = references(
+            "unica://work/main/CommonModule.Service.Body",
+            at(1, 10),
+            false,
+        ) else {
+            panic!("expected calls from the dependent source set");
+        };
+        assert_eq!(locations.len(), 3, "{dependencies}");
+        for (line, start, end) in [(1, 20, 28), (3, 20, 28), (8, 12, 20)] {
+            assert!(locations.contains(&symbol_location(uri, line, start, end)));
+        }
+
+        // Main in checks shadows the module of the same name in main.
+        open_buffer(
+            &host,
+            &editor,
+            BODY_URI,
+            "Procedure Check() Export\nEndProcedure\n",
+        );
+        assert_eq!(
+            references(BODY_URI, at(0, 11), true),
+            location(BODY_URI, at(0, 10), at(0, 15)),
+            "{dependencies}"
+        );
         host.close(&editor);
     }
 }
@@ -1564,9 +1750,10 @@ fn definition_opens_exported_methods_in_source_set_dependencies() {
 /// rule: INV.LSP.NO-WRITES
 #[test]
 fn medium_definition_tracks_the_manager_export_in_each_editors_document() {
-    const SAVED: &str = "Функция СтараяЦена() Экспорт\n    Возврат 1;\nКонецФункции\n";
+    const SAVED: &str =
+        "// Сохранённая цена\n//\nФункция СтараяЦена() Экспорт\n    Возврат 1;\nКонецФункции\n";
     const EDITED: &str =
-        "// Цена товара\n\nФункция ЦенаПоУмолчанию() Экспорт\n    Возврат 2;\nКонецФункции\n";
+        "// Цена товара\n//\nФункция ЦенаПоУмолчанию() Экспорт\n    Возврат 2;\nКонецФункции\n";
     const CALLER: &str = "Процедура Проверить()\n    Цена = \"🍏\" + Справочники.Товары.ЦенаПоУмолчанию();\n    Цена = Справочники.тОВАРЫ.СтараяЦена();\nКонецПроцедуры\n";
     let workspace = diagnosed_workspace();
     let source = workspace.path().join("src");
@@ -1602,14 +1789,61 @@ fn medium_definition_tracks_the_manager_export_in_each_editors_document() {
     replace_buffer(&host, &editor, BODY_URI, 2, CALLER);
     replace_buffer(&host, &editor, manager.as_str(), 2, EDITED);
 
+    let check_hover = |uri: &str, line, column, signature: &str, description: &str| {
+        let hover = ask(
+            &host,
+            &editor,
+            V5LspCall::Hover {
+                uri: uri.into(),
+                position: V5LspPosition {
+                    line,
+                    character: column,
+                },
+            },
+        );
+        assert!(
+            matches!(&hover, V5LspOutcome::Hover { contents: Some(text), range: Some(_) }
+            if text.contains(signature) && text.contains(description)),
+            "{hover:?}"
+        );
+    };
+    check_hover(
+        manager.as_str(),
+        2,
+        10,
+        "ЦенаПоУмолчанию() Экспорт",
+        "Цена товара",
+    );
+    check_hover(BODY_URI, 1, 37, "ЦенаПоУмолчанию() Экспорт", "Цена товара");
     assert_eq!(
         definition(&host, &editor, 1, 37),
         location(manager.as_str(), 2, 8, 23)
     );
+    let references = |include_declaration| {
+        ask(
+            &host,
+            &editor,
+            V5LspCall::References {
+                uri: manager.to_string(),
+                position: V5LspPosition {
+                    line: 2,
+                    character: 10,
+                },
+                include_declaration,
+            },
+        )
+    };
+    assert_eq!(references(false), location(BODY_URI, 1, 37, 52));
+    let V5LspOutcome::Locations { locations } = references(true) else {
+        panic!("expected the declaration and the call");
+    };
+    assert_eq!(locations.len(), 2);
+    assert!(locations.contains(&symbol_location(BODY_URI, 1, 37, 52)));
+    assert!(locations.contains(&symbol_location(manager.as_str(), 2, 8, 23)));
     assert_no_definition(definition(&host, &editor, 2, 30));
     assert_eq!(
         definition(&host, &other, 2, 30),
-        location(manager.as_str(), 0, 8, 18)
+        location(manager.as_str(), 2, 8, 18)
     );
     assert_no_definition(definition(&host, &other, 1, 37));
     assert_eq!(fs::read_to_string(&manager_file).unwrap(), SAVED);
@@ -1618,9 +1852,10 @@ fn medium_definition_tracks_the_manager_export_in_each_editors_document() {
     assert_no_definition(definition(&host, &editor, 1, 37));
     assert_no_definition(definition(&host, &editor, 2, 30));
     close_buffer(&host, &editor, manager.as_str());
+    check_hover(BODY_URI, 2, 30, "СтараяЦена() Экспорт", "Сохранённая цена");
     assert_eq!(
         definition(&host, &editor, 2, 30),
-        location(manager.as_str(), 0, 8, 18)
+        location(manager.as_str(), 2, 8, 18)
     );
     assert_no_definition(definition(&host, &editor, 1, 37));
 
@@ -1637,6 +1872,122 @@ fn medium_definition_tracks_the_manager_export_in_each_editors_document() {
         location(manager.as_str(), 2, 8, 23)
     );
     assert_no_definition(definition(&host, &editor, 2, 30));
+    // Only the other editor still has the call in its buffer.
+    replace_buffer(&host, &editor, BODY_URI, 3, DISK);
+    assert_eq!(references(true), location(manager.as_str(), 2, 8, 23));
     host.close(&editor);
     host.close(&other);
+}
+
+#[test]
+fn expression_requests_infer_array_members_at_the_start_of_the_context_statement() {
+    let workspace = diagnosed_workspace();
+    let root = workspace.path().join("platform");
+    let mut workspaces = ProductLspWorkspaces::new(
+        Arc::new(crate::infrastructure::source_workspace::actor_registry()),
+        Arc::new(super::super::v13_service::CanonicalV13ReadService::default()),
+    );
+    let catalog = serde_json::from_value(serde_json::json!({
+        "platform": "synthetic", "generator": 1, "types": [{
+            "id": "Array", "ru": "Массив", "en": "Array",
+            "properties": [], "enum_values": [], "events": [], "constructors": [],
+            "collection_element": [], "contexts": [],
+            "methods": [{
+                "ru": "Количество", "en": "Count", "description": "Число элементов массива.",
+                "variants": [{"name": "", "params": [], "returns": [{
+                    "ty": {"Primitive": "Number"}, "element": null
+                }]}],
+                "contexts": [], "server_call": false
+            }]
+        }]
+    }))
+    .unwrap();
+    workspaces.platform.ready_for_test(
+        root.clone(),
+        PlatformCompletion {
+            globals: Vec::new(),
+            catalog: Some(catalog),
+        },
+    );
+    workspaces.installation = Arc::new(move |_| Some(root.clone()));
+    let host = UnicaLspHost::new(Arc::new(workspaces));
+    let editor = V5LspSessionId::new();
+    host.open(
+        &editor,
+        &[folder(workspace.path(), "Work")],
+        client(),
+        soon(),
+    )
+    .unwrap();
+    host.notify(
+        &editor,
+        V5LspNotification::DidOpen {
+            uri: BODY_URI.into(),
+            language_id: "bsl".into(),
+            version: 1,
+            text: concat!(
+                "Процедура Проверить()\n",
+                "    Поля = Новый Массив;\n",
+                "    Сообщить(\"Первая строка\n",
+                "        |Вторая строка\");\n",
+                "КонецПроцедуры\n",
+            )
+            .into(),
+        },
+        soon(),
+    )
+    .unwrap();
+
+    let at = |character| V5LspPosition { line: 0, character };
+    let complete = |context_line| match ask(
+        &host,
+        &editor,
+        V5LspCall::ExpressionCompletion {
+            uri: BODY_URI.into(),
+            context_line,
+            expression: "Поля.".into(),
+            position: at(5),
+        },
+    ) {
+        V5LspOutcome::CompletionList {
+            incomplete: false,
+            items,
+            ..
+        } => items,
+        other => panic!("expected a complete list: {other:?}"),
+    };
+    assert!(complete(1).iter().all(|item| item.label != "Количество"));
+    for context_line in [2, 3] {
+        let items = complete(context_line);
+        let count = items
+            .iter()
+            .find(|item| item.label == "Количество")
+            .unwrap_or_else(|| panic!("missing array method: {items:?}"));
+        let edit = count.text_edit.as_ref().expect("method text edit");
+        assert_eq!(edit.new_text, "Количество()");
+        assert_eq!(
+            edit.range,
+            V5LspRange {
+                start: at(5),
+                end: at(5)
+            }
+        );
+
+        let hover = ask(
+            &host,
+            &editor,
+            V5LspCall::ExpressionHover {
+                uri: BODY_URI.into(),
+                context_line,
+                expression: "Поля.Количество()".into(),
+                position: at(8),
+            },
+        );
+        assert!(
+            matches!(&hover, V5LspOutcome::Hover { contents: Some(text), range: Some(range) }
+            if text.contains("Количество()") && text.contains("Число элементов массива.")
+            && range.start == at(5) && range.end == at(15)),
+            "{hover:?}"
+        );
+    }
 }

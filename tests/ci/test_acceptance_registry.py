@@ -94,6 +94,52 @@ class AcceptanceRegistryDocumentTests(unittest.TestCase):
             self.assertIn(operation, implemented)
             self.assertIn(f"| `{operation}` | `{args}` | ", rendered)
 
+    def test_registry_identifies_apply_phases(self):
+        module = self.renderer()
+        self.assertIn("(предпросмотр)", module.step_wire({"tool": "unica.apply", "args": {"ops": []}}))
+        self.assertIn("(применение)", module.step_wire({
+            "tool": "unica.apply", "args": {"executionToken": "$executionToken"},
+        }))
+
+    def test_registry_separates_manual_cases_and_codex_from_technical_calls(self):
+        module = self.renderer()
+        corpus = load_acceptance_corpus()
+        agents = {s["id"] for s in select_profile(corpus, "agent-evaluation")["scenarios"]}
+        manual = list((REPO_ROOT / "tests/fixtures/acceptance/designer").glob("*.md"))
+        self.assertTrue(manual)
+        rendered = module.render_document()
+        page = module.render_html(rendered)
+        labels = {"agent": "Агент", "designer": "Дизайнер"}
+        kinds = {}
+        for scenario in corpus["scenarios"]:
+            identifier = scenario["id"]
+            if identifier in agents:
+                label = "Ручной прогон Codex"
+            elif scenario.get("profile", "").startswith("research-"):
+                label = "Исследование"
+            elif "journey" in scenario:
+                route = scenario["journey"]
+                label = labels[route["client"]]
+                self.assertIn(module.cell(route["outcome"]), rendered)
+                self.assertIn(module.cell(route["request"]), rendered)
+            else:
+                label = "Техническая проверка"
+            kinds[identifier] = label
+        for label in set(kinds.values()):
+            self.assertIn(f"| {label} | {list(kinds.values()).count(label)} |", rendered)
+        checks = rendered.split("## Покрытие профилей `check`\n", 1)[1].split("\n## ", 1)[0]
+        self.assertEqual(
+            [module.table_cells(row)[0] for row in checks.splitlines() if row.startswith("| `")],
+            [f"`{name}`" for name in module.load_check_validators()],
+        )
+        for path in manual:
+            self.assertIn(path.read_text(encoding="utf-8").strip(), rendered)
+        for scenario in corpus["scenarios"]:
+            identifier = scenario["id"]
+            kind = kinds[identifier]
+            self.assertIn(f'<tr id="{identifier}"><td>{identifier}</td><td>{kind}</td>', page)
+            self.assertEqual(page.count(f'id="{identifier}"'), 1)
+
     SOURCE_ROWS = declared_rows("Code", "Subsystem", "Interface")
     SOURCE_REGISTRATIONS = (
         declared_registrations("CodeOperation", "Code")

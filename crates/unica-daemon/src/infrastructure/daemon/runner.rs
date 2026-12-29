@@ -220,6 +220,17 @@ impl ProcessRunner for PinnedRunner {
         Ok(stream)
     }
 
+    fn run_jsonl_staged(
+        &self,
+        command: &ProcessCommand,
+        max_line_bytes: usize,
+        consumer: &mut dyn unica_process::runner::JsonlConsumer,
+    ) -> Result<ProcessOutput, ProcessStreamFailure> {
+        self.run_staged_with(command, |command| {
+            BreakawayProcessRunner.run_jsonl_staged(command, max_line_bytes, consumer)
+        })
+    }
+
     /// The runner's line protocol (`--publication-stdio`) under the same lock
     /// as its other commands; waiting for the lock is not a failed launch.
     fn run_controlled_streaming_staged(

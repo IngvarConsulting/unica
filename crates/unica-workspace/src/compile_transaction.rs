@@ -18,6 +18,10 @@ mod retained_directory_publication;
 #[path = "../tests/support/nested_rollback_contract_tests.rs"]
 pub mod nested_rollback_contract_tests;
 
+use crate::apply::{
+    staging_checkpoint, ReferenceProjection, ReferenceProjectionChange, ReferenceProjectionKind,
+    ReferenceProjectionPhase, ReferenceProjectionRecovery,
+};
 use roxmltree::Document;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -34,6 +38,7 @@ use unica_source_contract::proposal::{
     DirectoryMembershipSelector, DirectoryMembershipSnapshot, DirectoryTopologyEntry,
     DirectoryTopologyEntryKind,
 };
+use unica_work_control::{cancellation::CancellationToken, provider_deadline::ProviderDeadline};
 
 use crate::actor::{
     ApplyPublicationError, ApplyPublicationErrorKind, ApplyWriterAuthority, RetainedApplyFinalGate,
@@ -223,6 +228,7 @@ enum ApplyInputRole {
     ReadOnly,
     SharedCache,
     DirectoryMembership,
+    ReferenceProjection,
     PathSpelling,
 }
 
@@ -252,6 +258,7 @@ impl ApplyInputContext {
             ApplyInputRole::ReadOnly => "read-only input; the plan was prepared using this input",
             ApplyInputRole::SharedCache => "shared cache input; the plan retains its original state for atomic publication of source and cache changes",
             ApplyInputRole::DirectoryMembership => "directory membership input; the plan enumerated this directory to retain its identity and child names",
+            ApplyInputRole::ReferenceProjection => "source reference query used by this plan",
             ApplyInputRole::PathSpelling => "path spelling input; the plan requires the exact names of this path and its ancestors",
         };
         let path = if self.relative_path.as_os_str().is_empty() {
@@ -551,9 +558,17 @@ impl PlannedRegistration {
     }
 }
 
+#[derive(Debug)]
+struct BoundReferenceProjections {
+    queries: Vec<Arc<dyn ReferenceProjection>>,
+    deadline: ProviderDeadline,
+    cancellation: CancellationToken,
+}
+
 /// In-memory plan for one compile invocation, including a `meta.compile` batch.
 #[derive(Debug, Default)]
 pub struct CompileTransaction {
+    reference_projections: Option<BoundReferenceProjections>,
     creates: Vec<PlannedCreate>,
     registrations: BTreeMap<PathBuf, PlannedRegistration>,
     read_guards: BTreeMap<PathBuf, PlannedReadGuard>,
@@ -694,6 +709,159 @@ impl CompileTransaction {
                 Ok(())
             }
         }
+    }
+
+    pub(super) fn bind_reference_projections(
+        &mut self,
+        queries: Vec<Arc<dyn ReferenceProjection>>,
+        deadline: ProviderDeadline,
+        cancellation: CancellationToken,
+    ) {
+        if !queries.is_empty() {
+            self.reference_projections = Some(BoundReferenceProjections {
+                queries,
+                deadline,
+                cancellation,
+            });
+        }
+    }
+
+    fn validate_reference_projections(
+        &self,
+        phase: ReferenceProjectionPhase<'_>,
+    ) -> Result<(), RetainedApplyValidationError> {
+        let Some(bound) = &self.reference_projections else {
+            return Ok(());
+        };
+        let mut checkpoint =
+            || staging_checkpoint(bound.deadline, &bound.cancellation, "reference query");
+        let validation_error = |error| {
+            retained_guard_validation_error(
+                error,
+                Path::new(""),
+                ApplyInputRole::ReferenceProjection,
+            )
+        };
+        checkpoint().map_err(validation_error)?;
+        let root = self.retained_apply_root.as_ref().ok_or_else(|| {
+            RetainedApplyValidationError::new(
+                RetainedApplyValidationErrorKind::Invariant,
+                "missing retained projection root",
+            )
+        })?;
+        root.validate_named_identity().map_err(|_| {
+            RetainedApplyValidationError::new(
+                RetainedApplyValidationErrorKind::ContainmentIdentity,
+                "reference query source root changed physical identity",
+            )
+        })?;
+        for projection in &bound.queries {
+            projection
+                .validate(phase, bound.deadline, &bound.cancellation, &mut checkpoint)
+                .map_err(validation_error)?;
+            checkpoint().map_err(validation_error)?;
+        }
+        Ok(())
+    }
+
+    fn validate_published_reference_projections(
+        &self,
+        published: &[PublishedRetainedApplyChange],
+        created: &[CreatedRetainedApplyDirectory],
+        removed: &[super::retained_directory::PublishedDirectoryRemoval],
+    ) -> Result<(), RetainedApplyValidationError> {
+        let Some(bound) = &self.reference_projections else {
+            return Ok(());
+        };
+        let mut changes = Vec::new();
+        let mut recoveries = Vec::new();
+        for file in published.iter().filter(|file| file.source_participant) {
+            let before = file.displaced.as_ref().map(|handle| handle.identity());
+            let after = file.published.as_ref().map(|handle| handle.identity());
+            changes.push(ReferenceProjectionChange {
+                path: file.relative_path.clone(),
+                kind: ReferenceProjectionKind::File,
+                before,
+                after,
+            });
+            if let (Some(identity), Some(name)) = (before, &file.recovery_name) {
+                recoveries.push(ReferenceProjectionRecovery {
+                    path: file.relative_path.with_file_name(name),
+                    original_path: file.relative_path.clone(),
+                    kind: ReferenceProjectionKind::File,
+                    identity,
+                });
+            }
+        }
+        for dir in created
+            .iter()
+            .filter(|dir| dir.published && dir.source_participant)
+        {
+            changes.push(ReferenceProjectionChange {
+                path: dir.logical_path.clone(),
+                kind: ReferenceProjectionKind::Directory,
+                before: None,
+                after: Some(dir.directory.identity()),
+            });
+        }
+        for dir in removed {
+            let path = &dir.plan.relative;
+            let identity = dir.recovery.identity();
+            changes.push(ReferenceProjectionChange {
+                path: path.clone(),
+                kind: ReferenceProjectionKind::Directory,
+                before: Some(identity),
+                after: None,
+            });
+            recoveries.push(ReferenceProjectionRecovery {
+                path: path.with_file_name(&dir.recovery_name),
+                original_path: path.clone(),
+                kind: ReferenceProjectionKind::Directory,
+                identity,
+            });
+        }
+        self.validate_reference_projections(ReferenceProjectionPhase::AfterPublication {
+            changes: &changes,
+            recoveries: &recoveries,
+        })?;
+        for change in published.iter().filter(|change| change.source_participant) {
+            let Some(file) = &change.published else {
+                continue;
+            };
+            let identity_error = |error| {
+                RetainedApplyValidationError::new(
+                    RetainedApplyValidationErrorKind::ContainmentIdentity,
+                    format!("a published source file changed identity: {error}"),
+                )
+            };
+            file.validate_named_identity().map_err(identity_error)?;
+            let observed = file.sha256_checked(|| {
+                staging_checkpoint(
+                    bound.deadline,
+                    &bound.cancellation,
+                    "reference postimage validation",
+                )
+            });
+            match observed {
+                Ok(actual) if Some(actual) == change.expected_postimage => {
+                    file.validate_named_identity().map_err(identity_error)?;
+                }
+                Err(CheckedReadError::Stopped(error)) => {
+                    return Err(retained_guard_validation_error(
+                        error,
+                        &change.relative_path,
+                        ApplyInputRole::ReferenceProjection,
+                    ));
+                }
+                _ => {
+                    return Err(RetainedApplyValidationError::new(
+                        RetainedApplyValidationErrorKind::ConcurrentRevision,
+                        "a published source file changed during reference validation",
+                    ))
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn bind_retained_namespaces(
@@ -919,6 +1087,11 @@ impl CompileTransaction {
                 "source and workspace-cache participants require one actor authority".to_string(),
             );
         }
+        if cache.reference_projections.is_some() {
+            return Err(
+                "source reference projection cannot bind to a cache participant".to_owned(),
+            );
+        }
         let source_root = self
             .retained_apply_root
             .as_ref()
@@ -966,14 +1139,24 @@ impl CompileTransaction {
         Ok(self)
     }
 
+    #[cfg(test)]
     pub(crate) fn validate_retained_for_apply_typed(
         &self,
     ) -> Result<(), RetainedApplyValidationError> {
-        self.validate_retained_for_apply_and_bind().map(drop)
+        self.validate_retained_for_apply_and_bind(ReferenceProjectionPhase::BeforePublication)
+            .map(drop)
+    }
+
+    pub(crate) fn validate_retained_for_preview_typed(
+        &self,
+    ) -> Result<(), RetainedApplyValidationError> {
+        self.validate_retained_for_apply_and_bind(ReferenceProjectionPhase::Preview)
+            .map(drop)
     }
 
     fn validate_retained_for_apply_and_bind(
         &self,
+        phase: ReferenceProjectionPhase<'_>,
     ) -> Result<Vec<RetainedApplyExecutionBinding>, RetainedApplyValidationError> {
         #[cfg(any(test, feature = "test-support"))]
         if TEST_RETAINED_APPLY_VALIDATION_PROVIDER_FAILURE.with(|slot| slot.replace(false)) {
@@ -982,6 +1165,7 @@ impl CompileTransaction {
                 "injected retained apply provider validation failure",
             ));
         }
+        self.validate_reference_projections(phase)?;
         self.validate_retained_path_spellings()?;
         self.validate_retained_namespaces(&[])?;
         self.validate_retained_apply_read_guards()?;
@@ -1056,7 +1240,7 @@ impl CompileTransaction {
             return Err("retained apply commit requires its actor-issued authority".to_string());
         }
         let execution_bindings = self
-            .validate_retained_for_apply_and_bind()
+            .validate_retained_for_apply_and_bind(ReferenceProjectionPhase::BeforePublication)
             .map_err(|error| error.to_string())?;
         checkpoint()?;
         let mut published = Vec::with_capacity(self.retained_apply.len());
@@ -1127,9 +1311,15 @@ impl CompileTransaction {
                 .map_err(|error| error.to_string())?;
             self.validate_retained_apply_read_guards()
                 .map_err(|error| error.to_string())?;
+            let validated = post_validation()?;
             Self::validate_removed_directories(&removed_directories)
                 .map_err(|error| error.to_string())?;
-            let validated = post_validation()?;
+            self.validate_published_reference_projections(
+                &published,
+                &created_directories,
+                &removed_directories,
+            )
+            .map_err(|error| error.to_string())?;
             let mut report = CommitReport::default();
             finalize_retained_apply_recovery(&mut published, &mut report);
             Self::finalize_removed_directories(&removed_directories, &mut report);
@@ -1149,8 +1339,11 @@ impl CompileTransaction {
             Err(primary) => {
                 #[cfg(any(test, feature = "test-support"))]
                 run_retained_apply_before_rollback_hook();
-                let mut rollback_errors =
-                    rollback_retained_apply(&mut published, &mut created_directories);
+                let mut rollback_errors = rollback_retained_apply(
+                    &mut published,
+                    &mut created_directories,
+                    self.reference_projections.is_some(),
+                );
                 Self::rollback_removed_directories(&removed_directories, &mut rollback_errors);
                 if rollback_errors.is_empty() {
                     Err(primary)
@@ -1182,7 +1375,7 @@ impl CompileTransaction {
             )
         })?;
         let execution_bindings = self
-            .validate_retained_for_apply_and_bind()
+            .validate_retained_for_apply_and_bind(ReferenceProjectionPhase::BeforePublication)
             .map_err(retained_apply_validation_publication_error)?;
         final_gate.checkpoint("prepared apply commit")?;
         let mut published = Vec::with_capacity(self.retained_apply.len());
@@ -1309,8 +1502,14 @@ impl CompileTransaction {
                 .map_err(retained_apply_validation_publication_error)?;
             self.validate_retained_apply_read_guards()
                 .map_err(retained_apply_validation_publication_error)?;
-            Self::validate_removed_directories(&removed_directories)?;
             final_gate.validate_after_publication(&published_replacements, &root_members)?;
+            Self::validate_removed_directories(&removed_directories)?;
+            self.validate_published_reference_projections(
+                &published,
+                &created_directories,
+                &removed_directories,
+            )
+            .map_err(retained_apply_validation_publication_error)?;
             let mut report = CommitReport::default();
             finalize_retained_apply_recovery(&mut published, &mut report);
             Self::finalize_removed_directories(&removed_directories, &mut report);
@@ -1330,8 +1529,11 @@ impl CompileTransaction {
             Err(primary) => {
                 #[cfg(any(test, feature = "test-support"))]
                 run_retained_apply_before_rollback_hook();
-                let mut rollback_errors =
-                    rollback_retained_apply(&mut published, &mut created_directories);
+                let mut rollback_errors = rollback_retained_apply(
+                    &mut published,
+                    &mut created_directories,
+                    self.reference_projections.is_some(),
+                );
                 Self::rollback_removed_directories(&removed_directories, &mut rollback_errors);
                 if rollback_errors.is_empty() {
                     Err(primary)
@@ -1921,6 +2123,10 @@ impl CompileTransaction {
         deadline: unica_work_control::provider_deadline::ProviderDeadline,
         cancellation: &unica_work_control::cancellation::CancellationToken,
     ) {
+        if let Some(bound) = &mut self.reference_projections {
+            bound.deadline = deadline;
+            bound.cancellation = cancellation.clone();
+        }
         for plan in &mut self.retained_directory_removals {
             plan.rebind(deadline, cancellation.clone());
         }
@@ -3332,11 +3538,13 @@ fn validate_retained_apply_state_at_parent_typed(
 
 #[derive(Debug)]
 struct PublishedRetainedApplyChange {
+    source_participant: bool,
     parent: RetainedDirectoryCapability,
     relative_path: PathBuf,
     name: OsString,
     recovery_name: Option<OsString>,
     kind: PlannedChangeKind,
+    expected_postimage: Option<(usize, [u8; 32])>,
     published: Option<crate::platform::filesystem::RetainedRegularFileCapability>,
     displaced: Option<crate::platform::filesystem::RetainedRegularFileCapability>,
 }
@@ -3692,11 +3900,13 @@ fn publish_retained_apply_change_inner(
                 parent.create_regular_child_atomically(&retained_apply_stage_name(), &name, bytes);
             match result {
                 Ok(published) => journal.push(PublishedRetainedApplyChange {
+                    source_participant,
                     parent,
                     relative_path: entry.relative_path.clone(),
                     name,
                     recovery_name: None,
                     kind: PlannedChangeKind::Create,
+                    expected_postimage: Some((bytes.len(), Sha256::digest(bytes).into())),
                     published: Some(published),
                     displaced: None,
                 }),
@@ -3704,11 +3914,13 @@ fn publish_retained_apply_change_inner(
                     let (error, published) = error.into_parts();
                     if let Some(published) = published {
                         journal.push(PublishedRetainedApplyChange {
+                            source_participant,
                             parent,
                             relative_path: entry.relative_path.clone(),
                             name,
                             recovery_name: None,
                             kind: PlannedChangeKind::Create,
+                            expected_postimage: Some((bytes.len(), Sha256::digest(bytes).into())),
                             published: Some(published),
                             displaced: None,
                         });
@@ -3749,11 +3961,15 @@ fn publish_retained_apply_change_inner(
                 PlannedChangeKind::Remove
             };
             journal.push(PublishedRetainedApplyChange {
+                source_participant,
                 parent,
                 relative_path: entry.relative_path.clone(),
                 name,
                 recovery_name: Some(recovery_name),
                 kind,
+                expected_postimage: current
+                    .as_ref()
+                    .map(|bytes| (bytes.len(), Sha256::digest(bytes).into())),
                 published: None,
                 displaced: Some(displaced),
             });
@@ -3838,6 +4054,7 @@ fn validate_displaced_apply_preimage_typed(
 fn rollback_retained_apply(
     published: &mut Vec<PublishedRetainedApplyChange>,
     created_directories: &mut Vec<CreatedRetainedApplyDirectory>,
+    preserve_modified_postimages: bool,
 ) -> Vec<String> {
     let mut errors = Vec::new();
     while let Some(mut change) = published.pop() {
@@ -3850,6 +4067,16 @@ fn rollback_retained_apply(
                 ));
         });
         if let Some(file) = change.published.take() {
+            if preserve_modified_postimages {
+                let observed = file.sha256_checked(|| Ok::<(), std::convert::Infallible>(()));
+                if !matches!(observed, Ok(actual) if Some(actual) == change.expected_postimage) {
+                    errors.push(
+                        "published apply child changed; its contents and recovery were preserved"
+                            .to_string(),
+                    );
+                    continue;
+                }
+            }
             let removal = file
                 .remove_named_identity_relative_for_retained_apply(&retained_apply_stage_name());
             // Retained-apply cleanup unlinks the name at once on Windows (POSIX

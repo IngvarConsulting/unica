@@ -12,7 +12,10 @@ id: INV.WIRE.TERMINAL-RUN-HAS-NO-FENCE
 отклоняется.
 
 Закрытые аргументы — `clientMode`, `debugUrl`, `webDebugUrl`, `interactiveLogin`, `execute`, `applicationParameter`,
-`waitForExit`, `waitTimeoutMs`. Для `thin` аргумент `debugUrl` задаёт выбранный
+`waitForExit` и `waitTimeoutMs`.
+Создание процесса не подтверждает готовность приложения.
+
+Для `thin` аргумент `debugUrl` задаёт выбранный
 владельцем HTTP-адрес работающего сервера отладки в виде DNS-имени, IPv4
 или IPv6 в квадратных скобках с явным портом. DAP и тонкий клиент используют
 один адрес. Раннер получает его в точности и подтверждает в квитанции.

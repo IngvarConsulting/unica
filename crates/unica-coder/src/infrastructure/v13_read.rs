@@ -172,9 +172,11 @@ mod exchange_membership;
 pub(crate) use exchange_membership::ExchangeMembership;
 mod configuration_relations;
 mod form_payload;
+pub use form_payload::FormRowSource;
 mod http_service_handler;
 mod method_doc;
 mod module_body_read;
+pub mod module_relations;
 mod module_variables;
 mod notification_bindings;
 mod ordinary_interface;
@@ -633,6 +635,57 @@ impl ViewReadAuthority for LogicalViewReadAuthority<'_> {
         }
         let route = route_logical_address(at, self.profile)
             .map_err(|error| ViewError::new(RefusalCode::NotFound, error.to_string()))?;
+        if route.reader() == LogicalReader::Form {
+            let segments = at.segments();
+            let form_len = segments
+                .iter()
+                .position(|part| {
+                    matches!(part.kind(), NodeKind::Form | NodeKind::CommonForm)
+                        && part.name().is_some()
+                })
+                .map_or(0, |index| index + 1);
+            if let [part, tail @ ..] = &segments[form_len..] {
+                if part.kind() == NodeKind::Item
+                    && (tail.first().is_some_and(is_companion_setting)
+                        || !tail.iter().any(|part| part.kind() == NodeKind::Item))
+                {
+                    if let Some(name) = part.name() {
+                        let form = at.prefix(form_len);
+                        let target = MetadataAddress::parse_logical(&form.logical_path()).map_err(
+                            |error| ViewError::new(RefusalCode::NotFound, error.to_string()),
+                        )?;
+                        self.verify_registered_owner(&target, admitted)?;
+                        let data = self.form_data(&target, admitted)?;
+                        if admitted.revision != self.exact_revision()? {
+                            return Err(ViewError::new(
+                                RefusalCode::StaleCursor,
+                                "source revision changed during canonical address resolution",
+                            ));
+                        }
+                        let item = unica_forms::facts::find_form_item(&data.elements, name)
+                            .map_err(|_| {
+                                ViewError::new(
+                                    RefusalCode::Conflict,
+                                    format!("form element name {name:?} is ambiguous"),
+                                )
+                            })?;
+                        if let Some((item, _)) = item {
+                            let mut address =
+                                QualifiedAddress::parse(&format!("{form}.Item.{}", item.name))
+                                    .map_err(|error| {
+                                        ViewError::new(
+                                            RefusalCode::InvalidSource,
+                                            error.to_string(),
+                                        )
+                                    })?;
+                            address.segments.extend_from_slice(tail);
+                            return Ok(address);
+                        }
+                    }
+                }
+            }
+            return Ok(at.clone());
+        }
         if route.reader() != LogicalReader::Role {
             return Ok(at.clone());
         }
@@ -1207,12 +1260,10 @@ impl LogicalViewReadAuthority<'_> {
             }
         }
         for (kind, count) in self.template_body_branches(&child)? {
-            if count > 0 {
-                projected = projected.with_branch(BranchRef::new(
-                    format!("{}.{}", route.at(), kind.as_str()),
-                    count,
-                ));
-            }
+            projected = projected.with_branch(BranchRef::new(
+                format!("{}.{}", route.at(), kind.as_str()),
+                count,
+            ));
         }
         Ok(projected)
     }
@@ -1236,13 +1287,11 @@ impl LogicalViewReadAuthority<'_> {
                 let payload = self
                     .read
                     .mxl_payload(child, false, &mut || self.read_checkpoint())?;
-                vec![(
-                    NodeKind::Area,
-                    payload
-                        .get("areas")
-                        .and_then(Value::as_array)
-                        .map_or(0, Vec::len),
-                )]
+                payload
+                    .get("areas")
+                    .and_then(Value::as_array)
+                    .map(|areas| vec![(NodeKind::Area, areas.len())])
+                    .unwrap_or_default()
             }
             // Text, HTML, binary, add-in and appearance templates have no
             // addressable interior: addressing stops at the template.
@@ -1559,9 +1608,14 @@ fn common_module_properties(
             .borrowing(name)
             .map_err(|error| ViewError::detailed(RefusalDetail::SourceUnreadable, error.message))
     };
-    borrowing_property("ObjectBelonging")?;
-    let borrowed = source_kind == SourceSetKind::Extension
-        && borrowing_property("ExtendedConfigurationObject")?.is_some();
+    // У заимствованного общего модуля без привязки по UUID остаётся Adopted.
+    // Проверяем оба поля и при явном признаке, чтобы не пропустить повреждённый UUID.
+    let borrowing = unica_metadata::borrowing::MetaBorrowing {
+        object_belonging: borrowing_property("ObjectBelonging")?,
+        extends: borrowing_property("ExtendedConfigurationObject")?,
+        ..Default::default()
+    };
+    let borrowed = source_kind == SourceSetKind::Extension && borrowing.is_borrowed();
     // Платформа 8.3.27 принимает и выгружает заимствованный общий модуль без
     // любого из этих свойств и не переносит в него значения родителя.
     // Отсутствие у заимствованного модуля читается как неизвестное (`None`),
@@ -2158,6 +2212,7 @@ fn named_segment(address: &QualifiedAddress, kind: NodeKind) -> Option<&str> {
         .and_then(AddressSegment::name)
 }
 
+use crate::infrastructure::v13_read_projection::is_companion_setting;
 #[cfg(any(test, feature = "test-support"))]
 use crate::infrastructure::v13_read_projection::project_known_suffix;
 use crate::infrastructure::v13_read_projection::project_typed_payload;

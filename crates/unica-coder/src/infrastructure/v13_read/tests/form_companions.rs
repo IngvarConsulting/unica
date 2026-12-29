@@ -7,7 +7,7 @@ use unica_metadata::support_state::{ObjectSupportData, ObjectSupportState};
 use unica_workspace::test_support::tree_snapshot;
 
 const FORM: &str = "main:CommonForm.ОбщаяФорма";
-const PRODUCTS: &str = "main:CommonForm.ОбщаяФорма.Item.MainSection.Item.RowsPage.Item.Products";
+const PRODUCTS: &str = "main:CommonForm.ОбщаяФорма.Item.Products";
 const CATALOG: &str = include_str!("../../../../../../tests/fixtures/acceptance/form-context-menu-additions/src/Catalogs/Currencies/Forms/List/Ext/Form.xml");
 const DOCUMENT: &str = include_str!("../../../../../../tests/fixtures/acceptance/form-context-menu-additions/src/Documents/Order/Forms/Main/Ext/Form.xml");
 const COMMON: &str = include_str!("../../../../../../tests/fixtures/acceptance/form-context-menu-additions/src/CommonForms/ExtraSettings/Ext/Form.xml");
@@ -116,7 +116,9 @@ fn form_companions_preserve_every_menu_button_group_and_confirmed_command_addres
     let data = parse(DOCUMENT);
     let table = &data.elements[0].children[0].children[0];
     assert_eq!(table.name, "Products");
-    assert_eq!(table.children.len(), 1);
+    assert_eq!(table.children.len(), 2);
+    assert_eq!(table.children[0].name, "ProductsMenu");
+    assert_eq!(table.children[1].name, "Column");
     let typed = table.companions.as_ref().unwrap();
     let menu = &typed.items[0];
     assert_eq!(menu.name, "ProductsMenu");
@@ -183,11 +185,13 @@ fn form_companions_preserve_every_menu_button_group_and_confirmed_command_addres
     ]) {
         assert_button(&fixture, row, group_buttons, command);
     }
-    let ordinary = read(&fixture, &format!("{PRODUCTS}.Item"));
-    assert_eq!(ordinary["items"].as_array().unwrap().len(), 1);
     assert_eq!(
-        ordinary["items"][0]["at"],
-        format!("{PRODUCTS}.Item.Column")
+        read(&fixture, &format!("{FORM}.Item.ProductsMenu"))["props"]["parentAt"],
+        PRODUCTS
+    );
+    assert_eq!(
+        read(&fixture, &format!("{FORM}.Item.Column"))["props"]["parentAt"],
+        PRODUCTS
     );
     refused(&fixture, &format!("{PRODUCTS}.Item.ProductsMenu"));
     assert_eq!(tree_snapshot(&fixture.source), before);
@@ -261,7 +265,7 @@ fn form_companions_preserve_all_eleven_explicit_addition_sources_at_the_right_ow
         ),
         (
             DOCUMENT,
-            "MainSection.Item.RowsPage.Item.Products",
+            "Products",
             4,
             [
                 (
@@ -318,7 +322,7 @@ fn form_companions_preserve_all_eleven_explicit_addition_sources_at_the_right_ow
     ] {
         let fixture = install(xml);
         let data = parse(xml);
-        let table = if at.contains('.') {
+        let table = if at == "Products" {
             &data.elements[0].children[0].children[0]
         } else {
             &data.elements[0]
@@ -354,7 +358,12 @@ fn form_companions_preserve_all_eleven_explicit_addition_sources_at_the_right_ow
                 ],
             );
             let ordinary = read(&fixture, &format!("{FORM}.Item"));
-            assert_eq!(ordinary["items"].as_array().unwrap().len(), 1);
+            assert_eq!(ordinary["items"].as_array().unwrap().len(), 3);
+            assert_eq!(
+                ordinary["items"][1]["at"],
+                format!("{FORM}.Item.CurrenciesMenu")
+            );
+            assert_eq!(ordinary["items"][2]["at"], format!("{FORM}.Item.Column"));
             assert_eq!(
                 ordinary["items"][0]["at"],
                 format!("{FORM}.Item.Currencies")
@@ -395,6 +404,7 @@ fn form_companions_withhold_ambiguous_and_malformed_values_locally() {
         .as_str()
         .unwrap()
         .contains("VendorProperty"));
+    assert_eq!(split["limits"].as_array().unwrap().len(), 1);
     let group = read(&fixture, &format!("{menu}.SupplyGroup"));
     assert!(group["props"].get("EnableContentChange").is_none());
     assert_eq!(
@@ -415,8 +425,8 @@ fn form_companions_withhold_ambiguous_and_malformed_values_locally() {
         .unwrap()
         .contains("AdditionSource"));
     assert_eq!(
-        read(&fixture, &format!("{PRODUCTS}.Item"))["items"][0]["at"],
-        format!("{PRODUCTS}.Item.Column")
+        read(&fixture, &format!("{FORM}.Item.Column"))["props"]["parentAt"],
+        PRODUCTS
     );
     assert_eq!(
         read(&fixture, &format!("{FORM}.Attribute"))["items"][0]["at"],
@@ -439,17 +449,86 @@ fn form_companions_skip_vacant_menus_and_withhold_unproven_command_addresses() {
         &fixture,
         &format!("{FORM}.Item.Currencies.Setting.Companions.Item.CurrenciesMenu"),
     );
-    let xml = DOCUMENT.replace(
-        "<Command name=\"CopyRows\" id=\"1\"/>",
-        "<Command name=\"CopyRows\" id=\"1\"/><Command name=\"CopyRows\" id=\"80\"/>",
+    for duplicate in [
+        r#"<Command name="CopyRows" id="80"/>"#,
+        r#"<Command name="copyrows" id="80"/>"#,
+        r#"<vendor:Command xmlns:vendor="urn:future" name="CopyRows" id="80"/>"#,
+    ] {
+        let xml = DOCUMENT.replace("<Commands>", &format!("<Commands>{duplicate}"));
+        let fixture = install(&xml);
+        let button = read(
+            &fixture,
+            &format!("{PRODUCTS}.Setting.Companions.Item.ProductsMenu.Item.MenuCopyRows"),
+        );
+        assert_eq!(button["props"]["CommandName"], "Form.Command.CopyRows");
+        assert!(button["props"].get("commandAt").is_none());
+        assert_eq!(
+            button["limits"],
+            json!(["commandAt omitted: ambiguous form command CopyRows"])
+        );
+        let menu = format!("{PRODUCTS}.Setting.Companions.Item.ProductsMenu.Item");
+        let rows = read(&fixture, &menu);
+        assert_eq!(rows["items"][0], button);
+        assert_button(&fixture, &rows["items"][1], &menu, "PasteRows");
+    }
+}
+
+/// rule: INV.SOURCE.LOGICAL-BRANCH-COUNT
+#[test]
+fn form_companions_report_ambiguous_owners_without_blocking_unique_items() {
+    for xml in [
+        DOCUMENT.replace(
+            r#"<Table name="Products" id="2">"#,
+            r#"<Table name="Products" id="90"/><Table name="Products" id="2">"#,
+        ),
+        DOCUMENT.replace("</Table>", r#"</Table><Table name="Products" id="90"/>"#),
+        DOCUMENT.replacen(
+            "<ChildItems>",
+            r#"<ChildItems><Table name="products" id="90"/>"#,
+            1,
+        ),
+    ] {
+        let fixture = install(&xml);
+        let form = read(&fixture, FORM);
+        assert!(form["limits"].as_array().unwrap().iter().any(|limit| {
+            let message = limit.as_str().unwrap();
+            message.contains("ambiguous")
+                && message.to_lowercase().contains("products")
+                && message.contains("Companions")
+        }));
+        assert!(!form["branches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|branch| branch["at"] == format!("{FORM}.Item")));
+        for at in [
+            format!("{FORM}.Item"),
+            PRODUCTS.to_owned(),
+            format!("{PRODUCTS}.Setting.Companions.Item"),
+        ] {
+            let result = fixture.view_service().view(ViewRequest::new(&at).unwrap());
+            assert_eq!(refusal_codes(&result), ["conflict"]);
+        }
+        assert_eq!(
+            read(&fixture, &format!("{FORM}.Item.Column"))["props"]["parentAt"],
+            PRODUCTS
+        );
+    }
+    let xml = DOCUMENT.replacen(
+        "<ChildItems>",
+        r#"<ChildItems><UsualGroup name="RowsPage" id="90"/>"#,
+        1,
     );
     let fixture = install(&xml);
-    let button = read(
-        &fixture,
-        &format!("{PRODUCTS}.Setting.Companions.Item.ProductsMenu.Item.MenuCopyRows"),
+    let branch = companions(&fixture, PRODUCTS, 4);
+    assert_eq!(
+        read(&fixture, &branch)["items"][0]["at"],
+        format!("{branch}.ProductsMenu")
     );
-    assert_eq!(button["props"]["CommandName"], "Form.Command.CopyRows");
-    assert!(button["props"].get("commandAt").is_none());
+    assert_eq!(
+        read(&fixture, &branch.replace("Products", "products"))["at"],
+        branch
+    );
 }
 
 #[test]
@@ -492,8 +571,8 @@ fn form_companions_hide_unreadable_owner_contents_without_erasing_ordinary_nodes
         .unwrap()
         .contains("nil"));
     assert_eq!(
-        read(&fixture, &format!("{owner}.Item"))["items"][0]["at"],
-        format!("{owner}.Item.Column")
+        read(&fixture, &format!("{FORM}.Item.Column"))["props"]["parentAt"],
+        owner
     );
 
     let foreign = CATALOG
@@ -540,7 +619,7 @@ fn form_companions_do_not_use_unsupported_command_declarations_as_proof() {
         ),
     ] {
         let data = parse(&xml);
-        assert!(!data.companion_commands.contains(&"CopyRows".to_owned()));
+        assert!(!data.companion_commands.contains_key("copyrows"));
         let fixture = install(&xml);
         let button = read(&fixture, &detail);
         assert_eq!(button["props"]["CommandName"], "Form.Command.CopyRows");
@@ -562,8 +641,8 @@ fn form_companions_withhold_additions_in_mixed_and_repeated_child_items() {
     let scoped = companions(&fixture, &owner, 0);
     assert_eq!(read(&fixture, &scoped)["items"], json!([]));
     assert_eq!(
-        read(&fixture, &format!("{owner}.Item"))["items"][0]["at"],
-        format!("{owner}.Item.Column")
+        read(&fixture, &format!("{FORM}.Item.Column"))["props"]["parentAt"],
+        owner
     );
 
     let repeated = DOCUMENT.replacen(
@@ -579,7 +658,7 @@ fn form_companions_withhold_additions_in_mixed_and_repeated_child_items() {
         .unwrap()
         .contains("duplicate"));
     assert_eq!(
-        read(&fixture, &format!("{PRODUCTS}.Item"))["items"][0]["at"],
-        format!("{PRODUCTS}.Item.Column")
+        read(&fixture, &format!("{FORM}.Item.Column"))["props"]["parentAt"],
+        PRODUCTS
     );
 }

@@ -2732,7 +2732,7 @@ impl<R, C> WorkspaceActor<R, C> {
     ) -> Result<ApplyPublicationResult, ApplyPublicationError> {
         prepared
             .transaction
-            .validate_retained_for_apply_typed()
+            .validate_retained_for_preview_typed()
             .map_err(apply_validation_publication_error)?;
         #[cfg(any(test, feature = "test-support"))]
         run_apply_dry_run_after_confirmation_hook();

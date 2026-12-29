@@ -46,7 +46,14 @@ pub(super) fn project_role(
             );
         }
         let mut branches = Vec::new();
-        if !objects.is_empty() {
+        if !objects.is_empty()
+            || ["allowed", "denied"].iter().all(|key| {
+                payload
+                    .get(*key)
+                    .and_then(Value::as_array)
+                    .is_some_and(Vec::is_empty)
+            })
+        {
             branches.push(BranchRef::new(format!("{}.Right", address), objects.len()));
         }
         return Ok(NodeViewData::Node(
@@ -289,12 +296,7 @@ fn role_object_node(address: &QualifiedAddress, object: &RoleObject) -> NodeView
             ("objectKind".to_string(), json!(object.kind)),
         ]),
     )
-    .with_branches(
-        (restricted > 0)
-            .then(|| BranchRef::new(format!("{}.RLS", address), restricted))
-            .into_iter()
-            .collect(),
-    )
+    .with_branches(vec![BranchRef::new(format!("{address}.RLS"), restricted)])
 }
 
 fn restricted_rights(object: &RoleObject) -> BTreeMap<String, Value> {

@@ -5,6 +5,20 @@ its/
 .build/
 .worktrees/
 .session-temp/
+# Spec Kit хранит материалы тем локально. В Git остаются конституция и шаблоны Unica.
+/.agents/skills/speckit-*/
+/.specify/*
+!/.specify/memory/
+/.specify/memory/*
+!/.specify/memory/constitution.md
+!/.specify/templates/
+/.specify/templates/*
+!/.specify/templates/overrides/
+/.specify/templates/overrides/*
+!/.specify/templates/overrides/spec-template.md
+!/.specify/templates/overrides/plan-template.md
+!/.specify/templates/overrides/tasks-template.md
+/specs/
 target/
 dist/
 docs-local/

@@ -4,6 +4,12 @@
   "area": "Метаданные",
   "task": "Открыть реализацию по адресу коллекции и отдельного узла без изменения исходников.",
   "workspace": "tests/fixtures/acceptance/workspace-http-handler",
+  "journey": {
+    "client": "agent",
+    "request": "Где обрабатывается запрос GET к шаблону Metrics HTTP-сервиса ExternalAPI?",
+    "outcome": "Реализация ведёт к методу MetricsGet модуля ExternalAPI.",
+    "last": 2
+  },
   "wire": [
     {
       "tool": "unica.view",

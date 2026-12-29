@@ -120,6 +120,7 @@ pub(crate) struct MetadataPlanningReadAdapter<'a> {
     authority: &'a dyn unica_source_contract::proposal::ApplySourceAuthority,
     ordinary: unica_workspace::discovery::ProjectDiscoveryReader,
     observe_removal_scan: Option<&'a dyn Fn(usize, usize)>,
+    removal_candidates: Option<Vec<std::path::PathBuf>>,
 }
 impl<'a> MetadataPlanningReadAdapter<'a> {
     pub(crate) fn new(
@@ -131,7 +132,16 @@ impl<'a> MetadataPlanningReadAdapter<'a> {
                 &authority.workspace_context().cwd,
             ),
             observe_removal_scan: None,
+            removal_candidates: None,
         }
+    }
+
+    pub(crate) fn with_removal_candidates(
+        mut self,
+        candidates: Option<Vec<std::path::PathBuf>>,
+    ) -> Self {
+        self.removal_candidates = candidates;
+        self
     }
 
     pub(crate) fn with_removal_scan_observer(
@@ -144,6 +154,10 @@ impl<'a> MetadataPlanningReadAdapter<'a> {
 }
 impl unica_metadata_designer::planner::MetadataPlanningRead for MetadataPlanningReadAdapter<'_> {
     type Guard = ClosedPlatformXmlTarget;
+
+    fn removal_candidates(&self) -> Option<&[std::path::PathBuf]> {
+        self.removal_candidates.as_deref()
+    }
     fn fresh_uuid(&self) -> String {
         crate::infrastructure::source_ids::fresh_uuid()
     }

@@ -11,6 +11,16 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "names"
+        },
+        {
+          "pointer": "/data/matches/0/at",
+          "eq": "main:InformationRegister.АдминистративнаяИерархия"
+        }
       ]
     }
   ],

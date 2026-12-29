@@ -3,7 +3,9 @@
 use super::source_workspace::discover_project_source_admission;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
-use unica_analysis_services::backend::{BslDiagnosticExtension, BslDiagnosticModel};
+use unica_analysis_services::backend::{
+    BslDiagnosticExtension, BslDiagnosticExternal, BslDiagnosticModel,
+};
 use unica_source_contract::read::FileIdentity;
 use unica_source_contract::workspace::WorkspaceContext;
 use unica_source_contract::{ProjectSourceSet, SourceFormat, SourceSetKind, SourceSetState};
@@ -36,7 +38,7 @@ pub(crate) fn resolve(
             "the selected diagnostic root belongs to several sets",
         ));
     }
-    if selected_set.kind != SourceSetKind::Extension {
+    if selected_set.kind == SourceSetKind::Configuration {
         return Ok(None);
     }
     let mut sets = BTreeMap::new();
@@ -59,6 +61,12 @@ pub(crate) fn resolve(
         extensions: BTreeMap::new(),
         bases: BTreeMap::new(),
     };
+    if matches!(
+        selected_set.kind,
+        SourceSetKind::ExternalProcessor | SourceSetKind::ExternalReport
+    ) {
+        return graph.external_model(selected_set, checkpoint);
+    }
     graph.visit(selected_set)?;
     if graph.bases.is_empty() {
         let mut bases = map
@@ -107,6 +115,7 @@ pub(crate) fn resolve(
         configuration,
         configuration_identity,
         extensions,
+        external: None,
     }))
 }
 
@@ -121,7 +130,81 @@ struct DiagnosticGraph<'a> {
 }
 
 impl<'a> DiagnosticGraph<'a> {
+    fn external_model(
+        &self,
+        set: &ProjectSourceSet,
+        checkpoint: &mut dyn FnMut() -> Result<(), String>,
+    ) -> Result<Option<BslDiagnosticModel>, String> {
+        use unica_execution_contract::view_error::ViewError;
+        use unica_refusal::RefusalCode;
+
+        // Only a direct, explicit binding selects a base for EPF/ERF.
+        // The single-configuration default belongs to extensions.
+        let dependency = match self.declarations.get(set.name.as_str()).copied() {
+            Some(Some([name])) => name,
+            Some(None) => {
+                return Err(invalid_graph(
+                    "dependsOn must contain a sequence of source-set names",
+                ))
+            }
+            _ => return Ok(None),
+        };
+        let Some(base) = self
+            .sets
+            .get(dependency.as_str())
+            .filter(|base| base.kind == SourceSetKind::Configuration)
+        else {
+            return Ok(None);
+        };
+        if set.source_format != SourceFormat::PlatformXml
+            || set.source_state != SourceSetState::Supported
+        {
+            return Ok(None);
+        }
+        let directory = self.retained_root(set)?;
+        // The analyzer accepts exactly one external descriptor per root.
+        // Finish reading before deciding, including sidecars and late errors.
+        let inventory =
+            super::external_artifact_inventory::read_inventory(&directory, set.kind, &mut || {
+                checkpoint().map_err(|reason| ViewError::new(RefusalCode::Cancelled, reason))
+            })
+            .map_err(|error| error.to_string())?;
+        let mut entries = inventory.iter();
+        let (Some(owner), None) = (entries.next(), entries.next()) else {
+            return Ok(None);
+        };
+        if !unica_address::source_set_name::valid_source_set_name_spelling(owner.name()) {
+            return Err(invalid_graph(
+                "an external name cannot be passed to the analyzer",
+            ));
+        }
+        let (configuration, configuration_identity) = self.root(base)?;
+        if directory.identity() == configuration_identity {
+            return Err(invalid_graph(
+                "diagnostic roots must be physically distinct",
+            ));
+        }
+        Ok(Some(BslDiagnosticModel {
+            configuration,
+            configuration_identity,
+            extensions: Vec::new(),
+            external: Some(BslDiagnosticExternal {
+                name: owner.name().to_owned(),
+                root: directory.path().to_path_buf(),
+                identity: directory.identity(),
+            }),
+        }))
+    }
+
     fn root(&self, set: &ProjectSourceSet) -> Result<(PathBuf, FileIdentity), String> {
+        let directory = self.retained_root(set)?;
+        Ok((directory.path().to_path_buf(), directory.identity()))
+    }
+
+    fn retained_root(
+        &self,
+        set: &ProjectSourceSet,
+    ) -> Result<unica_source_contract::read::SourceDirectory, String> {
         let relative = closed_relative_path(&set.path)?;
         if set.source_state != SourceSetState::Supported
             || set.source_format != SourceFormat::PlatformXml
@@ -143,7 +226,7 @@ impl<'a> DiagnosticGraph<'a> {
                 "a required source root changed during admission",
             ));
         }
-        Ok((directory.path().to_path_buf(), expected))
+        Ok(directory)
     }
 
     fn visit(&mut self, set: &'a ProjectSourceSet) -> Result<(), String> {
@@ -269,6 +352,87 @@ mod tests {
   - {name: Independent, type: EXTENSION, path: independent}
 "#;
 
+    fn external(root: &Path, kind: &str, name: &str) {
+        fs::create_dir_all(root.join(name).join("Ext")).unwrap();
+        fs::write(root.join(format!("{name}.xml")),format!(
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><{kind}><Properties><Name>{name}</Name></Properties></{kind}></MetaDataObject>"#
+        )).unwrap();
+        fs::write(root.join(name).join("Ext/ObjectModule.bsl"), "").unwrap();
+    }
+
+    const EXTERNAL: &str = r#"
+  - {name: Main, type: CONFIGURATION, path: base}
+  - {name: Other, type: CONFIGURATION, path: other}
+  - {name: Tools, type: EXTERNAL_REPORTS, path: tools, dependsOn: [Main]}
+"#;
+
+    #[test]
+    fn bound_external_report_and_processor_follow_the_selected_base() {
+        for (kind, tag) in [
+            ("EXTERNAL_REPORTS", "ExternalReport"),
+            ("EXTERNAL_DATA_PROCESSORS", "ExternalDataProcessor"),
+        ] {
+            let entries = EXTERNAL.replace("EXTERNAL_REPORTS", kind);
+            let (_fixture, context) = workspace(&entries);
+            let root = context.workspace_root.join("tools");
+            external(&root, tag, "Поставки");
+            let model = || model_for(&context, &root).unwrap().expect("explicit base");
+            let before = model();
+            assert!(before.configuration.ends_with("base"));
+            assert!(before.extensions.is_empty());
+            let selected = before.external.as_ref().unwrap();
+            assert_eq!(selected.name, "Поставки");
+            assert!(selected.root.ends_with("tools"));
+            manifest(
+                &context.workspace_root,
+                &entries.replace("[Main]", "[Other]"),
+            );
+            assert!(model().configuration.ends_with("other"));
+            manifest(
+                &context.workspace_root,
+                &entries.replace(", dependsOn: [Main]", ""),
+            );
+            assert!(model_for(&context, &root).unwrap().is_none());
+            manifest(&context.workspace_root, &entries);
+            assert_eq!(before, model());
+        }
+    }
+
+    /// rule: INV.SOURCE.EXTERNAL-ARTIFACT-ROOTS
+    #[test]
+    fn external_graph_never_picks_the_first_artifact_or_a_default_base() {
+        let (_fixture, context) = workspace(EXTERNAL);
+        let root = context.workspace_root.join("tools");
+        external(&root, "ExternalReport", "Один");
+        let one_base = EXTERNAL.replace("  - {name: Other, type: CONFIGURATION, path: other}", "");
+        for edge in ["", ", dependsOn: []"] {
+            manifest(
+                &context.workspace_root,
+                &one_base.replace(", dependsOn: [Main]", edge),
+            );
+            assert!(model_for(&context, &root).unwrap().is_none());
+        }
+        manifest(&context.workspace_root, EXTERNAL);
+        external(&root, "ExternalReport", "Два");
+        assert!(model_for(&context, &root).unwrap().is_none());
+        fs::write(root.join("Последний.xml"), "broken").unwrap();
+        assert!(model_for(&context, &root).is_err());
+    }
+
+    #[test]
+    fn external_model_distinguishes_root_replacement_and_malformed_dependencies() {
+        let (_fixture, context) = workspace(EXTERNAL);
+        let root = context.workspace_root.join("tools");
+        external(&root, "ExternalReport", "Один");
+        let first = model_for(&context, &root).unwrap().unwrap();
+        fs::rename(&root, context.workspace_root.join("old-tools")).unwrap();
+        external(&root, "ExternalReport", "Один");
+        let second = model_for(&context, &root).unwrap().unwrap();
+        assert_ne!(first.external, second.external);
+        manifest(&context.workspace_root, &EXTERNAL.replace("[Main]", "Main"));
+        assert!(model_for(&context, &root).is_err());
+    }
+
     #[test]
     fn selected_extension_uses_its_transitive_dependencies_only() {
         let (_fixture, context) = workspace(GRAPH);
@@ -315,6 +479,7 @@ mod tests {
         manifest(&context.workspace_root, &changed);
         assert_ne!(model(), original);
         assert_eq!(model().extensions.len(), 1);
+        assert!(model().external.is_none());
     }
 
     #[test]

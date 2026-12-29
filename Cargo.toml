@@ -14,8 +14,8 @@ repository = "https://github.com/IngvarConsulting/unica"
 sentry = { version = "=0.49.6", default-features = false, features = ["panic", "backtrace"] }
 base64 = "0.22.1"
 # Keep these revisions aligned with the bundled analyzer in tools.lock.json.
-bsl-parser = { package = "parser", git = "https://github.com/itrous/bsl-analyzer", rev = "c6a79df039efbcc4465ed05539ff136fae9c31db" }
-bsl-syntax = { package = "syntax", git = "https://github.com/itrous/bsl-analyzer", rev = "c6a79df039efbcc4465ed05539ff136fae9c31db" }
+bsl-parser = { package = "parser", git = "https://github.com/itrous/bsl-analyzer", rev = "40f82ed6c16415f89833cc5a2b88c1295641feb0" }
+bsl-syntax = { package = "syntax", git = "https://github.com/itrous/bsl-analyzer", rev = "40f82ed6c16415f89833cc5a2b88c1295641feb0" }
 diffy = "0.5.0"
 fs2 = "0.4"
 jsonschema = { version = "0.30", default-features = false }
@@ -57,7 +57,7 @@ tempfile = "3"
 # по себе backend не выбирает — zip объявляет `flate2` как
 # `default-features = false`, — поэтому чистый Rust-backend включается явной
 # зависимостью `flate2` у крейта-потребителя.
-zip = { version = "2", default-features = false, features = ["deflate-flate2", "flate2"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
 regex = "1"
 # Готовый искатель подстроки, собранный один раз на образец: `str::match_indices`
 # строит искатель заново на каждый вызов. Уже в графе через regex/aho-corasick.

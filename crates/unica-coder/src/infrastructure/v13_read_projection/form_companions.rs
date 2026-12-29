@@ -16,7 +16,7 @@ const PROPERTIES: &[&str] = &[
     "HorizontalLocation",
 ];
 
-pub(super) fn is_route(segment: &AddressSegment) -> bool {
+pub(in crate::infrastructure) fn is_route(segment: &AddressSegment) -> bool {
     segment.kind() == NodeKind::Setting && segment.name() == Some(COMPANIONS)
 }
 
@@ -49,17 +49,23 @@ fn limits(data: &Value) -> Vec<String> {
         .collect()
 }
 
-fn command_at(form: &QualifiedAddress, commands: &Value, raw: &Value) -> Option<QualifiedAddress> {
+fn command_at(
+    form: &QualifiedAddress,
+    commands: &Value,
+    raw: &Value,
+    issues: &mut Vec<String>,
+) -> Option<QualifiedAddress> {
     let name = raw
         .as_str()?
         .trim_matches([' ', '\t', '\r', '\n'])
         .strip_prefix("Form.Command.")?;
-    if !commands
-        .as_array()?
-        .iter()
-        .any(|command| command.as_str() == Some(name))
-    {
-        return None;
+    match commands.get(name.to_lowercase())? {
+        Value::Null => {
+            issues.push(format!("commandAt omitted: ambiguous form command {name}"));
+            return None;
+        }
+        Value::String(exact) if exact == name => {}
+        _ => return None,
     }
     QualifiedAddress::parse(&format!("{form}.Command"))
         .ok()?
@@ -93,7 +99,7 @@ fn entry(
             place_prop(&mut props, &mut issues, address, key, value, false, key);
         }
     }
-    if let Some(at) = command_at(form, commands, &properties["CommandName"]) {
+    if let Some(at) = command_at(form, commands, &properties["CommandName"], &mut issues) {
         place_prop(
             &mut props,
             &mut issues,

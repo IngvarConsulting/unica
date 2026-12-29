@@ -6087,7 +6087,8 @@ impl ReceiptLedgerStore {
         };
         if !matches!(
             state,
-            ReceiptState::TaskPromisedUnbound(_)
+            ReceiptState::DirectTerminalUnacked(_)
+                | ReceiptState::TaskPromisedUnbound(_)
                 | ReceiptState::TaskPromisedActorBound(_)
                 | ReceiptState::TaskHandoffActorBound(_)
                 | ReceiptState::TaskReceiptOwnedActorBound(_)

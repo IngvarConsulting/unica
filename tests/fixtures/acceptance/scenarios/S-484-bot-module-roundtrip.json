@@ -4,6 +4,12 @@
   "area": "Адресация",
   "workspace": "tests/fixtures/acceptance/workspace-bot-module-roundtrip",
   "task": "Найти зарегистрированного бота по пути дескриптора, открыть его модуль и прочитать BSL. Проверить, что адрес модуля и путь выгрузки разрешаются друг в друга.",
+  "journey": {
+    "client": "agent",
+    "request": "Я меняю бота Notifications. Где лежит его модуль и какие экспортные процедуры в нём есть?",
+    "outcome": "В модуле Bots/Notifications/Ext/Module.bsl есть экспортная процедура Probe.",
+    "last": 6
+  },
   "wire": [
     {
       "tool": "unica.resolve",

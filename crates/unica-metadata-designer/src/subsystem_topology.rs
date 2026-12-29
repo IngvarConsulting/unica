@@ -57,7 +57,7 @@ impl From<io::Error> for SubsystemTopologyError {
 }
 
 pub fn read_registered_subsystem_topology(
-    mut reader: Box<dyn unica_source_contract::read::RetainedSourceRead>,
+    mut reader: Box<dyn unica_source_contract::read::RetainedSourceRead + '_>,
     mut checkpoint: impl FnMut() -> io::Result<()>,
 ) -> Result<SubsystemTopology, SubsystemTopologyError> {
     let configuration_path = PathBuf::from("Configuration.xml");
@@ -185,6 +185,42 @@ fn parse_subsystem_descriptor(
         content,
         children,
     })
+}
+
+/// Do not infer emptiness from a filtered list of recognized registrations.
+pub(crate) fn removal_blocker(
+    bytes: &[u8],
+    name: &str,
+) -> Result<Option<&'static str>, SubsystemTopologyError> {
+    let facts = parse_subsystem_descriptor(bytes, name, name)?;
+    if !facts.content.is_empty() {
+        return Ok(Some("Content"));
+    }
+    if !facts.children.is_empty() {
+        return Ok(Some("ChildObjects"));
+    }
+    let document = parse_document(bytes, name)?;
+    let subsystem = single_object(&document, "Subsystem", name)?;
+    let properties = single_child(subsystem, "Properties", name)?;
+    for (owner, field) in [(properties, "Content"), (subsystem, "ChildObjects")] {
+        let collection = single_child(owner, field, name)?;
+        if collection.attributes().len() != 0
+            || collection.children().any(|node| {
+                node.is_element()
+                    || (node.is_text()
+                        && !node
+                            .text()
+                            .unwrap_or_default()
+                            .trim_matches([' ', '\t', '\r', '\n'])
+                            .is_empty())
+            })
+        {
+            return Err(SubsystemTopologyError::new(format!(
+                "cannot verify empty {field} in Subsystem.{name}"
+            )));
+        }
+    }
+    Ok(None)
 }
 
 fn content_items(

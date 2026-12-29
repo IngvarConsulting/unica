@@ -348,22 +348,7 @@ fn check_branches(
         .collect()
 }
 
-enum FixtureBranch {
-    Present(usize),
-    AbsentInFixture,
-}
-
-impl FixtureBranch {
-    fn from_count(count: usize) -> Self {
-        if count == 0 {
-            Self::AbsentInFixture
-        } else {
-            Self::Present(count)
-        }
-    }
-}
-
-fn check_fixture_branches<const N: usize>(view: &Value, expected: [(&str, FixtureBranch); N]) {
+fn check_fixture_branches<const N: usize>(view: &Value, expected: [(&str, usize); N]) {
     let mut actual = BTreeMap::new();
     for branch in view["branches"].as_array().into_iter().flatten() {
         let at = branch["at"].as_str().unwrap();
@@ -375,10 +360,7 @@ fn check_fixture_branches<const N: usize>(view: &Value, expected: [(&str, Fixtur
     }
     let expected: BTreeMap<_, _> = expected
         .into_iter()
-        .filter_map(|(at, state)| match state {
-            FixtureBranch::Present(count) => Some((at, count as u64)),
-            FixtureBranch::AbsentInFixture => None,
-        })
+        .map(|(at, count)| (at, count as u64))
         .collect();
     assert_eq!(actual, expected, "published branches for {}", view["at"]);
 }
@@ -488,10 +470,7 @@ fn check_role_xml(
     assert!(restrictions.values().any(Vec::is_empty));
     assert!(restrictions.values().any(|rights| !rights.is_empty()));
     let (view, _) = read_view(runtime, &fixture.workspace, owner);
-    check_fixture_branches(
-        &view,
-        [(branch, FixtureBranch::Present(restrictions.len()))],
-    );
+    check_fixture_branches(&view, [(branch, restrictions.len())]);
     let objects = check_fixture_members(
         runtime,
         fixture,
@@ -502,7 +481,7 @@ fn check_role_xml(
     for (name, rights) in restrictions {
         let view = &objects[&name];
         let at = format!("{}.RLS", view["at"].as_str().unwrap());
-        check_fixture_branches(view, [(&at, FixtureBranch::from_count(rights.len()))]);
+        check_fixture_branches(view, [(&at, rights.len())]);
         if !rights.is_empty() {
             check_fixture_members(runtime, fixture, &at, rights);
             evidence.record(fixture, ORIGIN, &at);
@@ -545,9 +524,9 @@ fn check_xdto_xml(
     check_fixture_branches(
         &view,
         [
-            (&namespace_at, FixtureBranch::Present(1)),
-            (&types_at, FixtureBranch::Present(types.len())),
-            (&format!("{owner}.Property"), FixtureBranch::AbsentInFixture),
+            (&namespace_at, 1),
+            (&types_at, types.len()),
+            (&format!("{owner}.Property"), 0),
         ],
     );
     let (view, _) = read_view(runtime, &fixture.workspace, &namespace_at);
@@ -571,7 +550,12 @@ fn check_xdto_xml(
             .map(|node| node.attribute("name").unwrap())
             .collect();
         counts.insert(properties.len());
-        check_fixture_branches(view, [(&at, FixtureBranch::from_count(properties.len()))]);
+        if ty.has_tag_name((NS, "objectType")) {
+            check_fixture_branches(view, [(&at, properties.len())]);
+        } else {
+            assert!(properties.is_empty());
+            check_fixture_branches(view, []);
+        }
         if !properties.is_empty() {
             check_fixture_members(runtime, fixture, &at, properties);
             evidence.record(fixture, ORIGIN, &at);
@@ -606,7 +590,7 @@ fn check_mxl_xml(
         .collect();
     assert!(!names.is_empty());
     let (view, _) = read_view(runtime, &fixture.workspace, owner);
-    check_fixture_branches(&view, [(branch, FixtureBranch::Present(names.len()))]);
+    check_fixture_branches(&view, [(branch, names.len())]);
     check_fixture_members(runtime, fixture, branch, names);
     evidence.record(fixture, ORIGIN, branch);
 }
@@ -644,7 +628,7 @@ fn check_native_mxl_rows(
         BTreeSet::from(["Колонки", "Подвал", "Строка", "Угол", "Шапка"])
     );
     let (view, _) = read_view(runtime, &fixture.workspace, OWNER);
-    check_fixture_branches(&view, [(AREA_BRANCH, FixtureBranch::Present(areas.len()))]);
+    check_fixture_branches(&view, [(AREA_BRANCH, areas.len())]);
     let area_views = check_fixture_members(runtime, fixture, AREA_BRANCH, areas.keys().copied());
     evidence.record(fixture, ORIGIN, AREA_BRANCH);
 
@@ -672,8 +656,8 @@ fn check_native_mxl_rows(
         check_fixture_branches(
             &area_views[name],
             [
-                (&body_branch, FixtureBranch::Present(body_count)),
-                (&parameter_branch, FixtureBranch::Present(parameter_count)),
+                (&body_branch, body_count),
+                (&parameter_branch, parameter_count),
             ],
         );
         let (body_view, body_items) = read_view(runtime, &fixture.workspace, &body_branch);
@@ -929,9 +913,9 @@ fn check_native_subsystem_interface(
     check_fixture_branches(
         &subsystem,
         [
-            (&relation_at, FixtureBranch::Present(content_count)),
-            (&interface_at, FixtureBranch::Present(1)),
-            (&registered_subsystems_at, FixtureBranch::Present(1)),
+            (&relation_at, content_count),
+            (&interface_at, 1),
+            (&registered_subsystems_at, 1),
         ],
     );
     let (interface, _) = read_view(runtime, &fixture.workspace, &interface_at);
@@ -939,12 +923,9 @@ fn check_native_subsystem_interface(
     check_fixture_branches(
         &interface,
         [
-            (&command_at, FixtureBranch::Present(commands.len())),
-            (&group_at, FixtureBranch::Present(group_names.len())),
-            (
-                &subsystem_at,
-                FixtureBranch::Present(ordered_subsystems.len()),
-            ),
+            (&command_at, commands.len()),
+            (&group_at, group_names.len()),
+            (&subsystem_at, ordered_subsystems.len()),
         ],
     );
     let (subsystem_order, items) = read_view(runtime, &fixture.workspace, &subsystem_at);

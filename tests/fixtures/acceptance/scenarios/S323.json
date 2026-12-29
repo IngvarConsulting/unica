@@ -1,7 +1,7 @@
 {
   "id": "S323",
   "area": "XDTO и обмены",
-  "task": "Открыть операцию веб-сервиса из выгрузки Конфигуратора",
+  "task": "Какая процедура принимает пакет веб-сервиса «Обмен данными»? Выполняется ли она в транзакции?",
   "wire": [
     {
       "tool": "unica.view",
@@ -10,25 +10,63 @@
       },
       "expect": [
         "ok"
-      ]
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "main:WebService.ОбменДанными.Operation"
+        }
+      ],
+      "captures": {
+        "operations": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
     },
     {
       "tool": "unica.view",
       "args": {
-        "at": "main:WebService.ОбменДанными.Operation"
+        "at": "$capture.operations"
       },
       "expect": [
         "ok"
-      ]
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "main:WebService.ОбменДанными.Operation.ПринятьПакет"
+        }
+      ],
+      "captures": {
+        "receive": {
+          "pointer": "/data/items/1/at"
+        }
+      }
     },
     {
       "tool": "unica.view",
       "args": {
-        "at": "main:WebService.ОбменДанными.Operation.ПринятьПакет"
+        "at": "$capture.receive"
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/procedure",
+          "eq": "ПринятьПакет"
+        },
+        {
+          "pointer": "/data/props/transactioned",
+          "eq": true
+        }
       ]
     }
-  ]
+  ],
+  "journey": {
+    "client": "agent",
+    "request": "Какая процедура принимает пакет веб-сервиса «Обмен данными»? Выполняется ли она в транзакции?",
+    "outcome": "У операции ПринятьПакет задана одноимённая процедура и включена транзакция.",
+    "last": 3
+  }
 }

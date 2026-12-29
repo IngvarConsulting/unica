@@ -27,6 +27,8 @@ pub struct EventProjectionError {
 pub enum EventProjectionErrorKind {
     ProviderUnavailable,
     InvalidSource,
+    NotFound,
+    Conflict,
 }
 
 impl EventProjectionError {
@@ -44,12 +46,30 @@ impl EventProjectionError {
         }
     }
 
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self {
+            kind: EventProjectionErrorKind::NotFound,
+            message: message.into(),
+        }
+    }
+
+    pub fn conflict(message: impl Into<String>) -> Self {
+        Self {
+            kind: EventProjectionErrorKind::Conflict,
+            message: message.into(),
+        }
+    }
+
     pub const fn kind(&self) -> EventProjectionErrorKind {
         self.kind
     }
 
     pub const fn code(&self) -> RefusalCode {
-        RefusalCode::ProviderUnavailable
+        match self.kind {
+            EventProjectionErrorKind::Conflict => RefusalCode::Conflict,
+            EventProjectionErrorKind::NotFound => RefusalCode::NotFound,
+            _ => RefusalCode::ProviderUnavailable,
+        }
     }
 }
 
@@ -434,7 +454,15 @@ pub fn form_semantic_inputs(form_at: &str, evidence: &FormEventEvidence) -> Form
             .map(|event| form_event_binding(FormBindingOwner::Form, form_at, event))
             .collect(),
     };
-    collect_element_semantics(form_at, &evidence.elements, false, &mut inputs);
+    fn count(elements: &[FormInfoElement], counts: &mut std::collections::HashMap<String, usize>) {
+        for item in elements {
+            *counts.entry(item.name.to_lowercase()).or_default() += 1;
+            count(&item.children, counts);
+        }
+    }
+    let mut counts = std::collections::HashMap::new();
+    count(&evidence.elements, &mut counts);
+    collect_element_semantics(form_at, &evidence.elements, false, &counts, &mut inputs);
     for command in &evidence.commands {
         let at = format!("{form_at}.Command.{}", command.name);
         inputs
@@ -465,15 +493,19 @@ fn form_event_binding(
 }
 
 fn collect_element_semantics(
-    parent_at: &str,
+    form_at: &str,
     elements: &[FormInfoElement],
     parent_is_table: bool,
+    counts: &std::collections::HashMap<String, usize>,
     inputs: &mut FormSemanticInputs,
 ) {
     for element in elements {
-        let at = format!("{parent_at}.Item.{}", element.name);
+        let at = format!("{form_at}.Item.{}", element.name);
         let is_table = element.event_kind == Some(FormElementKind::Table);
-        if let Some(kind) = element.event_kind {
+        if let Some(kind) = element
+            .event_kind
+            .filter(|_| counts.get(&element.name.to_lowercase()) == Some(&1))
+        {
             // Командная панель таблицы — её часть, а не колонка.
             let owner = if parent_is_table && kind != FormElementKind::CommandBar {
                 FormBindingOwner::Column(kind)
@@ -501,7 +533,13 @@ fn collect_element_semantics(
                     .map(|event| form_event_binding(owner, &at, event)),
             );
         }
-        collect_element_semantics(&at, &element.children, is_table, inputs);
+        collect_element_semantics(
+            form_at,
+            &element.children,
+            is_table || (parent_is_table && element.tag == "[ColumnGroup]"),
+            counts,
+            inputs,
+        );
     }
 }
 

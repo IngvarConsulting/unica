@@ -26,7 +26,7 @@
 
 - Репозиторий: [itrous/bsl-analyzer](https://github.com/itrous/bsl-analyzer)
 - Автор: [BSL Analyzer Contributors](https://github.com/itrous/bsl-analyzer/graphs/contributors)
-- Закреплённая версия: `0.4.7`, commit `c6a79df039efbcc4465ed05539ff136fae9c31db`
+- Закреплённая версия: `0.4.8`, commit `40f82ed6c16415f89833cc5a2b88c1295641feb0`
 - Лицензия: [MIT](third-party/licenses/bsl-analyzer/LICENSE-MIT)
 - Дополнительные условия и происхождение: [NOTICE](third-party/licenses/bsl-analyzer/NOTICE)
 

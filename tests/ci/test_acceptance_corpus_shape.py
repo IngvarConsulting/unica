@@ -52,6 +52,40 @@ class AcceptanceCorpusShapeTests(unittest.TestCase):
             "the corpus differs from tests/fixtures/acceptance/scenario-manifest/",
         )
 
+    def test_client_journey_requires_navigation_and_a_verified_result(self):
+        storage = corpus_storage()
+        case = next(d for d in self.corpus["scenarios"] if d["id"] == "S001")
+        storage.validate_journey(case)
+        find, read = storage.journey_steps(case)
+        for broken in (
+            {**case, "profile": "delivery"},
+            {**case, "journey": {**case["journey"], "first": 0}},
+            {**case, "journey": {**case["journey"], "outcome": " "}},
+            {**case, "wire": [{**find, "expect": ["ok", "provider"]}, read]},
+            {**case, "wire": [find, {**read, "assertions": []}]},
+            {**case, "wire": [find, {**read, "args": {"at": "main:Catalog.Валюты"}}]},
+            {**case, "wire": [{**find, "captures": {"owner": {"pointer": "/data/format"}}}, read]},
+        ):
+            with self.assertRaises(storage.CorpusError):
+                storage.validate_journey(broken)
+
+    def test_client_write_requires_preview_token_publication_and_readback(self):
+        storage = corpus_storage()
+        case = next(d for d in self.corpus["scenarios"] if d["id"] == "S038")
+        storage.validate_journey(case)
+        steps = storage.journey_steps(case)
+        for i, step in enumerate(steps):
+            if step["tool"] == "unica.apply":
+                for key in ["args", "assertions"]:
+                    broken = steps.copy()
+                    broken[i] = {**step, key: {} if key == "args" else []}
+                    if key == "args" and "executionToken" not in step["args"]:
+                        continue
+                    with self.assertRaises(storage.CorpusError):
+                        storage.validate_journey({**case, "wire": broken})
+        with self.assertRaises(storage.CorpusError):
+            storage.validate_journey({**case, "journey": {**case["journey"], "last": len(steps) - 1}})
+
     def test_all_scenarios_have_an_executable_profile(self) -> None:
         source = {s["id"] for s in select_profile(self.corpus, "source")["scenarios"]}
         delivery = {s["id"] for s in select_profile(self.corpus, "delivery")["scenarios"]}

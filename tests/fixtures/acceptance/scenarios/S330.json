@@ -114,8 +114,28 @@
               "count": 1
             },
             {
+              "at": "cf:Report.F05Report.Template.NewSkeleton.DataSet",
+              "count": 0
+            },
+            {
+              "at": "cf:Report.F05Report.Template.NewSkeleton.CalculatedField",
+              "count": 0
+            },
+            {
+              "at": "cf:Report.F05Report.Template.NewSkeleton.Total",
+              "count": 0
+            },
+            {
+              "at": "cf:Report.F05Report.Template.NewSkeleton.Parameter",
+              "count": 0
+            },
+            {
               "at": "cf:Report.F05Report.Template.NewSkeleton.Setting",
               "count": 1
+            },
+            {
+              "at": "cf:Report.F05Report.Template.NewSkeleton.Item",
+              "count": 0
             }
           ]
         }

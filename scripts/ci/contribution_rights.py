@@ -7,8 +7,8 @@
 
 - `--pr` — ответ `GET /repos/{repo}/pulls/{number}`;
 - `--commits` — коммиты PR, по объекту JSON в строке;
-- `--base` — `CONTRIBUTORS.md` в общей базе PR и `main`; файла может не быть;
-- `--head` — `CONTRIBUTORS.md` в версии PR;
+- `--base` — `CONTRIBUTORS.md` до применения изменений PR;
+- `--head` — `CONTRIBUTORS.md` в результате слияния;
 - `--holder` — логин правообладателя.
 
 Каждая проблема — отдельная строка stdout. Код выхода 0 — проблем нет,

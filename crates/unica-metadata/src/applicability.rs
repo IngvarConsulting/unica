@@ -6,10 +6,28 @@ use unica_source_contract::context::OperationSite;
 use unica_source_contract::route::RouteClass;
 use unica_source_contract::SourceSetKind;
 
+/// These roots must have no incoming references, including compositions and code.
+pub fn requires_unreferenced_removal(kind: NodeKind) -> bool {
+    matches!(
+        kind,
+        NodeKind::CommonAttribute
+            | NodeKind::CommonCommand
+            | NodeKind::CommonPicture
+            | NodeKind::FunctionalOption
+            | NodeKind::FunctionalOptionsParameter
+            | NodeKind::Style
+            | NodeKind::StyleItem
+            | NodeKind::PaletteColor
+            | NodeKind::XdtoPackage
+            | NodeKind::Subsystem
+    )
+}
+
 /// Kinds with a descriptor, registration and supported removal in this source set.
 pub fn supports_object_remove(kind: NodeKind, source: SourceSetKind) -> bool {
     crate::MetadataKind::parse(kind.as_str()).is_ok()
         || kind == NodeKind::CommonTemplate
+        || (source == SourceSetKind::Configuration && requires_unreferenced_removal(kind))
         || (source == SourceSetKind::Configuration && tracks_removal_reference_ids(kind))
         || (source == SourceSetKind::Configuration
             && matches!(

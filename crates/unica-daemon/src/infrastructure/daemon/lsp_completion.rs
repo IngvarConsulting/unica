@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 use unica_address::address::QualifiedAddress;
 use unica_address::source_target::MetadataAddress;
 use unica_code_intelligence::completion::{
-    CompletionSources, ModuleOwner, ObjectMembers, PlatformCompletion, PlatformMember,
+    CompletionSources, FormRowField, FormTableRow, ModuleOwner, ObjectMembers, PlatformCompletion,
+    PlatformMember, XdtoType, XdtoTypeLookup,
 };
 use unica_execution_contract::view_error::ViewError;
 use unica_work_control::cancellation::CancellationToken;
@@ -88,14 +89,8 @@ impl PlatformContexts {
     }
 
     #[cfg(test)]
-    pub(super) fn ready_for_test(&self, root: PathBuf, members: Vec<PlatformMember>) {
-        lock(&self.loaded).insert(
-            root,
-            PlatformContext::Ready(Arc::new(PlatformCompletion {
-                globals: members,
-                catalog: None,
-            })),
-        );
+    pub(super) fn ready_for_test(&self, root: PathBuf, platform: PlatformCompletion) {
+        lock(&self.loaded).insert(root, PlatformContext::Ready(Arc::new(platform)));
     }
 
     #[cfg(test)]
@@ -115,9 +110,13 @@ use unica_metadata::subsystem_topology::{SubsystemCompletionMembership, Subsyste
 
 type DependencyDescriptor<'a> = dyn Fn(&str, &str) -> Result<Option<Vec<u8>>, ViewError> + 'a;
 
+type DependencyOwner<'a> =
+    dyn Fn(&str, &str) -> Result<Option<(ProviderReadAuthority, MetadataAddress)>, ViewError> + 'a;
+
 pub(super) struct DependencyModules<'a> {
     pub(super) text: &'a dyn Fn(&str) -> Result<Option<String>, ViewError>,
     pub(super) names: &'a dyn Fn(&str) -> Result<Vec<String>, ViewError>,
+    pub(super) owner: &'a DependencyOwner<'a>,
     pub(super) descriptor: &'a DependencyDescriptor<'a>,
     pub(super) api: &'a dyn Fn(&str, bool) -> Result<CompletionApiLookup, ViewError>,
 }
@@ -251,6 +250,39 @@ impl SessionSources<'_> {
         None
     }
 
+    /// The caller supplies the canonical spelling returned by metadata_names.
+    fn read_registered<T: Default>(
+        &self,
+        kind: &str,
+        name: &str,
+        read: impl FnOnce(&ProviderReadAuthority, &MetadataAddress) -> Result<T, ViewError>,
+    ) -> T {
+        let result = (|| {
+            if let Some(index) = self.registrations() {
+                if index.contains(kind, name, &|| self.checkpoint())? {
+                    let target = MetadataAddress::parse_logical(&format!("{kind}.{name}"))
+                        .map_err(|e| {
+                            ViewError::detailed(
+                                unica_refusal::RefusalDetail::SourceUnreadable,
+                                e.to_string(),
+                            )
+                        })?;
+                    return read(&self.descriptors, &target);
+                }
+            } else if !self.is_external {
+                return Ok(T::default());
+            }
+            match (self.dependencies.owner)(kind, name)? {
+                Some((source, target)) => read(&source, &target),
+                None => Ok(T::default()),
+            }
+        })();
+        result.unwrap_or_else(|_| {
+            self.missed.set(true);
+            T::default()
+        })
+    }
+
     fn registrations(&self) -> Option<&Arc<RegistrationIndex>> {
         if self.is_external {
             return None;
@@ -319,6 +351,52 @@ impl CompletionSources for SessionSources<'_> {
         names
     }
 
+    fn predefined_names(&self, kind: &str, name: &str) -> Vec<String> {
+        self.read_registered(kind, name, |source, owner| {
+            source.completion_predefined_names(owner, &mut || self.checkpoint())
+        })
+    }
+
+    fn common_attribute_names(&self, kind: &str, name: &str) -> Vec<String> {
+        // The caller has already resolved this owner before requesting its fields.
+        let Ok(target) = MetadataAddress::parse_logical(&format!("{kind}.{name}")) else {
+            return Vec::new();
+        };
+        let mut included = Vec::new();
+        for attribute in self.metadata_names("CommonAttribute") {
+            if self.checkpoint().is_err() {
+                self.missed.set(true);
+                break;
+            }
+            if self.read_registered("CommonAttribute", &attribute, |source, registered| {
+                let descriptor = source.metadata_descriptor(registered)?;
+                crate::infrastructure::family_codecs::metadata_read_codec()
+                    .common_attribute_applies(&descriptor, registered, &target)
+                    .map_err(|message| {
+                        ViewError::detailed(unica_refusal::RefusalDetail::SourceUnreadable, message)
+                    })
+            }) {
+                included.push(attribute);
+            }
+        }
+        included
+    }
+
+    fn manager_module_text(&self, kind: &str, name: &str) -> Option<String> {
+        let address =
+            QualifiedAddress::parse(&format!("{}:{kind}.{name}.Module.Manager", self.source_set))
+                .ok()?;
+        match self.view.editor_module_text(&address) {
+            Ok(text) => Some(text),
+            Err(error) => {
+                if error.code() != unica_refusal::RefusalCode::NotFound {
+                    self.missed.set(true);
+                }
+                None
+            }
+        }
+    }
+
     fn common_module_text(&self, name: &str) -> Option<String> {
         let module =
             QualifiedAddress::parse(&format!("{}:CommonModule.{name}", self.source_set)).ok()?;
@@ -333,6 +411,29 @@ impl CompletionSources for SessionSources<'_> {
         text.ok().flatten()
     }
 
+    fn caller_manager_owner(&self) -> Option<ModuleOwner> {
+        if self.caller_role()? != unica_address::module_routes::ModuleRole::Manager {
+            return None;
+        }
+        let address = QualifiedAddress::parse(self.module).ok()?;
+        let owner = address.segments().first()?;
+        Some(ModuleOwner {
+            kind: owner.kind().as_str().to_owned(),
+            name: owner.name()?.to_owned(),
+            form: false,
+        })
+    }
+
+    fn caller_role(&self) -> Option<unica_address::module_routes::ModuleRole> {
+        let at = QualifiedAddress::parse(self.module).ok()?;
+        Some(unica_address::module_routes::module_route(&at)?.role())
+    }
+
+    fn caller_owner_kind(&self) -> Option<unica_address::address::NodeKind> {
+        let at = QualifiedAddress::parse(self.module).ok()?;
+        Some(unica_address::module_routes::module_route(&at)?.owner_kind())
+    }
+
     fn common_module_api(&self, name: &str) -> Option<CommonModuleApi> {
         let reader = self
             .descriptors
@@ -345,6 +446,7 @@ impl CompletionSources for SessionSources<'_> {
                 .methods
                 .iter()
                 .map(|method| ExportedMethod {
+                    compilation: method.compilation,
                     name: method.name.clone(),
                     signature: method.signature.clone(),
                     area: method.area,
@@ -356,8 +458,9 @@ impl CompletionSources for SessionSources<'_> {
     fn common_module_recommendations(
         &self,
         names: &[String],
+        scope_size: usize,
     ) -> Vec<Option<CompletionRecommendation>> {
-        let Ok(reader) = self
+        let Ok(mut reader) = self
             .descriptors
             .completion_module_api_reader(&|| self.checkpoint())
         else {
@@ -376,7 +479,15 @@ impl CompletionSources for SessionSources<'_> {
         // on-reach: Подтверждённые сводки используются, остальные греются в фоне.
         // issue: #2236
         const INLINE_MODULE_APIS: usize = 32;
-        let cached_only = names.len() > INLINE_MODULE_APIS;
+        let cached_only = scope_size > INLINE_MODULE_APIS;
+        if names.len() > INLINE_MODULE_APIS
+            && reader
+                .prepare_registration_batch(&|| self.checkpoint())
+                .is_err()
+        {
+            self.missed.set(true);
+            return vec![None; names.len()];
+        }
         names
             .iter()
             .map(|name| {
@@ -388,6 +499,128 @@ impl CompletionSources for SessionSources<'_> {
                 module_recommendation(boundary, &api.areas)
             })
             .collect()
+    }
+
+    fn form_table_row(&self, table: &str) -> Option<FormTableRow> {
+        use unica_coder::infrastructure::v13_read::FormRowSource;
+        if !self.module.ends_with(".Module.Form") {
+            return None;
+        }
+        let module = QualifiedAddress::parse(self.module).ok()?;
+        let read = || -> Result<Option<FormTableRow>, ViewError> {
+            let Some(source) = self.view.completion_row_source(&module, table)? else {
+                return Ok(None);
+            };
+            let type_name = match &source {
+                FormRowSource::DynamicList(_) => "FormDataStructure",
+                FormRowSource::Tree(_) => "FormDataTreeItem",
+                FormRowSource::Collection(_)
+                | FormRowSource::RecordSet(_)
+                | FormRowSource::TabularSection { .. } => "FormDataCollectionItem",
+            };
+            let fields = match source {
+                FormRowSource::Tree(fields) | FormRowSource::Collection(fields) => fields
+                    .into_iter()
+                    .map(|(name, type_name)| FormRowField {
+                        name,
+                        alias: None,
+                        type_name,
+                    })
+                    .collect(),
+                FormRowSource::TabularSection { owner, name } => {
+                    let Some((kind, object)) = owner.as_str().split_once('.') else {
+                        return Ok(None);
+                    };
+                    let Some(members) = self.object_members(kind, object) else {
+                        return Ok(None);
+                    };
+                    let mut matching = members
+                        .tabular_sections
+                        .into_iter()
+                        .filter(|(section, _)| section.to_lowercase() == name.to_lowercase());
+                    let Some((section, fields)) = matching.next() else {
+                        return Ok(None);
+                    };
+                    if matching.next().is_some() {
+                        return Ok(None);
+                    }
+                    fields
+                        .into_iter()
+                        .map(|name| {
+                            let type_name = members
+                                .tabular_column_types
+                                .get(&(section.clone(), name.clone()))
+                                .cloned();
+                            FormRowField {
+                                name,
+                                alias: None,
+                                type_name,
+                            }
+                        })
+                        .collect()
+                }
+                FormRowSource::DynamicList(target) | FormRowSource::RecordSet(target) => {
+                    let Some((kind, name)) = target.as_str().split_once('.') else {
+                        return Ok(None);
+                    };
+                    let Some(index) = self.registrations() else {
+                        return Ok(None);
+                    };
+                    let descriptor = if index.contains(kind, name, &|| self.checkpoint())? {
+                        self.descriptors.metadata_descriptor(&target)?
+                    } else if let Some(bytes) = (self.dependencies.descriptor)(kind, name)? {
+                        bytes
+                    } else {
+                        return Ok(None);
+                    };
+                    crate::infrastructure::family_codecs::metadata_read_codec()
+                        .dynamic_list_fields(&descriptor, &target)
+                        .map_err(|message| {
+                            ViewError::detailed(
+                                unica_refusal::RefusalDetail::SourceUnreadable,
+                                message,
+                            )
+                        })?
+                        .into_iter()
+                        .map(|field| FormRowField {
+                            name: field.name,
+                            alias: field.alias,
+                            type_name: field.type_name,
+                        })
+                        .collect()
+                }
+            };
+            Ok(Some(FormTableRow { type_name, fields }))
+        };
+        read().unwrap_or_else(|_| {
+            self.missed.set(true);
+            None
+        })
+    }
+
+    fn xdto_type(&self, lookup: XdtoTypeLookup<'_>) -> Option<XdtoType> {
+        let names = self.metadata_names("XDTOPackage");
+        let (package, namespace, local) = match lookup {
+            XdtoTypeLookup::Expanded(key) => {
+                (None, Some(key.namespace.as_str()), key.local.as_str())
+            }
+            XdtoTypeLookup::Package { package, local } => (Some(package), None, local),
+        };
+        let mut matching = names
+            .iter()
+            .filter(|name| {
+                package.is_none_or(|package| {
+                    name.eq_ignore_ascii_case(package)
+                        || name.to_lowercase() == package.to_lowercase()
+                })
+            })
+            .filter_map(|name| {
+                self.read_registered("XDTOPackage", name, |source, target| {
+                    source.xdto_completion_type(target, namespace, local, &mut || self.checkpoint())
+                })
+            });
+        let ty = matching.next()?;
+        matching.next().is_none().then_some(ty)
     }
 
     fn object_members(&self, kind: &str, name: &str) -> Option<ObjectMembers> {
@@ -417,6 +650,69 @@ impl CompletionSources for SessionSources<'_> {
         members
     }
 
+    fn caller_common_module(&self) -> Option<String> {
+        caller_common_module_name(self.module)
+    }
+
+    fn common_module_properties(
+        &self,
+        name: &str,
+    ) -> Option<unica_bsl::projection::CommonModuleProperties> {
+        let descriptor = (|| {
+            let checkpoint = || self.checkpoint();
+            if !self.is_external {
+                let Some(index) = self.registrations() else {
+                    return Ok(None);
+                };
+                let declared = if index.contains("CommonModule", name, &checkpoint)? {
+                    Some(name.to_owned())
+                } else {
+                    let wanted = name.to_lowercase();
+                    index
+                        .names_for_kind("CommonModule", &checkpoint)?
+                        .into_iter()
+                        .find(|declared| declared.to_lowercase() == wanted)
+                };
+                if let Some(declared) = declared {
+                    let target =
+                        MetadataAddress::parse_logical(&format!("CommonModule.{declared}"))
+                            .map_err(|e| {
+                                ViewError::detailed(
+                                    unica_refusal::RefusalDetail::SourceUnreadable,
+                                    e.to_string(),
+                                )
+                            })?;
+                    return self.descriptors.metadata_descriptor(&target).map(Some);
+                }
+            }
+            (self.dependencies.descriptor)("CommonModule", name)
+        })();
+        match descriptor {
+            Ok(Some(bytes)) => read_common_module_flags(name, &bytes, &self.missed),
+            Ok(None) => None,
+            Err(_) => {
+                self.missed.set(true);
+                None
+            }
+        }
+    }
+    fn form_attributes(&self) -> Option<unica_code_intelligence::completion::FormAttributes> {
+        if !self.module.ends_with(".Module.Form") {
+            return None;
+        }
+        let module = QualifiedAddress::parse(self.module).ok()?;
+        let form = module.prefix(module.segments().len() - 1);
+        match self.view.completion_form_attributes(&module) {
+            Ok(attributes) => Some(unica_code_intelligence::completion::FormAttributes {
+                owner: form.logical_path(),
+                attributes,
+            }),
+            Err(_) => {
+                self.missed.set(true);
+                None
+            }
+        }
+    }
     fn module_owner(&self) -> Option<ModuleOwner> {
         module_owner(self.module)
     }
@@ -426,6 +722,69 @@ impl CompletionSources for SessionSources<'_> {
     }
 }
 
+fn caller_common_module_name(module: &str) -> Option<String> {
+    let address = QualifiedAddress::parse(module).ok()?;
+    let [owner] = address.segments() else {
+        return None;
+    };
+    if owner.kind().as_str() != "CommonModule" {
+        return None;
+    }
+    owner.name().map(str::to_owned)
+}
+
+fn read_common_module_flags(
+    name: &str,
+    bytes: &[u8],
+    missed: &Cell<bool>,
+) -> Option<unica_bsl::projection::CommonModuleProperties> {
+    use unica_metadata::MetaInfoPropertyValue;
+    let read = || {
+        let owner =
+            unica_source_designer::owner::prove_already_read_metadata_owner(Path::new(name), bytes)
+                .ok()?;
+        if owner.artifact_kind() != "CommonModule"
+            || owner.artifact_name()?.to_lowercase() != name.to_lowercase()
+        {
+            return None;
+        }
+        let text = std::str::from_utf8(bytes).ok()?;
+        let source = crate::infrastructure::family_codecs::metadata_read_codec()
+            .common_module_properties(text)
+            .ok()?;
+        let boolean = |key| match source.info(key) {
+            Ok(Some(MetaInfoPropertyValue::Boolean(value))) => Some(value),
+            Ok(None) => None,
+            _ => {
+                missed.set(true);
+                None
+            }
+        };
+        let return_values_reuse = match source.info("ReturnValuesReuse") {
+            Ok(Some(MetaInfoPropertyValue::String(value))) => Some(value),
+            Ok(None) => None,
+            _ => {
+                missed.set(true);
+                None
+            }
+        };
+        Some(unica_bsl::projection::CommonModuleProperties {
+            global: boolean("Global"),
+            client_managed_application: boolean("ClientManagedApplication"),
+            server: boolean("Server"),
+            external_connection: boolean("ExternalConnection"),
+            client_ordinary_application: boolean("ClientOrdinaryApplication"),
+            server_call: boolean("ServerCall"),
+            privileged: boolean("Privileged"),
+            return_values_reuse,
+        })
+    };
+    let flags = read();
+    if flags.is_none() {
+        missed.set(true);
+    }
+    flags
+}
 /// The object whose object module or form module `module` is: the object
 /// module and the forms of an object reach its members.
 pub(super) fn module_owner(module: &str) -> Option<ModuleOwner> {
@@ -449,6 +808,8 @@ pub(super) fn object_members(descriptor: &[u8]) -> Option<ObjectMembers> {
         .object_member_names(descriptor)
         .ok()?;
     Some(ObjectMembers {
+        attribute_types: names.attribute_types,
+        tabular_column_types: names.tabular_column_types,
         attributes: names.attributes,
         tabular_sections: names.tabular_sections,
     })

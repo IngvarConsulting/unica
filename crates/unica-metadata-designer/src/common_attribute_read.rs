@@ -120,12 +120,123 @@ pub fn enrich_common_attribute(bytes: &[u8], payload: &mut Value) -> Result<(), 
     Ok(())
 }
 
+pub(crate) fn owner_properties<'a, 'xml>(
+    doc: &'a Document<'xml>,
+    expected: &unica_address::source_target::MetadataAddress,
+) -> Result<Node<'a, 'xml>, String> {
+    use crate::validation::{
+        exact_child_name, exact_metadata_artifact, optional_mdclasses_child, MetadataAdmission,
+    };
+    let object = exact_metadata_artifact(doc, MetadataAdmission::Read)?;
+    let kind = object.tag_name().name();
+    let props =
+        optional_mdclasses_child(object, "Properties", kind)?.ok_or("missing Properties")?;
+    let name = exact_child_name(props, kind)?;
+    if format!("{kind}.{name}") != expected.as_str() {
+        return Err("metadata descriptor identity differs from registration".into());
+    }
+    Ok(props)
+}
+
+pub(crate) fn applies(
+    descriptor: &[u8],
+    attribute: &unica_address::source_target::MetadataAddress,
+    owner: &unica_address::source_target::MetadataAddress,
+) -> Result<bool, String> {
+    use crate::validation::optional_mdclasses_child;
+    const XR: &str = "http://v8.1c.ru/8.3/xcf/readable";
+    let (_, doc) = unica_xml_format::read::parse_metadata_image(descriptor)?;
+    let props = owner_properties(&doc, attribute)?;
+    let mut matched = None;
+    if let Some(content) = optional_mdclasses_child(props, "Content", "CommonAttribute")? {
+        if content.attributes().len() != 0 || !direct_text_content(content).trim().is_empty() {
+            return Err("malformed CommonAttribute Content".into());
+        }
+        for item in content.children().filter(Node::is_element) {
+            if !item.has_tag_name((XR, "Item")) {
+                return Err("malformed CommonAttribute Content item".into());
+            }
+            let value = |tag: &str| -> Result<String, String> {
+                let mut nodes = item
+                    .children()
+                    .filter(|c| c.is_element() && c.tag_name().name() == tag);
+                let node = nodes
+                    .next()
+                    .ok_or_else(|| format!("Content item lacks {tag}"))?;
+                if nodes.next().is_some()
+                    || !node.has_tag_name((XR, tag))
+                    || node.attributes().len() != 0
+                    || node.children().any(|c| c.is_element())
+                {
+                    return Err(format!("malformed CommonAttribute Content {tag}"));
+                }
+                Ok(direct_text_content(node))
+            };
+            let address =
+                unica_address::source_target::MetadataAddress::parse_logical(&value("Metadata")?)
+                    .map_err(|e| e.to_string())?;
+            if address.as_str().to_lowercase() == owner.as_str().to_lowercase()
+                && matched.replace(value("Use")?).is_some()
+            {
+                return Err("duplicate CommonAttribute Content owner".into());
+            }
+        }
+    }
+    match matched.as_deref() {
+        Some("Use") => Ok(true),
+        Some("DontUse") => Ok(false),
+        Some("Auto") | None => {
+            let Some(auto) = optional_mdclasses_child(props, "AutoUse", "CommonAttribute")? else {
+                return Err("missing CommonAttribute AutoUse".into());
+            };
+            if auto.attributes().len() != 0 || auto.children().any(|child| child.is_element()) {
+                return Err("malformed CommonAttribute AutoUse".into());
+            }
+            match direct_text_content(auto).as_str() {
+                "Use" => Ok(true),
+                "DontUse" => Ok(false),
+                _ => Err("unknown CommonAttribute AutoUse".into()),
+            }
+        }
+        _ => Err("unknown CommonAttribute Content Use".into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn descriptor(properties: &str) -> String {
         format!("<MetaDataObject xmlns=\"{MD}\"><CommonAttribute><Properties><Name>Probe</Name>{properties}</Properties></CommonAttribute></MetaDataObject>")
+    }
+
+    #[test]
+    fn explicit_common_attribute_use_precedes_the_default_for_its_owner() {
+        use unica_address::source_target::MetadataAddress;
+        let attr = MetadataAddress::parse_logical("CommonAttribute.Probe").unwrap();
+        let owner = MetadataAddress::parse_logical("Catalog.Prices").unwrap();
+        let item = |name: &str, mode: &str| {
+            format!("<x:Item><x:Metadata>Catalog.{name}</x:Metadata><x:Use>{mode}</x:Use><x:ConditionalSeparation/></x:Item>")
+        };
+        for (mode, entries, expected) in [
+            ("Use", item("Prices", "DontUse"), Ok(false)),
+            ("DontUse", item("prices", "Use"), Ok(true)),
+            ("Use", item("Prices", "Auto"), Ok(true)),
+            ("DontUse", item("Other", "Use"), Ok(false)),
+            (
+                "Use",
+                item("Prices", "Use") + &item("Prices", "DontUse"),
+                Err(()),
+            ),
+            ("Use", "<Item/>".into(), Err(())),
+        ] {
+            let xml = descriptor(&format!("<AutoUse>{mode}</AutoUse><Content xmlns:x=\"http://v8.1c.ru/8.3/xcf/readable\">{entries}</Content>"));
+            assert_eq!(
+                applies(xml.as_bytes(), &attr, &owner).map_err(|_| ()),
+                expected,
+                "{xml}"
+            );
+        }
     }
 
     #[test]

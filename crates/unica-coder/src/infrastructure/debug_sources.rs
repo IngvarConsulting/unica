@@ -613,7 +613,7 @@ fn descriptor(root: &SourceDirectory, path: &Path) -> Result<String> {
 // problem: неизвестно
 // on-reach: Workspace отказывает в чтении дескриптора, attach возвращает ошибку.
 // issue: #1119
-const MAX_DESCRIPTOR_BYTES: usize = 16 * 1024 * 1024;
+pub(super) const MAX_DESCRIPTOR_BYTES: usize = 16 * 1024 * 1024;
 
 fn read_descriptor_file(file: &mut ReadFile) -> Result<String> {
     let mut contents = Vec::new();

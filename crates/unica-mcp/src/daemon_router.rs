@@ -452,6 +452,7 @@ fn submit_and_settle(
         response_budget_ms,
     )
     .map_err(|message| ErrorData::invalid_params(message, None))?;
+    let invocation = invocation.with_control_budget(budget);
     let receipt_key = receipt_key_for(&invocation, client)?;
     let endpoint = peer.control_endpoint();
     let control_key = receipt_key.clone();

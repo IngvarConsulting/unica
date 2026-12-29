@@ -73,7 +73,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ACTOR: ${{ github.triggering_actor }}
         run: python scripts/ci/release-rc.py admit --actor "$ACTOR" --ref "$GITHUB_REF"
-      - uses: ./.github/actions/rust-toolchain
+      - uses: ./.github/actions/rust-toolchain # zizmor: ignore[self-repository] действие из checkout main, как и rust-toolchain.toml
       - id: publish
         env:
           GH_TOKEN: ${{ github.token }}

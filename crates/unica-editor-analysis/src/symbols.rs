@@ -29,6 +29,9 @@ pub struct LspSymbolRequest<'a> {
     pub module: &'a crate::ModuleDocument,
     /// Открытый буфер сессии; `None` — модуль читается сохранённым.
     pub buffer: Option<&'a str>,
+    /// Открытые тексты остальных модулей пространства при поиске ссылок.
+    pub buffers: &'a [(String, String)],
+    pub include_declaration: bool,
     pub position: SymbolPosition,
     pub operation: LspSymbolOperation,
 }

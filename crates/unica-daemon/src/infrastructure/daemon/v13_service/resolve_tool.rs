@@ -70,6 +70,23 @@ impl CanonicalV13ReadService {
                     self.locate_path(invocation, layout, deadline, &path, cancellation)
                 }) {
                     Ok(Ok(source)) => resolve_result(source.source),
+                    Ok(Err(refusal))
+                        if refusal
+                            .diagnostics
+                            .first()
+                            .is_some_and(|detail| detail["code"] == "not_found") =>
+                    {
+                        self.resolve_candidate(invocation, &path)
+                            .unwrap_or(*refusal)
+                    }
+                    Err(refusal)
+                        if invocation
+                            .layout_sources()
+                            .is_ok_and(|sources| sources.is_empty()) =>
+                    {
+                        self.resolve_candidate(invocation, &path)
+                            .unwrap_or(*refusal)
+                    }
                     Ok(Err(refusal)) | Err(refusal) => *refusal,
                 }
             }

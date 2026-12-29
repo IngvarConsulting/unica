@@ -12,12 +12,21 @@ use unica_bsl_types::doc_comment;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct DocTypes {
     pub(crate) params: Vec<(String, Vec<String>)>,
+    pub(crate) parameter_descriptions: Vec<(String, String)>,
     pub(crate) returns: Vec<String>,
 }
 
 pub(crate) fn doc_types(doc: &str) -> DocTypes {
     let parsed = doc_comment::parse(doc);
     DocTypes {
+        parameter_descriptions: parsed
+            .parameters
+            .parsed()
+            .into_iter()
+            .flatten()
+            .filter(|parameter| !parameter.description.is_empty())
+            .map(|parameter| (parameter.name.clone(), parameter.description.clone()))
+            .collect(),
         // An entry that names a parameter without a type contributes no
         // type: an undocumented type is not an invented one.
         params: parsed

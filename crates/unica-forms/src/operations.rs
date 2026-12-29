@@ -104,8 +104,11 @@ impl FormOperation {
 
     pub fn admits_form_item(self, role: Option<FormItemRole>) -> bool {
         match self {
-            Self::ItemAdd => role != Some(FormItemRole::Leaf),
-            Self::ItemRemove | Self::ItemMove => role != Some(FormItemRole::AutoCommandBar),
+            Self::ItemAdd => !matches!(role, Some(FormItemRole::Leaf | FormItemRole::ContextMenu)),
+            Self::ItemRemove | Self::ItemMove => !matches!(
+                role,
+                Some(FormItemRole::AutoCommandBar | FormItemRole::ContextMenu)
+            ),
             Self::Add
             | Self::Set
             | Self::Remove

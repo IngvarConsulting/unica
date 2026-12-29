@@ -58,6 +58,8 @@ pub enum PropertiesSite {
     CatalogOwner,
     DocumentNumerator,
     FunctionalOption,
+    FunctionalOptionsParameter,
+    Sequence,
     CommonCommand,
     Role,
     WSReference,
@@ -236,6 +238,8 @@ macro_rules! descriptor_properties {
                     PropertiesSite::DocumentNumerator => self == Self::Comment,
                     PropertiesSite::CommentOnly(_) | PropertiesSite::Language | PropertiesSite::CommonCommand => self == Self::Comment,
                     PropertiesSite::FunctionalOption => matches!(self, Self::Location | Self::PrivilegedGetMode | Self::Comment),
+                    PropertiesSite::FunctionalOptionsParameter => matches!(self, Self::Use | Self::Comment),
+                    PropertiesSite::Sequence => matches!(self, Self::Documents | Self::Comment),
                     PropertiesSite::StyleItem | PropertiesSite::PaletteColor | PropertiesSite::Queue => self == Self::Comment,
                     PropertiesSite::WSReference => matches!(self, Self::LocationUrl | Self::Comment),
                 }
@@ -254,6 +258,8 @@ descriptor_properties!(
     Name => ("Name", "name", String, false, false, true, false),
     LocationUrl => ("LocationURL", "locationURL", String, false, false, false, false),
     Location => ("Location", "location", String, false, false, false, false),
+    Documents => ("Documents", "documents", ReferenceList, false, false, false, false),
+    Use => ("Use", "use", ReferenceList, false, false, false, false),
     PrivilegedGetMode => ("PrivilegedGetMode", "privilegedGetMode", Boolean, false, false, false, false),
     Synonym => ("Synonym", "synonym", String, true, true, true, true),
     Comment => ("Comment", "comment", String, true, true, true, true),
@@ -357,6 +363,8 @@ pub const CONFIGURATION_LOCALIZED_PROPERTIES: &[(&str, &str)] = &[
 impl DescriptorProperty {
     pub const fn reference_kinds(self) -> &'static [NodeKind] {
         match self {
+            Self::Documents => &[NodeKind::Document],
+            Self::Use => &[NodeKind::Catalog, NodeKind::InformationRegister],
             Self::AdditionalFullTextSearchDictionaries => {
                 &[NodeKind::CommonTemplate, NodeKind::Constant]
             }
@@ -606,6 +614,12 @@ impl PropertiesSite {
             NodeKind::PaletteColor => Some(Self::PaletteColor),
             NodeKind::Queue => Some(Self::Queue),
             NodeKind::FunctionalOption => Some(Self::FunctionalOption),
+            NodeKind::FunctionalOptionsParameter if source_kind == SourceSetKind::Configuration => {
+                Some(Self::FunctionalOptionsParameter)
+            }
+            NodeKind::Sequence if source_kind == SourceSetKind::Configuration => {
+                Some(Self::Sequence)
+            }
             NodeKind::CommonCommand if source_kind == SourceSetKind::Configuration => {
                 Some(Self::CommonCommand)
             }
@@ -735,6 +749,8 @@ impl PropertiesSite {
             | Self::Queue
             | Self::WSReference
             | Self::FunctionalOption
+            | Self::FunctionalOptionsParameter
+            | Self::Sequence
             | Self::CommonCommand
             | Self::Language
             | Self::Role
@@ -821,6 +837,23 @@ impl PropertiesSite {
                                 }),
                             };
                             json!({"type":"array", "items":item, "description":"Ordered list. An empty array clears the property."})
+                        }
+                        DescriptorPropertyKind::ReferenceList
+                            if matches!(
+                                field,
+                                DescriptorProperty::Documents | DescriptorProperty::Use
+                            ) =>
+                        {
+                            let targets = if field == DescriptorProperty::Documents {
+                                "Document.Name"
+                            } else {
+                                "Catalog.Name or InformationRegister.Name.Dimension.Name"
+                            };
+                            json!({
+                                "type":"array", "minItems":1, "uniqueItems":true,
+                                "items":{"type":"string", "minLength":1},
+                                "description": format!("Replace the entire list with registered addresses in this configuration ({targets}).")
+                            })
                         }
                         DescriptorPropertyKind::ReferenceList => {
                             let kinds = field
@@ -1007,6 +1040,7 @@ impl PropertiesOperation {
                 },
                 effect: "Change the supplied descriptor properties, preserving identity, other properties, translations and companion files.",
                 notes: match site {
+                    PropertiesSite::FunctionalOptionsParameter | PropertiesSite::Sequence => "Supply the full nonempty list of distinct references or change Comment independently. Objects created earlier in the same batch are available. Preview writes nothing. Execute only its saved executionToken.",
                     PropertiesSite::Language => "Comment/comment is an exact string; an empty string clears it. LanguageCode is a nonempty string without the platform's reserved characters; custom codes are allowed. A LanguageCode change requires an unused additional language, no code collision, and no texts or embedded help bound to either the old or new code. XML and literal NStr/НСтр dependencies are checked in original and final sources; an unprovable dependency refuses the change. No translation migration is performed. An equivalent value preserves bytes. In an extension a language is adopted: its code is set in the main configuration and only Comment changes. Preview writes nothing; execute only the saved execution token.",
                     PropertiesSite::WSReference => "LocationURL and optional Comment/comment are exact strings; an empty string clears the supplied field. Comment-only edits do not validate LocationURL; mixed edits validate both fields before publication. Missing or damaged fields are refused. Editing preserves identity, registration and the local WSDL; it does not download WSDL/imports or generate a client. Preview writes nothing; publish only its execution token. Changes to the descriptor or configuration registration invalidate the saved plan.",
                     PropertiesSite::Queue => "Transactioned, AutoProcessing, ProcessingPortionSize and Comment/comment are accepted, at least one of them. Transactioned and AutoProcessing are JSON booleans; ProcessingPortionSize is a whole number above zero. An empty Comment clears the comment, and simultaneous Comment/comment aliases are refused. Name, synonym, dimensions, attributes, identity and bytes outside the supplied properties stay. The same value is a byte-preserving no-op. Arguments are checked before descriptor state. Preview writes nothing; execute only its saved executionToken.",
@@ -1022,6 +1056,8 @@ impl PropertiesOperation {
                     PropertiesSite::DocumentNumerator => json!({"values":{"NumberLength":12,"CheckUnique":true}}),
                     PropertiesSite::WSReference => json!({"values":{"LocationURL":"https://example.invalid/service?wsdl"}}),
                     PropertiesSite::FunctionalOption => json!({"values":{"Location":"Constant.UseGoods","PrivilegedGetMode":true}}),
+                    PropertiesSite::FunctionalOptionsParameter => json!({"values":{"Use":["Catalog.Goods"]}}),
+                    PropertiesSite::Sequence => json!({"values":{"Documents":["Document.Receipt"]}}),
                     PropertiesSite::CommonCommand => json!({"values":{"Group":"NavigationPanelOrdinary"}}),
                     PropertiesSite::Configuration { .. } => json!({"values":{"Version":"1.0.0.2"}}),
                     PropertiesSite::StyleItem => json!({"values":{"Value":"#F0F0F0"}}),
@@ -1032,6 +1068,7 @@ impl PropertiesOperation {
                     _ => json!({"values":{"Comment":"Updated comment"}}),
                 },
                 help: match site {
+                    PropertiesSite::FunctionalOptionsParameter | PropertiesSite::Sequence => "skills/meta-edit/SKILL.md",
                     PropertiesSite::ExternalDataSource(_) | PropertiesSite::WSReference | PropertiesSite::Metadata { .. } | PropertiesSite::DocumentNumerator | PropertiesSite::CommentOnly(_) | PropertiesSite::FormDescriptor { .. } | PropertiesSite::FunctionalOption | PropertiesSite::CommonCommand | PropertiesSite::StyleItem | PropertiesSite::PaletteColor | PropertiesSite::Queue | PropertiesSite::Language | PropertiesSite::CatalogOwner => "skills/meta-edit/SKILL.md",
                     PropertiesSite::Role => "skills/role-edit/SKILL.md",
                     PropertiesSite::Subsystem => "skills/subsystem-edit/SKILL.md",
@@ -1836,8 +1873,11 @@ mod tests {
             } else {
                 format!("main:{kind}.Probe")
             };
-            // A form or common command of an extension keeps the Comment-only profile.
-            let source = if matches!(kind, "CommonForm" | "CommonCommand") {
+            // Adopted objects keep the Comment-only profile.
+            let source = if matches!(
+                kind,
+                "CommonForm" | "CommonCommand" | "Sequence" | "FunctionalOptionsParameter"
+            ) {
                 SourceSetKind::Extension
             } else {
                 SourceSetKind::Configuration

@@ -66,6 +66,7 @@ fn form_source() -> PropertyEventSource {
         form_xml_relative: PathBuf::from("CommonForms/Main/Ext/Form.xml"),
         module_relative: PathBuf::from("CommonForms/Main/Ext/Form/Module.bsl"),
         module_at: QualifiedAddress::parse("main:CommonForm.Main.Module.Form").unwrap(),
+        item_path: Vec::new(),
         owner_chain: vec![PropertyEventOwner {
             kind: PropertyEventOwnerKind::Form,
             at: form_at,
@@ -363,7 +364,7 @@ fn staged_planner_extends_compact_existing_events_inside_root_and_arbitrary_nest
                     "\t<Commands/>\n",
                     "</Form>"
                 ),
-                target: "main:Catalog.Products.Form.Main.Item.Outer.Item.Goods.Event.BeforeAddRow",
+                target: "main:Catalog.Products.Form.Main.Item.Goods.Event.BeforeAddRow",
                 owner_marker: "<Table name=\"Goods\"",
                 owner_close: "</Table>",
                 owner_name: Some("Goods"),
@@ -478,7 +479,7 @@ fn staged_regular_owner_matrix_composes_exact_form_and_module_postimages() {
         "main:Catalog.Products.Form.Main.Event.OnOpen",
         "main:Catalog.Products.Form.Main.Item.Field.Event.OnChange",
         "main:Catalog.Products.Form.Main.Item.Goods.Event.BeforeAddRow",
-        "main:Catalog.Products.Form.Main.Item.Goods.Item.Quantity.Event.OnChange",
+        "main:Catalog.Products.Form.Main.Item.Quantity.Event.OnChange",
         "main:Catalog.Products.Form.Main.Command.Заполнить.Event.Execute",
     ];
     let operations = targets.map(|target| EventImplementArgs {

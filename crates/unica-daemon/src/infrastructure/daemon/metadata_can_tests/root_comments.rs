@@ -214,7 +214,11 @@ fn medium_root_comments_preview_publish_read_and_repeat_preserve_native_companio
                 .len(),
             if kind == "FunctionalOption" {
                 6
-            } else if kind == "WSReference" {
+            } else if matches!(
+                kind.as_str(),
+                "Sequence" | "FunctionalOptionsParameter" | "WSReference"
+            ) {
+                // Comment and one more property, each with its alias.
                 4
             } else if matches!(kind.as_str(), "StyleItem" | "Language" | "CommonCommand") {
                 // Comment, its alias and Value, LanguageCode or Group.

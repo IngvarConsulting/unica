@@ -62,14 +62,14 @@ mod medium_tests {
 
     /// Замеренные ответы анализатора, а не придуманные.
     ///
-    /// Фикстура снята с живого `bsl-analyzer 0.2.67`, доставленного из
+    /// Фикстура снята с живого `bsl-analyzer 0.4.8`, доставленного из
     /// `tools.lock.json` с проверенной sha256. Каждое утверждение здесь — факт
     /// замера: счёт берётся из поля анализатора, незавершённый индекс назван
     /// состоянием, происхождение ребра сохранено, неизвестный узел отказывает.
     #[test]
     fn the_call_graph_answer_is_read_as_the_analyzer_writes_it() {
         let payloads: Value = serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/bsl_analyzer/graph-0.2.67.json"
+            "../../../../tests/fixtures/bsl_analyzer/graph-0.4.8.json"
         ))
         .expect("измеренные ответы анализатора");
 
@@ -125,7 +125,7 @@ mod medium_tests {
     #[test]
     fn call_graph_distinguishes_a_recursive_call_from_a_capped_answer() {
         let payloads: Value = serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/bsl_analyzer/graph-0.2.67.json"
+            "../../../../tests/fixtures/bsl_analyzer/graph-0.4.8.json"
         ))
         .unwrap();
         let mut recursive = payloads["callers"].clone();
@@ -760,48 +760,6 @@ mod medium_tests {
     /// rule: INV.APP.CODE-SEARCH-SOURCE-BOUNDARIES
     #[test]
     fn git_grep_excludes_the_generated_cache_from_the_lexical_corpus() {
-        struct TracedGit;
-        impl ProcessRunner for TracedGit {
-            fn run(&self, command: &ProcessCommand) -> Result<ProcessOutput, String> {
-                unica_process::runner::system_process_runner().run(command)
-            }
-
-            fn run_streaming(
-                &self,
-                command: &ProcessCommand,
-                max_line_bytes: usize,
-                on_line: &mut dyn FnMut(usize, &[u8]) -> unica_process::StreamControl,
-            ) -> Result<unica_process::runner::ProcessStreamOutput, String> {
-                eprintln!("git-grep command={command:?}");
-                let mut records = 0;
-                let started = Instant::now();
-                let result = unica_process::runner::system_process_runner().run_streaming(
-                    command,
-                    max_line_bytes,
-                    &mut |number, bytes| {
-                        records += 1;
-                        let reply = on_line(number, bytes);
-                        eprintln!("git-grep record={number} bytes={bytes:?} consumer={reply:?}");
-                        reply
-                    },
-                );
-                eprintln!(
-                    "git-grep stream elapsed={:?} records={records} result={result:?}",
-                    started.elapsed()
-                );
-                // Compare the same command after a missing record without
-                // replacing or retrying the provider result.
-                if records == 0 {
-                    let mut diagnostic_command = command.clone();
-                    diagnostic_command.capture_limits = Some((4096, 4096));
-                    diagnostic_command.timeout = Some(Duration::from_secs(2));
-                    let direct =
-                        unica_process::runner::system_process_runner().run(&diagnostic_command);
-                    eprintln!("git-grep direct={direct:?}");
-                }
-                result
-            }
-        }
         let root = std::env::temp_dir().join(format!(
             "unica-git-grep-generated-cache-{}-{}",
             std::process::id(),
@@ -865,7 +823,7 @@ mod medium_tests {
         // and leave the module unreachable, so the assertion below states which
         // of the two the lexical role is allowed to spend it on.
         let section = GitGrepProvider::with_runner(
-            &TracedGit,
+            unica_process::runner::system_process_runner(),
             crate::infrastructure::analysis_composition::source_bindings(),
         )
         .search(
@@ -887,7 +845,6 @@ mod medium_tests {
             !paths.iter().any(|path| path.contains(".build")),
             "the generated cache is outside the lexical corpus: {paths:?}"
         );
-        eprintln!("git-grep section={section:#?}");
         assert_eq!(
             paths,
             ["CommonModules/Продажи/Ext/Module.bsl"],
@@ -2010,7 +1967,7 @@ mod medium_tests {
     #[test]
     fn the_call_graph_capability_answers_through_the_analyzer_channel() {
         let payloads: Value = serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/bsl_analyzer/graph-0.2.67.json"
+            "../../../../tests/fixtures/bsl_analyzer/graph-0.4.8.json"
         ))
         .expect("измеренные ответы анализатора");
         let client = FakeBslClient {

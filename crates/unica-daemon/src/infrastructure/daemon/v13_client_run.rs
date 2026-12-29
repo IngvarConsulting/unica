@@ -237,7 +237,7 @@ fn parse_launch_arguments_for_runner(
     context: &WorkspaceContext,
     supports_interactive_login: bool,
 ) -> Result<LaunchArguments, DomainResult> {
-    const ACCEPTED: [&str; 7] = [
+    const ACCEPTED: &[&str] = &[
         "clientMode",
         "interactiveLogin",
         "debugUrl",
@@ -1154,6 +1154,32 @@ mod medium_tests {
             arguments,
             dry_run,
             context,
+        }
+    }
+
+    // rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
+    #[test]
+    fn launch_reports_busy_without_exposing_runner_text() {
+        let root = workspace();
+        let prepared = prepared(root.path(), json!({"clientMode":"thin"}), false);
+        let result=parse_runner_output(process(json!({"command":"launch","ok":false,"error":{"code":"infobase_busy","message":"r_private"}}),false),&prepared).err().unwrap();
+        assert_eq!(result.diagnostics[0]["code"], "concurrent_change");
+        assert!(!format!("{result:?}").contains("r_private"));
+    }
+
+    // rule: INV.WIRE.TERMINAL-RUN-HAS-NO-FENCE
+    #[test]
+    fn launch_refuses_unknown_push_options_before_dispatch() {
+        let root = workspace();
+        for dry_run in [true, false] {
+            let request = InvocationRequest::new(
+                ToolIdentity::Run,
+                json!({"op":"launch","args":{"clientMode":"thin","afterPush":"x"},"dryRun":dry_run}),
+                root.path().display().to_string(),
+                5000,
+            ).unwrap();
+            let error = PreparedClientRun::parse(&request).expect_err("unsupported argument");
+            assert_eq!(error.diagnostics[0]["code"], "bad_value");
         }
     }
 

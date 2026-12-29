@@ -1988,8 +1988,7 @@ mod tests {
                 "main:Document.Order.Form.Main.Attribute.Object",
                 true,
             ),
-            // Элементы и события формы адресуются цепочкой `Item` любой
-            // глубины: контейнер нового элемента — сам адрес.
+            // Элементы и их события адресуются по имени в пределах формы.
             ("item.add", "main:Document.Order.Form.Main", true),
             (
                 "item.add",
@@ -1999,7 +1998,7 @@ mod tests {
             (
                 "item.add",
                 "main:Document.Order.Form.Main.Item.Header.Item.Inner",
-                true,
+                false,
             ),
             (
                 "item.add",
@@ -2015,7 +2014,7 @@ mod tests {
             (
                 "item.remove",
                 "main:Document.Order.Form.Main.Item.Header.Item.Inner",
-                true,
+                false,
             ),
             ("event.bind", "main:Document.Order.Form.Main", false),
             (
@@ -2030,7 +2029,7 @@ mod tests {
             ),
             (
                 "event.bind",
-                "main:Document.Order.Form.Main.Item.Header.Item.Inner.Event.OnChange",
+                "main:Document.Order.Form.Main.Item.Inner.Event.OnChange",
                 true,
             ),
             (

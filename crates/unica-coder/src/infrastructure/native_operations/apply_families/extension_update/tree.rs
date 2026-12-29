@@ -13,13 +13,13 @@ const CONFIGURATION_XML: &str = "Configuration.xml";
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum BaselineMismatch<'a> {
+pub(crate) enum BaselineMismatch<'a> {
     Missing(&'a Path),
     Changed(&'a Path),
     Extra(&'a Path),
 }
 
-pub(super) fn require_baseline<'a>(
+pub(crate) fn require_baseline<'a>(
     current: &'a ExtensionTree,
     prior: &'a ExtensionTree,
 ) -> Result<(), BaselineMismatch<'a>> {

@@ -1,6 +1,7 @@
 """Removed Rust tests are found by diff and need a declaration before the queue (#1816)."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -360,6 +361,43 @@ class RemovedPythonTestsTests(unittest.TestCase):
         self.assertEqual(removed_tests.python_moved(
             lost, ["tests.ci.test_b.Tests.test_x", "tests.ci.test_c.Tests.test_x"]), set())
         self.assertEqual(removed_tests.python_moved(lost, ["tests.ci.test_b.Other.test_x"]), set())
+
+
+class RemovedScenarioTests(unittest.TestCase):
+    def test_removal_demotion_and_client_change_need_explicit_declarations(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            directory = root / "tests/fixtures/acceptance/scenarios"
+            directory.mkdir(parents=True)
+
+            def commit():
+                subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+                subprocess.run(["git", "-c", "user.email=ci@example.invalid", "-c", "user.name=CI",
+                                "commit", "-qm", "snapshot"], cwd=root, check=True, capture_output=True)
+
+            def write(name, client):
+                data = {"id": name, "wire": []}
+                if client:
+                    data["journey"] = {"client": client}
+                (directory / f"{name}.json").write_text(json.dumps(data), encoding="utf-8")
+
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            for number in range(1, 5):
+                write(f"S{number:03d}", "agent")
+            write("S005", None)
+            commit()
+            write("S001", None)
+            write("S002", "designer")
+            (directory / "S003.json").unlink()
+            write("S005", "agent")
+            write("S-9001-added", "designer")
+            commit()
+            expected = ["S001", "S002", "S003"]
+            self.assertEqual(removed_tests.removed_scenarios(root, "HEAD^"), expected)
+            for body in ("", "Removes-test: acceptance.*"):
+                self.assertEqual(len(removed_tests.check(root, "HEAD^", body)), 3)
+            declared = "\n".join("Removes-test: acceptance." + name for name in expected)
+            self.assertEqual(removed_tests.check(root, "HEAD^", declared), [])
 
 
 class NightlyInventoryTests(unittest.TestCase):

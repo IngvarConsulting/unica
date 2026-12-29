@@ -1,7 +1,7 @@
 use super::form_localized_value;
 use crate::root::FORM_LOGFORM_NS as FORM;
 use roxmltree::Node;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use unica_forms::facts::companions::{
     FormAdditionLocation, FormAdditionSource, FormAdditionSourceKind, FormCompanion,
     FormCompanionKind, FormCompanionProperties, FormCompanions, FormContextButtonType,
@@ -357,26 +357,31 @@ fn valid_owner(owner: Node<'_, '_>) -> bool {
     })
 }
 
-pub(super) fn command_names(root: Node<'_, '_>) -> Vec<String> {
+pub(super) fn command_names(root: Node<'_, '_>) -> BTreeMap<String, Option<String>> {
     let Some(commands) = property(root, "Commands", &mut Vec::new()).filter(|node| {
         node.attributes().len() == 0
             && xml_trim(&direct_text(*node)).is_empty()
             && valid_owner(root)
     }) else {
-        return Vec::new();
+        return BTreeMap::new();
     };
-    let mut counts = HashMap::new();
+    let mut names = BTreeMap::new();
+    let mut seen = HashSet::new();
     for command in children(commands).filter(|node| node.tag_name().name() == "Command") {
-        if let Some(name) = command.attribute("name") {
-            *counts.entry(name).or_insert(0) += 1;
+        let Some(name) = command
+            .attribute("name")
+            .filter(|name| is_1c_identifier(name))
+        else {
+            continue;
+        };
+        let key = name.to_lowercase();
+        if !seen.insert(key.clone()) {
+            names.insert(key, None);
+        } else if command.has_tag_name((FORM, "Command")) && !invalid_nil(command) {
+            names.insert(key, Some(name.to_owned()));
         }
     }
-    children(commands)
-        .filter(|node| node.has_tag_name((FORM, "Command")) && !invalid_nil(*node))
-        .filter_map(|node| node.attribute("name"))
-        .filter(|name| is_1c_identifier(name) && counts.get(name) == Some(&1))
-        .map(str::to_owned)
-        .collect()
+    names
 }
 
 pub(super) fn read(owner: Node<'_, '_>) -> Option<FormCompanions> {

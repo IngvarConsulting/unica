@@ -44,6 +44,6 @@ pub(crate) enum AnsweredTask {
     Completed(Box<rmcp::model::CallToolResult>),
     /// The chosen call continues as this Task.
     Follows(String),
-    /// Nobody chose: the stored result stands.
-    Declined,
+    /// The stored refusal with the reason why the exchange ended.
+    Declined(serde_json::Value),
 }

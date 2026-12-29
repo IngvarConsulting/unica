@@ -1,7 +1,25 @@
 {
   "area": "Проверки качества",
-  "task": "Прогнать проверку описания объекта",
+  "task": "Проверить метаданные справочника «Валюты» с семью реквизитами",
   "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Валюты"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches",
+          "contains": {
+            "at": "main:Catalog.Валюты.Attribute",
+            "count": 7
+          }
+        }
+      ]
+    },
     {
       "tool": "unica.check",
       "args": {

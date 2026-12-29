@@ -11,14 +11,10 @@
 //! базы с записью о прошлом обмене и отказывает `non_fast_forward`, если база
 //! ушла вперёд, или `untracked_base`, если памяти о базе нет. Превью зовёт
 //! `push --dry-run`: раннер выбирает для каждого набора режим, не запуская
-//! конфигуратор. Применение повторяет превью и требует тот же состав наборов
-//! и те же режимы: иной режим значит, что исходники изменились между превью и
-//! применением.
+//! конфигуратор. Исполнение сверяет фактический состав с запросом.
 //!
-//! Состояние базы после импорта Unica не проверяет — оно засвидетельствовано
-//! провайдером, и ответ называет это прямо. Набор, который раннер пропустил
-//! по своей памяти, загружен не был, и поколение базы для него не сверялось:
-//! такой ответ называет состояние базы непроверенным, а не импортом. Проза
+//! Состояние базы подтверждает раннер. Обычный пропуск по памяти не
+//! подтверждает поколение. Проза
 //! шагов и предупреждений раннера наружу не идёт. Запись в базу другой
 //! рабочей копии, которую раннер 0.14 больше не отказывает, ответ называет
 //! своим предупреждением `infobase_of_another_copy`.
@@ -551,23 +547,23 @@ fn execute_with_resolved_runner(
         Err(result) => return result,
     };
     if !prepared.dry_run {
-        // Исполнение не повторяет preview раннера: входы прочитаны один раз,
-        // а исполненный план сверяется с аргументами вызова. Только запись в
-        // файловую базу без согласия писать в базу другой копии сначала
-        // сверяется с превью: раннер предупреждает о такой базе уже в нём.
         if super::v13_infobase_another_copy::needs_preview(
             &prepared.context.workspace_root,
             &prepared.call,
         ) {
-            if let Ok(preview) = invoke_runner(prepared, &before, tool, runner, &cancellation, true)
+            // A lost preview is not evidence that the selected base is ours.
+            let preview = match invoke_runner(prepared, &before, tool, runner, &cancellation, true)
             {
-                if let Some(refusal) = super::v13_infobase_another_copy::refusal_for(
-                    OPERATION,
-                    &preview,
-                    &prepared.call,
-                ) {
-                    return refusal;
-                }
+                Ok(preview) => preview,
+                Err(refusal) => return refusal,
+            };
+            if let Some(refusal) =
+                super::v13_infobase_another_copy::refusal_for(OPERATION, &preview, &prepared.call)
+            {
+                return refusal;
+            }
+            if let Err(refusal) = validate_preview(prepared, &before, &preview) {
+                return refusal;
             }
         }
         return apply(prepared, &before, tool, runner, &cancellation);
@@ -1098,7 +1094,7 @@ fn invoke_runner(
             cancellation,
         )?;
     }
-    let output = super::runner_progress::run(
+    let output = super::runner_progress::run_source(
         runner,
         ProcessCommand {
             program: tool.program.clone(),
@@ -1591,6 +1587,22 @@ pub(super) mod tests {
             "warnings": [],
             "steps": []
         })
+    }
+
+    // rule: INV.WIRE.SOURCE-IMPORT-APPLIES-THE-PREVIEWED-MODES
+    #[test]
+    fn push_refuses_unknown_launch_options_before_dispatch() {
+        let root = workspace();
+        for dry_run in [true, false] {
+            let request = InvocationRequest::new(
+                ToolIdentity::Run,
+                json!({"op":"push","args":{"sourceSet":"main","prepareLaunch":true},"dryRun":dry_run}),
+                root.path().display().to_string(),
+                5000,
+            ).unwrap();
+            let error = PreparedSourceImport::parse(&request).expect_err("unsupported argument");
+            assert_eq!(error.diagnostics[0]["code"], "bad_value");
+        }
     }
 
     fn full() -> Value {
@@ -2914,6 +2926,45 @@ pub(super) mod tests {
             .as_str()
             .unwrap()
             .contains("unknown field `shared`"));
+    }
+
+    /// rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
+    #[test]
+    fn missing_owner_preview_does_not_start_a_file_database_write() {
+        let root = workspace();
+        let mut request = prepared(root.path(), Some("main"), false, false);
+        request.call = Map::new();
+        let mut lost = process(Value::Null, true);
+        lost.stdout_truncated = true;
+        let runner = SequenceRunner::new(vec![
+            lost,
+            process(envelope(&[("main", full())], true), true),
+        ]);
+        let result = run(root.path(), &request, &runner);
+        assert_eq!(runner.call_count(), 1);
+        assert!(runner.joined_args(0).ends_with("push main --dry-run"));
+        assert_eq!(result.diagnostics[0]["code"], "invalid_result");
+    }
+
+    /// rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
+    #[test]
+    fn owner_preview_checks_the_set_and_never_substitutes_for_execution() {
+        let root = workspace();
+        let mut request = prepared(root.path(), Some("main"), false, false);
+        request.call = Map::new();
+        for set in ["main", "ext-sales"] {
+            let runner = SequenceRunner::new(vec![
+                process(envelope(&[(set, json!("skipped"))], false), true),
+                process(envelope(&[("main", full())], true), true),
+            ]);
+            let result = run(root.path(), &request, &runner);
+            assert_eq!(result.ok, set == "main", "{result:?}");
+            assert_eq!(runner.call_count(), if result.ok { 2 } else { 1 });
+            assert!(runner.joined_args(0).ends_with("push main --dry-run"));
+            if result.ok {
+                assert!(runner.joined_args(1).ends_with("push main"));
+            }
+        }
     }
 
     /// rule: INV.RUNTIME.RUNNER-MUTATION-CANCELLATION

@@ -1,4 +1,5 @@
 pub mod applicability;
+pub mod change_control;
 
 pub mod operations;
 

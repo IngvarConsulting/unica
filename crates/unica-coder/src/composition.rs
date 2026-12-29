@@ -1,3 +1,6 @@
+pub mod apply_handler;
+pub mod extension_package;
+mod extension_update;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing {
     use crate::application::UnicaApplication;

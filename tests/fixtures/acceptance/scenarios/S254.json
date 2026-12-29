@@ -1,6 +1,6 @@
 {
   "area": "Навигация и чтение",
-  "task": "Пролистать состав конфигурации небольшой страницей",
+  "task": "Прочитать корень конфигурации при ограничении размера страницы",
   "wire": [
     {
       "tool": "unica.view",
@@ -10,6 +10,16 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "Configuration"
+        },
+        {
+          "pointer": "/data/title",
+          "eq": "LanguageAwareParity"
+        }
       ]
     }
   ],

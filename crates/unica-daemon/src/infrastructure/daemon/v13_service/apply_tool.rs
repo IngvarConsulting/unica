@@ -111,6 +111,46 @@ impl CanonicalV13ReadService {
             }
             return refusal;
         }
+        let guarded = request
+            .ops()
+            .iter()
+            .any(|op| op.name() == "code.replace" && op.args().contains_key("control"));
+        let manual = guarded
+            && matches!(request.at().segments(),[..,m,b] if b.kind()==NodeKind::Body && m.kind()!=NodeKind::Method)
+            && unica_address::module_routes::module_route(
+                &request.at().prefix(request.at().segments().len() - 1),
+            )
+            .is_some();
+        if guarded {
+            let op = &request.ops()[0];
+            let args = op.args();
+            let revision = |v: Option<&Value>| {
+                v.and_then(Value::as_str).is_some_and(|s| {
+                    s.len() == 64
+                        && s.bytes()
+                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                })
+            };
+            let valid=args.get("control").and_then(Value::as_object).is_some_and(|c|{
+                if !revision(c.get("ifControlRev")) || !revision(args.get("ifRev")) {return false}
+                if manual {return c.len()==1;}
+                matches!(op.at().segments(),[..,m,b] if b.kind()==NodeKind::Body && m.kind()==NodeKind::Method && m.name().is_some())
+                    && c.keys().all(|k|matches!(k.as_str(),"from"|"ifBaseRev"|"ifControlRev"|"resolve"))
+                    && c.get("resolve").is_none_or(Value::is_boolean)
+                    && c.get("from").and_then(Value::as_str).is_some_and(|s|QualifiedAddress::parse(s).is_ok())
+                    && revision(c.get("ifBaseRev"))
+            });
+            if request.ops().len() != 1
+                || op.at() != request.at()
+                || !valid
+                || !args.get("text").is_some_and(Value::is_string)
+                || args
+                    .keys()
+                    .any(|k| !matches!(k.as_str(), "at" | "ifRev" | "control" | "text"))
+            {
+                return error_result(Some("ops[0].args.control".into()),RefusalCode::BadValue,"control requires one extension Body replacement with its matching revision fields");
+            }
+        }
         let creation = match request.source_creation() {
             Ok(creation) => creation,
             Err(error) => {
@@ -156,6 +196,15 @@ impl CanonicalV13ReadService {
             )
         };
         let form_observation = |item: &QualifiedAddress| {
+            // Roles of previously edited members are checked against the proposal.
+            if request.ops().len() > 1
+                && item
+                    .segments()
+                    .iter()
+                    .any(|part| part.kind() == unica_address::address::NodeKind::Item)
+            {
+                return None;
+            }
             crate::infrastructure::native_operations::apply_families::staged_form_observation(
                 &admission, &binding, item,
             )
@@ -179,7 +228,7 @@ impl CanonicalV13ReadService {
         {
             return with_unknown_argument_contract(*refusal, &request, traits);
         }
-        let extension_update = match request.extension_update() {
+        let handler = match unica_coder::composition::apply_handler::select(&request) {
             Ok(update) => update,
             Err(error) => {
                 return with_unknown_argument_contract(
@@ -203,6 +252,126 @@ impl CanonicalV13ReadService {
                 )
             }),
         );
+        // Bind the public request above. Only the verified module postimage is
+        // sent through ordinary code planning, including support and ownership.
+        let mut controlled = None;
+        let mut internal = None;
+        if guarded {
+            let args = request.ops()[0].args();
+            let method = request.at().prefix(request.at().segments().len() - 1);
+            let Ok(view) = invocation.control_view(&method, &binding, &admission, cancellation)
+            else {
+                return error_result(
+                    Some(method.to_string()),
+                    RefusalCode::InvalidState,
+                    "control inputs unavailable",
+                );
+            };
+            let (proof, prepared) = if manual {
+                let text = args["text"].as_str().unwrap();
+                if text.starts_with('\u{feff}') || text.replace("\r\n", "").contains('\r') {
+                    return error_result(
+                        Some("ops[0].args.text".into()),
+                        RefusalCode::BadValue,
+                        "send the full Body without BOM and use LF or CRLF",
+                    );
+                }
+                let draft = crate::infrastructure::v13_read::module_relations::Draft {
+                    at: method.clone(),
+                    if_rev: args["ifRev"].as_str().unwrap(),
+                    text,
+                };
+                let doc = match self.control_document(
+                    &view,
+                    cancellation,
+                    &method,
+                    None,
+                    [(method.to_string(), draft)].into(),
+                ) {
+                    Ok(doc) => doc,
+                    Err(error)
+                        if error
+                            .diagnostics
+                            .first()
+                            .is_some_and(|d| d["code"] == "stale_revision") =>
+                    {
+                        return error_result(
+                            Some("ops[0].args.ifRev".into()),
+                            RefusalCode::Conflict,
+                            "the extension text changed",
+                        );
+                    }
+                    Err(error) => return *error,
+                };
+                if doc.rev != args["control"]["ifControlRev"] {
+                    return error_result(
+                        Some("ops[0].args.control.ifControlRev".into()),
+                        RefusalCode::StaleRevision,
+                        "control inputs changed, read module ChangeControl again",
+                    );
+                }
+                if doc.props["complete"] != true {
+                    if let Err(error) = unica_bsl::change_control::validate_module(text) {
+                        return apply_plan_error_result(&error);
+                    }
+                    return error_result(
+                        Some("ops[0].args.text".into()),
+                        RefusalCode::BadValue,
+                        "resolve the control problems before saving",
+                    );
+                }
+                let Some(binding) = doc.binding else {
+                    return error_result(
+                        Some("ops[0].args.control".into()),
+                        RefusalCode::InvalidState,
+                        "missing control binding",
+                    );
+                };
+                (
+                    binding,
+                    unica_bsl::change_control::Prepared {
+                        body: String::new(),
+                        text: String::new(),
+                        module: text.to_owned(),
+                    },
+                )
+            } else {
+                let proof = match self.control_snapshot(&view, cancellation, &method) {
+                    Ok(snapshot) => snapshot,
+                    Err(error) => return *error,
+                };
+                let prepared = match proof.prepare(args) {
+                    Ok(value) => value,
+                    Err(error) => return apply_plan_error_result(&error),
+                };
+                (proof.binding, prepared)
+            };
+            // Preserve bytes and line endings outside the method. A genuinely
+            // empty replacement has no BSL statements to send as a Method.Body.
+            let replacement = if prepared.body.is_empty() {
+                planning_arguments.insert("at".into(), json!(format!("{}.Body", proof.module())));
+                &prepared.module
+            } else {
+                &prepared.body
+            };
+            planning_arguments.insert(
+                "ops".into(),
+                json!([{"op":"code.replace","args":{"ifRev":args["ifRev"],"text":replacement}}]),
+            );
+            internal = Some(
+                match parse_apply_request(&planning_arguments, &source_sets) {
+                    Ok(parsed) => parsed,
+                    Err(error) => {
+                        return error_result(
+                            Some(error.location().to_string()),
+                            error.code(),
+                            error.to_string(),
+                        )
+                    }
+                },
+            );
+            controlled = Some((proof, prepared));
+        }
         // Each refusal the person answered is lifted in the same plan; the
         // next one asks its own question, and the call keeps every answer.
         use crate::infrastructure::native_operations::apply_families as families;
@@ -243,32 +412,33 @@ impl CanonicalV13ReadService {
                     (staged, effects)
                 });
             }
-            if let Some(update) = &extension_update {
-                break super::super::v13_extension_update::plan(
-                    &request,
-                    update,
-                    invocation.workspace_context(),
-                    &binding,
-                    &mut admission,
-                    cancellation,
-                    &|mode, installed_mode, package| {
-                        if package {
-                            support_choice::extension_package_mode_raise_chosen(
-                                mode,
-                                &source_set,
-                                installed_mode,
-                                invocation.arguments(),
-                            )
-                        } else {
-                            support_choice::mode_raise_chosen(
-                                mode,
-                                &source_set,
-                                invocation.arguments(),
-                            )
-                        }
-                    },
-                )
-                .map(|(staged, effects, details)| {
+            if let Some(planned) = handler.plan(
+                &request,
+                &binding,
+                &mut admission,
+                &|mode, installed_mode, package| {
+                    if package {
+                        support_choice::extension_package_mode_raise_chosen(
+                            mode,
+                            &source_set,
+                            installed_mode,
+                            invocation.arguments(),
+                        )
+                    } else {
+                        support_choice::mode_raise_chosen(mode, &source_set, invocation.arguments())
+                    }
+                },
+                &|admission, input, profile| {
+                    super::super::v13_extension_import::prepare_package(
+                        invocation.workspace_context(),
+                        admission,
+                        input,
+                        profile,
+                        cancellation,
+                    )
+                },
+            ) {
+                break planned.map(|(staged, effects, details)| {
                     extension_update_details = Some(details);
                     (staged, effects)
                 });
@@ -276,8 +446,16 @@ impl CanonicalV13ReadService {
             if let Some(creation) = &creation {
                 break families::plan_source_creation(creation, &admission);
             }
+            let cache = if request.ops().iter().any(|op| op.name() == "object.remove") {
+                match invocation.apply_source_artifacts(&binding) {
+                    Ok(cache) => Some(cache),
+                    Err(message) => return error_result(None, RefusalCode::InvalidState, message),
+                }
+            } else {
+                None
+            };
             let planned = families::plan_hidden_v13_apply_with_person_choices(
-                &request,
+                internal.as_ref().unwrap_or(&request),
                 &binding,
                 &admission,
                 families::PersonChosenChanges {
@@ -294,6 +472,8 @@ impl CanonicalV13ReadService {
                     remove_support,
                 },
                 observe_removal_scan,
+                cache.as_deref(),
+                controlled.as_ref().map(|(_, prepared)| prepared),
             );
             let Err(error) = &planned else {
                 break planned;
@@ -350,7 +530,7 @@ impl CanonicalV13ReadService {
             }
             break planned;
         };
-        let (staged, mut effects) = match planned {
+        let (mut staged, mut effects) = match planned {
             Err(error)
                 if error.kind() == ApplyPlanErrorKind::ProviderUnavailable
                     && error.to_string().contains("not implemented") =>
@@ -375,14 +555,13 @@ impl CanonicalV13ReadService {
                 // The question carries the answers the person already gave
                 // about this call, so the plan comes out once, with all of them.
                 let choice = match (error.read_only_mode(), error.support_lock()) {
-                    (Some(read_only), _)
-                        if extension_update.is_some()
-                            && error.path() == Some(super::super::v13_extension_update::INPUT) =>
-                    {
+                    (Some(read_only), _) if handler.is_package_mode_refusal(&error) => {
                         Some(support_choice::extension_package_mode_choice(
                             read_only,
                             &source_set,
-                            super::super::v13_extension_update::installed_mode_in_refusal(&error),
+                            unica_coder::composition::apply_handler::installed_mode_in_refusal(
+                                &error,
+                            ),
                             invocation.arguments(),
                         ))
                     }
@@ -408,6 +587,11 @@ impl CanonicalV13ReadService {
             }
             Ok(planned) => planned,
         };
+        if let Some((snapshot, prepared)) = &controlled {
+            if let Err(error) = snapshot.retain(&admission, &mut staged, prepared) {
+                return apply_plan_error_result(&error);
+            }
+        }
         let borrowing = effects.borrowing().to_vec();
         let plan_details = effects
             .details()
@@ -536,6 +720,10 @@ impl CanonicalV13ReadService {
         result.rev = Some(publication.rev().to_string());
         match invocation.save_prepared_apply(prepared, result.clone()) {
             Ok(token) => {
+                if let Some((_, prepared)) = controlled.filter(|_| !manual) {
+                    result.data.as_mut().expect("plan data")["control"] =
+                        json!({"body":prepared.body,"text":prepared.text});
+                }
                 result.data.as_mut().expect("apply plan data exists")["executionToken"] =
                     json!(token);
                 result

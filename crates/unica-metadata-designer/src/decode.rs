@@ -123,6 +123,7 @@ pub enum DescriptorPropertyChanges {
     PaletteColor(unica_metadata::property_input::PaletteColorPropertyChanges),
     Queue(unica_metadata::property_input::QueuePropertyChanges),
     FunctionalOption(unica_metadata::property_input::FunctionalOptionPropertyChanges),
+    RequiredReferences(unica_metadata::property_input::RequiredReferenceChanges),
     CommonCommand {
         group: String,
         comment: Option<String>,
@@ -1589,6 +1590,12 @@ pub fn parse_properties(
         unica_metadata::property_input::PropertiesIntent::FunctionalOption(values) => (
             "FunctionalOptions",
             DescriptorPropertyChanges::FunctionalOption(values),
+        ),
+        unica_metadata::property_input::PropertiesIntent::RequiredReferences(values) => (
+            unica_source_designer::layout::metadata_kind(values.owner.as_str())
+                .expect("reference list owner has a Designer layout")
+                .directory,
+            DescriptorPropertyChanges::RequiredReferences(values),
         ),
         unica_metadata::property_input::PropertiesIntent::CommonCommand { group, comment } => (
             "CommonCommands",

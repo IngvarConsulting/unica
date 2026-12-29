@@ -3,6 +3,72 @@
 use super::*;
 use unica_bsl::projection::EventState;
 
+/// Declared source of a managed form table row.
+#[derive(Debug, PartialEq, Eq)]
+pub enum FormRowSource {
+    DynamicList(MetadataAddress),
+    Tree(Vec<(String, Option<String>)>),
+    Collection(Vec<(String, Option<String>)>),
+    TabularSection {
+        owner: MetadataAddress,
+        name: String,
+    },
+    RecordSet(MetadataAddress),
+}
+
+fn form_row_source(
+    attribute: &unica_forms::facts::FormInfoAttribute,
+    section: Option<&str>,
+) -> Option<FormRowSource> {
+    if let Some(settings) = &attribute.dynamic_list {
+        if section.is_some() || settings.manual_query == Some(true) || !settings.limits.is_empty() {
+            return None;
+        }
+        return MetadataAddress::parse_logical(settings.main_table.as_deref()?)
+            .ok()
+            .map(FormRowSource::DynamicList);
+    }
+    let ty = attribute.completion_type.as_deref()?;
+    if matches!(ty, "ValueTree" | "ValueTable") && section.is_none() {
+        let fields = attribute
+            .columns
+            .iter()
+            .filter(|column| unica_metadata::identifier::is_1c_identifier(&column.name))
+            .map(|column| (column.name.clone(), column.completion_type.clone()))
+            .collect();
+        return Some(if ty == "ValueTree" {
+            FormRowSource::Tree(fields)
+        } else {
+            FormRowSource::Collection(fields)
+        });
+    }
+    let (family, object) = ty.split_once('.')?;
+    if !unica_metadata::identifier::is_1c_identifier(object) {
+        return None;
+    }
+    if let Some(section) = section {
+        let kind = family.strip_suffix("Object")?;
+        let (_, declaration) = unica_address::kinds::declared(kind)?;
+        if !declaration.child_order?.contains(&"TabularSection") {
+            return None;
+        }
+        let owner = MetadataAddress::parse_logical(&format!("{kind}.{object}")).ok()?;
+        return Some(FormRowSource::TabularSection {
+            owner,
+            name: section.to_owned(),
+        });
+    }
+    let kind = family.strip_suffix("RecordSet")?;
+    if unica_forms::events::MainAttributeKind::from_type_name(ty)
+        != unica_forms::events::MainAttributeKind::PersistentRecord
+    {
+        return None;
+    }
+    MetadataAddress::parse_logical(&format!("{kind}.{object}"))
+        .ok()
+        .map(FormRowSource::RecordSet)
+}
+
 fn form_event_projections(
     form_at: &QualifiedAddress,
     data: &FormInfoData,
@@ -16,6 +82,68 @@ fn form_event_projections(
 }
 
 impl<'a> LogicalViewReadAuthority<'a> {
+    fn completion_form_data(
+        &self,
+        module: &QualifiedAddress,
+    ) -> Result<Arc<FormInfoData>, ViewError> {
+        let form = module.prefix(module.segments().len() - 1);
+        let target = MetadataAddress::parse_logical(&form.logical_path()).map_err(|error| {
+            ViewError::detailed(RefusalDetail::SourceUnreadable, error.to_string())
+        })?;
+        let admitted = self.snapshot(&form)?;
+        self.verify_registered_owner(&target, &admitted)?;
+        self.form_data(&target, &admitted)
+    }
+
+    /// Names and declared display types available in the form module.
+    pub fn completion_form_attributes(
+        &self,
+        module: &QualifiedAddress,
+    ) -> Result<Vec<(String, Option<String>)>, ViewError> {
+        let data = self.completion_form_data(module)?;
+        Ok(data
+            .attributes
+            .iter()
+            .map(|attribute| (attribute.name.clone(), attribute.completion_type.clone()))
+            .collect())
+    }
+
+    /// Source of the current row of the named managed form table.
+    pub fn completion_row_source(
+        &self,
+        module: &QualifiedAddress,
+        table: &str,
+    ) -> Result<Option<FormRowSource>, ViewError> {
+        let data = self.completion_form_data(module)?;
+        let Some((attribute, section)) = data.bound_table_attribute(table) else {
+            return Ok(None);
+        };
+        if matches!(
+            attribute.completion_type.as_deref(),
+            Some("ValueTree" | "ValueTable")
+        ) && section.is_none()
+        {
+            if let Some(issue) = attribute.columns_issue {
+                return Err(ViewError::detailed(
+                    RefusalDetail::SourceUnreadable,
+                    issue.reason(),
+                ));
+            }
+        }
+        Ok(form_row_source(attribute, section))
+    }
+
+    pub fn completion_list_source(
+        &self,
+        module: &QualifiedAddress,
+        table: &str,
+    ) -> Result<Option<MetadataAddress>, ViewError> {
+        Ok(match self.completion_row_source(module, table)? {
+            Some(FormRowSource::DynamicList(target)) => Some(target),
+            _ => None,
+        })
+    }
+
     pub(super) fn form_method_bindings(
         &self,
         module_at: &QualifiedAddress,
@@ -157,8 +285,63 @@ impl<'a> LogicalViewReadAuthority<'a> {
         let module = self.module_projection(&module_at, capability, admitted)?;
         let events = form_event_projections(&form_at, &data, &module)?;
         let payload = crate::infrastructure::v13_read_port::form_payload_value(&data)?;
-        crate::infrastructure::v13_read_projection::project_typed_payload_with_form_events(
-            route, payload, &events,
-        )
+        let projected =
+            crate::infrastructure::v13_read_projection::project_typed_payload_with_form_events(
+                route, payload, &events,
+            )?;
+        let setting = route.at().segments().get(form_at.segments().len());
+        if setting.is_some_and(|part| {
+            part.kind() == NodeKind::Setting
+                && matches!(part.name(), Some("CommandInterface" | "CommandSet"))
+        }) {
+            if let NodeViewData::Collection(collection) = projected {
+                let mut links = BTreeMap::new();
+                return Ok(NodeViewData::Collection(collection.try_map_items(
+                    |mut row| -> Result<Value, ViewError> {
+                        let Some(reference) = row.get("command").and_then(Value::as_str) else {
+                            return Ok(row);
+                        };
+                        self.read_checkpoint()?;
+                        let command_at = links.entry(reference.to_owned()).or_insert_with(|| {
+                            self.form_setting_command_link(&form_at, &data, reference, admitted)
+                        });
+                        self.read_checkpoint()?;
+                        if let Some(command_at) = command_at {
+                            row["commandAt"] = json!(command_at.to_string());
+                        }
+                        Ok(row)
+                    },
+                )?));
+            }
+        }
+        Ok(projected)
+    }
+
+    fn form_setting_command_link(
+        &self,
+        form: &QualifiedAddress,
+        data: &FormInfoData,
+        reference: &str,
+        admitted: &ViewSourceSnapshot,
+    ) -> Option<QualifiedAddress> {
+        if let Some(name) = reference.strip_prefix("Form.Command.") {
+            if data
+                .command_composition
+                .local_commands
+                .iter()
+                .any(|command| command == name)
+            {
+                return QualifiedAddress::parse(&format!("{form}.Command.{name}")).ok();
+            }
+            return None;
+        }
+        if !crate::infrastructure::v13_read_projection::named_interface_command(reference) {
+            return None;
+        }
+        let at = QualifiedAddress::parse(&format!("{}:{reference}", form.source_set())).ok()?;
+        let route = route_logical_address(&at, self.profile).ok()?;
+        let target = route.reader_metadata_path()?;
+        self.verify_registered_owner(target, admitted).ok()?;
+        Some(at)
     }
 }

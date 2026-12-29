@@ -49,6 +49,51 @@ pub(crate) fn resolve_property_event_source(
         .first()
         .map(unica_address::address::AddressSegment::kind);
     let inputs = form_semantic_inputs(&source.form_at.to_string(), &evidence);
+    if source.owner_chain.len() == 2
+        && source.owner_chain[1].kind
+            == unica_forms::event_targets::PropertyEventOwnerKind::UnresolvedItem
+    {
+        let owner_at = &mut source.owner_chain[1].at;
+        let name = owner_at
+            .segments()
+            .last()
+            .and_then(|item| item.name())
+            .expect("property event has a named item");
+        let (item, path) = unica_forms::facts::find_form_item(&evidence.elements, name)
+            .map_err(|_| {
+                EventProjectionError::conflict(format!("form item {name:?} is ambiguous"))
+            })?
+            .ok_or_else(|| {
+                EventProjectionError::not_found(format!("form item {name:?} was not found"))
+            })?;
+        source.item_path = path;
+        *owner_at = QualifiedAddress::parse(&format!("{}.Item.{}", source.form_at, item.name))
+            .map_err(|e| EventProjectionError::invalid_source(e.to_string()))?;
+        let event = event_at
+            .segments()
+            .last()
+            .and_then(|event| event.name())
+            .expect("property event has a name");
+        source.event_at = QualifiedAddress::parse(&format!("{owner_at}.Event.{event}"))
+            .map_err(|e| EventProjectionError::invalid_source(e.to_string()))?;
+        // The catalog selects the region using the owning table. Public
+        // owner addresses are short even when XML places the item deep.
+        let item_owner = source.owner_chain.pop().expect("item owner is present");
+        for ancestor in &source.item_path[..source.item_path.len() - 1] {
+            let at = format!("{}.Item.{ancestor}", source.form_at);
+            if inputs.owners.iter().any(|owner| owner.at() == at) {
+                let at = QualifiedAddress::parse(&at)
+                    .map_err(|error| EventProjectionError::invalid_source(error.to_string()))?;
+                source
+                    .owner_chain
+                    .push(unica_forms::event_targets::PropertyEventOwner {
+                        kind: unica_forms::event_targets::PropertyEventOwnerKind::UnresolvedItem,
+                        at,
+                    });
+            }
+        }
+        source.owner_chain.push(item_owner);
+    }
     refine_property_owner_chain(&mut source.owner_chain, &inputs)?;
     Ok(source)
 }

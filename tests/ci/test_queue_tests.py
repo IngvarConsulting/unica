@@ -232,7 +232,8 @@ class AcceptanceTests(unittest.TestCase):
 
     def test_a_crate_the_product_is_built_from_or_the_acceptance_itself_needs_it(self) -> None:
         for path in ("crates/a/src/lib.rs", "crates/product/src/main.rs", "tests/fixtures/acceptance/scenarios/S1.json",
-                     "tests/ci/acceptance_profiles.py", "tests/ci/test_acceptance_scenarios.py"):
+                     "tests/ci/acceptance_profiles.py", "tests/ci/test_acceptance_scenarios.py",
+                     "tests/ci/test_acceptance_controls.py", "scripts/ci/acceptance_corpus.py"):
             with self.subTest(path=path):
                 self.assertTrue(self.needs([path]))
 

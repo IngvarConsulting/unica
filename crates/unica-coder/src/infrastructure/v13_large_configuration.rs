@@ -249,6 +249,7 @@ pub struct RegistrationIndex {
 /// файл разбирается при каждом обращении. Обхода дерева нет. Отравленная
 /// блокировка сбрасывает запись, а не отказывает дальше.
 pub struct RegistrationCache {
+    pub(crate) git_references: Arc<super::git_removal::GitReferences>,
     /// Which modules of the set spell a name, built in the background.
     names: Arc<crate::infrastructure::name_index::SourceNameIndex>,
     registrations: Mutex<Option<(FileStamp, Arc<RegistrationIndex>)>>,
@@ -317,6 +318,7 @@ pub(crate) const SETTLE_WINDOW: std::time::Duration = std::time::Duration::from_
 impl Default for RegistrationCache {
     fn default() -> Self {
         Self {
+            git_references: Default::default(),
             names: Arc::default(),
             registrations: Mutex::new(None),
             configuration: Mutex::new(None),
@@ -435,6 +437,17 @@ fn slot<T>(mutex: &Mutex<Option<T>>) -> std::sync::MutexGuard<'_, Option<T>> {
 }
 
 impl RegistrationCache {
+    pub fn open_reference_index(&self, binding: &unica_workspace::actor::ProviderRootBinding) {
+        if binding.source_format() != unica_source_contract::SourceFormat::PlatformXml {
+            return;
+        }
+        if super::git_source_snapshot::GitSourceSnapshot::has_worktree(binding.source_root())
+            .is_ok_and(|present| present)
+        {
+            self.git_references.start(binding);
+        }
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn with_settle_window_for_test(window: std::time::Duration) -> Self {
         Self {
@@ -948,6 +961,7 @@ impl RegistrationIndex {
             }
             names.push((position, name));
         }
+        drop(files);
         names.sort_unstable_by_key(|(position, _)| *position);
         Ok(names.into_iter().map(|(_, name)| name).collect())
     }
@@ -1328,7 +1342,7 @@ pub(crate) fn read_configuration_root_version_literal(
             XmlEvent::Doctype { .. } => {
                 return Err(source_unreadable(
                     "Configuration.xml has an unsupported DOCTYPE",
-                ))
+                ));
             }
             XmlEvent::EndDocument => {
                 return Err(source_unreadable("Configuration.xml has no root"))

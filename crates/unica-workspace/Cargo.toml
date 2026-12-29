@@ -28,7 +28,7 @@ libc.workspace = true
 cap-primitives.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys.workspace = true
+windows-sys = { workspace = true, features = ["Win32_System_Ioctl"] }
 cap-primitives.workspace = true
 cap-fs-ext.workspace = true
 

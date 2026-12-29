@@ -64,6 +64,10 @@ fn medium_download_reads_trusted_tls_body_through_connect_proxy() {
     let pem = root.pem();
     let cert = rustls::pki_types::pem::PemObject::from_pem_slice(pem.as_bytes()).unwrap();
     roots.add(cert).unwrap();
+    #[expect(
+        deprecated,
+        reason = "rustls 0.23.48 deprecates the selected ring provider"
+    )]
     let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))

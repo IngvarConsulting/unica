@@ -1,5 +1,6 @@
 // module: private
 
+use crate::descriptor_comment::{descriptor_properties, direct};
 use roxmltree::{Document, Node};
 use std::collections::HashSet;
 use unica_address::address::{NodeKind, QualifiedAddress};
@@ -35,12 +36,24 @@ fn named_target(
 ) -> Result<QualifiedAddress, String> {
     let address =
         QualifiedAddress::resolve_input(raw, &[source_set]).map_err(|error| error.to_string())?;
-    if address.source_set() == source_set
-        && address.line_range().is_none()
-        && matches!(address.segments(), [owner] if owner.name().is_some()
-            && kinds.contains(&owner.kind()))
-    {
+    let allowed = match address.segments() {
+        [owner] => {
+            owner.name().is_some()
+                && kinds.contains(&owner.kind())
+                && !(name == "Use" && owner.kind() == NodeKind::InformationRegister)
+        }
+        [register, dimension] if name == "Use" => {
+            register.kind() == NodeKind::InformationRegister
+                && register.name().is_some()
+                && dimension.kind() == NodeKind::Dimension
+                && dimension.name().is_some()
+        }
+        _ => false,
+    };
+    if address.source_set() == source_set && address.line_range().is_none() && allowed {
         Ok(address)
+    } else if name == "Use" {
+        Err(format!("Use expects Catalog.Name or InformationRegister.Name.Dimension.Name in source set `{source_set}`"))
     } else {
         let kinds = kinds.iter().map(|kind| kind.as_str()).collect::<Vec<_>>();
         Err(format!(
@@ -109,7 +122,11 @@ pub(crate) fn read_named(
         let text = direct_text(item);
         let raw = text.trim();
         let address = named_target(name, kinds, raw, "source").map_err(|_| invalid())?;
-        if address.logical_path() != raw || !seen.insert(raw.to_string()) {
+        let key = match name {
+            "Documents" | "Use" => raw.to_lowercase(),
+            _ => raw.to_string(),
+        };
+        if address.logical_path() != raw || !seen.insert(key) {
             return Err(invalid());
         }
         refs.push(raw.to_string());
@@ -137,6 +154,117 @@ pub(crate) fn replace(
 ) -> Result<String, String> {
     let doc = Document::parse(source).map_err(|error| error.to_string())?;
     let properties = properties(&doc)?;
+    replace_at(source, properties, property, references)
+}
+
+fn canonical_name(node: Node<'_, '_>) -> Result<String, String> {
+    let value = direct_text(node);
+    if node.attributes().next().is_some()
+        || node.children().any(|part| !part.is_text())
+        || value.trim().is_empty()
+        || value.trim() != value
+    {
+        return Err("expected a plain metadata name".into());
+    }
+    Ok(value)
+}
+
+/// The general owner proof accepts both text registrations and inline
+/// descriptors. A writable reference must resolve to the particular form
+/// the platform uses here, with no duplicate differing only in case.
+pub(crate) fn require_registration(
+    owner: Node<'_, '_>,
+    kind: &str,
+    name: &str,
+) -> Result<(), String> {
+    let children = direct(owner, "ChildObjects")?;
+    let folded = name.to_lowercase();
+    let mut matched = false;
+    for child in children
+        .children()
+        .filter(|node| node.is_element() && node.tag_name().name() == kind)
+    {
+        if child.tag_name().namespace() != Some(MD_CLASSES_NS) {
+            return Err(format!("unexpected namespace for {kind}"));
+        }
+        let entry = if kind == "Dimension" {
+            if !direct_text(child).trim().is_empty() {
+                return Err("expected an inline Dimension descriptor".into());
+            }
+            direct(direct(child, "Properties")?, "Name")?
+        } else {
+            child
+        };
+        let candidate = canonical_name(entry)?;
+        if candidate.to_lowercase() == folded {
+            if matched || candidate != name {
+                return Err(format!("ambiguous {kind}.{name} registration"));
+            }
+            matched = true;
+        }
+    }
+    matched
+        .then_some(())
+        .ok_or_else(|| format!("missing {kind}.{name} registration"))
+}
+
+pub(crate) fn require_target(bytes: &[u8], address: &QualifiedAddress) -> Result<(), String> {
+    let source = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
+    let doc = Document::parse(source).map_err(|error| error.to_string())?;
+    let owner = &address.segments()[0];
+    let properties = descriptor_properties(&doc, owner.kind().as_str())?;
+    if owner.name() != Some(canonical_name(direct(properties, "Name")?)?.as_str()) {
+        return Err(format!("descriptor does not identify `{address}`"));
+    }
+    if let [_, dimension] = address.segments() {
+        require_registration(
+            properties
+                .parent_element()
+                .expect("an owner has Properties"),
+            "Dimension",
+            dimension.name().expect("a named dimension"),
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn replace_required(
+    source: &str,
+    owner: NodeKind,
+    name: &str,
+    property: DescriptorProperty,
+    references: &[String],
+) -> Result<String, String> {
+    let doc = Document::parse(source).map_err(|error| error.to_string())?;
+    let properties = descriptor_properties(&doc, owner.as_str())?;
+    let identity = direct(properties, "Name")?;
+    if canonical_name(identity)? != name {
+        return Err(format!(
+            "{} Name does not match its address",
+            owner.as_str()
+        ));
+    }
+    let list = direct(properties, property.names()[0])?;
+    if list.attributes().next().is_some()
+        || list
+            .children()
+            .filter(Node::is_element)
+            .any(|item| item.attributes().len() != 1 || item.children().any(|node| !node.is_text()))
+        || list
+            .children()
+            .any(|node| !(node.is_text() || node.is_element()))
+    {
+        return Err(format!("{} has unexpected content", property.names()[0]));
+    }
+    replace_at(source, properties, property, references)
+}
+
+fn replace_at(
+    source: &str,
+    properties: Node<'_, '_>,
+    property: DescriptorProperty,
+    references: &[String],
+) -> Result<String, String> {
     let existing = list_node(properties, property.names()[0])?;
     if read(properties, property)?.as_deref() == Some(references) {
         return Ok(source.to_string());
@@ -224,6 +352,36 @@ pub(crate) fn replace(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn required_reference_lists_preserve_other_properties_and_reject_ambiguous_xml() {
+        let source = format!(
+            r#"<m:MetaDataObject xmlns:m="{MD_CLASSES_NS}" xmlns:r="{XR_NS}" xmlns:s="{XSI_NS}"><m:Sequence><m:Properties><m:Name>Seq</m:Name><m:Documents><r:Item s:type="r:MDObjectRef">Document.A</r:Item></m:Documents><m:Comment>keep</m:Comment></m:Properties></m:Sequence></m:MetaDataObject>"#
+        );
+        let write = |source: &str, target: &str| {
+            replace_required(
+                source,
+                NodeKind::Sequence,
+                "Seq",
+                DescriptorProperty::Documents,
+                &[target.into()],
+            )
+        };
+        assert_eq!(write(&source, "Document.A").unwrap(), source);
+        let changed = write(&source, "Document.B").unwrap();
+        assert!(changed.contains("<m:Comment>keep</m:Comment>"));
+        assert!(changed.contains(">Document.B</xr:Item>"));
+        assert_eq!(write(&changed, "Document.B").unwrap(), changed);
+        for damaged in [
+            source.replace(XR_NS, "urn:wrong"),
+            source.replace("r:MDObjectRef", "r:Unknown"),
+            source.replace("<m:Documents>", "<m:Documents/><m:Documents>"),
+            source.replace("Document.A", "Catalog.A"),
+            source.replace("<m:Name>Seq", "<m:Name>NotSeq"),
+        ] {
+            assert!(write(&damaged, "Document.B").is_err(), "{damaged}");
+        }
+    }
 
     #[test]
     fn root_reference_lists_distinguish_absence_empty_and_damage() {

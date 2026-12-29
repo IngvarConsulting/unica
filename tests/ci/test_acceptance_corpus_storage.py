@@ -75,6 +75,11 @@ class ManifestCatchesLossTests(CorpusStorageTestCase):
         self.assertGreater(len(scenario["wire"]), 1)
         scenario["wire"].pop()
         scenario_file(self.root, scenario)
+        with self.assertRaisesRegex(STORAGE.CorpusError, "invalid client step range"):
+            STORAGE.load(self.root)
+        # Without the client metadata the manifest must still detect the missing step.
+        scenario.pop("journey")
+        scenario_file(self.root, scenario)
         problems = self.problems()
         self.assertEqual(len(problems), 1, problems)
         self.assertTrue(problems[0].startswith("S001: the manifest freezes 2 steps"), problems)
