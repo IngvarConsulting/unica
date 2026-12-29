@@ -59,7 +59,9 @@ mod tests {
 
     #[test]
     fn replaced_runner_of_equal_length_is_not_the_verified_program() {
-        let root = tempfile::tempdir().unwrap();
+        let parent =
+            unica_workspace::paths::normalize_path_identity(&std::env::temp_dir()).unwrap();
+        let root = tempfile::tempdir_in(parent).unwrap();
         let path = root.path().join("runner");
         std::fs::write(&path, b"first").unwrap();
         let checked = program_stamp(&path).unwrap();

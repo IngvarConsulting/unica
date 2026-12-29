@@ -2554,7 +2554,9 @@ async fn canonical_manual_cancellation_sole_engine_waiter_preserves_delivery_and
     const CHILD: &str = "UNICA_MANUAL_ENGINE_WAITER_CHILD";
     const ROOT: &str = "UNICA_MANUAL_ENGINE_WAITER_ROOT";
     if std::env::var_os(CHILD).is_none() {
-        let root = tempfile::tempdir().unwrap();
+        let parent =
+            unica_workspace::paths::normalize_path_identity(&std::env::temp_dir()).unwrap();
+        let root = tempfile::tempdir_in(parent).unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "interfaces::medium_mcp_door_tests::mcp::canonical_manual_cancellation_sole_engine_waiter_preserves_delivery_and_pinned_artifact", "--nocapture"])
                 .env(CHILD, "1").env(ROOT, root.path()).output().unwrap();

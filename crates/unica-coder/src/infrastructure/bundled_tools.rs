@@ -1058,7 +1058,8 @@ mod medium_tests {
 
     #[test]
     fn project_history_pin_never_borrows_a_version_from_another_manifest() {
-        let root = temp_plugin_root("history-version");
+        let plugin = temp_plugin_root("history-version");
+        let root = unica_workspace::paths::normalize_path_identity(&plugin).unwrap();
         write_manifest_with_bsl_analyzer(&root);
         let stamp = std::cell::Cell::new(None);
         let checked = || {
@@ -1088,7 +1089,8 @@ mod medium_tests {
 
     #[test]
     fn verification_remembers_the_hashed_file_even_if_its_name_is_reused() {
-        let root = temp_plugin_root("stamp-target");
+        let plugin = temp_plugin_root("stamp-target");
+        let root = unica_workspace::paths::normalize_path_identity(&plugin).unwrap();
         write_manifest_with_bsl_analyzer(&root);
         let stamp = std::cell::Cell::new(None);
         let tool = resolve_bundled_tool_for_target(
