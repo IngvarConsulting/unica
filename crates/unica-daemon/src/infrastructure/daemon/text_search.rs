@@ -31,6 +31,7 @@ use crate::application::v13::view::ViewReadAuthority;
 use crate::infrastructure::analysis_composition::candidate_lines;
 use crate::infrastructure::event_sources::module_address_for_relative;
 use crate::infrastructure::v13_large_configuration::{RegistrationCache, RegistrationIndex};
+use regex_syntax::hir::{Hir, HirKind, Literal};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::ops::ControlFlow;
@@ -43,7 +44,7 @@ use unica_execution_contract::view_error::ViewError;
 use unica_navigation::result_store::SearchResume;
 use unica_refusal::RefusalCode;
 use unica_source_contract::read::{SourceDirectory, SourceEntry};
-use unica_source_contract::SourceSetKind;
+use unica_source_contract::{SourceFormat, SourceSetKind};
 use unica_work_control::cancellation::CancellationToken;
 
 /// Invocation-local placement evidence. This value is not a read capability;
@@ -423,7 +424,7 @@ impl TextQuery {
             return Ok(Self {
                 matcher: SearchMatcher::Regex(compile(query)?),
                 mode: "regex",
-                candidates: None,
+                candidates: regex_candidates(query, ignore_case),
                 candidate_bytes,
             });
         }
@@ -441,6 +442,41 @@ impl TextQuery {
             mode: "literal",
             candidates: case_folded_candidates(query).map(CandidatePattern::Extended),
         })
+    }
+}
+
+fn regex_candidates(query: &str, ignore_case: bool) -> Option<CandidatePattern> {
+    if ignore_case {
+        return None;
+    }
+    // The byte matcher also governs coverage of invalid UTF-8. A required
+    // literal in this language must occur in every relevant line it accepts.
+    let parsed = regex_syntax::ParserBuilder::new()
+        .utf8(false)
+        .build()
+        .parse(query)
+        .ok()?;
+    let bytes = required_regex_literal(&parsed)?;
+    // An arbitrarily long valid regex must not become an oversized Git argument.
+    let prefix = std::str::from_utf8(&bytes[..bytes.len().min(64)]).ok()?;
+    Some(CandidatePattern::FixedWithLongLines(prefix.to_owned()))
+}
+
+fn required_regex_literal(hir: &Hir) -> Option<&[u8]> {
+    match hir.kind() {
+        // Case folding outside of invariant characters becomes a class in
+        // the HIR. A single punctuation byte is rarely a useful preselection.
+        HirKind::Literal(Literal(bytes))
+            if bytes.len() > 1 && bytes.iter().all(|byte| (b' '..=b'~').contains(byte)) =>
+        {
+            Some(bytes)
+        }
+        HirKind::Capture(capture) => required_regex_literal(&capture.sub),
+        HirKind::Concat(parts) => parts
+            .iter()
+            .filter_map(required_regex_literal)
+            .max_by_key(|bytes| bytes.len()),
+        _ => None,
     }
 }
 
@@ -749,8 +785,34 @@ pub(in crate::infrastructure::daemon) fn choose_engine(
     sources: &[TextSource<'_>],
     cancellation: &CancellationToken,
 ) -> TextEngine {
+    let check_structure = matches!(
+        query.candidates,
+        Some(CandidatePattern::FixedWithLongLines(_))
+    );
+    if check_structure
+        && [
+            "GIT_LITERAL_PATHSPECS",
+            "GIT_GLOB_PATHSPECS",
+            "GIT_NOGLOB_PATHSPECS",
+            "GIT_ICASE_PATHSPECS",
+        ]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some())
+    {
+        return TextEngine::Walk;
+    }
     let all_in_git = || {
         sources.iter().all(|source| {
+            // External owner placement is proved by the walk even for files
+            // with no hits. A scoped pathspec can hide a repository or an
+            // index gitlink above its subtree. Keep the walk in both cases.
+            if check_structure
+                && (source.prefix.is_some()
+                    || source.source.source_kind().is_external()
+                    || source.source.source_format() != SourceFormat::PlatformXml)
+            {
+                return false;
+            }
             let retained = source.source.retained_root();
             let root = retained.path();
             candidate_lines().reads(
@@ -758,7 +820,11 @@ pub(in crate::infrastructure::daemon) fn choose_engine(
                 &candidate_corpus(source),
                 CANONICAL_SEARCH_MAX_LINE_BYTES,
                 cancellation,
-            )
+            ) && (!check_structure
+                || matches!(
+                    walk_source(source, None, None, cancellation),
+                    Ok(Flow::Continue)
+                ))
         })
     };
     if query.candidates.is_some() && all_in_git() {
@@ -772,13 +838,25 @@ pub(in crate::infrastructure::daemon) fn scan_text_page<'a>(
     request: &'a TextPageRequest<'a>,
     cancellation: &'a CancellationToken,
 ) -> Result<TextScan, TextSearchError> {
-    let scan = scan_with(request, request.engine, cancellation)?;
+    let scan = scan_with(request, request.engine, cancellation);
     // A Git record whose file is unknown leaves coverage the walk can name
     // file by file and a cursor can carry; such a page is read again.
-    if request.engine == TextEngine::Git && scan.uncovered_lower_bound {
+    let needs_walk = match &scan {
+        Ok(scan) => scan.uncovered_lower_bound,
+        // Git without PCRE and other failed regex preselection must leave
+        // the original walk in charge of the answer and any read refusal.
+        Err(TextSearchError::Engine(_)) => {
+            matches!(
+                request.query.candidates,
+                Some(CandidatePattern::FixedWithLongLines(_))
+            )
+        }
+        Err(TextSearchError::Interrupted(_)) => false,
+    };
+    if request.engine == TextEngine::Git && needs_walk {
         return scan_with(request, TextEngine::Walk, cancellation);
     }
-    Ok(scan)
+    scan
 }
 
 fn scan_with<'a>(
@@ -801,7 +879,7 @@ fn scan_with<'a>(
         collector.enter_source(source);
         let flow = match engine {
             TextEngine::Git => git_source(request, source, &mut collector, cancellation)?,
-            TextEngine::Walk => walk_source(source, seek, &mut collector, cancellation)
+            TextEngine::Walk => walk_source(source, seek, Some(&mut collector), cancellation)
                 .map_err(TextSearchError::io)?,
         };
         collector.leave_file();
@@ -843,14 +921,16 @@ fn git_source(
         .candidates
         .as_ref()
         .ok_or_else(|| TextSearchError::Engine("the query has no Git preselection".into()))?;
-    // An absent subtree has no candidates, and Git would only warn about it.
-    if retained_subtree(source)
-        .map_err(TextSearchError::io)?
-        .is_none()
-    {
-        return Ok(Flow::Continue);
-    }
+    let verify_identity = matches!(pattern, CandidatePattern::FixedWithLongLines(_));
     let root = source.source.retained_root();
+    if verify_identity {
+        root.validate_named_identity()
+            .map_err(TextSearchError::io)?;
+    }
+    // An absent subtree has no candidates, and Git would only warn about it.
+    let Some((_, subtree)) = retained_subtree(source).map_err(TextSearchError::io)? else {
+        return Ok(Flow::Continue);
+    };
     let mut current: Option<Vec<u8>> = None;
     let mut skip_file = false;
     let mut stopped = false;
@@ -896,6 +976,11 @@ fn git_source(
             }
         },
     );
+    if verify_identity && !matches!(end, CandidateEnd::Cancelled) {
+        subtree
+            .validate_named_identity()
+            .map_err(TextSearchError::io)?;
+    }
     for _ in 0..stream.overlong_lines {
         collector.unaddressable_record("line_too_long");
     }
@@ -986,10 +1071,12 @@ fn retained_subtree(
 ///
 /// A resumed walk seeks its file: an entry whose whole subtree sorts
 /// before that path is passed by name, without being opened or listed.
+/// A walk without a collector verifies the same structure for Git without
+/// reading the module text. In that case `Stop` means Git may miss files.
 fn walk_source(
     source: &TextSource<'_>,
     mut seek: Option<Vec<u8>>,
-    collector: &mut Collector<'_>,
+    mut collector: Option<&mut Collector<'_>>,
     cancellation: &CancellationToken,
 ) -> std::io::Result<Flow> {
     use super::ordered_search_names::OrderedNames;
@@ -1114,6 +1201,14 @@ fn walk_source(
         {
             continue;
         }
+        if collector.is_none()
+            && !frame.relative.as_os_str().is_empty()
+            && name
+                .to_str()
+                .is_some_and(|name| name.eq_ignore_ascii_case(".git"))
+        {
+            return Ok(Flow::Stop);
+        }
         let relative = frame.relative.join(&name);
         // Where the entry sorts against the sought path. A subtree wholly
         // before it is passed unopened; otherwise the entry's kind decides:
@@ -1163,6 +1258,19 @@ fn walk_source(
                     .and_then(std::ffi::OsStr::to_str)
                     .is_some_and(|extension| extension.eq_ignore_ascii_case("bsl")) =>
             {
+                let Some(collector) = collector.as_deref_mut() else {
+                    // Git skips its administrative directories. Non-UTF-8
+                    // paths and paths with a literal backslash also cannot
+                    // be represented by its candidate records here.
+                    if !relative.components().all(|part| {
+                        part.as_os_str().to_str().is_some_and(|name| {
+                            !name.eq_ignore_ascii_case(".git") && !name.contains('\\')
+                        })
+                    }) {
+                        return Ok(Flow::Stop);
+                    }
+                    continue;
+                };
                 match collector.file(&relative) {
                     FileStep::Read => {}
                     FileStep::Skip => continue,
@@ -1893,6 +2001,30 @@ mod proof_context_tests {
             .external_module(&source, relative, None, &cancellation)
             .unwrap()
             .is_some());
+    }
+}
+
+#[cfg(test)]
+mod regex_candidate_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_proved_regex_literal_enables_git_candidates() {
+        for (regex, ignore_case, accelerated) in [
+            (r"Recalc\w+\(", false, true),
+            (r"^Recalc(?:Stock)?", false, true),
+            (r"(?i:K)Suffix", false, true),
+            (r"(?i:Recalc)\w+\(", false, false),
+            (r"Recalc\w+\(", true, false),
+            (r"Recalc|Stock", false, false),
+            (r"(?:Recalc)?\w+", false, false),
+            (r"(?:Recalc)+", false, false),
+            (r"Пересчёт\w+", false, false),
+            (r"\x00Recalc", false, false),
+        ] {
+            let query = TextQuery::new(regex, true, ignore_case).unwrap();
+            assert_eq!(query.candidates.is_some(), accelerated, "{regex}");
+        }
     }
 }
 

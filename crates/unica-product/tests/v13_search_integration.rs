@@ -2427,6 +2427,146 @@ fn text_search_keeps_nested_module_order_across_pages() {
     mcp.finish();
 }
 
+/// A Git regex page keeps the walk's coverage and source boundary.
+/// rule: INV.WIRE.SEARCH-CORPUS
+#[test]
+fn git_regex_search_keeps_live_files_and_walk_coverage() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path();
+    body_workspace(source, b"// RecalcOld(1)\n");
+    std::fs::write(
+        source.join("CommonModules/Main/Ext/Module.bsl"),
+        b"// RecalcNew(1)\n// RecalcWithoutCall\n",
+    )
+    .unwrap();
+    std::fs::write(source.join(".gitignore"), "Ignored.BSL\n").unwrap();
+    std::fs::write(source.join("Ignored.BSL"), "// RecalcIgnored(2)\n").unwrap();
+    let mut mcp = McpProcess::start(source);
+    initialize_body_mcp(&mut mcp);
+
+    let query = json!({"query": r"Recalc\w+\(", "regex": true, "limit": 1});
+    let first = mcp.completed_tool_call(call_tool(2, "unica.search", query.clone()));
+    assert_eq!(first["ok"], true, "{first:#}");
+    assert_eq!(first["data"]["totals"]["matches"], 2, "{first:#}");
+    assert_eq!(first["data"]["matches"][0]["snippet"], "// RecalcNew(1)");
+    let mut resume = query.clone();
+    resume["cursor"] = first["cursor"].clone();
+    let second = mcp.completed_tool_call(call_tool(3, "unica.search", resume));
+    assert_eq!(
+        second["data"]["matches"][0]["snippet"],
+        "// RecalcIgnored(2)"
+    );
+    assert_eq!(
+        second["data"]["fileCoverage"]["complete"], true,
+        "{second:#}"
+    );
+    assert_eq!(second["page"]["stoppedBy"], "complete");
+
+    let mut wide = "Ж".repeat(4 * 1024 * 1024);
+    wide.push_str("\r\n");
+    std::fs::write(source.join("Long.bsl"), wide).unwrap();
+    let partial = mcp.completed_tool_call(call_tool(4, "unica.search", query.clone()));
+    assert_eq!(partial["ok"], true, "{partial:#}");
+    assert_eq!(partial["data"]["totals"]["matches"], 2, "{partial:#}");
+    assert_eq!(partial["data"]["totals"]["uncovered"], 1, "{partial:#}");
+    std::fs::remove_file(source.join("Long.bsl")).unwrap();
+
+    std::fs::write(source.join(".git/Probe.bsl"), "// RecalcHidden(3)\n").unwrap();
+    let hidden = mcp.completed_tool_call(call_tool(5, "unica.search", query.clone()));
+    assert_eq!(hidden["ok"], true, "{hidden:#}");
+    assert_eq!(hidden["data"]["totals"]["matches"], 3, "{hidden:#}");
+    assert_eq!(
+        hidden["data"]["matches"][0]["snippet"],
+        "// RecalcHidden(3)"
+    );
+    std::fs::remove_file(source.join(".git/Probe.bsl")).unwrap();
+
+    let deeply_nested: std::path::PathBuf = std::iter::repeat_n("d", 35).collect();
+    std::fs::create_dir_all(source.join(deeply_nested)).unwrap();
+    let refused = mcp.completed_tool_call(call_tool(6, "unica.search", query.clone()));
+    assert_eq!(
+        refused["diagnostics"][0]["code"], "provider_unavailable",
+        "{refused:#}"
+    );
+    assert!(
+        refused["summary"].as_str().unwrap().contains("depth limit"),
+        "{refused:#}"
+    );
+    let mut scoped = query;
+    scoped["scope"] = json!("main:CommonModule.Main");
+    let selected = mcp.completed_tool_call(call_tool(7, "unica.search", scoped));
+    assert_eq!(selected["ok"], true, "{selected:#}");
+    assert_eq!(selected["data"]["totals"]["matches"], 1, "{selected:#}");
+    mcp.finish();
+}
+
+#[test]
+fn git_regex_keeps_hits_hidden_by_repository_ancestry_or_pathspec_defaults() {
+    for (git_layout, environment) in [
+        ("embedded", None),
+        ("gitlink", None),
+        ("pathspec", Some(("GIT_LITERAL_PATHSPECS", "1"))),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path();
+        body_workspace(source, b"// RecalcFound(1)\n");
+        if git_layout == "embedded" {
+            assert!(Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(source.join("CommonModules"))
+                .status()
+                .unwrap()
+                .success());
+        }
+        if git_layout == "gitlink" {
+            for arguments in [
+                ["rm", "-q", "-r", "--cached", "CommonModules"].as_slice(),
+                [
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    "160000,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,CommonModules",
+                ]
+                .as_slice(),
+            ] {
+                assert!(Command::new("git")
+                    .args(arguments)
+                    .current_dir(source)
+                    .status()
+                    .unwrap()
+                    .success());
+            }
+        }
+
+        let trace_root = tempfile::tempdir().unwrap();
+        let trace = trace_root.path().join("git.log");
+        std::fs::write(&trace, "").unwrap();
+        let mut env = vec![("GIT_TRACE", trace.to_str().unwrap())];
+        env.extend(environment);
+        let mut mcp = McpProcess::start_with(source, &env);
+        initialize_body_mcp(&mut mcp);
+        let mut query = json!({"query": r"Recalc\w+\(", "regex": true});
+        if git_layout != "pathspec" {
+            query["scope"] = json!("main:CommonModule.Main");
+        }
+        let answer = mcp.completed_tool_call(call_tool(2, "unica.search", query));
+        assert_eq!(answer["ok"], true, "{git_layout}: {answer:#}");
+        assert_eq!(
+            answer["data"]["totals"]["matches"], 1,
+            "{git_layout}: {answer:#}"
+        );
+        assert_eq!(
+            answer["data"]["fileCoverage"]["complete"], true,
+            "{git_layout}: {answer:#}"
+        );
+        assert!(
+            !std::fs::read_to_string(trace).unwrap().contains("git grep"),
+            "{git_layout}"
+        );
+        mcp.finish();
+    }
+}
+
 /// The literal search is not a window of its first 200 matches,
 /// with Git and without it. Every match stays reachable through cursors in
 /// traversal order, a cursor replays its page while the delivered part is

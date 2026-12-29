@@ -9,6 +9,7 @@
 
 use crate::provider::{generated_corpus_exclusion, git_glob_literal_prefix, process_exit_code_is};
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use unica_code_intelligence::candidate_lines::CandidateLines;
@@ -106,6 +107,22 @@ pub fn holds_foreign_work_tree(
     }
 }
 
+fn fixed_with_long_lines(text: &str, max_line_bytes: usize) -> String {
+    let mut expression = String::from("(*LF)");
+    for byte in text.bytes() {
+        write!(expression, "\\x{byte:02x}").expect("writing to a String succeeds");
+    }
+
+    // Git uses a byte locale. Select the limit itself too: its output drops
+    // the LF included in the walk's byte count. Split the exact repetition
+    // into chunks since one PCRE quantifier cannot represent the whole limit.
+    let chunks = max_line_bytes / 32768;
+    let tail = max_line_bytes % 32768;
+    write!(expression, "|^(?:.{{32768}}+){{{chunks}}}+.{{{tail}}}+")
+        .expect("writing to a String succeeds");
+    expression
+}
+
 /// Streams candidate BSL lines of `root` to `on_line`.
 ///
 /// Tracked, untracked and ignored files are read alike, binary-looking
@@ -142,6 +159,13 @@ pub fn stream_candidate_lines(
     match pattern {
         CandidatePattern::Fixed(text) => args.extend(["-F".into(), "-e".into(), text.clone()]),
         CandidatePattern::Extended(text) => args.extend(["-E".into(), "-e".into(), text.clone()]),
+        CandidatePattern::FixedWithLongLines(text) => {
+            args.extend([
+                "-P".into(),
+                "-e".into(),
+                fixed_with_long_lines(text, max_line_bytes),
+            ]);
+        }
     }
     args.push("--".into());
     const BSL_GLOB: &str = "**/*.[bB][sS][lL]";
