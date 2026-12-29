@@ -72,6 +72,8 @@ jobs:
       - id: scan
         name: Scan
         run: |
+          # У кнопки артефактов нет, и до журнала папку никто не создал.
+          mkdir -p .build/release-scan
           args=(--out .build/release-scan/out --cache .build/release-scan/cache)
           if [ "$BUILT" = true ]; then
             # Тонкое ядро движков не несёт: рядом с ним ложатся файлы той же сборки.

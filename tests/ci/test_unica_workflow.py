@@ -20,6 +20,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest import mock
@@ -613,6 +614,25 @@ class UnicaWorkflowGuardrailTests(unittest.TestCase):
         uploaded = {upload.get("name", "").replace("${{ matrix.target }}", "linux-x64")
                     for upload in uploads(job(self.release, "build-tools"))}
         self.assertLessEqual({item.get("name") for item in downloads(found)}, uploaded)
+
+    def test_the_release_scan_runs_on_a_clean_checkout(self) -> None:
+        """Шаг исполняется в пустой папке: у кнопки её никто не создаёт до журнала."""
+        scan = step_by_id(job(load(WORKFLOWS_DIR / "release-scan.yml"), "scan"), "scan")
+        # Код сканера и код шага: 3 - проверено не всё, это предупреждение.
+        for built in ("false", "true"):
+            for code, expected in ((0, 0), (1, 1), (3, 0)):
+                with self.subTest(built=built, code=code), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    if built == "true":
+                        # Сюда артефакты сборки кладёт actions/download-artifact.
+                        folder = root / ".build" / "release-scan"
+                        folder.mkdir(parents=True)
+                        tarfile.open(folder / "unica-runtime-linux-x64.tar.gz", "w:gz").close()
+                    env = {"BUILT": built, "PUBLISH": "false", "RELEASE": "", "BASELINE": ""}
+                    result = bash(scan["run"], cwd=root, env=env, prelude=f"python() {{ echo scanned; return {code}; }}\n")
+                    self.assertEqual(result.returncode, expected, result.stderr)
+                    log = root / ".build" / "release-scan" / "scan.log"
+                    self.assertEqual(log.read_text(encoding="utf-8").strip(), "scanned")
 
     def test_wire_probes_embed_the_matrix_target_in_their_evidence(self) -> None:
         build = job(self.release, "build-tools")
