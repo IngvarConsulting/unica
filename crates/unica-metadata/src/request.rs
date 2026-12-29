@@ -804,6 +804,7 @@ pub fn parse_element_input(
     Ok(MetaElementInput {
         name: reader.read("name", required_string_at)?,
         synonym: reader.read("synonym", optional_localized_at)?,
+        tool_tip: reader.read("toolTip", optional_localized_at)?,
         comment: reader.read("comment", optional_string_at)?,
         r#type: reader.read("type", |object, key, field| {
             object
@@ -1058,6 +1059,7 @@ pub fn parse_fill_value(value: &Value, field: &str) -> Result<MetaFillValue, Met
         .ok_or_else(|| invalid(field, "fillValue must be a structured object"))?;
     let kind = required_string_at(object, "kind", &format!("{field}.kind"))?;
     let converted = match kind.as_str() {
+        "empty" => MetaFillValue::Empty,
         "string" => MetaFillValue::String(required_string_value(object, "value", field)?),
         "number" => MetaFillValue::Number(required_string_value(object, "value", field)?),
         "boolean" => {

@@ -1,4 +1,5 @@
-use super::{MetaObservedPropertyValue, MetadataKind};
+use super::{MetaCollection, MetaObservedPropertyValue, MetadataKind};
+use crate::operations::metadata_tool_tip_is_allowed;
 use serde::{Deserialize, Serialize};
 use unica_address::address::{NodeKind, QualifiedAddress};
 use unica_source_contract::SourceSetKind;
@@ -11,6 +12,8 @@ pub enum MetaMemberReadProfile {
     DocumentCommand220,
     InformationRegisterDimension220,
     AccumulationRegisterDimension220,
+    AccountingRegister220,
+    CalculationRegister220,
     DocumentJournalColumn220,
 }
 
@@ -18,6 +21,9 @@ pub enum MetaMemberReadProfile {
 pub enum MetaMemberReadContext {
     TabularSection,
     TabularAttribute,
+    Attribute,
+    Resource,
+    RegisterDimension,
     DocumentCommand,
     InformationRegisterDimension,
     AccumulationRegisterDimension,
@@ -71,12 +77,6 @@ const CATALOG_MEMBER_PROPERTIES: &[MetaMemberPropertySpec] = &[
         public_name: "DataHistory",
         context: MetaMemberReadContext::TabularAttribute,
         kind: MetaMemberValueKind::Text(&["Use", "DontUse"]),
-    },
-    MetaMemberPropertySpec {
-        name: "ToolTip",
-        public_name: "ToolTip",
-        context: MetaMemberReadContext::TabularAttribute,
-        kind: MetaMemberValueKind::LocalizedString,
     },
 ];
 
@@ -142,6 +142,24 @@ const JOURNAL_COLUMN_PROPERTIES: &[MetaMemberPropertySpec] = &[MetaMemberPropert
     kind: MetaMemberValueKind::Text(&["DontIndex", "Index", "IndexWithAdditionalOrder"]),
 }];
 
+const TOOL_TIP_PROPERTIES: &[MetaMemberPropertySpec] = &[
+    tool_tip_property(MetaMemberReadContext::TabularAttribute),
+    tool_tip_property(MetaMemberReadContext::Attribute),
+    tool_tip_property(MetaMemberReadContext::Resource),
+    tool_tip_property(MetaMemberReadContext::RegisterDimension),
+    tool_tip_property(MetaMemberReadContext::InformationRegisterDimension),
+    tool_tip_property(MetaMemberReadContext::AccumulationRegisterDimension),
+];
+
+const fn tool_tip_property(context: MetaMemberReadContext) -> MetaMemberPropertySpec {
+    MetaMemberPropertySpec {
+        name: "ToolTip",
+        public_name: "ToolTip",
+        context,
+        kind: MetaMemberValueKind::LocalizedString,
+    }
+}
+
 impl MetaMemberReadProfile {
     /// The member profile of an `owner` read from a source set of
     /// `source_kind`; `writable_format` is whether the codec found the
@@ -159,6 +177,8 @@ impl MetaMemberReadProfile {
             MetadataKind::Document => Some(Self::DocumentCommand220),
             MetadataKind::InformationRegister => Some(Self::InformationRegisterDimension220),
             MetadataKind::AccumulationRegister => Some(Self::AccumulationRegisterDimension220),
+            MetadataKind::AccountingRegister => Some(Self::AccountingRegister220),
+            MetadataKind::CalculationRegister => Some(Self::CalculationRegister220),
             MetadataKind::DocumentJournal => Some(Self::DocumentJournalColumn220),
             _ => None,
         }
@@ -170,6 +190,8 @@ impl MetaMemberReadProfile {
             Self::DocumentCommand220 => MetadataKind::Document,
             Self::InformationRegisterDimension220 => MetadataKind::InformationRegister,
             Self::AccumulationRegisterDimension220 => MetadataKind::AccumulationRegister,
+            Self::AccountingRegister220 => MetadataKind::AccountingRegister,
+            Self::CalculationRegister220 => MetadataKind::CalculationRegister,
             Self::DocumentJournalColumn220 => MetadataKind::DocumentJournal,
         }
     }
@@ -184,36 +206,70 @@ impl MetaMemberReadProfile {
             Self::InformationRegisterDimension220 => INFORMATION_DIMENSION_PROPERTIES,
             Self::AccumulationRegisterDimension220 => ACCUMULATION_DIMENSION_PROPERTIES,
             Self::DocumentJournalColumn220 => JOURNAL_COLUMN_PROPERTIES,
+            Self::AccountingRegister220 | Self::CalculationRegister220 => &[],
+        };
+        let tool_tip_supported = match context {
+            MetaMemberReadContext::TabularAttribute | MetaMemberReadContext::Attribute => {
+                metadata_tool_tip_is_allowed(
+                    self.owner_kind(),
+                    MetaCollection::Attributes,
+                    context == MetaMemberReadContext::TabularAttribute,
+                )
+            }
+            MetaMemberReadContext::Resource => {
+                metadata_tool_tip_is_allowed(self.owner_kind(), MetaCollection::Resources, false)
+            }
+            MetaMemberReadContext::RegisterDimension
+            | MetaMemberReadContext::InformationRegisterDimension
+            | MetaMemberReadContext::AccumulationRegisterDimension => {
+                metadata_tool_tip_is_allowed(self.owner_kind(), MetaCollection::Dimensions, false)
+            }
+            _ => false,
         };
         properties
             .iter()
+            .chain(
+                TOOL_TIP_PROPERTIES
+                    .iter()
+                    .filter(move |_| tool_tip_supported),
+            )
             .filter(move |spec| spec.context == context)
     }
 
-    pub fn context_for_field(self, field: &str) -> Option<MetaMemberReadContext> {
-        let direct = match self {
-            Self::CatalogTabularSection220 => None,
-            Self::DocumentCommand220 => Some((
-                "collections.commands[",
-                MetaMemberReadContext::DocumentCommand,
-            )),
-            Self::InformationRegisterDimension220 => Some((
-                "collections.dimensions[",
-                MetaMemberReadContext::InformationRegisterDimension,
-            )),
-            Self::AccumulationRegisterDimension220 => Some((
-                "collections.dimensions[",
-                MetaMemberReadContext::AccumulationRegisterDimension,
-            )),
-            Self::DocumentJournalColumn220 => Some((
-                "collections.columns[",
-                MetaMemberReadContext::DocumentJournalColumn,
-            )),
+    fn direct_context(self, kind: NodeKind) -> Option<MetaMemberReadContext> {
+        use MetaMemberReadContext as Context;
+
+        let context = match (self, kind) {
+            (Self::DocumentCommand220, NodeKind::Command) => Context::DocumentCommand,
+            (Self::DocumentJournalColumn220, NodeKind::Column) => Context::DocumentJournalColumn,
+            (Self::InformationRegisterDimension220, NodeKind::Dimension) => {
+                Context::InformationRegisterDimension
+            }
+            (Self::AccumulationRegisterDimension220, NodeKind::Dimension) => {
+                Context::AccumulationRegisterDimension
+            }
+            (_, NodeKind::Dimension) => Context::RegisterDimension,
+            (_, NodeKind::Resource) => Context::Resource,
+            (_, NodeKind::Attribute) => Context::Attribute,
+            _ => return None,
         };
-        if let Some((prefix, context)) = direct {
-            return indexed_field_suffix(field, prefix)?
-                .is_empty()
-                .then_some(context);
+        self.properties(context).next().is_some().then_some(context)
+    }
+
+    pub fn context_for_field(self, field: &str) -> Option<MetaMemberReadContext> {
+        for (prefix, kind) in [
+            ("collections.attributes[", NodeKind::Attribute),
+            ("collections.dimensions[", NodeKind::Dimension),
+            ("collections.resources[", NodeKind::Resource),
+            ("collections.commands[", NodeKind::Command),
+            ("collections.columns[", NodeKind::Column),
+        ] {
+            if indexed_field_suffix(field, prefix) == Some("") {
+                return self.direct_context(kind);
+            }
+        }
+        if self != Self::CatalogTabularSection220 {
+            return None;
         }
         let rest = indexed_field_suffix(field, "collections.tabularSections[")?;
         if rest.is_empty() {
@@ -229,33 +285,10 @@ impl MetaMemberReadProfile {
         address: &QualifiedAddress,
         kind: NodeKind,
     ) -> Option<MetaMemberReadContext> {
-        if self != Self::CatalogTabularSection220 {
-            let [owner, member] = address.segments() else {
-                return None;
-            };
-            if owner.kind().as_str() != self.owner_kind().as_str()
-                || owner.name().is_none()
-                || member.name().is_none()
-                || member.kind() != kind
-            {
-                return None;
-            }
-            let context = match self {
-                Self::DocumentCommand220 => MetaMemberReadContext::DocumentCommand,
-                Self::InformationRegisterDimension220 => {
-                    MetaMemberReadContext::InformationRegisterDimension
-                }
-                Self::AccumulationRegisterDimension220 => {
-                    MetaMemberReadContext::AccumulationRegisterDimension
-                }
-                Self::DocumentJournalColumn220 => MetaMemberReadContext::DocumentJournalColumn,
-                Self::CatalogTabularSection220 => unreachable!(),
-            };
-            return (context.xml_tag() == kind.as_str()).then_some(context);
-        }
         match address.segments() {
             [owner, section]
-                if owner.kind() == NodeKind::Catalog
+                if self == Self::CatalogTabularSection220
+                    && owner.kind() == NodeKind::Catalog
                     && owner.name().is_some()
                     && section.kind() == NodeKind::TabularSection
                     && section.name().is_some()
@@ -263,8 +296,17 @@ impl MetaMemberReadProfile {
             {
                 Some(MetaMemberReadContext::TabularSection)
             }
+            [owner, member]
+                if owner.kind().as_str() == self.owner_kind().as_str()
+                    && owner.name().is_some()
+                    && member.name().is_some()
+                    && member.kind() == kind =>
+            {
+                self.direct_context(kind)
+            }
             [owner, section, attribute]
-                if owner.kind() == NodeKind::Catalog
+                if self == Self::CatalogTabularSection220
+                    && owner.kind() == NodeKind::Catalog
                     && owner.name().is_some()
                     && section.kind() == NodeKind::TabularSection
                     && section.name().is_some()
@@ -296,9 +338,12 @@ impl MetaMemberReadContext {
     pub fn xml_tag(self) -> &'static str {
         match self {
             Self::TabularSection => "TabularSection",
-            Self::TabularAttribute => "Attribute",
+            Self::TabularAttribute | Self::Attribute => "Attribute",
+            Self::Resource => "Resource",
             Self::DocumentCommand => "Command",
-            Self::InformationRegisterDimension | Self::AccumulationRegisterDimension => "Dimension",
+            Self::InformationRegisterDimension
+            | Self::AccumulationRegisterDimension
+            | Self::RegisterDimension => "Dimension",
             Self::DocumentJournalColumn => "Column",
         }
     }

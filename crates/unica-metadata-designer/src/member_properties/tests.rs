@@ -164,7 +164,7 @@ fn catalog_tabular_native_context_does_not_admit_other_platform_owner_kinds() {
 }
 
 #[test]
-fn catalog_tabular_native_context_does_not_propagate_to_header_or_column_attributes() {
+fn catalog_tabular_section_properties_stay_out_of_header_and_column_attributes() {
     let info = read(
         CATALOG,
         "Catalog.Валюты",
@@ -173,7 +173,7 @@ fn catalog_tabular_native_context_does_not_propagate_to_header_or_column_attribu
     assert!(info.member_read_profile.is_some());
     assert!(!info.collections.attributes.is_empty());
     for attribute in &info.collections.attributes {
-        assert_no_pilot_properties(attribute);
+        assert_no_section_properties(attribute);
     }
     let columns = info
         .collections

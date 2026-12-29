@@ -201,14 +201,14 @@ pub(crate) fn prepare_typed_edit(
 ) -> Result<Box<dyn PreparedMetadataMutation>, unica_metadata::request::MetaFailure> {
     let target = request.metadata_path.clone();
     if resolved.handle.source_set_kind() != unica_source_contract::SourceSetKind::Configuration
-        && request.operations.iter().any(|operation| {
-            matches!(operation, unica_metadata::MetaEditOperation::Update { elements, .. }
-                if elements.iter().any(|element| element.tool_tip.is_some()))
-        })
+        && request
+            .operations
+            .iter()
+            .any(|operation| operation.tool_tip_field().is_some())
     {
         return Err(unica_metadata_designer::edit::typed_diagnostic(
             MetaDiagnosticCode::InvalidArguments,
-            "toolTip requires a catalog tabular-section attribute in an ordinary configuration",
+            "toolTip requires an ordinary configuration",
             Some("toolTip"),
         )
         .with_metadata_path(target)
@@ -4305,6 +4305,47 @@ pub(crate) mod tests {
 
         assert!(xml.contains("schema:string"));
         assert!(xml.contains("xsi:type=\"xs:string\">ok</FillValue>"));
+    }
+
+    /// rule: INV.SOURCE.METADATA-MUTATION-VALIDITY
+    #[test]
+    fn explicit_nil_fill_value_uses_the_native_slot_and_in_scope_namespace() {
+        let mut xml = object_xml("Catalog", "Probe", "");
+        let add = MetaEditOperation::add(
+            MetaCollection::Attributes,
+            None,
+            vec![MetaElementInput {
+                name: "CodeText".into(),
+                r#type: Some(MetadataType::new(vec![MetadataTypeVariant::Boolean]).unwrap()),
+                fill_value: Some(MetaFillValue::Boolean(false)),
+                ..MetaElementInput::default()
+            }],
+        )
+        .unwrap();
+        apply_typed_operations(&mut xml, &[add]).unwrap();
+        let source = xml
+            .replace("xmlns:xsi=", "xmlns:instance=")
+            .replace("xsi:", "instance:");
+        let explicit = "<FillValue instance:type=\"xs:boolean\">false</FillValue>";
+        let nil = "<FillValue instance:nil=\"true\"/>";
+        let expected = source.replace(explicit, nil);
+        assert_ne!(expected, source);
+        let update = MetaEditOperation::update(
+            MetaCollection::Attributes,
+            None,
+            vec![MetaElementUpdateInput {
+                name: "CodeText".into(),
+                fill_value: Some(MetaFillValue::Empty),
+                ..MetaElementUpdateInput::default()
+            }],
+        )
+        .unwrap();
+        let missing = source.replace(&format!("\t\t\t\t\t{explicit}\n"), "");
+        assert_ne!(missing, source);
+        for mut xml in [source, missing, expected.clone()] {
+            apply_typed_operations(&mut xml, std::slice::from_ref(&update)).unwrap();
+            assert_eq!(xml, expected);
+        }
     }
 
     #[test]

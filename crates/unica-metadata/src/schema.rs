@@ -623,6 +623,7 @@ pub fn fill_value_schema() -> Value {
                 json!({"metadataPath": {"type": "string", "minLength": 1, "description": "Logical metadata path of the reference fill value."}}),
                 &["kind", "metadataPath"],
             ),
+            tagged_fill_value_variant("empty", json!({}), &["kind"]),
         ],
         "description": "One closed fill-value variant.",
     })

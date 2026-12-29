@@ -201,6 +201,7 @@ impl MetaPosition {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MetaFillValue {
+    Empty,
     String(String),
     Number(String),
     Boolean(bool),
@@ -298,6 +299,7 @@ pub fn validate_metadata_element_value_profile(
         return Ok(());
     };
     let compatible = match fill_value {
+        MetaFillValue::Empty => true,
         MetaFillValue::String(value) => metadata_type.variants.iter().any(|variant| {
             matches!(
                 variant,
@@ -468,6 +470,11 @@ impl Serialize for MetaFillValue {
         S: Serializer,
     {
         match self {
+            Self::Empty => {
+                let mut state = serializer.serialize_struct("MetaFillValue", 1)?;
+                state.serialize_field("kind", "empty")?;
+                state.end()
+            }
             Self::String(value) => {
                 let mut state = serializer.serialize_struct("MetaFillValue", 2)?;
                 state.serialize_field("kind", "string")?;
@@ -514,6 +521,7 @@ pub struct MetaElementInput {
     pub name: String,
     /// Every language of the synonym, from its NStr form (#2163).
     pub synonym: Option<Vec<crate::LocalizedItem>>,
+    pub tool_tip: Option<Vec<crate::LocalizedItem>>,
     pub comment: Option<String>,
     pub r#type: Option<MetadataType>,
     pub required: Option<bool>,
@@ -541,6 +549,7 @@ impl MetaElementInput {
 pub struct MetaElementDefinition {
     pub name: String,
     pub synonym: Option<Vec<crate::LocalizedItem>>,
+    pub tool_tip: Option<Vec<crate::LocalizedItem>>,
     pub comment: Option<String>,
     pub r#type: Option<MetadataType>,
     pub required: Option<bool>,
@@ -578,6 +587,9 @@ impl std::fmt::Debug for MetaElementDefinition {
         }
         if self.deny_incomplete_values.is_some() {
             value.field("deny_incomplete_values", &self.deny_incomplete_values);
+        }
+        if self.tool_tip.is_some() {
+            value.field("tool_tip", &self.tool_tip);
         }
         value.finish()
     }
@@ -937,6 +949,7 @@ impl MetaElementDefinition {
         Ok(Self {
             name: input.name,
             synonym: input.synonym,
+            tool_tip: input.tool_tip,
             comment: input.comment,
             r#type: input.r#type,
             required: input.required,
@@ -957,7 +970,22 @@ pub(crate) fn metadata_tool_tip_is_allowed(
     collection: MetaCollection,
     in_section: bool,
 ) -> bool {
-    owner == MetadataKind::Catalog && collection == MetaCollection::Attributes && in_section
+    match owner {
+        MetadataKind::Catalog => collection == MetaCollection::Attributes,
+        MetadataKind::InformationRegister
+        | MetadataKind::AccumulationRegister
+        | MetadataKind::AccountingRegister
+        | MetadataKind::CalculationRegister => {
+            !in_section
+                && matches!(
+                    collection,
+                    MetaCollection::Attributes
+                        | MetaCollection::Dimensions
+                        | MetaCollection::Resources
+                )
+        }
+        _ => false,
+    }
 }
 
 impl MetaElementUpdate {
@@ -1459,6 +1487,19 @@ pub enum MetaEditOperation {
 }
 
 impl MetaEditOperation {
+    pub fn tool_tip_field(&self) -> Option<String> {
+        let index = match self {
+            Self::Add { elements, .. } => elements
+                .iter()
+                .position(|element| element.tool_tip.is_some()),
+            Self::Update { elements, .. } => elements
+                .iter()
+                .position(|element| element.tool_tip.is_some()),
+            _ => None,
+        }?;
+        Some(format!("elements[{index}].toolTip"))
+    }
+
     pub fn edits_external_root_properties(&self) -> bool {
         matches!(self, Self::SetProperties { values } if values.entries().iter().all(|(key,_)| matches!(key, crate::MetaPropertyKey::Synonym | crate::MetaPropertyKey::Comment)))
     }
@@ -1935,7 +1976,7 @@ pub fn validate_metadata_operation_capabilities(
                     element.deny_incomplete_values,
                     false,
                 )?;
-                validate_element_fill_value_capability(
+                validate_added_element_values(
                     owner_kind,
                     *collection,
                     if scope.is_some() {
@@ -1992,7 +2033,7 @@ pub fn validate_metadata_operation_capabilities(
                 {
                     return Err(invalid_operation(
                         format!("elements[{index}].toolTip"),
-                        "toolTip is available only for catalog tabular-section attributes",
+                        "toolTip is not available for this metadata field context",
                     ));
                 }
                 if element.fill_value.is_some()
@@ -2124,13 +2165,25 @@ fn validate_predefined_fields(
     Ok(())
 }
 
-fn validate_element_fill_value_capability(
+fn validate_added_element_values(
     owner_kind: MetadataKind,
     collection: MetaCollection,
     scope: MetaElementScope,
     element: &MetaElementDefinition,
     field: &str,
 ) -> Result<(), MetaDiagnostic> {
+    if element.tool_tip.is_some()
+        && !metadata_tool_tip_is_allowed(
+            owner_kind,
+            collection,
+            scope == MetaElementScope::TabularSection,
+        )
+    {
+        return Err(invalid_operation(
+            format!("{field}.toolTip"),
+            "toolTip is not available for this metadata field context",
+        ));
+    }
     if element.fill_value.is_some()
         && !metadata_fill_value_is_allowed(owner_kind, collection, scope)
     {
@@ -2147,12 +2200,19 @@ fn validate_element_fill_value_capability(
     .map_err(|diagnostic| qualify_element_diagnostic(diagnostic, field))?;
     if collection == MetaCollection::TabularSections {
         for (index, attribute) in element.attributes.iter().enumerate() {
-            validate_element_fill_value_capability(
+            let attribute_field = format!("{field}.attributes[{index}]");
+            if attribute.tool_tip.is_some() {
+                return Err(invalid_operation(
+                    format!("{attribute_field}.toolTip"),
+                    "Set the nested attribute toolTip with attribute.set",
+                ));
+            }
+            validate_added_element_values(
                 owner_kind,
                 MetaCollection::Attributes,
                 MetaElementScope::TabularSection,
                 attribute,
-                &format!("{field}.attributes[{index}]"),
+                &attribute_field,
             )?;
         }
     }

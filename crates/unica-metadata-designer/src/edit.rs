@@ -323,10 +323,31 @@ fn set_member_property(
             range.start - opening.len()..range.end - opening.len(),
             replacement.trim_start(),
         );
-        Ok(())
     } else {
-        insert_member_property(properties, &prefix, &replacement, indent)
+        // The serialized fields occur before these siblings in native descriptors.
+        let next = match tag {
+            "ToolTip" => &["MarkNegatives", "Mask", "MultiLine", "FillChecking"][..],
+            "FillValue" => &["FillChecking"][..],
+            _ => &[][..],
+        };
+        let anchor = owner.children().find(|child| {
+            child.is_element()
+                && child.tag_name().namespace() == owner.tag_name().namespace()
+                && next.contains(&child.tag_name().name())
+        });
+        if let Some(anchor) = anchor {
+            let at = anchor.range().start - opening.len();
+            let snapshot = SourceTextSnapshot::from_bytes(properties.as_bytes())
+                .map_err(|error| error.to_string())?;
+            let eol = resolve_observed_line_ending(&snapshot, None)
+                .map_err(|error| error.to_string())?
+                .as_str();
+            properties.insert_str(at, &format!("{}{eol}{indent}", replacement.trim_start()));
+        } else {
+            insert_member_property(properties, &prefix, &replacement, indent)?;
+        }
     }
+    Ok(())
 }
 
 /// Writes all translations using the namespace bindings of the owner.
@@ -1277,7 +1298,7 @@ pub fn typed_operation_effect_value(
             scope.as_ref(),
             elements.iter().map(|element| element.name.as_str()),
             &target,
-            false,
+            elements.iter().any(|element| element.tool_tip.is_some()),
         )?,
         MetaEditOperation::Update {
             collection,
@@ -1450,18 +1471,23 @@ pub fn typed_collection_effect_value<'a>(
             .map(|element| {
                 let properties = parent
                     .into_iter()
-                    .flat_map(|node| unica_xml_format::read::child_elements(node, "Attribute"))
+                    .flat_map(|node| {
+                        unica_xml_format::read::child_elements(node, collection_tag(collection))
+                    })
                     .find(|node| {
                         meta_edit_child_object_name(*node)
                             .is_some_and(|name| metadata_name_eq(&name, &element.name))
                     })
                     .and_then(|node| unica_xml_format::read::child_element(node, "Properties"))
                     .ok_or_else(|| {
-                        localized_update_error("toolTip", "attribute has no Properties".into())
+                        localized_update_error(
+                            "toolTip",
+                            "metadata element has no Properties".into(),
+                        )
                     })?;
                 crate::info_projection::localized_property_as_nstr(
                     properties,
-                    "Attribute",
+                    collection_tag(collection),
                     "ToolTip",
                 )
                 .map_err(|message| localized_update_error("toolTip", message))
@@ -2497,14 +2523,19 @@ fn apply_typed_element_fields(
     })?;
     let mut text = xml[range.clone()].to_string();
     let indent = meta_edit_property_child_indent(&text);
-    if let Some(synonym) = &element.synonym {
-        const TEMPLATE_NAMESPACES: &str = concat!(
-            " xmlns=\"http://v8.1c.ru/8.3/MDClasses\" xmlns:v8=\"http://v8.1c.ru/8.1/data/core\"",
-            " xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"",
-            " xmlns:xr=\"http://v8.1c.ru/8.3/xcf/readable\""
-        );
-        meta_edit_set_mltext_values(&mut text, "Synonym", &indent, synonym, TEMPLATE_NAMESPACES)
-            .map_err(synonym_update_error)?;
+    const TEMPLATE_NAMESPACES: &str = concat!(
+        " xmlns=\"http://v8.1c.ru/8.3/MDClasses\" xmlns:v8=\"http://v8.1c.ru/8.1/data/core\"",
+        " xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"",
+        " xmlns:xr=\"http://v8.1c.ru/8.3/xcf/readable\""
+    );
+    for (field, tag, items) in [
+        ("synonym", "Synonym", element.synonym.as_ref()),
+        ("toolTip", "ToolTip", element.tool_tip.as_ref()),
+    ] {
+        if let Some(items) = items {
+            meta_edit_set_mltext_values(&mut text, tag, &indent, items, TEMPLATE_NAMESPACES)
+                .map_err(|message| localized_update_error(field, message))?;
+        }
     }
     if let Some(comment) = &element.comment {
         let replacement = if comment.is_empty() {
@@ -2525,12 +2556,23 @@ fn apply_typed_element_fields(
     if element.fill_value.is_some() {
         let mut lines = Vec::new();
         emit_meta_typed_fill_value(&mut lines, &indent, element.fill_value.as_ref());
-        let _ = meta_edit_replace_or_insert_property(
-            &mut text,
-            "FillValue",
-            &lines.join("\n"),
-            &indent,
-        );
+        if element.fill_value == Some(MetaFillValue::Empty) {
+            set_member_property(
+                &mut text,
+                "FillValue",
+                &lines.join("\n"),
+                &indent,
+                TEMPLATE_NAMESPACES,
+            )
+            .map_err(fill_value_update_error)?;
+        } else {
+            let _ = meta_edit_replace_or_insert_property(
+                &mut text,
+                "FillValue",
+                &lines.join("\n"),
+                &indent,
+            );
+        }
     }
     if let Some(required) = element.required {
         let replacement = format!(
@@ -2995,22 +3037,33 @@ pub fn update_typed_element(
         })?;
     }
     if let Some(fill_value) = &update.fill_value {
-        let mut lines = Vec::new();
-        emit_meta_typed_fill_value(&mut lines, &indent, Some(fill_value));
-        set_member_property(
-            &mut properties_text,
-            "FillValue",
-            &lines.join("\n"),
-            &indent,
-            &namespaces,
-        )
-        .map_err(|_| {
-            typed_diagnostic(
-                MetaDiagnosticCode::ProviderUnavailable,
-                "metadata fill value could not be updated",
-                Some("fillValue"),
+        let replacement = if fill_value == &MetaFillValue::Empty {
+            let existing =
+                direct_member_field(properties, "FillValue").map_err(fill_value_update_error)?;
+            if existing.is_some_and(is_typed_nil_fill_value) {
+                None
+            } else {
+                let attribute = properties.lookup_prefix(XML_SCHEMA_INSTANCE).map_or_else(
+                    || format!("xmlns:xsi=\"{XML_SCHEMA_INSTANCE}\" xsi:nil"),
+                    |prefix| format!("{prefix}:nil"),
+                );
+                Some(format!("{indent}<FillValue {attribute}=\"true\"/>"))
+            }
+        } else {
+            let mut lines = Vec::new();
+            emit_meta_typed_fill_value(&mut lines, &indent, Some(fill_value));
+            Some(lines.join("\n"))
+        };
+        if let Some(replacement) = replacement {
+            set_member_property(
+                &mut properties_text,
+                "FillValue",
+                &replacement,
+                &indent,
+                &namespaces,
             )
-        })?;
+            .map_err(fill_value_update_error)?;
+        }
     }
     if let Some(required) = update.required {
         let replacement = format!(
@@ -3146,11 +3199,29 @@ pub fn rename_tabular_section_generated_types(
     }
     Ok(())
 }
+const XML_SCHEMA_INSTANCE: &str = "http://www.w3.org/2001/XMLSchema-instance";
+
+fn is_typed_nil_fill_value(node: roxmltree::Node<'_, '_>) -> bool {
+    node.attributes().len() == 1
+        && node.attribute((XML_SCHEMA_INSTANCE, "nil")) == Some("true")
+        && !node.children().any(|child| child.is_element())
+        && super::info_projection::direct_text_content(node)
+            .trim()
+            .is_empty()
+}
+
+fn fill_value_update_error(message: String) -> MetaDiagnostic {
+    typed_diagnostic(
+        MetaDiagnosticCode::ProviderUnavailable,
+        message,
+        Some("fillValue"),
+    )
+}
+
 pub fn parse_typed_fill_value_node(
     properties: roxmltree::Node<'_, '_>,
 ) -> Result<Option<MetaFillValue>, MetaDiagnostic> {
     const MD_NAMESPACE: &str = "http://v8.1c.ru/8.3/MDClasses";
-    const XSI_NAMESPACE: &str = "http://www.w3.org/2001/XMLSchema-instance";
     const XSD_NAMESPACE: &str = "http://www.w3.org/2001/XMLSchema";
     const READABLE_NAMESPACE: &str = "http://v8.1c.ru/8.3/xcf/readable";
     let properties = if properties.tag_name().namespace() == Some(MD_NAMESPACE)
@@ -3192,11 +3263,11 @@ pub fn parse_typed_fill_value_node(
             Some("fillValue"),
         ));
     }
-    let nil = fill.attribute((XSI_NAMESPACE, "nil"));
-    let value_type = fill.attribute((XSI_NAMESPACE, "type"));
+    let nil = fill.attribute((XML_SCHEMA_INSTANCE, "nil"));
+    let value_type = fill.attribute((XML_SCHEMA_INSTANCE, "type"));
     let value = super::info_projection::direct_text_content(fill);
     if nil == Some("true") {
-        if fill.attributes().len() != 1 || value_type.is_some() || !value.trim().is_empty() {
+        if !is_typed_nil_fill_value(fill) {
             return Err(typed_diagnostic(
                 MetaDiagnosticCode::ProviderUnavailable,
                 "existing nil fill value contains unsupported structure",
@@ -4940,6 +5011,7 @@ mod export_format_tests {
         let mut xml = enum_xml.trim_start_matches('\u{feff}').to_owned();
         let element = MetaElementDefinition {
             name: "Новое".into(),
+            tool_tip: None,
             synonym: None,
             comment: None,
             r#type: None,
@@ -5102,6 +5174,7 @@ mod export_format_tests {
             let mut xml = corpus.trim_start_matches('\u{feff}').to_owned();
             let element = MetaElementDefinition {
                 name: "НоваяФорма".into(),
+                tool_tip: None,
                 synonym: None,
                 comment: None,
                 r#type: None,
