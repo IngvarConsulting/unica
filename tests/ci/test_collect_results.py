@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from pathlib import Path
+from types import SimpleNamespace
 
 import yaml
 
@@ -528,6 +529,10 @@ class CollectResultsTests(unittest.TestCase):
 
     def test_current_nonarchive_producer_retains_whole_invocation_identity_without_guessing_lane(self) -> None:
         producer = load("run-tests")
+        environment = dict(
+            os.environ, GITHUB_RUN_ID=self.run["run_id"], GITHUB_RUN_ATTEMPT=self.run["run_attempt"],
+            GITHUB_REPOSITORY="IngvarConsulting/unica",
+        )
         for ecosystem in ("rust", "all"):
             with self.subTest(ecosystem=ecosystem):
                 self.artifacts = self.root / ("artifacts-" + ecosystem)
@@ -538,7 +543,7 @@ class CollectResultsTests(unittest.TestCase):
                     dispatched.extend(commands)
                     return 0 if ecosystem == "all" else 1
 
-                with patch.dict(os.environ, {"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "2", "GITHUB_REPOSITORY": "IngvarConsulting/unica"}):
+                with patch.object(producer.allure_results, "os", SimpleNamespace(environ=environment)):
                     code = producer.execute(
                         "queue", ecosystem, path, "ubuntu-latest", run_commands=controlled_commands,
                         junit=self.root / "not-produced.xml", line=self.run["ref"], sha=self.run["sha"],
@@ -548,6 +553,8 @@ class CollectResultsTests(unittest.TestCase):
                 self.assertEqual(any("run-unittest.py" in part for command in dispatched for part in command), ecosystem == "all")
                 signed = json.loads((path / "run.json").read_text())
                 self.assertEqual(signed["ecosystem"], ecosystem)
+                for key in ("run_id", "run_attempt", "run_url"):
+                    self.assertEqual(signed[key], self.run[key])
                 self.assertNotIn("configuration", signed)
                 self.assertNotIn("inventoryScope", signed)
                 originals = [self.rust("whole::case", "ubuntu-latest")]
