@@ -61,6 +61,20 @@ fn tabular_properties_change_only_the_named_existing_values_and_roundtrip_bytes(
 }
 
 #[test]
+fn tabular_properties_keep_the_encoded_value_when_only_the_other_property_changes() {
+    let original = catalog().replacen("<Use>ForItem</Use>", "<Use>For&#73;tem</Use>", 1);
+    let after = apply(&original, json!({"Use":"ForItem", "required":false})).unwrap();
+    assert_eq!(
+        after,
+        original.replacen(
+            "<FillChecking>ShowError</FillChecking>",
+            "<FillChecking>DontCheck</FillChecking>",
+            1
+        )
+    );
+}
+
+#[test]
 fn tabular_properties_refuse_missing_duplicate_foreign_and_malformed_preimages() {
     for (field, original, variants) in [
         (

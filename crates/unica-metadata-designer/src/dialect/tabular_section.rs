@@ -51,7 +51,7 @@ pub(crate) fn edits(
         ),
     ] {
         if let Some(desired) = desired {
-            let (range, _) = value(xml, section, tag, field, allowed)?;
+            let (range, current) = value(xml, section, tag, field, allowed)?;
             if !allowed.contains(&desired) {
                 return Err(typed_diagnostic(
                     MetaDiagnosticCode::InvalidArguments,
@@ -59,7 +59,9 @@ pub(crate) fn edits(
                     Some(field),
                 ));
             }
-            replacements.push((range, desired.to_owned()));
+            if current != desired {
+                replacements.push((range, desired.to_owned()));
+            }
         }
     }
     let properties = section
