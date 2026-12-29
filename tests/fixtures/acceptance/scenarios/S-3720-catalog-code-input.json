@@ -1,0 +1,483 @@
+{
+  "id": "S-3720-catalog-code-input",
+  "issue": 3720,
+  "area": "Метаданные",
+  "task": "Установить положительную длину кода справочника и затем отключить код, сохранив ввод по наименованию.",
+  "workspace": "tests/fixtures/acceptance/workspace-functional-option",
+  "journey": {
+    "client": "agent",
+    "request": "Ссылка для ввода по коду уже удалена. Отключи код справочника ProbeCatalog, сохрани ввод по наименованию и проверь справочник.",
+    "outcome": "Ввод по коду явным действием удалён, ввод по наименованию сохранён, проверка метаданных справочника прошла.",
+    "first": 10,
+    "last": 14
+  },
+  "wire": [
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Configuration",
+        "ops": [
+          {
+            "op": "object.create",
+            "args": {
+              "values": {
+                "kind": "Catalog",
+                "name": "ProbeCatalog"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Catalog.ProbeCatalog",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "CodeLength": 12
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Catalogs/ProbeCatalog.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Catalog/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}CodeLength",
+          "eq": [
+            "12"
+          ]
+        },
+        {
+          "path": "src/Catalogs/ProbeCatalog.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Catalog/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Name",
+          "eq": [
+            "ProbeCatalog"
+          ]
+        },
+        {
+          "path": "src/Catalogs/ProbeCatalog.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Catalog/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}InputByString/{http://v8.1c.ru/8.3/xcf/readable}Field",
+          "eq": [
+            "Catalog.ProbeCatalog.StandardAttribute.Description",
+            "Catalog.ProbeCatalog.StandardAttribute.Code"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.ProbeCatalog"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/CodeLength",
+          "eq": 12
+        }
+      ],
+      "captures": {
+        "catalog": {
+          "pointer": "/at"
+        },
+        "beforeZero": {
+          "file": "src/Catalogs/ProbeCatalog.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.catalog",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "CodeLength": 0
+              }
+            }
+          },
+          {
+            "op": "relation.remove",
+            "args": {
+              "values": {
+                "relation": "inputByString",
+                "targets": [
+                  {
+                    "fieldPath": "Catalog.ProbeCatalog.StandardAttribute.Code"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Catalogs/ProbeCatalog.xml",
+          "kind": "sha256",
+          "eq": "$capture.beforeZero"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.catalog",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "CodeLength": 0
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/next/0/tool",
+          "eq": "unica.apply"
+        },
+        {
+          "pointer": "/next/0/args",
+          "eq": {
+            "at": "main:Catalog.ProbeCatalog",
+            "ops": [
+              {
+                "op": "relation.remove",
+                "args": {
+                  "values": {
+                    "relation": "inputByString",
+                    "targets": [
+                      {
+                        "fieldPath": "Catalog.ProbeCatalog.StandardAttribute.Code"
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        },
+        {
+          "pointer": "/next/1",
+          "absent": true
+        }
+      ],
+      "refusal": "invalid_state: Catalog CodeLength=0 requires removing StandardAttribute.Code from InputByString with relation.remove",
+      "captures": {
+        "removeAt": {
+          "pointer": "/next/0/args/at"
+        },
+        "removeOps": {
+          "pointer": "/next/0/args/ops"
+        }
+      },
+      "fileAssertions": [
+        {
+          "path": "src/Catalogs/ProbeCatalog.xml",
+          "kind": "sha256",
+          "eq": "$capture.beforeZero"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.removeAt",
+        "ops": "$capture.removeOps"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Catalogs/ProbeCatalog.xml",
+          "kind": "sha256",
+          "eq": "$capture.beforeZero"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Catalogs/ProbeCatalog.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Catalog/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}CodeLength",
+          "eq": [
+            "12"
+          ]
+        },
+        {
+          "path": "src/Catalogs/ProbeCatalog.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Catalog/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Name",
+          "eq": [
+            "ProbeCatalog"
+          ]
+        },
+        {
+          "path": "src/Catalogs/ProbeCatalog.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Catalog/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}InputByString/{http://v8.1c.ru/8.3/xcf/readable}Field",
+          "eq": [
+            "Catalog.ProbeCatalog.StandardAttribute.Description"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.ProbeCatalog"
+      },
+      "expect": [
+        "ok"
+      ],
+      "captures": {
+        "confirmedCatalog": {
+          "pointer": "/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.confirmedCatalog",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "CodeLength": 0
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Catalogs/ProbeCatalog.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Catalog/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}CodeLength",
+          "eq": [
+            "0"
+          ]
+        },
+        {
+          "path": "src/Catalogs/ProbeCatalog.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Catalog/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Name",
+          "eq": [
+            "ProbeCatalog"
+          ]
+        },
+        {
+          "path": "src/Catalogs/ProbeCatalog.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Catalog/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}InputByString/{http://v8.1c.ru/8.3/xcf/readable}Field",
+          "eq": [
+            "Catalog.ProbeCatalog.StandardAttribute.Description"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.check",
+      "args": {
+        "at": "$capture.confirmedCatalog"
+      },
+      "expect": [
+        "ok"
+      ],
+      "status": "passed",
+      "validators": [
+        "meta"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/diagnosticCount",
+          "eq": 0
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Catalogs/ProbeCatalog.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Catalog/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}CodeLength",
+          "eq": [
+            "0"
+          ]
+        },
+        {
+          "path": "src/Catalogs/ProbeCatalog.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Catalog/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Name",
+          "eq": [
+            "ProbeCatalog"
+          ]
+        },
+        {
+          "path": "src/Catalogs/ProbeCatalog.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Catalog/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}InputByString/{http://v8.1c.ru/8.3/xcf/readable}Field",
+          "eq": [
+            "Catalog.ProbeCatalog.StandardAttribute.Description"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.confirmedCatalog"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/CodeLength",
+          "eq": 0
+        }
+      ]
+    }
+  ]
+}
