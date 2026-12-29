@@ -12,7 +12,7 @@ use crate::interface::{
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 use unica_address::address::{NodeKind, QualifiedAddress};
-use unica_address::source_target::MetadataAddress;
+use unica_address::source_target::{MetadataAddress, TargetKind};
 use unica_metadata::interface::InterfaceEditCounters;
 use unica_metadata::support::SupportOperation;
 use unica_metadata::support_edit::{SupportCapability, SupportObjectRule};
@@ -590,6 +590,56 @@ fn listed_names(
     ))
 }
 
+fn subsystem_content_names(
+    args: &Map<String, Value>,
+    source_set: &str,
+    op_index: usize,
+) -> Result<Vec<String>, ApplyPlanError> {
+    use unica_metadata::identifier::is_1c_identifier;
+    use unica_metadata::subsystem_topology::ContentReference;
+
+    listed_names(args, "object", op_index)?
+        .into_iter()
+        .enumerate()
+        .map(|(index, name)| {
+            let refuse = |message| {
+                let path = match args.get("items") {
+                    Some(items) if items[index].is_object() => format!("items[{index}].object"),
+                    Some(_) => format!("items[{index}]"),
+                    None => "values.object".to_owned(),
+                };
+                bad(op_index, &path, message)
+            };
+            // A bare UUID may use the `urn:uuid:` spelling.
+            let logical = if name.contains(':') && uuid::Uuid::parse_str(&name).is_err() {
+                let address =
+                    QualifiedAddress::parse(&name).map_err(|error| refuse(error.to_string()))?;
+                if address.source_set() != source_set {
+                    return Err(refuse(format!(
+                        "subsystem content requires a reference in source set `{source_set}`"
+                    )));
+                }
+                address.logical_path()
+            } else {
+                name
+            };
+            let invalid = || refuse("expected a metadata object reference or UUID".to_owned());
+            match crate::subsystem_topology::parse_content_reference(&logical, "subsystem content")
+                .map_err(|_| invalid())?
+            {
+                ContentReference::MetadataAddress(address)
+                    if address.target_kind() == TargetKind::MetadataObject
+                        && address.segments().skip(1).step_by(2).all(is_1c_identifier) =>
+                {
+                    Ok(logical)
+                }
+                ContentReference::Uuid(_) | ContentReference::Subsystem(_) => Ok(logical),
+                ContentReference::MetadataAddress(_) => Err(invalid()),
+            }
+        })
+        .collect()
+}
+
 /// `Subsystems/A/Subsystems/B.xml` for `Subsystem.A.Subsystem.B`.
 pub(crate) fn subsystem_descriptor_relative(
     target: &QualifiedAddress,
@@ -729,8 +779,16 @@ pub fn parse_subsystem_operation(
         return Ok(MetadataResourcePlan::CreateSubsystem { name });
     }
     let edit = match operation {
-        "content.add" => SubsystemEdit::ContentAdd(listed_names(args, "object", op_index)?),
-        "content.remove" => SubsystemEdit::ContentRemove(listed_names(args, "object", op_index)?),
+        "content.add" => SubsystemEdit::ContentAdd(subsystem_content_names(
+            args,
+            target.source_set(),
+            op_index,
+        )?),
+        "content.remove" => SubsystemEdit::ContentRemove(subsystem_content_names(
+            args,
+            target.source_set(),
+            op_index,
+        )?),
         "childSubsystem.add" => SubsystemEdit::ChildAdd(listed_names(args, "name", op_index)?),
         "childSubsystem.remove" => {
             // The child travels only in the address
@@ -1655,7 +1713,16 @@ pub fn stage_metadata_resource_plan(
                     }
                 }
                 SubsystemEdit::ContentRemove(names) => {
-                    model.content.retain(|existing| !names.contains(existing));
+                    // Early writers could leave the local source-set prefix in Content.
+                    let local_prefix = format!("{}:", authority.source_set_name());
+                    model.content.retain(|existing| {
+                        !names.contains(existing)
+                            && !existing
+                                .strip_prefix(&local_prefix)
+                                .is_some_and(|unqualified| {
+                                    names.iter().any(|removed| removed == unqualified)
+                                })
+                    });
                 }
                 SubsystemEdit::ChildAdd(names) => {
                     let children_dir = relative.with_extension("").join("Subsystems");
