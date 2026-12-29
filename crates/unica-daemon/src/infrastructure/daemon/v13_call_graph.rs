@@ -163,13 +163,17 @@ pub(super) fn declare_method_branches(data: &mut Map<String, Value>) {
 }
 
 /// Есть ли у узла метода граф вызовов: метод BSL-модуля роли, которую
-/// анализатор называет. Модуль формы и команды он называет файлом — такой
-/// метод узнаётся по модулю `Form` или `Command` под формой или командой
-/// объекта. Ответ не спрашивает анализатор и не строит раскладку: им узел
+/// анализатор называет. Формы, команды и объекты EPF/ERF он называет файлом.
+/// Ответ не спрашивает анализатор и не строит раскладку: им узел
 /// называет ветви, а ветвь отказывает до заказа поставки.
 pub(super) fn call_graph_support(at: &QualifiedAddress) -> Result<(), String> {
     match CallGraphIdentity::from_address(at, None) {
         Ok(_) => Ok(()),
+        Err(CallGraphIdentityError::PathRequired)
+            if CallGraphIdentity::external_object_method(at) =>
+        {
+            Ok(())
+        }
         Err(CallGraphIdentityError::PathRequired) => {
             let segments = at.segments();
             let module = segments

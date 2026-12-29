@@ -97,10 +97,18 @@ pub enum CallGraphIdentityError {
 }
 
 impl CallGraphIdentity {
+    pub fn external_object_method(address: &QualifiedAddress) -> bool {
+        matches!(address.segments(), [owner, module, method]
+            if matches!(owner.kind(), NodeKind::ExternalDataProcessor | NodeKind::ExternalReport)
+                && owner.name().is_some()
+                && module.kind() == NodeKind::Module && module.name() == Some("Object")
+                && method.kind() == NodeKind::Method && method.name().is_some())
+    }
+
     /// Собрать личность из логического адреса метода.
     ///
     /// `path` — физический путь модуля, уже разрешённый вызывающим. Он нужен
-    /// только формам и командам; для остальных ролей не запрашивается.
+    /// формам, командам и объектным модулям EPF/ERF.
     pub fn from_address(
         address: &QualifiedAddress,
         path: Option<&str>,
@@ -129,7 +137,9 @@ impl CallGraphIdentity {
                     method: method_name.to_string(),
                 })
             }
-            [owner, module] if module.kind() == NodeKind::Module => {
+            [owner, module]
+                if module.kind() == NodeKind::Module && !Self::external_object_method(address) =>
+            {
                 let Some(role) = module
                     .name()
                     .and_then(CallGraphModuleRole::from_address_role)
@@ -148,7 +158,7 @@ impl CallGraphIdentity {
                     method: method_name.to_string(),
                 })
             }
-            // Модуль формы и команды анализатор называет файлом.
+            // These modules are named by the analyzer's source-relative file.
             _ => {
                 let Some(path) = path else {
                     return Err(CallGraphIdentityError::PathRequired);

@@ -1,0 +1,267 @@
+{
+  "id": "S-3803-external-symbol-body",
+  "issue": 3803,
+  "area": "Поиск",
+  "task": "Найти символы объектов и форм внешней обработки и отчёта и открыть найденный фрагмент BSL",
+  "workspace": "tests/fixtures/acceptance/workspace-external",
+  "profile": "delivery",
+  "driver": "bsl-analyzer-external-navigation",
+  "wire": [
+    {
+      "tool": "unica.search",
+      "args": {
+        "role": "symbol",
+        "scope": "epf:ExternalDataProcessor",
+        "query": "НайтиОбъектImport"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/matches/0/provider",
+          "eq": "bsl-analyzer"
+        },
+        {
+          "pointer": "/data/matches/0/hits/0/symbol",
+          "eq": "НайтиОбъектImport"
+        },
+        {
+          "pointer": "/data/matches/0/hits/0/location/kind",
+          "eq": "addressed"
+        },
+        {
+          "pointer": "/data/matches/0/hits/0/location/path",
+          "absent": true
+        },
+        {
+          "pointer": "/data/matches/0/hits/0/attributes/graphId",
+          "absent": true
+        },
+        {
+          "pointer": "/data/matches/0/hits/0/at",
+          "eq": "epf:ExternalDataProcessor.Import.Module.Object.Method.НайтиОбъектImport.Body#L5-L7"
+        }
+      ],
+      "captures": {
+        "epfObjectBody": {
+          "pointer": "/data/matches/0/hits/0/at"
+        },
+        "epfObjectSnippet": {
+          "pointer": "/data/matches/0/hits/0/snippet"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.epfObjectBody"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "Body"
+        },
+        {
+          "pointer": "/sourceText",
+          "contains": "$capture.epfObjectSnippet"
+        }
+      ]
+    },
+    {
+      "tool": "unica.search",
+      "args": {
+        "role": "symbol",
+        "scope": "epf:ExternalDataProcessor",
+        "query": "НайтиФормуImport"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/matches/0/provider",
+          "eq": "bsl-analyzer"
+        },
+        {
+          "pointer": "/data/matches/0/hits/0/symbol",
+          "eq": "НайтиФормуImport"
+        },
+        {
+          "pointer": "/data/matches/0/hits/0/location/kind",
+          "eq": "addressed"
+        },
+        {
+          "pointer": "/data/matches/0/hits/0/location/path",
+          "absent": true
+        },
+        {
+          "pointer": "/data/matches/0/hits/0/attributes/graphId",
+          "absent": true
+        },
+        {
+          "pointer": "/data/matches/0/hits/0/at",
+          "eq": "epf:ExternalDataProcessor.Import.Form.Main.Module.Form.Method.НайтиФормуImport.Body#L6-L9"
+        }
+      ],
+      "captures": {
+        "epfFormBody": {
+          "pointer": "/data/matches/0/hits/0/at"
+        },
+        "epfFormSnippet": {
+          "pointer": "/data/matches/0/hits/0/snippet"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.epfFormBody"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "Body"
+        },
+        {
+          "pointer": "/sourceText",
+          "contains": "$capture.epfFormSnippet"
+        }
+      ]
+    },
+    {
+      "tool": "unica.search",
+      "args": {
+        "role": "symbol",
+        "scope": "erf:ExternalReport",
+        "query": "НайтиОбъектSales"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/matches/0/provider",
+          "eq": "bsl-analyzer"
+        },
+        {
+          "pointer": "/data/matches/0/hits/0/symbol",
+          "eq": "НайтиОбъектSales"
+        },
+        {
+          "pointer": "/data/matches/0/hits/0/location/kind",
+          "eq": "addressed"
+        },
+        {
+          "pointer": "/data/matches/0/hits/0/location/path",
+          "absent": true
+        },
+        {
+          "pointer": "/data/matches/0/hits/0/attributes/graphId",
+          "absent": true
+        },
+        {
+          "pointer": "/data/matches/0/hits/0/at",
+          "eq": "erf:ExternalReport.Sales.Module.Object.Method.НайтиОбъектSales.Body#L5-L7"
+        }
+      ],
+      "captures": {
+        "erfObjectBody": {
+          "pointer": "/data/matches/0/hits/0/at"
+        },
+        "erfObjectSnippet": {
+          "pointer": "/data/matches/0/hits/0/snippet"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.erfObjectBody"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "Body"
+        },
+        {
+          "pointer": "/sourceText",
+          "contains": "$capture.erfObjectSnippet"
+        }
+      ]
+    },
+    {
+      "tool": "unica.search",
+      "args": {
+        "role": "symbol",
+        "scope": "erf:ExternalReport",
+        "query": "НайтиФормуSales"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/matches/0/provider",
+          "eq": "bsl-analyzer"
+        },
+        {
+          "pointer": "/data/matches/0/hits/0/symbol",
+          "eq": "НайтиФормуSales"
+        },
+        {
+          "pointer": "/data/matches/0/hits/0/location/kind",
+          "eq": "addressed"
+        },
+        {
+          "pointer": "/data/matches/0/hits/0/location/path",
+          "absent": true
+        },
+        {
+          "pointer": "/data/matches/0/hits/0/attributes/graphId",
+          "absent": true
+        },
+        {
+          "pointer": "/data/matches/0/hits/0/at",
+          "eq": "erf:ExternalReport.Sales.Form.Main.Module.Form.Method.НайтиФормуSales.Body#L6-L9"
+        }
+      ],
+      "captures": {
+        "erfFormBody": {
+          "pointer": "/data/matches/0/hits/0/at"
+        },
+        "erfFormSnippet": {
+          "pointer": "/data/matches/0/hits/0/snippet"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.erfFormBody"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "Body"
+        },
+        {
+          "pointer": "/sourceText",
+          "contains": "$capture.erfFormSnippet"
+        }
+      ]
+    }
+  ]
+}

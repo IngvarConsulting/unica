@@ -437,9 +437,67 @@ impl CanonicalV13ReadService {
                     // модуля. Раскладка строится один раз и только когда такой
                     // сосед есть; кого раскладка не размещает, тот остаётся в
                     // `limits`.
+                    let mut external_peers = BTreeMap::new();
+                    let mut needs_directory = summary.names_a_peer_by_file(direction);
+                    if needs_directory && source.source_kind().is_external() {
+                        let authority = match source.logical_view_read_authority(cancellation) {
+                            Ok(authority) => authority,
+                            Err(error) => {
+                                return error_result(
+                                    Some(at.to_string()),
+                                    RefusalCode::ProviderUnavailable,
+                                    error,
+                                )
+                            }
+                        };
+                        let mut owners = source.search_hit_owners();
+                        needs_directory = false;
+                        for edge in &summary.result(direction).edges {
+                            let Ok(CallGraphIdentity::File { path, .. }) =
+                                CallGraphIdentity::parse_analyzer_id(&edge.id)
+                            else {
+                                continue;
+                            };
+                            let path_layout = unica_source_designer::module_layout::external_module_metadata_address(
+                                std::path::Path::new(&path), source.source_kind(),
+                            );
+                            if !path_layout.is_some_and(|target| target.ends_with(".ObjectModule"))
+                            {
+                                needs_directory = true;
+                                continue;
+                            }
+                            let std::collections::btree_map::Entry::Vacant(entry) =
+                                external_peers.entry(path)
+                            else {
+                                continue;
+                            };
+                            let module = match owners.external_module_target(
+                                &source,
+                                entry.key(),
+                                cancellation,
+                            ) {
+                                Ok(target) => target.and_then(|target| {
+                                    authority.module_address_for_source_target(&target)
+                                }),
+                                Err(error)
+                                    if matches!(
+                                        error.code(),
+                                        RefusalCode::Cancelled
+                                            | RefusalCode::DeadlineExceeded
+                                            | RefusalCode::ConcurrentChange
+                                    ) =>
+                                {
+                                    return view_error_result(Some(at.to_string()), error);
+                                }
+                                Err(_) => None,
+                            };
+                            entry.insert(module);
+                        }
+                    }
+
                     let directory = match directory {
                         Some(directory) => Some(directory),
-                        None if summary.names_a_peer_by_file(direction) => {
+                        None if needs_directory => {
                             match self.layout_directory(
                                 invocation,
                                 Some(owner.to_string()),
@@ -454,6 +512,9 @@ impl CanonicalV13ReadService {
                     };
                     let source_set = owner.source_set();
                     let data = branch_collection(&address, direction, &summary, |path| {
+                        if let Some(module) = external_peers.get(path) {
+                            return module.clone();
+                        }
                         let directory = directory.as_ref()?;
                         let (placed, role) = placed_for_module_file(path)?;
                         let entry = directory.locate_path(&placed)?;
@@ -797,6 +858,16 @@ impl CanonicalV13ReadService {
     ) -> Result<(CallGraphSummary, Option<FindIndex>), Box<DomainResult>> {
         let mut directory = None;
         let identity = match CallGraphIdentity::from_address(method_at, None) {
+            Err(CallGraphIdentityError::PathRequired)
+                if CallGraphIdentity::external_object_method(method_at) =>
+            {
+                let source = self
+                    .resolve_projected_source(invocation, method_at, cancellation)
+                    .map_err(|error| {
+                        Box::new(view_error_result(Some(method_at.to_string()), error))
+                    })?;
+                CallGraphIdentity::from_address(method_at, Some(source.path()))
+            }
             Err(CallGraphIdentityError::PathRequired) => {
                 let built = self.layout_directory(
                     invocation,

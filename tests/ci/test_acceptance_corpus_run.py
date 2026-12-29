@@ -38,8 +38,11 @@ class AcceptanceDeliveryCorpusRunTests(unittest.TestCase):
             subprocess.run([sys.executable, "-m", "tests.ci.acceptance_profiles", "--stage-analyzer", str(plugin)],
                            cwd=REPO_ROOT, timeout=90, check=True)
             from tests.ci.acceptance_diagnostics import prepare_diagnostic_case
+            from tests.ci.acceptance_profiles import prepare_external_navigation
             with ExitStack() as fixtures:
                 def prepare(server, scenario):
+                    if scenario.get("driver") == "bsl-analyzer-external-navigation":
+                        prepare_external_navigation(server.workspace)
                     return prepare_diagnostic_case(server, scenario, plugin=plugin, fixtures=fixtures)
                 run_corpus(self, corpus, plugin, scenario_driver=prepare,
                            fixture_cleanup=fixtures.close)
