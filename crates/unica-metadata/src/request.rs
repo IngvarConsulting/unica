@@ -433,7 +433,7 @@ pub fn parse_edit_operation(
                 .map(|(index, target)| {
                     let field = format!("targets[{index}]");
                     match relation {
-                        MetaRelation::InputByString => {
+                        MetaRelation::InputByString | MetaRelation::DataLockFields => {
                             parse_field_reference(target, &field).map(MetaRelationTarget::Field)
                         }
                         MetaRelation::Source => {

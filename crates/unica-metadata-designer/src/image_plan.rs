@@ -239,6 +239,19 @@ pub fn build_typed_operation_post_image<G>(
     // typed-профиль; жёстко он требуется только предопределённым
     // данным ниже.
     let owner_kind = MetadataKind::parse(&object_kind).ok();
+    if owner_kind == Some(MetadataKind::Catalog) {
+        crate::catalog_data_lock::validate_final(Some(descriptor_preimage), xml.as_bytes())
+            .map_err(|message| {
+                unica_metadata::request::MetaFailure::from(
+                    crate::edit::typed_diagnostic(
+                        MetaDiagnosticCode::ValidationFailed,
+                        message,
+                        Some("relations.dataLockFields"),
+                    )
+                    .with_metadata_path(target.clone()),
+                )
+            })?;
+    }
     // Разрешение набора исходников нужно только companion-writer-у
     // `Ext/Predefined.xml`; правка, не касающаяся предопределённых данных и
     // `CodeType`, не обязана его требовать.

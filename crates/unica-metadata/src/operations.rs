@@ -1130,6 +1130,7 @@ pub enum MetaRelation {
     RegisterRecords,
     BasedOn,
     InputByString,
+    DataLockFields,
     Source,
 }
 
@@ -1139,6 +1140,7 @@ impl MetaRelation {
         Self::RegisterRecords,
         Self::BasedOn,
         Self::InputByString,
+        Self::DataLockFields,
         Self::Source,
     ];
 
@@ -1148,8 +1150,16 @@ impl MetaRelation {
             Self::RegisterRecords => "registerRecords",
             Self::BasedOn => "basedOn",
             Self::InputByString => "inputByString",
+            Self::DataLockFields => "dataLockFields",
             Self::Source => "source",
         }
+    }
+
+    pub fn supports_mode(self, mode: RelationEditMode) -> bool {
+        !matches!(
+            (self, mode),
+            (Self::DataLockFields, RelationEditMode::Replace)
+        )
     }
 
     pub fn parse(value: &str) -> Result<Self, MetaDiagnostic> {
@@ -1214,6 +1224,10 @@ const CATALOG_RELATION_SPECS: &[MetaRelationSpec] = &[
     },
     MetaRelationSpec {
         relation: MetaRelation::InputByString,
+        target_policy: MetaRelationTargetPolicy::SameOwnerField,
+    },
+    MetaRelationSpec {
+        relation: MetaRelation::DataLockFields,
         target_policy: MetaRelationTargetPolicy::SameOwnerField,
     },
 ];
@@ -1683,14 +1697,24 @@ pub fn validate_metadata_relation_target_profile(
             }
         }
         (MetaRelationTargetPolicy::SameOwnerField, MetaRelationTarget::Field(field)) => {
-            if &field.owner == owner {
-                Ok(())
-            } else {
-                Err(invalid_operation(
+            if &field.owner != owner {
+                return Err(invalid_operation(
                     "targets",
-                    "inputByString field must belong to the edited object",
-                ))
+                    format!(
+                        "{} field must belong to the edited object",
+                        relation.as_str()
+                    ),
+                ));
             }
+            if relation == MetaRelation::DataLockFields
+                && (field.kind != MetadataFieldKind::StandardAttribute || field.name != "Code")
+            {
+                return Err(invalid_operation(
+                    "targets",
+                    "dataLockFields supports the catalog's StandardAttribute.Code",
+                ));
+            }
+            Ok(())
         }
         (MetaRelationTargetPolicy::EventSources, MetaRelationTarget::EventSource(source)) => {
             validate_metadata_event_source(source)
@@ -1703,9 +1727,12 @@ pub fn validate_metadata_relation_target_profile(
             "targets",
             "typed event source target is only legal for the source relation",
         )),
-        (MetaRelationTargetPolicy::SameOwnerField, MetaRelationTarget::Object(_)) => Err(
-            invalid_operation("targets", "inputByString requires typed field paths"),
-        ),
+        (MetaRelationTargetPolicy::SameOwnerField, MetaRelationTarget::Object(_)) => {
+            Err(invalid_operation(
+                "targets",
+                format!("{} requires typed field paths", relation.as_str()),
+            ))
+        }
         (MetaRelationTargetPolicy::MetadataKinds(_), MetaRelationTarget::Field(_)) => {
             Err(invalid_operation(
                 "targets",
@@ -1768,8 +1795,19 @@ fn validate_metadata_event_source(source: &MetaEventSource) -> Result<(), MetaDi
 
 fn validate_relation_edit_shape(
     relation: MetaRelation,
+    mode: RelationEditMode,
     targets: &[MetaRelationTarget],
 ) -> Result<(), MetaDiagnostic> {
+    if !relation.supports_mode(mode) {
+        return Err(invalid_operation(
+            "relation",
+            format!(
+                "relation `{}` does not support {}",
+                relation.as_str(),
+                mode.as_str()
+            ),
+        ));
+    }
     if relation != MetaRelation::Source {
         return if targets.is_empty() {
             Err(invalid_operation(
@@ -2018,9 +2056,11 @@ pub fn validate_metadata_operation_capabilities(
             validate_metadata_kind_collection(owner_kind, *collection)
         }
         MetaEditOperation::EditRelations {
-            relation, targets, ..
+            relation,
+            mode,
+            targets,
         } => {
-            validate_relation_edit_shape(*relation, targets)?;
+            validate_relation_edit_shape(*relation, *mode, targets)?;
             // Validate availability even before inspecting targets so an empty
             // or forged operation cannot turn an absent Platform XML node into
             // a provider concern.
@@ -2341,7 +2381,7 @@ impl MetaEditOperation {
         mode: RelationEditMode,
         targets: Vec<MetaRelationTarget>,
     ) -> Result<Self, MetaDiagnostic> {
-        validate_relation_edit_shape(relation, &targets)?;
+        validate_relation_edit_shape(relation, mode, &targets)?;
         Ok(Self::EditRelations {
             relation,
             mode,
@@ -2732,6 +2772,7 @@ mod tests {
                 "registerRecords",
                 "basedOn",
                 "inputByString",
+                "dataLockFields",
                 "source",
             ]
         );
@@ -2879,7 +2920,7 @@ mod tests {
         };
         assert_eq!(
             relation_names(Catalog),
-            ["owners", "basedOn", "inputByString"]
+            ["owners", "basedOn", "inputByString", "dataLockFields"]
         );
         assert_eq!(
             relation_names(Document),

@@ -1,0 +1,412 @@
+{
+  "id": "S-3771-catalog-data-lock-code",
+  "issue": 3771,
+  "area": "Метаданные",
+  "task": "Добавить стандартный код к полям блокировки справочника с сохранением прежнего поля и порядка",
+  "workspace": "tests/fixtures/acceptance/workspace-object-data-lock",
+  "journey": {
+    "client": "agent",
+    "request": "Добавьте стандартный код в поля управляемой блокировки справочника Codes.",
+    "outcome": "Список сохраняет поле Key первым и показывает стандартный код вторым.",
+    "first": 4,
+    "last": 9
+  },
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Codes.Can.relation.add"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/relation/enum",
+          "contains": "dataLockFields"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Codes.Can.relation.remove"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/relation/enum",
+          "contains": "dataLockFields"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Codes.Can.relation.replace"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/relation/enum",
+          "eq": [
+            "owners",
+            "basedOn",
+            "inputByString"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Codes"
+      },
+      "expect": [
+        "ok"
+      ],
+      "captures": {
+        "ownerAt": {
+          "pointer": "/data/at"
+        },
+        "relationAt": {
+          "pointer": "/data/branches/6/at"
+        },
+        "before": {
+          "file": "src/Catalogs/Codes.xml",
+          "kind": "sha256"
+        },
+        "config": {
+          "file": "src/Configuration.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.relationAt"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/2",
+          "eq": {
+            "relation": "dataLockField",
+            "at": "main:Catalog.Codes.Attribute.Key",
+            "kind": "Attribute"
+          }
+        },
+        {
+          "pointer": "/data/items/3",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.ownerAt",
+        "ops": [
+          {
+            "op": "relation.add",
+            "args": {
+              "values": {
+                "relation": "dataLockFields",
+                "targets": [
+                  {
+                    "fieldPath": "Catalog.Codes.StandardAttribute.Code"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Codes.xml",
+          "eq": "$capture.before"
+        }
+      ]
+    },
+    {
+      "tool": "unica.diff",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/chunks/1/side",
+          "eq": "after"
+        },
+        {
+          "pointer": "/data/chunks/1/content",
+          "contains": "\t\t\t\t<xr:Field>Catalog.Codes.Attribute.Key</xr:Field>\r\n\t\t\t\t<xr:Field>Catalog.Codes.StandardAttribute.Code</xr:Field>\r\n"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Codes.xml",
+          "eq": "$capture.before"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "xml",
+          "path": "src/Catalogs/Codes.xml",
+          "select": "./{*}Catalog/{*}Properties/{*}DataLockFields/{*}Field",
+          "eq": [
+            "Catalog.Codes.Attribute.Key",
+            "Catalog.Codes.StandardAttribute.Code"
+          ]
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.config"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.relationAt"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/2",
+          "eq": {
+            "relation": "dataLockField",
+            "at": "main:Catalog.Codes.Attribute.Key",
+            "kind": "Attribute"
+          }
+        },
+        {
+          "pointer": "/data/items/3",
+          "eq": {
+            "relation": "dataLockField",
+            "at": "main:Catalog.Codes.StandardAttribute.Code",
+            "kind": "StandardAttribute"
+          }
+        }
+      ],
+      "captures": {
+        "published": {
+          "file": "src/Catalogs/Codes.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.ownerAt",
+        "ops": [
+          {
+            "op": "relation.add",
+            "args": {
+              "values": {
+                "relation": "dataLockFields",
+                "targets": [
+                  {
+                    "fieldPath": "Catalog.Codes.StandardAttribute.Code"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Codes.xml",
+          "eq": "$capture.published"
+        }
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "bad_value"
+        },
+        {
+          "pointer": "/diagnostics/0/message",
+          "contains": "already exists"
+        }
+      ],
+      "refusal": "bad_value: data lock field already exists"
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.ownerAt",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "CodeLength": 0
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "invalid_state: DataLockFields requires an enabled local StandardAttribute.Code. Use a positive CodeLength or remove Code from the list.",
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Codes.xml",
+          "eq": "$capture.published"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.ownerAt",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "CodeLength": 0
+              }
+            }
+          },
+          {
+            "op": "relation.remove",
+            "args": {
+              "values": {
+                "relation": "dataLockFields",
+                "targets": [
+                  {
+                    "fieldPath": "Catalog.Codes.StandardAttribute.Code"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "op": "relation.remove",
+            "args": {
+              "values": {
+                "relation": "inputByString",
+                "targets": [
+                  {
+                    "fieldPath": "Catalog.Codes.StandardAttribute.Code"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Codes.xml",
+          "eq": "$capture.published"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "xml",
+          "path": "src/Catalogs/Codes.xml",
+          "select": "./{*}Catalog/{*}Properties/{*}DataLockFields/{*}Field",
+          "eq": [
+            "Catalog.Codes.Attribute.Key"
+          ]
+        },
+        {
+          "kind": "xml",
+          "path": "src/Catalogs/Codes.xml",
+          "select": "./{*}Catalog/{*}Properties/{*}InputByString/{*}Field",
+          "eq": [
+            "Catalog.Codes.StandardAttribute.Description"
+          ]
+        },
+        {
+          "kind": "xml",
+          "path": "src/Catalogs/Codes.xml",
+          "select": "./{*}Catalog/{*}Properties/{*}CodeLength",
+          "eq": [
+            "0"
+          ]
+        }
+      ]
+    }
+  ]
+}

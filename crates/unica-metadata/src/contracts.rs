@@ -668,7 +668,8 @@ pub fn metadata_relation(mode: RelationEditMode, owner: Option<MetadataKind>) ->
     let relation = owner
         .map(|kind| {
             metadata_relation_specs(kind)
-                .first()
+                .iter()
+                .find(|spec| spec.relation.supports_mode(mode))
                 .map(|spec| spec.relation)
         })
         .unwrap_or(Some(MetaRelation::Owners));
@@ -684,6 +685,9 @@ pub fn metadata_relation(mode: RelationEditMode, owner: Option<MetadataKind>) ->
                 MetaRelation::InputByString => {
                     json!([{"fieldPath":"Catalog.Sample.Attribute.Code"}])
                 }
+                MetaRelation::DataLockFields => {
+                    json!([{"fieldPath":"Catalog.Sample.StandardAttribute.Code"}])
+                }
                 MetaRelation::Source => {
                     json!([{"kind":"family","sourceClass":"catalogObject"}])
                 }
@@ -692,7 +696,7 @@ pub fn metadata_relation(mode: RelationEditMode, owner: Option<MetadataKind>) ->
         })
         .unwrap_or_else(|| json!({}));
     let mut schema = metadata_relation_input_schema().clone();
-    schema["properties"]["values"] = metadata_relation_values_schema(owner);
+    schema["properties"]["values"] = metadata_relation_values_schema(owner, mode);
     OperationContract {
         schema,
         target: "The existing metadata object that owns this relation: <source-set>:<Kind>.<Name>.",

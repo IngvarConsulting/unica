@@ -331,6 +331,10 @@ fn relation_can_is_contextual_and_a_relationless_owner_has_no_accepted_sample() 
             json!([{"fieldPath":"Catalog.Валюты.StandardAttribute.Description"}]),
         ),
         (
+            "dataLockFields",
+            json!([{"fieldPath":"Catalog.Валюты.StandardAttribute.Code"}]),
+        ),
+        (
             "source",
             json!([{"kind":"object","metadataPath":"Catalog.ПримерА"}]),
         ),
@@ -343,7 +347,11 @@ fn relation_can_is_contextual_and_a_relationless_owner_has_no_accepted_sample() 
                 &fixture,
                 &main,
                 catalog,
-                &["owners", "basedOn", "inputByString"][..],
+                if op == "relation.replace" {
+                    &["owners", "basedOn", "inputByString"][..]
+                } else {
+                    &["owners", "basedOn", "inputByString", "dataLockFields"][..]
+                },
             ),
             (
                 &fixture,
@@ -411,7 +419,11 @@ fn relation_can_is_contextual_and_a_relationless_owner_has_no_accepted_sample() 
                     assert_eq!(error.path(), Some("ops[3].args.values.relation"));
                     assert_eq!(
                         error.to_string(),
-                        format!("relation `{relation}` is not supported for Report")
+                        if *relation == "dataLockFields" && op == "relation.replace" {
+                            "relation `dataLockFields` does not support replace".to_string()
+                        } else {
+                            format!("relation `{relation}` is not supported for Report")
+                        }
                     );
                 }
             }

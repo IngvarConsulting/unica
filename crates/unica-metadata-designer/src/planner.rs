@@ -139,6 +139,20 @@ pub fn validate_final_object_integrity(
         let Ok(kind) = MetadataKind::parse(directory.tag) else {
             continue;
         };
+        if kind == MetadataKind::Catalog
+            && relative
+                .extension()
+                .and_then(|extension| extension.to_str())
+                == Some("xml")
+        {
+            if let Some(name) = relative.file_stem().and_then(|name| name.to_str()) {
+                let at = format!("{source_set_name}:Catalog.{name}");
+                crate::catalog_data_lock::validate_final(staged.original_image(relative), bytes)
+                    .map_err(|message| {
+                        ApplyPlanError::new(ApplyPlanErrorKind::InvalidState, message).at_path(at)
+                    })?;
+            }
+        }
         if kind == MetadataKind::EventSubscription
             && relative
                 .extension()
