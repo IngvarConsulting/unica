@@ -9,6 +9,7 @@ use unica_artifact_delivery::engine::BundledToolError;
 use unica_artifact_delivery::engine::EngineStage;
 use unica_artifact_delivery::engine::InstallMode;
 use unica_artifact_delivery::engine::MissingEngine;
+use unica_artifact_delivery::{ArtifactRole, DeliveryForm, RuntimeManifest};
 
 use unica_artifact_delivery::engine::BundledTool;
 
@@ -26,6 +27,25 @@ struct BundledManifest {
     /// Плейсхолдер исходного чекаута: инструменты там собираются на месте.
     #[serde(default)]
     source_manifest: bool,
+}
+
+impl BundledManifest {
+    fn matches_delivery(&self, runtime: &RuntimeManifest, name: &str, target: &str) -> Option<()> {
+        let tool = self.tools.iter().find(|tool| tool.name == name)?;
+        let artifact = tool.artifact.as_deref().unwrap_or(name);
+        let asset = self.artifact_assets.get(artifact)?;
+        let order = runtime.artifact(artifact).ok()?;
+        if order.role != ArtifactRole::Engine || tool.version.as_deref() != Some(&order.version) {
+            return None;
+        }
+
+        let binary = manifest_binary(self, name, target).ok()?;
+        let host = order.targets.get(target)?;
+        let includes_binary = host.files.iter().any(|file| {
+            file.executable && file.path == binary.delivered() && file.sha256 == binary.sha256
+        });
+        (host.asset.sha256 == asset.sha256 && includes_binary).then_some(())
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -124,6 +144,34 @@ pub fn bundled_tool_version(plugin_root: &Path, tool_name: &str) -> Result<Strin
         .find(|tool| tool.name == tool_name)
         .and_then(|tool| tool.version)
         .ok_or_else(|| format!("tool {tool_name} has no pinned version"))
+}
+
+pub fn bundled_tool_sha256(plugin_root: &Path, tool_name: &str) -> Option<String> {
+    let target = current_target_id().ok()?;
+    let manifest = read_manifest(plugin_root)?;
+    Some(manifest_binary(&manifest, tool_name, target).ok()?.sha256)
+}
+
+#[cfg(unix)]
+pub fn can_execute_bundled_tool(program: &Path) -> bool {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let Ok(path) = CString::new(program.as_os_str().as_bytes()) else {
+        return false;
+    };
+    if !fs::symlink_metadata(program).is_ok_and(|metadata| metadata.is_file()) {
+        return false;
+    }
+    // SAFETY: path is a NUL-terminated string for the duration of this read-only check.
+    unsafe {
+        libc::faccessat(
+            libc::AT_FDCWD,
+            path.as_ptr(),
+            libc::X_OK,
+            libc::AT_EACCESS | libc::AT_SYMLINK_NOFOLLOW,
+        ) == 0
+    }
 }
 
 /// Каталог, куда bootstrap ставит артефакты по имени и неизменяемой личности
@@ -398,7 +446,7 @@ fn declared_tool_at_version_in(
     // cannot be advertised as a pending download.
     let cache = cache?;
     let artifact = tool.artifact.as_deref().unwrap_or(tool_name);
-    let asset = manifest.artifact_assets.get(artifact)?;
+    manifest.artifact_assets.get(artifact)?;
     let key = artifact_delivery_key(&manifest, artifact, expected).ok()?;
     let cached_target = manifest_relative_path(cache, artifact)
         .ok()?
@@ -408,17 +456,45 @@ fn declared_tool_at_version_in(
     if !path_is_absent(&cached_target) || !path_is_absent(&adjacent) {
         return None;
     }
-    let runtime = unica_artifact_delivery::RuntimeManifest::load(&delivery_manifest()?).ok()?;
+    let runtime = RuntimeManifest::load(&delivery_manifest()?).ok()?;
     runtime.validate(env!("CARGO_PKG_VERSION")).ok()?;
-    let order = runtime.artifact(artifact).ok()?;
-    if order.role != unica_artifact_delivery::ArtifactRole::Engine || order.version != expected {
+    manifest.matches_delivery(&runtime, tool_name, target)?;
+    Some(DeclaredTool::AwaitingDelivery)
+}
+
+/// A prepared delivery must install the exact file selected by the core manifest.
+/// Unlike `declared_tool_at_version`, this also permits repair by explicit install.
+pub fn can_deliver_engine(plugin_root: &Path, tool_name: &str, version: &str) -> bool {
+    engine_delivery_match(plugin_root, tool_name, version).is_some()
+}
+
+fn engine_delivery_match(plugin_root: &Path, tool_name: &str, version: &str) -> Option<()> {
+    let target = current_target_id().ok()?;
+    let manifest = read_manifest(plugin_root)?;
+    let mut entries = manifest.tools.iter().filter(|tool| tool.name == tool_name);
+    let tool = entries.next()?;
+    if manifest.source_manifest
+        || tool.version.as_deref() != Some(version)
+        || entries.next().is_some()
+    {
         return None;
     }
-    let host = order.targets.get(target)?;
-    let includes_binary = host.files.iter().any(|file| {
-        file.executable && file.path == binary.delivered() && file.sha256 == binary.sha256
-    });
-    (host.asset.sha256 == asset.sha256 && includes_binary).then_some(DeclaredTool::AwaitingDelivery)
+    let artifact = tool.artifact.as_deref().unwrap_or(tool_name);
+    let delivery = super::engine_delivery::order_for(plugin_root, tool_name)?
+        .prepare()
+        .ok()?;
+    if delivery.identity().artifact() != artifact || !delivery.cache_path_allows_delivery() {
+        return None;
+    }
+    let runtime = delivery.manifest();
+    let host = runtime.artifact(artifact).ok()?.targets.get(target)?;
+    if DeliveryForm::of(&host.asset.media_type) == Some(DeliveryForm::File)
+        && host.files.first()?.sha256 != host.asset.sha256
+    {
+        // The installer copies a single-file asset verbatim and then verifies it.
+        return None;
+    }
+    manifest.matches_delivery(runtime, tool_name, target)
 }
 
 fn path_is_absent(path: &Path) -> bool {
@@ -925,6 +1001,17 @@ mod medium_tests {
     use super::*;
     use std::fs;
     use std::path::Path;
+
+    #[cfg(unix)]
+    #[test]
+    fn executable_probe_rejects_embedded_nul() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        assert!(!can_execute_bundled_tool(Path::new(OsStr::from_bytes(
+            b"runner\0ignored",
+        ))));
+    }
 
     #[test]
     fn resolves_windows_binary_from_manifest_without_script_wrapper() {

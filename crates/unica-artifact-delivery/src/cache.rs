@@ -16,6 +16,8 @@ use crate::error::{BootstrapError, Failure, Result};
 use crate::manifest::{DeliveryForm, RuntimeManifest, TargetRuntime};
 use crate::HostTarget;
 
+pub(crate) const DELIVERY_LOCK_DIRECTORY: &str = ".locks";
+
 #[derive(Clone)]
 pub struct RuntimeInstaller {
     cache_root: PathBuf,
@@ -155,7 +157,7 @@ impl RuntimeInstaller {
             .join(&delivery)
             .join(host.as_str());
 
-        fs::create_dir_all(self.cache_root.join(".locks"))?;
+        fs::create_dir_all(self.cache_root.join(DELIVERY_LOCK_DIRECTORY))?;
         let lock_path = delivery_lock_path(&self.cache_root, name, &delivery, host.as_str());
         let lock = open_lock(&lock_path)?;
         lock.lock_exclusive().map_err(|error| {
@@ -427,7 +429,7 @@ fn drop_other_partials(cache_root: &Path, artifact: &str, keep: &Path) {
         };
         let Ok(lock) = open_lock(
             &cache_root
-                .join(".locks")
+                .join(DELIVERY_LOCK_DIRECTORY)
                 .join(format!("{artifact}-{stem}.lock")),
         ) else {
             continue;
@@ -440,7 +442,7 @@ fn drop_other_partials(cache_root: &Path, artifact: &str, keep: &Path) {
 
 fn delivery_lock_path(cache_root: &Path, artifact: &str, delivery: &str, target: &str) -> PathBuf {
     cache_root
-        .join(".locks")
+        .join(DELIVERY_LOCK_DIRECTORY)
         .join(format!("{artifact}-{delivery}-{target}.lock"))
 }
 
@@ -454,7 +456,7 @@ fn try_lock_delivery_targets(
     artifact: &str,
     delivery: &str,
 ) -> Result<Option<Vec<File>>> {
-    fs::create_dir_all(cache_root.join(".locks"))?;
+    fs::create_dir_all(cache_root.join(DELIVERY_LOCK_DIRECTORY))?;
     let mut locked = Vec::new();
     for target in HostTarget::ALL {
         let path = delivery_lock_path(cache_root, artifact, delivery, target.as_str());
