@@ -14387,6 +14387,7 @@ fn v5_run_dictionary_returns_directly_before_workspace_actor_admission() {
         "fetch",
         "fetch.accept",
         "test.yaxunit",
+        "extensions.create",
     ] {
         assert!(
             expected.remove(conditional).is_some(),

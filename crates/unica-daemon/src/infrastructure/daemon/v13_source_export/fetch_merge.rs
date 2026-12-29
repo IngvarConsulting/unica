@@ -312,7 +312,7 @@ fn execute_bound(
         "ready": true,
         "accepted": accepted,
     }));
-    note_runner_warnings(&mut result, &envelope);
+    note_config_warnings(&mut result, &envelope);
     Ok(result)
 }
 
@@ -362,7 +362,7 @@ fn invoke(
             );
             result.data = Some(json!({"runnerCode": "non_fast_forward"}));
         }
-        note_runner_warnings(&mut result, &envelope);
+        note_config_warnings(&mut result, &envelope);
         result
     })
 }

@@ -1001,30 +1001,28 @@ class ProductContractTests(unittest.TestCase):
         expected_path = str(
             Path("Catalogs.Товары") / "Ext" / "ObjectModule.bsl"
         )
-        payload = b"\xef\xbb\xbf" + expected_path.encode("utf-8") + b"\r\n"
-
-        self.assertEqual(
-            module.validate_v8_runner_partial_load_list(payload, expected_path),
-            [],
-        )
-        self.assertIn(
-            "UTF-8 BOM",
-            "\n".join(
-                module.validate_v8_runner_partial_load_list(
-                    payload.removeprefix(b"\xef\xbb\xbf"),
-                    expected_path,
-                )
-            ),
-        )
-        self.assertIn(
-            "CRLF",
-            "\n".join(
-                module.validate_v8_runner_partial_load_list(
-                    b"\xef\xbb\xbf" + expected_path.encode("utf-8") + b"\n",
-                    expected_path,
-                )
-            ),
-        )
+        check = module.validate_v8_runner_partial_load_list
+        module_name = expected_path.replace("\\", "/")
+        descriptor = module_name.removesuffix(".bsl") + ".xml"
+        bom = b"\xef\xbb\xbf"
+        lines = f"{module_name}\r\n{descriptor}"
+        for text in (lines, lines.replace("/", "\\"), lines + "\r\n"):
+            self.assertEqual(check(bom + text.encode(), expected_path), [])
+        self.assertIn("UTF-8 BOM", "\n".join(check(lines.encode(), expected_path)))
+        self.assertIn("CRLF", "\n".join(check(bom + lines.replace("\r", "").encode(), expected_path)))
+        for bad in (
+            module_name,
+            descriptor,
+            lines + "\r\n" + descriptor,
+            lines + "\r\nextra.xml",
+            "../" + lines,
+            lines.replace("ObjectModule.bsl", "ObjectModule.bsl.bak"),
+            lines.replace("/", "//"),
+            lines.replace("Товары", "Товары2"),
+            lines + "\n",
+        ):
+            with self.subTest(bad=bad):
+                self.assertTrue(check(bom + bad.encode(), expected_path))
 
     def test_v8_runner_platform_stub_compilation_timeout_is_bounded(self) -> None:
         module = load_contract_module()
@@ -1551,10 +1549,13 @@ class ProductContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             configuration = root / "src" / "main"
+            configuration.mkdir(parents=True)
+            (configuration / "Configuration.xml").write_bytes(b"base")
+            load = root / "work" / "stage" / "load-fixture"
             work = root / "work"
             calls = [
                 f"create\t{work / 'temp' / 'build-infobase' / 'ib'}",
-                f"load-config\t{configuration}\textension=false",
+                f"load-config\t{load}\textension=false\t62617365",
                 "load-external",
                 "dump-external",
             ]
@@ -1580,6 +1581,9 @@ class ProductContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             configuration = root / "src" / "main"
+            configuration.mkdir(parents=True)
+            (configuration / "Configuration.xml").write_bytes(b"base")
+            load = root / "work" / "stage" / "load-fixture"
             work = root / "work"
             leaky = f"create\t{root / 'src' / 'main' / 'ib'}"
 
@@ -1592,7 +1596,7 @@ class ProductContractTests(unittest.TestCase):
                     [
                         leaky,
                         "load-external",
-                        f"load-config\t{configuration}\textension=false",
+                        f"load-config\t{load}\textension=false\t62617365",
                         "dump-external",
                     ],
                     "platform steps",
@@ -1600,7 +1604,7 @@ class ProductContractTests(unittest.TestCase):
                 "another source-set": (
                     [
                         leaky,
-                        f"load-config\t{root / 'src' / 'other'}\textension=false",
+                        f"load-config\t{root / 'src' / 'other'}\textension=false\t62617365",
                         "load-external",
                         "dump-external",
                     ],
@@ -1609,7 +1613,7 @@ class ProductContractTests(unittest.TestCase):
                 "loaded as an extension": (
                     [
                         leaky,
-                        f"load-config\t{configuration}\textension=true",
+                        f"load-config\t{load}\textension=true\t62617365",
                         "load-external",
                         "dump-external",
                     ],
@@ -1635,10 +1639,13 @@ class ProductContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             configuration = root / "src" / "main"
+            configuration.mkdir(parents=True)
+            (configuration / "Configuration.xml").write_bytes(b"base")
+            load = root / "work" / "stage" / "load-fixture"
             work_path = root / "work"
             create = f"create\t{work_path / 'temp' / 'build-infobase' / 'ib'}"
             tail = [
-                f"load-config\t{configuration}\textension=false",
+                f"load-config\t{load}\textension=false\t62617365",
                 "load-external",
                 "dump-external",
             ]
@@ -1651,6 +1658,16 @@ class ProductContractTests(unittest.TestCase):
                 ),
                 "creation without a path": (["create", *tail], work_path, "malformed"),
                 "cold build without creation": (tail[1:], work_path, "platform steps"),
+                "changed Configuration.xml": (
+                    [create, tail[0].replace("62617365", "00"), *tail[1:]],
+                    work_path,
+                    "Configuration.xml",
+                ),
+                "staging outside workPath": (
+                    [create, tail[0].replace(str(load), str(root / "stage" / "load-x")), *tail[1:]],
+                    work_path,
+                    "CONFIGURATION source-set",
+                ),
                 "malformed load": (
                     [create, f"load-config\t{configuration}", "load-external", "dump-external"],
                     work_path,

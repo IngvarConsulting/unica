@@ -1094,10 +1094,41 @@ pub enum StreamControl {
     Stop,
 }
 
-/// A response to one live stdout line. Replies contain exactly one nonempty,
-/// LF-terminated UTF-8 line, including the LF, and at most 4096 bytes.
+type EncodeLine = dyn Fn(&mut dyn Write) -> io::Result<()> + Send + Sync;
+/// The producer emits a single JSON object. Only a successful encode commits LF.
+#[derive(Clone)]
+pub struct StreamedLine(Arc<EncodeLine>);
+impl StreamedLine {
+    pub fn write_to(&self, out: &mut dyn Write) -> io::Result<()> {
+        let mut buffered = io::BufWriter::new(out);
+        (self.0)(&mut buffered)?;
+        buffered.write_all(b"\n")?;
+        buffered.flush()
+    }
+}
+impl std::fmt::Debug for StreamedLine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StreamedLine")
+    }
+}
+impl PartialEq for StreamedLine {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for StreamedLine {}
+impl ProcessLineReply {
+    pub fn stream(
+        encode: impl Fn(&mut dyn Write) -> io::Result<()> + Send + Sync + 'static,
+    ) -> Self {
+        Self::Stream(StreamedLine(Arc::new(encode)))
+    }
+}
+
+/// Buffered control replies retain their single-line size limit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProcessLineReply {
+    Stream(StreamedLine),
     Continue,
     Reply(Vec<u8>),
     /// The caller has already committed its external effect under its
@@ -1126,18 +1157,34 @@ pub const STREAM_REPLY_LIMIT: usize = 4096;
 /// Only the pipe writer runs off-thread. ManagedChild remains the sole owner
 /// of process polling, cancellation, deadlines and process-tree cleanup.
 struct LineReplyWriter {
-    requests: mpsc::SyncSender<Vec<u8>>,
+    requests: mpsc::SyncSender<ProcessLineReply>,
     results: Receiver<Result<(), String>>,
+    streaming: bool,
+    queued: Option<ProcessLineReply>,
     writing: bool,
 }
 
 impl LineReplyWriter {
     fn start(mut stdin: ChildStdin) -> Self {
-        let (requests, pending) = mpsc::sync_channel::<Vec<u8>>(1);
+        let (requests, pending) = mpsc::sync_channel::<ProcessLineReply>(1);
         let (finished, results) = mpsc::sync_channel(1);
         thread::spawn(move || {
-            while let Ok(bytes) = pending.recv() {
-                let result = stdin.write_all(&bytes).map_err(|error| {
+            while let Ok(body) = pending.recv() {
+                let write = match body {
+                    ProcessLineReply::Reply(bytes) => stdin.write_all(&bytes),
+                    ProcessLineReply::Stream(stream) => stream.write_to(&mut stdin),
+                    _ => unreachable!("only replies reach the writer"),
+                };
+                if write
+                    .as_ref()
+                    .is_err_and(|e| e.kind() == io::ErrorKind::Interrupted)
+                {
+                    // Close the incomplete line and let the process report the abort.
+                    drop(stdin);
+                    let _ = finished.send(Ok(()));
+                    return;
+                }
+                let result = write.map_err(|error| {
                     format!("process_failed: process stdin reply write failed: {error}")
                 });
                 let failed = result.is_err();
@@ -1149,26 +1196,43 @@ impl LineReplyWriter {
         Self {
             requests,
             results,
+            streaming: false,
+            queued: None,
             writing: false,
         }
     }
 
-    fn reply(&mut self, bytes: Vec<u8>) -> Result<(), String> {
-        if bytes.len() < 2
-            || bytes.len() > STREAM_REPLY_LIMIT
-            || bytes.last() != Some(&b'\n')
-            || bytes[..bytes.len() - 1]
-                .iter()
-                .any(|byte| matches!(*byte, b'\n' | b'\r'))
-            || std::str::from_utf8(&bytes).is_err()
+    fn reply(&mut self, body: ProcessLineReply) -> Result<(), String> {
+        if let ProcessLineReply::Reply(bytes) = &body {
+            if bytes.len() < 2
+                || bytes.len() > STREAM_REPLY_LIMIT
+                || bytes.last() != Some(&b'\n')
+                || bytes[..bytes.len() - 1]
+                    .iter()
+                    .any(|byte| matches!(*byte, b'\n' | b'\r'))
+                || std::str::from_utf8(bytes).is_err()
+            {
+                return Err("process_failed: process stdin reply must be one LF-terminated UTF-8 line of at most 4096 bytes".into());
+            }
+        }
+        if self.writing {
+            self.poll()?;
+        }
+        // The peer can observe LF before this thread receives the writer ACK.
+        if self.writing
+            && self.streaming
+            && self.queued.is_none()
+            && matches!(&body, ProcessLineReply::Stream(_))
         {
-            return Err("process_failed: process stdin reply must be one LF-terminated UTF-8 line of at most 4096 bytes".into());
+            self.queued = Some(body);
+            return Ok(());
         }
         if self.writing {
             return Err("process_failed: process stdin reply is still pending".into());
         }
+        self.streaming = matches!(body, ProcessLineReply::Stream(_));
         self.requests
-            .try_send(bytes)
+            .try_send(body)
             .map_err(|_| "process_failed: process stdin reply writer is unavailable".to_string())?;
         self.writing = true;
         Ok(())
@@ -1181,7 +1245,11 @@ impl LineReplyWriter {
         match self.results.try_recv() {
             Ok(result) => {
                 self.writing = false;
-                result
+                result?;
+                if let Some(body) = self.queued.take() {
+                    self.reply(body)?;
+                }
+                Ok(())
             }
             Err(TryRecvError::Empty) => Ok(()),
             Err(TryRecvError::Disconnected) => {
@@ -1231,10 +1299,10 @@ impl LineStreamInput {
         }
     }
 
-    fn reply(&mut self, bytes: Vec<u8>) -> Result<(), String> {
+    fn reply(&mut self, body: ProcessLineReply) -> Result<(), String> {
         match self {
             Self::Closed => Err("process_failed: process stdin is closed".into()),
-            Self::Replies(writer) => writer.reply(bytes),
+            Self::Replies(writer) => writer.reply(body),
         }
     }
 }
@@ -2061,7 +2129,8 @@ impl ManagedChild {
                 || protected_finish
                     .is_some_and(|(anchor, limit)| clock.elapsed().saturating_sub(anchor) >= limit);
             let skip_drain = stdout_eof
-                || input.is_writing()
+                || (input.is_writing()
+                    && !matches!(&input,LineStreamInput::Replies(w) if w.streaming))
                 || reply_write_error.is_some()
                 || (input.is_controlled() && deadline_expired);
             let drained = if skip_drain {
@@ -2142,12 +2211,14 @@ impl ManagedChild {
                     first_line_error,
                 ));
             }
-            if let ProcessLineReply::Reply(bytes) = reply {
-                if !self.cancellation.is_cancelled() {
-                    if let Err(error) = input.reply(bytes) {
-                        self.terminate_after_wait_error();
-                        return Err(error);
-                    }
+            if matches!(
+                reply,
+                ProcessLineReply::Reply(_) | ProcessLineReply::Stream(_)
+            ) && !self.cancellation.is_cancelled()
+            {
+                if let Err(error) = input.reply(reply) {
+                    self.terminate_after_wait_error();
+                    return Err(error);
                 }
             }
             if self.cancellation.is_cancelled() {
@@ -2233,6 +2304,7 @@ impl ManagedChild {
                             &mut |number, bytes| match on_line(number, bytes) {
                                 ProcessLineReply::Continue => StreamControl::Continue,
                                 ProcessLineReply::Reply(_)
+                                | ProcessLineReply::Stream(_)
                                 | ProcessLineReply::ReplyAndProtect { .. }
                                 | ProcessLineReply::Stop => StreamControl::Stop,
                             },
@@ -4009,6 +4081,7 @@ where
         | LineDrain::Disconnected
         | LineDrain::Reply(ProcessLineReply::Continue) => StreamControl::Continue,
         LineDrain::Reply(ProcessLineReply::Reply(_))
+        | LineDrain::Reply(ProcessLineReply::Stream(_))
         | LineDrain::Reply(ProcessLineReply::ReplyAndProtect { .. })
         | LineDrain::Reply(ProcessLineReply::Stop) => StreamControl::Stop,
     }
@@ -4579,6 +4652,17 @@ mod medium_tests {
                     input.len(),
                     input.iter().filter(|byte| **byte == 0).count()
                 );
+            }
+            "project_history_duplex" => {
+                helper_frame(br#"{"phase":"request"}"#);
+                for _ in 0..5000 {
+                    helper_frame(br#"{"event":"progress"}"#);
+                }
+                let mut expected = vec![b'a'; 5 * 1024 * 1024 - 1];
+                expected.extend_from_slice("я\n".as_bytes());
+                helper_expect_line_reply(&expected);
+                helper_frame(br#"{"phase":"terminal"}"#);
+                std::process::exit(0);
             }
             "controlled_two_replies" => {
                 helper_frame(br#"{"event":"prepare"}"#);
@@ -7461,6 +7545,71 @@ mod medium_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn project_history_second_request_can_precede_the_first_writer_ack() {
+        let (requests, rx) = std::sync::mpsc::sync_channel(1);
+        let (ack, results) = std::sync::mpsc::sync_channel(1);
+        let mut writer = super::LineReplyWriter {
+            requests,
+            results,
+            streaming: false,
+            queued: None,
+            writing: false,
+        };
+        writer
+            .reply(ProcessLineReply::stream(|out| out.write_all(b"first")))
+            .unwrap();
+        let ProcessLineReply::Stream(first) = rx.recv().unwrap() else {
+            unreachable!()
+        };
+        let mut bytes = vec![];
+        first.write_to(&mut bytes).unwrap();
+        writer
+            .reply(ProcessLineReply::stream(|out| out.write_all(b"second")))
+            .unwrap();
+        assert!(rx.try_recv().is_err());
+        ack.send(Ok(())).unwrap();
+        writer.poll().unwrap();
+        let ProcessLineReply::Stream(second) = rx.try_recv().unwrap() else {
+            unreachable!()
+        };
+        second.write_to(&mut bytes).unwrap();
+        assert_eq!(bytes, b"first\nsecond\n");
+        ack.send(Ok(())).unwrap();
+        writer.poll().unwrap();
+        assert!(!writer.writing);
+    }
+
+    #[test]
+    fn project_history_stream_keeps_draining_stdout_during_a_large_answer() {
+        let mut managed = controlled_helper("project_history_duplex", CancellationToken::new());
+        let mut progress = 0;
+        let mut terminal = false;
+        let output = managed
+            .wait_for_jsonl_output(1024, &mut |_, bytes| match bytes {
+                br#"{"phase":"request"}"# => ProcessLineReply::stream(|out| {
+                    for _ in 0..5119 {
+                        out.write_all(&[b'a'; 1024])?;
+                    }
+                    out.write_all(&[b'a'; 1023])?;
+                    // Split one UTF-8 character at the 5 MiB boundary.
+                    out.write_all(&[0xd1])?;
+                    out.write_all(&[0x8f])
+                }),
+                br#"{"phase":"terminal"}"# => {
+                    terminal = true;
+                    ProcessLineReply::Continue
+                }
+                _ => {
+                    progress += 1;
+                    ProcessLineReply::Continue
+                }
+            })
+            .unwrap();
+        assert!(output.status_success && terminal);
+        assert!(progress >= 5000);
     }
 
     #[test]
