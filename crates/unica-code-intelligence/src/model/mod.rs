@@ -1062,6 +1062,9 @@ pub struct CallGraphEdge {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CallGraphResult {
+    /// Physical roots used by a composed graph, checked against the admitted read.
+    #[serde(skip)]
+    pub source_roots: std::collections::BTreeMap<String, [u8; 16]>,
     pub state: CallGraphState,
     /// Счёт приходит от анализатора, а не из длины страницы, поэтому он верен
     /// и тогда, когда страница урезана. `None` — только при `indexing` и

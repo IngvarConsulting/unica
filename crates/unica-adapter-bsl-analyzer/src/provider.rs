@@ -215,6 +215,7 @@ impl<'a> BslAnalyzerProvider<'a> {
                 );
                 outcome.errors = vec![error];
                 outcome.data = Some(CodeIntelligenceReadData::CallGraph(CallGraphResult {
+                    source_roots: Default::default(),
                     state: CallGraphState::Unavailable,
                     total: None,
                     edges: Vec::new(),
@@ -229,7 +230,10 @@ impl<'a> BslAnalyzerProvider<'a> {
             .map_err(|error| format!("invalid call graph answer from the analyzer: {error}"))?;
         if value.get("status").and_then(Value::as_str) != Some("loading")
             && value["result"]["error"].is_null()
-            && value["result"]["root"]["id"].as_str() != Some(id)
+            && value["result"]["root"]["id"]
+                .as_str()
+                .map(|root| local_graph_id(&value["result"], root))
+                != Some(id)
         {
             return Err("call graph provider answered for another method".to_string());
         }
@@ -952,6 +956,7 @@ pub fn parse_call_graph_answer(
     // поэтому состояние переносится, а не превращается в отказ.
     if value.get("status").and_then(Value::as_str) == Some("loading") {
         return Ok(CallGraphResult {
+            source_roots: Default::default(),
             state: CallGraphState::Indexing,
             total: None,
             edges: Vec::new(),
@@ -1037,7 +1042,7 @@ pub fn parse_call_graph_answer(
             }
         };
         edges.push(CallGraphEdge {
-            id: peer.to_string(),
+            id: local_graph_id(result, peer).to_string(),
             source_set: match result.get("boundSources") {
                 None => CallGraphSource::Local,
                 Some(sources) => match sources.get(peer) {
@@ -1057,6 +1062,12 @@ pub fn parse_call_graph_answer(
         return Err("call graph edge count disagrees with the complete result".to_string());
     }
     Ok(CallGraphResult {
+        source_roots: result
+            .get("boundRoots")
+            .map(|roots| serde_json::from_value(roots.clone()))
+            .transpose()
+            .map_err(|_| "invalid graph root bindings")?
+            .unwrap_or_default(),
         state: CallGraphState::Ready,
         total: Some(total),
         edges,
@@ -1091,7 +1102,25 @@ fn declarations(root: &SourceDirectory, path: &Path) -> Option<HashSet<String>> 
     .ok()
 }
 
-// A graph id does not contain a source set. Two declarations can produce
+// Keep the full keys until each edge has been bound. Two sets can have the
+// same relative path and method name.
+fn local_graph_id<'a>(result: &'a Value, id: &'a str) -> &'a str {
+    result["boundFiles"][id].as_str().unwrap_or(id)
+}
+
+pub(super) fn qualified_file_id(dir: &Path, root: &Path, id: &str) -> Result<String, String> {
+    let file = id
+        .strip_prefix("method/file/")
+        .ok_or("missing graph file id")?;
+    let prefix = root
+        .strip_prefix(dir)
+        .map_err(|_| "graph source outside project")?;
+    let path = prefix.join(file);
+    let path = path.to_str().ok_or("graph path is not UTF-8")?;
+    Ok(format!("method/file/{}", path.replace('\\', "/")))
+}
+
+// A logical graph id does not contain a source set. Two declarations can produce
 // one node with a single location and both sets of edges.
 type GraphModules<'a> = HashMap<(&'a Path, &'a Path), Option<HashSet<String>>>;
 
@@ -1142,7 +1171,10 @@ pub(crate) fn bind_graph(
         return Ok(text);
     };
     result.remove("boundSources");
+    result.remove("boundFiles");
+    result.remove("boundRoots");
     if let Some(model) = model.filter(|_| result.contains_key("root")) {
+        let dir = model.graph_source_dir.as_deref().unwrap_or(selected);
         let roots = std::iter::once((&model.configuration, model.configuration_identity))
             .chain(model.extensions.iter().map(|set| (&set.root, set.identity)))
             .map(|(path, identity)| {
@@ -1155,6 +1187,7 @@ pub(crate) fn bind_graph(
             .collect::<Result<Vec<_>, _>>()?;
         let mut modules = HashMap::new();
         let mut sources = Map::new();
+        let mut files = Map::new();
         let root = &result["root"];
         let nodes = result
             .get("nodes")
@@ -1169,7 +1202,7 @@ pub(crate) fn bind_graph(
             let (name, path) = if location.is_empty() {
                 (&model.configuration_name, &model.configuration)
             } else {
-                let root = selected.join(location);
+                let root = dir.join(location);
                 let set = model
                     .extensions
                     .iter()
@@ -1180,7 +1213,26 @@ pub(crate) fn bind_graph(
             if index == 0 && path != selected {
                 return Err("graph answered for another source set".into());
             }
-            let unique = unique_source(node, path, &roots, &mut modules);
+            let unique = if id.starts_with("method/file/") {
+                let file = node["location"]["path"].as_str().unwrap_or_default();
+                let method = node["name"].as_str().unwrap_or_default();
+                let local = format!("method/file/{file}::{method}");
+                if node["addressable"] != false
+                    && !file.is_empty()
+                    && !method.is_empty()
+                    && Path::new(file)
+                        .components()
+                        .all(|c| matches!(c, Component::Normal(_)))
+                    && qualified_file_id(dir, path, &local)? == id
+                {
+                    files.insert(id.to_owned(), Value::String(local));
+                    true
+                } else {
+                    false
+                }
+            } else {
+                unique_source(node, path, &roots, &mut modules)
+            };
             if index == 0 && !unique {
                 return Err("graph method has no unique source set".into());
             }
@@ -1204,17 +1256,23 @@ pub(crate) fn bind_graph(
                 }
             }
         }
+        let bindings = std::iter::once((&model.configuration_name, model.configuration_identity))
+            .chain(model.extensions.iter().map(|set| (&set.name, set.identity)))
+            .map(|(name, identity)| (name.clone(), json!(identity.stable_bytes())))
+            .collect();
+        result.insert("boundRoots".into(), Value::Object(bindings));
         result.insert("boundSources".into(), Value::Object(sources));
+        result.insert("boundFiles".into(), Value::Object(files));
     }
     serde_json::to_string(&value).map_err(|_| "invalid bound graph response".into())
 }
 
 #[cfg(test)]
-mod graph_bindings {
+pub(super) mod graph_bindings {
     use super::*;
     use unica_analysis_services::backend::{BslDiagnosticExtension, BslDiagnosticModel};
 
-    fn fixture() -> (tempfile::TempDir, BslDiagnosticModel) {
+    pub(crate) fn fixture() -> (tempfile::TempDir, BslDiagnosticModel) {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let base = root.join("base");
@@ -1227,6 +1285,7 @@ mod graph_bindings {
                 .identity()
         };
         let model = BslDiagnosticModel {
+            graph_source_dir: Some(root.clone()),
             configuration_name: "main".into(),
             configuration: base.clone(),
             configuration_identity: identity(&base),
@@ -1267,6 +1326,71 @@ mod graph_bindings {
             bad["result"]["nodes"] = nodes;
             assert!(check(&bad, &base).is_err());
         }
+    }
+
+    /// rule: INV.SOURCE.CALL-GRAPH-STATE-IS-NAMED
+    #[test]
+    fn graph_keeps_distinct_file_ids_until_both_sources_are_bound() {
+        let (_temp, model) = fixture();
+        let file = "CommonForms/Entry/Ext/Form/Module.bsl";
+        let local = format!("method/file/{file}::OnOpen");
+        let form = |folder: &str, root: &str| {
+            json!({
+                "id":format!("method/file/{folder}/{file}::OnOpen"), "name":"OnOpen",
+                "location":{"root_id":root, "path":file}
+            })
+        };
+        let nodes = [form("base", ""), form("ext", "ext")];
+        let edges: Vec<_> = nodes
+            .iter()
+            .map(|n| {
+                json!({
+                    "kind":"call", "from":n["id"], "provenance":"resolved"
+                })
+            })
+            .collect();
+        let mut page = json!({"revision":1,"stale":false,"result":{
+            "root":{"id":"method/common/Prices/Discount","name":"Discount",
+                "location":{"root_id":"","path":"CommonModules/Prices/Ext/Module.bsl"}},
+            "nodes":nodes, "edges":edges, "in_total":2,"total":2,"returned":2,
+            "dropped_count":0,"connectors_dropped":false
+        }});
+        let graph = |page: &Value| {
+            let bound = bind_graph(
+                Some(&model),
+                &model.configuration,
+                page.to_string(),
+                &mut || Ok(()),
+            )
+            .unwrap();
+            parse_call_graph_answer(
+                &serde_json::from_str(&bound).unwrap(),
+                CallGraphDirection::Callers,
+            )
+            .unwrap()
+        };
+        page["result"]["boundRoots"] = json!({"foreign":[]});
+        let result = graph(&page);
+        assert_eq!(
+            result.source_roots["supplement"],
+            model.extensions[0].identity.stable_bytes()
+        );
+        assert_eq!(result.source_roots.len(), 2);
+        assert_eq!(result.edges.len(), 2);
+        for (edge, name) in result.edges.iter().zip(["main", "supplement"]) {
+            assert_eq!(edge.id, local);
+            assert_eq!(edge.source_set, CallGraphSource::Bound(name.into()));
+        }
+        page["result"]["nodes"][0]["addressable"] = json!(false);
+        page["result"]["nodes"][1]["location"]["path"] = json!("Other/Module.bsl");
+        assert_eq!(
+            graph(&page).edges[0].source_set,
+            CallGraphSource::Unresolved
+        );
+        assert_eq!(
+            graph(&page).edges[1].source_set,
+            CallGraphSource::Unresolved
+        );
     }
 
     /// rule: INV.SOURCE.CALL-GRAPH-STATE-IS-NAMED

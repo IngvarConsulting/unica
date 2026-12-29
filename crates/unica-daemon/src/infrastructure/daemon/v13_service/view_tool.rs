@@ -377,16 +377,12 @@ impl CanonicalV13ReadService {
                     return *refusal;
                 }
             }
-            return match self.call_graph_summary(
-                invocation,
-                &owner,
-                CALL_GRAPH_PAGE_LIMIT,
-                cancellation,
-            ) {
+            let fetch = |limit, directory| {
+                self.call_graph_summary(invocation, &source, &owner, limit, directory, cancellation)
+            };
+            return match fetch(CALL_GRAPH_PAGE_LIMIT, None) {
                 Ok(initial) => {
-                    let (summary, directory) = match complete_branch(initial, direction, |limit| {
-                        self.call_graph_summary(invocation, &owner, limit, cancellation)
-                    }) {
+                    let (summary, directory) = match complete_branch(initial, direction, fetch) {
                         Ok(answer) => answer,
                         Err(CompleteBranchError::CountTooLarge(message)) => {
                             return error_result(
@@ -432,36 +428,18 @@ impl CanonicalV13ReadService {
                             at,
                         );
                     }
-                    // Сосед, которого анализатор называет файлом, получает адрес
-                    // через раскладку: файл модуля → дескриптор → узел → роль
-                    // модуля. Раскладка строится один раз и только когда такой
-                    // сосед есть; кого раскладка не размещает, тот остаётся в
-                    // `limits`.
-                    let directory = match directory {
-                        Some(directory) => Some(directory),
-                        None if summary.names_a_peer_by_file(direction) => {
-                            match self.layout_directory(
-                                invocation,
-                                Some(owner.to_string()),
-                                owner.source_set(),
-                                cancellation,
-                            ) {
-                                Ok(directory) => Some(directory),
-                                Err(refusal) => return *refusal,
-                            }
-                        }
-                        None => None,
+                    let modules = match self.graph_peer_modules(
+                        invocation,
+                        &owner,
+                        directory,
+                        summary.file_peers(direction, owner.source_set()),
+                        cancellation,
+                    ) {
+                        Ok(modules) => modules,
+                        Err(refusal) => return *refusal,
                     };
-                    let source_set = owner.source_set();
-                    let data = branch_collection(&address, direction, &summary, |path| {
-                        let directory = directory.as_ref()?;
-                        let (placed, role) = placed_for_module_file(path)?;
-                        let entry = directory.locate_path(&placed)?;
-                        let entry = entry.owner;
-                        if entry.at().split(':').next() != Some(source_set) {
-                            return None;
-                        }
-                        QualifiedAddress::parse(&format!("{}.Module.{role}", entry.at())).ok()
+                    let data = branch_collection(&address, direction, &summary, |source, path| {
+                        modules.get(&(source, path)).cloned()
                     });
                     let mut answer = service.view_preloaded_collection(
                         request,
@@ -781,6 +759,75 @@ impl CanonicalV13ReadService {
         enforce_view_result_limit(result, at)
     }
 
+    /// Каждый модуль нужен один раз независимо от числа его методов.
+    /// Для соседних наборов достаточно точечного чтения файла.
+    fn graph_peer_modules<'a>(
+        &self,
+        invocation: &ActorBoundExecution,
+        owner: &QualifiedAddress,
+        directory: Option<FindIndex>,
+        files: BTreeSet<(&'a str, &'a str)>,
+        cancellation: &CancellationToken,
+    ) -> Result<BTreeMap<(&'a str, &'a str), QualifiedAddress>, Box<DomainResult>> {
+        let mut modules = BTreeMap::new();
+        if files.is_empty() {
+            return Ok(modules);
+        }
+        let needed = files.iter().map(|&(name, _)| name).collect();
+        let sources = invocation.graph_layout_sources(&needed).map_err(|error| {
+            Box::new(error_result_detailed(
+                Some(owner.to_string()),
+                RefusalDetail::SourceUnreadable,
+                error,
+            ))
+        })?;
+        for (name, path) in files {
+            let Some((placed, role)) = placed_for_module_file(path) else {
+                continue;
+            };
+            let at = if let Some(index) = directory.as_ref().filter(|_| name == owner.source_set())
+            {
+                let Some(entry) = index
+                    .locate_path(&placed)
+                    .filter(|entry| entry.path == placed)
+                else {
+                    continue;
+                };
+                format!("{}.Module.{role}", entry.owner.at())
+            } else {
+                let Some(source) = sources.iter().find(|source| source.name() == name) else {
+                    continue;
+                };
+                let layout = [LayoutFindSource::new(name, source.kind(), source.root())];
+                let entry = match self.find_builder.locate_path(
+                    &layout,
+                    path,
+                    source.deadline(),
+                    cancellation,
+                ) {
+                    Ok(entry) => entry,
+                    Err(error) if error.is_unidentified_target() => continue,
+                    Err(error) => {
+                        return Err(Box::new(find_build_error_result(
+                            Some(owner.to_string()),
+                            error,
+                        )))
+                    }
+                };
+                let Some(entry) =
+                    entry.filter(|e| e.kind() == "Module" && e.placed_path() == Some(path))
+                else {
+                    continue;
+                };
+                entry.at().to_owned()
+            };
+            if let Ok(address) = QualifiedAddress::parse(&at) {
+                modules.insert((name, path), address);
+            }
+        }
+        Ok(modules)
+    }
+
     /// Сводка графа вызовов для одного метода.
     ///
     /// Личность узла строится из адреса; модуль формы или команды анализатор
@@ -791,19 +838,23 @@ impl CanonicalV13ReadService {
     pub(super) fn call_graph_summary(
         &self,
         invocation: &ActorBoundExecution,
+        source: &super::super::server::ActorReadSourceCapability,
         method_at: &QualifiedAddress,
         limit: usize,
+        mut directory: Option<FindIndex>,
         cancellation: &CancellationToken,
     ) -> Result<(CallGraphSummary, Option<FindIndex>), Box<DomainResult>> {
-        let mut directory = None;
         let identity = match CallGraphIdentity::from_address(method_at, None) {
             Err(CallGraphIdentityError::PathRequired) => {
-                let built = self.layout_directory(
-                    invocation,
-                    Some(method_at.to_string()),
-                    method_at.source_set(),
-                    cancellation,
-                )?;
+                let built = match directory {
+                    Some(built) => built,
+                    None => self.layout_directory(
+                        invocation,
+                        Some(method_at.to_string()),
+                        method_at.source_set(),
+                        cancellation,
+                    )?,
+                };
                 let owner = owning_metadata_address(method_at);
                 let path = built
                     .locate_address(&owner)
@@ -856,7 +907,7 @@ impl CanonicalV13ReadService {
         let summary = fetch_summary(
             self.ports.as_ref(),
             workspace,
-            method_at.source_set(),
+            source,
             &identity,
             // Первая попытка берёт не более 50 соседей. Ветвь с большим
             // счётом повторяет запрос для полного снимка до публикации курсора.
@@ -871,11 +922,24 @@ impl CanonicalV13ReadService {
                 }
                 CallGraphFetchError::Changed => (
                     RefusalCode::ConcurrentChange,
-                    "call graph changed between directions; retry the question".to_string(),
+                    "call graph or source binding changed during the read; retry".to_string(),
                 ),
             };
             Box::new(error_result(Some(method_at.to_string()), code, message))
         })?;
+        for result in [&summary.callers, &summary.callees] {
+            let roots = &result.source_roots;
+            if !roots.is_empty()
+                && (!roots.contains_key(method_at.source_set())
+                    || !invocation.graph_roots_match(roots))
+            {
+                return Err(Box::new(error_result(
+                    Some(method_at.to_string()),
+                    RefusalCode::ConcurrentChange,
+                    "call graph source bindings changed during the read; retry",
+                )));
+            }
+        }
         Ok((summary, directory))
     }
 

@@ -2749,7 +2749,7 @@ impl<B: BslBackend> WorkspaceServices<B> {
     fn run_bsl_mcp(
         &self,
         tool_name: &str,
-        tool_args: Value,
+        mut tool_args: Value,
         yields: bool,
         deadline: Option<&ElapsedBudgetDeadline>,
         request_cancellation: &CancellationToken,
@@ -2848,6 +2848,11 @@ impl<B: BslBackend> WorkspaceServices<B> {
         }
         let result = self.actor.read(&binding, |source_root| {
             call_deadline.check(cancellation)?;
+            if let Some(model) = model.as_ref().filter(|_| graph) {
+                state
+                    .bsl_backend
+                    .prepare_graph_request(model, source_root, &mut tool_args)?;
+            }
             if analyzer.is_none() {
                 *analyzer = Some(match &model {
                     Some(model) => state.bsl_backend.start_diagnostics(

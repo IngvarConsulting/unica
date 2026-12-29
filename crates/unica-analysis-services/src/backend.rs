@@ -19,6 +19,8 @@ pub trait ServiceEnvironment: Send + Sync {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BslDiagnosticModel {
+    /// Общая точка отсчёта файловых идентификаторов составного графа.
+    pub graph_source_dir: Option<std::path::PathBuf>,
     pub configuration_name: String,
     pub configuration: std::path::PathBuf,
     pub configuration_identity: unica_source_contract::read::FileIdentity,
@@ -49,6 +51,15 @@ pub trait BslBackend: Send + Sync + 'static {
         _checkpoint: &mut dyn FnMut() -> Result<(), String>,
     ) -> Result<Option<BslDiagnosticModel>, String> {
         Ok(None)
+    }
+
+    fn prepare_graph_request(
+        &self,
+        _model: &BslDiagnosticModel,
+        _selected: &Path,
+        _args: &mut serde_json::Value,
+    ) -> Result<(), String> {
+        Ok(())
     }
 
     fn bind_graph(

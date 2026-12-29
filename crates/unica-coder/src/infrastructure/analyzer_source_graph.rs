@@ -165,6 +165,7 @@ fn source_model(
     }
     Ok(Some(BslDiagnosticModel {
         configuration_name: base.name.clone(),
+        graph_source_dir: graph_request.then_some(workspace),
         configuration,
         configuration_identity,
         extensions,
@@ -242,6 +243,7 @@ impl<'a> DiagnosticGraph<'a> {
             ));
         }
         Ok(Some(BslDiagnosticModel {
+            graph_source_dir: None,
             configuration_name: base.name.clone(),
             configuration,
             configuration_identity,
@@ -425,6 +427,15 @@ mod tests {
         let graph = |root: &Path| resolve_graph(&context, root, &mut || Ok(()));
         assert_eq!(model_for(&context, &base).unwrap(), None);
         let model = graph(&base).unwrap().unwrap();
+        assert_eq!(
+            model.graph_source_dir.as_ref(),
+            Some(&context.workspace_root)
+        );
+        assert!(model_for(&context, &consumer)
+            .unwrap()
+            .unwrap()
+            .graph_source_dir
+            .is_none());
         assert_eq!(model.configuration_name, "Main");
         assert_eq!(model.extensions.len(), 3);
         assert_eq!(graph(&consumer).unwrap().unwrap(), model);
