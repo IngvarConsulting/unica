@@ -4,11 +4,13 @@ import importlib.util
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from textwrap import dedent
 from unittest import mock
 
 
@@ -152,6 +154,37 @@ def write_packaged_manifest(
 
 
 @contextmanager
+def temporary_environment(**changes):
+    with ExitStack() as cleanup:
+        previous = {key: os.environ.get(key) for key in changes}
+        if os.name == "nt" and "" in previous.values():
+            # The Windows CRT treats an empty assignment as deletion. Keep its
+            # original empty entry intact, including across nested overrides.
+            import ctypes
+
+            native = ctypes.WinDLL("kernel32", use_last_error=True).SetEnvironmentVariableW
+            native.argtypes = (ctypes.c_wchar_p, ctypes.c_wchar_p)
+            native.restype = ctypes.c_int
+            putenv = os.putenv
+
+            def write(key, value):
+                if previous.get(key) != "":
+                    putenv(key, value)
+                elif not native(key, value):
+                    raise ctypes.WinError(ctypes.get_last_error())
+
+            cleanup.enter_context(mock.patch.object(os, "putenv", write))
+
+        for key, value in previous.items():
+            if value is None:
+                cleanup.callback(os.environ.pop, key, None)
+            else:
+                cleanup.callback(os.environ.__setitem__, key, value)
+            os.environ[key] = changes[key]
+        yield
+
+
+@contextmanager
 def isolated_evidence_inputs():
     # gettempdir() itself populates the cache, even when it was initially None.
     old_tempdir = tempfile.tempdir
@@ -165,8 +198,7 @@ def isolated_evidence_inputs():
             for directory in (home, inputs, scratch):
                 directory.mkdir()
             tempfile.tempdir = str(scratch)
-            with mock.patch.dict(
-                os.environ,
+            with temporary_environment(
                 HOME=str(home),
                 USERPROFILE=str(home),
                 TEMP=str(scratch),
@@ -926,16 +958,14 @@ class Issue76RoundTripTests(unittest.TestCase):
                 diagnostic = "backend said " + " ".join(secret_environment.values())
                 return ScriptedSession(cwd, diagnostic=diagnostic)
 
-            with mock.patch.dict(
-                os.environ,
-                {**secret_environment, **hostile_temporary_environment},
-                clear=False,
-            ):
+            with temporary_environment(**secret_environment, **hostile_temporary_environment):
                 exit_code, report = verifier._execute_gate_legacy_for_test(
                     **inputs,
                     evidence_dir=None,
                     session_factory=session_factory,
                 )
+            for name in hostile_temporary_environment:
+                self.assertEqual(os.environ[name], tempfile.gettempdir())
             persisted = json.loads(inputs["report_path"].read_text(encoding="utf-8"))
 
         self.assertEqual(exit_code, 0, report)
@@ -1424,6 +1454,32 @@ class Issue76RoundTripTests(unittest.TestCase):
         )
         self.assertNotIn("workspace", report["evidence"])
 
+    def test_isolated_evidence_inputs_preserve_empty_git_setting(self):
+        # Windows can lose an empty value for child processes while os.environ still has it.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG_")}
+        env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="demo.empty", GIT_CONFIG_VALUE_0="", TMPDIR="")
+        probe = dedent("""
+            import os
+            import subprocess
+            import sys
+            from test_verify_issue_76_roundtrip import Issue76RoundTripTests
+
+            for name in (
+                "test_isolated_evidence_inputs_restore_uncached_tempdir_on_error",
+                "test_no_automatic_evidence_created_when_only_protected_paths_are_writable",
+            ):
+                Issue76RoundTripTests(name).debug()
+                subprocess.run(["git", "config", "--get", "demo.empty"], check=True)
+            read = [sys.executable, "-c", "import os; print(repr(os.getenv('TMPDIR')))"]
+            subprocess.run(read, check=True)
+            del os.environ["TMPDIR"]
+            subprocess.run(read, check=True)
+        """)
+        output = subprocess.check_output(
+            [sys.executable, "-B", "-c", probe], cwd=Path(__file__).parent, env=env
+        )
+        self.assertEqual(output.splitlines(), [b"", b"", b"''", b"None"])
+
     def test_isolated_evidence_inputs_restore_uncached_tempdir_on_error(self):
         names = ("HOME", "USERPROFILE", "TEMP", "TMP", "TMPDIR")
         original = {key: os.environ.get(key) for key in names}
@@ -1452,8 +1508,7 @@ class Issue76RoundTripTests(unittest.TestCase):
                 return real_access(path, mode)
 
             with (
-                mock.patch.dict(
-                    os.environ,
+                temporary_environment(
                     TMPDIR=str(Path.home()),
                     TEMP=str(ROOT),
                     TMP=str(inputs["database"]),
@@ -1466,6 +1521,8 @@ class Issue76RoundTripTests(unittest.TestCase):
                     **inputs, evidence_dir=None
                 )
 
+            for name in ("TMPDIR", "TEMP", "TMP"):
+                self.assertEqual(os.environ[name], tempfile.gettempdir())
             create.assert_not_called()
             self.assertEqual(exit_code, 2, report)
             self.assertEqual(report["status"], "source-error")
