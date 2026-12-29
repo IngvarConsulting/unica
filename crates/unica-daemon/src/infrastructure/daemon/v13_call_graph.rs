@@ -11,6 +11,7 @@ use unica_address::address::{AddressSegment, NodeKind, QualifiedAddress};
 use unica_code_intelligence::model::CallEdgeProvenance;
 use unica_code_intelligence::model::CallGraphDirection;
 use unica_code_intelligence::model::CallGraphResult;
+use unica_code_intelligence::model::CallGraphSource;
 use unica_code_intelligence::model::CallGraphState;
 use unica_execution_contract::invocation::DomainResult;
 
@@ -44,10 +45,9 @@ impl CallGraphSummary {
     /// спрашивается именно потому, что страница отвечает за своё: сосед другого
     /// направления не повод строить раскладку и не повод отказать этой странице.
     pub(super) fn names_a_peer_by_file(&self, direction: CallGraphDirection) -> bool {
-        self.result(direction)
-            .edges
-            .iter()
-            .any(|edge| edge.id.starts_with("method/file/"))
+        self.result(direction).edges.iter().any(|edge| {
+            edge.source_set != CallGraphSource::Unresolved && edge.id.starts_with("method/file/")
+        })
     }
 
     pub(super) fn result(&self, direction: CallGraphDirection) -> &CallGraphResult {
@@ -219,7 +219,14 @@ pub(super) fn branch_collection(
     let mut items = Vec::new();
     let mut unaddressable = 0usize;
     for edge in &result.edges {
-        let source = edge.source_set.as_deref().unwrap_or(at.source_set());
+        let source = match &edge.source_set {
+            CallGraphSource::Local => at.source_set(),
+            CallGraphSource::Bound(name) => name,
+            CallGraphSource::Unresolved => {
+                unaddressable += 1;
+                continue;
+            }
+        };
         let peer = CallGraphIdentity::parse_analyzer_id(&edge.id).and_then(|identity| {
             identity.to_address(source, |path| {
                 address_for_path(path).filter(|address| address.source_set() == source)
@@ -273,7 +280,7 @@ pub(super) fn branch_collection(
             json!([{
                 "kind": "unaddressablePeer",
                 "count": unaddressable,
-                "reason": "the analyzer names this method by file, and its logical address was not resolved",
+                "reason": "the method could not be resolved to a unique logical address in its source set",
             }]),
         );
     }
@@ -461,6 +468,7 @@ mod tests {
     use unica_code_intelligence::model::CallGraphDirection;
     use unica_code_intelligence::model::CallGraphEdge;
     use unica_code_intelligence::model::CallGraphResult;
+    use unica_code_intelligence::model::CallGraphSource;
     use unica_code_intelligence::model::CallGraphState;
 
     fn address(raw: &str) -> QualifiedAddress {
@@ -487,7 +495,7 @@ mod tests {
             CallEdgeProvenance::Resolved,
         );
         for item in [&mut peer, &mut form] {
-            item.source_set = Some("ext".into());
+            item.source_set = CallGraphSource::Bound("ext".into());
         }
         let summary = CallGraphSummary {
             callers: ready(2, vec![peer, form]),
@@ -506,9 +514,46 @@ mod tests {
         assert_eq!(page["limits"][0]["count"], 1);
     }
 
+    /// rule: INV.SOURCE.CALL-GRAPH-STATE-IS-NAMED
+    #[test]
+    fn unresolved_peers_keep_the_count_without_guessing_a_set_or_loading_a_directory() {
+        let mut edges = vec![
+            edge("method/common/Orders/Order", CallEdgeProvenance::Resolved),
+            edge("method/common/Orders/Order00", CallEdgeProvenance::Resolved),
+            edge(
+                "method/file/CommonForms/Entry/Ext/Form/Module.bsl::OnOpen",
+                CallEdgeProvenance::Resolved,
+            ),
+        ];
+        for item in &mut edges[1..] {
+            item.source_set = CallGraphSource::Unresolved;
+        }
+        let summary = CallGraphSummary {
+            callers: ready(3, edges),
+            callees: ready(0, vec![]),
+            reason: None,
+        };
+        let request = address("main:CommonModule.Prices.Method.PriceOf.Caller");
+        assert!(!summary.names_a_peer_by_file(CallGraphDirection::Callers));
+        let page = branch_collection(
+            &request,
+            CallGraphDirection::Callers,
+            &summary,
+            |_| panic!(),
+        );
+        assert_eq!(page["props"]["total"], 3);
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            page["items"][0]["at"],
+            "main:CommonModule.Orders.Method.Order"
+        );
+        assert_eq!(page["limits"][0]["kind"], "unaddressablePeer");
+        assert_eq!(page["limits"][0]["count"], 2);
+    }
+
     fn edge(id: &str, provenance: CallEdgeProvenance) -> CallGraphEdge {
         CallGraphEdge {
-            source_set: None,
+            source_set: CallGraphSource::Local,
             id: id.to_string(),
             provenance,
         }

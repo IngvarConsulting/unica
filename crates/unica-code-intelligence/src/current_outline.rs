@@ -176,6 +176,12 @@ fn read_module(path: &str, context: &CodeIntelligenceContext) -> Result<(PathBuf
 
 use unica_bsl_parser::{outline_module as parse_module, OutlineRegion};
 
+/// Exact declaration spellings, excluding calls and comments.
+pub fn declared_method_names(text: &str) -> Result<std::collections::HashSet<String>, String> {
+    let (methods, _) = parse_module(text.trim_start_matches('\u{feff}'))?;
+    Ok(methods.into_iter().map(|method| method.name).collect())
+}
+
 fn module_identity(path: &str) -> ModuleIdentity {
     let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
     let Some((file_name, directories)) = parts.split_last() else {

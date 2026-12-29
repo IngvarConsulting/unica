@@ -262,8 +262,9 @@ impl unica_analysis_services::backend::BslBackend for BslWorkspaceBackend {
         model: Option<&BslDiagnosticModel>,
         selected: &Path,
         text: String,
+        checkpoint: &mut dyn FnMut() -> Result<(), String>,
     ) -> Result<String, String> {
-        super::provider::bind_graph(model, selected, text)
+        super::provider::bind_graph(model, selected, text, checkpoint)
     }
 
     fn diagnostic_model(

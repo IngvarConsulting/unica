@@ -2874,7 +2874,7 @@ impl<B: BslBackend> WorkspaceServices<B> {
                     hook(call_deadline.remaining(), call_deadline.is_elapsed());
                 }
             }
-            analyzer
+            let mut output = analyzer
                 .as_mut()
                 .expect("bsl session must exist after start")
                 .call_with_failure_capture_deadline(
@@ -2882,7 +2882,16 @@ impl<B: BslBackend> WorkspaceServices<B> {
                     tool_args,
                     &call_deadline,
                     cancellation,
-                )
+                )?;
+            if graph {
+                output.result_text = state.bsl_backend.bind_graph(
+                    model.as_ref(),
+                    source_root,
+                    output.result_text,
+                    &mut || call_deadline.check(cancellation),
+                )?;
+            }
+            Ok(output)
         });
         if (diagnostics || graph) && result.is_ok() {
             let current = resolve_model();
@@ -2892,16 +2901,6 @@ impl<B: BslBackend> WorkspaceServices<B> {
                 return ServiceResponse::error("diagnostic source graph changed during analysis");
             }
         }
-        let result = result.and_then(|mut output| {
-            if graph {
-                output.result_text = state.bsl_backend.bind_graph(
-                    model.as_ref(),
-                    binding.source_root(),
-                    output.result_text,
-                )?;
-            }
-            Ok(output)
-        });
         match result {
             Ok(output) => ServiceResponse {
                 ok: true,

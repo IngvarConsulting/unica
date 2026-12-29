@@ -56,6 +56,7 @@ pub trait BslBackend: Send + Sync + 'static {
         _model: Option<&BslDiagnosticModel>,
         _selected: &Path,
         text: String,
+        _checkpoint: &mut dyn FnMut() -> Result<(), String>,
     ) -> Result<String, String> {
         Ok(text)
     }

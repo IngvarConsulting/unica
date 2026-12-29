@@ -1041,12 +1041,19 @@ pub enum CallGraphState {
     Unavailable,
 }
 
+/// A peer without a unique binding must never inherit the requested source set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallGraphSource {
+    Local,
+    Bound(String),
+    Unresolved,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CallGraphEdge {
-    /// Retained set of the peer when the analyzer was run with multiple roots.
     #[serde(skip)]
-    pub source_set: Option<String>,
+    pub source_set: CallGraphSource,
     /// Идентификатор метода на другом конце ребра.
     pub id: String,
     pub provenance: CallEdgeProvenance,

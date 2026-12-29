@@ -76,7 +76,6 @@ fn source_model(
         declarations,
         visiting: BTreeSet::new(),
         extensions: BTreeMap::new(),
-        bases: BTreeMap::new(),
     };
     if matches!(
         selected_set.kind,
@@ -88,81 +87,72 @@ fn source_model(
             graph.external_model(selected_set, checkpoint)
         };
     }
-    if graph_request {
-        // Both directions must see the same composition. Never guess a default
-        // configuration when multiple independent configurations are present.
-        let mut bases = map
-            .source_sets
-            .iter()
-            .filter(|s| s.kind == SourceSetKind::Configuration);
-        let Some(base) = bases.next() else {
-            return if map
-                .source_sets
-                .iter()
-                .filter(|s| s.kind == SourceSetKind::Extension)
-                .count()
-                > 1
-            {
-                Err(invalid_graph(
-                    "linked extensions have no base configuration",
-                ))
-            } else {
-                Ok(None)
-            };
-        };
-        let extensions = map
-            .source_sets
-            .iter()
-            .filter(|s| s.kind == SourceSetKind::Extension);
-        if extensions.clone().next().is_none() {
-            return Ok(None);
-        }
-        if bases.next().is_some() {
-            return Err(invalid_graph(
-                "cannot combine a graph across several configurations",
-            ));
-        }
-        graph.bases.insert(&base.name, graph.root(base)?);
-        for extension in extensions {
-            checkpoint()?;
-            graph.visit(extension)?;
-        }
+    // Resolve names first. Opening directories here would pull unrelated
+    // configurations into the selected component's admission checks.
+    let mut bases = map
+        .source_sets
+        .iter()
+        .filter(|s| s.kind == SourceSetKind::Configuration);
+    let first = bases.next();
+    let multiple = bases.next().is_some();
+    let selected_base = if selected_set.kind == SourceSetKind::Configuration {
+        Some(selected_set.name.as_str())
     } else {
-        graph.visit(selected_set)?;
-    }
-    if graph.bases.is_empty() {
-        let mut bases = map
+        graph.visit(selected_set)?
+    };
+    if graph_request {
+        for extension in map
             .source_sets
             .iter()
-            .filter(|set| set.kind == SourceSetKind::Configuration);
-        match (bases.next(), bases.next()) {
-            (Some(base), None) => {
-                graph.bases.insert(&base.name, graph.root(base)?);
-            }
-            (None, _) if graph.extensions.len() == 1 => return Ok(None),
-            (None, _) => {
-                return Err(invalid_graph(
-                    "extension dependencies have no base configuration",
-                ))
-            }
-            _ => {
+            .filter(|s| s.kind == SourceSetKind::Extension)
+        {
+            checkpoint()?;
+            if graph.visit(extension)?.is_none() && multiple {
                 return Err(invalid_graph(
                     "extension must select one base configuration through dependsOn",
-                ))
+                ));
             }
         }
     }
-    if graph.bases.len() != 1 {
-        return Err(invalid_graph(
-            "extension dependencies reach several base configurations",
-        ));
+    let base = match (selected_base, first) {
+        (Some(name), _) => graph.sets[name],
+        (None, Some(base)) if !multiple => base,
+        (None, Some(_)) => {
+            return Err(invalid_graph(
+                "extension must select one base configuration through dependsOn",
+            ))
+        }
+        (None, None) if graph.extensions.len() == 1 => {
+            // Standalone diagnostics still require an admitted extension root.
+            if !graph_request {
+                graph.root(selected_set)?;
+            }
+            return Ok(None);
+        }
+        (None, None) => {
+            return Err(invalid_graph(
+                "extension dependencies have no base configuration",
+            ))
+        }
+    };
+    let mut extensions = Vec::new();
+    for (&name, link) in &graph.extensions {
+        if link.base.is_some_and(|parent| parent != base.name) {
+            continue;
+        }
+        checkpoint()?;
+        let (root, identity) = graph.root(graph.sets[name])?;
+        extensions.push(BslDiagnosticExtension {
+            name: name.to_owned(),
+            root,
+            identity,
+            depends_on: link.depends_on.clone(),
+        });
     }
-    let (configuration_name, (configuration, configuration_identity)) = graph
-        .bases
-        .into_iter()
-        .next()
-        .expect("one base was checked");
-    let extensions = graph.extensions.into_values().collect::<Vec<_>>();
+    if extensions.is_empty() {
+        return Ok(None);
+    }
+    let (configuration, configuration_identity) = graph.root(base)?;
     let mut roots = BTreeSet::from([configuration_identity]);
     let mut names = BTreeSet::new();
     if extensions
@@ -174,12 +164,17 @@ fn source_model(
         ));
     }
     Ok(Some(BslDiagnosticModel {
-        configuration_name: configuration_name.to_owned(),
+        configuration_name: base.name.clone(),
         configuration,
         configuration_identity,
         extensions,
         external: None,
     }))
+}
+
+struct ExtensionLink<'a> {
+    base: Option<&'a str>,
+    depends_on: Vec<String>,
 }
 
 struct DiagnosticGraph<'a> {
@@ -188,8 +183,7 @@ struct DiagnosticGraph<'a> {
     sets: BTreeMap<&'a str, &'a ProjectSourceSet>,
     declarations: BTreeMap<&'a str, Option<&'a [String]>>,
     visiting: BTreeSet<&'a str>,
-    extensions: BTreeMap<&'a str, BslDiagnosticExtension>,
-    bases: BTreeMap<&'a str, (PathBuf, FileIdentity)>,
+    extensions: BTreeMap<&'a str, ExtensionLink<'a>>,
 }
 
 impl<'a> DiagnosticGraph<'a> {
@@ -293,10 +287,10 @@ impl<'a> DiagnosticGraph<'a> {
         Ok(directory)
     }
 
-    fn visit(&mut self, set: &'a ProjectSourceSet) -> Result<(), String> {
+    fn visit(&mut self, set: &'a ProjectSourceSet) -> Result<Option<&'a str>, String> {
         let name = set.name.as_str();
-        if self.extensions.contains_key(name) {
-            return Ok(());
+        if let Some(link) = self.extensions.get(name) {
+            return Ok(link.base);
         }
         if !self.visiting.insert(name) {
             return Err(invalid_graph("extension dependencies contain a cycle"));
@@ -315,39 +309,45 @@ impl<'a> DiagnosticGraph<'a> {
                 invalid_graph("dependsOn must contain a sequence of source-set names")
             })?;
         let mut extension_dependencies = BTreeSet::new();
+        let mut base = None;
         for dependency in dependencies {
             let target = self
                 .sets
                 .get(dependency.as_str())
                 .copied()
                 .ok_or_else(|| invalid_graph("dependsOn names an unknown source set"))?;
-            match target.kind {
-                SourceSetKind::Configuration => {
-                    self.bases.insert(&target.name, self.root(target)?);
-                }
+            let parent = match target.kind {
+                SourceSetKind::Configuration => Some(target.name.as_str()),
                 SourceSetKind::Extension => {
-                    self.visit(target)?;
                     extension_dependencies.insert(dependency.clone());
+                    self.visit(target)?
                 }
                 _ => {
                     return Err(invalid_graph(
                         "an extension depends on an unsupported source kind",
                     ))
                 }
+            };
+            if let Some(parent) = parent {
+                if base
+                    .replace(parent)
+                    .is_some_and(|previous| previous != parent)
+                {
+                    return Err(invalid_graph(
+                        "extension dependencies reach several base configurations",
+                    ));
+                }
             }
         }
         self.visiting.remove(name);
-        let (root, identity) = self.root(set)?;
         self.extensions.insert(
             name,
-            BslDiagnosticExtension {
-                name: name.to_owned(),
-                root,
-                identity,
+            ExtensionLink {
+                base,
                 depends_on: extension_dependencies.into_iter().collect(),
             },
         );
-        Ok(())
+        Ok(base)
     }
 }
 
@@ -435,6 +435,49 @@ mod tests {
         assert!(graph(&consumer).is_err());
     }
 
+    /// rule: INV.SOURCE.CALL-GRAPH-STATE-IS-NAMED
+    #[test]
+    fn graph_selects_only_extensions_of_the_requested_configuration() {
+        let entries = format!(
+            "{}  - {{name: Other, type: CONFIGURATION, path: other}}\n",
+            GRAPH.replace(
+                "path: independent}",
+                "path: independent, dependsOn: [Other]}"
+            )
+        );
+        let (_fixture, context) = workspace(&entries);
+        let graph =
+            |set: &str| resolve_graph(&context, &context.workspace_root.join(set), &mut || Ok(()));
+        let main = graph("base").unwrap().unwrap();
+        assert_eq!(main.configuration_name, "Main");
+        assert_eq!(
+            main.extensions
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Consumer", "Provider"]
+        );
+        assert_eq!(main.extensions[0].depends_on, ["Provider"]);
+        for path in ["provider", "consumer"] {
+            assert_eq!(graph(path).unwrap().as_ref(), Some(&main));
+        }
+        let other = graph("other").unwrap().unwrap();
+        assert_eq!(other.configuration_name, "Other");
+        assert_eq!(other.extensions.len(), 1);
+        assert_eq!(other.extensions[0].name, "Independent");
+        assert_eq!(graph("independent").unwrap(), Some(other));
+        let isolated = entries.replace("dependsOn: [Other]", "dependsOn: [Main]");
+        manifest(&context.workspace_root, &isolated);
+        assert_eq!(graph("other").unwrap(), None);
+        for dependency in ["Main, Other", "Consumer", "Unknown"] {
+            manifest(
+                &context.workspace_root,
+                &entries.replace("[Main]", &format!("[{dependency}]")),
+            );
+            assert!(graph("base").is_err());
+        }
+    }
+
     fn external(root: &Path, kind: &str, name: &str) {
         fs::create_dir_all(root.join(name).join("Ext")).unwrap();
         fs::write(root.join(format!("{name}.xml")),format!(
@@ -514,6 +557,17 @@ mod tests {
         assert_ne!(first.external, second.external);
         manifest(&context.workspace_root, &EXTERNAL.replace("[Main]", "Main"));
         assert!(model_for(&context, &root).is_err());
+    }
+
+    #[test]
+    fn standalone_extension_diagnostics_still_require_a_retained_root() {
+        let (_fixture, context) = workspace("  - {name: Add, type: EXTENSION, path: independent}");
+        let selected = context.workspace_root.join("independent");
+        assert_eq!(model_for(&context, &selected).unwrap(), None);
+        fs::rename(selected.join("Configuration.xml"), selected.join("hidden")).unwrap();
+        assert!(model_for(&context, &selected).is_err());
+        fs::rename(&selected, context.workspace_root.join("detached")).unwrap();
+        assert!(model_for(&context, &selected).is_err());
     }
 
     #[test]
